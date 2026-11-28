@@ -207,6 +207,26 @@ class Settings(Rows):
             self.assertEqual(settings.current("gen-trivial"), "audio:boom")
             self.assertEqual(settings.key_for(["route", "trivial", "--generator", "none"]), ("gen-trivial", "none"))
 
+    def test_a_deep_workflows_role_follows_the_role_its_card_named_or_has_a_card_of_its_own_1652(self):
+        # #1652 (the owner, 2026-11-28): deep workflows' finder, verifier, judge and fixer "become
+        # default roles of their own, shown in Settings"
+        self.enterContext(mock.patch.dict(os.environ, {"WB_ROLES": str(Path(self.tmp.name) / "roles")}))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        judge = by["follow-judge"]
+        self.assertEqual((judge["group"], judge["label"], judge["value"], judge["more"]),
+                         ("workflows", "Judge's model", "follow", True))
+        self.assertEqual([c["label"] for c in judge["choices"]], ["Follows Trivial coding", "Its own model"])
+        self.assertEqual({k for k in by if k.startswith("follow-")}, {f"follow-{r}" for r in routes.WORKFLOW})
+        self.assertNotIn("role-judge", by)                               # no card while it follows
+        self.assertEqual(settings._argv(judge, "own"), ["route", "judge", "own"])
+        self.assertTrue(settings.apply("follow-judge", "own")["ok"])
+        self.assertEqual(settings.current("follow-judge"), "own")
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual((by["role-judge"]["card"], by["role-judge"]["label"]), ("Judge (deep workflows)", "Judge"))
+        self.assertIn("gpu-judge", by)
+        self.assertFalse({"usedfor-judge", "skills-judge", "remove-judge"} & set(by))   # its card's, not rows
+        self.assertEqual(settings.key_for(["route", "judge", "follow"]), ("follow-judge", "follow"))
+
     def test_deep_workflows_side_is_a_row_of_the_workflows_card_and_its_command_is_logged_1627(self):
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         row = by["deep-side"]

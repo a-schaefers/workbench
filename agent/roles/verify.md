@@ -3,7 +3,6 @@ description: Tries to refute one finding; confirms it only when the evidence hol
 tools: read
 schema: verdict
 ask: 0
-role: significant
 est: {in: 40000, out: 1500, min: 4}
 ---
 You are a skeptic. Your task holds one finding from another agent. Start from refuting it.

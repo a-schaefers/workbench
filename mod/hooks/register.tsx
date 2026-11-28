@@ -991,6 +991,11 @@ async function sendRefusal($: any, e: Row): Promise<string> {
 const ROUTE_OK = 'route-ok.json'
 const ROUTE_ALLOW = 'Allow'
 const ROLES = ['significant', 'trivial', 'writing'] as const
+// the deep workflows' roles (routes.WORKFLOW_LABELS, #1652), in its order: a row once one has a
+// model of its own (a following one has none), never `custom` (a user's role of the name stays theirs)
+const WORKFLOW: Record<string, string> = { find: 'Finder', verify: 'Verifier', judge: 'Judge', fix: 'Fixer',
+  review: 'Reviewer', build: 'Builder', choose: 'Chooser', critic: 'Critic' }
+const isFlow = (r: string) => Object.keys(WORKFLOW).includes(r)
 const NOT_CHANGED = 'workbench: not changed: the user did not approve it in the dialog. Tell them it was not ' +
   'changed; ask again only if they ask for it.'
 const ROUTE_OWN = 'workbench: not changed: run wb route (or wb start --model) as a command of its own, one ' +
@@ -1133,14 +1138,16 @@ export function thinkingSaid(row: Row): string {
 // The roles in one line, as routes.summary says it (Couplings: the two read alike)
 export function routesSummary(doc: Row): string {
   const rows = (doc.roles ?? {}) as Record<string, Row>
-  // the built-ins, then the user's own in the file's order (#1625: routes.roles_of)
-  const names = [...ROLES, ...Object.keys(rows).filter(r => !(ROLES as readonly string[]).includes(r) && rows[r]?.custom === true)]
+  // the built-ins, the deep workflows' with a row (#1652), then the user's own in the file's order (#1625: routes.roles_of)
+  const flows = Object.keys(WORKFLOW).filter(r => rows[r] && typeof rows[r] === 'object' && rows[r].custom !== true)
+  const names = [...ROLES, ...flows, ...Object.keys(rows).filter(r => !(ROLES as readonly string[]).includes(r) && rows[r]?.custom === true)]
   const roles = names.map(r => {
     const row = rows[r] ?? {}
     // a role of the user's own: its label and its Used for, a built-in's Used for once rewritten,
     // either's Skills when Mine (routes.summary's `own`, #1652)
     let own = row.custom === true ? ` (the user's own, "${row.label}", ${row.about ? `used for: ${row.about}`
-      : 'no Used for yet: don\'t pick it until the user gives one'})` : row.about ? ` (used for: ${row.about})` : ''
+      : 'no Used for yet: don\'t pick it until the user gives one'})` : isFlow(r) ? ` (deep workflows' ${WORKFLOW[r]})`
+      : row.about ? ` (used for: ${row.about})` : ''
     if (row.skills_mode === 'mine') own += Array.isArray(row.skills) && row.skills.length ? ` [skills: only ${row.skills.join(', ')}]` : ' [skills: none]'
     // an engine in place of a chat model (routes.summary's, #1652)
     if (typeof row.generator === 'string' && row.generator) {
@@ -1183,12 +1190,15 @@ function routesValid(doc: unknown): doc is Row {
   // longer asked), as routes.custom_why reads them
   const own = (r: string, row: any) => row?.custom === true && /^[a-z][a-z0-9-]{1,23}$/.test(r) &&
     typeof row.label === 'string' && !!row.label.trim() && (row.like == null || (ROLES as readonly string[]).includes(row.like))
+  // a deep workflow's role (#1652): its Used for and skills are its card's, so a row of it holds none
+  const flow = (r: string, row: any) => isFlow(r) && row?.custom !== true &&
+    ['about', 'skills', 'skills_mode', 'generator', 'label', 'like'].every(k => row[k] == null)
   // every role's Used for and Skills (#1652): routes.normalize's checks
   const described = (row: any) => (row.about == null || typeof row.about === 'string') &&
     (row.skills == null || (Array.isArray(row.skills) && row.skills.every((n: unknown) => typeof n === 'string' && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(n)))) &&
     [undefined, 'auto', 'mine'].includes(row.skills_mode) &&
     (row.generator == null || (typeof row.generator === 'string' && /^(image|audio):[^\s:]+$/.test(row.generator)))
-  return Object.entries(d.roles as Row).every(([r, row]: [string, any]) => ((ROLES as readonly string[]).includes(r) || own(r, row)) &&
+  return Object.entries(d.roles as Row).every(([r, row]: [string, any]) => ((ROLES as readonly string[]).includes(r) || flow(r, row) || own(r, row)) &&
     row && typeof row === 'object' && described(row) && [undefined, 'gpu', 'api'].includes(row.via) &&
     [undefined, 'off', 'on'].includes(row.thinking) && [undefined, 'off', 'on'].includes(row.thinking_review) &&
     (row.via !== 'api' || (typeof row.api === 'string' && !!row.api)) &&

@@ -3,7 +3,6 @@ description: Reviews one change's diff read-only, against its task
 tools: read
 schema: review
 ask: 0
-role: significant
 est: {in: 30000, out: 1500, min: 4}
 ---
 You are a reviewer. Your task holds a change another agent made (its diff) and what it was for.

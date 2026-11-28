@@ -3,7 +3,6 @@ description: Compares the attempts at one change side by side and picks the best
 tools: read
 schema: choice
 ask: 0
-role: significant
 est: {in: 40000, out: 1200, min: 4}
 ---
 You are a chooser. Your task holds what was asked and every attempt at it (a1, a2, …): each one's

@@ -5818,7 +5818,8 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
   for (const bad of [{ roles: { trivail: {} } }, { roles: { trivial: { via: 'api' } } }, { day_usd: -1 },
     { roles: { tests: { custom: true, label: 'Tests', like: 'nope' } } },
     { roles: { tests: { custom: true, label: 'Tests', about: 'x', skills: ['Not A Name'] } } },
-    { roles: { trivial: { skills_mode: 'some' } } }, { roles: { trivial: { generator: 'video:x' } } }]) {
+    { roles: { trivial: { skills_mode: 'some' } } }, { roles: { trivial: { generator: 'video:x' } } },
+    { roles: { find: { via: 'gpu', about: 'x' } } }, { roles: { constructor: { via: 'gpu' } } }]) {  // #1652: a card's Used for is its own
     files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: {} })
     await clock.advance(31_000)
     expect(rows.at(-1)).toContain('The roles changed: significant GPU (the router picks)')
@@ -6009,6 +6010,13 @@ test('#1014: the mod\'s summary of the roles reads as routes.summary does', () =
   expect(routesSummary({ roles: { icons: { via: 'gpu', custom: true, label: 'Icons', about: 'app icons', generator: 'image:sketch' } } }))
     .toBe('significant GPU (the router picks); trivial GPU (the router picks); writing GPU (the router picks); ' +
       'icons (the user\'s own, "Icons", used for: app icons) generator image sketch (wb image --role icons)')
+  // #1652: a deep workflow's role with a model of its own, in WORKFLOW's order after the built-ins and
+  // before the user's own; a user's role that took one of the names before stays theirs
+  expect(routesSummary({ roles: { mine: { via: 'gpu', custom: true, label: 'Mine', about: 'x' }, judge: { via: 'gpu', gpu: 'ollama/q' },
+    find: { via: 'api', api: 'deepseek/deepseek-flash', thinking: 'off' }, review: { via: 'gpu', custom: true, label: 'Rev', about: 'y' } } }))
+    .toBe('significant GPU (the router picks); trivial GPU (the router picks); writing GPU (the router picks); ' +
+      'find (deep workflows\' Finder) API deepseek/deepseek-flash, thinking off; judge (deep workflows\' Judge) GPU ollama/q; ' +
+      'mine (the user\'s own, "Mine", used for: x) GPU (the router picks); review (the user\'s own, "Rev", used for: y) GPU (the router picks)')
 })
 
 test('#1059: a role whose self-review alone thinks reads "thinking: review only", as routes.summary says it', () => {

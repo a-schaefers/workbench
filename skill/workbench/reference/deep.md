@@ -15,7 +15,7 @@ not on a repo's flow), `stages`. Each stage:
 - `id`: a lowercase letter, then letters or digits, at most 8. Its items are tasks
   `<run>-<id>-<n>`.
 - `card` (a role card) or `"kind": "code"`; `role` overrides the card's (significant, trivial,
-  writing). A report stage returns one object to `schema` (the card's unless given) with `tools`
+  writing, a deep workflow's or the user's own). A report stage returns one object to `schema` (the card's unless given) with `tools`
   read or none; a code stage changes code in its own worktree (`test`, `setup`, `ask`).
 - Its inputs: `items` (a list, or `"{params.<k>}"` of a list, files, runs or json param, never a
   string or file one: refused), or `from` an earlier stage,
@@ -87,11 +87,15 @@ each its own `wb skill import`, read and `wb skill add`. A Claude Code or Agent 
 
 ## Role cards
 Markdown with a frontmatter: `description`, `tools` (read, none, code), `schema`, `steps`,
-`skills`, `ask` (0 for reports), `role`, `est` (`{in, out, min}`: one item's tokens and minutes,
+`skills`, `ask` (0 for reports), `est` (`{in, out, min}`: one item's tokens and minutes,
 for the estimate; without one, a paid API stage reads `unpriced`), `mcp` (the user's MCP servers the role
 may use, of those their commands.json gives the repo; missing, all of them; `[]`, none). A card's text is at most 3,000 bytes. A user's own go in
 `~/.config/workbench/roles/` (`$WB_ROLES`), schemas in its `schemas/`; a card can't set a model or
 permissions (dropped, said). Shipped: find, verify, judge (no tools), review, choose, critic; build, fix.
+Each shipped card is a role of its own: its tasks run on that role's model, which follows significant
+(judge: trivial) until the user gives it one (`wb route <card> own`, then its side and models as any
+role's; `wb route <card> follow` goes back). A card's `role` key is from before: an old card of the
+user's keeps it, read as the role it follows.
 
 ## One report task by hand
 `wb start <t> --spec <file> --report --card verify` (or `--schema verdict [--tools none]`): the

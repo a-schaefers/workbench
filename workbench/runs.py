@@ -297,7 +297,7 @@ def validate(flow) -> list[str]:
         if c is not None and s.get("kind") == "code" and c.report:
             errs.append(f"{where}: kind code with a report card ({c.name})")
         code = is_code(s)
-        if s.get("role") is not None and s["role"] not in (roles := routes.all_roles()):  # #1625: the user's own too
+        if s.get("role") is not None and s["role"] not in (roles := named_roles()):  # #1625: the user's own too
             errs.append(f"{where}: role is one of {', '.join(roles)}")
         if s.get("flow", "pipeline") not in ("pipeline", "barrier"):
             errs.append(f"{where}: flow is pipeline or barrier")
@@ -341,9 +341,9 @@ def validate(flow) -> list[str]:
             errs.append(f"{where}: a compare stage takes each item's attempts whole: no split, batch, attempts or refix")
         esc = s.get("escalate")
         if esc is not None:
-            if not (isinstance(esc, list) and 1 <= len(esc) <= ESCALATE_MAX and all(r in routes.all_roles() for r in esc)
+            if not (isinstance(esc, list) and 1 <= len(esc) <= ESCALATE_MAX and all(r in named_roles() for r in esc)
                     and len(set(esc)) == len(esc)):
-                errs.append(f"{where}: escalate is a list of 1 to {ESCALATE_MAX} distinct roles ({', '.join(routes.all_roles())})")
+                errs.append(f"{where}: escalate is a list of 1 to {ESCALATE_MAX} distinct roles ({', '.join(named_roles())})")
             elif not code or s.get("claude"):
                 errs.append(f"{where}: escalate goes on a code stage")
         refix = s.get("refix")
@@ -1171,7 +1171,7 @@ def item_role(stage: dict, it: "Item | None" = None) -> str:
     """The role an item runs on: its stage's, or for an escalation its escalate role."""
     k = escalation(it.key) if it is not None else 0
     esc = stage.get("escalate") or []
-    return esc[k - 1] if 0 < k <= len(esc) and esc[k - 1] in routes.all_roles() else stage_role(stage)
+    return _run_as(esc[k - 1]) if 0 < k <= len(esc) and esc[k - 1] in named_roles() else stage_role(stage)
 
 
 def stage_model(stage: dict, it: "Item | None" = None):
@@ -1243,11 +1243,30 @@ def role_cant_run(role: str) -> str:
     return "" if m is not None and m.kind == "api" else routes.cant_run(role, mid, models.unlisted_why(mid), "", doc)
 
 
+def named_roles() -> tuple:
+    """The roles a stage's `role` and `escalate` may name: every role with a row, and the deep
+    workflows' (#1652) that follow another still."""
+    have = routes.all_roles()
+    return have + tuple(r for r in routes.WORKFLOW if r not in have)
+
+
+def _run_as(role: str) -> str:
+    """The role a stage or escalation naming ``role`` runs as: a deep workflow's still following
+    another runs as that one (routes.run_as, a user's card's legacy `role` key counted, #1652)."""
+    return routes.run_as(role, cards.legacy_role(role)) if role in routes.WORKFLOW else role
+
+
 def stage_role(stage: dict) -> str:
+    """The role whose model a stage's items run on: its `role` (a deep workflow's, the one it runs
+    as: routes.run_as), else its card's (cards.role_for, #1652: role <card> when it has a model of its
+    own, else the one it follows; the card's `role` key, gone from the shipped ones, is read only as
+    the migration of a user's card), else significant."""
     role = stage.get("role")
-    if not role and stage.get("card"):
+    if role:
+        role = _run_as(role)
+    elif stage.get("card"):
         try:
-            role = cards.load(stage["card"]).role
+            role = cards.role_for(cards.load(stage["card"]))
         except RuntimeError:
             role = None
     return role if role in routes.all_roles() else "significant"

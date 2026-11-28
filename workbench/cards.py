@@ -7,9 +7,16 @@ the writing role: a judge with no tools doesn't read the 5.8 KB coding handbook.
 body is appended to HANDBOOK under `## Your role`. Its `steps` go on the task's own wb-code agent
 entry (runner.rules_env), so the layer's denies still come last (#1290).
 
+A card is also a role (#1652, 2026-11-28, "one list of roles"): the shipped ones are routes.WORKFLOW's,
+listed in wb route and Settings, and a task of card X runs on role X's model (role_for): X's own
+row in routes.json, else the role X follows (routes.follow_of: WORKFLOW's, which took over the
+shipped cards' `role` key). The card stays the role's built-in definition: its instructions,
+tools, schema, skills, MCP servers and question budget.
+
 Frontmatter keys: `description`, `tools` (read, none or code; `readonly` is read), `schema` (a
 name in schema_path's places, or a file), `steps`, `skills`, `ask` (questions; 0 for reports),
-`role` (routes.all_roles: the built-ins or the user's own, #1625), `est` ({in, out, min}: one item's tokens and minutes, the run's estimate),
+`role` (no longer written, #1652: a user's card from before keeps it, read as the migration, the
+role it follows while it has no model of its own; routes.all_roles), `est` ({in, out, min}: one item's tokens and minutes, the run's estimate),
 `mcp` (#1463 P8: the user's MCP servers this role may use, of those commands.json gives the repo;
 missing: all of them, `[]`: none; a card narrows that allow-list, never widens it: `narrow_mcp`).
 `permissions` and `model` are dropped and said: a card never lifts a deny nor picks a model.
@@ -198,6 +205,32 @@ def load(name: str) -> Card:
                 ask=ask, role=role, est=dict(est), mcp=list(mcp) if mcp is not None else None,
                 body=body.strip() + "\n",
                 dropped=[k for k in front if k in DROPPED])
+
+
+def role_for(card: "Card") -> str:
+    """The role whose model a task of ``card`` runs on (#1652): role card.name when it has a model
+    of its own (a deep workflow's row, or a role of the user's own by that name), else the one it
+    follows: its legacy `role` key (a user's card from before #1652), else routes.WORKFLOW's,
+    else significant."""
+    return routes.run_as(card.name, card.role)
+
+
+def legacy_role(name: str) -> str | None:
+    """Card ``name``'s `role` key, which only a user's card from before #1652 has; None when it has
+    none or can't be read (load says why where it runs)."""
+    try:
+        return load(name).role
+    except RuntimeError:
+        return None
+
+
+def said_overridden(card: "Card") -> str:
+    """The line when the card's legacy `role` key no longer decides (#1652): its role has a model of
+    its own now, which its tasks run on; "" otherwise."""
+    if not card.role or card.role == card.name or role_for(card) != card.name:
+        return ""
+    return (f"note: card {card.name} names role {card.role} (from before roles held the cards' models): "
+            f"{card.name} has a model of its own now (wb route {card.name}), which its tasks run on")
 
 
 def narrow_mcp(card: "Card | None", allowed: list[str]) -> tuple[list[str], list[str]]:
