@@ -261,7 +261,7 @@ A flow you write (`--plan FILE`) and the role cards: `reference/deep.md`.
 | `--role significant` | new feature, multi-file change, refactor, non-obvious bug, design judgment, >~50 lines |
 | `--role trivial` | rename, string/config tweak, a test for existing code, small single-function change, boilerplate |
 | `--role writing` | prose: docs, a README, release notes, messages (it slices like significant) |
-| `--role <the user's own>` | a role the user added: `wb route` lists each role's *used for*; use it when the request names it or fits that (never one with no used for yet). It slices as significant unless you pass `--size trivial`, and its agent gets wb's base instructions, its specialty from its skills |
+| `--role <the user's own>` | a role the user added: `wb route` lists each role's *used for*; use it when the request names it or fits that (never one with no used for yet). It slices as significant unless you pass `--size trivial`, and its agent gets wb's base instructions, its specialty from its skills (one added with `--like writing` gets the writing role's) |
 
 Every role has a *used for* (the built-ins' above, until the user rewrites one) and Skills: Auto
 (you hand skills as below) or the user's own (`skills: only …`, or `none`): pass such a role no
