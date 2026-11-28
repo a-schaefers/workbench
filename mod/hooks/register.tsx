@@ -1205,6 +1205,8 @@ function routesValid(doc: unknown): doc is Row {
 // credited to it
 // `picks`: a role the orchestrator picks by its Used for or Skills (a user's own, a rewritten Used
 // for, Skills Mine: #1652), so the session's first context says the roles with no API model too
+// (and none of them is plain: a user's own role on the GPU's automatic model, with no day cap, was
+// said as nothing, "Roles (the user's, wb route): . ", #1652, 2026-11-28)
 type Routes = { said: string; api: boolean; cap: number | null; web?: boolean; stamp?: number; picks?: boolean }
 async function readRoutes($: any): Promise<Routes> {
   const text: string | undefined = await $.fs.read(await routesPath($)).catch(() => undefined)
@@ -1220,7 +1222,7 @@ async function readRoutes($: any): Promise<Routes> {
   const cap = typeof doc.day_usd === 'number' ? doc.day_usd : null
   const plain = cap === null && (doc.use ?? 'both') === 'both' && (doc.busy ?? 'wait') === 'wait' && rows.every(r => (r.via ?? 'gpu') === 'gpu' && (r.gpu ?? 'auto') === 'auto' &&
     !r.api && (r.thinking ?? 'off') === 'off' && (r.thinking_review ?? 'off') === 'off' && !r.fallback &&
-    !(r.custom !== true && r.about) && r.skills_mode !== 'mine' && !r.generator)
+    r.custom !== true && !r.about && r.skills_mode !== 'mine' && !r.generator)
   let newest = -Infinity, by = ''
   for (const r of rows) {
     for (const [ts, who] of [[r.ts, r.by], [r.gpu_ts, r.gpu_by]]) {

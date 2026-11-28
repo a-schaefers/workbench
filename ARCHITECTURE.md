@@ -6178,6 +6178,10 @@ matching a file's name anywhere, a trailing `/` everything under it) match a pat
 Cline's and OpenHands' path-scoped rules are (#1463); then words
 `[a-z][a-z0-9]{3,}` less `STOP`, crudely stemmed, against the skill's name (counted twice) and its
 trigger (the description to its first colon); suggested at `SUGGEST_MIN` = 3 shared words, top 3.
+The task's role's Used for (`routes.used_for`, `suggest`'s `used_for`) weighs in too (#1652): a word only
+it shares with a skill counts `USED_FOR_WEIGHT` = 0.5 of a spec's, toward the 3 and the rank, so it tips a
+near match (two spec words and two of the role's) but alone never reaches 3 short of six; a word the spec
+says too counts once, as the spec's. A Mine role gets no suggestions at all.
 One loaded only in other repos says where and on what stack (`cli._elsewhere`), so one project's
 knowledge doesn't spread unnoticed.
 
@@ -8783,7 +8787,8 @@ records (`by`/`ts`, `gpu_by`/`gpu_ts`) is `web`, the summary ends `(the user, on
 #1283). `prompt.context` adds the
 `workbench-routes` block (delegating, or a task open, as `wanted` reads) once any role has an API model, or one the
 orchestrator picks by its Used for or Skills (`readRoutes`' `picks`: a user's own role, a rewritten Used for, Skills
-Mine, #1652; a GPU pin alone adds none): `Roles (the user's, wb route): <summary>. Day cap $5. Pick each task's role
+Mine, a generator, #1652; a GPU pin alone adds none; none of these is the plain default, which says nothing: a
+user's own role on the GPU's automatic model with no cap once said an empty summary, 2026-11-28): `Roles (the user's, wb route): <summary>. Day cap $5. Pick each task's role
 (--role) by what it is used for; a role marked [skills: …] gets the user's own skills, so pass it no --skill (#1652).
 Never pass --model for an API model or change a role without the user's yes (the mod asks them in a dialog); recommend
 only.` (`ROUTES_RULE`; `No day cap yet.` without one).
@@ -9597,8 +9602,9 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       no turn. Which blocks a session should have is the kernel's `tellPlan` (its first-message
       answer, `blocksOf`): `mode` while its agent is `workbench` (Workbench mode is the agent),
       `notes` then too, `coding` (not `decide`), `workflows` (on) and `routes` (routes.json not the plain
-      default, GPU-only changes too, as the mod's `readRoutes`: `wb route`'s lines, read again when
-      routes.json changes, `routesPath`, `routesSaid`), `away` (`web-chat`, AWAY_NOTE in OpenCode's
+      default, GPU-only changes too, as the mod's `readRoutes`, and a role picked by its Used for or
+      Skills: a user's own, a rewritten Used for, Skills Mine, a generator, #1652: `wb route`'s lines,
+      each role's `used for:` and Skills, read again when routes.json changes, `routesPath`, `routesSaid`), `away` (`web-chat`, AWAY_NOTE in OpenCode's
       words: tell the user with the `workbench_chat_reply` tool) while `wb chat away` as the session
       says `away` (wb's `chat.away`: the web chat used last, within six hours or while the session
       has a task open; asked only when chat/away.json has a time, `Upkeep.away`), and `wakeOff`
@@ -9835,7 +9841,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   the real kernel: a Workbench session's entries are `tellPlan`'s blocks under the mod's names,
   each put once and `wb status` read once while nothing changes, a stale one of ours replaced and
   another plugin's untouched, none sent by the requests themselves; a switch away drops the mode's,
-  nothing open the rest; no roles block for the plain default, one for a GPU-only change; `web-chat` while `wb chat away`
+  nothing open the rest; no roles block for the plain default, one for a GPU-only change, and one, `wb route`'s
+  own words, for a user's role, a rewritten Used for, Skills Mine or a generator on the GPU's automatic model (#1652); `web-chat` while `wb chat away`
   says so (asked as the session, only with a time in chat/away.json, never for a session out of the mode with nothing
   open) and removed once back, before the turn of a prompt the user typed; `workbench-wake` with the `wake` option off, in the mode or with a task open; without the entries API the blocks
   in the session's own requests' system prompt; a task closing compacts at half of OpenCode's own
@@ -12335,7 +12342,7 @@ doc needs its own `!/` line).
 start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --model` stays refused), and
   `route-ok.json`'s `approval` (`cli._route_argv`) ↔ `routes.approved`; **a `wb route` or `wb start` flag** →
   `routeCalls` (`--m` is `--model`'s only prefix among wb start's flags; a new `--m…` flag there breaks that).
-  **`wb route --json`** and **`wb models --json`** → wire.d.ts's `RouteJson`/`ModelsJson` (the mod's `WbRoutes`/`WbModels`) and `rolesNow` (the day-cap line); `routes.BUSY`/`busy` → `routesValid`, `readRoutes`, `routesSummary`; a role's `fallback` (#1196) → `routesValid`, `readRoutes`' plain check and `routesSummary`.
+  **`wb route --json`** and **`wb models --json`** → wire.d.ts's `RouteJson`/`ModelsJson` (the mod's `WbRoutes`/`WbModels`) and `rolesNow` (the day-cap line); `routes.BUSY`/`busy` → `routesValid`, `readRoutes`, `routesSummary`; a role's `fallback` (#1196) → `routesValid`, `readRoutes`' plain check and `routesSummary`. **A routes.json key a role is picked by** (#1652: `custom`, `about`, `skills_mode`, `generator`) → `routes.summary`, the mod's `readRoutes`' plain check and `picks` and `routesSummary`, and the OpenCode plugin's `routesSaid` (upkeep.ts): a key none of the plain checks knows leaves that role's orchestrator told nothing.
 - **A fallback and `--image`** (#1196, #1199): `runner._fallback_move`'s `models.takes_images` check ↔
   `cli._images_fit` (wb start's): a task's pictures go only to a model that says it takes them; the
   move also sets `CURRENT["model"]`, which `runner.lane_ports` reads (#1197).

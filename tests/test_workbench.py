@@ -36597,6 +36597,46 @@ class SkillLearning(Base):
         for t in ("t-sug", "t-sug2", "t-sug0"):  # tearDown's rmtree raced a runner still writing (CI, 2026-11-17)
             wait_phase(t, {"review"})
 
+    def test_a_roles_used_for_tips_a_near_match_into_the_suggestions_but_never_suggests_a_skill_alone(self):
+        # #1652 (2026-11-28): suggest also weighs the role's Used for, each of its words half a spec's
+        from workbench import skills
+        run_wb("skill", "add", "sound-effects", "--from", str(self.draft(
+            "sound-effects", "Use when making short game sound effects or jingles.")), "-m", "a")
+        role = "Short sound effects for the game, under five seconds"
+        near = "Make a jump sound and a coin jingle for the player.\n"   # two words: sound, jingle
+        self.assertEqual(skills.suggest(near), [])
+        self.assertEqual(skills.suggest(near, used_for=role), ["sound-effects"])
+        # the Used for alone (short, sound, effect, game: 2.0 of SUGGEST_MIN) suggests nothing
+        self.assertEqual(skills.suggest("Fix the save file's checksum.\n", used_for=role), [])
+        # a word the spec says too counts once, at a spec's weight: 2 + 0.5 (effect), not 3.5
+        self.assertEqual(skills.suggest(near, used_for="sound jingle effects"), [])
+
+    def test_wb_start_weighs_the_task_roles_used_for_in_the_skills_it_names(self):
+        # #1652: cmd_start passes the role's Used for (here a built-in's, rewritten) to suggest
+        run_wb("skill", "add", "sound-effects", "--from", str(self.draft(
+            "sound-effects", "Use when making short game sound effects or jingles.")), "-m", "a")
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "roles": {"trivial": {
+            "about": "Short sound effects for the game, under five seconds"}}})
+        self.spec.write_text("Make a jump sound and a coin jingle for the player.\n")
+        out = self.start("t-sfx", "ok", "--queue", "--role", "trivial")
+        self.assertIn("library skills that may fit: sound-effects (wb skill hand t-sfx <name>)", out)
+        self.assertNotIn("may fit", self.start("t-sfx0", "ok", "--queue", "--role", "significant"))
+        for t in ("t-sfx", "t-sfx0"):
+            wait_phase(t, {"review"})
+
+    def test_a_skill_scoped_by_paths_is_matched_on_the_specs_paths_after_a_skill_matched_by_words(self):
+        # #1652 (2026-11-28): suggest's loop reused `named` for a skill's name words, so every skill
+        # after the first matched its `paths:` against those words, not the paths the spec names
+        from workbench import skills
+        run_wb("skill", "add", "aa-svg-charts", "--from", str(self.draft(
+            "aa-svg-charts", "Use when drawing charts or labels as SVG.")), "-m", "a")
+        write_skill(Path(self.tmp.name) / "drafts" / "zz-migrations", "zz-migrations",
+                    "Use when changing the schema.\npaths:\n  - \"db/migrations/*.sql\"")
+        run_wb("skill", "add", "zz-migrations", "--from", str(Path(self.tmp.name) / "drafts" / "zz-migrations"),
+               "-m", "scoped")
+        self.assertEqual(skills.suggest("Draw the totals as labels in an SVG chart, from db/migrations/0042_totals.sql.\n"),
+                         ["zz-migrations", "aa-svg-charts"])
+
 
 def plugin_repo(repo: Path):
     """A Git repository of this package as `opencode plugin add` fetches it: the root package.json

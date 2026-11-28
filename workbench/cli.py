@@ -2212,7 +2212,7 @@ def cmd_start(a):
         print("skills handed: " + ", ".join(handed) + (f" (the {role} role's own)" if mine else ""))
     elif mine:
         print(f"skills: none (the {role} role's Skills are the user's own, its list empty)")
-    elif fits := skills.suggest(spec_text):
+    elif fits := skills.suggest(spec_text, used_for=routes.used_for(role)):  # #1652: weighs the role's Used for
         use = skills.usage()
         print(f"library skills that may fit: {', '.join(_elsewhere(n, use.get(n), repo, stack) for n in fits)}"
               f" (wb skill hand {a.name} <name>)")

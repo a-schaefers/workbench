@@ -5853,6 +5853,27 @@ test('#1014: with no role on an API model the conversation gets no roles block',
   await clock.advance(1000)
 })
 
+test('#1652: a role of the user\'s own on the GPU\'s automatic model, with no day cap, is said in the roles block', async ($, on) => {
+  // 2026-11-28: it read as the plain default, so the block said "Roles (the user's, wb route): . "
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {
+    '/home/u/.config/workbench/routes.json': JSON.stringify({ roles: { sfx: { via: 'gpu', custom: true, label: 'Sound effects', about: 'short sound effects' } } }),
+  }
+  fakeTasks(on, files, [])
+  on('ui.toast', () => ({ value: undefined }))
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: 'no open tasks', stderr: '' } }))
+  on('prompt.context', (_: any, e: any) => ({ blocks: e.blocks }))
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.skill.prompt({ skill: 'workbench', text: 'x', frontmatter: {}, source: 'userSettings' })
+  await $.prompt.context({ blocks: [] })
+  const block = (await $.prompt.context({ blocks: [] })).blocks.find((b: any) => b.name === 'workbench-routes')
+  expect(block?.text).toStartWith('Roles (the user\'s, wb route): significant GPU (the router picks); trivial GPU (the router picks); ' +
+    'writing GPU (the router picks); sfx (the user\'s own, "Sound effects", used for: short sound effects) GPU (the router picks). No day cap yet. ')
+  await clock.advance(1000)
+})
+
 async function reloadedWith($: any, on: any, shape: string, value: Record<string, unknown>) {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {

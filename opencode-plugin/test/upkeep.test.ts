@@ -35,6 +35,7 @@ const task = (files: Record<string, string>, name: string, phase: string, sessio
 function entriesHost(list: { key: string; value: unknown }[] = []) {
   const calls: string[] = []
   const compacted: string[] = []
+  const values: Record<string, string> = {}   // each key's whole text, as last put
   const host = {
     options: {},
     session: {
@@ -42,7 +43,7 @@ function entriesHost(list: { key: string; value: unknown }[] = []) {
       compact: async ({ sessionID }: { sessionID: string }) => { compacted.push(sessionID) },
       instructions: { entry: {
         list: async () => ({ data: list }),
-        put: async ({ key, value }: { key: string; value: string }) => { calls.push(`put ${key}: ${value.split('\n')[0]}`) },
+        put: async ({ key, value }: { key: string; value: string }) => { calls.push(`put ${key}: ${value.split('\n')[0]}`); values[key] = value },
         remove: async ({ key }: { key: string }) => { calls.push(`remove ${key}`) },
       } },
     },
@@ -50,7 +51,7 @@ function entriesHost(list: { key: string; value: unknown }[] = []) {
     model: { list: async () => ({ data: [{ providerID: 'p', id: 'm', limit: { context: 100_000, output: 8_000 } },
       { providerID: 'p', id: 'm64', limit: { context: 65_536, output: 8_000 } }] }) },
   }
-  return { host: host as unknown as UpkeepHost, calls, compacted }
+  return { host: host as unknown as UpkeepHost, calls, compacted, values }
 }
 
 function rules(files: Record<string, string>) {
@@ -432,6 +433,22 @@ test("the roles block is said for any setup but the plain default, a GPU-only on
   const u = new Upkeep(core, host, w.io, HOME)
   await u.context({ sessionID: 's1', agent: 'workbench', system: [] })
   expect(calls.includes("put workbench-routes: Roles (the user's, `wb route`):")).toBe(true)
+})
+
+test("the roles block is said for a role picked by its Used for or Skills on the GPU's automatic model, as wb route says it (#1652)", async () => {
+  // 2026-11-28: a user's own role, a rewritten Used for, Skills Mine or a generator, all on the
+  // plain GPU default, read as plain, so the OpenCode driver was told no roles to pick from
+  for (const row of [{ custom: true, label: 'Sound effects', about: 'short sound effects' }, { custom: true, label: 'Sfx' },
+    { about: 'renames' }, { skills_mode: 'mine', skills: ['house-style'] }, { generator: 'image:sketch' }])
+    expect([row, routesSaid(JSON.stringify({ roles: { sfx: { via: 'gpu', ...row } } }))]).toEqual([row, true])
+  expect(routesSaid(JSON.stringify({ roles: { trivial: { skills_mode: 'auto' } } }))).toBe(false)
+  const said = 'sfx          GPU (the router picks)\n             used for: short sound effects'
+  const w = world({}, { route: said })
+  w.files['/h/.config/workbench/routes.json'] = JSON.stringify({ roles: { sfx: { via: 'gpu', custom: true, label: 'Sound effects', about: 'short sound effects' } } })
+  const { host, values } = entriesHost()
+  const u = new Upkeep(core, host, w.io, HOME)
+  await u.context({ sessionID: 's1', agent: 'workbench', system: [] })
+  expect(values['workbench-routes']?.startsWith("Roles (the user's, `wb route`):\n" + said + '\nPick each task\'s role (--role) by its "used for"')).toBe(true)
 })
 
 test("a session's open tasks are those wb start recorded for it, active or waiting on it, never a bench replay", () => {
