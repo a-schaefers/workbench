@@ -50426,11 +50426,12 @@ class RoleResolution(Base):
         self.assertIn('icons (the user\'s own, "Icons", used for: app icons) generator image sketch (wb image --role icons)',
                       routes.summary(routes.read()))
         self.assertIn("icons        generator: image engine sketch (wb image --role icons)", self.wb("route")[1])
-        # wb start points at wb image; wb image --role runs the role's engine
-        code, _, err = self.begin("t-icon", "--role", "icons")
-        self.assertEqual(code, 2)
-        self.assertIn('icons makes images with sketch, not code: wb image --role icons "<the brief>"', err)
-        self.assertFalse(store.Task("t-icon").dir.exists())
+        # wb start runs it as a detached task of its own (#1652, 2026-11-28: it was refused, exit 2,
+        # pointing at wb image); wb image --role still runs the role's engine for a quick try
+        code, out, err = self.begin("t-icon", "--role", "icons")
+        self.assertEqual(code, 0, err)
+        self.assertIn("started t-icon: icons makes 4 image(s) with image engine sketch", out)
+        self.assertEqual(store.Task("t-icon").spec["generator"], "image:sketch")
         from workbench import images
         ran = []
         with mock.patch.object(images, "generate", lambda prompt, out, **kw: ran.append(kw["name"]) or []):
@@ -50451,6 +50452,70 @@ class RoleResolution(Base):
         with self.assertRaises(routes.RoutesError) as e:
             routes.read()
         self.assertIn("trivial's generator is image:<engine> or audio:<engine>", str(e.exception))
+
+    def test_a_generator_roles_task_runs_detached_reaches_review_with_its_candidates_and_accept_pick_commits_one_1652(self):
+        # #1652 (2026-11-28): wb start --role on a role whose model is an image engine runs it as a
+        # task (it was refused, exit 2), no agent and no model; the chosen file lands as a commit
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_engine.py"
+        fake.write_text("import sys\nopen(sys.argv[1], 'wb').write(" + repr(IMAGE_PNG) + ")\n")
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": {"command": f"{sys.executable} {fake} {{out}}"}}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:sketch")
+        for argv, said in ((("--test", "true"), "--test is an agent's"), (("--candidates", "0"), "--candidates is 1 to")):
+            code, _, err = self.begin("t-nogen", "--role", "icons", *argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(said, err)
+        self.assertFalse(store.Task("t-nogen").dir.exists())
+        self.assertIn("--candidates is a generator role's", self.begin("t-nogen", "--candidates", "2")[2])
+        code, out, err = self.begin("t-gen", "--role", "icons", "--candidates", "2")
+        self.assertEqual(code, 0, err)
+        self.assertIn("started t-gen: icons makes 2 image(s) with image engine sketch", out)
+        task = store.Task("t-gen")
+        self.assertEqual({k: task.spec.get(k) for k in ("via", "generator", "n", "role", "checkout")},
+                         {"via": "generator", "generator": "image:sketch", "n": 2, "role": "icons", "checkout": "runner"})
+        for key in ("model", "opencode_model", "size", "stack"):  # nothing routes, slices or tunes it
+            self.assertNotIn(key, task.spec)
+        self.assertEqual(task.status["phase"], "queued")
+        self.assertRegex(self.wb("status", "t-gen")[1], r"t-gen +queued\?? +1 gen image sketch")
+        runner.drive(task)
+        st = store.Task("t-gen").status
+        self.assertEqual(st["phase"], "review", st.get("last"))
+        picks = cli.candidates_of(task)
+        self.assertEqual(len(picks), 2)
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]
+        self.assertEqual(notice["kind"], "review")
+        for p in picks:
+            self.assertIn(str(p), notice["text"])
+        self.assertIn("wb accept t-gen --pick <file>", notice["text"])
+        # refused before anything changes: no pick, not a candidate, a path out of the repo, an agent's verb
+        for argv, said in ((("-m", "x"), picks[0].name), (("--pick", "nope.png", "-m", "x"), "not one of t-gen's candidates"),
+                           (("--pick", picks[0].name, "--as", "../out.png", "-m", "x"), "a file's path inside the repo")):
+            code, _, err = self.wb("accept", "t-gen", *argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(said, err)
+        code, _, err = self.wb("feedback", "t-gen", "--text", "bigger")
+        self.assertEqual(code, 2)
+        self.assertIn("no agent", err)
+        code, out, err = self.wb("accept", "t-gen", "--pick", picks[1].name, "--as", "icons/app.png", "-m", "App icon")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(store.Task("t-gen").status["phase"], "accepted")
+        branch = task.spec["branch"]
+        shown = subprocess.run(["git", "-C", str(self.repo), "show", f"{branch}:icons/app.png"], capture_output=True)
+        self.assertEqual(shown.stdout, IMAGE_PNG)
+        body = subprocess.run(["git", "-C", str(self.repo), "log", "-1", "--format=%B", branch],
+                              capture_output=True, text=True).stdout
+        self.assertIn("Workbench-Generator: image:sketch", body)
+        self.assertNotIn("Co-authored-by", body)
+        # no row for the router, slices or tuning to learn from
+        self.assertFalse([r for r in store.results(trials=True, reports=True) if r.get("task") == "t-gen"])
+        # --pick on an agent's task is refused
+        self.assertEqual(self.begin("t-code")[0], 0)
+        store.Task("t-code").set_status(phase="review")
+        code, _, err = self.wb("accept", "t-code", "--pick", "x.png", "-m", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("--pick is a generator role's task's", err)
 
     def test_a_model_that_cant_turn_thinking_off_is_said_so_in_the_dialog_the_start_line_and_task_json(self):
         # #1237 (2026-11-24): an Anthropic adaptive model with no `none` runs on its bare id,
