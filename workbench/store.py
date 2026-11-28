@@ -1399,7 +1399,8 @@ class Task:
 # their copied dependencies, that _disk_room then counted against every new task (#376, the
 # audit of 1.6).
 SCRATCH_PREFIXES = (".verify-", ".base-", ".check-", ".submodule-", "wb-index-", "wb-merge-",
-                    ".wb-image-", ".wb-audio-")  # the last two in wb image's and audio's output (#589)
+                    ".wb-image-", ".wb-audio-", ".wb-video-")  # the last three in wb image's, audio's (#589)
+                    # and video's (#1652, 2026-11-28) output: a killed wb video left its partial clip
 SCRATCH_AGE = 3600
 
 

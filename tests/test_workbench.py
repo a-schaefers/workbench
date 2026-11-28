@@ -10840,6 +10840,19 @@ class Watch(Base):
             watched = {str(d.relative_to(home)) for d in [*w.dirs.values(), *w.polled]}
         self.assertEqual(watched, {".", "tasks"})
 
+    def test_wb_events_watches_no_image_audio_or_video_output_1652(self):
+        # the #1652 review, 2026-11-28: videos/ wasn't skipped, so a wb video's engine.log, growing
+        # for minutes, and its .wb-video-* scratch woke the mod at each write (#373's noise)
+        from workbench.watch import Watcher
+        home = store.home()
+        (home / "tasks").mkdir(parents=True, exist_ok=True)
+        for out in ("images/20261128-010203", "audio/20261128-010203",
+                    "videos/20261128-010203/.wb-video-1.x.y-z", "videos/20261128-010204"):
+            (home / out).mkdir(parents=True)
+        with Watcher(home, recursive=True, skip=cli.EVENT_SKIP) as w:  # polled without inotify (macOS)
+            watched = {str(d.relative_to(home)) for d in [*w.dirs.values(), *w.polled]}
+        self.assertEqual(watched, {".", "tasks"})
+
     def test_wb_events_watches_no_bench_clone_case_or_upload_no_link_out_and_survives_an_unreadable_directory(self):
         # #439: 1,209 of 1,211 watches were under bench/, a mode-000 directory there made wb
         # events exit 1 at every respawn, and a --sibling link took it into the sibling's tree
@@ -19268,6 +19281,14 @@ class Videos(Base):
             run_wb("video", "a fox", "--n", "1", "--seed", "2", "--out", str(tmp / "w"))
         self.assertEqual(sorted(p.name for p in (tmp / "w").iterdir()), ["a-fox-2.json", "a-fox-2.webm", "engine.log"])
 
+    def test_an_engine_whose_format_isnt_a_string_is_not_usable_never_a_traceback_1652(self):
+        # the #1652 review, 2026-11-28: "format": ["mp4"] raised TypeError in the membership test,
+        # out of wb video --list, wb scout and wb route (#596's kind)
+        for bad in (["mp4"], {"mp4": 1}, 4):
+            self.assertIn("not usable: format must be one of", videos.ready({"command": "true", "format": bad}))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"fake": {"command": "true", "format": ["mp4"]}}))
+        self.assertIn("not usable: format must be one of", run_wb("video", "--list"))
+
 
 class ImageInput(Base):
     """--image (#1199): Claude's chosen image goes to the agent through OpenCode's own `run -f`,
@@ -20931,23 +20952,25 @@ class Cleanup(Base):
         self.assertEqual(gitops.step_commit(task, 1, 1), tip)
         self.assertFalse((store.home() / "rules" / "t-merged").exists())
 
-    def test_gc_sweeps_what_a_killed_bench_add_image_or_audio_run_left(self):
+    def test_gc_sweeps_what_a_killed_bench_add_image_audio_or_video_run_left(self):
         # #589, the audit of 1.90: wb gc swept the home's top level only, so a bench add killed
         # at Claude's Bash limit left its clone and its half-made case, and a killed image or
-        # audio run its temp directory, for good
+        # audio run its temp directory, for good; a killed wb video its partial clip (#1652's
+        # review, 2026-11-28)
         home, gone = store.home(), 999999999
         dead = [home / "bench" / f".base-{gone}-a", home / "bench" / f".check-{gone}-b",
                 home / "bench" / "cases" / f".case.{gone}.tmp",
                 home / "images" / "20261120-010203" / f".wb-image-{gone}-c",
-                home / "audio" / "20261120-010203" / f".wb-audio-{gone}-d"]
+                home / "audio" / "20261120-010203" / f".wb-audio-{gone}-d",
+                home / "videos" / "20261120-010203" / f".wb-video-{gone}-f"]
         kept = [home / "bench" / f".base-{os.getpid()}-e",           # its maker alive
                 home / "bench" / "cases" / "case",                    # a case
                 home / "images" / "20261120-010203" / "fox"]          # not a scratch name
         for d in dead + kept:
             (d / "x").mkdir(parents=True)
             os.utime(d, (time.time() - 7200, time.time() - 7200))
-        self.assertIn("5 scratch dir(s)", run_wb("gc"))
-        self.assertEqual([d.exists() for d in dead + kept], [False] * 5 + [True] * 3)
+        self.assertIn("6 scratch dir(s)", run_wb("gc"))
+        self.assertEqual([d.exists() for d in dead + kept], [False] * 6 + [True] * 3)
 
     def test_a_half_made_start_frees_its_name_and_gc_clears_it_and_its_scratches(self):
         # #376 (the audit of 1.6): a wb start killed by Claude's Bash limit left tasks/<name>/

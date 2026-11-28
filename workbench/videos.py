@@ -54,7 +54,9 @@ def ready(e: dict) -> str:
     """'' when the engine can run, else why not."""
     if e.get("url") and not e.get("command"):
         return "not usable: a video engine is a command for now (no url engines yet)"
-    if "format" in e and e["format"] not in FORMATS:
+    # a hand-written list or object there raised TypeError in the membership test, a traceback out
+    # of wb video --list, wb scout and wb route (#596's kind; the #1652 review, 2026-11-28)
+    if "format" in e and not (isinstance(e["format"], str) and e["format"] in FORMATS):
         return f"not usable: format must be one of {', '.join(FORMATS)}"
     if "size" in e and not (isinstance(e["size"], str) and SIZE_RE.match(e["size"])):
         return "not usable: size must be WIDTHxHEIGHT, e.g. 1280x720"

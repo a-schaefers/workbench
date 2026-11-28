@@ -5858,10 +5858,10 @@ def _scratch_pid(name: str) -> str | None:
 
 def _scratch_homes() -> list[Path]:
     """Where scratch directories are made: the home; the bench's, its cases; and each default
-    output directory of wb image and wb audio (`.wb-image-`, `.wb-audio-`). A command killed at
-    Claude's Bash limit left them all (#589, the audit of 1.90)."""
+    output directory of wb image, wb audio and wb video (`.wb-image-`, `.wb-audio-`, `.wb-video-`:
+    #1652, 2026-11-28). A command killed at Claude's Bash limit left them all (#589, the audit of 1.90)."""
     home = store.home()
-    outs = [d for kind in ("images", "audio") if (home / kind).is_dir()
+    outs = [d for kind in ("images", "audio", "videos") if (home / kind).is_dir()
             for d in sorted((home / kind).iterdir()) if d.is_dir() and not d.is_symlink()]
     return [home, home / "bench", home / "bench" / "cases", *outs]
 
@@ -8118,6 +8118,7 @@ def _commit_link(d: Path, head: dict, index: dict, moved: bool, sign: bool = Tru
 # a thousand finished tasks were 4,000 inotify watches per Claude session, or a rescan of them
 # four times a second without inotify (the 2026-11-16 audit).
 EVENT_SKIP = ("tasks/*/worktree", "tasks/*/tree", "tasks/*/rounds", "rules", "imports", "images", "audio",
+              "videos",  # wb video's outputs: its engine.log grows for minutes, a wake each write (#1652, 2026-11-28)
               "archive", "chat/audio",  # chat/audio: the takes copied for the page (#397)  # clones (tree/: one nested for a sibling further up, #261), outputs
               # and the scratch clones and indexes (the base check, verify, shot, bench, a
               # submodule fill, a merge): one with a copied node_modules took a wb events from 2
