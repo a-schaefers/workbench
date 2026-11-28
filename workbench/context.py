@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import audio, chat, gitops, hardware, images, lane, models, ocplugin, privacy, routes, skills, store
+from . import audio, chat, gitops, hardware, images, lane, models, ocplugin, privacy, routes, skills, store, videos
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 HANDBOOK = PKG_ROOT / "agent" / "HANDBOOK.md"
@@ -1641,7 +1641,8 @@ def private_paths() -> set[str]:
     token from a lane, which would let an agent post to Claude as the user."""
     paths = [store.home(), Path.home() / ".config" / "workbench", commands_path(),
              chat.token_path(), chat.config_path(), models.overrides_path(), images.config_path(),
-             audio.config_path(), models.lease_dir(),  # a shared GPU lease too: flock on it wedges every account's (#393)
+             audio.config_path(), videos.config_path(),  # the engine files (videos.json: #1652)
+             models.lease_dir(),  # a shared GPU lease too: flock on it wedges every account's (#393)
              routes.path()]  # the roles, wherever WB_ROUTES puts them (#1014)
     whole = {"/", os.path.realpath(Path.home())}
     return {r for r in map(os.path.realpath, paths) if r not in whole}

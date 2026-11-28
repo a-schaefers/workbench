@@ -5818,7 +5818,7 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
   for (const bad of [{ roles: { trivail: {} } }, { roles: { trivial: { via: 'api' } } }, { day_usd: -1 },
     { roles: { tests: { custom: true, label: 'Tests', like: 'nope' } } },
     { roles: { tests: { custom: true, label: 'Tests', about: 'x', skills: ['Not A Name'] } } },
-    { roles: { trivial: { skills_mode: 'some' } } }, { roles: { trivial: { generator: 'video:x' } } }]) {
+    { roles: { trivial: { skills_mode: 'some' } } }, { roles: { trivial: { generator: 'midi:x' } } }]) {
     files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: {} })
     await clock.advance(31_000)
     expect(rows.at(-1)).toContain('The roles changed: significant GPU (the router picks)')
@@ -5826,6 +5826,10 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
     await clock.advance(31_000)
     expect([bad, rows.at(-1)]).toEqual([bad, expect.stringContaining('The roles changed: routes.json can\'t be read (wb route says why)')])
   }
+  // a video engine is a role's generator as an image or audio one is (#1652, 2026-11-28): read, never unreadable
+  files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: { trivial: { via: 'gpu', generator: 'video:motion' } } })
+  await clock.advance(31_000)
+  expect(rows.at(-1)).toContain('trivial generator video motion (wb video --role trivial)')
   // the OpenCode path's driver pin, even one that isn't an id, reads as wb reads it: the roles (#1316)
   files[at] = JSON.stringify({ v: 1, day_usd: 7, roles: {}, driver: 'not an id' })
   await clock.advance(31_000)
@@ -6009,6 +6013,10 @@ test('#1014: the mod\'s summary of the roles reads as routes.summary does', () =
   expect(routesSummary({ roles: { icons: { via: 'gpu', custom: true, label: 'Icons', about: 'app icons', generator: 'image:sketch' } } }))
     .toBe('significant GPU (the router picks); trivial GPU (the router picks); writing GPU (the router picks); ' +
       'icons (the user\'s own, "Icons", used for: app icons) generator image sketch (wb image --role icons)')
+  // video is one more generator kind (#1652, 2026-11-28): read as valid, said the same way
+  expect(routesSummary({ roles: { clips: { via: 'gpu', custom: true, label: 'Clips', about: 'trailers', generator: 'video:motion' } } }))
+    .toBe('significant GPU (the router picks); trivial GPU (the router picks); writing GPU (the router picks); ' +
+      'clips (the user\'s own, "Clips", used for: trailers) generator video motion (wb video --role clips)')
 })
 
 test('#1059: a role whose self-review alone thinks reads "thinking: review only", as routes.summary says it', () => {

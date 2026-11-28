@@ -1,0 +1,291 @@
+"""Local video generation, art-directed by Claude: one more generator kind beside images and audio.
+
+Claude writes the brief, `wb video` has a video model of the user's make a few candidates, and
+checks each one in the ways Claude can: its length and size against the ones asked for, measured by
+ffprobe when it is here, and a strip of frames across the clip (ffmpeg) that Claude looks at as it
+looks at an image. Motion and timing stay the user's to judge: Claude shortlists and asks the user
+to watch. The clip it keeps goes into the project, committed like any other change. Every clip gets
+a .json sidecar with its prompt, seed, length, size and engine, so it can be made again.
+
+Engines are described in ~/.config/workbench/videos.json (`$WB_VIDEOS`), name -> entry, shaped
+like images.json. Command engines only, to start (#1652, 2026-11-28: a video server's API is
+nothing like a standard yet):
+  {"command": "<argv template>"}   placeholders {prompt} {out} {seconds} {width} {height} {seed}
+plus optional "format" (the container the engine writes, which {out}'s suffix says: mp4, the
+default, webm, mov, mkv or gif), "seconds" (the default length, else 5), "size" (the default
+WIDTHxHEIGHT, else 1280x720), "label", "notes" (licence, what it is good at: shown to Claude),
+"timeout" (s, default 3600), "gpu" (false: not this machine's GPU). The first entry is the
+default, unless "default": "<engine name>" names another (`wb video --default NAME`). No model is
+named here: the user installs one and describes it.
+
+A generation on the GPU holds the GPU lock and first unloads the coding models, as `wb image` does
+(media.turns); a command engine exits when it's done, so its memory is free again.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from . import media, store
+
+PLACEHOLDERS = ("prompt", "out", "seconds", "width", "height", "seed")
+FORMATS = {"mp4": ".mp4", "webm": ".webm", "mov": ".mov", "mkv": ".mkv", "gif": ".gif", "avi": ".avi"}
+DEFAULT_SECONDS = 5
+DEFAULT_SIZE = (1280, 720)
+FRAMES = 4  # the frames in a clip's strip: its first, then evenly across it
+SIZE_RE = re.compile(r"^(\d+)x(\d+)$")
+
+
+def config_path() -> Path:
+    return Path(os.environ.get("WB_VIDEOS") or Path.home() / ".config/workbench/videos.json")
+
+
+def engines() -> dict[str, dict]:
+    return media.load(config_path())
+
+
+def ready(e: dict) -> str:
+    """'' when the engine can run, else why not."""
+    if e.get("url") and not e.get("command"):
+        return "not usable: a video engine is a command for now (no url engines yet)"
+    if "format" in e and e["format"] not in FORMATS:
+        return f"not usable: format must be one of {', '.join(FORMATS)}"
+    if "size" in e and not (isinstance(e["size"], str) and SIZE_RE.match(e["size"])):
+        return "not usable: size must be WIDTHxHEIGHT, e.g. 1280x720"
+    return media.ready(e, base=config_path().parent)
+
+
+def engine(name: str | None) -> tuple[str, dict]:
+    have = engines()
+    if not have:
+        raise KeyError(f"no video engine: describe one in {config_path()}")
+    if name is None:
+        name = default_name(have)
+    if name not in have:
+        raise KeyError(f"no video engine {name!r} (have: {', '.join(have)})")
+    return name, have[name]
+
+
+def default_name(have: dict[str, dict]) -> str | None:
+    """The engine `wb video` runs without --engine: videos.json's "default", else the first."""
+    named = media.named_default(config_path(), "default")
+    return named if named in have else next(iter(have), None)
+
+
+def set_default(name: str) -> str:
+    """`wb video --default NAME`: videos.json's "default", the line saying so."""
+    have = engines()
+    if name not in have:
+        raise KeyError(f"no video engine {name!r} (have: {', '.join(have)})" if have
+                       else f"no video engine: describe one in {config_path()}")
+    media.set_default(config_path(), "default", name)
+    return f"default video engine: {name}"
+
+
+def choices() -> dict:
+    """`wb models --json`'s media.video (Settings' Video engine row and a role's generator
+    choices, #1652): the default and each engine, with whether it needs this GPU."""
+    have = engines()
+    return {"default": default_name(have),
+            "engines": [{"name": k, "gpu": media.on_gpu(e)} for k, e in have.items()]}
+
+
+def lines() -> list[str]:
+    """Each engine for `wb video --list` and `wb scout`: whether it's ready, its notes."""
+    out, have = [], engines()
+    marked = media.named_default(config_path(), "default")
+    for name, e in have.items():
+        why = ready(e)
+        out.append(f"  {name}{' (default)' if name == marked else ''}{'' if media.on_gpu(e) else ' (off the GPU)'}: "
+                   f"{str(e.get('label') or e.get('command') or e.get('url') or '')[:60]}"
+                   f" · {'ready' if not why else why}"
+                   + (f"\n    {e['notes']}" if e.get("notes") else
+                      "\n    licence: not noted (check it, then put it in notes)"))
+    return out
+
+
+def size_of(e: dict, size: tuple[int, int] | None) -> tuple[int, int]:
+    if size:
+        return size
+    m = SIZE_RE.match(str(e.get("size") or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else DEFAULT_SIZE
+
+
+# --- what a file holds --------------------------------------------------------------------------
+
+def kind(path: Path) -> str | None:
+    """The container a file's first bytes say it is (a FORMATS key), or None: an engine that wrote
+    an HTML error page or a log is never published as a clip (images' #744, audio's #592)."""
+    with open(path, "rb") as f:
+        head = f.read(64)
+    if head[4:8] == b"ftyp":
+        return "mov" if head[8:12] == b"qt  " else "mp4"
+    if head.startswith(b"\x1aE\xdf\xa3"):
+        return "webm" if b"webm" in head else "mkv"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"AVI ":
+        return "avi"
+    return None
+
+
+def _exe(name: str) -> str | None:
+    """ffprobe or ffmpeg on PATH, or None: never required, each check said missing instead."""
+    return shutil.which(name)
+
+
+def _run(name: str, *args: str, timeout: int = 300) -> subprocess.CompletedProcess | None:
+    exe = _exe(name)
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, "-hide_banner", *args], capture_output=True, stdin=subprocess.DEVNULL,
+                              encoding="utf-8", errors="replace", timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _rate(text) -> float | None:
+    try:
+        num, _, den = str(text).partition("/")
+        v = float(num) / float(den or 1)
+    except (ValueError, ZeroDivisionError):
+        return None
+    return round(v, 3) if v > 0 else None
+
+
+def probe(path: Path) -> dict | None:
+    """What ffprobe measures of a clip: {duration, width, height, fps, frames, codec}, or
+    {"unreadable": why} when ffprobe can't read a video stream in it; None with no ffprobe."""
+    r = _run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height,avg_frame_rate,nb_frames,codec_name:format=duration", "-of", "json", str(path))
+    if r is None:
+        return None
+    try:
+        doc = json.loads(r.stdout or "{}")
+    except ValueError:
+        doc = {}
+    stream = (doc.get("streams") or [None])[0] if isinstance(doc, dict) else None
+    if r.returncode or not isinstance(stream, dict) or not stream.get("width"):
+        said = " ".join((r.stderr or "").split())[:200]
+        return {"unreadable": "ffprobe finds no video stream" + (f" ({said})" if said else "")}
+    found: dict = {"width": int(stream["width"]), "height": int(stream.get("height") or 0),
+                   "fps": _rate(stream.get("avg_frame_rate")), "codec": stream.get("codec_name")}
+    try:
+        found["duration"] = round(float((doc.get("format") or {}).get("duration")), 2)
+    except (TypeError, ValueError):
+        found["duration"] = None
+    try:
+        found["frames"] = int(stream.get("nb_frames"))
+    except (TypeError, ValueError):
+        pass
+    return found
+
+
+def strip(path: Path, png: Path, duration: float | None) -> bool:
+    """A picture of the clip for Claude to look at: FRAMES frames across it, side by side (the first
+    frame first), or the first frame alone when it is too short to say or the strip fails. False
+    with no ffmpeg."""
+    if duration and duration > 0.2:
+        r = _run("ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-vf",
+                 f"fps={FRAMES / duration:.6f},scale=320:-2,tile={FRAMES}x1", "-frames:v", "1", "-y", str(png))
+        if r is None:
+            return False
+        if r.returncode == 0 and png.is_file() and png.stat().st_size:
+            return True
+    r = _run("ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-vf", "scale=640:-2", "-frames:v", "1",
+             "-y", str(png))
+    return bool(r and r.returncode == 0 and png.is_file() and png.stat().st_size)
+
+
+def summary(found: dict, seconds: float, size: tuple[int, int]) -> str:
+    """One line of checks, for Claude."""
+    if found.get("measured") is None:
+        return "length and size unchecked: no ffprobe"
+    m = found["measured"]
+    bits = []
+    if m.get("duration") is not None:
+        d = m["duration"]
+        bits.append(f"{d:g} s" + (f" (asked {seconds:g}{', cut short' if d < 0.8 * seconds else ''})"
+                                  if abs(d - seconds) > 0.25 else ""))
+    else:
+        bits.append("length unknown")
+    bits.append(f"{m['width']}x{m['height']}" + ("" if (m["width"], m["height"]) == tuple(size)
+                                                   else f" (asked {size[0]}x{size[1]})"))
+    if m.get("fps"):
+        bits.append(f"{m['fps']:g} fps")
+    if m.get("frames"):
+        bits.append(f"{m['frames']} frames")
+    if m.get("codec"):
+        bits.append(m["codec"])
+    return " · ".join(bits)
+
+
+# --- generation ---------------------------------------------------------------------------------
+
+def _command(e: dict, values: dict, log: Path) -> None:
+    argv = media.fill(e["command"], {k: values[k] for k in PLACEHOLDERS})
+    with open(log, "a") as f:
+        r = media.run_group(argv, float(e.get("timeout", 3600)), stdin=subprocess.DEVNULL, stdout=f,
+                            stderr=subprocess.STDOUT)
+    if r.returncode or not Path(values["out"]).is_file():
+        tail = "\n".join(log.read_text(errors="replace").strip().splitlines()[-8:])
+        raise RuntimeError(f"the engine exited {r.returncode} without a video:\n{tail}")
+
+
+def generate(prompt: str, out_dir: Path, n: int = 2, seconds: float | None = None,
+             size: tuple[int, int] | None = None, seed: int | None = None, name: str | None = None,
+             say=print, wait: bool = False) -> list[Path]:
+    """Make n clips (seeds seed, seed+1, …); returns their paths, each with a .json sidecar and,
+    with ffmpeg here, a .png strip of its frames. While anything holds the GPU it refuses at once
+    (RuntimeError), unless ``wait``, as `wb image` does."""
+    name, e = engine(name)
+    if why := ready(e):
+        raise RuntimeError(f"video engine {name}: {why}")
+    seconds = float(seconds if seconds is not None else e.get("seconds") or DEFAULT_SECONDS)
+    size = size_of(e, size)
+    suffix = FORMATS[e.get("format") or "mp4"]
+    out_dir = Path(out_dir).resolve()  # absolute: an engine that changes directory (images' #751)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    seed = int(time.time()) % 1_000_000 if seed is None else seed
+    made = []
+    with media.turns("wb video", say, wait, e):
+        for i in range(n):
+            s = seed + i
+            stem = f"{media.slug(prompt, 'video')}-{s}"
+            # made in a directory of its own, then published under a name nothing has (#267)
+            with tempfile.TemporaryDirectory(prefix=store.scratch(".wb-video-"), dir=out_dir) as tmp:
+                fresh = Path(tmp) / f"{stem}{suffix}"
+                values = {"prompt": prompt, "out": fresh, "seconds": seconds, "width": size[0],
+                          "height": size[1], "seed": s}
+                t0 = time.time()
+                _command(e, values, out_dir / "engine.log")
+                secs = round(time.time() - t0, 1)
+                if fresh.is_symlink() or not fresh.is_file() or not fresh.stat().st_size:
+                    raise RuntimeError(f"video engine {name} wrote no video")
+                fmt = kind(fresh)
+                if not fmt:
+                    raise RuntimeError(f"video engine {name} wrote no video ({media.starts(fresh)})")
+                measured = probe(fresh)
+                if measured and "unreadable" in measured:  # nothing published, no sidecar
+                    raise RuntimeError(f"video engine {name} wrote an unreadable video ({measured['unreadable']})")
+                if FORMATS[fmt] != fresh.suffix:  # published under its real suffix (images' #744)
+                    fresh = fresh.rename(fresh.with_suffix(FORMATS[fmt]))
+                found = {"measured": measured}
+                drew = strip(fresh, fresh.with_suffix(".png"), (measured or {}).get("duration") or seconds)
+                store.write_json(fresh.with_suffix(".json"), {
+                    "prompt": prompt, "seed": s, "seconds": seconds, "width": size[0], "height": size[1],
+                    "engine": name, "secs": secs, "ts": store.now(), "format": fmt, **found})
+                out = media.free(out_dir, stem, fresh.suffix, (".png",))
+                media.publish(fresh, out, (".png",))
+            say(f"{out}  ({secs} s)\n  {summary(found, seconds, size)}"
+                + (f"\n  frames: {out.with_suffix('.png')}" if drew and out.with_suffix(".png").is_file()
+                   else "\n  frames: no ffmpeg to draw them" if not _exe("ffmpeg") else ""))
+            made.append(out)
+    return made

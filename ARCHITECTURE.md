@@ -5422,15 +5422,16 @@ only …` or `· skills: none` for Mine), which is the OpenCode plugin's roles n
 `[skills: only a, b]` or `[skills: none]` (Couplings).
 
 **A role whose model is a generator** (#1652, the owner, 2026-11-28: an image, sound effects, music or movie
-role "each on an API or local model"). `wb route <role> --generator image:<engine>|audio:<engine>` makes the
-role's model an engine of the user's in images.json or audio.json (`generator` on its row; `routes.generator_of`),
+role "each on an API or local model"). `wb route <role> --generator image:<engine>|audio:<engine>|video:<engine>`
+makes the role's model an engine of the user's in images.json, audio.json or videos.json (`generator` on its row,
+`routes.GENERATOR_KINDS`/`GENERATOR_RE`; `routes.generator_of`; video, one more kind, *Video*),
 checked where it is set (`cli._generator_why`: in its file, not audio's listener, `ready`; exit 3) and where it
 runs; `none` brings its chat model back, its GPU/API side kept unchanged meanwhile. Such a role makes files from a
-brief, no agent loop: `wb image --role <role>` and `wb audio --role <role>` run its engine (`cli._role_engine`:
+brief, no agent loop: `wb image --role <role>`, `wb audio --role <role>` and `wb video --role <role>` run its engine (`cli._role_engine`:
 exit 2 for a role with none, of the other kind, or beside another `--engine`), and `wb start --role <role>` is
 refused (exit 2) with that command, so the orchestrator agent art-directs its candidates as it does `wb image`'s
-and `wb audio`'s and commits the one it keeps. No dialog: the engine is the user's own, which `wb image` and `wb
-audio` run without one. `wb route` says `generator: <kind> engine <name> (wb <kind> --role <role>)` (with why, for
+and `wb audio`'s and commits the one it keeps (`<role> makes images|audio|video with <engine>`,
+`routes.MAKES`). No dialog: the engine is the user's own, which `wb image`, `wb audio` and `wb video` run without one. `wb route` says `generator: <kind> engine <name> (wb <kind> --role <role>)` (with why, for
 an engine that can't run), the summary and the mod's `routesSummary` `<role> (…) generator <kind> <engine> (wb
 <kind> --role <role>)` (Couplings), Settings' role card a `gen-<role>` row. Each role stores both sides and the
 selector between them, so flipping never loses the other side's model: `via` (`gpu` or `api`), `gpu`
@@ -6306,7 +6307,7 @@ shipped with a model (ComfyUI's custom nodes do).
   listener, for an engine named like the key, and with a prompt (that is `--engine`'s). No dialog:
   nothing spends, nothing leaves the machine. `--list` marks a default the file names (`sd
   (default) (off the GPU): …`, `s2 (speech, CPU, default): …`); without one it lists as before. `wb models --json`'s `media`
-  (`cli._media_json`, `images.choices`, `audio.choices`) feeds the web app's `media-*` rows (*The admin table (settings.py)*).
+  (`cli._media_json`, `images.choices`, `audio.choices`, `videos.choices`) feeds the web app's `media-*` rows (*The admin table (settings.py)*).
 - Ready (`ready`; `wb image --list`, `wb scout`): `media.problem` finds no bad type or URL (else
   "not usable: <why>", refused before the lease, #596, #748); the workflow is API-format JSON with
   `{prompt}`; the command is on PATH or a file, or the url answers a GET within 2 s, 401/403 saying
@@ -6445,6 +6446,40 @@ effect's hit came 0.8-1.45 s in (the skill says to trim the lead); ACE-Step peak
 - The sidecar: `{text, kind, seed, seconds, voice, lyrics, refs, engine, secs, ts, duration, peak_db,
   clipped, lead, tail, gaps, silent?, lufs?, transcript?, wer?, differences?, listener?,
   listen_error?, unreadable?}`. `--out` defaults to `$WB_HOME/audio/<YYYYmmdd-HHMMSS>/`.
+
+## Video
+
+Video is one more generator kind (#1652, the owner, 2026-11-28), made as images are (*Images*) and
+checked as audio is (*Audio*): Claude writes the brief, `wb video` (`workbench/videos.py`) makes two
+candidates, and each gets the checks Claude can read, its length and size against the ones asked
+(ffprobe) and a strip of its frames to look at (ffmpeg). Motion, timing and taste are the user's:
+Claude shortlists from the strips and asks the user to watch. Setup is optional, never unasked (the
+skill's `reference/video.md`); no model is named in the code.
+
+`~/.config/workbench/videos.json` (`$WB_VIDEOS`) maps engine names to entries, the first the default
+unless `"default"` names another (`wb video --default NAME`, `videos.set_default`, as images'). Command
+engines only, to start: `{"command": "<argv template>"}` with `{prompt}` `{out}` `{seconds}` `{width}`
+`{height}` `{seed}` (`videos.PLACEHOLDERS`, filled by `media.fill`, never a shell), plus `format` (the
+container `{out}`'s suffix asks for: `mp4`, the default, `webm`, `mov`, `mkv`, `gif` or `avi`, `videos.FORMATS`),
+`seconds` (else `videos.DEFAULT_SECONDS` 5), `size` (`WxH`, else `videos.DEFAULT_SIZE` 1280x720), `label`, `notes`
+(the licence), `timeout` (3600 s), `gpu` (false: beside the tasks). A `url` entry is listed "not usable" (no video
+server API is a standard yet).
+- Ready (`videos.ready`; `wb video --list`, `wb scout`'s *video engines*, `videos.lines`): `media.ready`
+  (the command on PATH or a file; `media.problem`'s types), a known `format`, a `size` of `WxH`.
+- `generate`: seeds seed…seed+n−1; the GPU as `wb image` (`media.turns`: refused while held, `--wait`
+  queues); each clip made in a fresh `.wb-video-*` in the (absolute) output directory, refused unless its
+  first bytes are a video container (`videos.kind`: `ftyp` mp4/mov, EBML webm/mkv, GIF, AVI; an HTML error
+  page is never published) and, with ffprobe here, ffprobe finds a video stream in it (`videos.probe`:
+  `{width, height, fps, codec, duration, frames}`, else refused as unreadable); published under its real
+  suffix with its sidecar `{prompt, seed, seconds, width, height (asked), engine, secs, ts, format,
+  measured}` (`measured` null with no ffprobe) and, with ffmpeg here, a `.png` strip of `videos.FRAMES` (4)
+  frames across it, the first first (`videos.strip`; the first frame alone for a clip too short to say),
+  as the first free `<slug>-<seed>.<ext>` (`media.free`, `media.publish`). Its line says `videos.summary`:
+  `2 s (asked 5, cut short) · 64x48 (asked 640x480) · 8 fps · 16 frames · h264`, or `length and size
+  unchecked: no ffprobe`, then `frames: <png>` (or `frames: no ffmpeg to draw them`). Neither tool is
+  required. `--out` defaults to `$WB_HOME/videos/<YYYYmmdd-HHMMSS>/`.
+- `wb models --json`'s `media.video` (`videos.choices`) feeds Settings' `media-video` row (two engines or
+  more) and every role's `gen-<role>` choices (`video:<name>`).
 
 ## Git, commits and projects
 
@@ -7994,8 +8029,8 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   chosen SKILL.md as text (up to `SKILL_UPLOAD_MAX` 64,000 characters) and the server writes it to
   `$WB_HOME/uploads/<role>-<hash>/SKILL.md` (`settings._uploaded`) → `wb route <role> --skill-from <that>`.
   `key_for` reads the three flags back (`DESCRIBE_FLAGS`), `current` reads them through `routes.used_for` and
-  `skills_of`. `gen-<role>` (`settings._gen_row`, once wb models --json's `media` lists an image or audio engine):
-  its chat model (`none`) or each engine, `image:<name>` and `audio:<name>` by kind → `wb route <role> --generator
+  `skills_of`. `gen-<role>` (`settings._gen_row`, once wb models --json's `media` lists an image, audio or video engine):
+  its chat model (`none`) or each engine, `image:<name>`, `audio:<name>` and `video:<name>` by kind → `wb route <role> --generator
   <value>`, on the card while set (the role row's `says` then names the engine), under More while not; an engine
   since taken out of its file is listed as `(gone)`.
 - *a role's card* (`significant`, `trivial`, `writing`, #1553: one role's settings were spread over three cards,
@@ -8035,8 +8070,8 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   keep the rest).
 - *gpu*: `size-<id>` for every discovered model
   (no six-row cap) → `wb model sizes <id> [size]`; `optimize`, an action (`start`) beside its
-  status line → `wb optimize start`; `media-image|speech|sfx|music`, each only with two or more
-  engines → `wb image|audio --default <name>`.
+  status line → `wb optimize start`; `media-image|speech|sfx|music|video`, each only with two or more
+  engines → `wb image|audio|video --default <name>` (`settings.MEDIA`; video #1652).
 - *api* (one `api-none` note, `NO_PROVIDER`, with no stored key and no role's API model; with
   `wb route --json`'s `catalog_error` set, `CATALOG_FAILED` naming it instead, #1342):
   `api-connected` (info; its `brief` today's spend too, `_spend_brief`, the API card's folded line).
@@ -10622,7 +10657,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb model rename <old id> <new id>` | | models.json `renamed_from` (#818); refused while the old id is configured, or for an API id. |
 | `wb model price <exact id>` | `--input X`, `--output Y`, `--cache-read Z`, `--cache-write W`, `--clear` | An API model's own prices per M (models.json `cost`, *Estimates or your prices*, #1135): its figures are plain, no `≈`, from the model's next task; `--clear` the catalog's again. Needs `--input` and `--output`; a cache price left out is the catalog's ratio to input, printed (`models.own_cache`, #1155); refused for an id not in the catalog, a plan, a free model, one `models.catalog_doc` can't carry, prices all 0 (free, outside the cap); another action's flag refused. |
 | `wb model sizes <id> [trivial] [significant]` | | The sizes it's routed; another action's flag refused (#602); an API id refused: `sizes are for GPU models; API models run by role`. |
-| `wb route add <name> --label TEXT --used-for TEXT [--like trivial\|significant\|writing]` / `wb route remove <name>` (the user's own roles, #1625: *Roles*; Used for required, `--like` no longer asked, #1652) / `wb route <role> --used-for TEXT \| --skills auto\|mine\|NAME[,NAME] \| --skill-from PATH \| --generator image:ENGINE\|audio:ENGINE\|none` (a role's Used for, Skills and generator, #1652: *Roles*) / `wb route [<role> gpu\|api\|<provider/model>] [<role> <choice>…]` (several roles, one change, #1024) / `wb route all gpu\|api\|both` (the Agents switch, `use`) / `wb route cap <usd>\|off` / `wb route busy wait\|api` (#1023) / `wb route <role> fallback <provider/model>\|gpu\|none` (#1196) / `wb route driver <provider/model>[#variant]\|session` (the OpenCode driver's pin, #1316: *The driver*; alone, it shows the pin, `--json` `{driver, runs?, why?}`, #1530; an API id from a model's call takes the dialog's yes; one OpenCode can't route exits 3) | `--gpu ID\|auto`, `--api ID`, `--thinking on\|off`, `--thinking-review on\|off` (the self-review alone thinks on API, #1059), `--day-usd N`, `--order NAME[,NAME]` (an OpenRouter role's backends, `privacy.parse_order`, #1021; without them the dialog says `via OpenRouter to its choice of backend`, #1322), `--json` (show: the roles, `busy`, `summary`, each API model's `api_status`, `spend_today`, `providers`, `catalog_error` (`models.hosted_error`, `""` when the last read worked, #1342); with `--dry-run`: `{change, gate, approval}`), `--dry-run` (the change line, nothing written, no approval needed), `--start ARGS` (with `--dry-run`: the dialog line for `wb start ARGS` on an API `--model`, the mod's; exit 3 with `API_NOT_YET` while `cli.API_RUNS` is off) | *Roles*. No role: shows them. A change prints `changed: <line>` (`unchanged: <summary>` for none); exit 3 for an API id not in the catalog, a GPU id, one with no key wb can hold, `api` with none kept, the first API role with no cap, an API fallback with no cap or one `routes._fallback_check` refuses, and under Claude Code a gated change the mod's dialog didn't approve (`route-ok.json`). A GPU pin, a `gpu` fallback and `none` need no dialog. |
+| `wb route add <name> --label TEXT --used-for TEXT [--like trivial\|significant\|writing]` / `wb route remove <name>` (the user's own roles, #1625: *Roles*; Used for required, `--like` no longer asked, #1652) / `wb route <role> --used-for TEXT \| --skills auto\|mine\|NAME[,NAME] \| --skill-from PATH \| --generator image:ENGINE\|audio:ENGINE\|video:ENGINE\|none` (a role's Used for, Skills and generator, #1652: *Roles*) / `wb route [<role> gpu\|api\|<provider/model>] [<role> <choice>…]` (several roles, one change, #1024) / `wb route all gpu\|api\|both` (the Agents switch, `use`) / `wb route cap <usd>\|off` / `wb route busy wait\|api` (#1023) / `wb route <role> fallback <provider/model>\|gpu\|none` (#1196) / `wb route driver <provider/model>[#variant]\|session` (the OpenCode driver's pin, #1316: *The driver*; alone, it shows the pin, `--json` `{driver, runs?, why?}`, #1530; an API id from a model's call takes the dialog's yes; one OpenCode can't route exits 3) | `--gpu ID\|auto`, `--api ID`, `--thinking on\|off`, `--thinking-review on\|off` (the self-review alone thinks on API, #1059), `--day-usd N`, `--order NAME[,NAME]` (an OpenRouter role's backends, `privacy.parse_order`, #1021; without them the dialog says `via OpenRouter to its choice of backend`, #1322), `--json` (show: the roles, `busy`, `summary`, each API model's `api_status`, `spend_today`, `providers`, `catalog_error` (`models.hosted_error`, `""` when the last read worked, #1342); with `--dry-run`: `{change, gate, approval}`), `--dry-run` (the change line, nothing written, no approval needed), `--start ARGS` (with `--dry-run`: the dialog line for `wb start ARGS` on an API `--model`, the mod's; exit 3 with `API_NOT_YET` while `cli.API_RUNS` is off) | *Roles*. No role: shows them. A change prints `changed: <line>` (`unchanged: <summary>` for none); exit 3 for an API id not in the catalog, a GPU id, one with no key wb can hold, `api` with none kept, the first API role with no cap, an API fallback with no cap or one `routes._fallback_check` refuses, and under Claude Code a gated change the mod's dialog didn't approve (`route-ok.json`). A GPU pin, a `gpu` fallback and `none` need no dialog. |
 | `wb scout` | `--done [--notes "…"]` (`--notes` alone refused, #602), `--due` (7 days), `--if-due` (#1334: when `cli.scout_offer_due`, `done_at` 7 days old and no `offered_at` since it fell due, prints `cli.SCOUT_OFFER` and writes `offered_at`, under `locks/scout.lock`; else `not due`, exit 1), `--watch "…"`, `--unwatch N` (1-based) | The weekly facts: `cli.gpu_line`, `cli.ollama_line`, `cli.server_lines` (`models.SERVER_COMMANDS`, `models.SERVER_PORTS`, `NEEDS_KEY`, `models.WSL_NAT`, `models.server_key`), `audio.coverage`, `cli.image_server_lines`; the API section (`cli.scout_api_lines`: roles, API records, spend, a count per provider, #1024). |
 | `wb skill list \| show <n> \| scan <n\|path>` | | The library, a skill's history, the scan. |
 | `wb skill add <n> --from <src> -m "…"` | `--source "<origin>, <license>"`, `--lesson ID…`, `--reviewed RULE…` (never `scan.UNREVIEWABLE`) | Check, scan, copy, commit. |
@@ -10654,6 +10689,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 |---|---|---|
 | `wb image "<prompt>"` | `--n` (4), `--size WxH` (1024x1024), `--seed`, `--ref <img>…`, `--out DIR`, `--engine`, `--role ROLE` (a role's image generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Images*; refuses while the GPU is held (`--wait` queues), an engine off this GPU (`"gpu": false`, another host) runs beside tasks; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets images.json's `"default"` (*The default engines*). |
 | `wb audio "<text>"` | `--kind speech\|sfx\|music`, `--n` (3), `--seconds S` (the entry's `seconds`, else `audio.DEFAULT_SECONDS`: 5 sfx, 30 music, 10 otherwise), `--voice NAME` (the entry's first of `voices`), `--ref <clip>…`, `--lyrics FILE\|-`, `--seed`, `--engine`, `--role ROLE` (a role's audio generator, #1652), `--out DIR`, `--no-check`, `--list`, `--default NAME`, `--wait` | *Audio*; `--n` below 1 refused before any lease (exit 2, #592); a clip that isn't audio fails it; GPU as `wb image`; an option the engine lacks is refused. `--default NAME` (no text) sets audio.json's `"default_<its kind>"`; never the listener (*The default engines*). |
+| `wb video "<prompt>"` | `--n` (2), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
 | `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back]` | `listen <clip>… [--text]`, `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once), `token list`, `token revoke <name>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
 | `wb try` | `--model <id>` (a GPU model's fragment will do; an API id never matches one), `--queue` (accepted, a no-op: the sample queues behind the GPU's holders as any start does, #1251, #1322), `--force` (passed to wb start: the sample waits for a model whose server isn't up yet, else exit 3 with wb start's can't-run refusal, whose `--force` advice wb try once rejected as an unknown argument, #1297) | A sample trial (#112): `workbench/try/project/` copied to `~/.local/share/workbench/try/<n>` (not the state dir, hidden from the lane, #164), started as `try-<n>` on `workbench/try/spec.md`, `--size trivial --trial` (so the trivial role's model, an API one when the user put it there, #1016) and `--no-sign`, set up by `wb init --no-sign` (a locked key failed it or hung it on a prompt, #1226), its test `sys.executable` (#530); Claude's hidden check `workbench/try/check.py <worktree>`; a refusal removes the copy (#161). An API `--model`: exit 3, `<id> is an API model: wb try runs on GPU models only`, before the copy (#1014). A sample on the trivial role's API model (task.json `via`/`role`, #1016) says so in wb start's model line (#1322: its own line went). |
 | `wb chat reply --turn-answer` | `--text`, `--to <id>` (again for more), `--if-owed` (the OpenCode plugin's: only the `--to` messages its session still owes, `chat.owed`; none: `not owed: the session replied`, exit 0; a post says `sent to the web chat: <ids>`; without `--turn-answer` and `--to`, exit 1) | The mod's: a turn's own answer for a web message it didn't reply to (*The web chat listener*, #1352): an `auto` row, cut to `chat.TURN_ANSWER_MAX` 4,000 characters (`chat.turn_answer`). The OpenCode plugin's the same, with `--if-owed` (*The web chat on OpenCode*). |
@@ -10794,6 +10830,7 @@ $WB_HOME (~/.local/state/workbench)
   imports/<slug>/                wb skill import's fetches, for Claude to read
   images/<YYYYmmdd-HHMMSS>/      wb image's candidates (unless --out), .json sidecars, engine.log
   audio/<YYYYmmdd-HHMMSS>/       wb audio's clips: .wav, .json sidecar, .png spectrogram, engine.log
+  videos/<YYYYmmdd-HHMMSS>/      wb video's clips (#1652): .mp4 (or the container's own suffix), .json sidecar, .png frames strip, engine.log
   chat/                          messages.jsonl receipts.jsonl open.json listener.json (listener.lock: wb chat listener's, #1319) claims.json switch.json ({on, v})
                                  serve.pid ({pid, port, start}: chat.ensure waits on it; `{port}` alone after `wb chat off`) ensure.lock serve.log port.json ({port, pid, start})
                                  away.json ({at, by}; 0 once the user types in the terminal) page.json ({at})
@@ -10864,10 +10901,11 @@ $WB_HOME (~/.local/state/workbench)
 ~/.cache/workbench/kernel/<pin>/ ($XDG_CACHE_HOME/workbench/kernel when absolute; kernel.py --into DIR instead) scripts/kernel.py's toolchain, for a
                                  kernel change only (*The kernel*): purs-<v>/purs, esbuild-<v>/esbuild, packages/<name>-<v>.tar.gz; <pin> a
                                  digest of kernel/toolchain.json and spago.lock, each file checked again every run; beside it spago-<v>/ and spago-home/, relock's
-~/.config/workbench/             writes to models.json, commands.json, savings.json, routes.json, images.json, audio.json, OpenCode's config (models.own_config): store.edit_config
+~/.config/workbench/             writes to models.json, commands.json, savings.json, routes.json, images.json, audio.json, videos.json, OpenCode's config (models.own_config): store.edit_config
   models.json ($WB_MODELS)       what OpenCode can't say about each model or provider
   images.json ($WB_IMAGES)  audio.json ($WB_AUDIO)   image engines; audio engines (speech, sfx, music, a listener);
                                  top-level strings "default" (images), "default_speech|sfx|music" (audio): the default engines (#1047)
+  videos.json ($WB_VIDEOS)       video engines (#1652, *Video*): command entries, "format", "seconds", "size"; top-level "default"
   commands.json ($WB_COMMANDS)   {"allow": [patterns], "paths": [dirs], "env": [names]} (lists of strings, or refused: context.commands_conf),
                                  "ports": [N] (TCP ports every lane lets connect, wb allow --port --always; port numbers or refused, #1197),
                                  "mcp": [server names] (the user's OpenCode MCP servers every agent gets; the user's line only, #1202),
@@ -10900,7 +10938,7 @@ $WB_HOME (~/.local/state/workbench)
                                  thinking setting, routes.with_thinks on every change; said only while "api" is that id, #1263), "fallback": "<exact API id>"|"gpu"
                                  (wb route <role> fallback, #1196; missing: none), "about": a built-in's rewritten Used for (missing: routes.USED_FOR's, #1652),
                                  "skills_mode": "mine" (missing: auto, #1652), "skills": [library skill name…] (the role's own, Mine's),
-                                 "generator": "image:<engine>"|"audio:<engine>" (its model an engine of images.json/audio.json, #1652; missing: its chat model)}}, "driver": "<provider/model>[#variant]" (the OpenCode
+                                 "generator": "image:<engine>"|"audio:<engine>"|"video:<engine>" (its model an engine of images.json/audio.json/videos.json, #1652; missing: its chat model)}}, "driver": "<provider/model>[#variant]" (the OpenCode
                                  driver's standing pin, wb route driver, #1316; missing or "session": each session's own)}; a missing role is the GPU's
                                  default; wb route writes it (store.edit_config), the mod reads it (readRoutes); its "day_usd" is the API day
                                  cap the meter keeps (*Spend*, #1019)
@@ -10954,7 +10992,7 @@ configured but a copy that holds a credential (*Setting the worktree up*). `mcp`
 fixed in task.json at `wb start` (*The user's MCP servers stay out*).
 
 **Store primitives** (`workbench/store.py`). `home()` is `$WB_HOME`, else `~/.local/state/workbench`. `PATH_VARS`
-(`WB_HOME`, `WB_MODELS`, `WB_SKILLS`, `WB_IMAGES`, `WB_AUDIO`, `WB_COMMANDS`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG`,
+(`WB_HOME`, `WB_MODELS`, `WB_SKILLS`, `WB_IMAGES`, `WB_AUDIO`, `WB_VIDEOS`, `WB_COMMANDS`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG`,
 `WB_OPENCODE_CONFIG`, `WB_SAVINGS`, `WB_GPU_DIR`, `WB_SOURCE`, `WB_ROUTES`, `WB_AGENTS_MD`, `WB_FLOWS`, `WB_ROLES`, and the user's `OPENCODE_CONFIG`, `CLAUDE_CONFIG_DIR`,
 `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`) take `~` and relative paths: `absolute_env()`, first in
 `cli.main` and the runner, makes them absolute against wb's cwd (not resolved), so every child sees one place (a
@@ -12362,7 +12400,11 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   (`REVIEW_ONLY`), `routesSummary`, `routesValid` and `readRoutes`' all-default check; a role's **`about`**,
   **`skills_mode`** and **`skills`** (#1652) → `routes.summary`, `routesSummary` (`used for: …`, `[skills: …]`),
   `routesValid` (`described`), `readRoutes`' all-default check and `picks`, and wire.d.ts's `RouteJson`; a role's
-  **`generator`** (#1652) → the same five, the summary's `generator <kind> <engine> (wb <kind> --role <role>)`.
+  **`generator`** (#1652) → the same five, the summary's `generator <kind> <engine> (wb <kind> --role <role>)`;
+  **a generator kind** (`routes.GENERATOR_KINDS`, video since 2026-11-28) → `GENERATOR_RE`, `cli._generator_why`'s
+  engine file, `routes.MAKES`, `routesValid`'s regex, `settings._gen_row`'s stops and `settings.MEDIA`,
+  `cli._media_json`, wire.d.ts's `RouteJson.generator` and `ModelsJson.media`, and `context.private_paths`
+  (its engine file stays out of every lane).
 - **A `$.state` atom's type** → its tag (`tasks-12`, `live-1`, `chat-5`, `sessions-1`, `pane-2`, `said-3`,
   `splash-1`).
 - **`wb chat url --json`** (`chat.ensure`'s states and keys, #1283) → wire.d.ts's `ChatLink` (the mod's `WbChat.link`), `LINK_STATES`, `linkOf`,
