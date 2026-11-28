@@ -1187,7 +1187,9 @@ function routesValid(doc: unknown): doc is Row {
   const described = (row: any) => (row.about == null || typeof row.about === 'string') &&
     (row.skills == null || (Array.isArray(row.skills) && row.skills.every((n: unknown) => typeof n === 'string' && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(n)))) &&
     [undefined, 'auto', 'mine'].includes(row.skills_mode) &&
-    (row.generator == null || (typeof row.generator === 'string' && /^(image|audio):[^\s:]+$/.test(row.generator)))
+    (row.generator == null || (typeof row.generator === 'string' && /^(image|audio):[^\s:]+$/.test(row.generator))) &&
+    // a role's handbook (#1652, 2026-11-28: writing's, pinned in a #1625 like's place): routes.HANDBOOKS
+    (row.handbook == null || row.handbook === 'writing')
   return Object.entries(d.roles as Row).every(([r, row]: [string, any]) => ((ROLES as readonly string[]).includes(r) || own(r, row)) &&
     row && typeof row === 'object' && described(row) && [undefined, 'gpu', 'api'].includes(row.via) &&
     [undefined, 'off', 'on'].includes(row.thinking) && [undefined, 'off', 'on'].includes(row.thinking_review) &&

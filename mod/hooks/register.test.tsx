@@ -5808,7 +5808,9 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
   // JSON that wb's normalize refuses reads the same (routesValid), never as ordinary roles
   // a role of the user's own reads (#1625); one without wb route add's shape is a typo, refused
   // (#1652: a like from #1625 is still read, and said no more; its Used for is)
-  files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: { tests: { via: 'gpu', custom: true, label: 'Tests', like: 'trivial', about: 'the test suite' } } })
+  // #1652: a role's handbook (writing's, which wb route add --like writing now writes) reads too
+  files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: { tests: { via: 'gpu', custom: true, label: 'Tests', like: 'trivial', about: 'the test suite' },
+    'docs-fr': { custom: true, label: 'French docs', about: 'translations', handbook: 'writing' } } })
   await clock.advance(31_000)
   expect(rows.at(-1)).toContain('tests (the user\'s own, "Tests", used for: the test suite) GPU (the router picks)')
   // #1652: no role has an API model, yet a fresh conversation's first block says the roles, as the
@@ -5818,7 +5820,8 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
   for (const bad of [{ roles: { trivail: {} } }, { roles: { trivial: { via: 'api' } } }, { day_usd: -1 },
     { roles: { tests: { custom: true, label: 'Tests', like: 'nope' } } },
     { roles: { tests: { custom: true, label: 'Tests', about: 'x', skills: ['Not A Name'] } } },
-    { roles: { trivial: { skills_mode: 'some' } } }, { roles: { trivial: { generator: 'video:x' } } }]) {
+    { roles: { trivial: { skills_mode: 'some' } } }, { roles: { trivial: { generator: 'video:x' } } },
+    { roles: { trivial: { handbook: 'music' } } }]) {
     files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: {} })
     await clock.advance(31_000)
     expect(rows.at(-1)).toContain('The roles changed: significant GPU (the router picks)')

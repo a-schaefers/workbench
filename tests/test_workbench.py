@@ -50288,9 +50288,11 @@ class RoleResolution(Base):
         self.assertEqual(code, 0, err)
         self.assertIn("docs-fr: added, French docs, used for French translations of the docs, on the GPU", out)
         row = routes.read()["roles"]["docs-fr"]
-        self.assertEqual({k: row[k] for k in ("custom", "label", "like", "about", "via", "gpu")},
-                         {"custom": True, "label": "French docs", "like": "writing",
+        # #1652: --like writing is taken this release as writing's handbook pinned, no like written
+        self.assertEqual({k: row[k] for k in ("custom", "label", "handbook", "about", "via", "gpu")},
+                         {"custom": True, "label": "French docs", "handbook": "writing",
                           "about": "French translations of the docs", "via": "gpu", "gpu": routes.AUTO})
+        self.assertNotIn("like", row)
         self.assertEqual(routes.roles_of(routes.read()), (*routes.ROLES, "docs-fr"))
         self.assertIn('docs-fr (the user\'s own, "French docs", used for: French translations of the docs) GPU',
                       routes.summary(routes.read()))
@@ -50302,18 +50304,19 @@ class RoleResolution(Base):
             code, _, err = self.wb("route", "add", *argv)
             self.assertEqual(code, 3, argv)
             self.assertIn(said, err)
-        # routed and started as a built-in is, working as its like: the writing prompt and handbook
+        # routed and started as a built-in is, on its pinned handbook: the writing prompt and handbook
         self.set_role("docs-fr", "deepseek/deepseek-flash", "--day-usd", "5")
         self.assertEqual(routes.read()["roles"]["docs-fr"]["via"], "api")
         code, out, err = self.begin("t-fr", "--role", "docs-fr")
         self.assertEqual(code, 0, err)
         sp = store.Task("t-fr").spec
-        self.assertEqual((sp["role"], sp["like"], sp["via"], sp["size"]), ("docs-fr", "writing", "api", "significant"))
+        self.assertEqual((sp["role"], sp["handbook"], sp["via"], sp["size"]), ("docs-fr", "writing", "api", "significant"))
+        self.assertNotIn("like", sp)
         self.assertEqual(cli.protocol_for(sp), cli.WRITING_PROTOCOL)
         self.assertEqual(context.handbook_for(store.Task("t-fr")), context.WRITING)
         from workbench import tuning
         # its results its own record, never writing's (#1652)
-        self.assertEqual(tuning.work({"role": "docs-fr", "like": "writing", "size": "significant"}), "docs-fr")
+        self.assertEqual(tuning.work({"role": "docs-fr", "handbook": "writing", "size": "significant"}), "docs-fr")
         self.assertEqual(self.begin("t-no", "--role", "nope")[0], 2)
         # removed whole; a built-in never
         code, out, err = self.wb("route", "remove", "docs-fr")
@@ -50343,7 +50346,7 @@ class RoleResolution(Base):
         row = routes.read()["roles"]["sfx"]
         self.assertNotIn("like", row)                       # never written now
         self.assertEqual((row["about"], routes.used_for("sfx")), ("game sound effects", "game sound effects"))
-        self.assertEqual(routes.kind_of("sfx"), "significant")   # no like: significant coding's defaults
+        self.assertIsNone(routes.handbook_of("sfx"))        # no like: wb's base handbook (#1652)
         code, out, err = self.begin("t-sfx", "--role", "sfx")
         self.assertEqual(code, 0, err)
         self.assertEqual(store.Task("t-sfx").spec["role"], "sfx")
@@ -50356,10 +50359,71 @@ class RoleResolution(Base):
         # a role from #1625 with a like and no about is kept and runs, and said as not to be picked
         self.routes.write_text(json.dumps({"roles": {"old": {"via": "gpu", "custom": True, "label": "Old",
                                                               "like": "writing"}}}))
-        self.assertEqual(routes.kind_of("old"), "writing")
+        self.assertEqual(routes.handbook_of("old"), "writing")   # its like writing: writing's handbook pinned
         self.assertIn("no Used for yet: don't pick it", routes.summary(routes.read()))
         code, out, _ = self.wb("route")
         self.assertIn("used for: nothing yet", out)
+
+    def test_a_users_role_gets_the_base_handbook_and_protocol_a_significant_size_and_tunings_self_review_1652(self):
+        # #1652 (the owner, 2026-11-28): Works as decided a role's prompt, handbook, size and
+        # self-review by a built-in's name, so a "Music generator" had to pretend to be coding or
+        # writing. Every role now gets wb's base ones, its specialty from its skills
+        self.set_role("add", "music", "--label", "Music generator", "--used-for", "game music loops")
+        code, out, err = self.begin("t-music", "--role", "music")
+        self.assertEqual(code, 0, err)
+        sp = store.Task("t-music").spec
+        self.assertEqual((sp["role"], sp["size"]), ("music", "significant"))
+        self.assertIsNone(sp["self_review"])                            # the tuning's pick
+        for key in ("handbook", "like"):
+            self.assertNotIn(key, sp)
+        self.assertEqual(context.handbook_for(store.Task("t-music")), context.HANDBOOK)
+        self.assertEqual(cli.protocol_for(sp), cli.PROTOCOL)
+        self.assertNotIn(cli.WRITING_PROTOCOL.splitlines()[-4], store.Task("t-music").round_dir(1)
+                         .joinpath("prompt.md").read_text())
+        # #1625's like trivial means nothing now: its size is significant too, its handbook the base one
+        self.routes.write_text(json.dumps({"roles": {"tests": {"via": "gpu", "custom": True, "label": "Tests",
+                                                                "about": "the test suite", "like": "trivial"}}}))
+        self.assertEqual(routes.role_and_size("tests", None), ("tests", "significant"))
+        self.assertIsNone(routes.handbook_of("tests"))
+        self.assertNotIn("like", routes.read()["roles"]["tests"])        # never written back
+        # the built-ins keep theirs: trivial's size, writing's handbook as data (routes.HANDBOOK_OF)
+        self.assertEqual(routes.role_and_size("trivial", None), ("trivial", "trivial"))
+        self.assertEqual((routes.handbook_of("writing"), routes.handbook_of("significant")), ("writing", None))
+
+    def test_a_role_with_like_writing_from_1625_still_gets_writings_handbook_protocol_and_no_self_review_1652(self):
+        # #1652's migration: a role made with like writing behaves as before, writing's handbook
+        # pinned (routes.normalize), and a task.json from before then (`like`, no `handbook`) too
+        self.routes.write_text(json.dumps({"roles": {"docs-fr": {"via": "gpu", "custom": True, "label": "French docs",
+                                                                  "about": "translations", "like": "writing"}}}))
+        row = routes.read()["roles"]["docs-fr"]
+        self.assertEqual((row.get("handbook"), "like" in row), ("writing", False))
+        code, out, err = self.begin("t-fr", "--role", "docs-fr")
+        self.assertEqual(code, 0, err)
+        task = store.Task("t-fr")
+        self.assertEqual((task.spec["handbook"], task.spec["size"], task.spec["self_review"]),
+                         ("writing", "significant", False))
+        self.assertEqual(context.handbook_for(task), context.WRITING)
+        self.assertEqual(cli.protocol_for(task.spec), cli.WRITING_PROTOCOL)
+        self.assertIn(cli.WRITING_PROTOCOL.splitlines()[-4], task.round_dir(1).joinpath("prompt.md").read_text())
+        self.assertIs(cli.self_review(True, "writing"), True)          # asked: on
+        # the built-in writing role the same, by its data
+        code, out, err = self.begin("t-w", "--role", "writing")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((store.Task("t-w").spec["handbook"], store.Task("t-w").spec["self_review"]), ("writing", False))
+        # a task.json or results row from before #1652, by its role or like
+        for old in ({"role": "docs-fr", "like": "writing"}, {"role": "writing"}):
+            self.assertEqual(routes.handbook_in(old), "writing")
+            self.assertEqual(cli.protocol_for(old), cli.WRITING_PROTOCOL)
+        self.assertIsNone(routes.handbook_in({"role": "docs-fr", "like": "trivial"}))
+        from workbench import tuning
+        row = {"tuned": {"self_review": 1}, "self_review_due": True}
+        self.assertFalse(tuning.acted("self_review", {**row, "role": "docs-fr", "handbook": "writing"}))
+        self.assertTrue(tuning.acted("self_review", {**row, "role": "music"}))
+        # a hand edit's unknown handbook is refused by name, as any bad value
+        self.routes.write_text(json.dumps({"roles": {"trivial": {"handbook": "music"}}}))
+        with self.assertRaises(routes.RoutesError) as e:
+            routes.read()
+        self.assertIn("trivial's handbook is 'music'", str(e.exception))
 
     def test_a_role_with_the_users_own_skills_gets_exactly_those_and_no_handed_skill_1652(self):
         # #1652: "select if they receive skills from the orchestrator automatically or use a skill i
