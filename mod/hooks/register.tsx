@@ -437,8 +437,13 @@ const HEADLINE: Record<string, string> = {
 // A question's notice opens `Q: ` or `PERMISSION to ` (ask_mcp.notice: an API); only a permission
 // request gets the `wb allow` paragraph, which every question once carried (#1322)
 const PERMISSION = 'PERMISSION to '
+const PICK_NEXT = (n: string) => `Look at each candidate the notice names (each image; each clip's check line and ` +
+  `spectrogram, and the user's ear for music or a voice), then \`wb accept ${n} --pick <file> --as <repo path> -m "…"\` ` +
+  `commits the one you keep; none fits: \`wb discard ${n}\`, and a new start with a better brief.`
 const NEXT: Record<string, (n: string, id?: string, text?: string) => string> = {
-  review: n => `Review it as /workbench says, from the diff above (\`wb diff ${n}\` when it was too ` +
+  // a generator role's task (#1652): no diff, no agent; its notice names the candidates and
+  // `wb accept <n> --pick`, which accept without --pick and wb feedback refuse (the review, 2026-11-28)
+  review: (n, _id, text) => text?.includes(`wb accept ${n} --pick `) ? PICK_NEXT(n) : `Review it as /workbench says, from the diff above (\`wb diff ${n}\` when it was too ` +
     `big to include), then \`wb accept ${n} -m "…"\` or \`wb feedback ${n} --message <file>\`.`,
   question: (n, id, text) => `Answer with \`wb answer ${n}${id ? ` --id ${id}` : ''} --text "…"\`; it is blocked until then.` +
     (text?.startsWith(PERMISSION) ? ` A PERMISSION request (a refused command, directory or port): the \`wb allow ${n}\` it ` +
@@ -991,6 +996,11 @@ async function sendRefusal($: any, e: Row): Promise<string> {
 const ROUTE_OK = 'route-ok.json'
 const ROUTE_ALLOW = 'Allow'
 const ROLES = ['significant', 'trivial', 'writing'] as const
+// the deep workflows' roles (routes.WORKFLOW_LABELS, #1652), in its order: a row once one has a
+// model of its own (a following one has none), never `custom` (a user's role of the name stays theirs)
+const WORKFLOW: Record<string, string> = { find: 'Finder', verify: 'Verifier', judge: 'Judge', fix: 'Fixer',
+  review: 'Reviewer', build: 'Builder', choose: 'Chooser', critic: 'Critic' }
+const isFlow = (r: string) => Object.keys(WORKFLOW).includes(r)
 const NOT_CHANGED = 'workbench: not changed: the user did not approve it in the dialog. Tell them it was not ' +
   'changed; ask again only if they ask for it.'
 const ROUTE_OWN = 'workbench: not changed: run wb route (or wb start --model) as a command of its own, one ' +
@@ -1133,14 +1143,16 @@ export function thinkingSaid(row: Row): string {
 // The roles in one line, as routes.summary says it (Couplings: the two read alike)
 export function routesSummary(doc: Row): string {
   const rows = (doc.roles ?? {}) as Record<string, Row>
-  // the built-ins, then the user's own in the file's order (#1625: routes.roles_of)
-  const names = [...ROLES, ...Object.keys(rows).filter(r => !(ROLES as readonly string[]).includes(r) && rows[r]?.custom === true)]
+  // the built-ins, the deep workflows' with a row (#1652), then the user's own in the file's order (#1625: routes.roles_of)
+  const flows = Object.keys(WORKFLOW).filter(r => rows[r] && typeof rows[r] === 'object' && rows[r].custom !== true)
+  const names = [...ROLES, ...flows, ...Object.keys(rows).filter(r => !(ROLES as readonly string[]).includes(r) && rows[r]?.custom === true)]
   const roles = names.map(r => {
     const row = rows[r] ?? {}
     // a role of the user's own: its label and its Used for, a built-in's Used for once rewritten,
     // either's Skills when Mine (routes.summary's `own`, #1652)
     let own = row.custom === true ? ` (the user's own, "${row.label}", ${row.about ? `used for: ${row.about}`
-      : 'no Used for yet: don\'t pick it until the user gives one'})` : row.about ? ` (used for: ${row.about})` : ''
+      : 'no Used for yet: don\'t pick it until the user gives one'})` : isFlow(r) ? ` (deep workflows' ${WORKFLOW[r]})`
+      : row.about ? ` (used for: ${row.about})` : ''
     if (row.skills_mode === 'mine') own += Array.isArray(row.skills) && row.skills.length ? ` [skills: only ${row.skills.join(', ')}]` : ' [skills: none]'
     // an engine in place of a chat model (routes.summary's, #1652)
     if (typeof row.generator === 'string' && row.generator) {
@@ -1183,12 +1195,17 @@ function routesValid(doc: unknown): doc is Row {
   // longer asked), as routes.custom_why reads them
   const own = (r: string, row: any) => row?.custom === true && /^[a-z][a-z0-9-]{1,23}$/.test(r) &&
     typeof row.label === 'string' && !!row.label.trim() && (row.like == null || (ROLES as readonly string[]).includes(row.like))
+  // a deep workflow's role (#1652): its Used for and skills are its card's, so a row of it holds none
+  const flow = (r: string, row: any) => isFlow(r) && row?.custom !== true &&
+    ['about', 'skills', 'skills_mode', 'generator', 'label', 'like'].every(k => row[k] == null)
   // every role's Used for and Skills (#1652): routes.normalize's checks
   const described = (row: any) => (row.about == null || typeof row.about === 'string') &&
     (row.skills == null || (Array.isArray(row.skills) && row.skills.every((n: unknown) => typeof n === 'string' && /^[a-z0-9]+(-[a-z0-9]+)*$/.test(n)))) &&
     [undefined, 'auto', 'mine'].includes(row.skills_mode) &&
-    (row.generator == null || (typeof row.generator === 'string' && /^(image|audio):[^\s:]+$/.test(row.generator)))
-  return Object.entries(d.roles as Row).every(([r, row]: [string, any]) => ((ROLES as readonly string[]).includes(r) || own(r, row)) &&
+    (row.generator == null || (typeof row.generator === 'string' && /^(image|audio|video):[^\s:]+$/.test(row.generator))) &&  // video too (#1652, 2026-11-28)
+    // a role's handbook (#1652, 2026-11-28: writing's, pinned in a #1625 like's place): routes.HANDBOOKS
+    (row.handbook == null || row.handbook === 'writing')
+  return Object.entries(d.roles as Row).every(([r, row]: [string, any]) => ((ROLES as readonly string[]).includes(r) || flow(r, row) || own(r, row)) &&
     row && typeof row === 'object' && described(row) && [undefined, 'gpu', 'api'].includes(row.via) &&
     [undefined, 'off', 'on'].includes(row.thinking) && [undefined, 'off', 'on'].includes(row.thinking_review) &&
     (row.via !== 'api' || (typeof row.api === 'string' && !!row.api)) &&
@@ -1205,6 +1222,8 @@ function routesValid(doc: unknown): doc is Row {
 // credited to it
 // `picks`: a role the orchestrator picks by its Used for or Skills (a user's own, a rewritten Used
 // for, Skills Mine: #1652), so the session's first context says the roles with no API model too
+// (and none of them is plain: a user's own role on the GPU's automatic model, with no day cap, was
+// said as nothing, "Roles (the user's, wb route): . ", #1652, 2026-11-28)
 type Routes = { said: string; api: boolean; cap: number | null; web?: boolean; stamp?: number; picks?: boolean }
 async function readRoutes($: any): Promise<Routes> {
   const text: string | undefined = await $.fs.read(await routesPath($)).catch(() => undefined)
@@ -1220,7 +1239,7 @@ async function readRoutes($: any): Promise<Routes> {
   const cap = typeof doc.day_usd === 'number' ? doc.day_usd : null
   const plain = cap === null && (doc.use ?? 'both') === 'both' && (doc.busy ?? 'wait') === 'wait' && rows.every(r => (r.via ?? 'gpu') === 'gpu' && (r.gpu ?? 'auto') === 'auto' &&
     !r.api && (r.thinking ?? 'off') === 'off' && (r.thinking_review ?? 'off') === 'off' && !r.fallback &&
-    !(r.custom !== true && r.about) && r.skills_mode !== 'mine' && !r.generator)
+    r.custom !== true && !r.about && r.skills_mode !== 'mine' && !r.generator)
   let newest = -Infinity, by = ''
   for (const r of rows) {
     for (const [ts, who] of [[r.ts, r.by], [r.gpu_ts, r.gpu_by]]) {

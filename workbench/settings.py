@@ -140,7 +140,8 @@ PROBE = [("off", "Off (default)", "The agent reads whole files, as without the e
          ("on", "On (large files only)", f"The agent may extract one function of a file over "
           f"{context.PROBE_FILE_LINES:,} lines with probe, instead of reading it whole (github.com/probelabs/probe).")]
 MEDIA = [("image", "Image engine", "image"), ("speech", "Speech engine", "audio"),
-         ("sfx", "Sound effects engine", "audio"), ("music", "Music engine", "audio")]
+         ("sfx", "Sound effects engine", "audio"), ("music", "Music engine", "audio"),
+         ("video", "Video engine", "video")]  # one more generator kind (#1652)
 LOWEST_SAID = "thinking at its lowest effort"  # runner.THINKING_LOWEST's opening (the mod's thinkStops: Couplings)
 
 # The note for Claude when Agent code navigation is just turned on and probe isn't set up: the
@@ -210,6 +211,8 @@ def label_of(key: str) -> str:
         return DESCRIBE_LABELS[head].format(routes.label(rest))
     if head == "remove" and rest in routes.all_roles():
         return f"Remove {routes.label(rest)}"
+    if head == "follow" and rest in routes.WORKFLOW_LABELS:  # #1652
+        return f"{routes.WORKFLOW_LABELS[rest]}'s model"
     if head == "size":
         return f"{rest} tasks"
     if head == "media":
@@ -537,7 +540,7 @@ SKILLS_STOPS = [("auto", "Auto", "The orchestrator agent hands library skills to
 
 
 def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
-    """A role's generator (#1652): its chat model, or an image or audio engine of the user's in its
+    """A role's generator (#1652): its chat model, or an image, audio or video engine of the user's in its
     place (`wb route <role> --generator`); None while there is no engine to pick (wb models --json's
     `media`). On the card while set, under More while not."""
     media = (m or {}).get("media") or {}
@@ -546,6 +549,8 @@ def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
               for e in (media.get("image") or {}).get("engines") or []]
     stops += [(f"audio:{e['name']}", f"{e['name']} ({kind})", f"{label} makes {kind} with {e['name']} (wb audio --role {name}).")
               for kind in ("speech", "sfx", "music") for e in (media.get(kind) or {}).get("engines") or []]
+    stops += [(f"video:{e['name']}", f"{e['name']} (video)", f"{label} makes video with {e['name']} (wb video --role {name}).")
+              for e in (media.get("video") or {}).get("engines") or []]
     now = row.get("generator") or routes.GENERATOR_NONE
     if len(stops) == 1 and now == routes.GENERATOR_NONE:
         return None
@@ -582,6 +587,25 @@ def _describe_rows(name: str, label: str, row: dict) -> list[dict]:
                 "fields": [{"name": "skill", "label": "SKILL.md", "kind": "file", "max": SKILL_UPLOAD_MAX,
                             "hint": "a SKILL.md with a name and a description"}],
                 "choices": [{"value": "upload", "label": "Upload", "says": f"Adds it (wb route {name} --skill-from)."}]})
+    return out
+
+
+def _follow_rows(r: dict | None) -> list[dict]:
+    """Each deep workflow's role's model (#1652), in Deep workflows: Follows (the role its card
+    named, the default) or Its own, which gives it a card of its own among the roles; from wb
+    route --json's `workflow`."""
+    out = []
+    for name, w in ((r or {}).get("workflow") or {}).items():
+        if not isinstance(w, dict) or name not in routes.WORKFLOW:
+            continue
+        follows = w.get("follows")
+        target = routes.LABELS.get(follows or routes.WORKFLOW[name], follows or routes.WORKFLOW[name])
+        label = routes.WORKFLOW_LABELS[name]
+        stops = [(routes.FOLLOW, f"Follows {target}", f"{label} runs on {target}'s model (wb route {name} follow)."),
+                 (routes.OWN, "Its own model", f"{label} has a card of its own among the roles: its GPU or API model "
+                                               f"(wb route {name} own).")]
+        out.append(_choice(f"follow-{name}", "workflows", label_of(f"follow-{name}"), stops,
+                           routes.FOLLOW if follows else routes.OWN, more=bool(follows)))
     return out
 
 
@@ -663,7 +687,10 @@ def _build() -> dict:
     out: list[dict] = []
     # the built-ins, then the user's own in routes.json's order (#1625), each by its label
     got = (r or {}).get("roles") or {}
+    # and a deep workflow's with a model of its own (#1652), after the built-ins as roles_of has it
     roles = [(name, routes.LABELS[name], got.get(name) or {}) for name in routes.ROLES] + \
+        [(name, routes.WORKFLOW_LABELS[name], got[name]) for name in routes.WORKFLOW
+         if isinstance(got.get(name), dict) and not got[name].get("custom")] + \
         [(name, str(row.get("label") or name), row) for name, row in got.items()
          if name not in routes.ROLES and isinstance(row, dict) and row.get("custom")]
     api_name = {x.get("id"): x.get("name") for x in (m or {}).get("api") or [] if isinstance(x, dict)}
@@ -709,9 +736,13 @@ def _build() -> dict:
                 c["choices"][1]["needs"] = f"api-{name}"
             if row.get("custom"):  # the user's own: its card is titled by its label, under the built-ins'
                 c["card"] = label  # (its Used for is the usedfor- row's, #1652)
+            elif name in routes.WORKFLOW:  # #1652: its Used for and skills are its card's, not rows here
+                c["card"] = f"{label} (deep workflows)"
+                out.append(c)
+                continue
             out.append(c)
             if gen := routes.generator_of(name, {"roles": {name: row}}):  # #1652: the engine, not the side
-                c["says"] = f"{label} makes {'images' if gen[0] == 'image' else 'audio'} with {gen[1]} (wb {gen[0]} --role {name})."
+                c["says"] = f"{label} makes {routes.MAKES[gen[0]]} with {gen[1]} (wb {gen[0]} --role {name})."
             out.extend(_describe_rows(name, label, row))
             if g := _gen_row(name, label, row, m):
                 out.append(g)
@@ -721,6 +752,7 @@ def _build() -> dict:
     out.append(_choice("coding", "shared", LABELS["coding"], CODING, cli.coding_mode()))
     out.append(_choice("workflows", "workflows", LABELS["workflows"], WORKFLOWS, cli.workflows_mode()))
     out.append(_choice("deep-side", "workflows", LABELS["deep-side"], DEEP_SIDES, routes.run_side()))
+    out.extend(_follow_rows(r))
     out.extend(_run_rows())
     # Stats recording, Live view, Live refresh and the electricity price had rows here, as the
     # pane's Settings tab did until #1322 dropped them (recording always on; wb stats set and wb
@@ -961,7 +993,7 @@ def _argv(row: dict, value) -> list[str]:
         return ["route", rest, "--skills", value]
     if head == "gen":
         return ["route", rest, "--generator", value]
-    if head == "role":
+    if head in ("role", "follow"):  # follow-<workflow role>: own|follow (#1652)
         return ["route", rest, value]
     if head == "gpu":
         return ["route", rest, "--gpu", value]
@@ -1120,7 +1152,7 @@ ROUTE_FLAGS = {"--gpu": "gpu", "--api": "api", "--thinking": "think", "--thinkin
 DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "skills", "--skill-from": "skillup",
                   "--generator": "gen"}
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
-          "image", "audio", "chat", "skill", "upstream")  # the commands key_for reads: cli.main imports this module only for them
+          "image", "audio", "video", "chat", "skill", "upstream")  # the commands key_for reads: cli.main imports this module only for them
 
 
 def key_for(argv: list[str]) -> tuple[str, str] | None:
@@ -1150,6 +1182,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
                 return rest[0], rest[1]
             if rest[0] in routes.all_roles() and rest[1] in ("gpu", "api"):
                 return f"role-{rest[0]}", rest[1]
+            if rest[0] in routes.WORKFLOW and rest[1] in (routes.FOLLOW, routes.OWN):  # #1652
+                return f"follow-{rest[0]}", rest[1]
         if len(rest) == 3 and rest[0] in routes.all_roles() and rest[1] in ROUTE_FLAGS and not rest[2].startswith("-"):
             return f"{ROUTE_FLAGS[rest[1]]}-{rest[0]}", rest[2]
         return None
@@ -1172,8 +1206,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return f"size-{rest[1]}", sizes[0] if len(sizes) == 1 else "all"
     if cmd == "skill" and len(rest) == 3 and rest[0] == "opencode" and rest[2] in ("on", "off"):
         return f"ocskill-{rest[1]}", rest[2]
-    if cmd in ("image", "audio") and len(rest) == 2 and rest[0] == "--default":
-        kind = "image" if cmd == "image" else _audio_kind(rest[1])
+    if cmd in ("image", "audio", "video") and len(rest) == 2 and rest[0] == "--default":
+        kind = cmd if cmd in ("image", "video") else _audio_kind(rest[1])
         return (f"media-{kind}", rest[1]) if kind else None
     return None
 
@@ -1195,9 +1229,12 @@ def current(key: str):
     head, _, rest = key.partition("-")
     try:
         if key == "add-role":  # the user's own roles as they stand (#1625): an add moves it
-            return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES) or "none"
+            # the user's own (a deep workflow's with a model of its own isn't one, #1652)
+            return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
         if head == "remove":
             return "kept" if rest in routes.all_roles() else "removed"
+        if head == "follow" and rest in routes.WORKFLOW:  # #1652: a row of its own, or none
+            return routes.OWN if rest in routes.all_roles() else routes.FOLLOW
         if head in DESCRIBE_LABELS and rest in routes.all_roles():  # #1652
             if head == "usedfor":
                 return routes.used_for(rest) or None
@@ -1239,8 +1276,9 @@ def current(key: str):
         if head == "ocskill":
             return "off" if rest in context.users_denied_skills() else "on"
         if head == "media":
-            from . import audio, images
-            kinds = {"image": images.choices()} if rest == "image" else audio.choices()
+            from . import audio, images, videos
+            kinds = {"image": images.choices()} if rest == "image" else {"video": videos.choices()} \
+                if rest == "video" else audio.choices()
             return (kinds.get(rest) or {}).get("default")
     except (routes.RoutesError, chat.ConfigError, RuntimeError, OSError, ValueError, KeyError, TypeError):
         return None

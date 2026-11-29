@@ -30,7 +30,7 @@ from urllib.parse import urlparse
 
 from . import (__version__, ask_mcp, audio, bench, cards, chat, context, driver, gitops, hardware, images, lane,
                lessons, media, models, ocplugin, optimize, patches, progress, results, router, routes, runs,
-               savings, scan, skills, stats, store, story, transcript, tuning, upstream, verify, webpush)
+               savings, scan, skills, stats, store, story, transcript, tuning, upstream, verify, videos, webpush)
 from .watch import Watcher, wait_exit
 from . import runner
 from . import keyhole
@@ -87,6 +87,9 @@ question(s) for this task). Otherwise make reasonable choices and say what you a
   `Lesson: <the rule, and why>` to it.
 """
 WRITING = "writing"  # the prose role (#1025; the roles: #1014)
+# Each handbook's protocol (#1652): a role's handbook (routes.HANDBOOKS) brings its own, wb's
+# base PROTOCOL for every other role, never picked by the role's name
+PROTOCOLS = {"writing": WRITING_PROTOCOL}
 
 # A report task's protocol (#1278): it reads and returns one object, never a diff. Its fold, its
 # first two bullets' shape, the `{spec}` and ask_reviewer bullets and the `Lesson: <the rule, and
@@ -115,19 +118,19 @@ question(s) for this task). Otherwise make reasonable choices and say what you a
 
 def protocol_for(spec: dict) -> str:
     """The protocol a task's prompts end with: REPORT_PROTOCOL for a report task (#1278),
-    WRITING_PROTOCOL for the writing role, else PROTOCOL. ``spec``: task.json, or what wb start is
-    about to write there."""
+    its handbook's (PROTOCOLS: WRITING_PROTOCOL for writing's, the writing role's and a #1625 role's
+    with like writing, #1652), else PROTOCOL. ``spec``: task.json, or what wb start is about to
+    write there."""
     if spec.get("report"):
         return REPORT_PROTOCOL
-    # a custom role working as writing (task.json `like`, #1625) writes as the writing role does
-    return WRITING_PROTOCOL if WRITING in (spec.get("role"), spec.get("like")) else PROTOCOL
+    return PROTOCOLS.get(routes.handbook_in(spec), PROTOCOL)
 
 
-def self_review(asked: bool | None, role: str | None) -> bool | None:
-    """task.json `self_review`: --self-review/--no-self-review, else None (the tuning's pick).
-    A writing task's is off unless asked: its check is a code check, mutating tests a prose task
-    hasn't, a round spent (on an API model, paid) for nothing (#1025)."""
-    return False if asked is None and routes.kind_of(role) == WRITING else asked
+def self_review(asked: bool | None, handbook: str | None) -> bool | None:
+    """task.json `self_review`: --self-review/--no-self-review, else None (the tuning's pick, any
+    role's, #1652). A task on writing's handbook is off unless asked: its check is a code check,
+    mutating tests a prose task hasn't, a round spent (on an API model, paid) for nothing (#1025)."""
+    return False if asked is None and handbook == WRITING else asked
 
 
 def test_line(test: str | None) -> str:
@@ -794,7 +797,7 @@ def _routed_keys(routed: dict) -> dict:
     when the busy opt-in sent it there (#1023); `fallback` and `fallback_from` (the role's API model
     it stands in for) on the role's fallback, either side (#1196); `thinking_review` when the role's
     is on (#1059: runner.with_thinking gives the task its `review_model`)."""
-    keys = ("via", "role", "like", "fallback", "fallback_from") + (
+    keys = ("via", "role", "fallback", "fallback_from") + (
         ("provider", "provider_name", "thinking", "said", "said_ts", "order", "busy", "thinking_review")
         if routed.get("via") == "api" else ())
     return {k: routed[k] for k in keys if routed.get(k) is not None}
@@ -1602,15 +1605,21 @@ def _report_args(a) -> tuple:
     or None, None for a code task or {schema, schema_name, tools}). A card's role, skills and
     question budget stand in for --role, --skill and --ask-budget not given."""
     card = None
+    if not getattr(a, "card", None) and a.role in routes.WORKFLOW and routes.is_workflow(a.role):
+        a.card = a.role  # a deep workflow's role is its card's too (#1652): --role find is --card find
     if getattr(a, "card", None):
         try:
             card = cards.load(a.card)
         except RuntimeError as e:
             die(str(e))
-        if a.role is None and a.size is None and card.role:
-            a.role = card.role
+        # the card's role (#1652): role <card> with a model of its own, else the one it follows
+        if a.role == card.name or (a.role is None and a.size is None):
+            a.role = cards.role_for(card)
         a.skill = list(dict.fromkeys([*(a.skill or []), *card.skills]))
         _say(cards.said_dropped(card))
+        _say(cards.said_overridden(card))
+    if a.role in routes.WORKFLOW:  # a deep workflow's role beside another card: the role it runs as (#1652)
+        a.role = routes.run_as(a.role, cards.legacy_role(a.role))
     report = bool(getattr(a, "report", False))
     if card and card.report and not report:
         die(f"card {card.name} is a report card (tools {card.tools}): start it with --report")
@@ -1823,7 +1832,7 @@ def after_time(text: str, now: float | None = None) -> float:
     raise argparse.ArgumentTypeError(f"{text!r}: no such time ahead")  # never: tomorrow's is
 
 
-def _start_refusals(a, dry: bool = False) -> tuple[Path, str, tuple[int, int] | None, "cards.Card | None", dict | None]:
+def _start_refusals(a, dry: bool = False, generator: bool = False) -> tuple[Path, str, tuple[int, int] | None, "cards.Card | None", dict | None]:
     """wb start's refusals before a model is picked, and (its repo, the spec, OpenCode's version,
     and _report_args' card and report, #1278).
     The dry run behind the start dialog (`_route_start`, ``dry``) runs them too: it put a dialog
@@ -1863,6 +1872,8 @@ def _start_refusals(a, dry: bool = False) -> tuple[Path, str, tuple[int, int] | 
     spec_text = read_text(a.spec, "the spec") if a.spec != "-" or not dry else ""
     if not spec_text.strip() and not (dry and a.spec == "-"):
         die("the spec is empty")
+    if generator:  # #1652 (2026-11-28): an engine makes its files, no OpenCode and no agent's git
+        return repo, spec_text, None, card, report
     if not shutil.which(exe := runner.opencode_bin()[0]):  # else the runner emptied the GPU, then
         # the round died as "opencode exited 1" (the 2026-11-16 audit)
         die(f"{exe} isn't on PATH: install OpenCode 2.x ({runner.OPENCODE_GET}), or put it on the "
@@ -1877,9 +1888,34 @@ def _start_refusals(a, dry: bool = False) -> tuple[Path, str, tuple[int, int] | 
     return repo, spec_text, have, card, report
 
 
+def _owner_keys() -> dict:
+    """task.json's keys saying whose task it is, wb start's for a code task and a generator's
+    alike (#1652, 2026-11-28: factored out so both write the same ones)."""
+    return {
+        # the Claude Code session whose Bash ran this (_scope, the mod's `mine`); none by hand.
+        # And its process: once that is gone, the directory rule may hand the task to a new one
+        **({"session": sid} if (sid := os.environ.get("CLAUDE_CODE_SESSION_ID")) else {}),
+        # and its machine: on a state directory two machines share, the other's pid means
+        # nothing there, and each machine's mod adopted the other's live session's tasks (#922)
+        **({"claude_pid": int(pid), "claude_start": models._started(int(pid)),
+            "claude_machine": store.machine()}
+           if (pid := os.environ.get("CLAUDE_PID", "")).isdigit() else {}),
+        # or the OpenCode driver session whose tool or shell ran it (#1309): its id, never a pid
+        # (shells run in OpenCode's long-lived service), and `driver` saying whose it is
+        **({"session": oc, "driver": store.driver_record(oc)}
+           if not sid and (oc := store.opencode_session()) else {}),
+    }
+
+
 def cmd_start(a):
     if getattr(a, "after", None):  # held until then: the GPU's or a slot's room now says nothing
         a.queue = True
+    # a role whose model is a generator (#1652, 2026-11-28): no agent, no OpenCode, its own start
+    if (a.role is None or a.role in routes.all_roles()) and \
+            (gen := routes.generator_of(routes.role_and_size(a.role, a.size)[0])):
+        return _start_generator(a, routes.role_and_size(a.role, a.size)[0], gen)
+    if getattr(a, "candidates", None) is not None:
+        die("--candidates is a generator role's (wb route <role> --generator): this role runs an agent", 2)
     repo, spec_text, have, card, report = _start_refusals(a)
     shown = _images_given(getattr(a, "image", None))  # #1199, before anything is written
     task = store.Task(a.name)
@@ -1892,12 +1928,13 @@ def cmd_start(a):
     stack = gitops.stack(repo, _package(repo, Path(a.repo).resolve(), a.base))
     # the role (#1016): --role, else from --size; routes.json read there, never as all GPU
     # (that would move the user off their API choice unsaid, #1014)
+    if a.role in routes.WORKFLOW:  # a deep workflow's role still following another runs as it (#1652)
+        a.role = routes.run_as(a.role)
     if a.role is not None and a.role not in (roles := routes.all_roles()):  # argparse's choices once (#1625)
         die(f"no role {a.role!r}: the roles are {', '.join(roles)} (wb route shows them)", 2)
     role, size = routes.role_and_size(a.role, a.size)
-    if gen := routes.generator_of(role):  # #1652: an engine, no agent, so no task of OpenCode's
-        die(f"{role} makes {'images' if gen[0] == 'image' else 'audio'} with {gen[1]}, not code: wb {gen[0]} "
-            f"--role {role} \"<the brief>\" makes its candidates; check them, then keep one in the repo", 2)
+    if routes.generator_of(role):  # a card's role (#1278) that is a generator's: no agent to give it to
+        die(f"{role}'s model is a generator, no agent: a card is an agent's (start {role} without --card)", 2)
     # the role's Skills (#1652): Mine is the user's list and nothing else, so a --skill is refused
     # (the orchestrator's pick would override the user's), and the library's suggestions aren't said
     mine = (sk := routes.skills_of(role))[0] == "mine"
@@ -2045,7 +2082,8 @@ def cmd_start(a):
     # off where it can't help: no file in a language probe reads over PROBE_FILE_LINES in the
     # repo, so the task runs as with probe off (the owner, #857). On is large files only, one
     # setting: its levels went (the owner, 2026-11-22, #857: off and on, on is large files only)
-    if exps.get("probe") and routes.kind_of(role) == WRITING:  # prose has no code to find its way in (#1025)
+    handbook = routes.handbook_of(role)  # writing's for the writing role, or pinned on a role (#1652)
+    if exps.get("probe") and handbook == WRITING:  # prose has no code to find its way in (#1025)
         exps, off = {**exps, "probe": False}, {"probe": context.PROBE_OFF_WRITING}
     elif exps.get("probe") and (no_probe := context.probe_off(spec_text, repo, sub, base))[0]:
         exps, off = {**exps, "probe": False}, {"probe": no_probe[0]}
@@ -2053,7 +2091,7 @@ def cmd_start(a):
         probe = {"probe_files": no_probe[1]}  # the long files the spec names, in probe's languages
     if report:  # the lane reads rules/<task>/, the ask server too (submit_result's inputSchema)
         store.write_json(context.rules_dir(task) / SCHEMA_FILE, report["schema"])
-    prompt = spec_text.rstrip() + protocol_for({"role": role, "like": routes.kind_of(role),
+    prompt = spec_text.rstrip() + protocol_for({"role": role, "handbook": handbook,
                                                 "report": bool(report)}).format(
         branch=gitops.branch_name(a.name), test_line=test_line(a.test), budget=budget,
         experiment_protocol=context.experiment_protocol(experiments=exps),
@@ -2068,18 +2106,7 @@ def cmd_start(a):
         "name": a.name, "repo": str(repo), "cwd": os.getcwd(), "base": base, "base_ref": a.base,
         # the repository's own git dir: where its branch is once `repo` is removed (#498)
         **({"git_common": str(common)} if (common := gitops.common_dir(repo)) else {}),
-        # the Claude Code session whose Bash ran this (_scope, the mod's `mine`); none by hand.
-        # And its process: once that is gone, the directory rule may hand the task to a new one
-        **({"session": sid} if (sid := os.environ.get("CLAUDE_CODE_SESSION_ID")) else {}),
-        # and its machine: on a state directory two machines share, the other's pid means
-        # nothing there, and each machine's mod adopted the other's live session's tasks (#922)
-        **({"claude_pid": int(pid), "claude_start": models._started(int(pid)),
-            "claude_machine": store.machine()}
-           if (pid := os.environ.get("CLAUDE_PID", "")).isdigit() else {}),
-        # or the OpenCode driver session whose tool or shell ran it (#1309): its id, never a pid
-        # (shells run in OpenCode's long-lived service), and `driver` saying whose it is
-        **({"session": oc, "driver": store.driver_record(oc)}
-           if not sid and (oc := store.opencode_session()) else {}),
+        **_owner_keys(),  # whose task it is: the session, its process, or an OpenCode driver's
         # where wb accept --merge lands; a run's item, the run's (#1541: its --base is a sha)
         "base_branch": _start_branch(a, repo),
         # the weights behind the id: a record on other weights under it isn't this model's (#726)
@@ -2087,8 +2114,9 @@ def cmd_start(a):
         "branch": gitops.branch_name(a.name), "model": m.id, "model_label": models.task_label(m),
         "opencode_model": m.id, "route": why, "size": size, "stack": stack,
         **_routed_keys(routed),  # via, role; an API model's provider, thinking, said (#1016)
-        # a custom role's: the built-in it works as (#1625), its prompt, handbook and record's
-        **({"like": routes.kind_of(role)} if role not in routes.ROLES else {}),
+        # the role's handbook, when not wb's base one (#1652, in #1625's `like` place): its prompt,
+        # HANDBOOK.md, and its row no evidence of self-review (routes.handbook_in reads it back)
+        **({"handbook": handbook} if handbook else {}),
         **({"trial": True} if a.trial else {}), "test_cmd": a.test, "test_timeout": a.test_timeout,
         **({"local_only": True} if a.local_only else {}),  # this task's alone (#1021)
         **setup,  # setup, copy, siblings: runner.prepare, before the base check (#201)
@@ -2117,7 +2145,7 @@ def cmd_start(a):
         # periodic check-ins are opt-in: each wakes Claude, re-reading its whole context, and they
         # were 500K of one task's 1.2M (2026-11-17); the pane shows progress, and the warnings
         # (a nudge, a full window, handovers, a cut base check) still wake
-        "checkin": a.checkin or 0, "self_review": False if report else self_review(a.self_review, role),
+        "checkin": a.checkin or 0, "self_review": False if report else self_review(a.self_review, handbook),
         "experiments": exps,  # what this task's agent has: wb experiment
         **probe,  # the long files its spec names, with probe on
         **({"experiments_off": off} if off else {}),  # set, but off for this task, and why
@@ -2212,7 +2240,7 @@ def cmd_start(a):
         print("skills handed: " + ", ".join(handed) + (f" (the {role} role's own)" if mine else ""))
     elif mine:
         print(f"skills: none (the {role} role's Skills are the user's own, its list empty)")
-    elif fits := skills.suggest(spec_text):
+    elif fits := skills.suggest(spec_text, used_for=routes.used_for(role)):  # #1652: weighs the role's Used for
         use = skills.usage()
         print(f"library skills that may fit: {', '.join(_elsewhere(n, use.get(n), repo, stack) for n in fits)}"
               f" (wb skill hand {a.name} <name>)")
@@ -2245,6 +2273,129 @@ def cmd_start(a):
         print(f"next: wb wait {a.name}")
 
 
+# A generator role's task (#1652, 2026-11-28; the issue's open question answered: the chosen file
+# lands in the repo as a commit). No agent, no OpenCode, no prompt: the spec is the engine's brief,
+# the runner makes the candidates into tasks/<task>/candidates/ (GENERATED) and raises a review;
+# `wb accept --pick FILE [--as PATH]` copies the one chosen into the worktree and commits it as any
+# task's commit is. Candidates by default as wb image and wb audio make them.
+GENERATED, BRIEF = runner.GENERATED, runner.BRIEF  # what the runner reads and writes
+CANDIDATES = {"image": 4, "audio": 3, "video": 2}  # video: slow to make (#1652, 2026-11-28)
+CANDIDATES_MAX = 12
+# wb start's flags that are an agent's: refused for a generator role, by name, never ignored
+AGENT_FLAGS = (("--model", "model"), ("--test", "test"), ("--skill", "skill"), ("--image", "image"),
+               ("--setup", "setup"), ("--copy", "copy"), ("--sibling", "sibling"), ("--report", "report"),
+               ("--card", "card"), ("--allow", "allow"), ("--allow-path", "allow_path"),
+               ("--allow-port", "allow_port"), ("--run", "run"))
+
+
+def generator_task(spec: dict) -> tuple[str, str] | None:
+    """A task's generator (task.json `via: generator`, `generator` "image:<engine>"), as (kind,
+    engine), or None for an agent's task (#1652)."""
+    g = spec.get("generator")
+    if spec.get("via") != "generator" or not isinstance(g, str) or not routes.GENERATOR_RE.match(g):
+        return None
+    kind, _, engine = g.partition(":")
+    return kind, engine
+
+
+def _no_agent(task: store.Task, what: str, why: str = "has no one to reach") -> None:
+    """Refuse ``what`` (wb feedback, next, steer, rewind, takeover, verify, shot) on a generator
+    role's task: it has no agent to tell or take over from, nor code to run (#1652), so the line
+    says what its phase takes instead. A failed or stopped one's is wb resume: the wake of a
+    failed engine (cause `model`, outside the step) says `wb feedback --text "carry on"`, and its
+    refusal named only --pick, of candidates that were never made (the review, 2026-11-28)."""
+    if gen := generator_task(task.spec):
+        name, phase = task.name, task.status.get("phase")
+        then = (f"wb resume {name} makes its candidates again; wb discard {name} drops it"
+                if phase in ("stuck", "failed") else
+                f"wb wait {name}: its review notice names the candidates" if phase in LIVE else
+                f"wb accept {name} --pick <file> keeps a candidate; wb discard {name}, then a new "
+                "wb start with a new brief, makes others")
+        die(f"{name} is the {task.spec.get('role')} role's {gen[0]} engine {gen[1]}, no agent: {what} "
+            f"{why}. {then}", 2)
+
+
+def candidates_of(task: store.Task) -> list[Path]:
+    """A generator task's candidates: the files its engine made (not their .json sidecars, nor an
+    audio clip's .png spectrogram), oldest name first."""
+    d = task.dir / GENERATED
+    side = {".json", ".log"}
+    files = sorted(p for p in d.iterdir() if p.is_file() and not p.is_symlink() and p.suffix not in side
+                   and not p.name.startswith(".")) if d.is_dir() else []
+    sounds = {p.stem for p in files if p.suffix != ".png"}
+    return [p for p in files if not (p.suffix == ".png" and p.stem in sounds)]  # a clip's spectrogram
+
+
+def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
+    """wb start on a role whose model is a generator (#1652): the engine runs detached, as any
+    task, from a lean start of its own (no model to pick, no prompt, no OpenCode). The repo, the
+    name, the base and the branch are checked as a code task's are."""
+    kind, engine = gen
+    noun = routes.MAKES[kind]
+    if given := [flag for flag, key in AGENT_FLAGS if getattr(a, key, None)]:
+        die(f"{role} makes {noun} with {engine}, no agent: {', '.join(given)} "
+            f"{'is' if len(given) == 1 else 'are'} an agent's (start it without)", 2)
+    n = c if (c := getattr(a, "candidates", None)) is not None else CANDIDATES[kind]
+    if not 1 <= n <= CANDIDATES_MAX:
+        die(f"--candidates is 1 to {CANDIDATES_MAX}, not {n}", 2)
+    repo, brief, _, _, _ = _start_refusals(a, generator=True)
+    if why := _generator_why(f"{kind}:{engine}"):  # taken out of images.json, or can't run
+        die(f"{role}: {why}", 3)
+    if nobase := _no_base(repo, a.base):
+        die(nobase)
+    if not _identity(repo):
+        die(NO_IDENTITY)
+    if not a.no_sign:
+        _say(gitops.sign_problem(repo, a.base))
+    task = store.Task(a.name)
+    try:
+        task.dir.mkdir(parents=True)
+    except FileExistsError:  # as a code task's start (#376)
+        if (half := _dead_start(task)) is None:
+            die(f"{task.dir} exists without a task.json: another wb start {a.name} is under way; "
+                "pick a new name")
+        _drop_start(task, half)
+        task.dir.mkdir(parents=True)
+    base = gitops.base_commit(repo, a.base)
+    if clash := gitops.branch_clash(repo, a.name):
+        shutil.rmtree(task.dir, ignore_errors=True)
+        die(clash)
+    if base and (clash := gitops.case_clash(repo, base, task.dir, a.base)):
+        shutil.rmtree(task.dir, ignore_errors=True)
+        die(clash)
+    wt = task.dir / "worktree"
+    store.write_json(task.dir / STARTING, {"repo": str(repo), "worktree": str(wt), "pid": os.getpid(),
+                                           "at": store.now(), "start": models._started(os.getpid()),
+                                           "machine": store.machine()})
+    (task.dir / BRIEF).write_text(brief, encoding="utf-8")
+    store.write_json(task.dir / "task.json", {
+        "name": a.name, "repo": str(repo), "cwd": os.getcwd(), "base": base, "base_ref": a.base,
+        **({"git_common": str(common)} if (common := gitops.common_dir(repo)) else {}),
+        **_owner_keys(), "base_branch": _start_branch(a, repo), "branch": gitops.branch_name(a.name),
+        # no `model`: no router, slice, tuning or OpenCode reads a generator's task (#1652). Its
+        # label is what wb status, wb top and the web app's task list show in a model's place
+        "role": role, "via": "generator", "generator": f"{kind}:{engine}", "n": n,
+        "model_label": f"generator {kind} {engine}",
+        **({"trial": True} if a.trial else {}),
+        **({"backlog": a.backlog} if a.backlog else {}),
+        **({"not_before": round(at)} if (at := getattr(a, "after", None)) else {}),  # runner.hold
+        **({"group": g} if (g := getattr(a, "group", None)) else {}),
+        **({"sign": False} if a.no_sign else {}),
+        "checkout": "runner", "created_at": store.now(), "wb_version": __version__})
+    (task.dir / STARTING).unlink(missing_ok=True)
+    task.set_status(phase="queued", round=1, round_for="start", reviews=0, auto_fixes=0, tools=0,
+                    tok_in=0, tok_out=0, session=None, last="starting")
+    spawn_runner(task)
+    print(f"started {a.name}: {role} makes {n} {'image' if kind == 'image' else 'video' if kind == 'video' else 'clip'}(s) with {kind} engine "
+          f"{engine} · branch {gitops.branch_name(a.name)} · base {base[:8]}")
+    print(f"at review its notice names each candidate: wb accept {a.name} --pick <file> [--as <repo "
+          f"path>] -m \"<subject>\" commits the one chosen (default assets/<file>)")
+    if at := getattr(a, "after", None):
+        print(f"note: held until {runner.clock(at)} (--after)")
+    if store.caller_kind() == "terminal":
+        print(f"next: wb wait {a.name}")
+
+
 def _elsewhere(name: str, u: dict | None, repo: Path, stack: list[str]) -> str:
     """A suggested skill, and where it has worked so far when that was only other projects: one
     project's knowledge in the library shouldn't spread unnoticed."""
@@ -2271,6 +2422,7 @@ def _spec_gaps(task: store.Task, gaps: list[str] | None) -> None:
 @one_at_a_time
 def cmd_feedback(a):
     task = need(a.name)
+    _no_agent(task, "wb feedback")  # #1652
     reap(task)
     _local_only_since(task)  # #1021
     st = task.status
@@ -2444,6 +2596,7 @@ def _hand_label(trees: dict, on) -> str:
 def cmd_rewind(a):
     """Put the worktree back to the tree an earlier review notice of this step showed (#1198)."""
     task = need(a.name)
+    _no_agent(task, "wb rewind")  # #1652
     reap(task)
     st = task.status
     if st.get("phase") not in ("review", "stuck", "failed"):
@@ -2592,6 +2745,7 @@ def cmd_next(a):
     """Commit the approved step on the task's branch and give the same agent the next one: same
     worktree, same session (so it keeps what it has read), unless it is full or --fresh."""
     task = need(a.name)
+    _no_agent(task, "wb next")  # #1652
     reap(task)
     _local_only_since(task)  # #1021
     spec, st = task.spec, task.status
@@ -3285,6 +3439,8 @@ def status_model(sp: dict) -> tuple[str, str]:
     between goes to `…/` and the model's own name (the last segment) stays, its end when it alone
     overflows: kept from the left, `deepinfra/deepseek-ai/D…` was DeepSeek Flash and Pro alike
     (#1117, 2026-11-23)."""
+    if gen := generator_task(sp):  # #1652: an engine, no model: `gen  image <engine>`
+        return "gen", f"{gen[0]} {gen[1]}"[:STATUS_MODEL]
     mid = sp.get("model", "")
     if sp.get("via") != "api":
         return "gpu", mid.split("/")[-1][:STATUS_MODEL]
@@ -3546,8 +3702,10 @@ def cmd_stop(a):
     aside = _stop_aside(task, "wb stop")
     task.set_status(phase="stuck", last="stopped by the reviewer", pid=None)
     _ack_all(task)  # else the mod's safety net wakes Claude about the stop it just made
-    print(f"stopped {a.name}; wb resume continues it in a fresh session, wb feedback with "
-          "corrections, wb discard drops it")
+    print(f"stopped {a.name}; " + ("wb resume makes its candidates again, wb discard drops it"
+                                   if generator_task(task.spec) else  # no agent to correct (#1652)
+                                   "wb resume continues it in a fresh session, wb feedback with "
+                                   "corrections, wb discard drops it"))
     _say(aside)
 
 
@@ -3666,6 +3824,15 @@ def _resume(task: store.Task) -> None:
         die(why)
     if runner_alive(task):
         die(f"{name}'s runner is still running")
+    if generator_task(task.spec):  # #1652: its engine makes the candidates again, from the brief
+        handled = store.now()
+        task.set_status(phase="queued", last="resumed by the reviewer", round_for="resume")
+        task.event({"ts": store.now(), "round": st.get("round", 1), "kind": "resumed",
+                    "text": "Claude resumed the task: its engine makes the candidates again"})
+        spawn_runner(task)
+        _ack_all(task, upto=handled)
+        print(f"resumed {name}: its engine makes the candidates again")
+        return
     if not _rechecks_out(task):
         _need_worktree(task)
     _opencode_again(task)
@@ -3880,6 +4047,7 @@ def cmd_allow(a):
 def cmd_steer(a):
     """A note to a running agent: delivered when its current run ends, or at once with --now."""
     task = need(a.name)
+    _no_agent(task, "wb steer")  # #1652
     reap(task)
     phase = task.status.get("phase")
     if phase not in ("queued", "running", "testing", "asking") or not runner_alive(task):
@@ -4424,7 +4592,7 @@ def _route_show(as_json: bool) -> None:
     # cached one's, as every lookup of theirs (#1023)
     doc = routes.with_thinks(doc, cached=as_json)
     if as_json:
-        out = {**doc, "summary": routes.summary(doc), "roles": {}, **_route_pane()}
+        out = {**doc, "summary": routes.summary(doc), "roles": {}, "workflow": _workflow_rows(doc), **_route_pane()}
         for r in routes.roles_of(doc):
             row = doc["roles"][r]
             # the cached catalog: the pane draws from this, and never waits on OpenCode (#1023)
@@ -4475,10 +4643,21 @@ def _route_show(as_json: bool) -> None:
         print(f"{r:<{width}}" + " · ".join(bits))
         # what the orchestrator agent picks the role by, and whose skills it gets (#1652): the
         # OpenCode plugin's roles note is this output
+        if routes.is_workflow(r, doc):  # #1652: its card is what it's for; a flow's stages pick it
+            print(f"{'':<{width}}used for: deep workflows' {routes.label(r, doc)} ({_card_said(r)})")
+            continue
         mode, names = routes.skills_of(r, doc)
         used = routes.used_for(r, doc) or "nothing yet (the user gives it one; until then, never pick it)"
         print(f"{'':<{width}}used for: {used}"
               + ("" if mode == "auto" else f" · skills: only {', '.join(names)}" if names else " · skills: none"))
+    # the deep workflows' roles that follow another still (#1652): one line, by the role they follow
+    by: dict[str, list] = {}
+    for r, w in _workflow_rows(doc).items():
+        if w["follows"]:
+            by.setdefault(w["follows"], []).append(r)
+    if by:
+        print("deep workflows' roles on another's model: " + "; ".join(f"{', '.join(rs)} follow{'s' if len(rs) == 1 else ''} {t}" for t, rs in by.items())
+              + " (wb route <name> own gives one a model of its own)")
     if doc["day_usd"] is not None:
         print(f"day cap {routes.money(doc['day_usd'])}")
     elif doc.get("no_cap"):  # the user's (#1624)
@@ -4628,7 +4807,9 @@ def cmd_route(a):
         return _route_driver(a)
     if what in ("add", "remove"):  # the user's own roles (#1625)
         return _route_custom(a)
-    roles = routes.all_roles()
+    roles = _route_roles()
+    if what in routes.WORKFLOW and target in (routes.FOLLOW, routes.OWN):
+        return _route_follow(a)  # a deep workflow's role: a model of its own, or the one it follows (#1652)
     if what in roles and (a.about is not None or a.skills is not None or a.skill_from is not None
                           or a.generator is not None):
         return _route_describe(a)  # a role's Used for and Skills (#1652)
@@ -4691,6 +4872,7 @@ def cmd_route(a):
     def changed(doc) -> routes.Change:
         if use == "api" and not routes.any_api(doc):
             die("no role has an API model yet: wb route <role> <provider/model>", 3)
+        doc = _seeded(doc, [role])
         try:
             ch = routes.change(doc, None if what == "cap" else role, via=via, gpu=gpu, api=api,
                                thinking=a.thinking, day_usd=day, who=_who, use=use, order=order, busy=busy,
@@ -4701,9 +4883,70 @@ def cmd_route(a):
         # one it may run
         for r in routes.roles_of(ch.doc):
             if routes.effective_via(ch.doc, r) == "api" and (kept := ch.doc["roles"][r].get("api")) \
-                    and kept != api and routes.effective_via(doc, r) != "api":
+                    and kept != api and routes.effective_via(routes.seeded(doc, r), r) != "api":
                 _route_api(kept, r)
         return ch
+
+    _route_apply(a, argv, changed)
+
+
+def _seeded(doc: dict, roles: list) -> dict:
+    """``doc`` with a row of its own for each deep workflow's role in ``roles`` still following
+    another (#1652): the model it follows, a user's card's legacy `role` key counted, which
+    routes.seeded alone can't read (routes doesn't import cards), so a first change of one starts
+    from the model it ran on and moves nothing else."""
+    for r in roles:
+        if isinstance(r, str) and r in routes.WORKFLOW:
+            doc = routes.seeded(doc, r, cards.legacy_role(r))
+    return doc
+
+
+def _card_said(name: str) -> str:
+    """A deep workflow's role's card as wb route says it: `card find: <its description>`."""
+    try:
+        return f"card {name}: {cards.load(name).description}"
+    except RuntimeError as e:
+        return f"card {name}: {e}"
+
+
+def _workflow_rows(doc: dict) -> dict:
+    """wb route --json's `workflow` (#1652): each deep workflow's role, {label, follows (the role it
+    runs as while it has no model of its own, else null), description (its card's)}; Settings'
+    Workflows rows."""
+    out = {}
+    for r in routes.WORKFLOW:
+        if not routes.is_workflow(r, doc):
+            continue  # a role of the user's own took the name before #1652: theirs, listed with theirs
+        try:
+            desc = cards.load(r).description
+        except RuntimeError:
+            desc = ""
+        out[r] = {"label": routes.WORKFLOW_LABELS[r], "description": desc,
+                  "follows": None if r in doc["roles"] else routes.follow_of(r, cards.legacy_role(r), doc)}
+    return out
+
+
+def _route_roles() -> tuple:
+    """The roles wb route can name: every role with a row, and the deep workflows' still following
+    another (#1652), which a change gives a row of their own."""
+    have = routes.all_roles()
+    return have + tuple(r for r in routes.WORKFLOW if r not in have)
+
+
+def _route_follow(a) -> None:
+    """`wb route <workflow role> own|follow` (#1652): a model of its own (the one it follows,
+    copied: nothing moves), or back on the role it follows, which takes the dialog's yes when
+    that sends its code somewhere new (routes.follow_change)."""
+    role, to = a.what, a.target
+    if a.more or a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None or a.day_usd is not None:
+        die(f"wb route {role} {to} takes nothing else: then wb route {role} gpu|api|<provider/model> sets its model")
+    argv = ["route", role, to]
+
+    def changed(doc) -> routes.Change:
+        try:
+            return routes.follow_change(doc, role, to, cards.legacy_role(role), who=_who, free=_free, thinks=_thinks)
+        except routes.RoutesError as e:
+            die(str(e), 3)
 
     _route_apply(a, argv, changed)
 
@@ -4712,7 +4955,7 @@ def _route_custom(a) -> None:
     """`wb route add <name> --label TEXT --used-for TEXT` and `wb route remove <name>` (#1625):
     a role of the user's own, through _route_apply as any change (its dry run, the lock, the log);
     neither sends code anywhere, so neither takes the dialog. Used for is required (#1652); `--like`
-    (the built-in it works as) is still taken, no longer asked."""
+    is taken this release as #1652's mapping (writing: writing's handbook pinned; else nothing)."""
     name = a.target
     if not name or a.more or a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None \
             or a.day_usd is not None or a.skills is not None or a.skill_from is not None:
@@ -4739,12 +4982,13 @@ def _route_custom(a) -> None:
 
 
 def _generator_why(gen: str) -> str:
-    """Why ``gen`` ("image:<engine>", "audio:<engine>") can't be a role's generator, or "": an
-    engine of images.json or audio.json (not audio's listener) that can run (#1652)."""
+    """Why ``gen`` ("image:<engine>", "audio:<engine>", "video:<engine>") can't be a role's
+    generator, or "": an engine of images.json, audio.json (not audio's listener) or videos.json
+    that can run (#1652)."""
     if not routes.GENERATOR_RE.match(gen):
-        return f"--generator is image:<engine>, audio:<engine> or none, not {gen!r}"
+        return f"--generator is image:<engine>, audio:<engine>, video:<engine> or none, not {gen!r}"
     kind, _, name = gen.partition(":")
-    mod = images if kind == "image" else audio
+    mod = {"image": images, "audio": audio, "video": videos}[kind]
     try:
         have = mod.engines()
     except (RuntimeError, OSError, ValueError) as e:
@@ -4770,7 +5014,7 @@ def _route_describe(a) -> None:
     if a.target is not None or a.more or a.gpu or a.api or a.thinking or a.thinking_review \
             or a.order is not None or a.day_usd is not None or a.label or a.like:
         die(f"wb route {role} --used-for TEXT | --skills auto|mine|NAME[,NAME] | --skill-from PATH | --generator "
-            "image:<engine>|audio:<engine>|none: in a wb route of its own")
+            "image:<engine>|audio:<engine>|video:<engine>|none: in a wb route of its own")
     mode, names = None, None
     if a.skills is not None:
         if a.skills in routes.SKILLS_MODES:
@@ -4831,6 +5075,7 @@ def _route_fallback(a) -> None:
     argv = ["route", role, "fallback", fb]
 
     def changed(doc) -> routes.Change:
+        doc = _seeded(doc, [role])
         try:
             # free and thinks as a role's own model's change (#1619)
             return routes.change(doc, role, fallback=fb, who=_who, free=_free, thinks=_thinks)
@@ -4894,7 +5139,7 @@ def _route_pairs(a) -> None:
         die(f"{words[-1]} has no choice: wb route <role> gpu|api|<provider/model> <role> …")
     pairs: list = []
     for role, target in zip(words[::2], words[1::2]):
-        if role not in (roles := routes.all_roles()):
+        if role not in (roles := _route_roles()):
             die(f"no role {role!r}: the roles are {', '.join(roles)}")
         if any(role == p[0] for p in pairs):
             die(f"{role} is named twice: one choice a role")
@@ -4911,12 +5156,14 @@ def _route_pairs(a) -> None:
             *(["--day-usd", f"{a.day_usd:g}"] if a.day_usd is not None else [])]
 
     def changed(doc) -> routes.Change:
+        doc = _seeded(doc, [r for r, _, _ in pairs])
         try:
             ch = routes.change_pairs(doc, pairs, day_usd=a.day_usd, who=_who, free=_free, thinks=_thinks)
         except routes.RoutesError as e:
             die(str(e), 3)
         for r, via, mid in pairs:  # a kept API model a role newly runs on must still be one it may run
-            if mid is None and routes.effective_via(ch.doc, r) == "api" and routes.effective_via(doc, r) != "api":
+            if mid is None and routes.effective_via(ch.doc, r) == "api" and \
+                    routes.effective_via(routes.seeded(doc, r), r) != "api":  # a following one's (#1652)
                 _route_api(ch.doc["roles"][r]["api"], r)
         return ch
 
@@ -5236,6 +5483,9 @@ def cmd_takeover(a):
                 print(f"not ready: {t.name} (its checkout hasn't finished): wait for it, "
                       f"or wb discard {t.name}")
                 continue
+            if generator_task(t.spec):  # no agent to stop (#1652): its candidates wait at review
+                print(f"not an agent's: {t.name} (a generator's): wb accept {t.name} --pick <file>, or wb discard {t.name}")
+                continue
             try:
                 task, aside = _take_over(t.name, a.user, hand_back=True)
             except SystemExit as e:
@@ -5275,6 +5525,7 @@ def _take_over(name: str, user: bool, hand_back: bool = False) -> tuple[store.Ta
     task = need(name)
     if task.status.get("phase") in store.CLOSED:
         die(f"{name} is {task.status.get('phase')}")
+    _no_agent(task, "wb takeover")  # #1652
     if why := _accepting(task):  # (#878)
         die(why)
     if not runner.checked_out(task):  # the runner's checkout, running or failed: a hand-back made
@@ -5430,6 +5681,8 @@ def cmd_verify(a):
     """A regression test on the base and on the candidate, each in a scratch checkout under the
     task's lane (#96): whether the test shows the bug the change fixes."""
     task = need(a.name)
+    # an engine's files: its lane is an agent's, and task.json "damaged" was said for no model (#1652)
+    _no_agent(task, "wb verify", "has no code to test")
     reap(task)
     if task.status.get("phase") in store.CLOSED:
         die(f"{a.name} is {task.status.get('phase')}")
@@ -5449,6 +5702,7 @@ def cmd_verify(a):
 def cmd_shot(a):
     """The same interaction captured on the base and on the candidate, for a visual task (#98)."""
     task = need(a.name)
+    _no_agent(task, "wb shot", "has no code to run")  # as wb verify (#1652)
     reap(task)
     if task.status.get("phase") in store.CLOSED | store.ACTIVE:
         die(f"{a.name} is {task.status.get('phase')}: capture it at review")
@@ -5489,6 +5743,13 @@ def cmd_accept(a):
         die(f"{a.name} is {st.get('phase')}, not waiting for review (--force accepts anyway)")
     if spec.get("report"):  # #1278: its result kept, nothing committed
         return _accept_report(task, a)
+    # a generator role's task (#1652): the candidate chosen is copied in, then committed as any is
+    gen = generator_task(spec)
+    if a.pick is not None and not gen:
+        die(f"--pick is a generator role's task's: {a.name} ran an agent, and its worktree is the work", 2)
+    if a.pick_as is not None and a.pick is None:
+        die("--as goes with --pick: the candidate to keep", 2)
+    pick = _picked(task, a) if gen and not st.get("closing") else None
     if not a.message:  # optional in the parser for a report task's sake (#1278)
         die(f"wb accept {a.name} -m \"<commit subject>\": the commit needs its subject")
     repo = _repo(task)  # moved: said before anything is stopped or changed (#498)
@@ -5517,7 +5778,11 @@ def cmd_accept(a):
     rounds, autofix = st.get("round", 1), st.get("auto_fixes_total", 0) + st.get("auto_fixes", 0)
     msg = (f"{a.message}\n\nDelegated to {spec['model_label']} via OpenCode: {rounds} round(s), "
            f"{autofix} automatic test-fix, {st.get('reviews', 0)} review round(s)."
-           f"\n\nWorkbench-Task: {a.name}\nOpenCode-Session: {st.get('session')}")
+           f"\n\nWorkbench-Task: {a.name}\nOpenCode-Session: {st.get('session')}") if not gen else (
+        # no agent and no OpenCode session: the engine and the candidate chosen are its provenance
+        f"{a.message}\n\nMade by the {spec.get('role')} role's {gen[0]} engine {gen[1]}"
+        + (f": {pick[0].name}, chosen of {spec.get('n')} candidate(s)." if pick else ".")
+        + f"\n\nWorkbench-Task: {a.name}\nWorkbench-Generator: {gen[0]}:{gen[1]}")
     if close:
         commit, measured = close["commit"], close.get("step")
         if _gained_work(task, repo, commit):
@@ -5531,6 +5796,8 @@ def cmd_accept(a):
         # killed between its commit and `closing` (#879, Claude's audit of 1.90.24), or a step
         # an interrupted wb next committed (#1302), read as 0 files and 0 lines, and the savings
         # card priced the task at nothing
+        if pick:  # into the worktree before anything reads it (#1652)
+            _place_pick(task, *pick)
         measured = results.step(task, landed=True, gaps=a.spec_gap)  # recorded below (#904)
         try:
             commit, reused = _landed(task), False
@@ -5539,10 +5806,13 @@ def cmd_accept(a):
                 with _settle_proposals(task, a.take_claude_md):  # kept if the commit fails (#507)
                     # Claude's ignored files too: a takeover's lib/ module was lost (#1179); and
                     # the agent's shell's: its `cat > lib/util.py` was (#1210)
-                    wrote = runner.accept_writes(task)
-                    left = _left_out(task, wrote, a.include)
+                    wrote = runner.accept_writes(task) + ([pick[1]] if pick else [])
+                    # the pick is the one file there and chosen by name: a 2 MB PNG or a WAV is
+                    # no build output, and a path the user gave is theirs even where git ignores
+                    include = a.include or bool(pick)
+                    left = _left_out(task, wrote, include)
                     if head == spec["base"] or _to_commit(task, wrote):
-                        commit = gitops.commit_all(task.worktree, msg, a.include, _signed(spec, a),
+                        commit = gitops.commit_all(task.worktree, msg, include, _signed(spec, a),
                                                    wrote, left, dropped := [])
                         if dropped:  # a test run's __pycache__, said (#1580)
                             print(gitops.run_caches_line(dropped))
@@ -5558,6 +5828,8 @@ def cmd_accept(a):
             # inside: the commit is made, and a retry finds it (#498: outside, it died every time)
             tip = gitops.git(repo, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
         except gitops.GitError as e:  # nothing removed: the uncommitted work is still in the worktree
+            if pick:
+                _unplace_pick(task, pick[1])
             if was_live:
                 task.set_status(phase="stuck", last=f"accept failed: {e}"[:200], pid=None)
                 die(f"{e}\n{a.name} is stopped: fix the cause and wb accept again, or wb resume, "
@@ -5682,6 +5954,54 @@ def cmd_accept(a):
     _say(lessons.nudge(task, "accepted"))
     if refused:  # accepted, not merged: a script or Claude reading 0 went on as if main had it
         sys.exit(NOT_MERGED)  # (#247, the audit of 1.2)
+
+
+def _picked(task: store.Task, a) -> tuple[Path, str]:
+    """wb accept --pick FILE [--as PATH] on a generator task (#1652): the candidate (by its name,
+    or a path inside the task's candidates) and its repo-relative destination, assets/<file> by
+    default. Refused before anything is stopped or changed: no pick (the candidates named), one
+    that isn't a candidate, and a destination that is absolute, leaves the repo or is in .git."""
+    have = candidates_of(task)
+    names = ", ".join(p.name for p in have) or "none"
+    if a.pick is None:
+        die(f"{a.name} is a generator's task: wb accept {a.name} --pick <file> [--as <repo path>] -m "
+            f"\"<subject>\" keeps one of its candidates ({names}, in {task.dir / GENERATED})", 2)
+    given = Path(a.pick).expanduser()
+    at = given if given.is_absolute() or len(given.parts) > 1 else task.dir / GENERATED / given
+    try:
+        at = at.resolve()
+    except OSError:
+        at = None
+    if at not in [p.resolve() for p in have]:
+        die(f"--pick {a.pick}: not one of {a.name}'s candidates ({names})", 2)
+    rel = a.pick_as if a.pick_as is not None else f"assets/{at.name}"
+    parts = Path(rel).parts
+    if not rel.strip() or Path(rel).is_absolute() or ".." in parts or (parts and parts[0] == ".git") \
+            or rel.endswith(("/", os.sep)):
+        die(f"--as {rel}: a file's path inside the repo, relative to its root (assets/{at.name})", 2)
+    return at, Path(rel).as_posix()
+
+
+def _place_pick(task: store.Task, src: Path, rel: str) -> None:
+    """The chosen candidate copied to ``rel`` in the task's worktree, a directory made for it: a
+    path that resolves outside the worktree (a link in the base) is refused."""
+    wt = task.worktree.resolve()
+    dest = wt / rel
+    if not dest.parent.resolve().is_relative_to(wt) or dest.is_symlink() or dest.is_dir():
+        die(f"--as {rel}: it isn't a file's place in {task.name}'s worktree", 2)
+    try:  # a file on the way (--as answer.txt/x.png) is no directory: said, never a traceback
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+    except OSError as e:
+        die(f"--as {rel}: {e.strerror or e}", 2)
+    print(f"picked {src.name}: {rel}")
+
+
+def _unplace_pick(task: store.Task, rel: str) -> None:
+    """An accept whose commit failed takes back the pick it copied while git doesn't track it: left
+    there, a retry with another --pick committed both files (the review of #1652, 2026-11-28)."""
+    if gitops._run(task.worktree, ("ls-files", "--error-unmatch", "--", rel), check=False).returncode:
+        (task.worktree / rel).unlink(missing_ok=True)
 
 
 def _accept_report(task: store.Task, a) -> None:
@@ -5857,10 +6177,10 @@ def _scratch_pid(name: str) -> str | None:
 
 def _scratch_homes() -> list[Path]:
     """Where scratch directories are made: the home; the bench's, its cases; and each default
-    output directory of wb image and wb audio (`.wb-image-`, `.wb-audio-`). A command killed at
-    Claude's Bash limit left them all (#589, the audit of 1.90)."""
+    output directory of wb image, wb audio and wb video (`.wb-image-`, `.wb-audio-`, `.wb-video-`:
+    #1652, 2026-11-28). A command killed at Claude's Bash limit left them all (#589, the audit of 1.90)."""
     home = store.home()
-    outs = [d for kind in ("images", "audio") if (home / kind).is_dir()
+    outs = [d for kind in ("images", "audio", "videos") if (home / kind).is_dir()
             for d in sorted((home / kind).iterdir()) if d.is_dir() and not d.is_symlink()]
     return [home, home / "bench", home / "bench" / "cases", *outs]
 
@@ -6829,7 +7149,9 @@ def cmd_scout(a):
         print("\n".join(said))  # #753: one already running, before any install
     print("\naudio engines (wb audio)")
     print("\n".join(audio.lines()) or f"  none: describe one in {audio.config_path()}")
-    if images.engines() or audio.engines():  # #398's licence check, said only with an engine to check (#1322)
+    print("\nvideo engines (wb video)")  # #1652: one more generator kind
+    print("\n".join(videos.lines()) or f"  none: describe one in {videos.config_path()}")
+    if images.engines() or audio.engines() or videos.engines():  # #398's licence check, said only with an engine to check (#1322)
         print(LICENCE_CHECK)
     if said := audio.coverage():
         print(said)
@@ -7507,8 +7829,35 @@ def cmd_audio(a):
           "each spectrogram; for music or a voice's character, ask the user to listen")
 
 
+def cmd_video(a):
+    """Local video (#1652, one more generator kind): Claude writes the brief, looks at each
+    candidate's strip of frames and reads its checks, shortlists, and asks the user to watch."""
+    if a.default is not None:
+        return _media_default(videos, a.default, a.prompt)
+    if a.list or not a.prompt or a.prompt.strip().lower() in ("list", "ls"):
+        print("\n".join(videos.lines()) or f"no video engine: describe one in {videos.config_path()}")
+        return
+    size = None
+    if a.size is not None:
+        if not (m := videos.SIZE_RE.match(a.size.lower())):
+            die(f"--size {a.size!r}: WIDTHxHEIGHT, e.g. 1280x720")
+        size = (int(m.group(1)), int(m.group(2)))
+    if a.seconds is not None and a.seconds <= 0:
+        die(f"--seconds {a.seconds:g}: a length above 0")
+    a.engine = _role_engine(a, "video")
+    out = Path(a.out) if a.out else store.home() / "videos" / time.strftime("%Y%m%d-%H%M%S")
+    try:
+        with _ends_cleanly():  # as wb image: the engine's group, the lease, the temp (#589)
+            made = videos.generate(a.prompt, out, n=a.n, seconds=a.seconds, size=size, seed=a.seed,
+                                   name=a.engine, say=lambda m: print(m, flush=True), wait=a.wait)
+    except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        die(str(e).strip("'\""))
+    print(f"{len(made)} clip(s) in {out}: look at each frames strip and read its checks, then ask the "
+          "user to watch the ones you'd keep; the .json beside each holds its prompt and seed")
+
+
 def _role_engine(a, kind: str) -> str | None:
-    """wb image|audio's engine: --engine, or with --role the role's generator (#1652), which must
+    """wb image|audio|video's engine: --engine, or with --role the role's generator (#1652), which must
     be a ``kind`` engine; both given is refused, as two engines."""
     role = getattr(a, "role", None)
     if role is None:
@@ -7520,7 +7869,7 @@ def _role_engine(a, kind: str) -> str | None:
         die(f"{role} has no generator: its model is a chat model (wb start --role {role}); wb route {role} "
             f"--generator {kind}:<engine> gives it one", 2)
     if gen[0] != kind:
-        die(f"{role} makes {gen[0]}s with {gen[1]}: wb {gen[0]} --role {role}", 2)
+        die(f"{role} makes {routes.MAKES[gen[0]]} with {gen[1]}: wb {gen[0]} --role {role}", 2)
     if a.engine is not None and a.engine != gen[1]:
         die(f"two engines: --engine {a.engine} and {role}'s {gen[1]}", 2)
     return gen[1]
@@ -7539,11 +7888,11 @@ def _media_default(mod, name: str, prompt: str | None) -> None:
 
 
 def _media_json() -> dict:
-    """`wb models --json`'s media (#1047): {image|speech|sfx|music: {default, engines: [{name,
-    gpu}]}}, from images.choices and audio.choices; a file that doesn't parse leaves its kinds out
-    (wb image/audio --list says why), so the pane draws the rest."""
+    """`wb models --json`'s media (#1047): {image|speech|sfx|music|video: {default, engines: [{name,
+    gpu}]}}, from images.choices, audio.choices and videos.choices (#1652); a file that doesn't
+    parse leaves its kinds out (wb image/audio/video --list says why), so the pane draws the rest."""
     out: dict = {}
-    for read in (lambda: {"image": images.choices()}, audio.choices):
+    for read in (lambda: {"image": images.choices()}, audio.choices, lambda: {"video": videos.choices()}):
         try:
             out.update(read())
         except (RuntimeError, OSError):
@@ -8088,6 +8437,7 @@ def _commit_link(d: Path, head: dict, index: dict, moved: bool, sign: bool = Tru
 # a thousand finished tasks were 4,000 inotify watches per Claude session, or a rescan of them
 # four times a second without inotify (the 2026-11-16 audit).
 EVENT_SKIP = ("tasks/*/worktree", "tasks/*/tree", "tasks/*/rounds", "rules", "imports", "images", "audio",
+              "videos",  # wb video's outputs: its engine.log grows for minutes, a wake each write (#1652, 2026-11-28)
               "archive", "chat/audio",  # chat/audio: the takes copied for the page (#397)  # clones (tree/: one nested for a sibling further up, #261), outputs
               # and the scratch clones and indexes (the base check, verify, shot, bench, a
               # submodule fill, a merge): one with a copied node_modules took a wb events from 2
@@ -10075,7 +10425,7 @@ class _SettingWrite:
 def _setting_write(raw: list[str]) -> _SettingWrite | None:
     """The log of a Settings row's own command line (settings.key_for), or None for any other."""
     if not raw or raw[0] not in ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment",
-                                 "optimize", "model", "image", "audio", "chat", "skill", "upstream"):  # settings.LOGGED: no import for the rest
+                                 "optimize", "model", "image", "audio", "video", "chat", "skill", "upstream"):  # settings.LOGGED: no import for the rest
         return None
     from . import settings  # it imports this module
     hit = settings.key_for(raw)
@@ -10108,7 +10458,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--repo", default=".")
     s.add_argument("--role", metavar="ROLE",
                    help="the kind of work, whose model the user set (wb route): significant, trivial, "
-                   "writing or a role of the user's own (#1625); default: from --size (trivial, else significant)")
+                   "writing, a deep workflow's (its card too, #1652) or a role of the user's own (#1625); "
+                   "default: --card's, else from --size (trivial, else significant)")
     s.add_argument("--size", choices=["trivial", "significant"],
                    help="the slice and the GPU router's size; default: from --role (trivial for the "
                    "trivial role, else significant)")
@@ -10116,6 +10467,8 @@ def parser() -> argparse.ArgumentParser:
                    "model (wb route), on the GPU the router's choice for --size: its guess from "
                    "model size, corrected by past results")
     s.add_argument("--test", help="acceptance command, run in the worktree after every round")
+    s.add_argument("--candidates", type=int, metavar="N", help="a generator role (wb route <role> "
+                   "--generator): how many files its engine makes (default 4 images, 3 clips; #1652)")
     s.add_argument("--checkin", type=float, metavar="MIN",
                    help="wake Claude every MIN minutes while it runs, with a digest of progress "
                    "(default off: each wake costs Claude its whole context)")
@@ -10189,7 +10542,8 @@ def parser() -> argparse.ArgumentParser:
                    help="a report task (#1278): read-only, no diff; it returns one JSON object, "
                    "checked against --schema, and wb accept keeps it without a commit")
     s.add_argument("--card", metavar="NAME", help="a role card (agent/roles, $WB_ROLES): its "
-                   "instructions, schema, tools, steps, skills and role")
+                   "instructions, schema, tools, steps and skills; its tasks run on role NAME's model "
+                   "(a deep workflow's follows another until it has its own: wb route, #1652)")
     s.add_argument("--schema", metavar="FILE|NAME", help="with --report: the result's JSON Schema "
                    "(a file, or a shipped name: findings, verdict, judgments, review, triage)")
     s.add_argument("--tools", choices=REPORT_TOOLS, help="with --report: read (the default: read "
@@ -10326,6 +10680,22 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--wait", action="store_true", help="wait for the tasks holding the GPU instead "
                    "of refusing (long: run it in the background)")
     s.set_defaults(f=cmd_audio)
+    s = sub.add_parser("video", help="generate video clips with a video model of the user's, each "
+                       "checked and drawn as a strip of frames for Claude to look at (#1652)")
+    s.add_argument("prompt", nargs="?")
+    s.add_argument("--n", type=_candidates, default=2, help="candidates (seeds SEED, SEED+1, ...)")
+    s.add_argument("--seconds", type=float, help="the length (default: the engine's \"seconds\", else 5)")
+    s.add_argument("--size", help="WIDTHxHEIGHT (default: the engine's \"size\", else 1280x720)")
+    s.add_argument("--seed", type=int)
+    s.add_argument("--out", help="directory (default: a new one under $WB_HOME/videos)")
+    s.add_argument("--engine", help="an engine from videos.json (default: its \"default\", else the first)")
+    s.add_argument("--role", help="a role whose model is a video engine (wb route <role> --generator video:<engine>)")
+    s.add_argument("--list", action="store_true", help="the configured engines")
+    s.add_argument("--default", metavar="NAME", help="make NAME the engine used without --engine "
+                   "(videos.json's \"default\")")
+    s.add_argument("--wait", action="store_true", help="wait for the tasks holding the GPU instead "
+                   "of refusing (long: run it in the background)")
+    s.set_defaults(f=cmd_video)
     s = sub.add_parser("answer", help="answer the agent's ask_reviewer question")
     s.add_argument("name"); s.add_argument("--id")
     g = s.add_mutually_exclusive_group(required=True)
@@ -10559,12 +10929,14 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("route", help="the roles: which model each kind of work goes to (show, or "
                        "change one on the user's yes)")
     s.add_argument("what", nargs="?", metavar="role|all|cap|busy|driver|add|remove",
-                   help="significant, trivial, writing or a role of the user's own; all (the Agents switch); "
+                   help="significant, trivial, writing, a deep workflow's (find, verify, judge, fix, review, "
+                   "build, choose, critic: #1652) or a role of the user's own; all (the Agents switch); "
                    "cap (the day cap); busy (when the GPU is busy); driver (the OpenCode path's standing "
                    "driver, #1316); add <name> or remove <name>: a role of the user's own (#1625)")
-    s.add_argument("target", nargs="?", metavar="gpu|api|both|wait|fallback|<provider/model>|<usd>",
+    s.add_argument("target", nargs="?", metavar="gpu|api|both|wait|fallback|own|follow|<provider/model>|<usd>",
                    help="a role: gpu or api flips its selector, an API model's exact id sets it and goes to "
-                   "API, fallback <provider/model>|gpu|none sets where its tasks go when its API model's "
+                   "API, own|follow (a deep workflow's role: a model of its own, or the role it follows, #1652), "
+                   "fallback <provider/model>|gpu|none sets where its tasks go when its API model's "
                    "provider is down or out of credit (#1196); all: gpu, api or both (each role as set); cap: "
                    "the day cap in dollars; busy: wait (the default) or api (a role with an API model starts "
                    "on it while the GPU is busy); driver: an OpenCode model id (#variant allowed) the "
@@ -10583,16 +10955,17 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--order", metavar="NAME[,NAME]", help="an OpenRouter role's backends, which every "
                    "request goes to alone (the model's Providers tab on openrouter.ai): the user's choice")
     s.add_argument("--label", metavar="TEXT", help="add: the role's name as Settings shows it")
-    s.add_argument("--like", choices=routes.ROLES, help="add: optional, the built-in whose prompt, slice size "
-                   "and router record the role takes (#1625); without it a role works as significant coding's")
+    s.add_argument("--like", choices=routes.ROLES, help="add: taken this release only, then gone (#1652): writing "
+                   "gives the role the writing handbook and protocol; trivial and significant change nothing")
     s.add_argument("--used-for", "--about", dest="about", metavar="TEXT", help="add (required) or a role: what "
                    "the role is for, which the orchestrator agent picks it by (#1652)")
     s.add_argument("--skills", metavar="auto|mine|NAME[,NAME]", help="a role's Skills: auto (the orchestrator "
                    "hands library skills per task), mine (only the role's own list), or the list itself (#1652)")
     s.add_argument("--skill-from", metavar="PATH", help="a role: add this SKILL.md (or a directory holding one) "
                    "to the skill library and to the role's own list, Skills mine (#1652)")
-    s.add_argument("--generator", metavar="image:ENGINE|audio:ENGINE|none", help="a role: its model is an engine of "
-                   "images.json or audio.json, called by wb image|audio --role (none: its chat model again, #1652)")
+    s.add_argument("--generator", metavar="image:ENGINE|audio:ENGINE|video:ENGINE|none", help="a role: its model "
+                   "is an engine of images.json, audio.json or videos.json, called by wb image|audio|video --role "
+                   "(none: its chat model again, #1652)")
     s.add_argument("--day-usd", type=float, metavar="N", help="the day cap in dollars ($"
                    f"{routes.DAY_USD_SUGGEST:g} when the first role goes to API, unless set)")
     s.add_argument("--json", action="store_true", help="show: the roles as JSON, each API model's "
@@ -10681,6 +11054,10 @@ def parser() -> argparse.ArgumentParser:
                    "file before committing; without it they are dropped")
     s.add_argument("--spec-gap", action="append", metavar="WHAT",
                    help="a round this task took was the spec's fault: what it missed (repeatable)")
+    s.add_argument("--pick", metavar="FILE", help="a generator role's task (#1652): the candidate to keep "
+                   "(its name, or its path in the task's candidates)")
+    s.add_argument("--as", dest="pick_as", metavar="PATH", help="with --pick: where it goes in the repo "
+                   "(relative to its root; default assets/<file>)")
     s.set_defaults(f=cmd_accept)
     s = sub.add_parser("discard", help="drop the work and close the task")
     s.add_argument("name"); s.add_argument("--reason")

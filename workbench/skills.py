@@ -607,14 +607,21 @@ def trigger(description: str) -> str:
 
 
 SUGGEST_MIN = 3  # distinct shared words: one ("charts" in a spec that only says it draws none) is chance
+# A word only the role's Used for shares with a skill counts half a spec's (#1652, 2026-11-28): the
+# Used for is the same for every task of the role, so it tips a near match ("sound effects" in a
+# Sound effects role's spec that says "a jump sound"), and alone (SUGGEST_MIN / USED_FOR_WEIGHT words
+# of it, a skill all but named for the role) suggests no skill for a spec that shares nothing
+USED_FOR_WEIGHT = 0.5
 
 
-def suggest(text: str, held: list[str] | None = None, n: int = 3) -> list[str]:
+def suggest(text: str, held: list[str] | None = None, n: int = 3, used_for: str = "") -> list[str]:
     """Library skills a spec seems to need: first those whose `paths:` globs match a path the spec
     names (#1463, as Claude Code's, Cline's and OpenHands' path-scoped rules do), then at least
     SUGGEST_MIN distinct words it shares with a skill's name and trigger, ranked by them (a name
-    word counts double). A hint for Claude, who decides."""
+    word counts double), each word that only the task's role's ``used_for`` shares counting
+    USED_FOR_WEIGHT (#1652). A hint for Claude, who decides."""
     spec, named = words(text), spec_paths(text)
+    role = words(used_for) - spec
     scored = []
     for name, info in available().items():
         if name in (held or []):
@@ -622,9 +629,13 @@ def suggest(text: str, held: list[str] | None = None, n: int = 3) -> list[str]:
         if info.get("paths") and path_hits(info["paths"], named):
             scored.append((-1000, name))
             continue
-        named = spec & words(name.replace("-", " "))
-        shared = named | (spec & words(trigger(info["description"])))
-        score = len(shared) + len(named)
-        if len(shared) >= SUGGEST_MIN:
-            scored.append((-score, name))
+        # the skill's name words: `named` once held them too, so every skill after the first
+        # matched its `paths:` against them, not the spec's paths (found in #1652, 2026-11-28)
+        own, about = words(name.replace("-", " ")), words(trigger(info["description"]))
+        in_name = spec & own
+        shared = in_name | (spec & about)
+        by_role = (role & own) | (role & about)
+        weight = len(shared) + USED_FOR_WEIGHT * len(by_role)
+        if weight >= SUGGEST_MIN:
+            scored.append((-(weight + len(in_name) + USED_FOR_WEIGHT * len(role & own)), name))
     return [name for _, name in sorted(scored)[:n]]

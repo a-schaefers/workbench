@@ -35,8 +35,9 @@ def expected(key: str, value) -> list[str]:
             "review": ["route", rest, "--thinking-review", value],  # #1059
             "skills": ["route", rest, "--skills", value],  # a role's Skills, Auto or Mine (#1652)
             "gen": ["route", rest, "--generator", value],  # a role's generator (#1652)
+            "follow": ["route", rest, value],  # a deep workflow's role: follow or own (#1652)
             "size": ["model", "sizes", rest, *([] if value == "all" else [value])],
-            "media": ["image" if rest == "image" else "audio", "--default", value],
+            "media": [rest if rest in ("image", "video") else "audio", "--default", value],  # video (#1652)
             "ocskill": ["skill", "opencode", rest, value]}[head]  # #1463 P4
 
 
@@ -206,6 +207,48 @@ class Settings(Rows):
             self.assertEqual(by["role-trivial"]["says"], "Trivial coding makes audio with boom (wb audio --role trivial).")
             self.assertEqual(settings.current("gen-trivial"), "audio:boom")
             self.assertEqual(settings.key_for(["route", "trivial", "--generator", "none"]), ("gen-trivial", "none"))
+
+    def test_a_video_engine_is_a_roles_generator_choice_and_two_make_a_video_engine_row_1652(self):
+        # #1652 (the owner, 2026-11-28): "video is one more generator kind", picked where image and
+        # audio engines are: a role's Generator row, and the default engine's row once there are two
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"),  # none: the user's never read
+                          WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({
+            "motion": {"command": f"{sys.executable} -c pass {{out}}"},
+            "still": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual([c["value"] for c in by["gen-trivial"]["choices"]], ["none", "video:motion", "video:still"])
+        self.assertTrue(settings.apply("gen-trivial", "video:motion")["ok"])
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual(by["gen-trivial"]["value"], "video:motion")
+        self.assertEqual(by["role-trivial"]["says"], "Trivial coding makes video with motion (wb video --role trivial).")
+        media = by["media-video"]
+        self.assertEqual((media["label"], media["value"], [c["value"] for c in media["choices"]]),
+                         ("Video engine", "motion", ["motion", "still"]))
+        self.assertEqual(settings._argv(media, "still"), ["video", "--default", "still"])
+        self.assertTrue(settings.apply("media-video", "still")["ok"])
+        self.assertEqual(settings.current("media-video"), "still")
+        self.assertEqual(settings.key_for(["video", "--default", "still"]), ("media-video", "still"))
+
+    def test_a_deep_workflows_role_follows_the_role_its_card_named_or_has_a_card_of_its_own_1652(self):
+        # #1652 (the owner, 2026-11-28): deep workflows' finder, verifier, judge and fixer "become
+        # default roles of their own, shown in Settings"
+        self.enterContext(mock.patch.dict(os.environ, {"WB_ROLES": str(Path(self.tmp.name) / "roles")}))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        judge = by["follow-judge"]
+        self.assertEqual((judge["group"], judge["label"], judge["value"], judge["more"]),
+                         ("workflows", "Judge's model", "follow", True))
+        self.assertEqual([c["label"] for c in judge["choices"]], ["Follows Trivial coding", "Its own model"])
+        self.assertEqual({k for k in by if k.startswith("follow-")}, {f"follow-{r}" for r in routes.WORKFLOW})
+        self.assertNotIn("role-judge", by)                               # no card while it follows
+        self.assertEqual(settings._argv(judge, "own"), ["route", "judge", "own"])
+        self.assertTrue(settings.apply("follow-judge", "own")["ok"])
+        self.assertEqual(settings.current("follow-judge"), "own")
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual((by["role-judge"]["card"], by["role-judge"]["label"]), ("Judge (deep workflows)", "Judge"))
+        self.assertIn("gpu-judge", by)
+        self.assertFalse({"usedfor-judge", "skills-judge", "remove-judge"} & set(by))   # its card's, not rows
+        self.assertEqual(settings.key_for(["route", "judge", "follow"]), ("follow-judge", "follow"))
 
     def test_deep_workflows_side_is_a_row_of_the_workflows_card_and_its_command_is_logged_1627(self):
         by = {r["key"]: r for r in settings.rows(fresh=True)}

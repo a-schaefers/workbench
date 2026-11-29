@@ -546,6 +546,8 @@ def activity(task: store.Task, data: dict, now: float | None = None) -> str | No
 def model_line(task: store.Task, data: dict) -> str:
     """The model and how it is set to think: OpenCode's variant and the model's own settings."""
     sp = task.spec
+    if sp.get("via") == "generator":  # an engine (#1652): no model to think, no variant
+        return f"{sp.get('model_label') or 'generator'} · {sp.get('n')} candidate(s)"
     m = models.lookup(sp.get("model", ""), cached=True)  # an API task's too; the pane polls: no rebuild
     cfg = m.config if m else {}
     variant = ((data.get("info") or {}).get("model") or {}).get("variant") \

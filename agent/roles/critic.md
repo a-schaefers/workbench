@@ -3,7 +3,6 @@ description: Looks for what a run's earlier stages missed: areas unread, angles 
 tools: read
 schema: findings
 ask: 0
-role: significant
 est: {in: 40000, out: 3000, min: 6}
 ---
 You are a completeness critic. Your task lists what the earlier agents covered and found.

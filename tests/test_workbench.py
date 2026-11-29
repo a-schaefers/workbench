@@ -47,7 +47,7 @@ from datetime import date
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, patches, progress, routes, store, transcript  # noqa: E402
+from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, patches, progress, routes, store, transcript, videos  # noqa: E402
 
 class _Listens:
     """A test server that listens as soon as it is made. HTTPServer's own server_bind looks the
@@ -417,7 +417,10 @@ class Base(unittest.TestCase):
                           # the web app's token and settings (#1281's review, 2026-11-24): on by
                           # default, every doctor test read the user's token, or made one in HOME
                           WB_CHAT_TOKEN=str(tmp / "chat-token"),
-                          WB_CHAT_CONFIG=str(tmp / "chat.json"))
+                          WB_CHAT_CONFIG=str(tmp / "chat.json"),
+                          # the video engines (#1652, 2026-11-28): the test's own, so a user's
+                          # videos.json never adds a row or a generator choice to a test's
+                          WB_VIDEOS=str(tmp / "videos.json"))
         (tmp / "opencode.json").write_text(json.dumps(OPENCODE_CONFIG))
         # the suite's own cgroup is no service's: CI's runner is one (a .service), so after #1407
         # every runner, chat and bench driver went through systemd-run's scope there, and tests
@@ -10837,6 +10840,19 @@ class Watch(Base):
             watched = {str(d.relative_to(home)) for d in [*w.dirs.values(), *w.polled]}
         self.assertEqual(watched, {".", "tasks"})
 
+    def test_wb_events_watches_no_image_audio_or_video_output_1652(self):
+        # the #1652 review, 2026-11-28: videos/ wasn't skipped, so a wb video's engine.log, growing
+        # for minutes, and its .wb-video-* scratch woke the mod at each write (#373's noise)
+        from workbench.watch import Watcher
+        home = store.home()
+        (home / "tasks").mkdir(parents=True, exist_ok=True)
+        for out in ("images/20261128-010203", "audio/20261128-010203",
+                    "videos/20261128-010203/.wb-video-1.x.y-z", "videos/20261128-010204"):
+            (home / out).mkdir(parents=True)
+        with Watcher(home, recursive=True, skip=cli.EVENT_SKIP) as w:  # polled without inotify (macOS)
+            watched = {str(d.relative_to(home)) for d in [*w.dirs.values(), *w.polled]}
+        self.assertEqual(watched, {".", "tasks"})
+
     def test_wb_events_watches_no_bench_clone_case_or_upload_no_link_out_and_survives_an_unreadable_directory(self):
         # #439: 1,209 of 1,211 watches were under bench/, a mode-000 directory there made wb
         # events exit 1 at every respawn, and a --sibling link took it into the sibling's tree
@@ -19181,6 +19197,99 @@ with wave.open(out, 'wb') as w:
 """
 
 
+class Videos(Base):
+    """wb video (#1652, 2026-11-28: "video is one more generator kind"): a command engine's clips,
+    each checked by ffprobe and drawn as a strip of frames by ffmpeg when they are here, neither
+    required."""
+    MP4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 64  # an mp4's first bytes
+
+    def engine(self, body: bytes) -> Path:
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_video.py"
+        fake.write_text("import json, sys\n"
+                        "a = sys.argv[1:]\n"
+                        f"open(a[a.index('-o') + 1], 'wb').write({body!r})\n"
+                        "open(sys.argv[0] + '.calls', 'a').write(json.dumps(a) + '\\n')\n")
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"fake": {
+            "command": f"{sys.executable} {fake} -p {{prompt}} -o {{out}} -t {{seconds}} -W {{width}} -H {{height}} "
+                       "--seed {seed}", "notes": "test engine"}}))
+        return fake
+
+    def tools(self, probe: dict | None) -> dict:
+        """A fake ffprobe that prints ``probe`` and a fake ffmpeg that writes a PNG to its last
+        argument, as videos._exe finds them; None: neither is here."""
+        if probe is None:
+            return {}
+        tmp, made = Path(self.tmp.name), {}
+        for name, body in (("ffprobe", f"print({json.dumps(json.dumps(probe))})"),
+                           ("ffmpeg", f"open(sys.argv[-1], 'wb').write({image_png(8, 2)!r})")):
+            exe = tmp / name
+            exe.write_text(f"#!{sys.executable}\nimport sys\n{body}\n")
+            exe.chmod(0o755)
+            made[name] = str(exe)
+        return made
+
+    def test_a_command_engine_makes_two_checked_clips_with_sidecars_and_no_ffmpeg_is_said_1652(self):
+        tmp = Path(self.tmp.name)
+        fake = self.engine(self.MP4)
+        with mock.patch.object(videos, "_exe", lambda name: None):
+            out = run_wb("video", "a slow pan; it's $HOME", "--seconds", "3", "--size", "64x48", "--seed", "7",
+                         "--out", str(tmp / "v"))
+        made = sorted((tmp / "v").glob("*.mp4"))
+        self.assertEqual([p.name for p in made], ["a-slow-pan-it-s-home-7.mp4", "a-slow-pan-it-s-home-8.mp4"])
+        self.assertIn("2 clip(s)", out)
+        self.assertIn("length and size unchecked: no ffprobe", out)
+        self.assertIn("frames: no ffmpeg to draw them", out)
+        side = json.loads(made[0].with_suffix(".json").read_text())
+        self.assertEqual((side["prompt"], side["seed"], side["seconds"], side["width"], side["height"],
+                          side["engine"], side["format"], side["measured"]),
+                         ("a slow pan; it's $HOME", 7, 3.0, 64, 48, "fake", "mp4", None))
+        calls = [json.loads(line) for line in Path(f"{fake}.calls").read_text().splitlines()]
+        self.assertEqual(calls[0][:2], ["-p", "a slow pan; it's $HOME"])  # one argument, never a shell's
+        self.assertEqual([c[c.index("-t") + 1] for c in calls], ["3", "3"])
+        self.assertEqual(calls[1][calls[1].index("--seed") + 1], "8")
+        self.assertIn("fake: ", run_wb("video", "--list"))
+
+    def test_ffprobes_length_and_size_are_checked_and_the_frames_strip_is_drawn_1652(self):
+        tmp = Path(self.tmp.name)
+        self.engine(self.MP4)
+        exes = self.tools({"streams": [{"width": 64, "height": 48, "avg_frame_rate": "8/1", "nb_frames": "16",
+                                        "codec_name": "h264"}], "format": {"duration": "2.000"}})
+        with mock.patch.object(videos, "_exe", exes.get):
+            out = run_wb("video", "a fox", "--n", "1", "--seconds", "5", "--size", "640x480", "--seed", "1",
+                         "--out", str(tmp / "v"))
+        clip = tmp / "v" / "a-fox-1.mp4"
+        self.assertIn("2 s (asked 5, cut short) · 64x48 (asked 640x480) · 8 fps · 16 frames · h264", out)
+        self.assertIn(f"frames: {clip.with_suffix('.png')}", out)
+        self.assertTrue(clip.with_suffix(".png").read_bytes().startswith(b"\x89PNG"))
+        self.assertEqual(json.loads(clip.with_suffix(".json").read_text())["measured"]["duration"], 2.0)
+
+    def test_bytes_that_arent_a_video_or_that_ffprobe_cant_read_are_never_published_1652(self):
+        tmp = Path(self.tmp.name)
+        for body, tools, said in ((b"<html>500</html>", None, "wrote no video (it starts '<html>500</html>')"),
+                                  (self.MP4, {"streams": []}, "wrote an unreadable video (ffprobe finds no video stream")):
+            self.engine(body)
+            err = io.StringIO()
+            with mock.patch.object(videos, "_exe", self.tools(tools).get), \
+                    self.assertRaises(SystemExit), redirect_stderr(err):
+                run_wb("video", "a fox", "--n", "1", "--out", str(tmp / "v"))
+            self.assertIn(said, err.getvalue())
+            self.assertEqual([p.name for p in (tmp / "v").iterdir()], ["engine.log"])
+        # a webm keeps its own suffix, whatever {out} said
+        self.engine(b"\x1aE\xdf\xa3\x9fB\x86\x81\x01B\x82\x84webm" + b"\x00" * 32)
+        with mock.patch.object(videos, "_exe", lambda name: None):
+            run_wb("video", "a fox", "--n", "1", "--seed", "2", "--out", str(tmp / "w"))
+        self.assertEqual(sorted(p.name for p in (tmp / "w").iterdir()), ["a-fox-2.json", "a-fox-2.webm", "engine.log"])
+
+    def test_an_engine_whose_format_isnt_a_string_is_not_usable_never_a_traceback_1652(self):
+        # the #1652 review, 2026-11-28: "format": ["mp4"] raised TypeError in the membership test,
+        # out of wb video --list, wb scout and wb route (#596's kind)
+        for bad in (["mp4"], {"mp4": 1}, 4):
+            self.assertIn("not usable: format must be one of", videos.ready({"command": "true", "format": bad}))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"fake": {"command": "true", "format": ["mp4"]}}))
+        self.assertIn("not usable: format must be one of", run_wb("video", "--list"))
+
+
 class ImageInput(Base):
     """--image (#1199): Claude's chosen image goes to the agent through OpenCode's own `run -f`,
     only for a model that takes images, once per session."""
@@ -20843,23 +20952,25 @@ class Cleanup(Base):
         self.assertEqual(gitops.step_commit(task, 1, 1), tip)
         self.assertFalse((store.home() / "rules" / "t-merged").exists())
 
-    def test_gc_sweeps_what_a_killed_bench_add_image_or_audio_run_left(self):
+    def test_gc_sweeps_what_a_killed_bench_add_image_audio_or_video_run_left(self):
         # #589, the audit of 1.90: wb gc swept the home's top level only, so a bench add killed
         # at Claude's Bash limit left its clone and its half-made case, and a killed image or
-        # audio run its temp directory, for good
+        # audio run its temp directory, for good; a killed wb video its partial clip (#1652's
+        # review, 2026-11-28)
         home, gone = store.home(), 999999999
         dead = [home / "bench" / f".base-{gone}-a", home / "bench" / f".check-{gone}-b",
                 home / "bench" / "cases" / f".case.{gone}.tmp",
                 home / "images" / "20261120-010203" / f".wb-image-{gone}-c",
-                home / "audio" / "20261120-010203" / f".wb-audio-{gone}-d"]
+                home / "audio" / "20261120-010203" / f".wb-audio-{gone}-d",
+                home / "videos" / "20261120-010203" / f".wb-video-{gone}-f"]
         kept = [home / "bench" / f".base-{os.getpid()}-e",           # its maker alive
                 home / "bench" / "cases" / "case",                    # a case
                 home / "images" / "20261120-010203" / "fox"]          # not a scratch name
         for d in dead + kept:
             (d / "x").mkdir(parents=True)
             os.utime(d, (time.time() - 7200, time.time() - 7200))
-        self.assertIn("5 scratch dir(s)", run_wb("gc"))
-        self.assertEqual([d.exists() for d in dead + kept], [False] * 5 + [True] * 3)
+        self.assertIn("6 scratch dir(s)", run_wb("gc"))
+        self.assertEqual([d.exists() for d in dead + kept], [False] * 6 + [True] * 3)
 
     def test_a_half_made_start_frees_its_name_and_gc_clears_it_and_its_scratches(self):
         # #376 (the audit of 1.6): a wb start killed by Claude's Bash limit left tasks/<name>/
@@ -36597,6 +36708,46 @@ class SkillLearning(Base):
         for t in ("t-sug", "t-sug2", "t-sug0"):  # tearDown's rmtree raced a runner still writing (CI, 2026-11-17)
             wait_phase(t, {"review"})
 
+    def test_a_roles_used_for_tips_a_near_match_into_the_suggestions_but_never_suggests_a_skill_alone(self):
+        # #1652 (2026-11-28): suggest also weighs the role's Used for, each of its words half a spec's
+        from workbench import skills
+        run_wb("skill", "add", "sound-effects", "--from", str(self.draft(
+            "sound-effects", "Use when making short game sound effects or jingles.")), "-m", "a")
+        role = "Short sound effects for the game, under five seconds"
+        near = "Make a jump sound and a coin jingle for the player.\n"   # two words: sound, jingle
+        self.assertEqual(skills.suggest(near), [])
+        self.assertEqual(skills.suggest(near, used_for=role), ["sound-effects"])
+        # the Used for alone (short, sound, effect, game: 2.0 of SUGGEST_MIN) suggests nothing
+        self.assertEqual(skills.suggest("Fix the save file's checksum.\n", used_for=role), [])
+        # a word the spec says too counts once, at a spec's weight: 2 + 0.5 (effect), not 3.5
+        self.assertEqual(skills.suggest(near, used_for="sound jingle effects"), [])
+
+    def test_wb_start_weighs_the_task_roles_used_for_in_the_skills_it_names(self):
+        # #1652: cmd_start passes the role's Used for (here a built-in's, rewritten) to suggest
+        run_wb("skill", "add", "sound-effects", "--from", str(self.draft(
+            "sound-effects", "Use when making short game sound effects or jingles.")), "-m", "a")
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "roles": {"trivial": {
+            "about": "Short sound effects for the game, under five seconds"}}})
+        self.spec.write_text("Make a jump sound and a coin jingle for the player.\n")
+        out = self.start("t-sfx", "ok", "--queue", "--role", "trivial")
+        self.assertIn("library skills that may fit: sound-effects (wb skill hand t-sfx <name>)", out)
+        self.assertNotIn("may fit", self.start("t-sfx0", "ok", "--queue", "--role", "significant"))
+        for t in ("t-sfx", "t-sfx0"):
+            wait_phase(t, {"review"})
+
+    def test_a_skill_scoped_by_paths_is_matched_on_the_specs_paths_after_a_skill_matched_by_words(self):
+        # #1652 (2026-11-28): suggest's loop reused `named` for a skill's name words, so every skill
+        # after the first matched its `paths:` against those words, not the paths the spec names
+        from workbench import skills
+        run_wb("skill", "add", "aa-svg-charts", "--from", str(self.draft(
+            "aa-svg-charts", "Use when drawing charts or labels as SVG.")), "-m", "a")
+        write_skill(Path(self.tmp.name) / "drafts" / "zz-migrations", "zz-migrations",
+                    "Use when changing the schema.\npaths:\n  - \"db/migrations/*.sql\"")
+        run_wb("skill", "add", "zz-migrations", "--from", str(Path(self.tmp.name) / "drafts" / "zz-migrations"),
+               "-m", "scoped")
+        self.assertEqual(skills.suggest("Draw the totals as labels in an SVG chart, from db/migrations/0042_totals.sql.\n"),
+                         ["zz-migrations", "aa-svg-charts"])
+
 
 def plugin_repo(repo: Path):
     """A Git repository of this package as `opencode plugin add` fetches it: the root package.json
@@ -41778,7 +41929,10 @@ class Routes(Base):
         self.assertEqual((code, out.splitlines()), (0, [
             "significant  GPU (the router picks)", f"             used for: {routes.USED_FOR['significant']}",
             "trivial      GPU (the router picks)", f"             used for: {routes.USED_FOR['trivial']}",
-            "writing      GPU (the router picks)", f"             used for: {routes.USED_FOR['writing']}"]))
+            "writing      GPU (the router picks)", f"             used for: {routes.USED_FOR['writing']}",
+            # and the deep workflows' roles, all following one still (#1652)
+            "deep workflows' roles on another's model: find, verify, fix, review, build, choose, critic follow "
+            "significant; judge follows trivial (wb route <name> own gives one a model of its own)"]))
         self.assertFalse(self.path.exists())                      # showing writes nothing
         shown = json.loads(self.route("--json")[1])
         self.assertEqual(shown["roles"]["writing"]["label"], "English writing")
@@ -50288,9 +50442,11 @@ class RoleResolution(Base):
         self.assertEqual(code, 0, err)
         self.assertIn("docs-fr: added, French docs, used for French translations of the docs, on the GPU", out)
         row = routes.read()["roles"]["docs-fr"]
-        self.assertEqual({k: row[k] for k in ("custom", "label", "like", "about", "via", "gpu")},
-                         {"custom": True, "label": "French docs", "like": "writing",
+        # #1652: --like writing is taken this release as writing's handbook pinned, no like written
+        self.assertEqual({k: row[k] for k in ("custom", "label", "handbook", "about", "via", "gpu")},
+                         {"custom": True, "label": "French docs", "handbook": "writing",
                           "about": "French translations of the docs", "via": "gpu", "gpu": routes.AUTO})
+        self.assertNotIn("like", row)
         self.assertEqual(routes.roles_of(routes.read()), (*routes.ROLES, "docs-fr"))
         self.assertIn('docs-fr (the user\'s own, "French docs", used for: French translations of the docs) GPU',
                       routes.summary(routes.read()))
@@ -50302,18 +50458,19 @@ class RoleResolution(Base):
             code, _, err = self.wb("route", "add", *argv)
             self.assertEqual(code, 3, argv)
             self.assertIn(said, err)
-        # routed and started as a built-in is, working as its like: the writing prompt and handbook
+        # routed and started as a built-in is, on its pinned handbook: the writing prompt and handbook
         self.set_role("docs-fr", "deepseek/deepseek-flash", "--day-usd", "5")
         self.assertEqual(routes.read()["roles"]["docs-fr"]["via"], "api")
         code, out, err = self.begin("t-fr", "--role", "docs-fr")
         self.assertEqual(code, 0, err)
         sp = store.Task("t-fr").spec
-        self.assertEqual((sp["role"], sp["like"], sp["via"], sp["size"]), ("docs-fr", "writing", "api", "significant"))
+        self.assertEqual((sp["role"], sp["handbook"], sp["via"], sp["size"]), ("docs-fr", "writing", "api", "significant"))
+        self.assertNotIn("like", sp)
         self.assertEqual(cli.protocol_for(sp), cli.WRITING_PROTOCOL)
         self.assertEqual(context.handbook_for(store.Task("t-fr")), context.WRITING)
         from workbench import tuning
         # its results its own record, never writing's (#1652)
-        self.assertEqual(tuning.work({"role": "docs-fr", "like": "writing", "size": "significant"}), "docs-fr")
+        self.assertEqual(tuning.work({"role": "docs-fr", "handbook": "writing", "size": "significant"}), "docs-fr")
         self.assertEqual(self.begin("t-no", "--role", "nope")[0], 2)
         # removed whole; a built-in never
         code, out, err = self.wb("route", "remove", "docs-fr")
@@ -50343,7 +50500,7 @@ class RoleResolution(Base):
         row = routes.read()["roles"]["sfx"]
         self.assertNotIn("like", row)                       # never written now
         self.assertEqual((row["about"], routes.used_for("sfx")), ("game sound effects", "game sound effects"))
-        self.assertEqual(routes.kind_of("sfx"), "significant")   # no like: significant coding's defaults
+        self.assertIsNone(routes.handbook_of("sfx"))        # no like: wb's base handbook (#1652)
         code, out, err = self.begin("t-sfx", "--role", "sfx")
         self.assertEqual(code, 0, err)
         self.assertEqual(store.Task("t-sfx").spec["role"], "sfx")
@@ -50356,10 +50513,71 @@ class RoleResolution(Base):
         # a role from #1625 with a like and no about is kept and runs, and said as not to be picked
         self.routes.write_text(json.dumps({"roles": {"old": {"via": "gpu", "custom": True, "label": "Old",
                                                               "like": "writing"}}}))
-        self.assertEqual(routes.kind_of("old"), "writing")
+        self.assertEqual(routes.handbook_of("old"), "writing")   # its like writing: writing's handbook pinned
         self.assertIn("no Used for yet: don't pick it", routes.summary(routes.read()))
         code, out, _ = self.wb("route")
         self.assertIn("used for: nothing yet", out)
+
+    def test_a_users_role_gets_the_base_handbook_and_protocol_a_significant_size_and_tunings_self_review_1652(self):
+        # #1652 (the owner, 2026-11-28): Works as decided a role's prompt, handbook, size and
+        # self-review by a built-in's name, so a "Music generator" had to pretend to be coding or
+        # writing. Every role now gets wb's base ones, its specialty from its skills
+        self.set_role("add", "music", "--label", "Music generator", "--used-for", "game music loops")
+        code, out, err = self.begin("t-music", "--role", "music")
+        self.assertEqual(code, 0, err)
+        sp = store.Task("t-music").spec
+        self.assertEqual((sp["role"], sp["size"]), ("music", "significant"))
+        self.assertIsNone(sp["self_review"])                            # the tuning's pick
+        for key in ("handbook", "like"):
+            self.assertNotIn(key, sp)
+        self.assertEqual(context.handbook_for(store.Task("t-music")), context.HANDBOOK)
+        self.assertEqual(cli.protocol_for(sp), cli.PROTOCOL)
+        self.assertNotIn(cli.WRITING_PROTOCOL.splitlines()[-4], store.Task("t-music").round_dir(1)
+                         .joinpath("prompt.md").read_text())
+        # #1625's like trivial means nothing now: its size is significant too, its handbook the base one
+        self.routes.write_text(json.dumps({"roles": {"tests": {"via": "gpu", "custom": True, "label": "Tests",
+                                                                "about": "the test suite", "like": "trivial"}}}))
+        self.assertEqual(routes.role_and_size("tests", None), ("tests", "significant"))
+        self.assertIsNone(routes.handbook_of("tests"))
+        self.assertNotIn("like", routes.read()["roles"]["tests"])        # never written back
+        # the built-ins keep theirs: trivial's size, writing's handbook as data (routes.HANDBOOK_OF)
+        self.assertEqual(routes.role_and_size("trivial", None), ("trivial", "trivial"))
+        self.assertEqual((routes.handbook_of("writing"), routes.handbook_of("significant")), ("writing", None))
+
+    def test_a_role_with_like_writing_from_1625_still_gets_writings_handbook_protocol_and_no_self_review_1652(self):
+        # #1652's migration: a role made with like writing behaves as before, writing's handbook
+        # pinned (routes.normalize), and a task.json from before then (`like`, no `handbook`) too
+        self.routes.write_text(json.dumps({"roles": {"docs-fr": {"via": "gpu", "custom": True, "label": "French docs",
+                                                                  "about": "translations", "like": "writing"}}}))
+        row = routes.read()["roles"]["docs-fr"]
+        self.assertEqual((row.get("handbook"), "like" in row), ("writing", False))
+        code, out, err = self.begin("t-fr", "--role", "docs-fr")
+        self.assertEqual(code, 0, err)
+        task = store.Task("t-fr")
+        self.assertEqual((task.spec["handbook"], task.spec["size"], task.spec["self_review"]),
+                         ("writing", "significant", False))
+        self.assertEqual(context.handbook_for(task), context.WRITING)
+        self.assertEqual(cli.protocol_for(task.spec), cli.WRITING_PROTOCOL)
+        self.assertIn(cli.WRITING_PROTOCOL.splitlines()[-4], task.round_dir(1).joinpath("prompt.md").read_text())
+        self.assertIs(cli.self_review(True, "writing"), True)          # asked: on
+        # the built-in writing role the same, by its data
+        code, out, err = self.begin("t-w", "--role", "writing")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((store.Task("t-w").spec["handbook"], store.Task("t-w").spec["self_review"]), ("writing", False))
+        # a task.json or results row from before #1652, by its role or like
+        for old in ({"role": "docs-fr", "like": "writing"}, {"role": "writing"}):
+            self.assertEqual(routes.handbook_in(old), "writing")
+            self.assertEqual(cli.protocol_for(old), cli.WRITING_PROTOCOL)
+        self.assertIsNone(routes.handbook_in({"role": "docs-fr", "like": "trivial"}))
+        from workbench import tuning
+        row = {"tuned": {"self_review": 1}, "self_review_due": True}
+        self.assertFalse(tuning.acted("self_review", {**row, "role": "docs-fr", "handbook": "writing"}))
+        self.assertTrue(tuning.acted("self_review", {**row, "role": "music"}))
+        # a hand edit's unknown handbook is refused by name, as any bad value
+        self.routes.write_text(json.dumps({"roles": {"trivial": {"handbook": "music"}}}))
+        with self.assertRaises(routes.RoutesError) as e:
+            routes.read()
+        self.assertIn("trivial's handbook is 'music'", str(e.exception))
 
     def test_a_role_with_the_users_own_skills_gets_exactly_those_and_no_handed_skill_1652(self):
         # #1652: "select if they receive skills from the orchestrator automatically or use a skill i
@@ -50416,7 +50634,7 @@ class RoleResolution(Base):
                                                                     "kind": "listen"}}))
         self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
         for gen, said in (("image:nope", "no image engine 'nope'"), ("audio:ears", "ears is the listener"),
-                          ("video:x", "image:<engine>, audio:<engine> or none")):
+                          ("midi:x", "image:<engine>, audio:<engine>, video:<engine> or none")):
             code, _, err = self.wb("route", "icons", "--generator", gen)
             self.assertEqual(code, 3, gen)
             self.assertIn(said, err)
@@ -50426,11 +50644,12 @@ class RoleResolution(Base):
         self.assertIn('icons (the user\'s own, "Icons", used for: app icons) generator image sketch (wb image --role icons)',
                       routes.summary(routes.read()))
         self.assertIn("icons        generator: image engine sketch (wb image --role icons)", self.wb("route")[1])
-        # wb start points at wb image; wb image --role runs the role's engine
-        code, _, err = self.begin("t-icon", "--role", "icons")
-        self.assertEqual(code, 2)
-        self.assertIn('icons makes images with sketch, not code: wb image --role icons "<the brief>"', err)
-        self.assertFalse(store.Task("t-icon").dir.exists())
+        # wb start runs it as a detached task of its own (#1652, 2026-11-28: it was refused, exit 2,
+        # pointing at wb image); wb image --role still runs the role's engine for a quick try
+        code, out, err = self.begin("t-icon", "--role", "icons")
+        self.assertEqual(code, 0, err)
+        self.assertIn("started t-icon: icons makes 4 image(s) with image engine sketch", out)
+        self.assertEqual(store.Task("t-icon").spec["generator"], "image:sketch")
         from workbench import images
         ran = []
         with mock.patch.object(images, "generate", lambda prompt, out, **kw: ran.append(kw["name"]) or []):
@@ -50447,10 +50666,241 @@ class RoleResolution(Base):
         self.assertIsNone(routes.generator_of("icons"))
         self.assertEqual(self.begin("t-icon2", "--role", "icons")[0], 0)
         # a hand edit's bad generator is refused by name
-        self.routes.write_text(json.dumps({"roles": {"trivial": {"via": "gpu", "generator": "video:x"}}}))
+        self.routes.write_text(json.dumps({"roles": {"trivial": {"via": "gpu", "generator": "midi:x"}}}))
         with self.assertRaises(routes.RoutesError) as e:
             routes.read()
-        self.assertIn("trivial's generator is image:<engine> or audio:<engine>", str(e.exception))
+        self.assertIn("trivial's generator is image:<engine>, audio:<engine> or video:<engine>", str(e.exception))
+
+    def test_a_roles_model_can_be_a_video_engine_called_by_wb_video_role_1652(self):
+        # #1652 (the owner, 2026-11-28): "video is one more generator kind": a role such as a movie
+        # maker whose model is a video engine of the user's (videos.json), no agent loop
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        self.set_role("add", "clips", "--label", "Clips", "--used-for", "short trailers")
+        code, _, err = self.wb("route", "clips", "--generator", "video:nope")
+        self.assertEqual(code, 3)
+        self.assertIn("no video engine 'nope'", err)
+        self.set_role("clips", "--generator", "video:motion")
+        self.assertEqual(routes.generator_of("clips"), ("video", "motion"))
+        self.assertIn('clips (the user\'s own, "Clips", used for: short trailers) generator video motion '
+                      "(wb video --role clips)", routes.summary(routes.read()))
+        self.assertIn("clips        generator: video engine motion (wb video --role clips)", self.wb("route")[1])
+        code, out, err = self.begin("t-clip", "--role", "clips")  # a task of its own now (the generator task)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(store.Task("t-clip").spec["generator"], "video:motion")
+        from workbench import videos
+        ran = []
+        with mock.patch.object(videos, "generate", lambda prompt, out, **kw: ran.append((kw["name"], kw["n"])) or []):
+            code, _, err = self.wb("video", "--role", "clips", "a slow pan over a harbour")
+        self.assertEqual((code, ran), (0, [("motion", 2)]), err)   # two candidates by default
+        for argv, said in ((("image", "--role", "clips", "x"), "clips makes video with motion: wb video --role clips"),
+                           (("video", "--role", "trivial", "x"), "wb route trivial --generator video:<engine>"),
+                           (("video", "--role", "clips", "--engine", "other", "x"), "two engines")):
+            code, _, err = self.wb(*argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(said, err)
+
+    def test_deep_workflows_roles_follow_the_role_their_card_named_until_given_a_model_of_their_own_1652(self):
+        # #1652 (the owner, 2026-11-28): "one list of roles": a flow's finder, verifier, judge and fixer
+        # are roles of their own, shown with the others, each with its own model, where a card's
+        # `role` key once borrowed another role's
+        from workbench import cards, runs
+        mine = Path(self.tmp.name) / "roles"
+        mine.mkdir()
+        self.enterContext(mock.patch.dict(os.environ, {"WB_ROLES": str(mine)}))
+        self.assertEqual(set(routes.WORKFLOW), set(cards.names()))      # every shipped card is one
+        self.assertFalse(any("\nrole: " in p.read_text() for p in cards.SHIPPED.glob("*.md")))  # the key is gone
+        # following: no row, run as the role the card named, listed in wb route
+        self.assertEqual(routes.roles_of(routes.read()), routes.ROLES)
+        self.assertEqual((runs.stage_role({"id": "j", "card": "judge"}), runs.stage_role({"id": "f", "card": "find"})),
+                         ("trivial", "significant"))
+        out = self.wb("route")[1]
+        self.assertIn("deep workflows' roles on another's model: find, verify, fix, review, build, choose, critic "
+                      "follow significant; judge follows trivial", out)
+        code, out, err = self.begin("t-judge", "--role", "judge", "--report")   # --role judge is its card too
+        self.assertEqual(code, 0, err)
+        self.assertEqual((store.Task("t-judge").spec["role"], store.Task("t-judge").spec["card"]["name"]),
+                         ("trivial", "judge"))
+        # a model of its own: nothing moves, so no yes; then a role like any, in the summary
+        code, out, err = self.wb("route", "--dry-run", "--json", "judge", "own")
+        self.assertEqual(json.loads(out)["gate"], False, err)
+        self.set_role("judge", "own")
+        self.set_role("judge", "--gpu", "auto")
+        self.assertEqual(routes.roles_of(routes.read()), (*routes.ROLES, "judge"))
+        self.assertIn("; judge (deep workflows' Judge) GPU (the router picks)", routes.summary(routes.read()))
+        self.assertEqual(runs.stage_role({"id": "j", "card": "judge"}), "judge")
+        code, out, err = self.begin("t-judge2", "--card", "judge", "--report")
+        self.assertEqual((code, store.Task("t-judge2").spec["role"]), (0, "judge"), err)
+        self.assertEqual(json.loads(self.wb("route", "--json")[1])["workflow"]["judge"]["follows"], None)
+        # its card holds what it's for and its skills; it can't be removed nor its name taken
+        for argv, said in ((("judge", "--used-for", "x"), "its instructions, Used for and skills are its card's"),
+                           (("remove", "judge"), "it can't be removed"),
+                           (("add", "verify", "--label", "V", "--used-for", "x"), "verify is taken: a deep workflow's role"),
+                           (("judge", "own"), "has a model of its own already")):
+            code, _, err = self.wb("route", *argv)
+            self.assertEqual(code, 3, argv)
+            self.assertIn(said, err)
+        self.set_role("judge", "follow")
+        self.assertNotIn("judge", routes.read()["roles"])
+        # back on a role on API takes the user's yes, as any move of its code does
+        doc = routes.normalize({"day_usd": 5, "roles": {"significant": {"via": "api", "api": "deepseek/x"}, "find": {"via": "gpu"}}})
+        ch = routes.follow_change(doc, "find", "follow")
+        self.assertTrue(ch.gated)
+        self.assertIn("find: follows significant again (GPU → API deepseek/x · your code goes to deepseek", ch.line)
+        # a user's card from before keeps its role key, read as the migration while it follows
+        (mine / "find.md").write_text("---\ndescription: mine\ntools: read\nschema: findings\nrole: trivial\n---\nFind.\n")
+        self.assertEqual(runs.stage_role({"id": "f", "card": "find"}), "trivial")
+        self.assertEqual(runs.stage_role({"id": "f", "role": "find"}), "trivial")
+        code, out, err = self.begin("t-fj", "--role", "find", "--card", "judge", "--report")  # beside another card
+        self.assertEqual((code, store.Task("t-fj").spec["role"]), (0, "trivial"), err)
+        self.assertIn("find, judge follow trivial", self.wb("route")[1])
+        # its first change starts from that role's model, not WORKFLOW's default (cli._seeded)
+        doc = routes.normalize({"day_usd": 5, "roles": {"trivial": {"via": "api", "api": "deepseek/x"}}})
+        self.assertEqual(cli._seeded(doc, ["find"])["roles"]["find"]["api"], "deepseek/x")
+        # one with a model of its own isn't one of the user's CUSTOM_MAX
+        many = {f"r{i}x": {"custom": True, "label": "L", "about": "a"} for i in range(routes.CUSTOM_MAX - 1)}
+        routes.add_change(routes.normalize({"roles": {"judge": {"via": "gpu"}, **many}}), "last", "Last", "x")
+        self.set_role("find", "own")
+        self.assertEqual((routes.read()["roles"]["find"]["via"], runs.stage_role({"id": "f", "card": "find"})), ("gpu", "find"))
+        self.assertIn("find has a model of its own now", cards.said_overridden(cards.load("find")))
+        # a role of the user's own that took a name before stays theirs; the mod reads it alike
+        self.routes.write_text(json.dumps({"roles": {"mine": {"via": "gpu", "custom": True, "label": "Mine", "about": "x"},
+                                                     "judge": {"via": "gpu", "gpu": "ollama/q"},
+                                                     "find": {"via": "api", "api": "deepseek/deepseek-flash", "thinking": "off"},
+                                                     "review": {"via": "gpu", "custom": True, "label": "Rev", "about": "y"}}}))
+        self.assertEqual(routes.summary(routes.read()),     # mod/hooks/register.test.tsx's #1014 test, word for word
+                         "significant GPU (the router picks); trivial GPU (the router picks); writing GPU (the router picks); "
+                         "find (deep workflows' Finder) API deepseek/deepseek-flash, thinking off; judge (deep workflows' Judge) "
+                         "GPU ollama/q; mine (the user's own, \"Mine\", used for: x) GPU (the router picks); review (the "
+                         "user's own, \"Rev\", used for: y) GPU (the router picks)")
+        self.routes.write_text(json.dumps({"roles": {"find": {"via": "gpu", "about": "x"}}}))
+        with self.assertRaisesRegex(routes.RoutesError, "find is a deep workflow's role"):
+            routes.read()
+
+    def test_a_generator_roles_task_runs_detached_reaches_review_with_its_candidates_and_accept_pick_commits_one_1652(self):
+        # #1652 (2026-11-28): wb start --role on a role whose model is an image engine runs it as a
+        # task (it was refused, exit 2), no agent and no model; the chosen file lands as a commit
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_engine.py"
+        fake.write_text("import sys\nopen(sys.argv[1], 'wb').write(" + repr(IMAGE_PNG) + ")\n")
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": {"command": f"{sys.executable} {fake} {{out}}"}}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:sketch")
+        for argv, said in ((("--test", "true"), "--test is an agent's"), (("--candidates", "0"), "--candidates is 1 to")):
+            code, _, err = self.begin("t-nogen", "--role", "icons", *argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(said, err)
+        self.assertFalse(store.Task("t-nogen").dir.exists())
+        self.assertIn("--candidates is a generator role's", self.begin("t-nogen", "--candidates", "2")[2])
+        code, out, err = self.begin("t-gen", "--role", "icons", "--candidates", "2")
+        self.assertEqual(code, 0, err)
+        self.assertIn("started t-gen: icons makes 2 image(s) with image engine sketch", out)
+        task = store.Task("t-gen")
+        self.assertEqual({k: task.spec.get(k) for k in ("via", "generator", "n", "role", "checkout")},
+                         {"via": "generator", "generator": "image:sketch", "n": 2, "role": "icons", "checkout": "runner"})
+        for key in ("model", "opencode_model", "size", "stack"):  # nothing routes, slices or tunes it
+            self.assertNotIn(key, task.spec)
+        self.assertEqual(task.status["phase"], "queued")
+        self.assertRegex(self.wb("status", "t-gen")[1], r"t-gen +queued\?? +1 gen image sketch")
+        runner.drive(task)
+        st = store.Task("t-gen").status
+        self.assertEqual(st["phase"], "review", st.get("last"))
+        picks = cli.candidates_of(task)
+        self.assertEqual(len(picks), 2)
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]
+        self.assertEqual(notice["kind"], "review")
+        for p in picks:
+            self.assertIn(str(p), notice["text"])
+        self.assertIn("wb accept t-gen --pick <file>", notice["text"])
+        # refused before anything changes: no pick, not a candidate, a path out of the repo, an agent's verb
+        for argv, said in ((("-m", "x"), picks[0].name), (("--pick", "nope.png", "-m", "x"), "not one of t-gen's candidates"),
+                           (("--pick", picks[0].name, "--as", "../out.png", "-m", "x"), "a file's path inside the repo")):
+            code, _, err = self.wb("accept", "t-gen", *argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(said, err)
+        code, _, err = self.wb("feedback", "t-gen", "--text", "bigger")
+        self.assertEqual(code, 2)
+        self.assertIn("no agent", err)
+        code, out, err = self.wb("accept", "t-gen", "--pick", picks[1].name, "--as", "icons/app.png", "-m", "App icon")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(store.Task("t-gen").status["phase"], "accepted")
+        branch = task.spec["branch"]
+        shown = subprocess.run(["git", "-C", str(self.repo), "show", f"{branch}:icons/app.png"], capture_output=True)
+        self.assertEqual(shown.stdout, IMAGE_PNG)
+        body = subprocess.run(["git", "-C", str(self.repo), "log", "-1", "--format=%B", branch],
+                              capture_output=True, text=True).stdout
+        self.assertIn("Workbench-Generator: image:sketch", body)
+        self.assertNotIn("Co-authored-by", body)
+        # no row for the router, slices or tuning to learn from
+        self.assertFalse([r for r in store.results(trials=True, reports=True) if r.get("task") == "t-gen"])
+        # --pick on an agent's task is refused
+        self.assertEqual(self.begin("t-code")[0], 0)
+        store.Task("t-code").set_status(phase="review")
+        code, _, err = self.wb("accept", "t-code", "--pick", "x.png", "-m", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("--pick is a generator role's task's", err)
+
+    def test_a_video_roles_task_makes_clips_and_a_failed_accept_takes_its_pick_back_1652(self):
+        # #1652 (2026-11-28): video is a generator kind, so a video role's wb start runs its engine
+        # as a task too (2 clips by default); an accept whose commit fails took nothing back, and a
+        # retry with another --pick committed both files; --as through a file was a traceback
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_video.py"
+        fake.write_text("import sys\nopen(sys.argv[1], 'wb').write(" + repr(Videos.MP4) + ")\n")
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": {"command": f"{sys.executable} {fake} {{out}}"}}))
+        self.set_role("add", "clips", "--label", "Clips", "--used-for", "short trailers")
+        self.set_role("clips", "--generator", "video:motion")
+        code, out, err = self.begin("t-vid", "--role", "clips")
+        self.assertEqual(code, 0, err)
+        self.assertIn("started t-vid: clips makes 2 video(s) with video engine motion", out)
+        task = store.Task("t-vid")
+        with mock.patch.object(videos, "_exe", lambda name: None):
+            runner.drive(task)
+        self.assertEqual(store.Task("t-vid").status["phase"], "review", store.Task("t-vid").status.get("last"))
+        picks = cli.candidates_of(task)
+        self.assertEqual([p.suffix for p in picks], [".mp4", ".mp4"])
+        self.assertIn("frame strip", [r for r in store.notices() if r["task"] == "t-vid"][-1]["text"])
+        (task.worktree / "notes.txt").write_text("x\n")
+        code, _, err = self.wb("accept", "t-vid", "--pick", picks[0].name, "--as", "notes.txt/clip.mp4", "-m", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("--as notes.txt/clip.mp4:", err)
+        (task.worktree / "notes.txt").unlink()
+        with mock.patch.object(gitops, "commit_all", side_effect=gitops.GitError("signing failed")):
+            code, _, err = self.wb("accept", "t-vid", "--pick", picks[0].name, "--as", "media/a.mp4", "-m", "x")
+        self.assertNotEqual(code, 0)
+        self.assertFalse((task.worktree / "media/a.mp4").exists())  # taken back: a retry commits one file
+        code, _, err = self.wb("accept", "t-vid", "--pick", picks[1].name, "--as", "media/b.mp4", "-m", "Trailer")
+        self.assertEqual(code, 0, err)
+        files = subprocess.run(["git", "-C", str(self.repo), "show", "--name-only", "--format=", task.spec["branch"]],
+                               capture_output=True, text=True).stdout.split()
+        self.assertEqual(files, ["media/b.mp4"])
+
+    def test_a_failed_generator_task_is_sent_to_resume_and_verify_and_shot_refuse_it_never_calling_it_damaged_1652(self):
+        # the review of #1652 (2026-11-28): a failed engine's wake says wb feedback (cause `model`,
+        # outside the step), whose refusal named only --pick of candidates never made; and wb verify
+        # and wb shot reached the agent's lane, task.json's missing model said "damaged"
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_engine.py"
+        fake.write_text("import sys\nsys.exit(1)\n")
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": {"command": f"{sys.executable} {fake} {{out}}"}}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:sketch")
+        self.assertEqual(self.begin("t-gen", "--role", "icons")[0], 0)
+        code, _, err = self.wb("feedback", "t-gen", "--text", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("wb wait t-gen: its review notice names the candidates", err)
+        runner.drive(store.Task("t-gen"))
+        self.assertEqual(store.Task("t-gen").status["phase"], "failed")
+        code, _, err = self.wb("feedback", "t-gen", "--text", "carry on")
+        self.assertEqual(code, 2)
+        self.assertIn("wb resume t-gen makes its candidates again", err)
+        self.assertNotIn("--pick", err)
+        for argv in (("verify", "t-gen", "--test", "true", "--files", "x"), ("shot", "t-gen", "--capture", "true")):
+            code, _, err = self.wb(*argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(f"no agent: wb {argv[0]} has no code to", err)
+            self.assertNotIn("damaged", err)
 
     def test_a_model_that_cant_turn_thinking_off_is_said_so_in_the_dialog_the_start_line_and_task_json(self):
         # #1237 (2026-11-24): an Anthropic adaptive model with no `none` runs on its bare id,
@@ -52692,9 +53142,10 @@ class MediaDefaults(Base):
                                                                        {"name": "s2", "gpu": False}]})
         self.assertEqual(media["music"], {"default": "m1", "engines": [{"name": "m1", "gpu": False}]})
         self.assertEqual(media["sfx"], {"default": None, "engines": []})
+        self.assertEqual(media["video"], {"default": None, "engines": []})  # one more generator kind (#1652)
         self.audio.write_text("{ broken")                              # one file that doesn't parse
         media = json.loads(self.wb("models", "--json")[1])["media"]
-        self.assertEqual(list(media), ["image"])                        # the pane draws the rest
+        self.assertEqual(list(media), ["image", "video"])               # the pane draws the rest
 
 
 

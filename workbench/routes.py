@@ -57,27 +57,59 @@ USED_FOR = {"significant": "Code changes that need care: features, fixes across 
 # uploaded in Settings or named from the library) and nothing else: wb start hands exactly those
 # and refuses a --skill. The list is kept while the mode is auto, so Mine comes back as it was.
 SKILLS_MODES = ("auto", "mine")
+# A role's handbook (#1652, 2026-11-28): what stands in agent/HANDBOOK.md's place in its prompts.
+# #1625's Works as (a custom role's `like`) decided by a built-in's name a role's protocol,
+# handbook, --size default, probe and self-review, so a "Music generator" had to pretend to be
+# coding or writing. Now every role gets wb's base handbook and protocol (HANDBOOK.md,
+# cli.PROTOCOL), its specialty from its skills, unless its row names one of HANDBOOKS: `writing`,
+# agent/WRITING.md with its own protocol (cli.WRITING_PROTOCOL), probe off and self-review off
+# unless asked (prose has no code to find its way in or tests to mutate). Data, not a name check:
+# the built-in writing role has it by default (HANDBOOK_OF), and a #1625 role with like "writing"
+# gets it pinned (normalize, add_change), so it behaves as before; any other like means nothing.
+HANDBOOKS = ("writing",)
+HANDBOOK_OF = {"writing": "writing"}
 SKILLS_MAX = 10
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")  # skills.NAME
-# A role's generator (#1652): its model is an image or audio engine of the user's (images.json,
-# audio.json) in place of a chat model: `generator` "image:<engine>" or "audio:<engine>". Such a
-# role makes files from a brief (`wb image|audio --role <role>`), no agent loop; its GPU/API side
-# is kept, unused, so "none" brings the chat model back as it was. The engine is checked where it
-# is set and where it runs: an engine taken out of its file leaves the role saying so, never an
-# unreadable routes.json.
-GENERATOR_KINDS = ("image", "audio")
-GENERATOR_RE = re.compile(r"^(image|audio):[^\s:]+$")
+# A role's generator (#1652): its model is an image, audio or video engine of the user's
+# (images.json, audio.json, videos.json) in place of a chat model: `generator` "image:<engine>",
+# "audio:<engine>" or "video:<engine>" (video, one more generator kind: the owner, 2026-11-28).
+# Such a role makes files from a brief (`wb image|audio|video --role <role>`), no agent loop; its
+# GPU/API side is kept, unused, so "none" brings the chat model back as it was. The engine is
+# checked where it is set and where it runs: an engine taken out of its file leaves the role
+# saying so, never an unreadable routes.json.
+GENERATOR_KINDS = ("image", "audio", "video")
+GENERATOR_RE = re.compile(r"^(image|audio|video):[^\s:]+$")
+GENERATOR_SAID = "image:<engine>, audio:<engine> or video:<engine>"
+MAKES = {"image": "images", "audio": "audio", "video": "video"}  # "<role> makes <this> with <engine>"
 GENERATOR_NONE = "none"
 # The user's own roles (#1625, the owner, 2026-11-27: "unable to create my own new roles, locked to
 # only having the three default ones"): routes.json `roles.<name>` with `custom: true`, a `label`,
 # and `about`, its Used for (#1652: required of a new role; one from before then without it is
 # kept and runs, said as having none, and the orchestrator doesn't pick it). `like` (the built-in
-# it works as: its prompt, slice size and the GPU router's record) is no longer asked (#1652:
-# "works as is load bearing something that i think maybe it shouldnt be in the UI"): a role
-# without one works as significant coding's defaults, and one that has it from #1625 keeps it.
+# it worked as) is gone (#1652: "works as is load bearing something that i think maybe it
+# shouldnt be in the UI"): every role gets wb's base handbook and protocol, size significant by
+# default, and one with like "writing" from #1625 reads as writing's handbook pinned (HANDBOOKS).
 # Each has a side, its models, thinking and a fallback as a built-in's, and the day cap,
 # local_only and the keyhole apply alike. The built-ins can't be removed; a custom one is added
 # on the GPU (nothing spends) and removed whole. ROLES stays the built-ins: roles_of(doc) is all.
+# Deep workflows' roles (#1652, 2026-11-28, "one list of roles"): the shipped role cards a flow's
+# stages name (agent/roles/<name>.md) are default roles of their own, listed in wb route and
+# Settings as the three built-ins are, never removed, their instructions, tools, skills and MCP
+# servers still their card's. Each follows the role its card's `role` key named (the key is gone
+# from the shipped cards: this table is it) until the user gives it a model of its own: `wb route
+# <name> own|gpu|api|<provider/model>` makes its routes.json row, a role like any other (its side,
+# models, thinking and fallback; its own learning), and `wb route <name> follow` drops the row
+# again. One following has no row, so roles_of(doc) is still the roles with a row and nothing
+# that reads rows changes; run_as says which role a following one's tasks run as. A row of the
+# user's own (`custom`) that took one of these names before stays theirs, and is the role.
+WORKFLOW = {"find": "significant", "verify": "significant", "judge": "trivial", "fix": "significant",
+            "review": "significant", "build": "significant", "choose": "significant", "critic": "significant"}
+WORKFLOW_LABELS = {"find": "Finder", "verify": "Verifier", "judge": "Judge", "fix": "Fixer",
+                   "review": "Reviewer", "build": "Builder", "choose": "Chooser", "critic": "Critic"}
+FOLLOW, OWN = "follow", "own"  # wb route <workflow role> follow|own
+# the keys a workflow role's row holds: its model (a row of its own copies them from the role it
+# followed, so `own` moves nothing); its Used for and skills are its card's
+MODEL_KEYS = ("via", "gpu", "api", "thinking", "thinking_review", "order", "fallback", "thinks")
 CUSTOM_RE = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
 CUSTOM_MAX = 12
 LABEL_MAX = 40
@@ -175,13 +207,18 @@ def default_role() -> dict:
     return {"via": "gpu", "gpu": AUTO, "thinking": "off"}
 
 
-def custom_why(name: str, label, like=None, about=None) -> str:
+def custom_why(name: str, label, like=None, about=None, new: bool = False) -> str:
     """Why a custom role can't be ``name`` with these, or "" (wb route add and normalize alike).
-    ``like`` may be None (#1652); wb route add requires ``about`` itself (used_for_why)."""
+    ``like`` may be None (#1652); wb route add requires ``about`` itself (used_for_why). ``new``: a
+    role being added, which can't take a deep workflow's name (one from before #1652 that did
+    stays the user's)."""
     if not isinstance(name, str) or not CUSTOM_RE.match(name):
         return f"a role's name is 2 to 24 lowercase letters, digits or dashes, starting with a letter, not {name!r}"
     if name in ROLES or name in RESERVED:
         return f"{name} is taken: a built-in role or a word of wb route's"
+    if new and name in WORKFLOW:
+        return (f"{name} is taken: a deep workflow's role (its card, agent/roles/{name}.md); wb route "
+                f"{name} own gives it a model of its own")
     if not isinstance(label, str) or not label.strip() or len(label.strip()) > LABEL_MAX:
         return f"{name}'s label is 1 to {LABEL_MAX} characters, not {label!r}"
     if like is not None and like not in ROLES:
@@ -221,7 +258,7 @@ def used_for(role: str, doc: dict | None = None) -> str:
 
 
 def generator_of(role: str, doc: dict | None = None) -> tuple[str, str] | None:
-    """``role``'s generator (#1652): (kind, engine), "image" or "audio", or None for a chat model."""
+    """``role``'s generator (#1652): (kind, engine), "image", "audio" or "video", or None for a chat model."""
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role) or {}
     except RoutesError:
@@ -244,9 +281,66 @@ def skills_of(role: str, doc: dict | None = None) -> tuple[str, list[str]]:
 
 
 def roles_of(doc: dict) -> tuple:
-    """Every role of a normalized ``doc``: the built-ins, then the user's own in the file's order."""
-    return ROLES + tuple(r for r, row in (doc.get("roles") or {}).items()
-                         if r not in ROLES and isinstance(row, dict) and row.get("custom"))
+    """Every role of a normalized ``doc`` with a row: the built-ins, the deep workflows' that have a
+    model of their own (#1652, in WORKFLOW's order), then the user's own in the file's order."""
+    rows = doc.get("roles") or {}
+    return ROLES + tuple(r for r in WORKFLOW if isinstance(rows.get(r), dict) and not rows[r].get("custom")) + \
+        tuple(r for r, row in rows.items() if r not in ROLES and isinstance(row, dict) and row.get("custom"))
+
+
+def is_workflow(role: str, doc: dict | None = None) -> bool:
+    """Whether ``role`` is one of the deep workflows' (WORKFLOW), not a role of the user's own
+    that took the name before #1652."""
+    if role not in WORKFLOW:
+        return False
+    try:
+        row = ((doc if doc is not None else read()).get("roles") or {}).get(role)
+    except RoutesError:
+        row = None
+    return not (isinstance(row, dict) and row.get("custom"))
+
+
+def follow_of(role: str, legacy: str | None = None, doc: dict | None = None) -> str:
+    """The role ``role`` follows while it has no row: ``legacy``, a user's card's `role` key from
+    before #1652 (cards.legacy_role, read as the migration) when it names a role with a row, else
+    WORKFLOW's, else significant (a card of the user's own with neither)."""
+    try:
+        have = roles_of(doc if doc is not None else read())
+    except RoutesError:
+        have = ROLES
+    if legacy and legacy in have and legacy != role:
+        return legacy
+    return WORKFLOW.get(role, "significant")
+
+
+def run_as(role: str, legacy: str | None = None, doc: dict | None = None) -> str:
+    """The role whose model a task of ``role`` runs on (#1652): itself when it has a row, else the
+    one it follows (follow_of): a deep workflow's role, or a card's name with no role of its own."""
+    try:
+        have = roles_of(doc if doc is not None else read())
+    except RoutesError:
+        have = ROLES
+    return role if role in have else follow_of(role, legacy, doc)
+
+
+def own_row(doc: dict, role: str, legacy: str | None = None) -> dict:
+    """A workflow role's row of its own as it starts: the model it follows now (MODEL_KEYS), so
+    taking one moves nothing; ``doc``'s own row when it has one."""
+    if role in doc["roles"]:
+        return doc["roles"][role]
+    src = doc["roles"][follow_of(role, legacy, doc)]
+    return {k: copy.deepcopy(src[k]) for k in MODEL_KEYS if k in src}
+
+
+def seeded(doc: dict, role, legacy: str | None = None) -> dict:
+    """``doc`` with workflow role ``role``'s row of its own (own_row) when it has none: what a
+    change of it starts from, so its line compares with the model it followed. ``legacy``: a
+    user's card's `role` key (follow_of; cli._seeded passes it before a change)."""
+    if not isinstance(role, str) or not is_workflow(role, doc) or role in doc["roles"]:
+        return doc
+    out = copy.deepcopy(doc)
+    out["roles"][role] = own_row(doc, role, legacy)
+    return out
 
 
 def all_roles() -> tuple:
@@ -261,6 +355,8 @@ def label(role: str, doc: dict | None = None) -> str:
     """How Settings and the pane name ``role``: a built-in's LABELS, a custom one's own label."""
     if role in LABELS:
         return LABELS[role]
+    if role in WORKFLOW_LABELS and is_workflow(role, doc):  # #1652
+        return WORKFLOW_LABELS[role]
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role) or {}
     except RoutesError:
@@ -268,16 +364,27 @@ def label(role: str, doc: dict | None = None) -> str:
     return str(row.get("label") or role)
 
 
-def kind_of(role: str | None, doc: dict | None = None) -> str | None:
-    """The built-in role ``role`` works as: itself, or a custom role's `like`; None for None.
-    What a role's prompt, slice size and the GPU router's record go by (#1625)."""
-    if role is None or role in ROLES:
-        return role
+def handbook_of(role: str | None, doc: dict | None = None) -> str | None:
+    """The handbook ``role``'s tasks get in HANDBOOK.md's place (#1652): its row's `handbook`, else
+    its built-in default (HANDBOOK_OF: writing's); None for wb's base one. wb start writes it to
+    task.json, where handbook_in reads it back."""
+    if role is None:
+        return None
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role) or {}
     except RoutesError:
         row = {}
-    return row.get("like") if row.get("like") in ROLES else "significant"
+    return row["handbook"] if row.get("handbook") in HANDBOOKS else HANDBOOK_OF.get(role)
+
+
+def handbook_in(spec: dict) -> str | None:
+    """The handbook a task.json (or a results.jsonl row) records: its `handbook` (#1652). One
+    written before #1652 has none and said it by its role or a custom role's `like` (#1025,
+    #1625): a task started then and finished after an upgrade keeps its prose rules, and its row
+    stays no evidence of self-review (tuning.acted)."""
+    if "handbook" in spec:
+        return spec["handbook"] if spec["handbook"] in HANDBOOKS else None
+    return "writing" if "writing" in (spec.get("role"), spec.get("like")) else None
 
 
 def _cap(v):
@@ -297,26 +404,40 @@ def normalize(doc) -> dict:
     roles = doc.get("roles", {})
     if not isinstance(roles, dict):
         raise RoutesError("roles is not an object")
-    custom = [r for r in roles if r not in ROLES]
+    # a deep workflow's role with a model of its own (#1652): a row with no `custom`
+    flows = [r for r in WORKFLOW if r in roles and not (isinstance(roles[r], dict) and roles[r].get("custom"))]
+    custom = [r for r in roles if r not in ROLES and r not in flows]
     for r in custom:  # the user's own (#1625): anything else is a hand edit's typo, refused by name
         e = roles[r]
         if not isinstance(e, dict) or e.get("custom") is not True:
-            raise RoutesError(f"unknown role {r!r} (the roles: {', '.join(ROLES)}, or one wb route add made)")
+            raise RoutesError(f"unknown role {r!r} (the roles: {', '.join(ROLES)}, the deep workflows' "
+                              f"{', '.join(WORKFLOW)}, or one wb route add made)")
         if why := custom_why(r, e.get("label"), e.get("like"), e.get("about") or None):
             raise RoutesError(why)
     if len(custom) > CUSTOM_MAX:
         raise RoutesError(f"{len(custom)} roles of the user's own, past {CUSTOM_MAX}")
     out = {}
-    for r in (*ROLES, *custom):
+    for r in (*ROLES, *flows, *custom):
         e = roles.get(r, {})
         if not isinstance(e, dict):
             raise RoutesError(f"{r} is not an object")
+        if r in flows and (bad := [k for k in ("about", "skills", "skills_mode", "generator", "label", "like")
+                                   if e.get(k) is not None]):
+            raise RoutesError(f"{r} is a deep workflow's role: its Used for and skills are its card's "
+                              f"(wb card copy {r}), not routes.json's {', '.join(bad)}")
         row = default_role()
-        if r not in ROLES:
-            row.update(custom=True, label=e["label"].strip(), **({"like": e["like"]} if e.get("like") else {}))
+        if r in custom:
+            # a #1625 role's like (#1652): writing's handbook pinned, so it behaves as before;
+            # another like means nothing now, and none is written back
+            row.update(custom=True, label=e["label"].strip(), **({"handbook": "writing"} if e.get("like") == "writing" else {}))
+        if e.get("handbook") is not None:
+            if e["handbook"] not in HANDBOOKS:
+                raise RoutesError(f"{r}'s handbook is {e['handbook']!r}, not {' or '.join(HANDBOOKS)}")
+            if e["handbook"] != HANDBOOK_OF.get(r):
+                row["handbook"] = e["handbook"]
         # every role's Used for and Skills (#1652): a built-in's about overrides its USED_FOR
         if e.get("about") is not None:
-            if why := (custom_why(r, "x", None, e["about"]) if r not in ROLES else
+            if why := (custom_why(r, "x", None, e["about"]) if r in custom else
                        ("" if isinstance(e["about"], str) and len(e["about"]) <= ABOUT_MAX
                         else f"{r}'s Used for is up to {ABOUT_MAX} characters")):
                 raise RoutesError(why)
@@ -328,7 +449,7 @@ def normalize(doc) -> dict:
             row["skills"] = list(dict.fromkeys(e["skills"]))
         if e.get("generator") is not None:
             if not isinstance(e["generator"], str) or not GENERATOR_RE.match(e["generator"]):
-                raise RoutesError(f"{r}'s generator is image:<engine> or audio:<engine>, not {e['generator']!r}")
+                raise RoutesError(f"{r}'s generator is {GENERATOR_SAID}, not {e['generator']!r}")
             row["generator"] = e["generator"]
         if e.get("skills_mode") is not None:
             if e["skills_mode"] not in SKILLS_MODES:
@@ -962,13 +1083,15 @@ def add_change(doc: dict, name: str, label: str, about: str | None, like: str | 
     one past CUSTOM_MAX, a bad label or like, or a Used for missing or too long."""
     if name in doc["roles"]:
         raise RoutesError(f"{name} is a role already (wb route shows them)")
-    if why := custom_why(name, label, like, about) or used_for_why(name, about):
+    if why := custom_why(name, label, like, about, new=True) or used_for_why(name, about):
         raise RoutesError(why)
-    if len(roles_of(doc)) - len(ROLES) >= CUSTOM_MAX:
+    if sum(1 for row in doc["roles"].values() if row.get("custom")) >= CUSTOM_MAX:  # a deep workflow's isn't one (#1652)
         raise RoutesError(f"{CUSTOM_MAX} roles of your own at most: wb route remove <name> one first")
     new = copy.deepcopy(doc)
+    # --like (#1625), taken this release as #1652's mapping: writing pins writing's handbook, the
+    # others nothing; no like is written
     new["roles"][name] = {**default_role(), "custom": True, "label": label.strip(), "about": about.strip(),
-                          **({"like": like} if like else {})}
+                          **({"handbook": "writing"} if like == "writing" else {})}
     return Change(new, f"{name}: added, {label.strip()}, used for {about.strip()}, on the GPU (the router picks)",
                   False, [name])
 
@@ -977,9 +1100,12 @@ def describe_change(doc: dict, role: str, about: str | None = None, mode: str | 
                     names: list[str] | None = None, generator: str | None = None) -> Change:
     """A role's Used for, Skills mode or skill list, or its generator (#1652): `wb route <role>
     --used-for TEXT`, `--skills auto|mine|NAME[,NAME]`, `--skill-from PATH` (names given: the list,
-    Mine), `--generator image:<engine>|audio:<engine>|none` (the engine checked by the caller,
+    Mine), `--generator image:<engine>|audio:<engine>|video:<engine>|none` (the engine checked by the caller,
     cli._route_describe). Nothing spends here, so no yes is taken: a generator is the user's own
-    engine, which wb image and wb audio run without one."""
+    engine, which wb image, wb audio and wb video run without one."""
+    if is_workflow(role, doc):  # #1652: its card holds what it's for and its skills
+        raise RoutesError(f"{role} is a deep workflow's role: its instructions, Used for and skills are its card's "
+                          f"(wb card copy {role} makes it yours to edit); wb route {role} sets its model")
     if role not in doc["roles"]:
         raise RoutesError(f"no role {role!r}: the roles are {', '.join(roles_of(doc))}")
     new = copy.deepcopy(doc)
@@ -1013,12 +1139,13 @@ def describe_change(doc: dict, role: str, about: str | None = None, mode: str | 
         elif GENERATOR_RE.match(generator):
             row["generator"] = generator
             kind, _, engine = generator.partition(":")
-            said.append(f"makes {'images' if kind == 'image' else 'audio'} with {engine} (a generator, no agent)")
+            said.append(f"makes {MAKES[kind]} with {engine} (a generator, no agent)")
         else:
-            raise RoutesError(f"a generator is image:<engine>, audio:<engine> or none, not {generator!r}")
+            raise RoutesError(f"a generator is image:<engine>, audio:<engine>, video:<engine> or none, "
+                              f"not {generator!r}")
     if not said:
         raise RoutesError("nothing to change: --used-for TEXT, --skills auto|mine|NAME[,NAME] or "
-                          "--generator image:<engine>|audio:<engine>|none")
+                          "--generator image:<engine>|audio:<engine>|video:<engine>|none")
     return Change(new, f"{role}: " + "; ".join(said), False, [role])
 
 
@@ -1027,6 +1154,9 @@ def remove_change(doc: dict, name: str) -> Change:
     they started on. Removing sends nothing anywhere, so it takes no yes. The built-ins stay."""
     if name in ROLES:
         raise RoutesError(f"{name} is a built-in role: it can't be removed (wb route {name} gpu keeps it off API)")
+    if is_workflow(name, doc):
+        raise RoutesError(f"{name} is a deep workflow's role: it can't be removed (wb route {name} follow puts "
+                          f"it back on {follow_of(name, doc=doc)}'s model)")
     if name not in doc["roles"]:
         raise RoutesError(f"no role {name!r}: the roles are {', '.join(roles_of(doc))}")
     new = copy.deepcopy(doc)
@@ -1034,11 +1164,43 @@ def remove_change(doc: dict, name: str) -> Change:
     return Change(new, f"{name}: removed", False, [name])
 
 
+def follow_change(doc: dict, role: str, to: str, legacy: str | None = None,
+                  who: Callable[[str], str] = lambda mid: mid.split("/", 1)[0],
+                  free: Callable[[str], bool] = lambda mid: False,
+                  thinks: Callable[[str, str], str] = plain_thinks) -> Change:
+    """`wb route <workflow role> own|follow` (#1652). ``own``: a row of its own, the model it
+    follows now copied (own_row), so nothing moves and no yes is taken; its side and models are
+    then set as any role's. ``follow``: the row dropped, back on the role it follows, which takes
+    the user's yes when that sends its code somewhere new (_role_part's, as any move). ``legacy``:
+    the user's card's `role` key from before (follow_of)."""
+    if not is_workflow(role, doc):
+        raise RoutesError(f"{role} isn't a deep workflow's role ({', '.join(WORKFLOW)}): own and follow are theirs")
+    target = follow_of(role, legacy, doc)
+    if to == OWN:
+        if role in doc["roles"]:
+            raise RoutesError(f"{role} has a model of its own already: wb route {role} gpu|api|<provider/model> sets it")
+        new = seeded(doc, role, legacy)
+        return Change(new, f"{role}: a model of its own, {target}'s for now ({_side(new['roles'][role])}); "
+                           f"wb route {role} … sets it", False, [role])
+    if to != FOLLOW:
+        raise RoutesError(f"wb route {role} own|follow, not {to!r}")
+    if role not in doc["roles"]:
+        raise RoutesError(f"{role} follows {target} already")
+    new = copy.deepcopy(doc)
+    old = new["roles"].pop(role)
+    clauses, gated = _role_part(role, old, own_row(new, role, legacy), _cap_was(new), who, new, free, thinks)
+    return Change(new, f"{role}: follows {target} again" + (f" ({' · '.join(clauses)})" if clauses else ""),
+                  gated, [role])
+
+
 def _change(doc: dict, role: str | None, via: str | None, gpu: str | None, api: str | None,
             thinking: str | None, day_usd, who: Callable[[str], str], use: str | None,
             order: list[str] | None, busy: str | None, fallback: str | None,
             free: Callable[[str], bool], thinks: Callable[[str, str], str],
             thinking_review: str | None = None) -> Change:
+    # a deep workflow's role still following (#1652): changed from the model it follows, its row
+    # of its own made by the change
+    doc = seeded(doc, role) if role not in (None, "all") and is_workflow(role, doc) else doc
     new = copy.deepcopy(doc)
     new.setdefault("use", "both")
     if day_usd == CAP_OFF:  # the user's, whatever spends (#1624): kept as no_cap, never a missing cap
@@ -1164,6 +1326,8 @@ def change_pairs(doc: dict, pairs: list, day_usd=None,
     nothing: RoutesError for any pair change() refuses. The line: each role's move, then where
     the code goes once per provider, thinking and the cap once: `trivial: GPU → API a ·
     significant: GPU → API b · your code goes to DeepSeek · thinking off · cap $5/day`."""
+    for r, _, _ in pairs:  # a deep workflow's role still following: from the model it follows (#1652)
+        doc = seeded(doc, r) if is_workflow(r, doc) else doc
     new, roles, gated = doc, [], False
     for i, (r, via, api) in enumerate(pairs):
         ch = change(new, r, via=via, api=api, day_usd=day_usd if i == 0 else None, who=who, free=free, thinks=thinks)
@@ -1249,13 +1413,16 @@ def summary(doc: dict) -> str:
         row = doc["roles"][r]
         # a role of the user's own (#1625): its label and its Used for, which the orchestrator agent
         # picks it by (`wb start --role <name>`); none (a role from before #1652): not to be picked.
-        # A built-in's Used for only when the user rewrote it, and either's Skills when Mine (#1652)
+        # A built-in's Used for only when the user rewrote it, and either's Skills when Mine (#1652).
+        # A deep workflow's role is listed once it has a model of its own (a following one has no
+        # row): a flow's stages run on it, so the orchestrator doesn't pick it for its own tasks
         own = (f" (the user's own, \"{row['label']}\", " + (f"used for: {row['about']}" if row.get("about")
                else "no Used for yet: don't pick it until the user gives one") + ")") if row.get("custom") \
+            else f" (deep workflows' {WORKFLOW_LABELS[r]})" if r in WORKFLOW \
             else f" (used for: {row['about']})" if row.get("about") else ""
         if row.get("skills_mode") == "mine":
             own += f" [skills: only {', '.join(row['skills'])}]" if row.get("skills") else " [skills: none]"
-        if gen := row.get("generator"):  # #1652: an engine in place of a chat model, called by wb image|audio --role
+        if gen := row.get("generator"):  # #1652: an engine in place of a chat model, called by wb image|audio|video --role
             kind, _, engine = gen.partition(":")
             out.append(f"{r}{own} generator {kind} {engine} (wb {kind} --role {r})")
             continue
@@ -1309,12 +1476,13 @@ class Refused(RoutesError):
 def role_and_size(role: str | None, size: str | None) -> tuple[str, str]:
     """wb start's role and size, either given alone: no --role, the size's name (trivial, else
     significant); no --size, trivial for the trivial role, else significant (writing slices like
-    significant). Both given: the role picks the model, the size the slice and the GPU router's
-    size."""
+    significant, and so does every role of the user's own, #1652: the orchestrator sets --size per
+    task). Both given: the role picks the model, the size the slice and the GPU router's size."""
     if role is None:
         role = "trivial" if size == "trivial" else "significant"
-    if size is None:  # a custom role's like's (#1625)
-        size = "trivial" if kind_of(role) == "trivial" else "significant"
+    if size is None:  # #1625's like no longer picks it (#1652): a like-trivial role slices as significant
+        # a deep workflow's role slices as the role it follows by default (judge: trivial, #1652)
+        size = "trivial" if role == "trivial" or (WORKFLOW.get(role) == "trivial" and is_workflow(role)) else "significant"
     return role, size
 
 

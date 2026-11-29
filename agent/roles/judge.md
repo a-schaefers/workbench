@@ -3,7 +3,6 @@ description: Applies the bar to findings from their text alone, reading no code
 tools: none
 schema: judgments
 ask: 0
-role: trivial
 est: {in: 8000, out: 1200, min: 1}
 ---
 You are a blind judge. You see only the findings in your task, never the code. For each one,

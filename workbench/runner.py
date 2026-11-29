@@ -36,6 +36,7 @@ from pathlib import Path
 
 from . import (ask_mcp, context, gitguard, gitops, hardware, keyhole, lane, lessons, models, progress,
                routes, schema, skills, store, tuning)
+from . import audio, images, videos  # a generator role's task (#1652; video, 2026-11-28)
 from . import meter
 from . import privacy
 from .events import ANYWHERE, EDIT_TOOLS, StuckDetector, compaction_failed, normalize, shell_names, written
@@ -2080,6 +2081,8 @@ def stopped_aside(task: store.Task, how: str, committed: bool = False) -> str:
     what is on disk since is Claude's or the user's (#1596's review, 2026-11-27). An update's,
     a signal's or a reaped runner's stop left the unfinished tree to whatever came next, and a
     wb feedback resumed the self-review's session on it (#1610, 2026-11-27)."""
+    if task.spec.get("via") == "generator":  # no agent's round to set aside (#1652)
+        return ""
     st = task.status
     n = int(st.get("round") or 1)
     steps = st.get("steps", 1)
@@ -6500,6 +6503,8 @@ def drive(task: store.Task) -> None:
     # catalog, a GPU task showed the last run's line ("Claude reviews next") as queued (the
     # review of #1015, 2026-11-23)
     CURRENT.pop("successor", None)  # _updated's, for this runner's own drive
+    if task.spec.get("via") == "generator":  # an engine, no model or agent (#1652)
+        return generate(task)
     task.set_status(phase="queued", pid=os.getpid(), infra=None, env_skip=None,
                     last="waiting for the GPU" if _gpu_side(task) else "starting",
                     boot=store.boot_id(),  # a later boot reaps it as a restart's (cli.reap)
@@ -6896,6 +6901,74 @@ def _leased(task: store.Task, m: models.Model, say):
                             else "Claude reviews next")
             task.notify("review", text + review_diff(task, n), round=n)
             return
+
+
+# --- a generator role's task (#1652) -------------------------------------------------------------
+# A role whose model is an image or audio engine (routes.generator_of) runs no agent: wb start
+# (cli._start_generator) writes the brief and task.json `generator`, and this runner checks out
+# the worktree (wb accept commits the pick there), runs the engine as wb image and wb audio do,
+# queued on the GPU with the tasks (wait), into tasks/<task>/candidates/, then raises a review
+# naming each candidate. A failure of the engine fails the task with its error; a signal stops it
+# as any task (main). The issue's open question, answered by Claude (2026-11-28): the chosen file
+# lands in the repo as a commit, as a task's work does.
+GENERATED = "candidates"
+BRIEF = "brief.md"  # the spec, which the engine takes as its prompt
+
+
+def generate(task: store.Task) -> None:
+    """drive for a generator role's task: the status as drive starts it, the checkout, the
+    engine's candidates, the review (or failed) notice."""
+    task.set_status(phase="queued", pid=os.getpid(), infra=None, last="starting",
+                    boot=store.boot_id(), machine=store.machine(), host=store.host(), beat=BEAT_SECS)
+    hold(task)  # wb start --after
+    if not gitops.repo_of(task.spec).is_dir():
+        return _repo_gone(task)
+    if not checkout(task):
+        return
+    kind, _, engine = str(task.spec.get("generator") or "").partition(":")
+    role, n = task.spec.get("role"), int(task.spec.get("n") or {"image": 4, "audio": 3, "video": 2}.get(kind, 3))
+    out = task.dir / GENERATED
+    shutil.rmtree(out, ignore_errors=True)  # a resumed run makes a fresh set, never beside the last
+    said: list[str] = []
+
+    def say(msg) -> None:
+        said.append(str(msg))
+        task.set_status(last=(str(msg).splitlines() or [""])[0][:200])
+
+    task.set_status(phase="running", round_started_at=store.now(),
+                    last=f"{kind} engine {engine}: making {n} candidate(s)")
+    try:
+        brief = (task.dir / BRIEF).read_text(encoding="utf-8").strip()
+        if kind == "image":
+            made = images.generate(brief, out, n=n, name=engine, say=say, wait=True)
+        elif kind == "audio":
+            made = audio.generate(brief, out, n=n, name=engine, say=say, wait=True)
+        elif kind == "video":
+            made = videos.generate(brief, out, n=n, name=engine, say=say, wait=True)
+        else:
+            raise RuntimeError(f"task.json's generator is {routes.GENERATOR_SAID}, not {kind!r}")
+    except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        why = " ".join(str(e).strip("'\"").split()).rstrip(":")  # an engine's empty log said "…audio:\n"
+        task.set_status(phase="failed", last=f"{kind} engine {engine}: {why}"[:200], infra="model")
+        task.notify("failed", f"task {task.name}: the {role} role's {kind} engine {engine} failed: {why}. "
+                    f"Once it can run, wb resume {task.name} makes the candidates again; wb discard "
+                    f"{task.name} drops the task", cause="model")
+        return
+    lines = [m for m in said if any(m.startswith(str(p)) for p in made)] or [str(p) for p in made]
+    how = {"image": "look at each image before choosing",
+           "video": "look at each clip's frame strip (the .png beside it) and read its measured length; "
+                    "for motion and timing, ask the user to watch"}.get(
+        kind, "you can't hear them: read each check line and look at each spectrogram; for music or a "
+              "voice's character, ask the user to listen")
+    text = (f"task {task.name}: the {role} role's {kind} engine {engine} made {len(made)} candidate(s) "
+            f"from the brief:\n" + "\n".join(lines) + f"\n{how}, then wb accept {task.name} --pick <file> "
+            f"[--as <repo path>] -m \"<subject>\" commits the one chosen (default assets/<file>); none "
+            f"fits: wb discard {task.name}")
+    task.round_dir(1).mkdir(parents=True, exist_ok=True)
+    task.round_dir(1).joinpath("summary.md").write_text(text + "\n", encoding="utf-8")  # wb report's
+    task.set_status(phase="review", hands_off_at=store.now(), candidates=[p.name for p in made],
+                    last=f"{len(made)} candidate(s) made: Claude picks next")
+    task.notify("review", text, round=1)
 
 
 # --- report tasks (#1278) -----------------------------------------------------------------------

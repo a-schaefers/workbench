@@ -269,6 +269,18 @@ test('while the user is away a wake says to answer in the web chat', async () =>
   expect(w.admitted[0]!.text.endsWith(AWAY_TAIL)).toBe(true)
 })
 
+test('a generator role\'s review wake says to pick a candidate, never accept -m or feedback, both refused (#1652)', () => {
+  // runner.generate's notice names the candidates and `wb accept <n> --pick`; the code task's next
+  // step told the driver to review a diff there isn't and run two commands wb refuses (the review, 2026-11-28)
+  const text = 'task g: the icons role\'s image engine sketch made 2 candidate(s) from the brief:\n/s/g/candidates/a.png  (1 s)\n' +
+    'look at each image before choosing, then wb accept g --pick <file> [--as <repo path>] -m "<subject>" commits the one chosen'
+  const w = wakeText({ task: 'g', kind: P.review, ts: 1, text }, 'g', false)
+  expect(w.endsWith('`wb accept g --pick <file> --as <repo path> -m "…"` commits the one you keep; none fits: `wb discard g`, ' +
+    'and a new start with a better brief.')).toBe(true)
+  expect(w.includes('wb feedback g')).toBe(false)
+  expect(wakeText({ task: 'c', kind: P.review, ts: 1, text: 'diff here' }, 'c', false).includes('`wb feedback c --message <file>`')).toBe(true)
+})
+
 test('a spend stop\'s next step asks for a cap or its raise, as routes.json has one', () => {
   const row = { task: 't1', kind: P.stuck, ts: 1, text: 'day cap', cause: 'spend' }
   expect(wakeText(row, 't1', false).includes('Ask the user for a day cap')).toBe(true)

@@ -177,7 +177,9 @@ export function routesPath(env: Record<string, string | undefined>): string {
 // Whether `wb route`'s lines are said: routes.json is there and not the plain default (every role
 // on the GPU's automatic model, thinking off, no fallback, no day cap, no use or busy setting), or
 // can't be read: the mod's `readRoutes` `said`, so a GPU-only change (a pinned model, thinking on)
-// reaches the driver too (#1315 review)
+// reaches the driver too (#1315 review). A role the orchestrator picks by its Used for or Skills
+// (one of the user's own, a rewritten Used for, Skills Mine, a generator) isn't plain either: a
+// user's Sound effects role on the GPU's automatic model reached no OpenCode driver (#1652, 2026-11-28)
 export function routesSaid(text: string | undefined): boolean {
   if (text === undefined) return false
   let doc: unknown
@@ -192,7 +194,8 @@ export function routesSaid(text: string | undefined): boolean {
   const rows = Object.values((d.roles ?? {}) as Record<string, any>)
   const plain = d.day_usd == null && (d.use ?? 'both') === 'both' && (d.busy ?? 'wait') === 'wait' &&
     rows.every(r => !!r && typeof r === 'object' && (r.via ?? 'gpu') === 'gpu' && (r.gpu ?? 'auto') === 'auto' && !r.api &&
-      (r.thinking ?? 'off') === 'off' && (r.thinking_review ?? 'off') === 'off' && !r.fallback)
+      (r.thinking ?? 'off') === 'off' && (r.thinking_review ?? 'off') === 'off' && !r.fallback &&
+      r.custom !== true && !r.about && r.skills_mode !== 'mine' && !r.generator)
   return !plain
 }
 

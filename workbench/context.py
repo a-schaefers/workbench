@@ -26,11 +26,12 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import audio, chat, gitops, hardware, images, lane, models, ocplugin, privacy, routes, skills, store
+from . import audio, chat, gitops, hardware, images, lane, models, ocplugin, privacy, routes, skills, store, videos
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 HANDBOOK = PKG_ROOT / "agent" / "HANDBOOK.md"
 WRITING = PKG_ROOT / "agent" / "WRITING.md"  # the writing role's, in HANDBOOK.md's place (#1025)
+HANDBOOK_FILES = {"writing": WRITING}  # routes.HANDBOOKS' files (#1652): a role's, by its data, not its name
 ROOT_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
 # Tools an unattended run in a worktree must not use. Nobody answers `question`. Code mode
 # (`execute`) and the opencode_* tools can move the session or remove worktrees. A `subagent`
@@ -1641,7 +1642,8 @@ def private_paths() -> set[str]:
     token from a lane, which would let an agent post to Claude as the user."""
     paths = [store.home(), Path.home() / ".config" / "workbench", commands_path(),
              chat.token_path(), chat.config_path(), models.overrides_path(), images.config_path(),
-             audio.config_path(), models.lease_dir(),  # a shared GPU lease too: flock on it wedges every account's (#393)
+             audio.config_path(), videos.config_path(),  # the engine files (videos.json: #1652)
+             models.lease_dir(),  # a shared GPU lease too: flock on it wedges every account's (#393)
              routes.path()]  # the roles, wherever WB_ROUTES puts them (#1014)
     whole = {"/", os.path.realpath(Path.home())}
     return {r for r in map(os.path.realpath, paths) if r not in whole}
@@ -3922,9 +3924,10 @@ def project_rules(task: store.Task, wt: Path) -> list[tuple[Path, Path, bool]]:
 
 def handbook_for(task: store.Task) -> Path:
     """The handbook this task's agent gets, as rules/<task>/HANDBOOK.md whichever it is (so the
-    instruction path and fixed_prompt's "the handbook" hold): the writing role's prose rules
-    (agent/WRITING.md), else the coding ones (#1025)."""
-    return WRITING if "writing" in (task.spec.get("role"), task.spec.get("like")) else HANDBOOK  # a custom role's like (#1625)
+    instruction path and fixed_prompt's "the handbook" hold): the task's handbook's (task.json
+    `handbook`, #1652: agent/WRITING.md for writing's, the writing role's and a #1625 role's with
+    like writing, #1025), else wb's base one, every other role's, its specialty in its skills."""
+    return HANDBOOK_FILES.get(routes.handbook_in(task.spec), HANDBOOK)
 
 
 # A report task with no card (#1278): HANDBOOK's coding rules (edit, test, leave it uncommitted)

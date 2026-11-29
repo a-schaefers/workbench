@@ -261,13 +261,17 @@ A flow you write (`--plan FILE`) and the role cards: `reference/deep.md`.
 | `--role significant` | new feature, multi-file change, refactor, non-obvious bug, design judgment, >~50 lines |
 | `--role trivial` | rename, string/config tweak, a test for existing code, small single-function change, boilerplate |
 | `--role writing` | prose: docs, a README, release notes, messages (it slices like significant) |
-| `--role <the user's own>` | a role the user added: `wb route` lists each role's *used for*; use it when the request names it or fits that (never one with no used for yet) |
+| `--role <the user's own>` | a role the user added: `wb route` lists each role's *used for*; use it when the request names it or fits that (never one with no used for yet). It slices as significant unless you pass `--size trivial`, and its agent gets wb's base instructions, its specialty from its skills (one added with `--like writing` gets the writing role's) |
+| `--role find\|verify\|judge\|…` | a deep workflow's role (`wb route` lists them: those with a model of their own as roles, the rest on one line): its card too, so a report one takes `--report`; flows pick these, never your own tasks |
 
 Every role has a *used for* (the built-ins' above, until the user rewrites one) and Skills: Auto
 (you hand skills as below) or the user's own (`skills: only …`, or `none`): pass such a role no
 `--skill` (wb refuses it), as its skills are the user's choice. A role `wb route` lists as `generator: image
-…` or `audio …` makes files, not code: call it with `wb image --role <r>` or `wb audio --role <r>` and
-art-direct its candidates as below.
+…`, `audio …` or `video …` makes files, not code: `wb start <task> --role <r> --spec <brief>` (no `--test`, `--skill` or
+`--model`; `--candidates N`) runs its engine in the background. At its review, art-direct the candidates the
+notice names (look at each image or each video's frame strip; read each clip's check line), then `wb accept <task> --pick <file> --as
+<repo path> -m "…"` commits the one you keep; none fits: `wb discard`, and a new start with a better brief.
+`wb image|audio|video --role <r>` stays for a quick try in the foreground.
 
 Pick `--role` as you would `--size` (`--size trivial|significant` alone still works: its role is
 the size's name; both given, the role picks the model and the size the slice). The role runs
@@ -306,6 +310,10 @@ on the role's API model, as you set`; and a role's **fallback** (`wb route <role
 down, at the start or once mid-task (`on the role's fallback, as you set`; the report's `fallback:`
 line). Never set a fallback yourself: recommend one (another provider's model, or `gpu`) when a
 provider's stops keep the user's tasks waiting, and run it only when they ask.
+A deep workflow's role (find, verify, judge, fix, review, build, choose, critic) runs on the role it
+follows (judge: trivial; the rest: significant) until the user gives it a model of its own (`wb route
+<name> own`, or any `wb route <name> …` change); `wb route <name> follow` puts it back. Its Used for
+and skills are its card's (`wb card copy <name>`), never `wb route <name> --used-for`.
 <!-- story:skill.rule:claude-code -->
 The terminal is primary: it is where you live (this machine, or over `ssh` + `tmux`), the work is asked for and reviewed here, and a prompt you raise is answered here, never in the chat; the web chat is a second lane for while the user is away, and most work still runs from it, more so when they run you with permissions granted (`claude --permission-mode auto`). The settings live in the web app's Settings (the link on the pane's modeline), the source of truth: what they say is what wb runs by, and you never undo a change the user made there.
 <!-- /story -->
@@ -439,7 +447,9 @@ in ~30 minutes as three, every hidden check passing.)
 the task; never to a role with the user's own skills) and keep honest. `reference/skills.md` has how: read it before you write, patch, import
 or retire one, or triage lessons. **Images** (a sprite, an icon): a local engine draws them, you
 art-direct (`wb image --list`); read `reference/images.md` first. **Audio** (a voice line, a sound,
-music): the same with `wb audio --list`, but you can't hear: read `reference/audio.md` first.
+music): the same with `wb audio --list`, but you can't hear: read `reference/audio.md` first. **Video**
+(a clip, a trailer): `wb video --list`; look at each clip's frames strip, then ask the user to watch the
+ones you'd keep: read `reference/video.md` first.
 
 ## 3. Dispatch
 ```
