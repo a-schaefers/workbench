@@ -90,8 +90,8 @@ PARKS = ("review", "stuck", "failed")  # the phases a parked mark counts in (par
 # OPENCODE_CONFIG too: relative, wb start found its models, and the runner, started in the
 # package directory, found none and failed the task with "unknown model" (#328, the audit of 1.4);
 # and CLAUDE_CONFIG_DIR, which the runner reads for the lane and spend.py for the transcripts.
-PATH_VARS = ("WB_HOME", "WB_MODELS", "WB_SKILLS", "WB_IMAGES", "WB_AUDIO", "WB_COMMANDS", "WB_CHAT_TOKEN",
-             "WB_CHAT_CONFIG", "WB_OPENCODE_CONFIG", "WB_SAVINGS", "OPENCODE_CONFIG",
+PATH_VARS = ("WB_HOME", "WB_MODELS", "WB_SKILLS", "WB_IMAGES", "WB_AUDIO", "WB_VIDEOS", "WB_COMMANDS",
+             "WB_CHAT_TOKEN", "WB_CHAT_CONFIG", "WB_OPENCODE_CONFIG", "WB_SAVINGS", "OPENCODE_CONFIG",
              "CLAUDE_CONFIG_DIR", "WB_GPU_DIR",
              # wb patch init's clone (#1005)
              "WB_SOURCE",
@@ -1399,7 +1399,8 @@ class Task:
 # their copied dependencies, that _disk_room then counted against every new task (#376, the
 # audit of 1.6).
 SCRATCH_PREFIXES = (".verify-", ".base-", ".check-", ".submodule-", "wb-index-", "wb-merge-",
-                    ".wb-image-", ".wb-audio-")  # the last two in wb image's and audio's output (#589)
+                    ".wb-image-", ".wb-audio-", ".wb-video-")  # the last three in wb image's, audio's (#589)
+                    # and video's (#1652, 2026-11-28) output: a killed wb video left its partial clip
 SCRATCH_AGE = 3600
 
 

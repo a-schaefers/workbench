@@ -47,7 +47,7 @@ from datetime import date
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, patches, progress, routes, store, transcript  # noqa: E402
+from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, patches, progress, routes, store, transcript, videos  # noqa: E402
 
 class _Listens:
     """A test server that listens as soon as it is made. HTTPServer's own server_bind looks the
@@ -417,7 +417,10 @@ class Base(unittest.TestCase):
                           # the web app's token and settings (#1281's review, 2026-11-24): on by
                           # default, every doctor test read the user's token, or made one in HOME
                           WB_CHAT_TOKEN=str(tmp / "chat-token"),
-                          WB_CHAT_CONFIG=str(tmp / "chat.json"))
+                          WB_CHAT_CONFIG=str(tmp / "chat.json"),
+                          # the video engines (#1652, 2026-11-28): the test's own, so a user's
+                          # videos.json never adds a row or a generator choice to a test's
+                          WB_VIDEOS=str(tmp / "videos.json"))
         (tmp / "opencode.json").write_text(json.dumps(OPENCODE_CONFIG))
         # the suite's own cgroup is no service's: CI's runner is one (a .service), so after #1407
         # every runner, chat and bench driver went through systemd-run's scope there, and tests
@@ -10837,6 +10840,19 @@ class Watch(Base):
             watched = {str(d.relative_to(home)) for d in [*w.dirs.values(), *w.polled]}
         self.assertEqual(watched, {".", "tasks"})
 
+    def test_wb_events_watches_no_image_audio_or_video_output_1652(self):
+        # the #1652 review, 2026-11-28: videos/ wasn't skipped, so a wb video's engine.log, growing
+        # for minutes, and its .wb-video-* scratch woke the mod at each write (#373's noise)
+        from workbench.watch import Watcher
+        home = store.home()
+        (home / "tasks").mkdir(parents=True, exist_ok=True)
+        for out in ("images/20261128-010203", "audio/20261128-010203",
+                    "videos/20261128-010203/.wb-video-1.x.y-z", "videos/20261128-010204"):
+            (home / out).mkdir(parents=True)
+        with Watcher(home, recursive=True, skip=cli.EVENT_SKIP) as w:  # polled without inotify (macOS)
+            watched = {str(d.relative_to(home)) for d in [*w.dirs.values(), *w.polled]}
+        self.assertEqual(watched, {".", "tasks"})
+
     def test_wb_events_watches_no_bench_clone_case_or_upload_no_link_out_and_survives_an_unreadable_directory(self):
         # #439: 1,209 of 1,211 watches were under bench/, a mode-000 directory there made wb
         # events exit 1 at every respawn, and a --sibling link took it into the sibling's tree
@@ -19181,6 +19197,99 @@ with wave.open(out, 'wb') as w:
 """
 
 
+class Videos(Base):
+    """wb video (#1652, 2026-11-28: "video is one more generator kind"): a command engine's clips,
+    each checked by ffprobe and drawn as a strip of frames by ffmpeg when they are here, neither
+    required."""
+    MP4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 64  # an mp4's first bytes
+
+    def engine(self, body: bytes) -> Path:
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_video.py"
+        fake.write_text("import json, sys\n"
+                        "a = sys.argv[1:]\n"
+                        f"open(a[a.index('-o') + 1], 'wb').write({body!r})\n"
+                        "open(sys.argv[0] + '.calls', 'a').write(json.dumps(a) + '\\n')\n")
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"fake": {
+            "command": f"{sys.executable} {fake} -p {{prompt}} -o {{out}} -t {{seconds}} -W {{width}} -H {{height}} "
+                       "--seed {seed}", "notes": "test engine"}}))
+        return fake
+
+    def tools(self, probe: dict | None) -> dict:
+        """A fake ffprobe that prints ``probe`` and a fake ffmpeg that writes a PNG to its last
+        argument, as videos._exe finds them; None: neither is here."""
+        if probe is None:
+            return {}
+        tmp, made = Path(self.tmp.name), {}
+        for name, body in (("ffprobe", f"print({json.dumps(json.dumps(probe))})"),
+                           ("ffmpeg", f"open(sys.argv[-1], 'wb').write({image_png(8, 2)!r})")):
+            exe = tmp / name
+            exe.write_text(f"#!{sys.executable}\nimport sys\n{body}\n")
+            exe.chmod(0o755)
+            made[name] = str(exe)
+        return made
+
+    def test_a_command_engine_makes_two_checked_clips_with_sidecars_and_no_ffmpeg_is_said_1652(self):
+        tmp = Path(self.tmp.name)
+        fake = self.engine(self.MP4)
+        with mock.patch.object(videos, "_exe", lambda name: None):
+            out = run_wb("video", "a slow pan; it's $HOME", "--seconds", "3", "--size", "64x48", "--seed", "7",
+                         "--out", str(tmp / "v"))
+        made = sorted((tmp / "v").glob("*.mp4"))
+        self.assertEqual([p.name for p in made], ["a-slow-pan-it-s-home-7.mp4", "a-slow-pan-it-s-home-8.mp4"])
+        self.assertIn("2 clip(s)", out)
+        self.assertIn("length and size unchecked: no ffprobe", out)
+        self.assertIn("frames: no ffmpeg to draw them", out)
+        side = json.loads(made[0].with_suffix(".json").read_text())
+        self.assertEqual((side["prompt"], side["seed"], side["seconds"], side["width"], side["height"],
+                          side["engine"], side["format"], side["measured"]),
+                         ("a slow pan; it's $HOME", 7, 3.0, 64, 48, "fake", "mp4", None))
+        calls = [json.loads(line) for line in Path(f"{fake}.calls").read_text().splitlines()]
+        self.assertEqual(calls[0][:2], ["-p", "a slow pan; it's $HOME"])  # one argument, never a shell's
+        self.assertEqual([c[c.index("-t") + 1] for c in calls], ["3", "3"])
+        self.assertEqual(calls[1][calls[1].index("--seed") + 1], "8")
+        self.assertIn("fake: ", run_wb("video", "--list"))
+
+    def test_ffprobes_length_and_size_are_checked_and_the_frames_strip_is_drawn_1652(self):
+        tmp = Path(self.tmp.name)
+        self.engine(self.MP4)
+        exes = self.tools({"streams": [{"width": 64, "height": 48, "avg_frame_rate": "8/1", "nb_frames": "16",
+                                        "codec_name": "h264"}], "format": {"duration": "2.000"}})
+        with mock.patch.object(videos, "_exe", exes.get):
+            out = run_wb("video", "a fox", "--n", "1", "--seconds", "5", "--size", "640x480", "--seed", "1",
+                         "--out", str(tmp / "v"))
+        clip = tmp / "v" / "a-fox-1.mp4"
+        self.assertIn("2 s (asked 5, cut short) · 64x48 (asked 640x480) · 8 fps · 16 frames · h264", out)
+        self.assertIn(f"frames: {clip.with_suffix('.png')}", out)
+        self.assertTrue(clip.with_suffix(".png").read_bytes().startswith(b"\x89PNG"))
+        self.assertEqual(json.loads(clip.with_suffix(".json").read_text())["measured"]["duration"], 2.0)
+
+    def test_bytes_that_arent_a_video_or_that_ffprobe_cant_read_are_never_published_1652(self):
+        tmp = Path(self.tmp.name)
+        for body, tools, said in ((b"<html>500</html>", None, "wrote no video (it starts '<html>500</html>')"),
+                                  (self.MP4, {"streams": []}, "wrote an unreadable video (ffprobe finds no video stream")):
+            self.engine(body)
+            err = io.StringIO()
+            with mock.patch.object(videos, "_exe", self.tools(tools).get), \
+                    self.assertRaises(SystemExit), redirect_stderr(err):
+                run_wb("video", "a fox", "--n", "1", "--out", str(tmp / "v"))
+            self.assertIn(said, err.getvalue())
+            self.assertEqual([p.name for p in (tmp / "v").iterdir()], ["engine.log"])
+        # a webm keeps its own suffix, whatever {out} said
+        self.engine(b"\x1aE\xdf\xa3\x9fB\x86\x81\x01B\x82\x84webm" + b"\x00" * 32)
+        with mock.patch.object(videos, "_exe", lambda name: None):
+            run_wb("video", "a fox", "--n", "1", "--seed", "2", "--out", str(tmp / "w"))
+        self.assertEqual(sorted(p.name for p in (tmp / "w").iterdir()), ["a-fox-2.json", "a-fox-2.webm", "engine.log"])
+
+    def test_an_engine_whose_format_isnt_a_string_is_not_usable_never_a_traceback_1652(self):
+        # the #1652 review, 2026-11-28: "format": ["mp4"] raised TypeError in the membership test,
+        # out of wb video --list, wb scout and wb route (#596's kind)
+        for bad in (["mp4"], {"mp4": 1}, 4):
+            self.assertIn("not usable: format must be one of", videos.ready({"command": "true", "format": bad}))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"fake": {"command": "true", "format": ["mp4"]}}))
+        self.assertIn("not usable: format must be one of", run_wb("video", "--list"))
+
+
 class ImageInput(Base):
     """--image (#1199): Claude's chosen image goes to the agent through OpenCode's own `run -f`,
     only for a model that takes images, once per session."""
@@ -20843,23 +20952,25 @@ class Cleanup(Base):
         self.assertEqual(gitops.step_commit(task, 1, 1), tip)
         self.assertFalse((store.home() / "rules" / "t-merged").exists())
 
-    def test_gc_sweeps_what_a_killed_bench_add_image_or_audio_run_left(self):
+    def test_gc_sweeps_what_a_killed_bench_add_image_audio_or_video_run_left(self):
         # #589, the audit of 1.90: wb gc swept the home's top level only, so a bench add killed
         # at Claude's Bash limit left its clone and its half-made case, and a killed image or
-        # audio run its temp directory, for good
+        # audio run its temp directory, for good; a killed wb video its partial clip (#1652's
+        # review, 2026-11-28)
         home, gone = store.home(), 999999999
         dead = [home / "bench" / f".base-{gone}-a", home / "bench" / f".check-{gone}-b",
                 home / "bench" / "cases" / f".case.{gone}.tmp",
                 home / "images" / "20261120-010203" / f".wb-image-{gone}-c",
-                home / "audio" / "20261120-010203" / f".wb-audio-{gone}-d"]
+                home / "audio" / "20261120-010203" / f".wb-audio-{gone}-d",
+                home / "videos" / "20261120-010203" / f".wb-video-{gone}-f"]
         kept = [home / "bench" / f".base-{os.getpid()}-e",           # its maker alive
                 home / "bench" / "cases" / "case",                    # a case
                 home / "images" / "20261120-010203" / "fox"]          # not a scratch name
         for d in dead + kept:
             (d / "x").mkdir(parents=True)
             os.utime(d, (time.time() - 7200, time.time() - 7200))
-        self.assertIn("5 scratch dir(s)", run_wb("gc"))
-        self.assertEqual([d.exists() for d in dead + kept], [False] * 5 + [True] * 3)
+        self.assertIn("6 scratch dir(s)", run_wb("gc"))
+        self.assertEqual([d.exists() for d in dead + kept], [False] * 6 + [True] * 3)
 
     def test_a_half_made_start_frees_its_name_and_gc_clears_it_and_its_scratches(self):
         # #376 (the audit of 1.6): a wb start killed by Claude's Bash limit left tasks/<name>/
@@ -50520,7 +50631,7 @@ class RoleResolution(Base):
                                                                     "kind": "listen"}}))
         self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
         for gen, said in (("image:nope", "no image engine 'nope'"), ("audio:ears", "ears is the listener"),
-                          ("video:x", "image:<engine>, audio:<engine> or none")):
+                          ("midi:x", "image:<engine>, audio:<engine>, video:<engine> or none")):
             code, _, err = self.wb("route", "icons", "--generator", gen)
             self.assertEqual(code, 3, gen)
             self.assertIn(said, err)
@@ -50551,10 +50662,39 @@ class RoleResolution(Base):
         self.assertIsNone(routes.generator_of("icons"))
         self.assertEqual(self.begin("t-icon2", "--role", "icons")[0], 0)
         # a hand edit's bad generator is refused by name
-        self.routes.write_text(json.dumps({"roles": {"trivial": {"via": "gpu", "generator": "video:x"}}}))
+        self.routes.write_text(json.dumps({"roles": {"trivial": {"via": "gpu", "generator": "midi:x"}}}))
         with self.assertRaises(routes.RoutesError) as e:
             routes.read()
-        self.assertIn("trivial's generator is image:<engine> or audio:<engine>", str(e.exception))
+        self.assertIn("trivial's generator is image:<engine>, audio:<engine> or video:<engine>", str(e.exception))
+
+    def test_a_roles_model_can_be_a_video_engine_called_by_wb_video_role_1652(self):
+        # #1652 (the owner, 2026-11-28): "video is one more generator kind": a role such as a movie
+        # maker whose model is a video engine of the user's (videos.json), no agent loop
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        self.set_role("add", "clips", "--label", "Clips", "--used-for", "short trailers")
+        code, _, err = self.wb("route", "clips", "--generator", "video:nope")
+        self.assertEqual(code, 3)
+        self.assertIn("no video engine 'nope'", err)
+        self.set_role("clips", "--generator", "video:motion")
+        self.assertEqual(routes.generator_of("clips"), ("video", "motion"))
+        self.assertIn('clips (the user\'s own, "Clips", used for: short trailers) generator video motion '
+                      "(wb video --role clips)", routes.summary(routes.read()))
+        self.assertIn("clips        generator: video engine motion (wb video --role clips)", self.wb("route")[1])
+        code, _, err = self.begin("t-clip", "--role", "clips")
+        self.assertEqual(code, 2)
+        self.assertIn('clips makes video with motion, not code: wb video --role clips "<the brief>"', err)
+        self.assertFalse(store.Task("t-clip").dir.exists())
+        from workbench import videos
+        ran = []
+        with mock.patch.object(videos, "generate", lambda prompt, out, **kw: ran.append((kw["name"], kw["n"])) or []):
+            code, _, err = self.wb("video", "--role", "clips", "a slow pan over a harbour")
+        self.assertEqual((code, ran), (0, [("motion", 2)]), err)   # two candidates by default
+        for argv, said in ((("image", "--role", "clips", "x"), "clips makes video with motion: wb video --role clips"),
+                           (("video", "--role", "trivial", "x"), "wb route trivial --generator video:<engine>"),
+                           (("video", "--role", "clips", "--engine", "other", "x"), "two engines")):
+            code, _, err = self.wb(*argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(said, err)
 
     def test_a_model_that_cant_turn_thinking_off_is_said_so_in_the_dialog_the_start_line_and_task_json(self):
         # #1237 (2026-11-24): an Anthropic adaptive model with no `none` runs on its bare id,
@@ -52796,9 +52936,10 @@ class MediaDefaults(Base):
                                                                        {"name": "s2", "gpu": False}]})
         self.assertEqual(media["music"], {"default": "m1", "engines": [{"name": "m1", "gpu": False}]})
         self.assertEqual(media["sfx"], {"default": None, "engines": []})
+        self.assertEqual(media["video"], {"default": None, "engines": []})  # one more generator kind (#1652)
         self.audio.write_text("{ broken")                              # one file that doesn't parse
         media = json.loads(self.wb("models", "--json")[1])["media"]
-        self.assertEqual(list(media), ["image"])                        # the pane draws the rest
+        self.assertEqual(list(media), ["image", "video"])               # the pane draws the rest
 
 
 

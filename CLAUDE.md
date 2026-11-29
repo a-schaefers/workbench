@@ -104,8 +104,8 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   notice).
 - `spend.py`, `savings.py`: a task's cost to Claude, and `wb spend`'s sums: what was spent, never a saving (#1618; API dollars apart, `api_totals`). `meter.py`: an API
   task's money (the ledger `spend-api.jsonl`, the day cap, the `spend` guard: *Spend*). `bench.py`,
-  `verify.py`, `optimize.py`, `top.py` (API tasks under RUNNING, never in rack or queue), `images.py`, `audio.py` (`media.py`, what those two
-  share): their `wb` commands. `progress.py`, `stats.py`, `lessons.py`: progress checks, the web
+  `verify.py`, `optimize.py`, `top.py` (API tasks under RUNNING, never in rack or queue), `images.py`, `audio.py`, `videos.py` (`media.py`, what
+  those share): their `wb` commands. `progress.py`, `stats.py`, `lessons.py`: progress checks, the web
   app's Stats, lessons.jsonl. `transcript.py`: `wb watch`, and the runner's session `export`. `watch.py`:
   inotify and pidfd waits. `chat.py` + `chat_static/` (its scripts built from `src/*.ts` by `scripts/web.py`), `webpush.py`: the web chat; `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
   its admin rows and their wb calls (*The admin table (settings.py)*). `try/`:
@@ -187,7 +187,7 @@ ARCHITECTURE.md, *Models: found, loaded, chosen*. GPU paths and the router read 
 API models (Ollama cloud ones too) are `hosted()`'s, cached in `hosted.json`, named by exact id.
 
 Environment (each in ARCHITECTURE.md): paths `WB_HOME`, `WB_MODELS`, `WB_SKILLS`, `WB_IMAGES`,
-`WB_AUDIO`, `WB_COMMANDS`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG`, `WB_SAVINGS`, `WB_GPU_DIR`,
+`WB_AUDIO`, `WB_VIDEOS`, `WB_COMMANDS`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG`, `WB_SAVINGS`, `WB_GPU_DIR`,
 `WB_OPENCODE_CONFIG`, `CLAUDE_CONFIG_DIR`, `WB_SOURCE` (`wb patch init`'s clone, else
 `~/.local/share/workbench/source`), `WB_ROUTES` (the roles; `wb start`'s local-only check reads it), `WB_AGENTS_MD`
 (the user's file for agents; the tests' own), `WB_FLOWS`, `WB_ROLES` (the user's flows and role cards) (relative or `~` allowed: a new

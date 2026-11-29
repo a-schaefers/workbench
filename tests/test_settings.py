@@ -207,6 +207,28 @@ class Settings(Rows):
             self.assertEqual(settings.current("gen-trivial"), "audio:boom")
             self.assertEqual(settings.key_for(["route", "trivial", "--generator", "none"]), ("gen-trivial", "none"))
 
+    def test_a_video_engine_is_a_roles_generator_choice_and_two_make_a_video_engine_row_1652(self):
+        # #1652 (the owner, 2026-11-28): "video is one more generator kind", picked where image and
+        # audio engines are: a role's Generator row, and the default engine's row once there are two
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"),  # none: the user's never read
+                          WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({
+            "motion": {"command": f"{sys.executable} -c pass {{out}}"},
+            "still": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual([c["value"] for c in by["gen-trivial"]["choices"]], ["none", "video:motion", "video:still"])
+        self.assertTrue(settings.apply("gen-trivial", "video:motion")["ok"])
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual(by["gen-trivial"]["value"], "video:motion")
+        self.assertEqual(by["role-trivial"]["says"], "Trivial coding makes video with motion (wb video --role trivial).")
+        media = by["media-video"]
+        self.assertEqual((media["label"], media["value"], [c["value"] for c in media["choices"]]),
+                         ("Video engine", "motion", ["motion", "still"]))
+        self.assertEqual(settings._argv(media, "still"), ["video", "--default", "still"])
+        self.assertTrue(settings.apply("media-video", "still")["ok"])
+        self.assertEqual(settings.current("media-video"), "still")
+        self.assertEqual(settings.key_for(["video", "--default", "still"]), ("media-video", "still"))
+
     def test_deep_workflows_side_is_a_row_of_the_workflows_card_and_its_command_is_logged_1627(self):
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         row = by["deep-side"]

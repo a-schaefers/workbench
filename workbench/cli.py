@@ -30,7 +30,7 @@ from urllib.parse import urlparse
 
 from . import (__version__, ask_mcp, audio, bench, cards, chat, context, driver, gitops, hardware, images, lane,
                lessons, media, models, ocplugin, optimize, patches, progress, results, router, routes, runs,
-               savings, scan, skills, stats, store, story, transcript, tuning, upstream, verify, webpush)
+               savings, scan, skills, stats, store, story, transcript, tuning, upstream, verify, videos, webpush)
 from .watch import Watcher, wait_exit
 from . import runner
 from . import keyhole
@@ -1899,7 +1899,7 @@ def cmd_start(a):
         die(f"no role {a.role!r}: the roles are {', '.join(roles)} (wb route shows them)", 2)
     role, size = routes.role_and_size(a.role, a.size)
     if gen := routes.generator_of(role):  # #1652: an engine, no agent, so no task of OpenCode's
-        die(f"{role} makes {'images' if gen[0] == 'image' else 'audio'} with {gen[1]}, not code: wb {gen[0]} "
+        die(f"{role} makes {routes.MAKES[gen[0]]} with {gen[1]}, not code: wb {gen[0]} "
             f"--role {role} \"<the brief>\" makes its candidates; check them, then keep one in the repo", 2)
     # the role's Skills (#1652): Mine is the user's list and nothing else, so a --skill is refused
     # (the orchestrator's pick would override the user's), and the library's suggestions aren't said
@@ -4744,12 +4744,13 @@ def _route_custom(a) -> None:
 
 
 def _generator_why(gen: str) -> str:
-    """Why ``gen`` ("image:<engine>", "audio:<engine>") can't be a role's generator, or "": an
-    engine of images.json or audio.json (not audio's listener) that can run (#1652)."""
+    """Why ``gen`` ("image:<engine>", "audio:<engine>", "video:<engine>") can't be a role's
+    generator, or "": an engine of images.json, audio.json (not audio's listener) or videos.json
+    that can run (#1652)."""
     if not routes.GENERATOR_RE.match(gen):
-        return f"--generator is image:<engine>, audio:<engine> or none, not {gen!r}"
+        return f"--generator is image:<engine>, audio:<engine>, video:<engine> or none, not {gen!r}"
     kind, _, name = gen.partition(":")
-    mod = images if kind == "image" else audio
+    mod = {"image": images, "audio": audio, "video": videos}[kind]
     try:
         have = mod.engines()
     except (RuntimeError, OSError, ValueError) as e:
@@ -4775,7 +4776,7 @@ def _route_describe(a) -> None:
     if a.target is not None or a.more or a.gpu or a.api or a.thinking or a.thinking_review \
             or a.order is not None or a.day_usd is not None or a.label or a.like:
         die(f"wb route {role} --used-for TEXT | --skills auto|mine|NAME[,NAME] | --skill-from PATH | --generator "
-            "image:<engine>|audio:<engine>|none: in a wb route of its own")
+            "image:<engine>|audio:<engine>|video:<engine>|none: in a wb route of its own")
     mode, names = None, None
     if a.skills is not None:
         if a.skills in routes.SKILLS_MODES:
@@ -5862,10 +5863,10 @@ def _scratch_pid(name: str) -> str | None:
 
 def _scratch_homes() -> list[Path]:
     """Where scratch directories are made: the home; the bench's, its cases; and each default
-    output directory of wb image and wb audio (`.wb-image-`, `.wb-audio-`). A command killed at
-    Claude's Bash limit left them all (#589, the audit of 1.90)."""
+    output directory of wb image, wb audio and wb video (`.wb-image-`, `.wb-audio-`, `.wb-video-`:
+    #1652, 2026-11-28). A command killed at Claude's Bash limit left them all (#589, the audit of 1.90)."""
     home = store.home()
-    outs = [d for kind in ("images", "audio") if (home / kind).is_dir()
+    outs = [d for kind in ("images", "audio", "videos") if (home / kind).is_dir()
             for d in sorted((home / kind).iterdir()) if d.is_dir() and not d.is_symlink()]
     return [home, home / "bench", home / "bench" / "cases", *outs]
 
@@ -6834,7 +6835,9 @@ def cmd_scout(a):
         print("\n".join(said))  # #753: one already running, before any install
     print("\naudio engines (wb audio)")
     print("\n".join(audio.lines()) or f"  none: describe one in {audio.config_path()}")
-    if images.engines() or audio.engines():  # #398's licence check, said only with an engine to check (#1322)
+    print("\nvideo engines (wb video)")  # #1652: one more generator kind
+    print("\n".join(videos.lines()) or f"  none: describe one in {videos.config_path()}")
+    if images.engines() or audio.engines() or videos.engines():  # #398's licence check, said only with an engine to check (#1322)
         print(LICENCE_CHECK)
     if said := audio.coverage():
         print(said)
@@ -7512,8 +7515,35 @@ def cmd_audio(a):
           "each spectrogram; for music or a voice's character, ask the user to listen")
 
 
+def cmd_video(a):
+    """Local video (#1652, one more generator kind): Claude writes the brief, looks at each
+    candidate's strip of frames and reads its checks, shortlists, and asks the user to watch."""
+    if a.default is not None:
+        return _media_default(videos, a.default, a.prompt)
+    if a.list or not a.prompt or a.prompt.strip().lower() in ("list", "ls"):
+        print("\n".join(videos.lines()) or f"no video engine: describe one in {videos.config_path()}")
+        return
+    size = None
+    if a.size is not None:
+        if not (m := videos.SIZE_RE.match(a.size.lower())):
+            die(f"--size {a.size!r}: WIDTHxHEIGHT, e.g. 1280x720")
+        size = (int(m.group(1)), int(m.group(2)))
+    if a.seconds is not None and a.seconds <= 0:
+        die(f"--seconds {a.seconds:g}: a length above 0")
+    a.engine = _role_engine(a, "video")
+    out = Path(a.out) if a.out else store.home() / "videos" / time.strftime("%Y%m%d-%H%M%S")
+    try:
+        with _ends_cleanly():  # as wb image: the engine's group, the lease, the temp (#589)
+            made = videos.generate(a.prompt, out, n=a.n, seconds=a.seconds, size=size, seed=a.seed,
+                                   name=a.engine, say=lambda m: print(m, flush=True), wait=a.wait)
+    except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        die(str(e).strip("'\""))
+    print(f"{len(made)} clip(s) in {out}: look at each frames strip and read its checks, then ask the "
+          "user to watch the ones you'd keep; the .json beside each holds its prompt and seed")
+
+
 def _role_engine(a, kind: str) -> str | None:
-    """wb image|audio's engine: --engine, or with --role the role's generator (#1652), which must
+    """wb image|audio|video's engine: --engine, or with --role the role's generator (#1652), which must
     be a ``kind`` engine; both given is refused, as two engines."""
     role = getattr(a, "role", None)
     if role is None:
@@ -7525,7 +7555,7 @@ def _role_engine(a, kind: str) -> str | None:
         die(f"{role} has no generator: its model is a chat model (wb start --role {role}); wb route {role} "
             f"--generator {kind}:<engine> gives it one", 2)
     if gen[0] != kind:
-        die(f"{role} makes {gen[0]}s with {gen[1]}: wb {gen[0]} --role {role}", 2)
+        die(f"{role} makes {routes.MAKES[gen[0]]} with {gen[1]}: wb {gen[0]} --role {role}", 2)
     if a.engine is not None and a.engine != gen[1]:
         die(f"two engines: --engine {a.engine} and {role}'s {gen[1]}", 2)
     return gen[1]
@@ -7544,11 +7574,11 @@ def _media_default(mod, name: str, prompt: str | None) -> None:
 
 
 def _media_json() -> dict:
-    """`wb models --json`'s media (#1047): {image|speech|sfx|music: {default, engines: [{name,
-    gpu}]}}, from images.choices and audio.choices; a file that doesn't parse leaves its kinds out
-    (wb image/audio --list says why), so the pane draws the rest."""
+    """`wb models --json`'s media (#1047): {image|speech|sfx|music|video: {default, engines: [{name,
+    gpu}]}}, from images.choices, audio.choices and videos.choices (#1652); a file that doesn't
+    parse leaves its kinds out (wb image/audio/video --list says why), so the pane draws the rest."""
     out: dict = {}
-    for read in (lambda: {"image": images.choices()}, audio.choices):
+    for read in (lambda: {"image": images.choices()}, audio.choices, lambda: {"video": videos.choices()}):
         try:
             out.update(read())
         except (RuntimeError, OSError):
@@ -8093,6 +8123,7 @@ def _commit_link(d: Path, head: dict, index: dict, moved: bool, sign: bool = Tru
 # a thousand finished tasks were 4,000 inotify watches per Claude session, or a rescan of them
 # four times a second without inotify (the 2026-11-16 audit).
 EVENT_SKIP = ("tasks/*/worktree", "tasks/*/tree", "tasks/*/rounds", "rules", "imports", "images", "audio",
+              "videos",  # wb video's outputs: its engine.log grows for minutes, a wake each write (#1652, 2026-11-28)
               "archive", "chat/audio",  # chat/audio: the takes copied for the page (#397)  # clones (tree/: one nested for a sibling further up, #261), outputs
               # and the scratch clones and indexes (the base check, verify, shot, bench, a
               # submodule fill, a merge): one with a copied node_modules took a wb events from 2
@@ -10080,7 +10111,7 @@ class _SettingWrite:
 def _setting_write(raw: list[str]) -> _SettingWrite | None:
     """The log of a Settings row's own command line (settings.key_for), or None for any other."""
     if not raw or raw[0] not in ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment",
-                                 "optimize", "model", "image", "audio", "chat", "skill", "upstream"):  # settings.LOGGED: no import for the rest
+                                 "optimize", "model", "image", "audio", "video", "chat", "skill", "upstream"):  # settings.LOGGED: no import for the rest
         return None
     from . import settings  # it imports this module
     hit = settings.key_for(raw)
@@ -10331,6 +10362,22 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--wait", action="store_true", help="wait for the tasks holding the GPU instead "
                    "of refusing (long: run it in the background)")
     s.set_defaults(f=cmd_audio)
+    s = sub.add_parser("video", help="generate video clips with a video model of the user's, each "
+                       "checked and drawn as a strip of frames for Claude to look at (#1652)")
+    s.add_argument("prompt", nargs="?")
+    s.add_argument("--n", type=_candidates, default=2, help="candidates (seeds SEED, SEED+1, ...)")
+    s.add_argument("--seconds", type=float, help="the length (default: the engine's \"seconds\", else 5)")
+    s.add_argument("--size", help="WIDTHxHEIGHT (default: the engine's \"size\", else 1280x720)")
+    s.add_argument("--seed", type=int)
+    s.add_argument("--out", help="directory (default: a new one under $WB_HOME/videos)")
+    s.add_argument("--engine", help="an engine from videos.json (default: its \"default\", else the first)")
+    s.add_argument("--role", help="a role whose model is a video engine (wb route <role> --generator video:<engine>)")
+    s.add_argument("--list", action="store_true", help="the configured engines")
+    s.add_argument("--default", metavar="NAME", help="make NAME the engine used without --engine "
+                   "(videos.json's \"default\")")
+    s.add_argument("--wait", action="store_true", help="wait for the tasks holding the GPU instead "
+                   "of refusing (long: run it in the background)")
+    s.set_defaults(f=cmd_video)
     s = sub.add_parser("answer", help="answer the agent's ask_reviewer question")
     s.add_argument("name"); s.add_argument("--id")
     g = s.add_mutually_exclusive_group(required=True)
@@ -10596,8 +10643,9 @@ def parser() -> argparse.ArgumentParser:
                    "hands library skills per task), mine (only the role's own list), or the list itself (#1652)")
     s.add_argument("--skill-from", metavar="PATH", help="a role: add this SKILL.md (or a directory holding one) "
                    "to the skill library and to the role's own list, Skills mine (#1652)")
-    s.add_argument("--generator", metavar="image:ENGINE|audio:ENGINE|none", help="a role: its model is an engine of "
-                   "images.json or audio.json, called by wb image|audio --role (none: its chat model again, #1652)")
+    s.add_argument("--generator", metavar="image:ENGINE|audio:ENGINE|video:ENGINE|none", help="a role: its model "
+                   "is an engine of images.json, audio.json or videos.json, called by wb image|audio|video --role "
+                   "(none: its chat model again, #1652)")
     s.add_argument("--day-usd", type=float, metavar="N", help="the day cap in dollars ($"
                    f"{routes.DAY_USD_SUGGEST:g} when the first role goes to API, unless set)")
     s.add_argument("--json", action="store_true", help="show: the roles as JSON, each API model's "

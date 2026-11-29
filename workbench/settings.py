@@ -140,7 +140,8 @@ PROBE = [("off", "Off (default)", "The agent reads whole files, as without the e
          ("on", "On (large files only)", f"The agent may extract one function of a file over "
           f"{context.PROBE_FILE_LINES:,} lines with probe, instead of reading it whole (github.com/probelabs/probe).")]
 MEDIA = [("image", "Image engine", "image"), ("speech", "Speech engine", "audio"),
-         ("sfx", "Sound effects engine", "audio"), ("music", "Music engine", "audio")]
+         ("sfx", "Sound effects engine", "audio"), ("music", "Music engine", "audio"),
+         ("video", "Video engine", "video")]  # one more generator kind (#1652)
 LOWEST_SAID = "thinking at its lowest effort"  # runner.THINKING_LOWEST's opening (the mod's thinkStops: Couplings)
 
 # The note for Claude when Agent code navigation is just turned on and probe isn't set up: the
@@ -537,7 +538,7 @@ SKILLS_STOPS = [("auto", "Auto", "The orchestrator agent hands library skills to
 
 
 def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
-    """A role's generator (#1652): its chat model, or an image or audio engine of the user's in its
+    """A role's generator (#1652): its chat model, or an image, audio or video engine of the user's in its
     place (`wb route <role> --generator`); None while there is no engine to pick (wb models --json's
     `media`). On the card while set, under More while not."""
     media = (m or {}).get("media") or {}
@@ -546,6 +547,8 @@ def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
               for e in (media.get("image") or {}).get("engines") or []]
     stops += [(f"audio:{e['name']}", f"{e['name']} ({kind})", f"{label} makes {kind} with {e['name']} (wb audio --role {name}).")
               for kind in ("speech", "sfx", "music") for e in (media.get(kind) or {}).get("engines") or []]
+    stops += [(f"video:{e['name']}", f"{e['name']} (video)", f"{label} makes video with {e['name']} (wb video --role {name}).")
+              for e in (media.get("video") or {}).get("engines") or []]
     now = row.get("generator") or routes.GENERATOR_NONE
     if len(stops) == 1 and now == routes.GENERATOR_NONE:
         return None
@@ -711,7 +714,7 @@ def _build() -> dict:
                 c["card"] = label  # (its Used for is the usedfor- row's, #1652)
             out.append(c)
             if gen := routes.generator_of(name, {"roles": {name: row}}):  # #1652: the engine, not the side
-                c["says"] = f"{label} makes {'images' if gen[0] == 'image' else 'audio'} with {gen[1]} (wb {gen[0]} --role {name})."
+                c["says"] = f"{label} makes {routes.MAKES[gen[0]]} with {gen[1]} (wb {gen[0]} --role {name})."
             out.extend(_describe_rows(name, label, row))
             if g := _gen_row(name, label, row, m):
                 out.append(g)
@@ -1120,7 +1123,7 @@ ROUTE_FLAGS = {"--gpu": "gpu", "--api": "api", "--thinking": "think", "--thinkin
 DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "skills", "--skill-from": "skillup",
                   "--generator": "gen"}
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
-          "image", "audio", "chat", "skill", "upstream")  # the commands key_for reads: cli.main imports this module only for them
+          "image", "audio", "video", "chat", "skill", "upstream")  # the commands key_for reads: cli.main imports this module only for them
 
 
 def key_for(argv: list[str]) -> tuple[str, str] | None:
@@ -1172,8 +1175,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return f"size-{rest[1]}", sizes[0] if len(sizes) == 1 else "all"
     if cmd == "skill" and len(rest) == 3 and rest[0] == "opencode" and rest[2] in ("on", "off"):
         return f"ocskill-{rest[1]}", rest[2]
-    if cmd in ("image", "audio") and len(rest) == 2 and rest[0] == "--default":
-        kind = "image" if cmd == "image" else _audio_kind(rest[1])
+    if cmd in ("image", "audio", "video") and len(rest) == 2 and rest[0] == "--default":
+        kind = cmd if cmd in ("image", "video") else _audio_kind(rest[1])
         return (f"media-{kind}", rest[1]) if kind else None
     return None
 
@@ -1239,8 +1242,9 @@ def current(key: str):
         if head == "ocskill":
             return "off" if rest in context.users_denied_skills() else "on"
         if head == "media":
-            from . import audio, images
-            kinds = {"image": images.choices()} if rest == "image" else audio.choices()
+            from . import audio, images, videos
+            kinds = {"image": images.choices()} if rest == "image" else {"video": videos.choices()} \
+                if rest == "video" else audio.choices()
             return (kinds.get(rest) or {}).get("default")
     except (routes.RoutesError, chat.ConfigError, RuntimeError, OSError, ValueError, KeyError, TypeError):
         return None
