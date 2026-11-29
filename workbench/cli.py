@@ -87,6 +87,9 @@ question(s) for this task). Otherwise make reasonable choices and say what you a
   `Lesson: <the rule, and why>` to it.
 """
 WRITING = "writing"  # the prose role (#1025; the roles: #1014)
+# Each handbook's protocol (#1652): a role's handbook (routes.HANDBOOKS) brings its own, wb's
+# base PROTOCOL for every other role, never picked by the role's name
+PROTOCOLS = {"writing": WRITING_PROTOCOL}
 
 # A report task's protocol (#1278): it reads and returns one object, never a diff. Its fold, its
 # first two bullets' shape, the `{spec}` and ask_reviewer bullets and the `Lesson: <the rule, and
@@ -115,19 +118,19 @@ question(s) for this task). Otherwise make reasonable choices and say what you a
 
 def protocol_for(spec: dict) -> str:
     """The protocol a task's prompts end with: REPORT_PROTOCOL for a report task (#1278),
-    WRITING_PROTOCOL for the writing role, else PROTOCOL. ``spec``: task.json, or what wb start is
-    about to write there."""
+    its handbook's (PROTOCOLS: WRITING_PROTOCOL for writing's, the writing role's and a #1625 role's
+    with like writing, #1652), else PROTOCOL. ``spec``: task.json, or what wb start is about to
+    write there."""
     if spec.get("report"):
         return REPORT_PROTOCOL
-    # a custom role working as writing (task.json `like`, #1625) writes as the writing role does
-    return WRITING_PROTOCOL if WRITING in (spec.get("role"), spec.get("like")) else PROTOCOL
+    return PROTOCOLS.get(routes.handbook_in(spec), PROTOCOL)
 
 
-def self_review(asked: bool | None, role: str | None) -> bool | None:
-    """task.json `self_review`: --self-review/--no-self-review, else None (the tuning's pick).
-    A writing task's is off unless asked: its check is a code check, mutating tests a prose task
-    hasn't, a round spent (on an API model, paid) for nothing (#1025)."""
-    return False if asked is None and routes.kind_of(role) == WRITING else asked
+def self_review(asked: bool | None, handbook: str | None) -> bool | None:
+    """task.json `self_review`: --self-review/--no-self-review, else None (the tuning's pick, any
+    role's, #1652). A task on writing's handbook is off unless asked: its check is a code check,
+    mutating tests a prose task hasn't, a round spent (on an API model, paid) for nothing (#1025)."""
+    return False if asked is None and handbook == WRITING else asked
 
 
 def test_line(test: str | None) -> str:
@@ -794,7 +797,7 @@ def _routed_keys(routed: dict) -> dict:
     when the busy opt-in sent it there (#1023); `fallback` and `fallback_from` (the role's API model
     it stands in for) on the role's fallback, either side (#1196); `thinking_review` when the role's
     is on (#1059: runner.with_thinking gives the task its `review_model`)."""
-    keys = ("via", "role", "like", "fallback", "fallback_from") + (
+    keys = ("via", "role", "fallback", "fallback_from") + (
         ("provider", "provider_name", "thinking", "said", "said_ts", "order", "busy", "thinking_review")
         if routed.get("via") == "api" else ())
     return {k: routed[k] for k in keys if routed.get(k) is not None}
@@ -2045,7 +2048,8 @@ def cmd_start(a):
     # off where it can't help: no file in a language probe reads over PROBE_FILE_LINES in the
     # repo, so the task runs as with probe off (the owner, #857). On is large files only, one
     # setting: its levels went (the owner, 2026-11-22, #857: off and on, on is large files only)
-    if exps.get("probe") and routes.kind_of(role) == WRITING:  # prose has no code to find its way in (#1025)
+    handbook = routes.handbook_of(role)  # writing's for the writing role, or pinned on a role (#1652)
+    if exps.get("probe") and handbook == WRITING:  # prose has no code to find its way in (#1025)
         exps, off = {**exps, "probe": False}, {"probe": context.PROBE_OFF_WRITING}
     elif exps.get("probe") and (no_probe := context.probe_off(spec_text, repo, sub, base))[0]:
         exps, off = {**exps, "probe": False}, {"probe": no_probe[0]}
@@ -2053,7 +2057,7 @@ def cmd_start(a):
         probe = {"probe_files": no_probe[1]}  # the long files the spec names, in probe's languages
     if report:  # the lane reads rules/<task>/, the ask server too (submit_result's inputSchema)
         store.write_json(context.rules_dir(task) / SCHEMA_FILE, report["schema"])
-    prompt = spec_text.rstrip() + protocol_for({"role": role, "like": routes.kind_of(role),
+    prompt = spec_text.rstrip() + protocol_for({"role": role, "handbook": handbook,
                                                 "report": bool(report)}).format(
         branch=gitops.branch_name(a.name), test_line=test_line(a.test), budget=budget,
         experiment_protocol=context.experiment_protocol(experiments=exps),
@@ -2087,8 +2091,9 @@ def cmd_start(a):
         "branch": gitops.branch_name(a.name), "model": m.id, "model_label": models.task_label(m),
         "opencode_model": m.id, "route": why, "size": size, "stack": stack,
         **_routed_keys(routed),  # via, role; an API model's provider, thinking, said (#1016)
-        # a custom role's: the built-in it works as (#1625), its prompt, handbook and record's
-        **({"like": routes.kind_of(role)} if role not in routes.ROLES else {}),
+        # the role's handbook, when not wb's base one (#1652, in #1625's `like` place): its prompt,
+        # HANDBOOK.md, and its row no evidence of self-review (routes.handbook_in reads it back)
+        **({"handbook": handbook} if handbook else {}),
         **({"trial": True} if a.trial else {}), "test_cmd": a.test, "test_timeout": a.test_timeout,
         **({"local_only": True} if a.local_only else {}),  # this task's alone (#1021)
         **setup,  # setup, copy, siblings: runner.prepare, before the base check (#201)
@@ -2117,7 +2122,7 @@ def cmd_start(a):
         # periodic check-ins are opt-in: each wakes Claude, re-reading its whole context, and they
         # were 500K of one task's 1.2M (2026-11-17); the pane shows progress, and the warnings
         # (a nudge, a full window, handovers, a cut base check) still wake
-        "checkin": a.checkin or 0, "self_review": False if report else self_review(a.self_review, role),
+        "checkin": a.checkin or 0, "self_review": False if report else self_review(a.self_review, handbook),
         "experiments": exps,  # what this task's agent has: wb experiment
         **probe,  # the long files its spec names, with probe on
         **({"experiments_off": off} if off else {}),  # set, but off for this task, and why
@@ -4712,7 +4717,7 @@ def _route_custom(a) -> None:
     """`wb route add <name> --label TEXT --used-for TEXT` and `wb route remove <name>` (#1625):
     a role of the user's own, through _route_apply as any change (its dry run, the lock, the log);
     neither sends code anywhere, so neither takes the dialog. Used for is required (#1652); `--like`
-    (the built-in it works as) is still taken, no longer asked."""
+    is taken this release as #1652's mapping (writing: writing's handbook pinned; else nothing)."""
     name = a.target
     if not name or a.more or a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None \
             or a.day_usd is not None or a.skills is not None or a.skill_from is not None:
@@ -10583,8 +10588,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--order", metavar="NAME[,NAME]", help="an OpenRouter role's backends, which every "
                    "request goes to alone (the model's Providers tab on openrouter.ai): the user's choice")
     s.add_argument("--label", metavar="TEXT", help="add: the role's name as Settings shows it")
-    s.add_argument("--like", choices=routes.ROLES, help="add: optional, the built-in whose prompt, slice size "
-                   "and router record the role takes (#1625); without it a role works as significant coding's")
+    s.add_argument("--like", choices=routes.ROLES, help="add: taken this release only, then gone (#1652): writing "
+                   "gives the role the writing handbook and protocol; trivial and significant change nothing")
     s.add_argument("--used-for", "--about", dest="about", metavar="TEXT", help="add (required) or a role: what "
                    "the role is for, which the orchestrator agent picks it by (#1652)")
     s.add_argument("--skills", metavar="auto|mine|NAME[,NAME]", help="a role's Skills: auto (the orchestrator "

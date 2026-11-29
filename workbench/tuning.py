@@ -202,9 +202,11 @@ def acted(name: str, row: dict, ceiling=None) -> bool:
     the pick, one discard flipped it back (#721). A `passed` knob, only when a round's tests
     passed (`self_review_due`; a row from before it, when its last tests passed): a task without
     --test scored 0 or 1 though it ran alike under both, and could turn self-review off (#816).
-    Nor a writing task's: off by its role, its prose would turn the coding check off (#1025)."""
+    Nor a writing task's: off by its handbook, its prose would turn the coding check off (#1025;
+    the row's `handbook`, #1652, or a row from before it by its role or like)."""
+    from . import routes  # routes imports router, which imports this module
     k = KNOBS[name]
-    if k.passed and "writing" in (row.get("role"), row.get("like")):  # off by its role, not chosen: no evidence (#1025)
+    if k.passed and routes.handbook_in(row) == "writing":  # off by its handbook, not chosen: no evidence (#1025)
         return False
     if k.passed:
         due = row.get("self_review_due")

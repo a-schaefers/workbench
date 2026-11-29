@@ -57,6 +57,17 @@ USED_FOR = {"significant": "Code changes that need care: features, fixes across 
 # uploaded in Settings or named from the library) and nothing else: wb start hands exactly those
 # and refuses a --skill. The list is kept while the mode is auto, so Mine comes back as it was.
 SKILLS_MODES = ("auto", "mine")
+# A role's handbook (#1652, 2026-11-28): what stands in agent/HANDBOOK.md's place in its prompts.
+# #1625's Works as (a custom role's `like`) decided by a built-in's name a role's protocol,
+# handbook, --size default, probe and self-review, so a "Music generator" had to pretend to be
+# coding or writing. Now every role gets wb's base handbook and protocol (HANDBOOK.md,
+# cli.PROTOCOL), its specialty from its skills, unless its row names one of HANDBOOKS: `writing`,
+# agent/WRITING.md with its own protocol (cli.WRITING_PROTOCOL), probe off and self-review off
+# unless asked (prose has no code to find its way in or tests to mutate). Data, not a name check:
+# the built-in writing role has it by default (HANDBOOK_OF), and a #1625 role with like "writing"
+# gets it pinned (normalize, add_change), so it behaves as before; any other like means nothing.
+HANDBOOKS = ("writing",)
+HANDBOOK_OF = {"writing": "writing"}
 SKILLS_MAX = 10
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")  # skills.NAME
 # A role's generator (#1652): its model is an image or audio engine of the user's (images.json,
@@ -72,9 +83,9 @@ GENERATOR_NONE = "none"
 # only having the three default ones"): routes.json `roles.<name>` with `custom: true`, a `label`,
 # and `about`, its Used for (#1652: required of a new role; one from before then without it is
 # kept and runs, said as having none, and the orchestrator doesn't pick it). `like` (the built-in
-# it works as: its prompt, slice size and the GPU router's record) is no longer asked (#1652:
-# "works as is load bearing something that i think maybe it shouldnt be in the UI"): a role
-# without one works as significant coding's defaults, and one that has it from #1625 keeps it.
+# it worked as) is gone (#1652: "works as is load bearing something that i think maybe it
+# shouldnt be in the UI"): every role gets wb's base handbook and protocol, size significant by
+# default, and one with like "writing" from #1625 reads as writing's handbook pinned (HANDBOOKS).
 # Each has a side, its models, thinking and a fallback as a built-in's, and the day cap,
 # local_only and the keyhole apply alike. The built-ins can't be removed; a custom one is added
 # on the GPU (nothing spends) and removed whole. ROLES stays the built-ins: roles_of(doc) is all.
@@ -268,16 +279,27 @@ def label(role: str, doc: dict | None = None) -> str:
     return str(row.get("label") or role)
 
 
-def kind_of(role: str | None, doc: dict | None = None) -> str | None:
-    """The built-in role ``role`` works as: itself, or a custom role's `like`; None for None.
-    What a role's prompt, slice size and the GPU router's record go by (#1625)."""
-    if role is None or role in ROLES:
-        return role
+def handbook_of(role: str | None, doc: dict | None = None) -> str | None:
+    """The handbook ``role``'s tasks get in HANDBOOK.md's place (#1652): its row's `handbook`, else
+    its built-in default (HANDBOOK_OF: writing's); None for wb's base one. wb start writes it to
+    task.json, where handbook_in reads it back."""
+    if role is None:
+        return None
     try:
         row = ((doc if doc is not None else read()).get("roles") or {}).get(role) or {}
     except RoutesError:
         row = {}
-    return row.get("like") if row.get("like") in ROLES else "significant"
+    return row["handbook"] if row.get("handbook") in HANDBOOKS else HANDBOOK_OF.get(role)
+
+
+def handbook_in(spec: dict) -> str | None:
+    """The handbook a task.json (or a results.jsonl row) records: its `handbook` (#1652). One
+    written before #1652 has none and said it by its role or a custom role's `like` (#1025,
+    #1625): a task started then and finished after an upgrade keeps its prose rules, and its row
+    stays no evidence of self-review (tuning.acted)."""
+    if "handbook" in spec:
+        return spec["handbook"] if spec["handbook"] in HANDBOOKS else None
+    return "writing" if "writing" in (spec.get("role"), spec.get("like")) else None
 
 
 def _cap(v):
@@ -313,7 +335,14 @@ def normalize(doc) -> dict:
             raise RoutesError(f"{r} is not an object")
         row = default_role()
         if r not in ROLES:
-            row.update(custom=True, label=e["label"].strip(), **({"like": e["like"]} if e.get("like") else {}))
+            # a #1625 role's like (#1652): writing's handbook pinned, so it behaves as before;
+            # another like means nothing now, and none is written back
+            row.update(custom=True, label=e["label"].strip(), **({"handbook": "writing"} if e.get("like") == "writing" else {}))
+        if e.get("handbook") is not None:
+            if e["handbook"] not in HANDBOOKS:
+                raise RoutesError(f"{r}'s handbook is {e['handbook']!r}, not {' or '.join(HANDBOOKS)}")
+            if e["handbook"] != HANDBOOK_OF.get(r):
+                row["handbook"] = e["handbook"]
         # every role's Used for and Skills (#1652): a built-in's about overrides its USED_FOR
         if e.get("about") is not None:
             if why := (custom_why(r, "x", None, e["about"]) if r not in ROLES else
@@ -967,8 +996,10 @@ def add_change(doc: dict, name: str, label: str, about: str | None, like: str | 
     if len(roles_of(doc)) - len(ROLES) >= CUSTOM_MAX:
         raise RoutesError(f"{CUSTOM_MAX} roles of your own at most: wb route remove <name> one first")
     new = copy.deepcopy(doc)
+    # --like (#1625), taken this release as #1652's mapping: writing pins writing's handbook, the
+    # others nothing; no like is written
     new["roles"][name] = {**default_role(), "custom": True, "label": label.strip(), "about": about.strip(),
-                          **({"like": like} if like else {})}
+                          **({"handbook": "writing"} if like == "writing" else {})}
     return Change(new, f"{name}: added, {label.strip()}, used for {about.strip()}, on the GPU (the router picks)",
                   False, [name])
 
@@ -1309,12 +1340,12 @@ class Refused(RoutesError):
 def role_and_size(role: str | None, size: str | None) -> tuple[str, str]:
     """wb start's role and size, either given alone: no --role, the size's name (trivial, else
     significant); no --size, trivial for the trivial role, else significant (writing slices like
-    significant). Both given: the role picks the model, the size the slice and the GPU router's
-    size."""
+    significant, and so does every role of the user's own, #1652: the orchestrator sets --size per
+    task). Both given: the role picks the model, the size the slice and the GPU router's size."""
     if role is None:
         role = "trivial" if size == "trivial" else "significant"
-    if size is None:  # a custom role's like's (#1625)
-        size = "trivial" if kind_of(role) == "trivial" else "significant"
+    if size is None:  # #1625's like no longer picks it (#1652): a like-trivial role slices as significant
+        size = "trivial" if role == "trivial" else "significant"
     return role, size
 
 
