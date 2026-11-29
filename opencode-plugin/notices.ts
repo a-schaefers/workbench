@@ -50,8 +50,13 @@ export const HEADLINE: Record<string, string> = {
   checkin: 'check-in (still running)',
 }
 const PERMISSION = 'PERMISSION to ' // ask_mcp.notice's opening of a permission request (an API)
+export const PICK_NEXT = (n: string) => `Look at each candidate the notice names (each image; each clip's check line and ` +
+  `spectrogram, and the user's ear for music or a voice), then \`wb accept ${n} --pick <file> --as <repo path> -m "…"\` ` +
+  `commits the one you keep; none fits: \`wb discard ${n}\`, and a new start with a better brief.`
 export const NEXT: Record<string, (n: string, id?: string, text?: string) => string> = {
-  review: n => `Review it as Workbench's procedure says, from the diff above (\`wb diff ${n}\` when it was too ` +
+  // a generator role's task (#1652): no diff, no agent; its notice names the candidates and
+  // `wb accept <n> --pick`, which accept without --pick and wb feedback refuse (the review, 2026-11-28)
+  review: (n, _id, text) => text?.includes(`wb accept ${n} --pick `) ? PICK_NEXT(n) : `Review it as Workbench's procedure says, from the diff above (\`wb diff ${n}\` when it was too ` +
     `big to include), then \`wb accept ${n} -m "…"\` or \`wb feedback ${n} --message <file>\`.`,
   question: (n, id, text) => `Answer with \`wb answer ${n}${id ? ` --id ${id}` : ''} --text "…"\`; it is blocked until then.` +
     (text?.startsWith(PERMISSION) ? ` A PERMISSION request (a refused command, directory or port): the \`wb allow ${n}\` it ` +

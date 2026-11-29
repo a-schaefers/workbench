@@ -1687,6 +1687,28 @@ test('#1322: a stop outside the step whose notice names no step still wakes with
     'never discard it for this.')
 })
 
+test('#1652: a generator role\'s review wakes to pick a candidate, never to accept -m or feedback, both refused', async ($, on) => {
+  // runner.generate's notice names the candidates and `wb accept <n> --pick`; the code task's next
+  // step sent Claude to a diff there isn't and to two commands wb refuses (the review, 2026-11-28)
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  task(files, 'g', 'review')
+  notice(files, { ts: ts0, task: 'g', kind: 'review', round: 1,
+    text: 'task g: the icons role\'s image engine sketch made 2 candidate(s) from the brief:\n/s/g/candidates/a.png  (1 s)\n' +
+      'look at each image before choosing, then wb accept g --pick <file> [--as <repo path>] -m "<subject>" commits the one chosen' })
+  fakeTasks(on, files, ['g'])
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
+  const woken: string[] = []
+  on('prompt.submit', (_: any, e: any) => { woken.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(3000)
+  expect(woken).toHaveLength(1)
+  expect(woken[0]).toContain('`wb accept g --pick <file> --as <repo path> -m "…"` commits the one you keep; none fits: ' +
+    '`wb discard g`, and a new start with a better brief.')
+  expect(woken[0]).not.toContain('wb feedback g')
+  expect(woken[0]).not.toContain('from the diff above')
+})
+
 test('two wakes due in one turn both arrive, the second after the first one\'s turn', async ($, on) => {
   // the 2026-11-16 audit: the second report never came, only a rewake a minute later
   const clock = mock.clock(on, { now: 1_800_000_000_000 })

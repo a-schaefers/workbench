@@ -5448,8 +5448,12 @@ no build output), its message `Made by the <role> role's <kind> engine <name>: <
 with `Workbench-Task:` and `Workbench-Generator: <kind>:<engine>` (no OpenCode session, no AI co-author). Without
 `--pick` it is refused naming the candidates; `--pick` on an agent's task is refused (exit 2). No results.jsonl
 row (`results.record`): nothing for the router, the slices, tuning or the skill records to learn from. `wb
-feedback`, `next`, `steer`, `rewind` and `takeover` refuse it (`cli._no_agent`, exit 2; `takeover --all` skips it,
-`not an agent's: …`); `wb resume` runs the engine again; `wb stop` and a signal stop it as any task (the engine's
+feedback`, `next`, `steer`, `rewind`, `takeover`, `verify` and `shot` refuse it (`cli._no_agent`, exit 2, its next
+step by phase: queued or running `wb wait`, at review `--pick` or a new start, stopped or failed `wb resume`, which
+a failed engine's wake sends to as `wb feedback`; `verify` and `shot` reached the agent's lane and called task.json
+damaged, the review of #1652; `takeover --all` skips it, `not an agent's: …`); its review wakes with `PICK_NEXT`
+(the mod's and the OpenCode plugin's `NEXT.review`, when the notice holds `wb accept <task> --pick `: no diff and
+no `wb feedback`), and the OpenCode plugin's `workbench_accept` takes `pick` and `as`; `wb resume` runs the engine again; `wb stop` and a signal stop it as any task (the engine's
 group killed by `media.run_group`; `runner.stopped_aside` has nothing to set aside); `wb discard` as usual. `wb
 status` says `gen  <kind> <engine>` (`cli.status_model`), `wb top` and the web app the label, `wb watch` `generator
 <kind> <engine> · N candidate(s)` (`transcript.model_line`). `wb image --role <role>` and `wb audio --role <role>`
@@ -9306,7 +9310,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     `workbench_status {task?, all?, all_sessions?}`, `workbench_diff {task, stat?, all?, paths?}`,
     `workbench_feedback {task, text, fresh?, keep_context?, spec_gap?, image?}` (the text on stdin,
     `--message -`), `workbench_accept {task, message?, merge?, merge_as?, include?, take_claude_md?,
-    no_sign?, spec_gap?}` (`ACCEPT_MS` 10 minutes: a signing key's touch), `workbench_discard {task,
+    no_sign?, spec_gap?, pick?, as?}` (`pick`/`as`: a generator role's task, #1652) (`ACCEPT_MS` 10 minutes: a signing key's touch), `workbench_discard {task,
     reason?, spec_gap?, keep_branch?, drop_steps?}` and `workbench_wait {task?, minutes?}` (`wb wait
     --timeout`, `WAIT_MIN` 10 minutes, at most `WAIT_MAX_MIN` 60, its exit 2, timed out or closed,
     an answer, not a failure). A value is one `--flag=value` argv word, so one starting with `-` is
@@ -12397,7 +12401,9 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **A generator role's task** (task.json `via: generator`, #1652) → `cli._start_generator` (what it writes),
   `runner.generate` (what it reads: `generator`, `n`, `brief.md`), `cli.generator_task` and every reader it guards
   (`status_model`, `_no_agent`'s commands, `_resume`, `cmd_stop`'s line, `cmd_accept`'s `--pick`), `results.record`
-  (no row), `runner.stopped_aside` (nothing aside), `transcript.model_line`; `runner.GENERATED` ↔ `cli.candidates_of`.
+  (no row), `runner.stopped_aside` (nothing aside), `transcript.model_line`; `runner.GENERATED` ↔ `cli.candidates_of`;
+  `runner.generate`'s notice's `wb accept <task> --pick ` ↔ `PICK_NEXT` (register.tsx and notices.ts `NEXT.review`
+  match it); `wb accept`'s `--pick`/`--as` ↔ the OpenCode plugin's `workbench_accept` `pick`/`as` (tools.ts).
 - **A `$.state` atom's type** → its tag (`tasks-12`, `live-1`, `chat-5`, `sessions-1`, `pane-2`, `said-3`,
   `splash-1`).
 - **`wb chat url --json`** (`chat.ensure`'s states and keys, #1283) → wire.d.ts's `ChatLink` (the mod's `WbChat.link`), `LINK_STATES`, `linkOf`,

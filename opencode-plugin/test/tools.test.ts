@@ -28,6 +28,8 @@ test('each tool is one wb command, its fields the flags by name, run as the call
   await tool('accept').execute({ task: 'a', message: 'feat: -x', merge: true, merge_as: 'squash', take_claude_md: true,
     spec_gap: ['the test'] }, { sessionID: 's1' })
   await tool('discard').execute({ task: 'a', reason: '-wrong', drop_steps: true }, { sessionID: 's1' })
+  // a generator role's task's candidate (#1652): the schema let no pick through
+  await tool('accept').execute({ task: 'g', message: 'feat: icon', pick: 'icon-1.png', as: 'icons/app.png' }, { sessionID: 's1' })
   expect(seen.map(s => s.args)).toEqual([
     ['status'],
     ['status', 'a', '--all', '--all-sessions'],
@@ -35,6 +37,7 @@ test('each tool is one wb command, its fields the flags by name, run as the call
     // a value is one argv word, `--flag=value`: one starting with `-` is never read as a flag
     ['accept', 'a', '--message=feat: -x', '--merge', '--merge-as=squash', '--take-claude-md', '--spec-gap=the test'],
     ['discard', 'a', '--reason=-wrong', '--drop-steps'],
+    ['accept', 'g', '--message=feat: icon', '--pick=icon-1.png', '--as=icons/app.png'],
   ])
   expect(seen.every(s => s.opts.session === 's1' && s.opts.cwd === '/repo/s1')).toBe(true)
   expect(seen[3]!.opts.timeout).toBe(600_000)                       // a commit may wait on a signing key

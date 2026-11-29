@@ -2285,13 +2285,21 @@ def generator_task(spec: dict) -> tuple[str, str] | None:
     return kind, engine
 
 
-def _no_agent(task: store.Task, what: str) -> None:
-    """Refuse ``what`` (wb feedback, next, steer, rewind, takeover) on a generator role's task: it
-    has no agent to tell or take over from (#1652), so the line says what it takes instead."""
+def _no_agent(task: store.Task, what: str, why: str = "has no one to reach") -> None:
+    """Refuse ``what`` (wb feedback, next, steer, rewind, takeover, verify, shot) on a generator
+    role's task: it has no agent to tell or take over from, nor code to run (#1652), so the line
+    says what its phase takes instead. A failed or stopped one's is wb resume: the wake of a
+    failed engine (cause `model`, outside the step) says `wb feedback --text "carry on"`, and its
+    refusal named only --pick, of candidates that were never made (the review, 2026-11-28)."""
     if gen := generator_task(task.spec):
-        die(f"{task.name} is the {task.spec.get('role')} role's {gen[0]} engine {gen[1]}, no agent: {what} "
-            f"has no one to reach. wb accept {task.name} --pick <file> keeps a candidate; wb discard "
-            f"{task.name}, then a new wb start with a new brief, makes others", 2)
+        name, phase = task.name, task.status.get("phase")
+        then = (f"wb resume {name} makes its candidates again; wb discard {name} drops it"
+                if phase in ("stuck", "failed") else
+                f"wb wait {name}: its review notice names the candidates" if phase in LIVE else
+                f"wb accept {name} --pick <file> keeps a candidate; wb discard {name}, then a new "
+                "wb start with a new brief, makes others")
+        die(f"{name} is the {task.spec.get('role')} role's {gen[0]} engine {gen[1]}, no agent: {what} "
+            f"{why}. {then}", 2)
 
 
 def candidates_of(task: store.Task) -> list[Path]:
@@ -5581,6 +5589,8 @@ def cmd_verify(a):
     """A regression test on the base and on the candidate, each in a scratch checkout under the
     task's lane (#96): whether the test shows the bug the change fixes."""
     task = need(a.name)
+    # an engine's files: its lane is an agent's, and task.json "damaged" was said for no model (#1652)
+    _no_agent(task, "wb verify", "has no code to test")
     reap(task)
     if task.status.get("phase") in store.CLOSED:
         die(f"{a.name} is {task.status.get('phase')}")
@@ -5600,6 +5610,7 @@ def cmd_verify(a):
 def cmd_shot(a):
     """The same interaction captured on the base and on the candidate, for a visual task (#98)."""
     task = need(a.name)
+    _no_agent(task, "wb shot", "has no code to run")  # as wb verify (#1652)
     reap(task)
     if task.status.get("phase") in store.CLOSED | store.ACTIVE:
         die(f"{a.name} is {task.status.get('phase')}: capture it at review")

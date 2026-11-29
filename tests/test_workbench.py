@@ -50517,6 +50517,33 @@ class RoleResolution(Base):
         self.assertEqual(code, 2)
         self.assertIn("--pick is a generator role's task's", err)
 
+    def test_a_failed_generator_task_is_sent_to_resume_and_verify_and_shot_refuse_it_never_calling_it_damaged_1652(self):
+        # the review of #1652 (2026-11-28): a failed engine's wake says wb feedback (cause `model`,
+        # outside the step), whose refusal named only --pick of candidates never made; and wb verify
+        # and wb shot reached the agent's lane, task.json's missing model said "damaged"
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_engine.py"
+        fake.write_text("import sys\nsys.exit(1)\n")
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": {"command": f"{sys.executable} {fake} {{out}}"}}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:sketch")
+        self.assertEqual(self.begin("t-gen", "--role", "icons")[0], 0)
+        code, _, err = self.wb("feedback", "t-gen", "--text", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("wb wait t-gen: its review notice names the candidates", err)
+        runner.drive(store.Task("t-gen"))
+        self.assertEqual(store.Task("t-gen").status["phase"], "failed")
+        code, _, err = self.wb("feedback", "t-gen", "--text", "carry on")
+        self.assertEqual(code, 2)
+        self.assertIn("wb resume t-gen makes its candidates again", err)
+        self.assertNotIn("--pick", err)
+        for argv in (("verify", "t-gen", "--test", "true", "--files", "x"), ("shot", "t-gen", "--capture", "true")):
+            code, _, err = self.wb(*argv)
+            self.assertEqual(code, 2, argv)
+            self.assertIn(f"no agent: wb {argv[0]} has no code to", err)
+            self.assertNotIn("damaged", err)
+
     def test_a_model_that_cant_turn_thinking_off_is_said_so_in_the_dialog_the_start_line_and_task_json(self):
         # #1237 (2026-11-24): an Anthropic adaptive model with no `none` runs on its bare id,
         # thinking as its default, but the dialog, the start line, task.json's route and wb watch's
