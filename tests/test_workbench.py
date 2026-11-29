@@ -50681,10 +50681,9 @@ class RoleResolution(Base):
         self.assertIn('clips (the user\'s own, "Clips", used for: short trailers) generator video motion '
                       "(wb video --role clips)", routes.summary(routes.read()))
         self.assertIn("clips        generator: video engine motion (wb video --role clips)", self.wb("route")[1])
-        code, _, err = self.begin("t-clip", "--role", "clips")
-        self.assertEqual(code, 2)
-        self.assertIn('clips makes video with motion, not code: wb video --role clips "<the brief>"', err)
-        self.assertFalse(store.Task("t-clip").dir.exists())
+        code, out, err = self.begin("t-clip", "--role", "clips")  # a task of its own now (the generator task)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(store.Task("t-clip").spec["generator"], "video:motion")
         from workbench import videos
         ran = []
         with mock.patch.object(videos, "generate", lambda prompt, out, **kw: ran.append((kw["name"], kw["n"])) or []):
