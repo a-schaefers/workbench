@@ -83,6 +83,10 @@ def record(task: store.Task, outcome: str, last_step: dict | None = None, **extr
     spec, st = task.spec, task.status
     if spec.get("bench"):  # a replay: its row is bench/runs.jsonl's
         return {}
+    # a generator role's task (#1652, 2026-11-28): an engine's files, no model's work, so no row
+    # for the router, the slices, tuning or the skill records to learn from
+    if spec.get("via") == "generator":
+        return {}
     earlier = st.get("step_sizes") or []
     reviews = sum(s.get("reviews") or 0 for s in earlier) + st.get("reviews", 0)  # every step's
     steps = earlier + ([last_step] if last_step else [])

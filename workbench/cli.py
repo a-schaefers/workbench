@@ -1832,7 +1832,7 @@ def after_time(text: str, now: float | None = None) -> float:
     raise argparse.ArgumentTypeError(f"{text!r}: no such time ahead")  # never: tomorrow's is
 
 
-def _start_refusals(a, dry: bool = False) -> tuple[Path, str, tuple[int, int] | None, "cards.Card | None", dict | None]:
+def _start_refusals(a, dry: bool = False, generator: bool = False) -> tuple[Path, str, tuple[int, int] | None, "cards.Card | None", dict | None]:
     """wb start's refusals before a model is picked, and (its repo, the spec, OpenCode's version,
     and _report_args' card and report, #1278).
     The dry run behind the start dialog (`_route_start`, ``dry``) runs them too: it put a dialog
@@ -1872,6 +1872,8 @@ def _start_refusals(a, dry: bool = False) -> tuple[Path, str, tuple[int, int] | 
     spec_text = read_text(a.spec, "the spec") if a.spec != "-" or not dry else ""
     if not spec_text.strip() and not (dry and a.spec == "-"):
         die("the spec is empty")
+    if generator:  # #1652 (2026-11-28): an engine makes its files, no OpenCode and no agent's git
+        return repo, spec_text, None, card, report
     if not shutil.which(exe := runner.opencode_bin()[0]):  # else the runner emptied the GPU, then
         # the round died as "opencode exited 1" (the 2026-11-16 audit)
         die(f"{exe} isn't on PATH: install OpenCode 2.x ({runner.OPENCODE_GET}), or put it on the "
@@ -1886,9 +1888,34 @@ def _start_refusals(a, dry: bool = False) -> tuple[Path, str, tuple[int, int] | 
     return repo, spec_text, have, card, report
 
 
+def _owner_keys() -> dict:
+    """task.json's keys saying whose task it is, wb start's for a code task and a generator's
+    alike (#1652, 2026-11-28: factored out so both write the same ones)."""
+    return {
+        # the Claude Code session whose Bash ran this (_scope, the mod's `mine`); none by hand.
+        # And its process: once that is gone, the directory rule may hand the task to a new one
+        **({"session": sid} if (sid := os.environ.get("CLAUDE_CODE_SESSION_ID")) else {}),
+        # and its machine: on a state directory two machines share, the other's pid means
+        # nothing there, and each machine's mod adopted the other's live session's tasks (#922)
+        **({"claude_pid": int(pid), "claude_start": models._started(int(pid)),
+            "claude_machine": store.machine()}
+           if (pid := os.environ.get("CLAUDE_PID", "")).isdigit() else {}),
+        # or the OpenCode driver session whose tool or shell ran it (#1309): its id, never a pid
+        # (shells run in OpenCode's long-lived service), and `driver` saying whose it is
+        **({"session": oc, "driver": store.driver_record(oc)}
+           if not sid and (oc := store.opencode_session()) else {}),
+    }
+
+
 def cmd_start(a):
     if getattr(a, "after", None):  # held until then: the GPU's or a slot's room now says nothing
         a.queue = True
+    # a role whose model is a generator (#1652, 2026-11-28): no agent, no OpenCode, its own start
+    if (a.role is None or a.role in routes.all_roles()) and \
+            (gen := routes.generator_of(routes.role_and_size(a.role, a.size)[0])):
+        return _start_generator(a, routes.role_and_size(a.role, a.size)[0], gen)
+    if getattr(a, "candidates", None) is not None:
+        die("--candidates is a generator role's (wb route <role> --generator): this role runs an agent", 2)
     repo, spec_text, have, card, report = _start_refusals(a)
     shown = _images_given(getattr(a, "image", None))  # #1199, before anything is written
     task = store.Task(a.name)
@@ -1906,9 +1933,8 @@ def cmd_start(a):
     if a.role is not None and a.role not in (roles := routes.all_roles()):  # argparse's choices once (#1625)
         die(f"no role {a.role!r}: the roles are {', '.join(roles)} (wb route shows them)", 2)
     role, size = routes.role_and_size(a.role, a.size)
-    if gen := routes.generator_of(role):  # #1652: an engine, no agent, so no task of OpenCode's
-        die(f"{role} makes {routes.MAKES[gen[0]]} with {gen[1]}, not code: wb {gen[0]} "
-            f"--role {role} \"<the brief>\" makes its candidates; check them, then keep one in the repo", 2)
+    if routes.generator_of(role):  # a card's role (#1278) that is a generator's: no agent to give it to
+        die(f"{role}'s model is a generator, no agent: a card is an agent's (start {role} without --card)", 2)
     # the role's Skills (#1652): Mine is the user's list and nothing else, so a --skill is refused
     # (the orchestrator's pick would override the user's), and the library's suggestions aren't said
     mine = (sk := routes.skills_of(role))[0] == "mine"
@@ -2080,18 +2106,7 @@ def cmd_start(a):
         "name": a.name, "repo": str(repo), "cwd": os.getcwd(), "base": base, "base_ref": a.base,
         # the repository's own git dir: where its branch is once `repo` is removed (#498)
         **({"git_common": str(common)} if (common := gitops.common_dir(repo)) else {}),
-        # the Claude Code session whose Bash ran this (_scope, the mod's `mine`); none by hand.
-        # And its process: once that is gone, the directory rule may hand the task to a new one
-        **({"session": sid} if (sid := os.environ.get("CLAUDE_CODE_SESSION_ID")) else {}),
-        # and its machine: on a state directory two machines share, the other's pid means
-        # nothing there, and each machine's mod adopted the other's live session's tasks (#922)
-        **({"claude_pid": int(pid), "claude_start": models._started(int(pid)),
-            "claude_machine": store.machine()}
-           if (pid := os.environ.get("CLAUDE_PID", "")).isdigit() else {}),
-        # or the OpenCode driver session whose tool or shell ran it (#1309): its id, never a pid
-        # (shells run in OpenCode's long-lived service), and `driver` saying whose it is
-        **({"session": oc, "driver": store.driver_record(oc)}
-           if not sid and (oc := store.opencode_session()) else {}),
+        **_owner_keys(),  # whose task it is: the session, its process, or an OpenCode driver's
         # where wb accept --merge lands; a run's item, the run's (#1541: its --base is a sha)
         "base_branch": _start_branch(a, repo),
         # the weights behind the id: a record on other weights under it isn't this model's (#726)
@@ -2258,6 +2273,129 @@ def cmd_start(a):
         print(f"next: wb wait {a.name}")
 
 
+# A generator role's task (#1652, 2026-11-28; the issue's open question answered: the chosen file
+# lands in the repo as a commit). No agent, no OpenCode, no prompt: the spec is the engine's brief,
+# the runner makes the candidates into tasks/<task>/candidates/ (GENERATED) and raises a review;
+# `wb accept --pick FILE [--as PATH]` copies the one chosen into the worktree and commits it as any
+# task's commit is. Candidates by default as wb image and wb audio make them.
+GENERATED, BRIEF = runner.GENERATED, runner.BRIEF  # what the runner reads and writes
+CANDIDATES = {"image": 4, "audio": 3, "video": 2}  # video: slow to make (#1652, 2026-11-28)
+CANDIDATES_MAX = 12
+# wb start's flags that are an agent's: refused for a generator role, by name, never ignored
+AGENT_FLAGS = (("--model", "model"), ("--test", "test"), ("--skill", "skill"), ("--image", "image"),
+               ("--setup", "setup"), ("--copy", "copy"), ("--sibling", "sibling"), ("--report", "report"),
+               ("--card", "card"), ("--allow", "allow"), ("--allow-path", "allow_path"),
+               ("--allow-port", "allow_port"), ("--run", "run"))
+
+
+def generator_task(spec: dict) -> tuple[str, str] | None:
+    """A task's generator (task.json `via: generator`, `generator` "image:<engine>"), as (kind,
+    engine), or None for an agent's task (#1652)."""
+    g = spec.get("generator")
+    if spec.get("via") != "generator" or not isinstance(g, str) or not routes.GENERATOR_RE.match(g):
+        return None
+    kind, _, engine = g.partition(":")
+    return kind, engine
+
+
+def _no_agent(task: store.Task, what: str, why: str = "has no one to reach") -> None:
+    """Refuse ``what`` (wb feedback, next, steer, rewind, takeover, verify, shot) on a generator
+    role's task: it has no agent to tell or take over from, nor code to run (#1652), so the line
+    says what its phase takes instead. A failed or stopped one's is wb resume: the wake of a
+    failed engine (cause `model`, outside the step) says `wb feedback --text "carry on"`, and its
+    refusal named only --pick, of candidates that were never made (the review, 2026-11-28)."""
+    if gen := generator_task(task.spec):
+        name, phase = task.name, task.status.get("phase")
+        then = (f"wb resume {name} makes its candidates again; wb discard {name} drops it"
+                if phase in ("stuck", "failed") else
+                f"wb wait {name}: its review notice names the candidates" if phase in LIVE else
+                f"wb accept {name} --pick <file> keeps a candidate; wb discard {name}, then a new "
+                "wb start with a new brief, makes others")
+        die(f"{name} is the {task.spec.get('role')} role's {gen[0]} engine {gen[1]}, no agent: {what} "
+            f"{why}. {then}", 2)
+
+
+def candidates_of(task: store.Task) -> list[Path]:
+    """A generator task's candidates: the files its engine made (not their .json sidecars, nor an
+    audio clip's .png spectrogram), oldest name first."""
+    d = task.dir / GENERATED
+    side = {".json", ".log"}
+    files = sorted(p for p in d.iterdir() if p.is_file() and not p.is_symlink() and p.suffix not in side
+                   and not p.name.startswith(".")) if d.is_dir() else []
+    sounds = {p.stem for p in files if p.suffix != ".png"}
+    return [p for p in files if not (p.suffix == ".png" and p.stem in sounds)]  # a clip's spectrogram
+
+
+def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
+    """wb start on a role whose model is a generator (#1652): the engine runs detached, as any
+    task, from a lean start of its own (no model to pick, no prompt, no OpenCode). The repo, the
+    name, the base and the branch are checked as a code task's are."""
+    kind, engine = gen
+    noun = routes.MAKES[kind]
+    if given := [flag for flag, key in AGENT_FLAGS if getattr(a, key, None)]:
+        die(f"{role} makes {noun} with {engine}, no agent: {', '.join(given)} "
+            f"{'is' if len(given) == 1 else 'are'} an agent's (start it without)", 2)
+    n = c if (c := getattr(a, "candidates", None)) is not None else CANDIDATES[kind]
+    if not 1 <= n <= CANDIDATES_MAX:
+        die(f"--candidates is 1 to {CANDIDATES_MAX}, not {n}", 2)
+    repo, brief, _, _, _ = _start_refusals(a, generator=True)
+    if why := _generator_why(f"{kind}:{engine}"):  # taken out of images.json, or can't run
+        die(f"{role}: {why}", 3)
+    if nobase := _no_base(repo, a.base):
+        die(nobase)
+    if not _identity(repo):
+        die(NO_IDENTITY)
+    if not a.no_sign:
+        _say(gitops.sign_problem(repo, a.base))
+    task = store.Task(a.name)
+    try:
+        task.dir.mkdir(parents=True)
+    except FileExistsError:  # as a code task's start (#376)
+        if (half := _dead_start(task)) is None:
+            die(f"{task.dir} exists without a task.json: another wb start {a.name} is under way; "
+                "pick a new name")
+        _drop_start(task, half)
+        task.dir.mkdir(parents=True)
+    base = gitops.base_commit(repo, a.base)
+    if clash := gitops.branch_clash(repo, a.name):
+        shutil.rmtree(task.dir, ignore_errors=True)
+        die(clash)
+    if base and (clash := gitops.case_clash(repo, base, task.dir, a.base)):
+        shutil.rmtree(task.dir, ignore_errors=True)
+        die(clash)
+    wt = task.dir / "worktree"
+    store.write_json(task.dir / STARTING, {"repo": str(repo), "worktree": str(wt), "pid": os.getpid(),
+                                           "at": store.now(), "start": models._started(os.getpid()),
+                                           "machine": store.machine()})
+    (task.dir / BRIEF).write_text(brief, encoding="utf-8")
+    store.write_json(task.dir / "task.json", {
+        "name": a.name, "repo": str(repo), "cwd": os.getcwd(), "base": base, "base_ref": a.base,
+        **({"git_common": str(common)} if (common := gitops.common_dir(repo)) else {}),
+        **_owner_keys(), "base_branch": _start_branch(a, repo), "branch": gitops.branch_name(a.name),
+        # no `model`: no router, slice, tuning or OpenCode reads a generator's task (#1652). Its
+        # label is what wb status, wb top and the web app's task list show in a model's place
+        "role": role, "via": "generator", "generator": f"{kind}:{engine}", "n": n,
+        "model_label": f"generator {kind} {engine}",
+        **({"trial": True} if a.trial else {}),
+        **({"backlog": a.backlog} if a.backlog else {}),
+        **({"not_before": round(at)} if (at := getattr(a, "after", None)) else {}),  # runner.hold
+        **({"group": g} if (g := getattr(a, "group", None)) else {}),
+        **({"sign": False} if a.no_sign else {}),
+        "checkout": "runner", "created_at": store.now(), "wb_version": __version__})
+    (task.dir / STARTING).unlink(missing_ok=True)
+    task.set_status(phase="queued", round=1, round_for="start", reviews=0, auto_fixes=0, tools=0,
+                    tok_in=0, tok_out=0, session=None, last="starting")
+    spawn_runner(task)
+    print(f"started {a.name}: {role} makes {n} {'image' if kind == 'image' else 'video' if kind == 'video' else 'clip'}(s) with {kind} engine "
+          f"{engine} · branch {gitops.branch_name(a.name)} · base {base[:8]}")
+    print(f"at review its notice names each candidate: wb accept {a.name} --pick <file> [--as <repo "
+          f"path>] -m \"<subject>\" commits the one chosen (default assets/<file>)")
+    if at := getattr(a, "after", None):
+        print(f"note: held until {runner.clock(at)} (--after)")
+    if store.caller_kind() == "terminal":
+        print(f"next: wb wait {a.name}")
+
+
 def _elsewhere(name: str, u: dict | None, repo: Path, stack: list[str]) -> str:
     """A suggested skill, and where it has worked so far when that was only other projects: one
     project's knowledge in the library shouldn't spread unnoticed."""
@@ -2284,6 +2422,7 @@ def _spec_gaps(task: store.Task, gaps: list[str] | None) -> None:
 @one_at_a_time
 def cmd_feedback(a):
     task = need(a.name)
+    _no_agent(task, "wb feedback")  # #1652
     reap(task)
     _local_only_since(task)  # #1021
     st = task.status
@@ -2457,6 +2596,7 @@ def _hand_label(trees: dict, on) -> str:
 def cmd_rewind(a):
     """Put the worktree back to the tree an earlier review notice of this step showed (#1198)."""
     task = need(a.name)
+    _no_agent(task, "wb rewind")  # #1652
     reap(task)
     st = task.status
     if st.get("phase") not in ("review", "stuck", "failed"):
@@ -2605,6 +2745,7 @@ def cmd_next(a):
     """Commit the approved step on the task's branch and give the same agent the next one: same
     worktree, same session (so it keeps what it has read), unless it is full or --fresh."""
     task = need(a.name)
+    _no_agent(task, "wb next")  # #1652
     reap(task)
     _local_only_since(task)  # #1021
     spec, st = task.spec, task.status
@@ -3298,6 +3439,8 @@ def status_model(sp: dict) -> tuple[str, str]:
     between goes to `…/` and the model's own name (the last segment) stays, its end when it alone
     overflows: kept from the left, `deepinfra/deepseek-ai/D…` was DeepSeek Flash and Pro alike
     (#1117, 2026-11-23)."""
+    if gen := generator_task(sp):  # #1652: an engine, no model: `gen  image <engine>`
+        return "gen", f"{gen[0]} {gen[1]}"[:STATUS_MODEL]
     mid = sp.get("model", "")
     if sp.get("via") != "api":
         return "gpu", mid.split("/")[-1][:STATUS_MODEL]
@@ -3559,8 +3702,10 @@ def cmd_stop(a):
     aside = _stop_aside(task, "wb stop")
     task.set_status(phase="stuck", last="stopped by the reviewer", pid=None)
     _ack_all(task)  # else the mod's safety net wakes Claude about the stop it just made
-    print(f"stopped {a.name}; wb resume continues it in a fresh session, wb feedback with "
-          "corrections, wb discard drops it")
+    print(f"stopped {a.name}; " + ("wb resume makes its candidates again, wb discard drops it"
+                                   if generator_task(task.spec) else  # no agent to correct (#1652)
+                                   "wb resume continues it in a fresh session, wb feedback with "
+                                   "corrections, wb discard drops it"))
     _say(aside)
 
 
@@ -3679,6 +3824,15 @@ def _resume(task: store.Task) -> None:
         die(why)
     if runner_alive(task):
         die(f"{name}'s runner is still running")
+    if generator_task(task.spec):  # #1652: its engine makes the candidates again, from the brief
+        handled = store.now()
+        task.set_status(phase="queued", last="resumed by the reviewer", round_for="resume")
+        task.event({"ts": store.now(), "round": st.get("round", 1), "kind": "resumed",
+                    "text": "Claude resumed the task: its engine makes the candidates again"})
+        spawn_runner(task)
+        _ack_all(task, upto=handled)
+        print(f"resumed {name}: its engine makes the candidates again")
+        return
     if not _rechecks_out(task):
         _need_worktree(task)
     _opencode_again(task)
@@ -3893,6 +4047,7 @@ def cmd_allow(a):
 def cmd_steer(a):
     """A note to a running agent: delivered when its current run ends, or at once with --now."""
     task = need(a.name)
+    _no_agent(task, "wb steer")  # #1652
     reap(task)
     phase = task.status.get("phase")
     if phase not in ("queued", "running", "testing", "asking") or not runner_alive(task):
@@ -5328,6 +5483,9 @@ def cmd_takeover(a):
                 print(f"not ready: {t.name} (its checkout hasn't finished): wait for it, "
                       f"or wb discard {t.name}")
                 continue
+            if generator_task(t.spec):  # no agent to stop (#1652): its candidates wait at review
+                print(f"not an agent's: {t.name} (a generator's): wb accept {t.name} --pick <file>, or wb discard {t.name}")
+                continue
             try:
                 task, aside = _take_over(t.name, a.user, hand_back=True)
             except SystemExit as e:
@@ -5367,6 +5525,7 @@ def _take_over(name: str, user: bool, hand_back: bool = False) -> tuple[store.Ta
     task = need(name)
     if task.status.get("phase") in store.CLOSED:
         die(f"{name} is {task.status.get('phase')}")
+    _no_agent(task, "wb takeover")  # #1652
     if why := _accepting(task):  # (#878)
         die(why)
     if not runner.checked_out(task):  # the runner's checkout, running or failed: a hand-back made
@@ -5522,6 +5681,8 @@ def cmd_verify(a):
     """A regression test on the base and on the candidate, each in a scratch checkout under the
     task's lane (#96): whether the test shows the bug the change fixes."""
     task = need(a.name)
+    # an engine's files: its lane is an agent's, and task.json "damaged" was said for no model (#1652)
+    _no_agent(task, "wb verify", "has no code to test")
     reap(task)
     if task.status.get("phase") in store.CLOSED:
         die(f"{a.name} is {task.status.get('phase')}")
@@ -5541,6 +5702,7 @@ def cmd_verify(a):
 def cmd_shot(a):
     """The same interaction captured on the base and on the candidate, for a visual task (#98)."""
     task = need(a.name)
+    _no_agent(task, "wb shot", "has no code to run")  # as wb verify (#1652)
     reap(task)
     if task.status.get("phase") in store.CLOSED | store.ACTIVE:
         die(f"{a.name} is {task.status.get('phase')}: capture it at review")
@@ -5581,6 +5743,13 @@ def cmd_accept(a):
         die(f"{a.name} is {st.get('phase')}, not waiting for review (--force accepts anyway)")
     if spec.get("report"):  # #1278: its result kept, nothing committed
         return _accept_report(task, a)
+    # a generator role's task (#1652): the candidate chosen is copied in, then committed as any is
+    gen = generator_task(spec)
+    if a.pick is not None and not gen:
+        die(f"--pick is a generator role's task's: {a.name} ran an agent, and its worktree is the work", 2)
+    if a.pick_as is not None and a.pick is None:
+        die("--as goes with --pick: the candidate to keep", 2)
+    pick = _picked(task, a) if gen and not st.get("closing") else None
     if not a.message:  # optional in the parser for a report task's sake (#1278)
         die(f"wb accept {a.name} -m \"<commit subject>\": the commit needs its subject")
     repo = _repo(task)  # moved: said before anything is stopped or changed (#498)
@@ -5609,7 +5778,11 @@ def cmd_accept(a):
     rounds, autofix = st.get("round", 1), st.get("auto_fixes_total", 0) + st.get("auto_fixes", 0)
     msg = (f"{a.message}\n\nDelegated to {spec['model_label']} via OpenCode: {rounds} round(s), "
            f"{autofix} automatic test-fix, {st.get('reviews', 0)} review round(s)."
-           f"\n\nWorkbench-Task: {a.name}\nOpenCode-Session: {st.get('session')}")
+           f"\n\nWorkbench-Task: {a.name}\nOpenCode-Session: {st.get('session')}") if not gen else (
+        # no agent and no OpenCode session: the engine and the candidate chosen are its provenance
+        f"{a.message}\n\nMade by the {spec.get('role')} role's {gen[0]} engine {gen[1]}"
+        + (f": {pick[0].name}, chosen of {spec.get('n')} candidate(s)." if pick else ".")
+        + f"\n\nWorkbench-Task: {a.name}\nWorkbench-Generator: {gen[0]}:{gen[1]}")
     if close:
         commit, measured = close["commit"], close.get("step")
         if _gained_work(task, repo, commit):
@@ -5623,6 +5796,8 @@ def cmd_accept(a):
         # killed between its commit and `closing` (#879, Claude's audit of 1.90.24), or a step
         # an interrupted wb next committed (#1302), read as 0 files and 0 lines, and the savings
         # card priced the task at nothing
+        if pick:  # into the worktree before anything reads it (#1652)
+            _place_pick(task, *pick)
         measured = results.step(task, landed=True, gaps=a.spec_gap)  # recorded below (#904)
         try:
             commit, reused = _landed(task), False
@@ -5631,10 +5806,13 @@ def cmd_accept(a):
                 with _settle_proposals(task, a.take_claude_md):  # kept if the commit fails (#507)
                     # Claude's ignored files too: a takeover's lib/ module was lost (#1179); and
                     # the agent's shell's: its `cat > lib/util.py` was (#1210)
-                    wrote = runner.accept_writes(task)
-                    left = _left_out(task, wrote, a.include)
+                    wrote = runner.accept_writes(task) + ([pick[1]] if pick else [])
+                    # the pick is the one file there and chosen by name: a 2 MB PNG or a WAV is
+                    # no build output, and a path the user gave is theirs even where git ignores
+                    include = a.include or bool(pick)
+                    left = _left_out(task, wrote, include)
                     if head == spec["base"] or _to_commit(task, wrote):
-                        commit = gitops.commit_all(task.worktree, msg, a.include, _signed(spec, a),
+                        commit = gitops.commit_all(task.worktree, msg, include, _signed(spec, a),
                                                    wrote, left, dropped := [])
                         if dropped:  # a test run's __pycache__, said (#1580)
                             print(gitops.run_caches_line(dropped))
@@ -5650,6 +5828,8 @@ def cmd_accept(a):
             # inside: the commit is made, and a retry finds it (#498: outside, it died every time)
             tip = gitops.git(repo, "rev-parse", "--verify", f"{commit}^{{commit}}").strip()
         except gitops.GitError as e:  # nothing removed: the uncommitted work is still in the worktree
+            if pick:
+                _unplace_pick(task, pick[1])
             if was_live:
                 task.set_status(phase="stuck", last=f"accept failed: {e}"[:200], pid=None)
                 die(f"{e}\n{a.name} is stopped: fix the cause and wb accept again, or wb resume, "
@@ -5774,6 +5954,54 @@ def cmd_accept(a):
     _say(lessons.nudge(task, "accepted"))
     if refused:  # accepted, not merged: a script or Claude reading 0 went on as if main had it
         sys.exit(NOT_MERGED)  # (#247, the audit of 1.2)
+
+
+def _picked(task: store.Task, a) -> tuple[Path, str]:
+    """wb accept --pick FILE [--as PATH] on a generator task (#1652): the candidate (by its name,
+    or a path inside the task's candidates) and its repo-relative destination, assets/<file> by
+    default. Refused before anything is stopped or changed: no pick (the candidates named), one
+    that isn't a candidate, and a destination that is absolute, leaves the repo or is in .git."""
+    have = candidates_of(task)
+    names = ", ".join(p.name for p in have) or "none"
+    if a.pick is None:
+        die(f"{a.name} is a generator's task: wb accept {a.name} --pick <file> [--as <repo path>] -m "
+            f"\"<subject>\" keeps one of its candidates ({names}, in {task.dir / GENERATED})", 2)
+    given = Path(a.pick).expanduser()
+    at = given if given.is_absolute() or len(given.parts) > 1 else task.dir / GENERATED / given
+    try:
+        at = at.resolve()
+    except OSError:
+        at = None
+    if at not in [p.resolve() for p in have]:
+        die(f"--pick {a.pick}: not one of {a.name}'s candidates ({names})", 2)
+    rel = a.pick_as if a.pick_as is not None else f"assets/{at.name}"
+    parts = Path(rel).parts
+    if not rel.strip() or Path(rel).is_absolute() or ".." in parts or (parts and parts[0] == ".git") \
+            or rel.endswith(("/", os.sep)):
+        die(f"--as {rel}: a file's path inside the repo, relative to its root (assets/{at.name})", 2)
+    return at, Path(rel).as_posix()
+
+
+def _place_pick(task: store.Task, src: Path, rel: str) -> None:
+    """The chosen candidate copied to ``rel`` in the task's worktree, a directory made for it: a
+    path that resolves outside the worktree (a link in the base) is refused."""
+    wt = task.worktree.resolve()
+    dest = wt / rel
+    if not dest.parent.resolve().is_relative_to(wt) or dest.is_symlink() or dest.is_dir():
+        die(f"--as {rel}: it isn't a file's place in {task.name}'s worktree", 2)
+    try:  # a file on the way (--as answer.txt/x.png) is no directory: said, never a traceback
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+    except OSError as e:
+        die(f"--as {rel}: {e.strerror or e}", 2)
+    print(f"picked {src.name}: {rel}")
+
+
+def _unplace_pick(task: store.Task, rel: str) -> None:
+    """An accept whose commit failed takes back the pick it copied while git doesn't track it: left
+    there, a retry with another --pick committed both files (the review of #1652, 2026-11-28)."""
+    if gitops._run(task.worktree, ("ls-files", "--error-unmatch", "--", rel), check=False).returncode:
+        (task.worktree / rel).unlink(missing_ok=True)
 
 
 def _accept_report(task: store.Task, a) -> None:
@@ -10239,6 +10467,8 @@ def parser() -> argparse.ArgumentParser:
                    "model (wb route), on the GPU the router's choice for --size: its guess from "
                    "model size, corrected by past results")
     s.add_argument("--test", help="acceptance command, run in the worktree after every round")
+    s.add_argument("--candidates", type=int, metavar="N", help="a generator role (wb route <role> "
+                   "--generator): how many files its engine makes (default 4 images, 3 clips; #1652)")
     s.add_argument("--checkin", type=float, metavar="MIN",
                    help="wake Claude every MIN minutes while it runs, with a digest of progress "
                    "(default off: each wake costs Claude its whole context)")
@@ -10824,6 +11054,10 @@ def parser() -> argparse.ArgumentParser:
                    "file before committing; without it they are dropped")
     s.add_argument("--spec-gap", action="append", metavar="WHAT",
                    help="a round this task took was the spec's fault: what it missed (repeatable)")
+    s.add_argument("--pick", metavar="FILE", help="a generator role's task (#1652): the candidate to keep "
+                   "(its name, or its path in the task's candidates)")
+    s.add_argument("--as", dest="pick_as", metavar="PATH", help="with --pick: where it goes in the repo "
+                   "(relative to its root; default assets/<file>)")
     s.set_defaults(f=cmd_accept)
     s = sub.add_parser("discard", help="drop the work and close the task")
     s.add_argument("name"); s.add_argument("--reason")

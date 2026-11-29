@@ -190,12 +190,16 @@ export const SPECS: readonly Spec[] = [
       take_claude_md: BOOL('put the agent\'s proposed CLAUDE.md/AGENTS.md over the file before committing (--take-claude-md)'),
       no_sign: BOOL('commit it unsigned, whatever commit.gpgsign says (--no-sign)'),
       spec_gap: STRS('a round this task took was the spec\'s fault: what it missed (--spec-gap)'),
+      // a generator role's task (#1652): additionalProperties false left no way to keep a candidate
+      pick: STR('a generator role\'s task: the candidate to keep, a file its review notice names (--pick)'),
+      as: STR('with pick: where it goes in the repo, relative to its root (--as; default assets/<file>)'),
     }, ['task']),
     call: i => ({
       args: ['accept', need(i, 'task', 'not accepted'), ...(str(i, 'message') ? [`--message=${str(i, 'message')}`] : []),
         ...flag(i, 'merge', '--merge'), ...(str(i, 'merge_as') ? [`--merge-as=${str(i, 'merge_as')}`] : []),
         ...flag(i, 'include', '--include'), ...flag(i, 'take_claude_md', '--take-claude-md'),
-        ...flag(i, 'no_sign', '--no-sign'), ...many(i, 'spec_gap', '--spec-gap')],
+        ...flag(i, 'no_sign', '--no-sign'), ...many(i, 'spec_gap', '--spec-gap'),
+        ...(str(i, 'pick') ? [`--pick=${str(i, 'pick')}`] : []), ...(str(i, 'as') ? [`--as=${str(i, 'as')}`] : [])],
       timeout: ACCEPT_MS,
     }),
   },
