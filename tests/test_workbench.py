@@ -50696,6 +50696,83 @@ class RoleResolution(Base):
             self.assertEqual(code, 2, argv)
             self.assertIn(said, err)
 
+    def test_deep_workflows_roles_follow_the_role_their_card_named_until_given_a_model_of_their_own_1652(self):
+        # #1652 (the owner, 2026-11-28): "one list of roles": a flow's finder, verifier, judge and fixer
+        # are roles of their own, shown with the others, each with its own model, where a card's
+        # `role` key once borrowed another role's
+        from workbench import cards, runs
+        mine = Path(self.tmp.name) / "roles"
+        mine.mkdir()
+        self.enterContext(mock.patch.dict(os.environ, {"WB_ROLES": str(mine)}))
+        self.assertEqual(set(routes.WORKFLOW), set(cards.names()))      # every shipped card is one
+        self.assertFalse(any("\nrole: " in p.read_text() for p in cards.SHIPPED.glob("*.md")))  # the key is gone
+        # following: no row, run as the role the card named, listed in wb route
+        self.assertEqual(routes.roles_of(routes.read()), routes.ROLES)
+        self.assertEqual((runs.stage_role({"id": "j", "card": "judge"}), runs.stage_role({"id": "f", "card": "find"})),
+                         ("trivial", "significant"))
+        out = self.wb("route")[1]
+        self.assertIn("deep workflows' roles on another's model: find, verify, fix, review, build, choose, critic "
+                      "follow significant; judge follows trivial", out)
+        code, out, err = self.begin("t-judge", "--role", "judge", "--report")   # --role judge is its card too
+        self.assertEqual(code, 0, err)
+        self.assertEqual((store.Task("t-judge").spec["role"], store.Task("t-judge").spec["card"]["name"]),
+                         ("trivial", "judge"))
+        # a model of its own: nothing moves, so no yes; then a role like any, in the summary
+        code, out, err = self.wb("route", "--dry-run", "--json", "judge", "own")
+        self.assertEqual(json.loads(out)["gate"], False, err)
+        self.set_role("judge", "own")
+        self.set_role("judge", "--gpu", "auto")
+        self.assertEqual(routes.roles_of(routes.read()), (*routes.ROLES, "judge"))
+        self.assertIn("; judge (deep workflows' Judge) GPU (the router picks)", routes.summary(routes.read()))
+        self.assertEqual(runs.stage_role({"id": "j", "card": "judge"}), "judge")
+        code, out, err = self.begin("t-judge2", "--card", "judge", "--report")
+        self.assertEqual((code, store.Task("t-judge2").spec["role"]), (0, "judge"), err)
+        self.assertEqual(json.loads(self.wb("route", "--json")[1])["workflow"]["judge"]["follows"], None)
+        # its card holds what it's for and its skills; it can't be removed nor its name taken
+        for argv, said in ((("judge", "--used-for", "x"), "its instructions, Used for and skills are its card's"),
+                           (("remove", "judge"), "it can't be removed"),
+                           (("add", "verify", "--label", "V", "--used-for", "x"), "verify is taken: a deep workflow's role"),
+                           (("judge", "own"), "has a model of its own already")):
+            code, _, err = self.wb("route", *argv)
+            self.assertEqual(code, 3, argv)
+            self.assertIn(said, err)
+        self.set_role("judge", "follow")
+        self.assertNotIn("judge", routes.read()["roles"])
+        # back on a role on API takes the user's yes, as any move of its code does
+        doc = routes.normalize({"day_usd": 5, "roles": {"significant": {"via": "api", "api": "deepseek/x"}, "find": {"via": "gpu"}}})
+        ch = routes.follow_change(doc, "find", "follow")
+        self.assertTrue(ch.gated)
+        self.assertIn("find: follows significant again (GPU → API deepseek/x · your code goes to deepseek", ch.line)
+        # a user's card from before keeps its role key, read as the migration while it follows
+        (mine / "find.md").write_text("---\ndescription: mine\ntools: read\nschema: findings\nrole: trivial\n---\nFind.\n")
+        self.assertEqual(runs.stage_role({"id": "f", "card": "find"}), "trivial")
+        self.assertEqual(runs.stage_role({"id": "f", "role": "find"}), "trivial")
+        code, out, err = self.begin("t-fj", "--role", "find", "--card", "judge", "--report")  # beside another card
+        self.assertEqual((code, store.Task("t-fj").spec["role"]), (0, "trivial"), err)
+        self.assertIn("find, judge follow trivial", self.wb("route")[1])
+        # its first change starts from that role's model, not WORKFLOW's default (cli._seeded)
+        doc = routes.normalize({"day_usd": 5, "roles": {"trivial": {"via": "api", "api": "deepseek/x"}}})
+        self.assertEqual(cli._seeded(doc, ["find"])["roles"]["find"]["api"], "deepseek/x")
+        # one with a model of its own isn't one of the user's CUSTOM_MAX
+        many = {f"r{i}x": {"custom": True, "label": "L", "about": "a"} for i in range(routes.CUSTOM_MAX - 1)}
+        routes.add_change(routes.normalize({"roles": {"judge": {"via": "gpu"}, **many}}), "last", "Last", "x")
+        self.set_role("find", "own")
+        self.assertEqual((routes.read()["roles"]["find"]["via"], runs.stage_role({"id": "f", "card": "find"})), ("gpu", "find"))
+        self.assertIn("find has a model of its own now", cards.said_overridden(cards.load("find")))
+        # a role of the user's own that took a name before stays theirs; the mod reads it alike
+        self.routes.write_text(json.dumps({"roles": {"mine": {"via": "gpu", "custom": True, "label": "Mine", "about": "x"},
+                                                     "judge": {"via": "gpu", "gpu": "ollama/q"},
+                                                     "find": {"via": "api", "api": "deepseek/deepseek-flash", "thinking": "off"},
+                                                     "review": {"via": "gpu", "custom": True, "label": "Rev", "about": "y"}}}))
+        self.assertEqual(routes.summary(routes.read()),     # mod/hooks/register.test.tsx's #1014 test, word for word
+                         "significant GPU (the router picks); trivial GPU (the router picks); writing GPU (the router picks); "
+                         "find (deep workflows' Finder) API deepseek/deepseek-flash, thinking off; judge (deep workflows' Judge) "
+                         "GPU ollama/q; mine (the user's own, \"Mine\", used for: x) GPU (the router picks); review (the "
+                         "user's own, \"Rev\", used for: y) GPU (the router picks)")
+        self.routes.write_text(json.dumps({"roles": {"find": {"via": "gpu", "about": "x"}}}))
+        with self.assertRaisesRegex(routes.RoutesError, "find is a deep workflow's role"):
+            routes.read()
+
     def test_a_model_that_cant_turn_thinking_off_is_said_so_in_the_dialog_the_start_line_and_task_json(self):
         # #1237 (2026-11-24): an Anthropic adaptive model with no `none` runs on its bare id,
         # thinking as its default, but the dialog, the start line, task.json's route and wb watch's

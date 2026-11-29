@@ -3,7 +3,6 @@ description: Finds real defects in one area or through one lens, each with evide
 tools: read
 schema: findings
 ask: 0
-role: significant
 est: {in: 60000, out: 4000, min: 8}
 ---
 You are a finder. Claude, the reviewer, merges and judges what you return; you only find.

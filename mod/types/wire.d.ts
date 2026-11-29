@@ -242,6 +242,9 @@ export type RouteJson = {
     used_for?: string; skills_mode?: 'auto' | 'mine'; skills?: string[]
     /** an engine in place of a chat model (#1652): "image:<engine>", "audio:<engine>" or "video:<engine>" */
     generator?: string }>
+  /** deep workflows' roles (#1652, routes.WORKFLOW): `follows` the role one runs as while it has no
+   * model of its own (no row in `roles`), null once it has one */
+  workflow?: Record<string, { label: string; description: string; follows: string | null }>
   /** `prices`: the dollars' basis (meter.basis, #1135): catalog (an estimate, ≈), yours (wb model price), provider */
   spend_today: { usd: number; prices?: 'catalog' | 'yours' | 'provider'; by_provider: Record<string, number> }
   // runs: a key in the environment the keyhole reads (#1189), which runs tasks as a stored one does;

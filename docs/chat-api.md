@@ -500,7 +500,8 @@ rows would be). A row may carry `help` (*POST /api/settings*), and `changed: {ts
 recorded change within 7 days (#1355). `changes`: the newest 10 recorded changes, newest first,
 `{ts, key, label, from, to, by}`. Read afresh on each request, so a change made at the terminal
 shows (#1392). The `workflows` group holds deepmode (`workflows`), which side the runs' items take
-(`deep-side`: `roles`, `gpu` or `api`, #1627), a `run-<run>` action per run not
+(`deep-side`: `roles`, `gpu` or `api`, #1627), each deep workflow's role's model (`follow-<name>`: `follow`
+or `own`, #1652; once `own`, the role has a card of its own, `role-<name>`), a `run-<run>` action per run not
 closed (its `text` the run's flow, phase, stage counts and spend; its choices `stop`, while it runs, and
 `summary`) and the flows there are (`flows`, info).
 

@@ -1605,15 +1605,21 @@ def _report_args(a) -> tuple:
     or None, None for a code task or {schema, schema_name, tools}). A card's role, skills and
     question budget stand in for --role, --skill and --ask-budget not given."""
     card = None
+    if not getattr(a, "card", None) and a.role in routes.WORKFLOW and routes.is_workflow(a.role):
+        a.card = a.role  # a deep workflow's role is its card's too (#1652): --role find is --card find
     if getattr(a, "card", None):
         try:
             card = cards.load(a.card)
         except RuntimeError as e:
             die(str(e))
-        if a.role is None and a.size is None and card.role:
-            a.role = card.role
+        # the card's role (#1652): role <card> with a model of its own, else the one it follows
+        if a.role == card.name or (a.role is None and a.size is None):
+            a.role = cards.role_for(card)
         a.skill = list(dict.fromkeys([*(a.skill or []), *card.skills]))
         _say(cards.said_dropped(card))
+        _say(cards.said_overridden(card))
+    if a.role in routes.WORKFLOW:  # a deep workflow's role beside another card: the role it runs as (#1652)
+        a.role = routes.run_as(a.role, cards.legacy_role(a.role))
     report = bool(getattr(a, "report", False))
     if card and card.report and not report:
         die(f"card {card.name} is a report card (tools {card.tools}): start it with --report")
@@ -1895,6 +1901,8 @@ def cmd_start(a):
     stack = gitops.stack(repo, _package(repo, Path(a.repo).resolve(), a.base))
     # the role (#1016): --role, else from --size; routes.json read there, never as all GPU
     # (that would move the user off their API choice unsaid, #1014)
+    if a.role in routes.WORKFLOW:  # a deep workflow's role still following another runs as it (#1652)
+        a.role = routes.run_as(a.role)
     if a.role is not None and a.role not in (roles := routes.all_roles()):  # argparse's choices once (#1625)
         die(f"no role {a.role!r}: the roles are {', '.join(roles)} (wb route shows them)", 2)
     role, size = routes.role_and_size(a.role, a.size)
@@ -4429,7 +4437,7 @@ def _route_show(as_json: bool) -> None:
     # cached one's, as every lookup of theirs (#1023)
     doc = routes.with_thinks(doc, cached=as_json)
     if as_json:
-        out = {**doc, "summary": routes.summary(doc), "roles": {}, **_route_pane()}
+        out = {**doc, "summary": routes.summary(doc), "roles": {}, "workflow": _workflow_rows(doc), **_route_pane()}
         for r in routes.roles_of(doc):
             row = doc["roles"][r]
             # the cached catalog: the pane draws from this, and never waits on OpenCode (#1023)
@@ -4480,10 +4488,21 @@ def _route_show(as_json: bool) -> None:
         print(f"{r:<{width}}" + " · ".join(bits))
         # what the orchestrator agent picks the role by, and whose skills it gets (#1652): the
         # OpenCode plugin's roles note is this output
+        if routes.is_workflow(r, doc):  # #1652: its card is what it's for; a flow's stages pick it
+            print(f"{'':<{width}}used for: deep workflows' {routes.label(r, doc)} ({_card_said(r)})")
+            continue
         mode, names = routes.skills_of(r, doc)
         used = routes.used_for(r, doc) or "nothing yet (the user gives it one; until then, never pick it)"
         print(f"{'':<{width}}used for: {used}"
               + ("" if mode == "auto" else f" · skills: only {', '.join(names)}" if names else " · skills: none"))
+    # the deep workflows' roles that follow another still (#1652): one line, by the role they follow
+    by: dict[str, list] = {}
+    for r, w in _workflow_rows(doc).items():
+        if w["follows"]:
+            by.setdefault(w["follows"], []).append(r)
+    if by:
+        print("deep workflows' roles on another's model: " + "; ".join(f"{', '.join(rs)} follow{'s' if len(rs) == 1 else ''} {t}" for t, rs in by.items())
+              + " (wb route <name> own gives one a model of its own)")
     if doc["day_usd"] is not None:
         print(f"day cap {routes.money(doc['day_usd'])}")
     elif doc.get("no_cap"):  # the user's (#1624)
@@ -4633,7 +4652,9 @@ def cmd_route(a):
         return _route_driver(a)
     if what in ("add", "remove"):  # the user's own roles (#1625)
         return _route_custom(a)
-    roles = routes.all_roles()
+    roles = _route_roles()
+    if what in routes.WORKFLOW and target in (routes.FOLLOW, routes.OWN):
+        return _route_follow(a)  # a deep workflow's role: a model of its own, or the one it follows (#1652)
     if what in roles and (a.about is not None or a.skills is not None or a.skill_from is not None
                           or a.generator is not None):
         return _route_describe(a)  # a role's Used for and Skills (#1652)
@@ -4696,6 +4717,7 @@ def cmd_route(a):
     def changed(doc) -> routes.Change:
         if use == "api" and not routes.any_api(doc):
             die("no role has an API model yet: wb route <role> <provider/model>", 3)
+        doc = _seeded(doc, [role])
         try:
             ch = routes.change(doc, None if what == "cap" else role, via=via, gpu=gpu, api=api,
                                thinking=a.thinking, day_usd=day, who=_who, use=use, order=order, busy=busy,
@@ -4706,9 +4728,70 @@ def cmd_route(a):
         # one it may run
         for r in routes.roles_of(ch.doc):
             if routes.effective_via(ch.doc, r) == "api" and (kept := ch.doc["roles"][r].get("api")) \
-                    and kept != api and routes.effective_via(doc, r) != "api":
+                    and kept != api and routes.effective_via(routes.seeded(doc, r), r) != "api":
                 _route_api(kept, r)
         return ch
+
+    _route_apply(a, argv, changed)
+
+
+def _seeded(doc: dict, roles: list) -> dict:
+    """``doc`` with a row of its own for each deep workflow's role in ``roles`` still following
+    another (#1652): the model it follows, a user's card's legacy `role` key counted, which
+    routes.seeded alone can't read (routes doesn't import cards), so a first change of one starts
+    from the model it ran on and moves nothing else."""
+    for r in roles:
+        if isinstance(r, str) and r in routes.WORKFLOW:
+            doc = routes.seeded(doc, r, cards.legacy_role(r))
+    return doc
+
+
+def _card_said(name: str) -> str:
+    """A deep workflow's role's card as wb route says it: `card find: <its description>`."""
+    try:
+        return f"card {name}: {cards.load(name).description}"
+    except RuntimeError as e:
+        return f"card {name}: {e}"
+
+
+def _workflow_rows(doc: dict) -> dict:
+    """wb route --json's `workflow` (#1652): each deep workflow's role, {label, follows (the role it
+    runs as while it has no model of its own, else null), description (its card's)}; Settings'
+    Workflows rows."""
+    out = {}
+    for r in routes.WORKFLOW:
+        if not routes.is_workflow(r, doc):
+            continue  # a role of the user's own took the name before #1652: theirs, listed with theirs
+        try:
+            desc = cards.load(r).description
+        except RuntimeError:
+            desc = ""
+        out[r] = {"label": routes.WORKFLOW_LABELS[r], "description": desc,
+                  "follows": None if r in doc["roles"] else routes.follow_of(r, cards.legacy_role(r), doc)}
+    return out
+
+
+def _route_roles() -> tuple:
+    """The roles wb route can name: every role with a row, and the deep workflows' still following
+    another (#1652), which a change gives a row of their own."""
+    have = routes.all_roles()
+    return have + tuple(r for r in routes.WORKFLOW if r not in have)
+
+
+def _route_follow(a) -> None:
+    """`wb route <workflow role> own|follow` (#1652): a model of its own (the one it follows,
+    copied: nothing moves), or back on the role it follows, which takes the dialog's yes when
+    that sends its code somewhere new (routes.follow_change)."""
+    role, to = a.what, a.target
+    if a.more or a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None or a.day_usd is not None:
+        die(f"wb route {role} {to} takes nothing else: then wb route {role} gpu|api|<provider/model> sets its model")
+    argv = ["route", role, to]
+
+    def changed(doc) -> routes.Change:
+        try:
+            return routes.follow_change(doc, role, to, cards.legacy_role(role), who=_who, free=_free, thinks=_thinks)
+        except routes.RoutesError as e:
+            die(str(e), 3)
 
     _route_apply(a, argv, changed)
 
@@ -4837,6 +4920,7 @@ def _route_fallback(a) -> None:
     argv = ["route", role, "fallback", fb]
 
     def changed(doc) -> routes.Change:
+        doc = _seeded(doc, [role])
         try:
             # free and thinks as a role's own model's change (#1619)
             return routes.change(doc, role, fallback=fb, who=_who, free=_free, thinks=_thinks)
@@ -4900,7 +4984,7 @@ def _route_pairs(a) -> None:
         die(f"{words[-1]} has no choice: wb route <role> gpu|api|<provider/model> <role> …")
     pairs: list = []
     for role, target in zip(words[::2], words[1::2]):
-        if role not in (roles := routes.all_roles()):
+        if role not in (roles := _route_roles()):
             die(f"no role {role!r}: the roles are {', '.join(roles)}")
         if any(role == p[0] for p in pairs):
             die(f"{role} is named twice: one choice a role")
@@ -4917,12 +5001,14 @@ def _route_pairs(a) -> None:
             *(["--day-usd", f"{a.day_usd:g}"] if a.day_usd is not None else [])]
 
     def changed(doc) -> routes.Change:
+        doc = _seeded(doc, [r for r, _, _ in pairs])
         try:
             ch = routes.change_pairs(doc, pairs, day_usd=a.day_usd, who=_who, free=_free, thinks=_thinks)
         except routes.RoutesError as e:
             die(str(e), 3)
         for r, via, mid in pairs:  # a kept API model a role newly runs on must still be one it may run
-            if mid is None and routes.effective_via(ch.doc, r) == "api" and routes.effective_via(doc, r) != "api":
+            if mid is None and routes.effective_via(ch.doc, r) == "api" and \
+                    routes.effective_via(routes.seeded(doc, r), r) != "api":  # a following one's (#1652)
                 _route_api(ch.doc["roles"][r]["api"], r)
         return ch
 
@@ -10144,7 +10230,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--repo", default=".")
     s.add_argument("--role", metavar="ROLE",
                    help="the kind of work, whose model the user set (wb route): significant, trivial, "
-                   "writing or a role of the user's own (#1625); default: from --size (trivial, else significant)")
+                   "writing, a deep workflow's (its card too, #1652) or a role of the user's own (#1625); "
+                   "default: --card's, else from --size (trivial, else significant)")
     s.add_argument("--size", choices=["trivial", "significant"],
                    help="the slice and the GPU router's size; default: from --role (trivial for the "
                    "trivial role, else significant)")
@@ -10225,7 +10312,8 @@ def parser() -> argparse.ArgumentParser:
                    help="a report task (#1278): read-only, no diff; it returns one JSON object, "
                    "checked against --schema, and wb accept keeps it without a commit")
     s.add_argument("--card", metavar="NAME", help="a role card (agent/roles, $WB_ROLES): its "
-                   "instructions, schema, tools, steps, skills and role")
+                   "instructions, schema, tools, steps and skills; its tasks run on role NAME's model "
+                   "(a deep workflow's follows another until it has its own: wb route, #1652)")
     s.add_argument("--schema", metavar="FILE|NAME", help="with --report: the result's JSON Schema "
                    "(a file, or a shipped name: findings, verdict, judgments, review, triage)")
     s.add_argument("--tools", choices=REPORT_TOOLS, help="with --report: read (the default: read "
@@ -10611,12 +10699,14 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("route", help="the roles: which model each kind of work goes to (show, or "
                        "change one on the user's yes)")
     s.add_argument("what", nargs="?", metavar="role|all|cap|busy|driver|add|remove",
-                   help="significant, trivial, writing or a role of the user's own; all (the Agents switch); "
+                   help="significant, trivial, writing, a deep workflow's (find, verify, judge, fix, review, "
+                   "build, choose, critic: #1652) or a role of the user's own; all (the Agents switch); "
                    "cap (the day cap); busy (when the GPU is busy); driver (the OpenCode path's standing "
                    "driver, #1316); add <name> or remove <name>: a role of the user's own (#1625)")
-    s.add_argument("target", nargs="?", metavar="gpu|api|both|wait|fallback|<provider/model>|<usd>",
+    s.add_argument("target", nargs="?", metavar="gpu|api|both|wait|fallback|own|follow|<provider/model>|<usd>",
                    help="a role: gpu or api flips its selector, an API model's exact id sets it and goes to "
-                   "API, fallback <provider/model>|gpu|none sets where its tasks go when its API model's "
+                   "API, own|follow (a deep workflow's role: a model of its own, or the role it follows, #1652), "
+                   "fallback <provider/model>|gpu|none sets where its tasks go when its API model's "
                    "provider is down or out of credit (#1196); all: gpu, api or both (each role as set); cap: "
                    "the day cap in dollars; busy: wait (the default) or api (a role with an API model starts "
                    "on it while the GPU is busy); driver: an OpenCode model id (#variant allowed) the "

@@ -262,6 +262,7 @@ A flow you write (`--plan FILE`) and the role cards: `reference/deep.md`.
 | `--role trivial` | rename, string/config tweak, a test for existing code, small single-function change, boilerplate |
 | `--role writing` | prose: docs, a README, release notes, messages (it slices like significant) |
 | `--role <the user's own>` | a role the user added: `wb route` lists each role's *used for*; use it when the request names it or fits that (never one with no used for yet). It slices as significant unless you pass `--size trivial`, and its agent gets wb's base instructions, its specialty from its skills (one added with `--like writing` gets the writing role's) |
+| `--role find\|verify\|judge\|…` | a deep workflow's role (`wb route` lists them: those with a model of their own as roles, the rest on one line): its card too, so a report one takes `--report`; flows pick these, never your own tasks |
 
 Every role has a *used for* (the built-ins' above, until the user rewrites one) and Skills: Auto
 (you hand skills as below) or the user's own (`skills: only …`, or `none`): pass such a role no
@@ -306,6 +307,10 @@ on the role's API model, as you set`; and a role's **fallback** (`wb route <role
 down, at the start or once mid-task (`on the role's fallback, as you set`; the report's `fallback:`
 line). Never set a fallback yourself: recommend one (another provider's model, or `gpu`) when a
 provider's stops keep the user's tasks waiting, and run it only when they ask.
+A deep workflow's role (find, verify, judge, fix, review, build, choose, critic) runs on the role it
+follows (judge: trivial; the rest: significant) until the user gives it a model of its own (`wb route
+<name> own`, or any `wb route <name> …` change); `wb route <name> follow` puts it back. Its Used for
+and skills are its card's (`wb card copy <name>`), never `wb route <name> --used-for`.
 <!-- story:skill.rule:claude-code -->
 The terminal is primary: it is where you live (this machine, or over `ssh` + `tmux`), the work is asked for and reviewed here, and a prompt you raise is answered here, never in the chat; the web chat is a second lane for while the user is away, and most work still runs from it, more so when they run you with permissions granted (`claude --permission-mode auto`). The settings live in the web app's Settings (the link on the pane's modeline), the source of truth: what they say is what wb runs by, and you never undo a change the user made there.
 <!-- /story -->

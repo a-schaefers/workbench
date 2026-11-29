@@ -211,6 +211,8 @@ def label_of(key: str) -> str:
         return DESCRIBE_LABELS[head].format(routes.label(rest))
     if head == "remove" and rest in routes.all_roles():
         return f"Remove {routes.label(rest)}"
+    if head == "follow" and rest in routes.WORKFLOW_LABELS:  # #1652
+        return f"{routes.WORKFLOW_LABELS[rest]}'s model"
     if head == "size":
         return f"{rest} tasks"
     if head == "media":
@@ -588,6 +590,25 @@ def _describe_rows(name: str, label: str, row: dict) -> list[dict]:
     return out
 
 
+def _follow_rows(r: dict | None) -> list[dict]:
+    """Each deep workflow's role's model (#1652), in Deep workflows: Follows (the role its card
+    named, the default) or Its own, which gives it a card of its own among the roles; from wb
+    route --json's `workflow`."""
+    out = []
+    for name, w in ((r or {}).get("workflow") or {}).items():
+        if not isinstance(w, dict) or name not in routes.WORKFLOW:
+            continue
+        follows = w.get("follows")
+        target = routes.LABELS.get(follows or routes.WORKFLOW[name], follows or routes.WORKFLOW[name])
+        label = routes.WORKFLOW_LABELS[name]
+        stops = [(routes.FOLLOW, f"Follows {target}", f"{label} runs on {target}'s model (wb route {name} follow)."),
+                 (routes.OWN, "Its own model", f"{label} has a card of its own among the roles: its GPU or API model "
+                                               f"(wb route {name} own).")]
+        out.append(_choice(f"follow-{name}", "workflows", label_of(f"follow-{name}"), stops,
+                           routes.FOLLOW if follows else routes.OWN, more=bool(follows)))
+    return out
+
+
 def _remove_row(name: str, label: str) -> dict:
     """A role of the user's own's Remove, under its card's More (#1625): `wb route remove`."""
     return {"key": f"remove-{name}", "group": name, "label": f"Remove {label}", "kind": "action", "more": True,
@@ -666,7 +687,10 @@ def _build() -> dict:
     out: list[dict] = []
     # the built-ins, then the user's own in routes.json's order (#1625), each by its label
     got = (r or {}).get("roles") or {}
+    # and a deep workflow's with a model of its own (#1652), after the built-ins as roles_of has it
     roles = [(name, routes.LABELS[name], got.get(name) or {}) for name in routes.ROLES] + \
+        [(name, routes.WORKFLOW_LABELS[name], got[name]) for name in routes.WORKFLOW
+         if isinstance(got.get(name), dict) and not got[name].get("custom")] + \
         [(name, str(row.get("label") or name), row) for name, row in got.items()
          if name not in routes.ROLES and isinstance(row, dict) and row.get("custom")]
     api_name = {x.get("id"): x.get("name") for x in (m or {}).get("api") or [] if isinstance(x, dict)}
@@ -712,6 +736,10 @@ def _build() -> dict:
                 c["choices"][1]["needs"] = f"api-{name}"
             if row.get("custom"):  # the user's own: its card is titled by its label, under the built-ins'
                 c["card"] = label  # (its Used for is the usedfor- row's, #1652)
+            elif name in routes.WORKFLOW:  # #1652: its Used for and skills are its card's, not rows here
+                c["card"] = f"{label} (deep workflows)"
+                out.append(c)
+                continue
             out.append(c)
             if gen := routes.generator_of(name, {"roles": {name: row}}):  # #1652: the engine, not the side
                 c["says"] = f"{label} makes {routes.MAKES[gen[0]]} with {gen[1]} (wb {gen[0]} --role {name})."
@@ -724,6 +752,7 @@ def _build() -> dict:
     out.append(_choice("coding", "shared", LABELS["coding"], CODING, cli.coding_mode()))
     out.append(_choice("workflows", "workflows", LABELS["workflows"], WORKFLOWS, cli.workflows_mode()))
     out.append(_choice("deep-side", "workflows", LABELS["deep-side"], DEEP_SIDES, routes.run_side()))
+    out.extend(_follow_rows(r))
     out.extend(_run_rows())
     # Stats recording, Live view, Live refresh and the electricity price had rows here, as the
     # pane's Settings tab did until #1322 dropped them (recording always on; wb stats set and wb
@@ -964,7 +993,7 @@ def _argv(row: dict, value) -> list[str]:
         return ["route", rest, "--skills", value]
     if head == "gen":
         return ["route", rest, "--generator", value]
-    if head == "role":
+    if head in ("role", "follow"):  # follow-<workflow role>: own|follow (#1652)
         return ["route", rest, value]
     if head == "gpu":
         return ["route", rest, "--gpu", value]
@@ -1153,6 +1182,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
                 return rest[0], rest[1]
             if rest[0] in routes.all_roles() and rest[1] in ("gpu", "api"):
                 return f"role-{rest[0]}", rest[1]
+            if rest[0] in routes.WORKFLOW and rest[1] in (routes.FOLLOW, routes.OWN):  # #1652
+                return f"follow-{rest[0]}", rest[1]
         if len(rest) == 3 and rest[0] in routes.all_roles() and rest[1] in ROUTE_FLAGS and not rest[2].startswith("-"):
             return f"{ROUTE_FLAGS[rest[1]]}-{rest[0]}", rest[2]
         return None
@@ -1198,9 +1229,12 @@ def current(key: str):
     head, _, rest = key.partition("-")
     try:
         if key == "add-role":  # the user's own roles as they stand (#1625): an add moves it
-            return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES) or "none"
+            # the user's own (a deep workflow's with a model of its own isn't one, #1652)
+            return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
         if head == "remove":
             return "kept" if rest in routes.all_roles() else "removed"
+        if head == "follow" and rest in routes.WORKFLOW:  # #1652: a row of its own, or none
+            return routes.OWN if rest in routes.all_roles() else routes.FOLLOW
         if head in DESCRIBE_LABELS and rest in routes.all_roles():  # #1652
             if head == "usedfor":
                 return routes.used_for(rest) or None

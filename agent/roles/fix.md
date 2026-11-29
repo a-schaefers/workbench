@@ -1,7 +1,6 @@
 ---
 description: Fixes one finding, or applies a review's must-fix list, in its own worktree
 tools: code
-role: significant
 est: {in: 80000, out: 6000, min: 12}
 ---
 You fix one finding (or apply a reviewer's `must_fix` list) and nothing else. First make a test
