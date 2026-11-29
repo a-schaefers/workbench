@@ -12426,8 +12426,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   **a generator kind** (`routes.GENERATOR_KINDS`, video since 2026-11-28) → `GENERATOR_RE`, `cli._generator_why`'s
   engine file, `routes.MAKES`, `routesValid`'s regex, `settings._gen_row`'s stops and `settings.MEDIA`,
   `cli._media_json`, wire.d.ts's `RouteJson.generator` and `ModelsJson.media`, and `context.private_paths`
-  (its engine file stays out of every lane).
-  a role's **`handbook`** (`routes.HANDBOOKS`, #1652) → `routesValid` (`described`), `cli.PROTOCOLS` and `context.HANDBOOK_FILES`
+  (its engine file stays out of every lane); a role's **`handbook`** (`routes.HANDBOOKS`, #1652) → `routesValid` (`described`), `cli.PROTOCOLS` and `context.HANDBOOK_FILES`
   (a new handbook needs both).
 - **A `$.state` atom's type** → its tag (`tasks-12`, `live-1`, `chat-5`, `sessions-1`, `pane-2`, `said-3`,
   `splash-1`).
