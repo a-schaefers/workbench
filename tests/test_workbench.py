@@ -41929,7 +41929,10 @@ class Routes(Base):
         self.assertEqual((code, out.splitlines()), (0, [
             "significant  GPU (the router picks)", f"             used for: {routes.USED_FOR['significant']}",
             "trivial      GPU (the router picks)", f"             used for: {routes.USED_FOR['trivial']}",
-            "writing      GPU (the router picks)", f"             used for: {routes.USED_FOR['writing']}"]))
+            "writing      GPU (the router picks)", f"             used for: {routes.USED_FOR['writing']}",
+            # and the deep workflows' roles, all following one still (#1652)
+            "deep workflows' roles on another's model: find, verify, fix, review, build, choose, critic follow "
+            "significant; judge follows trivial (wb route <name> own gives one a model of its own)"]))
         self.assertFalse(self.path.exists())                      # showing writes nothing
         shown = json.loads(self.route("--json")[1])
         self.assertEqual(shown["roles"]["writing"]["label"], "English writing")
