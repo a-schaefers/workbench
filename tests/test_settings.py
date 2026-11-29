@@ -35,8 +35,9 @@ def expected(key: str, value) -> list[str]:
             "review": ["route", rest, "--thinking-review", value],  # #1059
             "skills": ["route", rest, "--skills", value],  # a role's Skills, Auto or Mine (#1652)
             "gen": ["route", rest, "--generator", value],  # a role's generator (#1652)
+            "follow": ["route", rest, value],  # a deep workflow's role: follow or own (#1652)
             "size": ["model", "sizes", rest, *([] if value == "all" else [value])],
-            "media": ["image" if rest == "image" else "audio", "--default", value],
+            "media": [rest if rest in ("image", "video") else "audio", "--default", value],  # video (#1652)
             "ocskill": ["skill", "opencode", rest, value]}[head]  # #1463 P4
 
 
