@@ -47,7 +47,7 @@ from datetime import date
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, patches, progress, routes, store, transcript, videos  # noqa: E402
+from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, media, patches, progress, routes, store, transcript, videos  # noqa: E402
 
 class _Listens:
     """A test server that listens as soon as it is made. HTTPServer's own server_bind looks the
@@ -18549,6 +18549,77 @@ class Images(Base):
         self.assertEqual(calls[0][-2:], ["-r", str(ref.resolve())])
         self.assertIn("fake: ", run_wb("image", "--list"))
         self.assertIn("ready", run_wb("image", "--list"))
+
+    def online_engine(self, tmp: Path) -> Path:
+        """A command engine that says it is online, writing a PNG and a line per call."""
+        fake = tmp / "fake_online.py"
+        fake.write_text("import sys\n"
+                        "open(sys.argv[1], 'wb').write(" + repr(image_png(64, 64)) + ")\n"
+                        "open(sys.argv[0] + '.calls', 'a').write('call\\n')\n")
+        self.engines({"paid": {"command": f"{sys.executable} {fake} {{out}}", "online": True},
+                      "mine": {"command": f"{sys.executable} {fake} {{out}}"}})
+        return Path(str(fake) + ".calls")
+
+    def test_an_online_image_engine_makes_one_candidate_unless_asked_and_says_wb_spend_doesnt_count_it(self):
+        # The owner, 2026-12-02: a paid service set up as an engine made four candidates a call,
+        # each perhaps billed, and nothing said so
+        tmp = Path(self.tmp.name)
+        calls = self.online_engine(tmp)
+        out = run_wb("image", "a red fox", "--engine", "paid", "--out", str(tmp / "a"))
+        self.assertIn("1 image(s)", out)
+        self.assertIn("online: a service online made these, and wb spend doesn't count what it cost", out)
+        self.assertIn("2 image(s)", run_wb("image", "a red fox", "--engine", "paid", "--n", "2",
+                                           "--out", str(tmp / "b")))
+        self.assertEqual(len(calls.read_text().splitlines()), 3)
+        out = run_wb("image", "a red fox", "--engine", "mine", "--out", str(tmp / "c"))
+        self.assertIn("4 image(s)", out)                 # an engine of the user's own: as before
+        self.assertNotIn("online:", out)
+        listed = run_wb("image", "--list")
+        self.assertIn("paid: ", listed)
+        self.assertIn("online (a service online): the brief leaves this machine", listed)
+        self.assertEqual(listed.count("online ("), 1)
+
+    def test_an_online_engine_is_refused_in_a_local_only_repo_and_for_its_references(self):
+        # The owner, 2026-12-02: a repo kept off API models sends a paid generator nothing either
+        tmp = Path(self.tmp.name)
+        calls = self.online_engine(tmp)
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"local_only": True}}}))
+        here = os.getcwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.repo)
+        with self.assertRaises(SystemExit) as e, redirect_stderr(io.StringIO()) as err:
+            run_wb("image", "a red fox", "--engine", "paid", "--out", str(tmp / "a"))
+        self.assertEqual(e.exception.code, 3)
+        self.assertIn("image engine paid is online (a service online): the brief would leave this "
+                      f"machine, and {self.repo} is kept local (local_only)", err.getvalue())
+        self.assertFalse(calls.exists())                 # never called
+        self.assertIn("4 image(s)", run_wb("image", "a red fox", "--engine", "mine", "--out", str(tmp / "b")))
+        (tmp / "elsewhere").mkdir()                      # outside it (tmp holds it, so is kept too),
+        os.chdir(tmp / "elsewhere")                      # a reference from inside it
+        ref = self.repo / "ref.png"
+        ref.write_bytes(image_png(8, 8))
+        with self.assertRaises(SystemExit) as e, redirect_stderr(io.StringIO()):
+            run_wb("image", "a red fox", "--engine", "paid", "--ref", str(ref), "--out", str(tmp / "c"))
+        self.assertEqual(e.exception.code, 3)
+        self.assertEqual(len(calls.read_text().splitlines()), 4)  # only mine's four
+
+    def test_an_engine_is_online_on_a_public_host_and_never_on_this_machine_or_the_users_network(self):
+        cases = {
+            "https://api.x.ai/v1/images/generations": "api.x.ai",
+            "https://8.8.8.8/v1/images/generations": "8.8.8.8",
+            "http://127.0.0.1:8188": "", "http://localhost:7860/sdapi/v1/txt2img": "",
+            "http://192.168.1.5:8188": "", "http://10.0.0.2:8188": "", "http://100.70.1.2:8188": "",
+            "http://gpubox:8188": "", "http://gpubox.local:8188": "", "http://box.tail1.ts.net:8188": "",
+            "http://nas.home.arpa:8188": "",
+        }
+        with mock.patch.object(media, "shares_gpu", lambda host: False):
+            for url, host in cases.items():
+                self.assertEqual(media.online({"url": url}), host, url)
+            self.assertEqual(media.online({"url": "https://mine.example.com/x", "online": False}), "")
+            self.assertEqual(media.online({"command": "sd-cli -o {out}"}), "")
+            self.assertEqual(media.online({"command": "hf.sh {out}", "online": True}), "a service online")
+            self.assertEqual(media.problem({"url": "https://a.example.com", "online": "yes"}),
+                             "online must be true or false")
 
     def killed(self, argv: list[str], pidfile: Path) -> None:
         """Run ``wb <argv>``, SIGTERM it (as Claude's Bash does at its 2 minutes) once its engine's
@@ -50902,6 +50973,30 @@ class RoleResolution(Base):
             self.assertEqual(code, 2, argv)
             self.assertIn(f"no agent: wb {argv[0]} has no code to", err)
             self.assertNotIn("damaged", err)
+
+    def test_a_generator_role_on_an_online_engine_makes_one_candidate_and_is_refused_in_a_local_only_repo(self):
+        # The owner, 2026-12-02: a paid service as a role's engine, run as a task, as wb image does it
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_engine.py"
+        fake.write_text("import sys\nsys.exit(1)\n")
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps(
+            {"paid": {"command": f"{sys.executable} {fake} {{out}}", "online": True}}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:paid")
+        code, out, err = self.begin("t-gen", "--role", "icons")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(store.Task("t-gen").spec["n"], 1)
+        self.assertIn("makes 1 image(s)", out)
+        self.assertIn("online: a service online makes them, and wb spend doesn't count what it costs", out)
+        self.assertEqual(self.begin("t-gen3", "--role", "icons", "--candidates", "3")[0], 0)
+        self.assertEqual(store.Task("t-gen3").spec["n"], 3)
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"local_only": True}}}))
+        code, _, err = self.begin("t-gen2", "--role", "icons")
+        self.assertEqual(code, 3)
+        self.assertIn(f"image engine paid is online (a service online): the brief would leave this machine, "
+                      f"and {self.repo} is kept local", err)
+        self.assertFalse(store.Task("t-gen2").dir.exists())
 
     def test_a_model_that_cant_turn_thinking_off_is_said_so_in_the_dialog_the_start_line_and_task_json(self):
         # #1237 (2026-11-24): an Anthropic adaptive model with no `none` runs on its bare id,

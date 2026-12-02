@@ -2335,12 +2335,15 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
     if given := [flag for flag, key in AGENT_FLAGS if getattr(a, key, None)]:
         die(f"{role} makes {noun} with {engine}, no agent: {', '.join(given)} "
             f"{'is' if len(given) == 1 else 'are'} an agent's (start it without)", 2)
-    n = c if (c := getattr(a, "candidates", None)) is not None else CANDIDATES[kind]
-    if not 1 <= n <= CANDIDATES_MAX:
-        die(f"--candidates is 1 to {CANDIDATES_MAX}, not {n}", 2)
+    if (c := getattr(a, "candidates", None)) is not None and not 1 <= c <= CANDIDATES_MAX:
+        die(f"--candidates is 1 to {CANDIDATES_MAX}, not {c}", 2)
     repo, brief, _, _, _ = _start_refusals(a, generator=True)
     if why := _generator_why(f"{kind}:{engine}"):  # taken out of images.json, or can't run
         die(f"{role}: {why}", 3)
+    from . import privacy
+    e = {"image": images, "audio": audio, "video": videos}[kind].engines().get(engine)
+    host = _online(kind, engine, e, privacy.local_only(repo) if e and media.online(e) else None, False)
+    n = c if c is not None else ONLINE_N if host else CANDIDATES[kind]
     if nobase := _no_base(repo, a.base):
         die(nobase)
     if not _identity(repo):
@@ -2390,6 +2393,9 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
           f"{engine} · branch {gitops.branch_name(a.name)} · base {base[:8]}")
     print(f"at review its notice names each candidate: wb accept {a.name} --pick <file> [--as <repo "
           f"path>] -m \"<subject>\" commits the one chosen (default assets/<file>)")
+    if host:
+        print(f"online: {host} makes them, and wb spend doesn't count what it costs: say what the "
+              "service reported, and ask the user before more (--candidates)")
     if at := getattr(a, "after", None):
         print(f"note: held until {runner.clock(at)} (--after)")
     if store.caller_kind() == "terminal":
@@ -7729,6 +7735,7 @@ def image_lines() -> list[str]:
         out.append(f"  {name}{' (default)' if name == marked else ''}{'' if media.on_gpu(e) else ' (off the GPU)'}: "
                    f"{str(e.get('label') or e.get('command') or e.get('url') or '')[:60]}"
                    f" · {'ready' if not why else why}"
+                   + media.online_mark(e)
                    + (" · a server: it holds its GPU memory while it runs"
                       + ("" if e.get("unload") else " (no unload URL)")  # #749, as audio's
                       if e.get("url") and not e.get("command") and media.on_gpu(e) else "")
@@ -7776,6 +7783,46 @@ def image_server_lines() -> list[str]:
     return out
 
 
+ONLINE_N = 1  # an online engine's candidates unless asked for more: each may be billed (cli._online)
+
+
+def _online(kind: str, name: str | None, e: dict | None, kept: str | None, refs: bool) -> str:
+    """The host an online engine (media.online) sends the brief to, or "". In a place kept off API
+    models (privacy's local_only) it is refused, exit 3: the owner, 2026-12-02, a paid service set up
+    as an engine took a local-only repo's brief and references off the machine with no word of it."""
+    host = media.online(e) if e else ""
+    if host and kept:
+        die(f"{kind} engine {name} is online ({host}): the brief{' and references' if refs else ''} would "
+            f"leave this machine, and {kept} is kept local (local_only): use an engine of the user's "
+            f"own (wb {kind} --list), or ask the user to lift it", 3)
+    return host
+
+
+def _online_said(host: str) -> None:
+    if host:
+        print(f"online: {host} made these, and wb spend doesn't count what it cost: say what the "
+              "service reported, and ask the user before making more")
+
+
+def _media_entry(mod, name: str | None, *kind) -> tuple[str | None, dict | None]:
+    """The engine wb image|audio|video will run (its name and entry), or (name, None) when it can't
+    be told: generate then says why, as before."""
+    try:
+        return mod.engine(name, *kind)
+    except (KeyError, RuntimeError, OSError, ValueError):
+        return name, None
+
+
+def _kept_here(refs) -> str | None:
+    """The local_only key covering where a foreground wb image|audio|video runs (the current
+    directory's repo) or any reference it would send."""
+    from . import privacy
+    for place in (Path.cwd(), *(Path(r).parent for r in refs or ())):
+        if key := privacy.local_only_place(place):
+            return key
+    return None
+
+
 def cmd_image(a):
     """Local image generation: Claude writes the prompt, looks at the candidates, keeps one."""
     if a.default is not None:  # "" too: it listed, exit 0, as if set (#1047 review, 2026-11-23)
@@ -7789,6 +7836,9 @@ def cmd_image(a):
     except ValueError:
         die(f"--size {a.size!r}: WIDTHxHEIGHT, e.g. 1024x1024")
     a.engine = _role_engine(a, "image")
+    name, e = _media_entry(images, a.engine)
+    host = _online("image", name, e, _kept_here(a.ref) if e and media.online(e) else None, bool(a.ref))
+    a.n = a.n or (ONLINE_N if host else CANDIDATES["image"])
     out = Path(a.out) if a.out else store.home() / "images" / time.strftime("%Y%m%d-%H%M%S")
     try:
         # a kill at Claude's Bash limit ends it as an error would: the engine's group killed, the
@@ -7800,6 +7850,7 @@ def cmd_image(a):
         die(str(e).strip("'\""))
     print(f"{len(made)} image(s) in {out}: look at each before choosing; the .json beside each "
           "holds its prompt and seed")
+    _online_said(host)
 
 
 def cmd_audio(a):
@@ -7817,6 +7868,9 @@ def cmd_audio(a):
         except OSError as e:
             die(f"--lyrics {a.lyrics}: {e.strerror or e}")
     a.engine = _role_engine(a, "audio")
+    name, e = _media_entry(audio, a.engine, a.kind)
+    host = _online("audio", name, e, _kept_here(a.ref) if e and media.online(e) else None, bool(a.ref))
+    a.n = a.n or (ONLINE_N if host else CANDIDATES["audio"])
     out = Path(a.out) if a.out else store.home() / "audio" / time.strftime("%Y%m%d-%H%M%S")
     try:
         with _ends_cleanly():  # as wb image: the engine, the lease, the unload, the temp (#589)
@@ -7827,6 +7881,7 @@ def cmd_audio(a):
         die(str(e).strip("'\""))
     print(f"{len(made)} clip(s) in {out}: you can't hear them, so read each check line and look at "
           "each spectrogram; for music or a voice's character, ask the user to listen")
+    _online_said(host)
 
 
 def cmd_video(a):
@@ -7845,6 +7900,9 @@ def cmd_video(a):
     if a.seconds is not None and a.seconds <= 0:
         die(f"--seconds {a.seconds:g}: a length above 0")
     a.engine = _role_engine(a, "video")
+    name, e = _media_entry(videos, a.engine)
+    host = _online("video", name, e, _kept_here(()) if e and media.online(e) else None, False)
+    a.n = a.n or (ONLINE_N if host else CANDIDATES["video"])
     out = Path(a.out) if a.out else store.home() / "videos" / time.strftime("%Y%m%d-%H%M%S")
     try:
         with _ends_cleanly():  # as wb image: the engine's group, the lease, the temp (#589)
@@ -7854,6 +7912,7 @@ def cmd_video(a):
         die(str(e).strip("'\""))
     print(f"{len(made)} clip(s) in {out}: look at each frames strip and read its checks, then ask the "
           "user to watch the ones you'd keep; the .json beside each holds its prompt and seed")
+    _online_said(host)
 
 
 def _role_engine(a, kind: str) -> str | None:
@@ -10644,7 +10703,7 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("image", help="generate images with a local image model, for Claude to "
                        "look at and choose from")
     s.add_argument("prompt", nargs="?")
-    s.add_argument("--n", type=_candidates, default=4, help="candidates (seeds SEED, SEED+1, ...)")
+    s.add_argument("--n", type=_candidates, help="candidates (seeds SEED, SEED+1, ...; default 4, an online engine's 1)")
     s.add_argument("--size", default="1024x1024")
     s.add_argument("--seed", type=int)
     s.add_argument("--out", help="directory (default: a new one under $WB_HOME/images)")
@@ -10663,7 +10722,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("text", nargs="?", help="the script (speech) or the description (sfx, music)")
     s.add_argument("--kind", choices=audio.KINDS, help="this kind's default engine, else its first "
                    "(default: the first engine's kind)")
-    s.add_argument("--n", type=_candidates, default=3, help="candidates (seeds SEED, SEED+1, ...)")
+    s.add_argument("--n", type=_candidates, help="candidates (seeds SEED, SEED+1, ...; default 3, an online engine's 1)")
     s.add_argument("--seconds", type=float, help="the length, for engines that take one")
     s.add_argument("--voice", help="one of the engine's voices")
     s.add_argument("--ref", action="append", help="a reference clip (repeatable): a voice the "
@@ -10683,7 +10742,7 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("video", help="generate video clips with a video model of the user's, each "
                        "checked and drawn as a strip of frames for Claude to look at (#1652)")
     s.add_argument("prompt", nargs="?")
-    s.add_argument("--n", type=_candidates, default=2, help="candidates (seeds SEED, SEED+1, ...)")
+    s.add_argument("--n", type=_candidates, help="candidates (seeds SEED, SEED+1, ...; default 2, an online engine's 1)")
     s.add_argument("--seconds", type=float, help="the length (default: the engine's \"seconds\", else 5)")
     s.add_argument("--size", help="WIDTHxHEIGHT (default: the engine's \"size\", else 1280x720)")
     s.add_argument("--seed", type=int)
