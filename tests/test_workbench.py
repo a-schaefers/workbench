@@ -18032,6 +18032,7 @@ class Permission(Base):
             "typst compile x.typ", "quarto render", "zola build", "doxygen Doxyfile",
             "dot -Tsvg x.dot", "mmdc -i x.mmd -o x.svg", "d2 x.d2 x.svg", "typedoc", "pdoc mypkg",
             "lychee docs", "magick a.png b.webp",
+            "ffmpeg -n -i a.mp4 -t 3 -c copy b.mp4", "ffprobe -v error -show_format a.mp4",
             # shaders, Godot, embedded
             "glslangValidator -V s.vert", "glslc s.frag", "spirv-val s.spv", "dxc -T ps_6_0 s.hlsl",
             "naga s.wgsl", "godot --headless --script t.gd", "gdlint .", "arm-none-eabi-gcc -c x.c",

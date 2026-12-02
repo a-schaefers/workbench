@@ -292,21 +292,25 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertIn("since", models.GpuLease.__init__.__code__.co_names)
         self.assertIn("Waiters take a slot in no set order", " ".join(ARCH.split()))
 
-    def test_the_creative_ladder_names_both_artcraft_skill_collections_and_what_agents_may_run(self):
-        # The owner, 2026-12-02: Workbench should know the offline middle ground between ffmpeg
-        # and a paid generator, and both skill collections for ArtCraft's apps. Its claim about
-        # the agents is the shell allowlist's: when ffmpeg or flatpak joins it, this says rewrite it.
+    def test_the_media_flow_names_both_artcraft_skill_collections_and_what_agents_may_run(self):
+        # The owner, 2026-12-02: one documented flow for all media work, who runs it and with
+        # what, both skill collections for ArtCraft's apps named. Its claims about the agents are
+        # the shell allowlist's: ffmpeg, ffprobe and magick run there, a Flatpak app and Aseprite
+        # don't (a Flatpak can't write its runtime files in the lane): a change to either says
+        # rewrite the flow.
         from workbench import context
         creative = " ".join((ROOT / "skill/workbench/reference/creative.md").read_text().split())
         for repo in ("github.com/a-schaefers/artcraft-skills-lite", "github.com/midasmatterhorn/artcraft-skills"):
             self.assertIn(repo, creative)
         skill = " ".join((ROOT / "skill/workbench/SKILL.md").read_text().split())
         self.assertIn("read `reference/creative.md` first", skill)
-        self.assertIn("## Editing media", ARCH)
+        self.assertIn("## Media work: who does it", ARCH)
         tools = {e.split()[0] for e in context.ALLOWED_COMMANDS}
-        self.assertIn("magick", tools)
-        self.assertEqual({"ffmpeg", "ffprobe", "flatpak"} & tools, set())
-        self.assertIn("Agents can run `magick`, but not ffmpeg, ffprobe or a Flatpak app", creative)
+        self.assertLessEqual({"ffmpeg", "ffprobe", "magick"}, tools)
+        self.assertEqual({"flatpak", "aseprite", "ffplay"} & tools, set())
+        self.assertIn("it may run `ffmpeg`, `ffprobe` and `magick`", creative)
+        self.assertIn("**ArtCraft apps, Aseprite** | you | not in the agents' lane", creative)
+        self.assertIn("**Only you call one, never an agent**", creative)
 
     def test_every_web_chat_api_path_is_in_the_api_reference(self):
         # #1042: docs/chat-api.md is the page another agent is handed; a path the server answers

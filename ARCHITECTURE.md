@@ -42,8 +42,8 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   in proportion to size, accept). Every line of SKILL.md rides on each of Claude's calls, so it
   holds only what every session needs (46KB on 2026-11-17, 30KB by 11-18); the rest is in
   `reference/*.md`, among them `checks.md` (the compiler, typecheck or lint ahead of a task's
-  tests in `--test`: OpenCode 2 runs no language servers, 2026-11-22) and `creative.md` (which media
-  tool for an edit, *Editing media*). Only the user starts the
+  tests in `--test`: OpenCode 2 runs no language servers, 2026-11-22) and `creative.md` (media work: which tool,
+  and who runs it, *Media work: who does it*). Only the user starts the
   mode. The mod keeps it until a quit command, reminds Claude after a compaction or `/clear`,
   counts a delegating `wb` command as the mode, keeps it by session id in `$.store`, and turns it
   on when it adopts a task still delegated (#689; not one parked or taken over, #834). OpenCode
@@ -6562,17 +6562,38 @@ server API is a standard yet).
 - `wb models --json`'s `media.video` (`videos.choices`) feeds Settings' `media-video` row (two engines or
   more) and every role's `gen-<role>` choices (`video:<name>`).
 
-## Editing media
+## Media work: who does it
 
-*Images*, *Audio* and *Video* make what doesn't exist; most media work edits what does (a cut-out, a
-trimmed or titled clip, a levelled sound, a slideshow, an ad). The skill's `reference/creative.md`
-gives Claude a ladder for it, cheapest first (the owner, 2026-12-02: offline and free before a paid
-subscription): (1) ffmpeg, ffprobe and ImageMagick; (2) ArtCraft's open-source offline apps
-(getartcraft.com, Flatpak on Linux: PhotoCraft, FilmCraft, EffectCraft, LightCraft, SoundCraft,
-VectorCraft, DesignCraft, each with a headless CLI and an MCP server); (3) local generation
-(`wb image|audio|video`); (4) the user's own paid or online generators (their MCP servers or APIs),
-only when asked for or the rungs below can't, said first. It is documentation only: no code reads
+*Images*, *Audio* and *Video* make what doesn't exist; *Roles* runs an engine as a task. The skill's
+`reference/creative.md` is the one flow for all media work, made or edited, local or paid, a tool the
+user names or not (the owner, 2026-12-02: "a documented unified flow … when a user just wants to 'use
+higgsfield to do X' … it just works", the decisions left to Claude). It is documentation: no code reads
 it, and no tool, service or model is named in code.
+
+- **A tool the user names** skips the rest: Claude finds it (a tool of its session, an engine in a
+  `--list`, a command on PATH) and uses it, or says in one line what would add it. Naming a paid one is the
+  yes for that request: one candidate, its cost said when the tool reports it, a yes before more.
+- **Otherwise the cheapest tool that does it**, said with why: (1) ffmpeg, ffprobe and ImageMagick;
+  (2) ArtCraft's open-source offline apps (getartcraft.com, Flatpak on Linux: PhotoCraft, FilmCraft,
+  EffectCraft, LightCraft, SoundCraft, VectorCraft, DesignCraft, each with a headless CLI) and Aseprite;
+  (3) local generation (`wb image|audio|video`); (4) a paid or online generator, only when asked or when
+  nothing cheaper can.
+- **Who runs it goes by the work's shape, not the tool.** *Make* from a brief: Claude directs, the
+  engine makes (`wb image|audio|video`, or a generator role's task when slow or many), with no agent
+  between, since the brief is the prompt and writing it is art direction (Claude's final say). *One
+  edit* (a command or two): Claude, a spec costing more than the edit. *Many edits* in a checked loop
+  (a batch of clips, a slideshow): an agent, the role by size as for code, with `ffmpeg`, `ffprobe` and
+  `magick` on its allowlist (`context.ALLOWED_COMMANDS`; no `ffplay`, a window). *ArtCraft's apps and
+  Aseprite*: Claude, as neither runs in the lane (checked 2026-12-02: a Flatpak can't write its runtime
+  files there, `open(O_TMPFILE): Permission denied`; Aseprite loads the user's extensions, a paid API's
+  among them). *A live app* the user watches: Claude. *Motion, timing and sound*: the user's to judge.
+- **Paid and online generators** (Higgsfield, Grok Imagine, PixelLab, any API): only Claude calls one,
+  never an agent (agents get no MCP servers and no keys, *The keyhole*); a cheaper model between Claude
+  and the generator would only rewrite the brief, two bills for one result. One candidate at a time,
+  more on the user's word; `wb spend` doesn't count them, so Claude says what the tool reported; a
+  `local_only` repo sends them nothing (references, frames) until the user lifts it. An engine of `wb
+  image|audio|video` pointed at a paid server (its `key`) gets no spend count or `local_only` check from
+  wb, so Claude applies the same rules to it.
 
 The ArtCraft apps have two community skill collections, both named there:
 `a-schaefers/artcraft-skills-lite` (a few KB each, one command per app, tested recipes, checks a model
@@ -6580,9 +6601,7 @@ without vision can read; Linux and Flatpak; small models, and the size the agent
 *The skill library*) and `midasmatterhorn/artcraft-skills` (45–60 KB each, every app and platform;
 large models, too big for the library). Claude finds what is installed (`flatpak list`, `command -v`)
 and offers what's missing in one line (the lite repo's `install.sh`), never installing unasked
-(*Images*: setup is optional). Agents can run `magick` but not ffmpeg, ffprobe or a Flatpak app (none
-is on `context.ALLOWED_COMMANDS`; a Flatpak inside the lane is untested), so media steps are Claude's
-at review.
+(*Images*: setup is optional).
 
 ## Git, commits and projects
 
