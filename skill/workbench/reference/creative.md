@@ -1,52 +1,74 @@
-# Creative tools: the cheapest one that does the job
+# Media: who does the work, and with what
 
-Read from the /workbench skill when the project needs media edited, not only made: a picture
-retouched or cut out, a clip trimmed or titled, a sound cleaned or levelled, a slideshow, an ad.
+Read from the /workbench skill for any media work: making a picture, a sound, music or a clip,
+editing one the project has (a cut-out, a trim, a title, a levelled sound, a slideshow, an ad), or
+a tool the user names (Higgsfield, Grok Imagine, PixelLab, ComfyUI, Aseprite, an ArtCraft app).
 
-Four rungs, from free and offline to paid and online. Start at the lowest that can do the job and
-climb only when it can't; tell the user which rung you are on and why.
+## The user named a tool
+
+"Use Higgsfield to …", "do it in PhotoCraft": the choice is made, so skip the ladder below. Find
+it (a tool your session has, an engine in `wb image|audio|video --list`, a command on PATH) and
+use it. Missing: say in one line what would add it, and stop there. A paid one: their naming it is
+the yes for this request; make one candidate, say what it cost when the tool tells you, and ask
+before making more.
+
+## Otherwise: the cheapest tool that does the job
+
+Start at the lowest rung that can do it, climb only when it can't, and say which rung and why.
 
 1. **ffmpeg, ffprobe, ImageMagick (`magick`).** Convert, trim, join, scale, crop or pad to a
    platform's size, fade, loudness (`loudnorm`), burn in subtitles, a strip of frames to look at.
-   Free, offline, usually installed already. Most one-step edits end here.
 2. **ArtCraft's apps** (getartcraft.com): open-source, offline clones of the Adobe suite, each with
-   a headless CLI and an MCP server built in. PhotoCraft (Photoshop: layers, masks, cut-outs,
-   text), FilmCraft (Premiere: cuts, titles, colour, export presets), EffectCraft (After Effects:
-   motion graphics, compositing), LightCraft (Lightroom: raw develop, batch), SoundCraft (Pro
-   Tools: multitrack, mixing, LUFS on export), VectorCraft (Illustrator: logos, SVG), DesignCraft
-   (InDesign: page layout, PDF/X). Use them for layered or many-step work ffmpeg can't express, or
-   when the user wants a project file to open and keep editing. They are alpha: check every
-   result (a frame, a probe, the numbers), never trust a silent export.
-3. **Local generation**, for what doesn't exist yet: `wb image`, `wb audio`, `wb video` and their
-   `--list` (`reference/images.md`, `reference/audio.md`, `reference/video.md`).
-4. **The user's own paid or online generators**: an MCP server or API they set up (look at the
-   tools your session has). Each call may cost money and sends their material off the machine:
-   use one when the user asks for it or the rungs below can't do the job, and say so first.
+   a headless CLI. PhotoCraft (Photoshop: layers, masks, cut-outs, text), FilmCraft (Premiere: cuts,
+   titles, colour), EffectCraft (After Effects: motion graphics), LightCraft (Lightroom: raw, batch),
+   SoundCraft (Pro Tools: multitrack, mixing), VectorCraft (Illustrator: logos, SVG), DesignCraft
+   (InDesign: layout, PDF/X). Also Aseprite for pixel art. For layered or many-step work ffmpeg
+   can't express, or a project file the user keeps editing. ArtCraft is alpha: check every result.
+3. **Local generation**, for what doesn't exist yet: `wb image`, `wb audio`, `wb video`
+   (`reference/images.md`, `reference/audio.md`, `reference/video.md`).
+4. **Paid or online generators** (below): only when the user asks or nothing cheaper can.
 
-Rungs combine: a background made locally (3), composited in PhotoCraft (2), the ad cut and sized
-with ffmpeg (1).
+Rungs combine: a background made locally (3), composited in PhotoCraft (2), cut and sized with
+ffmpeg (1).
+
+## Who runs it
+
+By the shape of the work, not the tool:
+
+| The work | Who | How |
+|---|---|---|
+| **Make** from a brief: a picture, a voice line, a sound, music, a clip | you direct, the engine makes | `wb image\|audio\|video` for a quick try; a generator role's task (`wb start --role <r>`) when slow or many. No agent in between: the brief is the prompt, and writing it is your art direction |
+| **One edit**: a command or two | you | run it: a spec would cost more than the edit |
+| **Many edits**: steps or files in a loop, each checked (forty clips to 9:16, a slideshow, a batch of sprites) | an agent | `wb start`, the role by size as for code; it may run `ffmpeg`, `ffprobe` and `magick`. Hand it a library skill that fits; review its probes and a frames strip as you review a diff |
+| **ArtCraft apps, Aseprite** | you | not in the agents' lane: a Flatpak can't write its runtime files there, and Aseprite loads the user's extensions (paid ones too). Use the lite command (`photocraft-lite …`) or the app's CLI |
+| **A live app** the user watches | you | its control channel or MCP tools |
+| **Judging** motion, timing, sound | the user | you shortlist and say why |
+
+## Paid and online generators
+
+Higgsfield, Grok Imagine (x.ai), PixelLab or any API cost money and send the user's material off
+the machine.
+
+- **Only you call one, never an agent**: agents have no MCP servers and no keys. A cheaper model
+  between you and the generator only rewrites your brief: two bills for one picture.
+- One candidate at a time (local engines make four); more on the user's word. Say what each one
+  cost when the tool tells you: `wb spend` doesn't count it.
+- A repo kept off API models (`local_only`: `wb start` refuses an API model for it) sends nothing
+  to one either, references and frames included, until the user lifts it.
+- An engine of `wb image|audio|video` pointed at a paid server (its `key`) is the same: wb counts no
+  spend and checks no `local_only` for it, so you do.
 
 ## Skills for the ArtCraft apps
 
-Two community collections, for different readers:
-
 - **github.com/a-schaefers/artcraft-skills-lite**: a few KB each, one command per app
-  (`photocraft-lite` first; its README lists the apps covered so far), tested recipes, and checks
-  a model without vision can read. Linux and Flatpak only. For small local models, and the size
-  the agents' skill library takes (`reference/skills.md`: 8,000 bytes at most).
+  (`photocraft-lite` first; its README lists the apps covered so far), tested recipes, checks a
+  model without vision can read. Linux and Flatpak. For small models, and the size the agents'
+  skill library takes (`reference/skills.md`: 8,000 bytes at most).
 - **github.com/midasmatterhorn/artcraft-skills**: thorough and evidence-backed, every app on every
   platform, 45–60 KB each. For a large model; too big for the agents' library.
 
-**What the user has:** `flatpak list --app | grep ai.storyteller` (the apps), `command -v
-photocraft-lite` (and the other `-lite` commands), `command -v ffmpeg magick`.
-
-**Offer, never install unasked.** When a job fits rung 2 and the app or its skill is missing, say
-what it would take in one line: the lite repo's `install.sh` adds ArtCraft's signed Flatpak
-remote, the app and the skill, all for the user alone (no sudo). Go on with what is installed if
-they decline.
-
-## Agents and these tools
-
-Agents can run `magick`, but not ffmpeg, ffprobe or a Flatpak app: none is on their shell
-allowlist, and a Flatpak's sandbox inside their lane is untested. So media editing is yours:
-run it yourself, or have the agent write the code around it and do the media step at review.
+**What the user has:** `flatpak list --app | grep ai.storyteller`, `command -v photocraft-lite
+ffmpeg magick aseprite`, `wb image|audio|video --list`, and the tools your session has.
+**Offer, never install unasked:** one line on what it would take (the lite repo's `install.sh`
+adds ArtCraft's signed Flatpak remote, the app and the skill, for the user alone, no sudo); go on
+with what is installed if they decline.

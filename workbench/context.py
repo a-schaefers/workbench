@@ -286,6 +286,9 @@ ALLOWED_COMMANDS = (
     "xelatex", "lualatex", "bibtex", "biber", "makeindex", "kpsewhich", "chktex", "tectonic",
     "typst", "quarto", "zola", "doxygen", "plantuml", "dot", "mmdc", "d2", "typedoc",
     "sphinx-autobuild", "sphinx-apidoc", "pdoc", "lychee", "rsvg-convert", "magick",
+    # media: an agent's many-step edit (the owner, 2026-12-02: who does media work, the skill's
+    # creative.md); no ffplay (a window), no Flatpak app (its runtime files are outside the lane)
+    "ffmpeg", "ffprobe",
     # shaders, Godot, embedded: compile and emulate, no flasher (the flashing steps are OUTWARD)
     "glslangValidator", "glslc", "spirv-*", "dxc", "slangc", "naga", "godot", "godot4", "gdlint",
     "gdformat", "arm-none-eabi-*", "avr-gcc", "avr-g++", "avr-objcopy", "avr-size",
