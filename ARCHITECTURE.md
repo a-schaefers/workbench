@@ -3203,10 +3203,16 @@ still off). OpenCode reads that file in place of its bundled catalog (`models-de
 first, the snapshot never) and stores none of it: the database stays about 300 KB, as with the bundled catalog's 320 KB
 (the 13.7 MB was the fetched catalog, off for every task). The file leaves `reasoning` unsupported, so it makes
 no variants of its own; the entry's variants go in the keyhole overlay as V1
-`provider.<pid>.models.<id>.variants` (`catalog_variants`: `{id: settings}`). A V2
+`provider.<pid>.models.<id>.variants` (`catalog_variants`: `{id: settings}`). The entry's
+`compatibility` goes back under its API as models.dev says it (`_source_compat`, `models-dev.ts`
+`route`): a `supports<Name>` yes as `capabilities.<name>` (`supportsEffortUpdates`, `effort_updates`,
+OpenCode 2.4.3), any other key snake-cased in `compatibility` (`reasoningField`, `reasoning_field`).
+Every key goes through, not a list of the known ones: 2.4.3 listed two new ones for a Claude model,
+which the file dropped (CI's newest OpenCode, 2026-11-30); a key an OpenCode doesn't read there it
+ignores. A V2
 `providers.<pid>` beside the layer's V1 `provider.<pid>` would replace it whole, keyhole options
-and all (`normalize.ts` `mergeMaps`), and the request went out with no key. On OpenCode 2.3.0
-and 2.3.2, `api model.list` then prints the entry field for field as the user's OpenCode does
+and all (`normalize.ts` `mergeMaps`), and the request went out with no key. On OpenCode 2.3.0,
+2.3.2, 2.4.1 and 2.4.3, `api model.list` then prints the entry field for field as the user's OpenCode does
 (`RealOpenCodeAPI`), but for its `limit`, which is the capped window and output the task plans to
 (`models.api_limits`, #1017), and a model the binary lacks runs. `catalog_doc` returns None, and the
 bundled catalog stays, for a model that isn't the catalog's (a config entry, an Ollama cloud
@@ -12298,7 +12304,7 @@ doc needs its own `!/` line).
   (re-check `migrateModel` on each OpenCode bump) → this overlay, `keyhole._keys_in`, and
   `RealOpenCodeAPI.test_no_base_of_the_users_takes_the_token_past_the_keyhole`.
 - **`models.catalog_doc`** → OpenCode's models.dev v2 schema (packages/core/src/models-dev.ts: `SourceModel`,
-  `SourceCost`, `api.<protocol>`) and the hosted.json fields it reads; re-check
+  `SourceCost`, `api.<protocol>`, its `compatibility` and `capabilities`: `_source_compat`) and the hosted.json fields it reads; re-check
   `RealOpenCodeAPI.test_the_tasks_own_catalog_*` on each OpenCode bump, and the fake's `OPENCODE_MODELS_PATH` listing.
 - **`models.API_PARALLEL`** → `cli._slot_note`'s text, `NoLease`'s queued `last`, SKILL.md's
   dispatch line, reference/driving.md's backlog line.

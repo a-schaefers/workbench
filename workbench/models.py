@@ -1816,11 +1816,8 @@ def catalog_doc(m: Model) -> dict | None:
            "sdk": {"opencodeai": str(c.get("package") or m.package)}}
     if isinstance(caps.get("freeform"), list):
         api["capabilities"] = {"tools": {"freeform": caps["freeform"]}}
-    compat = _dict(c.get("compatibility"))
-    named = {"reasoningField": "reasoning_field", "maxTokensField": "max_tokens_field",
-             "mediaInput": "media_input"}
-    if fields := {named[k]: v for k, v in compat.items() if k in named and isinstance(v, str)}:
-        api["compatibility"] = fields
+    for k, v in _source_compat(c.get("compatibility")).items():  # beside tools.freeform
+        api[k] = {**api.get(k, {}), **v}
     source = {"id": m.name, "type": str(c.get("type") or "chat"),
               "name": str(c.get("title") or m.name), "release_date": date,
               "status": str(c.get("status") or "active"),
@@ -1838,6 +1835,26 @@ def catalog_doc(m: Model) -> dict | None:
         source["cost"] = cost
     return {m.provider: {"id": m.provider, "name": provider_name(m), "env": [],
                          "models": {m.name: source}}}
+
+
+def _source_compat(compat) -> dict:
+    """model.list's `compatibility` back where models.dev v2 says it, under the entry's API
+    (models-dev.ts `route`): a `supports<Name>` yes as `capabilities.<name>` (supportsEffortUpdates
+    is `effort_updates`, OpenCode 2.4.3), any other key snake-cased in `compatibility`
+    (reasoningField is `reasoning_field`). Every key goes through, not a list of the known ones:
+    2.4.3 listed supportsEffortUpdates and supportsSystemUpdates for a Claude model, which the
+    task's file left out, so the agent's OpenCode read the model without them (CI's newest
+    OpenCode, 2026-11-30). A key an OpenCode doesn't read there it ignores."""
+    out: dict = {}
+    for k, v in _dict(compat).items():
+        if not isinstance(k, str) or not isinstance(v, (str, bool, int, float)):
+            continue
+        name = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", k).lower()
+        if name.startswith("supports_") and len(name) > 9:
+            out.setdefault("capabilities", {})[name[9:]] = v
+        else:
+            out.setdefault("compatibility", {})[name] = v
+    return out
 
 
 def _source_cost(cost) -> dict | None:
