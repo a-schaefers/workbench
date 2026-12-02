@@ -1544,6 +1544,13 @@ class ApiLease(_ApiTask, Base):
             os.waitpid(st["pid"], 0)
         except ChildProcessError:
             self.assertTrue(wait_gone(st["pid"]))
+        # the flock goes with the last fd on its open file, and a child the runner forked the
+        # instant before (a git diff, macOS's ps lstart) holds a copy until its exec closes it
+        # (O_CLOEXEC): a moment past the runner's exit on macOS, whose fork closes every fd by
+        # hand first (2026-12-02, nightly run 46800555461, macos (5): 2 != 3)
+        deadline = time.time() + 10
+        while models.api_slots_free("deepinfra") < models.API_PARALLEL and time.time() < deadline:
+            time.sleep(0.05)
         self.assertEqual(models.api_slots_free("deepinfra"), models.API_PARALLEL)
         self.assertEqual(models.api_holders("deepinfra"), [])
 
