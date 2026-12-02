@@ -18,7 +18,8 @@
   loop   run the same failing command over and over (the stuck detector should stop it)
   flip   reads answer.txt, edits it 41 -> 43, runs the test, reads, edits it 43 -> 41, runs the
          test, 200 times, then an hour's wait: a line flipped back and forth, each edit a real
-         change and no block CYCLE sees (#1584)
+         change and no block CYCLE sees (#1584); each flip waits for the runner to count the
+         calls before it (status.json's tools), as a model turn would
   hang   print one event, then go silent (the silence timeout should stop it)
   crash  exit 1 with no events; with FAKE_DOWN (a file) it takes the model server down with it
          (creates the file) the first time, and behaves like ok after
@@ -1022,6 +1023,23 @@ elif scenario == "loop":
     finish()
 elif scenario == "flip":
     path = os.path.abspath("answer.txt")
+    # Each flip waits until the runner has counted the calls before it: the runner judges an edit
+    # by the tree it finds when it reads the edit's line (gitops.mark, three git calls), and a
+    # flip every 20 ms had moved the tree on by then under load. Consecutive marks then matched
+    # at random, each match read as an edit git can't see (by its text, a change), the count never
+    # reached 40, all 400 flips ran, and the think nudge 420 s on made a second nudge (nightly
+    # run 46496435375, 2026-11-30; 16 of 16 hung with 16 copies at once, 2026-12-02). A real
+    # agent's next call is a model turn away. No status to read: 0.2 s a flip, a quick turn.
+    status = os.path.join(os.environ.get("WB_HOME", ""), "tasks", os.environ.get("WB_TASK", ""),
+                          "status.json")
+
+    def counted():
+        try:
+            with open(status) as fh:
+                return int(json.load(fh).get("tools") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+    base = counted() or 0  # a later round's: the count runs on from the rounds before
     for i in range(400):
         a, b = ("41", "43") if i % 2 == 0 else ("43", "41")
         tool("read", {"filePath": path})
@@ -1029,7 +1047,10 @@ elif scenario == "flip":
             fh.write(b + "\n")
         tool("edit", {"filePath": path, "oldString": a, "newString": b})
         tool("bash", {"command": "grep -qx 42 answer.txt"})
-        time.sleep(0.02)
+        until = time.time() + 2
+        while (n := counted()) is not None and n < base + 3 * (i + 1) and time.time() < until:
+            time.sleep(0.005)
+        time.sleep(0.02 if n is not None else 0.2)
     time.sleep(3600)
 elif scenario == "hang":
     time.sleep(3600)
