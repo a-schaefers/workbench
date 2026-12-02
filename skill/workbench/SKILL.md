@@ -449,7 +449,9 @@ or retire one, or triage lessons. **Images** (a sprite, an icon): a local engine
 art-direct (`wb image --list`); read `reference/images.md` first. **Audio** (a voice line, a sound,
 music): the same with `wb audio --list`, but you can't hear: read `reference/audio.md` first. **Video**
 (a clip, a trailer): `wb video --list`; look at each clip's frames strip, then ask the user to watch the
-ones you'd keep: read `reference/video.md` first.
+ones you'd keep: read `reference/video.md` first. **Editing media** the project has (a cut-out, a
+trimmed or titled clip, a levelled sound, a slideshow, an ad), or choosing between ffmpeg, ArtCraft's
+offline apps, a local engine and the user's paid generators: read `reference/creative.md` first.
 
 ## 3. Dispatch
 ```

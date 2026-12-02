@@ -42,7 +42,8 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   in proportion to size, accept). Every line of SKILL.md rides on each of Claude's calls, so it
   holds only what every session needs (46KB on 2026-11-17, 30KB by 11-18); the rest is in
   `reference/*.md`, among them `checks.md` (the compiler, typecheck or lint ahead of a task's
-  tests in `--test`: OpenCode 2 runs no language servers, 2026-11-22). Only the user starts the
+  tests in `--test`: OpenCode 2 runs no language servers, 2026-11-22) and `creative.md` (which media
+  tool for an edit, *Editing media*). Only the user starts the
   mode. The mod keeps it until a quit command, reminds Claude after a compaction or `/clear`,
   counts a delegating `wb` command as the mode, keeps it by session id in `$.store`, and turns it
   on when it adopts a task still delegated (#689; not one parked or taken over, #834). OpenCode
@@ -6560,6 +6561,28 @@ server API is a standard yet).
   required. `--out` defaults to `$WB_HOME/videos/<YYYYmmdd-HHMMSS>/`.
 - `wb models --json`'s `media.video` (`videos.choices`) feeds Settings' `media-video` row (two engines or
   more) and every role's `gen-<role>` choices (`video:<name>`).
+
+## Editing media
+
+*Images*, *Audio* and *Video* make what doesn't exist; most media work edits what does (a cut-out, a
+trimmed or titled clip, a levelled sound, a slideshow, an ad). The skill's `reference/creative.md`
+gives Claude a ladder for it, cheapest first (the owner, 2026-12-02: offline and free before a paid
+subscription): (1) ffmpeg, ffprobe and ImageMagick; (2) ArtCraft's open-source offline apps
+(getartcraft.com, Flatpak on Linux: PhotoCraft, FilmCraft, EffectCraft, LightCraft, SoundCraft,
+VectorCraft, DesignCraft, each with a headless CLI and an MCP server); (3) local generation
+(`wb image|audio|video`); (4) the user's own paid or online generators (their MCP servers or APIs),
+only when asked for or the rungs below can't, said first. It is documentation only: no code reads
+it, and no tool, service or model is named in code.
+
+The ArtCraft apps have two community skill collections, both named there:
+`a-schaefers/artcraft-skills-lite` (a few KB each, one command per app, tested recipes, checks a model
+without vision can read; Linux and Flatpak; small models, and the size the agents' library takes,
+*The skill library*) and `midasmatterhorn/artcraft-skills` (45–60 KB each, every app and platform;
+large models, too big for the library). Claude finds what is installed (`flatpak list`, `command -v`)
+and offers what's missing in one line (the lite repo's `install.sh`), never installing unasked
+(*Images*: setup is optional). Agents can run `magick` but not ffmpeg, ffprobe or a Flatpak app (none
+is on `context.ALLOWED_COMMANDS`; a Flatpak inside the lane is untested), so media steps are Claude's
+at review.
 
 ## Git, commits and projects
 
