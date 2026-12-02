@@ -1282,10 +1282,8 @@ class Runs(Base):
         self.assertEqual(self.wait_run("chk", ("review", "failed"))["phase"], "review")
         self.assertEqual([f["result"]["verdict"] for f in runs.report_of("chk")["final"]], ["unsure"])
 
-    def test_a_resume_at_a_claude_checkpoint_is_refused_with_its_feed_and_a_held_fire_names_it_too(self):
-        # #1546 (2026-11-26): a resume there set the run running and acked the checkpoint, which
-        # tick raises once, so it sat with nothing due and every scheduled fire after it skipped
-        from workbench import schedule
+    def at_a_claude_checkpoint(self) -> str:
+        """Run chk at its claude stage `merge`'s checkpoint; the feed its refusals name."""
         flow = {"v": 1, "name": "chk", "params": {"areas": "list"}, "stages": [
             AUDIT["stages"][0],
             {"id": "merge", "claude": True, "from": "find"},
@@ -1295,7 +1293,13 @@ class Runs(Base):
             "Audit area": {"findings": [finding("A1", "claim-one")], "covered": ["README.md"]}})
         run_wb("run", "start", "chk", "--plan", self.plan(flow), "--param", "areas=a", "--repo", str(self.repo))
         self.assertEqual(self.wait_run("chk", ("checkpoint", "review", "failed"))["phase"], "checkpoint")
-        feed = "wb run report chk --stage find, then wb run feed chk merge --file <list.json>"
+        return "wb run report chk --stage find, then wb run feed chk merge --file <list.json>"
+
+    def test_a_resume_at_a_claude_checkpoint_is_refused_with_its_feed_and_a_held_fire_names_it_too(self):
+        # #1546 (2026-11-26): a resume there set the run running and acked the checkpoint, which
+        # tick raises once, so it sat with nothing due and every scheduled fire after it skipped
+        from workbench import schedule
+        feed = self.at_a_claude_checkpoint()
         self.assertEqual(schedule.held_why(runs.Run("chk")),
                          f"run chk waits for Claude at a checkpoint (stage merge is Claude's): {feed}")
         code, _, err = wb("run", "resume", "chk")
@@ -1303,6 +1307,22 @@ class Runs(Base):
         self.assertIn(feed, err)
         self.assertEqual(runs.Run("chk").status["phase"], "checkpoint")
         self.assertIsNotNone(runs.awaiting_feed(runs.Run("chk")))
+
+    def test_a_claude_checkpoint_is_awaiting_its_feed_from_its_status_before_its_journal_row(self):
+        # CI, 2026-12-02 (check run 46973753648, suite (6)): the test above read the run between
+        # tick's checkpoint status and its journal row, and the held fire named `wb run resume`,
+        # which a resume there would have taken, #1546's wedge
+        from workbench import schedule
+        feed = self.at_a_claude_checkpoint()
+        run = runs.Run("chk")
+        rows = [r for r in run.journal() if not (r.get("kind") == "notice" and r.get("stage") == "merge")]
+        with mock.patch.object(runs.Run, "journal", lambda self: rows):
+            self.assertEqual(runs.awaiting_feed(run)["id"], "merge")
+            self.assertIn(feed, schedule.held_why(run))
+            code, _, err = wb("run", "resume", "chk")
+        self.assertEqual(code, 1)
+        self.assertIn(feed, err)
+        self.assertEqual(runs.Run("chk").status["phase"], "checkpoint")
 
     def test_a_dead_driver_stops_its_run_once_and_resume_goes_on_from_the_journal(self):
         os.environ["FAKE_RESULT_BY"] = json.dumps({"Audit area": {"findings": [], "covered": ["README.md"]}})

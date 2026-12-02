@@ -2147,7 +2147,7 @@ def tick(run: Run) -> bool:
                 # was never raised again, so the run sat running with nothing due (#1510, 2026-11-26).
                 # It waits for the resume instead, journalled only once raised, so raised right after.
                 if run.set_status_if(lambda x: x.get("phase") in ("running", "paused"),
-                                     phase="checkpoint", why=f"stage {s['id']} is Claude's", cause=None):
+                                     phase="checkpoint", why=claude_why(s), cause=None):
                     run.log(kind="notice", notice="run_checkpoint", stage=s["id"])
                     run.notify("run_checkpoint", f"stage {s['id']} is yours: {n} result(s) of {s['from']} are in "
                                f"(wb run report {run.name} --stage {s['from']}). Merge them, then wb run feed "
@@ -2976,14 +2976,26 @@ def _ack_run(run: Run) -> None:
         run.claim_ack(max(r["ts"] for r in rows))
 
 
+def claude_why(stage: dict) -> str:
+    """The status `why` of the checkpoint tick raises at a `claude` stage (awaiting_feed reads it)."""
+    return f"stage {stage['id']} is Claude's"
+
+
 def awaiting_feed(run: Run) -> dict | None:
     """The `claude` stage whose inputs are all in, whose checkpoint tick has raised (its notice
-    row journalled) and that Claude hasn't fed yet, or None. Unraised, it sits under an item's
-    checkpoint, and only the resume lets tick raise it (#1510): #1546's refusal took that resume
-    too, exit 1, and the merge was never raised (#1546's review, 2026-11-26)."""
+    row journalled, or the status that raises it written) and that Claude hasn't fed yet, or None.
+    Unraised, it sits under an item's checkpoint, and only the resume lets tick raise it (#1510):
+    #1546's refusal took that resume too, exit 1, and the merge was never raised (#1546's review,
+    2026-11-26)."""
+    cur = run.status  # before the journal: the raise writes it first
     st = state(run)
     complete = st.get("_complete") or {}
     raised = {r.get("stage") for r in run.journal() if r.get("kind") == "notice" and r.get("stage")}
+    # the raise is its status, the journal row a moment after: read between the two, a held fire
+    # named `wb run resume` for the merge and a resume there went through, #1546's wedge (CI,
+    # 2026-12-02: check run 46973753648, suite (6), test_runs' claude checkpoint test)
+    if cur.get("phase") == "checkpoint" and not cur.get("cause"):
+        raised |= {s["id"] for s in stages(run.flow) if s.get("claude") and cur.get("why") == claude_why(s)}
     return next((s for s in stages(run.flow) if s.get("claude") and complete.get(s.get("from"))
                  and st.get(s["id"]) is None and s["id"] in raised), None)
 
