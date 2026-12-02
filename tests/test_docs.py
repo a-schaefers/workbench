@@ -292,6 +292,22 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertIn("since", models.GpuLease.__init__.__code__.co_names)
         self.assertIn("Waiters take a slot in no set order", " ".join(ARCH.split()))
 
+    def test_the_creative_ladder_names_both_artcraft_skill_collections_and_what_agents_may_run(self):
+        # The owner, 2026-12-02: Workbench should know the offline middle ground between ffmpeg
+        # and a paid generator, and both skill collections for ArtCraft's apps. Its claim about
+        # the agents is the shell allowlist's: when ffmpeg or flatpak joins it, this says rewrite it.
+        from workbench import context
+        creative = " ".join((ROOT / "skill/workbench/reference/creative.md").read_text().split())
+        for repo in ("github.com/a-schaefers/artcraft-skills-lite", "github.com/midasmatterhorn/artcraft-skills"):
+            self.assertIn(repo, creative)
+        skill = " ".join((ROOT / "skill/workbench/SKILL.md").read_text().split())
+        self.assertIn("read `reference/creative.md` first", skill)
+        self.assertIn("## Editing media", ARCH)
+        tools = {e.split()[0] for e in context.ALLOWED_COMMANDS}
+        self.assertIn("magick", tools)
+        self.assertEqual({"ffmpeg", "ffprobe", "flatpak"} & tools, set())
+        self.assertIn("Agents can run `magick`, but not ffmpeg, ffprobe or a Flatpak app", creative)
+
     def test_every_web_chat_api_path_is_in_the_api_reference(self):
         # #1042: docs/chat-api.md is the page another agent is handed; a path the server answers
         # that it doesn't name is one nobody can find
