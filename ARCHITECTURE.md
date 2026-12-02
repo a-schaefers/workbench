@@ -5481,7 +5481,7 @@ commit): `cli._start_generator`, a lean start with no model, prompt or OpenCode 
 skips OpenCode's checks), the name, repo, spec, base, identity and branch checked as a code task's, the agent's
 flags refused by name (`cli.AGENT_FLAGS`: `--model`, `--test`, `--skill`, `--image`, `--setup`, `--copy`,
 `--sibling`, `--report`, `--card`, `--allow*`, a run's item; exit 2), `--candidates N` (default
-`cli.CANDIDATES`: 4 images, 3 clips, 2 videos; 1 to `CANDIDATES_MAX` 12; refused for an agent's role), the engine checked
+`cli.CANDIDATES`: 4 images, 3 clips, 2 videos; an online engine's `cli.ONLINE_N` 1, *Images*; 1 to `CANDIDATES_MAX` 12; refused for an agent's role), the engine checked
 (`_generator_why`, exit 3). The spec is the brief (`tasks/<task>/brief.md`); task.json has `via: generator`,
 `generator`, `n` and `model_label` `generator <kind> <engine>` and no `model`, `opencode_model`, `size` or `stack`,
 and the ownership keys every start writes (`cli._owner_keys`). Its runner (`runner.generate`, from `drive`) sets
@@ -6339,7 +6339,7 @@ shipped with a model (ComfyUI's custom nodes do).
 **How it works** (`workbench/images.py`, `cli.cmd_image`; shared with audio: `workbench/media.py`).
 - Keys: `command` or `url` (with `api`, `steps`, `workflow`), `ref_arg`, `model`, `label`, `notes`
   (shown to Claude: the licence goes there), `timeout` (1800 s), `unload`, `unload_body`, `key`,
-  `gpu`, `devices`, `beside`.
+  `gpu`, `devices`, `beside`, `online`.
 - A command engine (`_argv`, `media.fill`): `shlex.split`, `~` per token, then `{prompt}`, `{out}`,
   `{width}`, `{height}`, `{seed}` filled token by token in one pass, never through a shell (a prompt
   saying `{seed}` arrives as written; a whole float without its `.0`, #596); `--ref` images as
@@ -6356,6 +6356,24 @@ shipped with a model (ComfyUI's custom nodes do).
   `media.auth`) goes as a Bearer token to the engine's own server only. Errors quote the status and
   the body's first 300 characters (a 401/403 without a key says it wants one); a reply cut off is
   one line (`media.cut_off`, #925, #597).
+- **Online engines** (`media.online`; the owner, 2026-12-02: a paid service set up as an engine made
+  four candidates a call with no word of the cost, and took a local-only repo's brief and references
+  off the machine). An engine is online when its `online` is `true` (a command that calls a service:
+  "a service online"; a url: its host), or, with no `online` key, when it is a url engine on a public
+  address or domain: not this machine (`models._this_host`), not a private, loopback or tailnet
+  address (`ipaddress`'s `is_global`), not a bare name or one ending in `media.LAN_SUFFIXES`
+  (`.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.localdomain`, `.ts.net`), not a box the
+  tasks use (`media.boxes`) nor this GPU (`media.shares_gpu`); `"online": false` says the user's own
+  server at a public address is theirs. An online engine (all three kinds, and a generator role's
+  task): makes `cli.ONLINE_N` (1) candidate unless `--n` or `--candidates` asks for more; is refused,
+  exit 3, before it runs where a `local_only` mark covers the current directory or a reference
+  (`cli._kept_here`, `privacy.local_only_place`) or, for a task, its repo (`privacy.local_only`):
+  `image engine <name> is online (<host>): the brief and references would leave this machine, and
+  <key> is kept local (local_only): use an engine of the user's own (wb image --list), or ask the
+  user to lift it`; ends with `online: <host> made these, and wb spend doesn't count what it cost`
+  (`cli._online_said`; a task's start line says the same); and is marked in `--list`
+  (`media.online_mark`). No dialog: the engine is the user's own entry, and its cost is the
+  service's to report.
 - `unload` (+ `unload_body`) is POSTed when the batch ends, inside the lease, failed or not
   (`media.unload`; never called before #749, and a server kept 6-12 GB beside the next task). A
   comfyui entry defaults to `/free` with `{"unload_models": true, "free_memory": true}` (`_defaults`:
@@ -6597,9 +6615,8 @@ it, and no tool, service or model is named in code.
   never an agent (agents get no MCP servers and no keys, *The keyhole*); a cheaper model between Claude
   and the generator would only rewrite the brief, two bills for one result. One candidate at a time,
   more on the user's word; `wb spend` doesn't count them, so Claude says what the tool reported; a
-  `local_only` repo sends them nothing (references, frames) until the user lifts it. An engine of `wb
-  image|audio|video` pointed at a paid server (its `key`) gets no spend count or `local_only` check from
-  wb, so Claude applies the same rules to it.
+  `local_only` repo sends them nothing (references, frames) until the user lifts it. An engine of `wb image|audio|video` on a paid
+  service keeps the same rules by itself (*Images*: online engines).
 
 The ArtCraft apps have two community skill collections, both named there:
 `a-schaefers/artcraft-skills-lite` (a few KB each, one command per app, tested recipes, checks a model
@@ -10826,9 +10843,9 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 ### Other
 | Command | Flags | What it does |
 |---|---|---|
-| `wb image "<prompt>"` | `--n` (4), `--size WxH` (1024x1024), `--seed`, `--ref <img>…`, `--out DIR`, `--engine`, `--role ROLE` (a role's image generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Images*; refuses while the GPU is held (`--wait` queues), an engine off this GPU (`"gpu": false`, another host) runs beside tasks; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets images.json's `"default"` (*The default engines*). |
-| `wb audio "<text>"` | `--kind speech\|sfx\|music`, `--n` (3), `--seconds S` (the entry's `seconds`, else `audio.DEFAULT_SECONDS`: 5 sfx, 30 music, 10 otherwise), `--voice NAME` (the entry's first of `voices`), `--ref <clip>…`, `--lyrics FILE\|-`, `--seed`, `--engine`, `--role ROLE` (a role's audio generator, #1652), `--out DIR`, `--no-check`, `--list`, `--default NAME`, `--wait` | *Audio*; `--n` below 1 refused before any lease (exit 2, #592); a clip that isn't audio fails it; GPU as `wb image`; an option the engine lacks is refused. `--default NAME` (no text) sets audio.json's `"default_<its kind>"`; never the listener (*The default engines*). |
-| `wb video "<prompt>"` | `--n` (2), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
+| `wb image "<prompt>"` | `--n` (4; an online engine's 1), `--size WxH` (1024x1024), `--seed`, `--ref <img>…`, `--out DIR`, `--engine`, `--role ROLE` (a role's image generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Images*; refuses while the GPU is held (`--wait` queues), an engine off this GPU (`"gpu": false`, another host) runs beside tasks; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets images.json's `"default"` (*The default engines*). |
+| `wb audio "<text>"` | `--kind speech\|sfx\|music`, `--n` (3; an online engine's 1), `--seconds S` (the entry's `seconds`, else `audio.DEFAULT_SECONDS`: 5 sfx, 30 music, 10 otherwise), `--voice NAME` (the entry's first of `voices`), `--ref <clip>…`, `--lyrics FILE\|-`, `--seed`, `--engine`, `--role ROLE` (a role's audio generator, #1652), `--out DIR`, `--no-check`, `--list`, `--default NAME`, `--wait` | *Audio*; `--n` below 1 refused before any lease (exit 2, #592); a clip that isn't audio fails it; GPU as `wb image`; an option the engine lacks is refused. `--default NAME` (no text) sets audio.json's `"default_<its kind>"`; never the listener (*The default engines*). |
+| `wb video "<prompt>"` | `--n` (2; an online engine's 1), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
 | `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back]` | `listen <clip>… [--text]`, `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once), `token list`, `token revoke <name>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
 | `wb try` | `--model <id>` (a GPU model's fragment will do; an API id never matches one), `--queue` (accepted, a no-op: the sample queues behind the GPU's holders as any start does, #1251, #1322), `--force` (passed to wb start: the sample waits for a model whose server isn't up yet, else exit 3 with wb start's can't-run refusal, whose `--force` advice wb try once rejected as an unknown argument, #1297) | A sample trial (#112): `workbench/try/project/` copied to `~/.local/share/workbench/try/<n>` (not the state dir, hidden from the lane, #164), started as `try-<n>` on `workbench/try/spec.md`, `--size trivial --trial` (so the trivial role's model, an API one when the user put it there, #1016) and `--no-sign`, set up by `wb init --no-sign` (a locked key failed it or hung it on a prompt, #1226), its test `sys.executable` (#530); Claude's hidden check `workbench/try/check.py <worktree>`; a refusal removes the copy (#161). An API `--model`: exit 3, `<id> is an API model: wb try runs on GPU models only`, before the copy (#1014). A sample on the trivial role's API model (task.json `via`/`role`, #1016) says so in wb start's model line (#1322: its own line went). |
 | `wb chat reply --turn-answer` | `--text`, `--to <id>` (again for more), `--if-owed` (the OpenCode plugin's: only the `--to` messages its session still owes, `chat.owed`; none: `not owed: the session replied`, exit 0; a post says `sent to the web chat: <ids>`; without `--turn-answer` and `--to`, exit 1) | The mod's: a turn's own answer for a web message it didn't reply to (*The web chat listener*, #1352): an `auto` row, cut to `chat.TURN_ANSWER_MAX` 4,000 characters (`chat.turn_answer`). The OpenCode plugin's the same, with `--if-owed` (*The web chat on OpenCode*). |

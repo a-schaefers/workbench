@@ -722,6 +722,7 @@ def lines() -> list[str]:
         out.append(f"  {name} ({kind_of(e)}{'' if media.on_gpu(e) else ', CPU'}{', default' if name in marked else ''}): "
                    f"{str(e.get('label') or e.get('command') or e.get('url') or '')[:60]}"
                    f" · {'ready' if not why else why}"
+                   + media.online_mark(e)
                    + (" · a server: it holds its GPU memory while it runs"
                       + ("" if e.get("unload") else " (no unload URL)")
                       if e.get("url") and not e.get("command") and media.on_gpu(e) else "")

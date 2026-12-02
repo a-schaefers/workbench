@@ -107,6 +107,7 @@ def lines() -> list[str]:
         out.append(f"  {name}{' (default)' if name == marked else ''}{'' if media.on_gpu(e) else ' (off the GPU)'}: "
                    f"{str(e.get('label') or e.get('command') or e.get('url') or '')[:60]}"
                    f" · {'ready' if not why else why}"
+                   + media.online_mark(e)
                    + (f"\n    {e['notes']}" if e.get("notes") else
                       "\n    licence: not noted (check it, then put it in notes)"))
     return out

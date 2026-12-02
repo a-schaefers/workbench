@@ -55,8 +55,9 @@ the machine.
   cost when the tool tells you: `wb spend` doesn't count it.
 - A repo kept off API models (`local_only`: `wb start` refuses an API model for it) sends nothing
   to one either, references and frames included, until the user lifts it.
-- An engine of `wb image|audio|video` pointed at a paid server (its `key`) is the same: wb counts no
-  spend and checks no `local_only` for it, so you do.
+- An engine of `wb image|audio|video` on such a service is marked `online` in its `--list`, and
+  wb keeps these rules for it: one candidate unless `--n` asks, refused in a `local_only` repo, its
+  cost left for you to say.
 
 ## Skills for the ArtCraft apps
 

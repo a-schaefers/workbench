@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -117,6 +118,8 @@ def problem(e: dict, kinds: tuple[str, ...] = ()) -> str:
         return "voices must be a list of names"
     if "gpu" in e and not isinstance(e["gpu"], bool):
         return "gpu must be true or false"
+    if "online" in e and not isinstance(e["online"], bool):
+        return "online must be true or false"
     if "devices" in e and (isinstance(e["devices"], bool) or not isinstance(e["devices"], (str, int))
                            or not str(e["devices"]).strip()):
         return 'devices must name cards as CUDA_VISIBLE_DEVICES does ("1", "0,1" or a UUID)'
@@ -291,6 +294,48 @@ def on_gpu(e: dict) -> bool:
             return True
         return models._this_host(host) or shares_gpu(host)
     return True
+
+
+# a name that is the user's own network's, never a service's (a tailnet's too)
+LAN_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".ts.net")
+
+
+def online(e: dict) -> str:
+    """Where an engine sends the brief and its references when that is a service off the user's
+    machines and network (a hosted generator, most of them paid), else "". Its `online` says it
+    (true: the url's host, or "a service online" for a command that calls one; false: never, for
+    the user's own server at a public address), else a url engine on a public address or domain
+    that isn't a box the tasks use (`boxes`) or this machine's GPU (`shares_gpu`). The owner,
+    2026-12-02: a paid API set up as an engine spent with no word of it and took a local-only
+    repo's brief and references off the machine; wb now makes one candidate by default, refuses
+    it in a local-only repo and says it is online (cli._online)."""
+    if "online" in e:
+        if e["online"] is not True:
+            return ""
+        try:
+            return urlparse(str(e.get("url") or "")).hostname or "a service online"
+        except ValueError:
+            return "a service online"
+    if e.get("command") or not isinstance(e.get("url"), str):
+        return ""
+    try:
+        host = (urlparse(e["url"]).hostname or "").lower()
+    except ValueError:  # listed as not usable, never run (#748)
+        return ""
+    if not host or models._this_host(host, dns=False):
+        return ""
+    try:
+        if not ipaddress.ip_address(host).is_global:
+            return ""  # loopback, the LAN, a tailnet's 100.64/10
+    except ValueError:
+        if "." not in host or host.endswith(LAN_SUFFIXES):
+            return ""
+    return "" if boxes(e) or shares_gpu(host) else host
+
+
+def online_mark(e: dict) -> str:
+    """An online engine's mark in `wb image|audio|video --list`, or ""."""
+    return f" · online ({host}): the brief leaves this machine, one candidate unless asked" if (host := online(e)) else ""
 
 
 def shares_gpu(host: str | None) -> bool:
