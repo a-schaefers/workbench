@@ -30950,6 +30950,11 @@ class DiskRoom(Base):
         from workbench import runner
         self.start("t-full", "ok")
         wait_phase("t-full", {"review"})
+        # and its runner gone: it clears its pid before its last writes and holds its lock until
+        # it exits, so a runner.main() started in between found the lock held, said "another
+        # runner drives t-full; this one exits" and left the task in review (CI's check run
+        # 46972387302, 2026-12-02; 1 in 60 here with 12 copies at once)
+        self.assertEqual(wait_runners(10), [])
         task = store.Task("t-full")
         with mock.patch.object(sys, "argv", ["runner", "t-full"]), \
                 mock.patch.object(runner, "drive", side_effect=self.FULL):
