@@ -5782,6 +5782,12 @@ test('#1364 with #1287: a wb settings set a heredoc or quoted text only names is
 
 test('#1014: the roles reach the conversation: a block while delegating with an API role, and one row per change however made', { timeoutMs: 20_000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  // Each step must hold a poll. With `wb events` up one runs SAFETY_MS (30 s) after the last, on
+  // the first 1.5 s tick (POLL_MS) past it: up to 31.5 s apart. Steps of 31 s drifted 0.5 s a step
+  // against it, and the fake `wb events` is cut at the kit's 10 s of real time (its hook budget),
+  // which polls at once and moves the phase: on a slower runner that came a few steps earlier, and
+  // the video step held no poll (CI's check run 46972387302, 2026-12-02; 2 in 24 under load here)
+  const POLLED = 32_000
   const at = '/home/u/.config/workbench/routes.json'
   const files: Record<string, string> = {
     [at]: JSON.stringify({ v: 1, day_usd: 5, roles: { trivial: { via: 'api', api: 'deepseek/deepseek-flash', thinking: 'off' } } }),
@@ -5805,27 +5811,27 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
     'thinking off; writing GPU (the router picks). Day cap $5. ' +
     'Pick each task\'s role (--role) by what it is used for; a role marked [skills: …] gets the user\'s own skills, so pass it no --skill (#1652). Never pass --model for an API model or change a role without ' +
     'the user\'s yes (the mod asks them in a dialog); recommend only.')
-  await clock.advance(31_000)
+  await clock.advance(POLLED)
   const before = rows.length
   // a change between polls, however made (here a hand edit): one row, then nothing more
   files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: { trivial: { via: 'gpu', api: 'deepseek/deepseek-flash' } } })
-  await clock.advance(31_000)
+  await clock.advance(POLLED)
   const changed = rows.slice(before).filter(r => r.includes('The roles changed'))
   expect(changed).toEqual(['[workbench] The roles changed: significant GPU (the router picks); trivial GPU (the router picks), ' +
     'API kept: deepseek/deepseek-flash; writing GPU (the router picks). Day cap $5. ' +
     'Pick each task\'s role (--role) by what it is used for; a role marked [skills: …] gets the user\'s own skills, so pass it no --skill (#1652). Never pass --model for an API model or ' +
     'change a role without the user\'s yes (the mod asks them in a dialog); recommend only.'])
-  await clock.advance(31_000)
+  await clock.advance(POLLED)
   expect(rows.slice(before).filter(r => r.includes('roles'))).toHaveLength(1)   // once per change
   // the cap alone (2026-11-23 review: it was in no summary, so Claude kept the old cap)
   const capped = rows.length
   files[at] = JSON.stringify({ v: 1, day_usd: 10, roles: { trivial: { via: 'gpu', api: 'deepseek/deepseek-flash' } } })
-  await clock.advance(31_000)
-  await clock.advance(31_000)
+  await clock.advance(POLLED)
+  await clock.advance(POLLED)
   expect(rows.slice(capped).filter(r => r.includes('roles'))).toEqual([expect.stringContaining('writing GPU (the router ' +
     'picks). Day cap $10. Pick each task')])
   files[at] = '{"roles": '                                       // broken: said, never read as all GPU
-  await clock.advance(31_000)
+  await clock.advance(POLLED)
   expect(rows.at(-1)).toContain('The roles changed: routes.json can\'t be read (wb route says why)')
   // JSON that wb's normalize refuses reads the same (routesValid), never as ordinary roles
   // a role of the user's own reads (#1625); one without wb route add's shape is a typo, refused
@@ -5833,7 +5839,7 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
   // #1652: a role's handbook (writing's, which wb route add --like writing now writes) reads too
   files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: { tests: { via: 'gpu', custom: true, label: 'Tests', like: 'trivial', about: 'the test suite' },
     'docs-fr': { custom: true, label: 'French docs', about: 'translations', handbook: 'writing' } } })
-  await clock.advance(31_000)
+  await clock.advance(POLLED)
   expect(rows.at(-1)).toContain('tests (the user\'s own, "Tests", used for: the test suite) GPU (the router picks)')
   // #1652: no role has an API model, yet a fresh conversation's first block says the roles, as the
   // orchestrator picks this one by its Used for
@@ -5846,19 +5852,19 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
     { roles: { trivial: { handbook: 'music' } } },
     { roles: { find: { via: 'gpu', about: 'x' } } }, { roles: { constructor: { via: 'gpu' } } }]) {  // #1652: a card's Used for is its own
     files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: {} })
-    await clock.advance(31_000)
+    await clock.advance(POLLED)
     expect(rows.at(-1)).toContain('The roles changed: significant GPU (the router picks)')
     files[at] = JSON.stringify(bad)
-    await clock.advance(31_000)
+    await clock.advance(POLLED)
     expect([bad, rows.at(-1)]).toEqual([bad, expect.stringContaining('The roles changed: routes.json can\'t be read (wb route says why)')])
   }
   // a video engine is a role's generator as an image or audio one is (#1652, 2026-11-28): read, never unreadable
   files[at] = JSON.stringify({ v: 1, day_usd: 5, roles: { trivial: { via: 'gpu', generator: 'video:motion' } } })
-  await clock.advance(31_000)
+  await clock.advance(POLLED)
   expect(rows.at(-1)).toContain('trivial generator video motion (wb video --role trivial)')
   // the OpenCode path's driver pin, even one that isn't an id, reads as wb reads it: the roles (#1316)
   files[at] = JSON.stringify({ v: 1, day_usd: 7, roles: {}, driver: 'not an id' })
-  await clock.advance(31_000)
+  await clock.advance(POLLED)
   expect(rows.at(-1)).toContain('The roles changed: significant GPU (the router picks)')
 })
 
