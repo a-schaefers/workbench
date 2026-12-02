@@ -44714,6 +44714,22 @@ class ApiTasks(_ApiTask, _KeyholeTest):
         self.assertIsNone(self.models.catalog_doc(self.models.Model(**{**m.__dict__, "cloud": True})))
         self.assertIsNone(self.models.catalog_doc(self.models.discover()["ollama/mimo-v2.6:9b-q8_0"]))
 
+    def test_the_catalog_file_puts_every_compatibility_key_where_models_dev_says_it(self):
+        # CI's newest OpenCode (2.4.3, 2026-11-30) listed a Claude model's supportsEffortUpdates and
+        # supportsSystemUpdates, read from models.dev's api.<protocol>.capabilities, and the task's
+        # file, which carried only the three keys 2.4.1 knew, dropped them
+        m = self.models.hosted()[FLASH]
+        compat = {"reasoningField": "reasoning_content", "maxTokensField": "max_tokens",
+                  "mediaInput": "state", "supportsEffortUpdates": True, "supportsSystemUpdates": True}
+        caps = {**m.config.get("capabilities", {}), "freeform": ["lark"]}
+        doc = self.models.catalog_doc(self.models.Model(**{**m.__dict__, "config": {
+            **m.config, "compatibility": compat, "capabilities": caps}}))
+        [api] = doc[m.provider]["models"][m.name]["api"].values()
+        self.assertEqual(api["compatibility"], {"reasoning_field": "reasoning_content",
+                                                "max_tokens_field": "max_tokens", "media_input": "state"})
+        self.assertEqual(api["capabilities"], {"tools": {"freeform": ["lark"]},
+                                               "effort_updates": True, "system_updates": True})
+
     def test_an_error_reaches_events_redacted(self):
         # #1012's deferred half: the upstream's 401 echoes the key; the fake prints the body as
         # OpenCode does, and what the runner records of it says [key redacted]
