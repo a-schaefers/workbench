@@ -30,7 +30,8 @@ from urllib.parse import urlparse
 
 from . import (__version__, ask_mcp, audio, bench, cards, chat, context, driver, gitops, hardware, images, lane,
                lessons, media, models, ocplugin, optimize, patches, progress, results, router, routes, runs,
-               savings, scan, skills, stats, store, story, transcript, tuning, upstream, verify, videos, webpush)
+               savings, scan, skills, stats, store, story, studio, transcript, tuning, upstream, verify, videos,
+               webpush)
 from .watch import Watcher, wait_exit
 from . import runner
 from . import keyhole
@@ -7224,6 +7225,8 @@ def cmd_scout(a):
     print(f"  OpenCode's default: {cfg.get('model') or '(none)'}")
     for line in scout_api_lines():  # the roles and API models, when any (#1024)
         print(line)
+    for line in studio.scout_lines():  # pictures, sound and video tools, when a look or the page is there
+        print(line)
     print("\nreal results (wb stats)")
     print(results.table())
     print("\nnext: compare with what is newest and best for this hardware, recommend to the user, "
@@ -10484,7 +10487,8 @@ class _SettingWrite:
 def _setting_write(raw: list[str]) -> _SettingWrite | None:
     """The log of a Settings row's own command line (settings.key_for), or None for any other."""
     if not raw or raw[0] not in ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment",
-                                 "optimize", "model", "image", "audio", "video", "chat", "skill", "upstream"):  # settings.LOGGED: no import for the rest
+                                 "optimize", "model", "image", "audio", "video", "chat", "skill", "upstream",
+                                 "studio"):  # settings.LOGGED: no import for the rest
         return None
     from . import settings  # it imports this module
     hit = settings.key_for(raw)
@@ -10700,6 +10704,29 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("action", nargs="?", choices=["add", "drop"])
     s.add_argument("args", nargs="*", help="the note (add), or its numbers (drop)")
     s.set_defaults(f=cmd_notes)
+    s = sub.add_parser("studio", help="what the driver makes pictures, sound, video and 3D with: look and "
+                       "report (found.json), How you work, the paid limit, its notes, How it will choose, checks")
+    s.add_argument("--json", action="store_true", help="the look, the page, the notes and the asks line as JSON")
+    ss = s.add_subparsers(dest="studio_cmd")
+    x = ss.add_parser("page", help="print How you work and its version, or write it over that version")
+    x.add_argument("--set-file", metavar="F", help="write F's text (UTF-8, 8,000 bytes at most; - for stdin)")
+    x.add_argument("--base", metavar="VERSION", help="with --set-file: the version read ('' for not written); "
+                   "another one now is refused, exit 3")
+    x.add_argument("--allow-empty", action="store_true", help="with --set-file: let empty text empty the page")
+    x = ss.add_parser("limit", help="print or set the paid limit: ask before a paid request over USD")
+    x.add_argument("value", nargs="?", metavar="USD|off")
+    x = ss.add_parser("choose", help="replace How the driver will choose: up to 5 lines of 80 characters, "
+                      "each ending with its source tag")
+    x.add_argument("lines", nargs="+", metavar="LINE")
+    x = ss.add_parser("learn", help="add a note (a tool fact that changes a future choice), or drop one")
+    x.add_argument("text", nargs="?")
+    x.add_argument("--drop", metavar="ID|N", help="drop the note with this id, or number N in wb studio learned")
+    ss.add_parser("learned", help="the driver's notes, newest first")
+    x = ss.add_parser("check", help="what a model that can't see or hear can read of pictures, sounds and videos")
+    x.add_argument("files", nargs="+", metavar="FILE")
+    x.add_argument("--palette", metavar="FILE", help="count the colours outside this palette (a PNG, a .gpl, "
+                   "or one #rrggbb a line)")
+    s.set_defaults(f=studio.cmd_studio)
     s = sub.add_parser("image", help="generate images with a local image model, for Claude to "
                        "look at and choose from")
     s.add_argument("prompt", nargs="?")

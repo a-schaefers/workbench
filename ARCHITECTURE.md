@@ -6629,6 +6629,106 @@ large models, too big for the library). Claude finds what is installed (`flatpak
 and offers what's missing in one line (the lite repo's `install.sh`), never installing unasked
 (*Images*: setup is optional).
 
+## The studio
+
+What the driver makes pictures, sound, video and 3D with, said where the user can see it (the owner,
+2026-12-02: "There should be a way to ask AI to do things and it does things, in the best interest with
+and for the user, and it is described in the dashboard, no secret magic"). `workbench/studio.py`, `wb
+studio`. Three kinds of truth, three owners, and a precedence when they disagree: what the user says in
+the chat, then the project's recipe, then How you work, then the driver's notes, then creative.md's
+ladder (`story.py` `studio.precedence`).
+
+- **What the driver can use** is found, never written by hand: `wb studio` (`studio.look`) in the
+  driver's own shell, the environment that really runs the tools, writes `$WB_HOME/studio/found.json`.
+  Never from an agent's shell or the web server's children (`studio.may_write_found`: `WB_TASK`, or
+  `WB_ACTOR=web` from a terminal caller): the server's PATH is a setup-time copy and it holds no keys,
+  so what it found would be false; there the report prints `not saved` and nothing is written. The look
+  names no tool, service or model (the owner's stack grew nine connected servers and five apps in one
+  morning) and takes about half a second; a probe that fails is skipped (`studio.discover`):
+  - **Apps**, from the OS's own catalogue (`studio.apps`). Linux and WSL: desktop entries
+    (`desktop_dirs`: `$XDG_DATA_HOME/applications`, each `$XDG_DATA_DIRS/applications`, Flatpak's
+    exports `~/.local/share/flatpak/exports/share` and `/var/lib/flatpak/exports/share`, which a new
+    install adds to `XDG_DATA_DIRS` only in a new session; two levels deep; a desktop id seen first
+    wins), `Type=Application` only, `NoDisplay`/`Hidden` skipped, the unlocalized `Name`, grouped by
+    `Categories` (`CATEGORIES`, in order: `3DGraphics` 3d; `2DGraphics`, `RasterGraphics`,
+    `VectorGraphics`, `Photography`, `Graphics` pictures; `Audio`, `Music` sound; `Video`, `AudioVideo`
+    video). macOS: `*.app` in `/Applications` and `~/Applications` and one folder down, `Info.plist`
+    through plistlib, `LSApplicationCategoryType` (`MAC_CATEGORIES`: graphics-design and photography
+    pictures, video, music sound), `CFBundleDisplayName` or `CFBundleName`. An app in none of them joins
+    (group `other`) only when How you work names it, its name or its desktop id's (bundle's) last part as
+    a whole word.
+  - **Commands**: `ffmpeg`, `ffprobe` (video) and `magick` (pictures), the three the agents' lane already
+    names (`COMMANDS`, the only tool names in the module), and each word How you work puts in backticks
+    that looks like one (`NAMED`: a letter, then 1-39 of `[A-Za-z0-9._+-]`), through `shutil.which`; a
+    named one not found is an item with no `how` and `missing: true` ("named in How you work, not found
+    here"), unless it has a dot (`main.gpl` is a file) or pairs with an app.
+  - **Connected servers** (MCP), names only, never a command, env or header: Claude Code's
+    (`studio.claude_servers`: `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`, its top-level
+    `mcpServers`, its `projects[<cwd or the nearest ancestor>]`'s, and the project's `.mcp.json` found
+    walking up to the repo's root) and OpenCode's (`studio.opencode_servers`: `context.users_mcp_servers`,
+    2.x's `mcp.servers` over 1.x's `mcp`, one `"enabled": false` left out). A `url` one whose host is off
+    this machine and its network (not `localhost`, a LAN suffix, a dotless name or a non-global address:
+    `studio._remote`) is `online: true` with `files_to` its host. When both drivers have servers, a name
+    only one has carries `only_in`.
+  - **How-tos** (skills), names only (`studio.howto_names`): Claude Code's `skills/*/SKILL.md` under
+    `context.claude_home()`, OpenCode's (`context.opencode_skills`), the project's
+    (`context.PROJECT_SKILL_DIRS`, walking up to the repo's root). One that pairs with no tool is only
+    counted (`howtos_other`): listing every installed skill was cut.
+  - **wb's own** (`studio.engines`): each engine of `wb image|audio|video` (image pictures, audio sound,
+    video video; `how` `generator`; `online` and `files_to` from `media.online`, `paid` only when the
+    entry says it), and a generator role's engine no config lists any more (`missing`).
+  - **Pairing**: a server, how-to or named command joins an item's row when one name's tokens are all among
+    the other's (`studio.tokens`: lowercase, split on anything not a letter or digit, without `STOP`: ai,
+    mcp, server, app, studio, tool, pro, lite, cli, skill), an exact match first: `krita-mcp` joins Krita,
+    `godot` Godot Engine, `sound-design` nothing (its own row in `other`). A guessed pairing would be a
+    false fact, so never on a part of a word. Each item's `how` is sorted most direct first (`HOW_RANK`:
+    connected, command, howto, generator, app), and so are a group's rows.
+  - **`sees_images`**: Claude Code's driver true; an OpenCode driver's by its heartbeat's model
+    (`driver.session_row`, `models.takes_images`, None when nothing says); a terminal None. A text-only
+    driver that opens an image breaks its session.
+  - **`new`**: not in the last found.json (a first look marks none). **`recipes`**: `.workbench/recipe.md`
+    found walking up from the cwd (`studio.find_recipe`), with the paths earlier looks saw, newest 10
+    (`RECIPES_KEPT`). **`choose`**, How Claude will choose, is kept from the last look until `wb studio
+    choose` replaces it.
+- **How you work** (`$WB_STUDIO/how-you-work.md`) and **the paid limit** (`$WB_STUDIO/studio.json`) are the
+  user's: Settings writes, logged in settings-changes.jsonl through the one log writer (`settings.key_for`:
+  `studio.page` for `wb studio page --set-file …`, `studio.limit` for `wb studio limit <value>`; `current`
+  reads `studio.page_facts` and `studio.limit`), `by` whoever ran it. The page is UTF-8, at most `PAGE_MAX`
+  8,000 bytes, its version `sha256(bytes)[:12]` (`studio.version_of`, `""` for no file). A write names the
+  version it read (`--base`) and is refused with exit 3 when the page moved on (`studio.Clash`, under
+  `locks/studio.lock`): a check, so a phone draft and the driver never erase each other. Its log row says
+  line counts, never the text (`settings._page_logged`: `from`/`to` `"6 lines"`, `said` `How you work saved:
+  +3 −1 lines`, `version`; none when the version didn't move). The limit, `ask_paid_over_usd`, is dollars a
+  request or null (Off, the default: ask before any paid call); a write has no dialog, as every Settings
+  row's but a role's and the cap's (`settings.dry_run`). The driver changes either only on the user's
+  clear ask (the skill).
+- **The driver's notes** (`$WB_HOME/studio/notes.json`): tool facts that change a future choice, plus
+  `declined: <offer>, <date>` lines so an offer isn't made twice. At most `NOTES_MAX` 30 (the 31st drops the
+  oldest), `NOTE_CHARS` 200 each, one already there word for word kept as it was, each with an id
+  (`sha256(text + ts)[:6]`, never two alike) so a Drop from the phone can't remove the wrong line. Not
+  settings, not logged.
+- **What always asks**, one source in `story.py` (`asks.head`, `asks.paid` or `asks.paid.off`, `asks.gpu`,
+  `asks.change`, `asks.person`, `asks.never`; `asks.tail` and `asks.tail.off` for `wb studio`'s last line;
+  `$N` the live limit, `studio._fill_limit`, as a story field would need a value every renderer has):
+  `studio.asks_block(driver)` for the web view, `studio.asks_tail()` for the report; `studio.view_texts`
+  the view's opening line (`studio.intro`) and footer (`studio.precedence`).
+- **`wb studio check`** (`studio.check_line`): what a model that can't see or hear reads, one line a file.
+  An image: a PNG decoded here (`studio.decode_png`: zlib, every colour type, 1-16 bits, palette and
+  `tRNS`, Adam7, the five filters), any other through `magick <file>[0] png32:<tmp>`, else only its size
+  from the header (`images.kind`, a GIF's own); its size, alpha (the shares of clear and partly clear
+  pixels), its colours without the clear ones, and with `--palette` (a PNG's colours, a GIMP `.gpl`, a
+  JASC `.pal`, one `#rrggbb` or `r g b` a line: `studio.read_palette`) the colours and pixels outside it,
+  alpha aside; over `PIXELS_MAX` (4 megapixels) its colours aren't counted. A sound: length, rate and
+  channels (the wave module, else ffprobe), integrated loudness and true peak (`studio.true_peak`, ffmpeg's
+  `ebur128=peak=true`), peak and clipping (`audio.inspect`). A video: `videos.probe` (length, size, rate)
+  and whether it has an audio stream. A file missing or of none of these exits 1 after the rest.
+- **The weekly check**: `wb scout` has a Studio section (`studio.scout_lines`) only when found.json or the
+  page is there: the last look's counts and age, the page's lines and the limit, the `declined:` notes, and
+  the step (research better tools for what How you work says the user makes; at most 3 suggestions, retire
+  or try, each backed by the user's own use; nothing changed without their yes; never one declined again;
+  never a looser money limit). The weekly prompt (the mod's and the plugin's `SCOUT_NOTE`) says to act on
+  it too.
+
 ## Git, commits and projects
 
 - **How workbench reads git** (`gitops.git`): `-c color.ui=never` (and `color.diff|status|branch`),
@@ -7129,7 +7229,9 @@ default after 2.0 turned it on.
   the mod's `workbench` block and the plugin's `TASKS_NOTE`: `wb wait <name>` to follow a task, #1515);
   `firstrun.note` (`[workbench-firstrun] …`, what a fresh install's `/workbench` sends, a request
   given with it kept for after *First run*, which ends with `wb setup --done`: the mod's and the
-  plugin's `FIRSTRUN_NOTE`, #1574, #1606).
+  plugin's `FIRSTRUN_NOTE`, #1574, #1606); `studio.intro`, `studio.precedence` and `asks.*` (*The studio*:
+  what the driver always asks before, `$N` the live limit; read by studio.py, not in `PAGE`: the view
+  takes them from the settings payload).
 - **`scripts/gen_story.py`** writes `chat_static/src/story.ts` (`STORY_DRIVERS`, `STORY_TEXTS` for
   `PAGE`'s keys, `storyFill`, `storyText`; a plain script, loaded before app.js, built into
   `story.js` by `scripts/web.py`), `mod/hooks/story.ts` (`CLAUDE_CODE` and `OPENCODE`, `as const`
@@ -8121,11 +8223,14 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   driver's shell, the user's terminal): `key_for(argv) -> (key, value) | None`, `_argv`'s inverse
   (a read, a dry run, a flag no row's command takes, or a combined line such as `wb route
   significant api --api x` is None; `--api=x` reads as `--api x`;
-  an audio engine's row by the engine's kind, `_audio_kind`); `current(key)`, the row's value read
+  an audio engine's row by the engine's kind, `_audio_kind`; the studio's `studio.page`, How you work's
+  `wb studio page --set-file …` whatever its flags, and `studio.limit`, `wb studio limit <value>`, *The
+  studio*); `current(key)`, the row's value read
   in-process from the files its command writes (routes.json, coding.json, …, chat.json; never the
   rows' `wb route --json` children), before and after; wb's last stdout line while it runs
   (`cli._Said`, sys.stdout passed through); then, on exit 0, `logged(key, value, before, said)`:
-  `record` with `label_of(key)` (`LABELS`, `ROLE_LABELS`, the rows' own labels), the value after,
+  `record` with `label_of(key)` (`LABELS`, `ROLE_LABELS`, the rows' own labels), the value after (How you
+  work's through `_page_logged`: line counts and its version, never the text),
   `HELP`'s note for it, and `by` `actor()` (`store.caller_kind`: `agent`, `claude`, `opencode`; else
   `web` under `WB_ACTOR=web`, the web app's child, while Claude's own `WB_ACTOR=web` stays `claude`;
   else `terminal`). A refusal (a nonzero exit) or a no-op logs nothing. Before it only the web
@@ -10817,7 +10922,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb model price <exact id>` | `--input X`, `--output Y`, `--cache-read Z`, `--cache-write W`, `--clear` | An API model's own prices per M (models.json `cost`, *Estimates or your prices*, #1135): its figures are plain, no `≈`, from the model's next task; `--clear` the catalog's again. Needs `--input` and `--output`; a cache price left out is the catalog's ratio to input, printed (`models.own_cache`, #1155); refused for an id not in the catalog, a plan, a free model, one `models.catalog_doc` can't carry, prices all 0 (free, outside the cap); another action's flag refused. |
 | `wb model sizes <id> [trivial] [significant]` | | The sizes it's routed; another action's flag refused (#602); an API id refused: `sizes are for GPU models; API models run by role`. |
 | `wb route add <name> --label TEXT --used-for TEXT [--like trivial\|significant\|writing]` / `wb route remove <name>` (the user's own roles, #1625: *Roles*; Used for required; `--like` taken this release only, as #1652's mapping: writing pins writing's handbook, the others nothing) / `wb route <role> --used-for TEXT \| --skills auto\|mine\|NAME[,NAME] \| --skill-from PATH \| --generator image:ENGINE\|audio:ENGINE\|video:ENGINE\|none` (a role's Used for, Skills and generator, #1652: *Roles*) / `wb route [<role> gpu\|api\|<provider/model>] [<role> <choice>…]` (several roles, one change, #1024) / `wb route all gpu\|api\|both` (the Agents switch, `use`) / `wb route cap <usd>\|off` / `wb route busy wait\|api` (#1023) / `wb route <role> fallback <provider/model>\|gpu\|none` (#1196) / `wb route driver <provider/model>[#variant]\|session` (the OpenCode driver's pin, #1316: *The driver*; alone, it shows the pin, `--json` `{driver, runs?, why?}`, #1530; an API id from a model's call takes the dialog's yes; one OpenCode can't route exits 3) | `--gpu ID\|auto`, `--api ID`, `--thinking on\|off`, `--thinking-review on\|off` (the self-review alone thinks on API, #1059), `--day-usd N`, `--order NAME[,NAME]` (an OpenRouter role's backends, `privacy.parse_order`, #1021; without them the dialog says `via OpenRouter to its choice of backend`, #1322), `--json` (show: the roles, `busy`, `summary`, each API model's `api_status`, `spend_today`, `providers`, `catalog_error` (`models.hosted_error`, `""` when the last read worked, #1342); with `--dry-run`: `{change, gate, approval}`), `--dry-run` (the change line, nothing written, no approval needed), `--start ARGS` (with `--dry-run`: the dialog line for `wb start ARGS` on an API `--model`, the mod's; exit 3 with `API_NOT_YET` while `cli.API_RUNS` is off) | *Roles*. No role: shows them. A change prints `changed: <line>` (`unchanged: <summary>` for none); exit 3 for an API id not in the catalog, a GPU id, one with no key wb can hold, `api` with none kept, the first API role with no cap, an API fallback with no cap or one `routes._fallback_check` refuses, and under Claude Code a gated change the mod's dialog didn't approve (`route-ok.json`). A GPU pin, a `gpu` fallback and `none` need no dialog. |
-| `wb scout` | `--done [--notes "…"]` (`--notes` alone refused, #602), `--due` (7 days), `--if-due` (#1334: when `cli.scout_offer_due`, `done_at` 7 days old and no `offered_at` since it fell due, prints `cli.SCOUT_OFFER` and writes `offered_at`, under `locks/scout.lock`; else `not due`, exit 1), `--watch "…"`, `--unwatch N` (1-based) | The weekly facts: `cli.gpu_line`, `cli.ollama_line`, `cli.server_lines` (`models.SERVER_COMMANDS`, `models.SERVER_PORTS`, `NEEDS_KEY`, `models.WSL_NAT`, `models.server_key`), `audio.coverage`, `cli.image_server_lines`; the API section (`cli.scout_api_lines`: roles, API records, spend, a count per provider, #1024). |
+| `wb scout` | `--done [--notes "…"]` (`--notes` alone refused, #602), `--due` (7 days), `--if-due` (#1334: when `cli.scout_offer_due`, `done_at` 7 days old and no `offered_at` since it fell due, prints `cli.SCOUT_OFFER` and writes `offered_at`, under `locks/scout.lock`; else `not due`, exit 1), `--watch "…"`, `--unwatch N` (1-based) | The weekly facts: `cli.gpu_line`, `cli.ollama_line`, `cli.server_lines` (`models.SERVER_COMMANDS`, `models.SERVER_PORTS`, `NEEDS_KEY`, `models.WSL_NAT`, `models.server_key`), `audio.coverage`, `cli.image_server_lines`; the API section (`cli.scout_api_lines`: roles, API records, spend, a count per provider, #1024); the Studio section (`studio.scout_lines`, only with found.json or How you work: *The studio*). |
 | `wb skill list \| show <n> \| scan <n\|path>` | | The library, a skill's history, the scan. |
 | `wb skill add <n> --from <src> -m "…"` | `--source "<origin>, <license>"`, `--lesson ID…`, `--reviewed RULE…` (never `scan.UNREVIEWABLE`) | Check, scan, copy, commit. |
 | `wb skill patch <n> --old … --new … -m "…"` | `--old-file`, `--new-file`, `--lesson` | An exact, unique replacement, then as add. |
@@ -10828,6 +10933,12 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb skill hand\|take <task> <n…>` | | From the task's next run. |
 | `wb lessons` / `wb lessons close <id…> -m "…"` | `--task`, `--all` | Open lessons, recurring first (12 unless `--all`). |
 | `wb notes` / `add "…"` / `drop N…` | | `notes.md`: at most 20 `- ` lines of 300 characters. |
+| `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asks}`) | *The studio*: looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` and the page (or `How you work: not written`), `Claude's notes (N):` and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, and `studio.asks_tail()`. |
+| `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`), or `How you work unchanged`. A Settings write (`studio.page`). |
+| `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; above $0, at most `LIMIT_MAX` $100,000, else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |
+| `wb studio choose "<line>"…` | | Replaces found.json's `choose` and `choose_ts`: at most 5 lines of 80 characters, each ending with `(your page)`, `(your limit)`, `(found)`, `(note <id\|N>)`, `(recipe)` or `(default)`, else exit 2; no found.json yet, exit 1. |
+| `wb studio learn "<text>"` / `wb studio learn --drop <id\|N>` / `wb studio learned` | | The driver's notes (`studio.learn`, `drop`: by id, or N in `learned`'s order, 1 the newest; refusals exit 2); `learned` prints them all, newest first. Not settings. |
+| `wb studio check FILE…` | `--palette FILE` | One line a file (`studio.check_line`): an image's size, alpha, colours and colours off the palette; a sound's length, rate, channels, LUFS, true peak, peak, clipping; a video's length, size, fps, audio. Exit 1 when one is missing or unread. |
 | `wb bench add <task>` | `--step N` (the last), `--hidden PATH…`, `--check CMD`, `--name CASE` | *Bench*. Refuses what no replay could pass (no test or hidden checks, ones the base passes or its commit fails). |
 | `wb bench rm <case…>` | | `bench.remove`; rows stay; refused for an unknown case or while a run goes (#740). |
 | `wb bench list` / `wb bench report` / `wb bench stop` | `report`: `--run ID`, `--label TEXT` | Cases; per label and model results (`local tok`; with an API replay shown `agent tok` and `paid` as `wb stats`', from runs.jsonl's `paid`, #1022; `bench.use_lines`); stop the driver. |
@@ -10884,8 +10995,9 @@ $WB_HOME (~/.local/state/workbench)
   archive/<task>/                a task closed and untouched for ARCHIVE_DAYS (30), moved by gc
   coding.json                    {mode: only|ask|decide, ts}; none: decide
   settings-changes.jsonl  .lock  a Settings change that went through (settings.record, from cli.main's one log writer for every caller, #1355; the web app's since #1280, wb settings set's since #1287):
-                                 {ts, key, label, from, to, said, help?, by: "web"|"claude"|"opencode"|"agent"|"terminal"}; `help` the note asking Claude to
-                                 offer to set it up (settings.HELP); the mod tells Claude of the web's (#1283)
+                                 {ts, key, label, from, to, said, help?, version?, by: "web"|"claude"|"opencode"|"agent"|"terminal"}; `help` the note asking Claude to
+                                 offer to set it up (settings.HELP); `version` How you work's after a `studio.page` write, whose from and to are
+                                 line counts ("6 lines", null for not written), never the text; the mod tells Claude of the web's (#1283)
   experiments.json  .lock        wb experiment: {<name>: "on"|"off"}; probe's old levels adaptable|moderate|aggressive, or true: on; else off
   probe-languages.json           {probe (real path), version, languages, at} from `probe search --help`; re-read when path or version differs (context.probe_languages)
   progress.json                  progress checks' opt-in: {on, after?, ts}; none: off
@@ -10907,6 +11019,14 @@ $WB_HOME (~/.local/state/workbench)
   stats.json  stats.lock         the Stats' settings (the web app's)
   lessons.jsonl                  what each task taught, open until written into a skill or closed
   notes.md  notes.lock           wb notes
+  studio/found.json              what the driver can use (*The studio*), written only by wb studio from the driver's shell: {"v": 1, ts,
+                                 who: "Claude"|"OpenCode"|"you", where: "terminal", cwd, sees_images: true|false|null,
+                                 counts: {apps, connected, commands, generators, howtos}, items: [{name, group: "pictures"|"3d"|"sound"|
+                                 "video"|"other", how: ["connected"|"command"|"howto"|"generator"|"app"…], online?, paid?, files_to?,
+                                 only_in?: "Claude Code"|"OpenCode", missing?, new}], howtos_other, recipes: [{path, seen}] (newest 10),
+                                 choose: [≤5 lines of ≤80, each ending with its source tag], choose_ts}
+  studio/notes.json              the driver's notes: {"v": 1, notes: [{id (6 hex), ts, text (≤200)}]}, oldest first, at most 30;
+                                 lock: locks/studio.lock (the page's write and found.json's too)
   tuning.json                    optional pins ({"fresh_at": 0.6})
   speed.json  speed.lock         each model's measured write and read speeds
   speed-api.json  speed-api.lock each API model's write speeds and times to first token (the account's, #1017)
@@ -11085,6 +11205,9 @@ $WB_HOME (~/.local/state/workbench)
                                  (wb chat token; *Other agents*, #1042; revoked: the newest 200, so a revoked token is told so, #1138)
   savings.json ($WB_SAVINGS)     {"kwh_price": N} (wb spend --price; off removes it; other keys kept)
   AGENTS.md ($WB_AGENTS_MD)      the user's own file for agents, every project's (*What the agent knows*, #1061); wb only reads it
+  studio/ ($WB_STUDIO)           the studio's (*The studio*): how-you-work.md (How you work, UTF-8, ≤8,000 bytes, its version
+                                 sha256[:12]; written by wb studio page --set-file over --base), studio.json {"ask_paid_over_usd": null|N}
+                                 (the paid limit, wb studio limit; null: Off). Both Settings writes, logged; kept from agents (context.private_paths)
   flows/*.json ($WB_FLOWS)       the user's deep-workflow flows, before the shipped agent/flows/ (*Deep workflows*, #1278); wb writes one only at wb flow
                                  import or copy (a copy's `from`: the shipped file's git blob sha, #1295), and reset moves it to <name>.json.bak (.bak.2, … when taken, #1520)
   roles/*.md ($WB_ROLES)         the user's role cards, before the shipped agent/roles/; roles/schemas/*.json, before agent/schemas/ (#1278); wb card
@@ -11156,7 +11279,7 @@ fixed in task.json at `wb start` (*The user's MCP servers stay out*).
 
 **Store primitives** (`workbench/store.py`). `home()` is `$WB_HOME`, else `~/.local/state/workbench`. `PATH_VARS`
 (`WB_HOME`, `WB_MODELS`, `WB_SKILLS`, `WB_IMAGES`, `WB_AUDIO`, `WB_VIDEOS`, `WB_COMMANDS`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG`,
-`WB_OPENCODE_CONFIG`, `WB_SAVINGS`, `WB_GPU_DIR`, `WB_SOURCE`, `WB_ROUTES`, `WB_AGENTS_MD`, `WB_FLOWS`, `WB_ROLES`, and the user's `OPENCODE_CONFIG`, `CLAUDE_CONFIG_DIR`,
+`WB_OPENCODE_CONFIG`, `WB_SAVINGS`, `WB_GPU_DIR`, `WB_SOURCE`, `WB_ROUTES`, `WB_AGENTS_MD`, `WB_FLOWS`, `WB_ROLES`, `WB_STUDIO`, and the user's `OPENCODE_CONFIG`, `CLAUDE_CONFIG_DIR`,
 `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`) take `~` and relative paths: `absolute_env()`, first in
 `cli.main` and the runner, makes them absolute against wb's cwd (not resolved), so every child sees one place (a
 relative one had wb and the runner, which runs from the package dir, disagree: the 2026-11-16 audit, #328, #650); the
@@ -11732,6 +11855,14 @@ skill blocks Claude Code's with OpenCode's in the module,
 `tests/fixtures/story/fill.json` through Python's `fill` and, with node, the page's `storyFill`, every key rendered for
 each driver it is said for (no "Claude" on OpenCode's), unknown keys and fields raising, the notice rows' bytes, every key
 read somewhere, the HTML's `data-story` text being `any`'s, no string of four words in hand-written `kernel/src`);
+`test_studio.py` (*The studio*, its own `WB_HOME`, `WB_STUDIO`, XDG data directory, `CLAUDE_CONFIG_DIR` and PATH: desktop
+entries grouped by category, hidden and unnamed ones left out; a connected server joining its app's row by name, a
+remote one's host, none online on localhost or the LAN, never a command or header in found.json; the page's named
+commands, a missing one; how-tos joined or counted; `new`; `choose` and the recipes kept across looks; found.json never
+from an agent's shell or the web's child; macOS bundles by Info.plist; the page's exit 3, its log rows in line counts
+by who wrote it, its empty and size refusals; the limit's rows and the asks line; notes' cap, ids and drops; `choose`'s
+tags; PNGs built here through every filter, palette and `tRNS`, 16-bit gray and Adam7, with a palette; a WAV with no
+ffmpeg; scout's Studio section; the weekly prompt's clause in both hosts);
 `test_chat_driver.py` (*The driver's state line*: none named by the last driver that wrote, idle and working where it runs,
 waiting beating working and naming the claim's prompt until settled, another session's open notice never the listener's wait (#1481), the claim's own `waiting`
 for each kind with the grant only for a permission and never for `any`, odd facts ignored, the snapshot's `driver` and
@@ -12238,6 +12369,18 @@ doc needs its own `!/` line).
 
 ## Couplings: change one, change the other
 
+- **The studio** (`workbench/studio.py`, *The studio*): **found.json's keys** (`studio.discover`: `who`,
+  `counts`, `items[{name, group, how, online, paid, files_to, only_in, missing, new}]`, `howtos_other`,
+  `recipes`, `choose`, `choose_ts`) → the web app's Studio view and settings.py's `studio` group, which
+  draw it without deciding anything, and *Files and formats*; **a group or a how** (`GROUPS`,
+  `HOW_RANK`) → the view's names for them. **What always asks** (`story.py` `asks.*`) → `wb studio`'s
+  last line, the view (`studio.asks_block`) and the skill's copies (SKILL.md, reference/creative.md);
+  **the consult triggers** there → the skill's consult rule. **The page's and the limit's commands**
+  (`wb studio page --set-file … --base …`, `wb studio limit`) → `settings.key_for`, `current` and
+  `_page_logged` (the log's line counts), `cli._setting_write`'s first words, and the Settings rows that
+  write through them; **exit 3, the clash** → the web app's 409 and the skill's re-read. **`CHOOSE_TAG`'s
+  tags** → the skill's `--choose` lines and the view's source marks. **The weekly prompt's Studio
+  clause** → both copies, the mod's and the plugin's `SCOUT_NOTE`, word for word.
 - **The README's bold opening line and the sentence after it** → the GitHub repository's About description, word for word, the Markdown (bold, backticks) aside (the owner, 2026-11-24, on #1357: keep the two in sync while iterating). `tests/test_docs.py` pins the README side; the About side is set by hand (`gh repo edit --description`).
 - **What a scheduled fire lets headless Claude use** (`schedule.TOOLS`, `ALLOWED`, `DENIED`, the permission mode) and `schedule.PROMPT`'s section names → driving.md's *Headless: a scheduled run* (a spec on stdin, `wb wait --backlog <batch>` loops with no `--timeout`, inside `schedule.BASH_TIMEOUT_MS` (the whole `FIRE_HOURS`, #1622), done at its `no open tasks` or `nothing left running` exit, `cli._batch_left`, #1613, held tasks included, #1622), and `tests.test_workbench.ScheduledRuns`. The fire's batch name (`<name>-YYYY-MM-DD[-N]`, `schedule.batch_name`, N up to `SAME_DAY` 99) → `schedule.NAME_RE`'s 34 against `store.NAME_RE`'s 48 (#1204).
 - **`launchd/workbench.chat.plist`, in a release** → the release before's sha256 into `cli.SHIPPED_PLISTS`, or `wb setup` keeps a copy of it as the user's (#1406).

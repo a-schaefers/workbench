@@ -64,7 +64,12 @@ DRIVERS: dict[str, dict[str, str]] = {
 # fresh install's /workbench sends after the procedure, both hosts' word for word: the mod's
 # FIRSTRUN_NOTE, #1190, and the OpenCode plugin's, which sent nothing, #1574, 2026-11-26; with a
 # request too, which it keeps for after First run, #1606, 2026-11-27; SKILL.md's *First task*
-# reads its `[workbench-firstrun]` tag by name).
+# reads its `[workbench-firstrun]` tag by name). `studio.*` and `asks.*`: the studio's (`wb studio`,
+# studio.py): the Studio view's opening line and precedence footer, and what the driver always asks
+# before, said once for the view (studio.asks_block), `wb studio`'s last line (`asks.tail`, Off's
+# `asks.tail.off`) and, through PR C, the skill. `$N` is the user's paid limit, filled live
+# (studio._fill_limit): a story field would need a value every renderer has (the UX panel's
+# spec, 2026-12-02).
 TEXTS: dict[str, str] = {
     "purpose": "Message {who} from anywhere: most work can run from here. A prompt {who} raises waits in "
                "its terminal (`ssh` + `tmux`); run {who} with permissions granted to skip those. "
@@ -114,6 +119,21 @@ TEXTS: dict[str, str] = {
                   "more so when they run you with permissions granted (`{grant}`). The settings live in the web "
                   "app's Settings (the link on the pane's modeline), the source of truth: what they say is what "
                   "wb runs by, and you never undo a change the user made there.",
+    "studio.intro": "Pictures, sound, video and 3D, made by {who} with the tools on this computer and the "
+                    "services you choose.",
+    "studio.precedence": "When these disagree: what you say in the chat wins, then the project's recipe, then "
+                         "How you work, then {who}'s notes.",
+    "asks.head": "{Who} asks you first before:",
+    "asks.paid": "Paying over $N for one request, or paying a service you didn't name",
+    "asks.paid.off": "Any paid call",
+    "asks.gpu": "Keeping the graphics card busy over 10 minutes",
+    "asks.change": "Overwriting, deleting or publishing anything",
+    "asks.person": "Using a real person's face or voice",
+    "asks.never": "It never touches your originals, installs a tool, or edits How you work unless you ask.",
+    "asks.tail": "Asks before: paid over $N (or a service you didn't name) · graphics card over 10 min · "
+                 "overwrite, delete, publish · a real person's face or voice",
+    "asks.tail.off": "Asks before: any paid call · graphics card over 10 min · overwrite, delete, publish · "
+                     "a real person's face or voice",
     "skill.prompts": "Your prompts ({prompts}) are answered only in the terminal, never in the chat: the terminal "
                      "is where work gets done, the chat is for a message in a pinch. While one waits, the chat "
                      "shows one line at the top within seconds, \"{Who} is waiting for you in the terminal\" and "

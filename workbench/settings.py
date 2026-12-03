@@ -188,7 +188,9 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
           "splash": "Opening animation", "probe": "Agent code navigation",
-          "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post"}
+          "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
+          # the studio's two settings (studio.py): the user's page and the paid limit
+          "studio.page": "How you work", "studio.limit": "Ask before paid media over"}
 ROLE_LABELS = {"role": "{}", "gpu": "{} GPU model", "api": "{} API model", "think": "{} thinking",
                "review": "{} self-review thinking"}
 # a role's Used for, Skills and skill upload rows (#1652): read and written apart from ROLE_LABELS'
@@ -1135,7 +1137,8 @@ def record(before: dict, key: str, value, done: dict, by: str) -> dict | None:
     # `from`, drawn "Optimize: started", never "off → start" (the web app's review, 2026-11-26)
     was = None if before.get("kind") == "action" else before.get("value")
     entry = {"ts": store.now(), "key": key, "label": before.get("label") or key, "from": was,
-             "to": value, "said": done["said"], **({"help": done["help"]} if done.get("help") else {}), "by": by}
+             "to": value, "said": done["said"], **({"help": done["help"]} if done.get("help") else {}),
+             **({"version": done["version"]} if done.get("version") else {}), "by": by}
     store.append_jsonl(chat.changes_path(), entry)
     store.write_json(chat.chat_dir() / REV, {k: entry[k] for k in ("ts", "key", "label", "to", "by")})
     return entry
@@ -1152,7 +1155,9 @@ ROUTE_FLAGS = {"--gpu": "gpu", "--api": "api", "--thinking": "think", "--thinkin
 DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "skills", "--skill-from": "skillup",
                   "--generator": "gen"}
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
-          "image", "audio", "video", "chat", "skill", "upstream")  # the commands key_for reads: cli.main imports this module only for them
+          "image", "audio", "video", "chat", "skill", "upstream", "studio")  # the commands key_for reads: cli.main imports this module only for them
+# the studio's settings (studio.py): How you work, written whole with its flags, and the paid limit
+STUDIO_PAGE, STUDIO_LIMIT = "studio.page", "studio.limit"
 
 
 def key_for(argv: list[str]) -> tuple[str, str] | None:
@@ -1163,6 +1168,12 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         if x.startswith("--") and "=" in x:
             a[i:i + 1] = x.split("=", 1)
             break
+    # How you work's write is its flags (`wb studio page --set-file F --base V`): its value is the
+    # page, which the log never holds (logged() says its line counts and version instead)
+    if a[:2] == ["studio", "page"] and "--set-file" in a:
+        return STUDIO_PAGE, "edit"
+    if len(a) == 3 and a[:2] == ["studio", "limit"] and not a[2].startswith("-"):
+        return STUDIO_LIMIT, a[2]
     if a[:2] == ["route", "add"] and len(a) > 2 and "--dry-run" not in a and "--json" not in a:
         return "add-role", a[2]  # Add a role's form (#1625): its flags are its fields
     # a role's Used for, Skills and upload (#1652): `wb route <role> --used-for|--skills|--skill-from X`
@@ -1228,6 +1239,9 @@ def current(key: str):
     each write); None for none, an action, or a file that can't be read."""
     head, _, rest = key.partition("-")
     try:
+        if key in (STUDIO_PAGE, STUDIO_LIMIT):
+            from . import studio
+            return studio.page_facts() if key == STUDIO_PAGE else studio.limit()
         if key == "add-role":  # the user's own roles as they stand (#1625): an add moves it
             # the user's own (a deep workflow's with a model of its own isn't one, #1652)
             return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
@@ -1296,13 +1310,29 @@ def actor() -> str:
 def logged(key: str, value: str, before, said: str, by: str | None = None) -> dict | None:
     """Log a write that went through (cli.main's): record() with the row's value ``before`` and
     after it, wb's last line ``said`` and the note HELP gives for it; None for a no-op."""
-    kind = "action" if key == "optimize" else "number" if key == "cap" else "choice"
+    if key == STUDIO_PAGE:
+        return _page_logged(before, said, by)
+    kind = "action" if key == "optimize" else "number" if key in ("cap", STUDIO_LIMIT) else "choice"
     after = current(key)
     to = value if kind == "action" or after is None else after
     said = said or "done"
     done = {"said": said, **({"help": h} if key in HELP and (h := HELP[key](value, said)) else {})}
     return record({"key": key, "label": label_of(key), "kind": kind, "value": before}, key, to, done,
                   by or actor())
+
+
+def _page_logged(before: dict | None, said: str, by: str | None) -> dict | None:
+    """How you work's write, logged in words: `from` and `to` its line counts ("6 lines", None
+    for not written), `said` wb's "+3 −1 lines", `version` the new one to check against; never
+    the text. None when the version didn't move (the same text saved again)."""
+    from . import studio
+    after = current(STUDIO_PAGE)
+    if (before or {}).get("version") == (after or {}).get("version"):
+        return None
+    words = lambda f: studio.lines_word(f["lines"]) if f else None  # noqa: E731
+    done = {"said": said or "done", **({"version": after["version"]} if after else {})}
+    return record({"key": STUDIO_PAGE, "label": label_of(STUDIO_PAGE), "kind": "page", "value": words(before)},
+                  STUDIO_PAGE, words(after), done, by or actor())
 
 
 # Who changed a setting, as the page shows it (#1355, "A Settings change made while Claude is

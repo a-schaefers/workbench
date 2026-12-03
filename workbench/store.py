@@ -99,6 +99,9 @@ PATH_VARS = ("WB_HOME", "WB_MODELS", "WB_SKILLS", "WB_IMAGES", "WB_AUDIO", "WB_V
              "WB_ROUTES", "WB_AGENTS_MD",
              # deep workflows' flows and role cards (#1278): a run's driver starts items elsewhere
              "WB_FLOWS", "WB_ROLES",
+             # the user's studio folder (How you work, the paid limit): read by the web app's
+             # server and the driver's shell alike, started from different directories
+             "WB_STUDIO",
              # where OpenCode's global config (and, XDG_DATA_HOME, its sessions) are: relative,
              # wb start found the model and the runner, which runs elsewhere, didn't (#650)
              "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME")

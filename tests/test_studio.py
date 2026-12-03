@@ -1,0 +1,478 @@
+"""The studio (`wb studio`, workbench/studio.py): what the driver finds it can use for pictures,
+sound and video, found generically in its own shell (desktop entries, bundles, the drivers'
+connected servers and how-tos, wb's engines), the user's page and paid limit (Settings writes,
+logged), the driver's notes, How it will choose, and the checks a text-only model reads. Each test
+runs in its own WB_HOME and WB_STUDIO, with a made-up XDG data directory, Claude Code and OpenCode
+configs and PNGs written here with zlib."""
+import io
+import itertools
+import json
+import os
+import plistlib
+import struct
+import wave
+import zlib
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from workbench import cli, context, settings, store, story, studio
+from tests import test_workbench as tw  # the module: its test classes would run here too
+
+
+def chunk(typ: bytes, body: bytes) -> bytes:
+    return struct.pack(">I", len(body)) + typ + body + struct.pack(">I", zlib.crc32(typ + body) & 0xFFFFFFFF)
+
+
+def paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    return a if pa <= pb and pa <= pc else b if pb <= pc else c
+
+
+def filtered(rows: list[bytes], bpp: int, filters=(0,)) -> bytes:
+    """Scanlines with PNG's filters applied, each row's type taken in turn from ``filters``."""
+    out, prev = bytearray(), bytes(len(rows[0]) if rows else 0)
+    for y, row in enumerate(rows):
+        ft = filters[y % len(filters)]
+        line = bytearray()
+        for i, x in enumerate(row):
+            a = row[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            pred = (0, a, b, (a + b) >> 1, paeth(a, b, c))[ft]
+            line.append((x - pred) & 255)
+        out += bytes([ft]) + line
+        prev = row
+    return bytes(out)
+
+
+def png(w: int, h: int, ctype: int, depth: int, data: bytes, plte: bytes = b"", trns: bytes | None = None,
+        interlace: int = 0) -> bytes:
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, depth, ctype, 0, 0, interlace))
+            + (chunk(b"PLTE", plte) if plte else b"") + (chunk(b"tRNS", trns) if trns is not None else b"")
+            + chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b""))
+
+
+def rgba_png(pixels: list[list[tuple]], filters=(0,)) -> bytes:
+    """An 8-bit RGBA PNG of ``pixels`` (rows of (r, g, b, a))."""
+    rows = [bytes(v for px in row for v in px) for row in pixels]
+    return png(len(pixels[0]), len(pixels), 6, 8, filtered(rows, 4, filters))
+
+
+class Studio(tw.Base):
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.tmp.name)
+        self.data = tmp / "xdg-data"
+        self.apps_dir = self.data / "applications"
+        self.apps_dir.mkdir(parents=True)
+        self.claude = tmp / "claude-config"
+        self.claude.mkdir()
+        self.project = tmp / "game"
+        (self.project / ".git").mkdir(parents=True)
+        self.bin = tmp / "bin"
+        self.bin.mkdir()
+        os.environ.update(XDG_DATA_HOME=str(self.data), XDG_DATA_DIRS=str(tmp / "no-system-data"),
+                          XDG_CONFIG_HOME=str(tmp / "xdg-config"), CLAUDE_CONFIG_DIR=str(self.claude),
+                          PATH=str(self.bin))
+        for name, cats, more in (("Krita", "Qt;KDE;Graphics;2DGraphics;RasterGraphics;", ""),
+                                 ("Blender", "Graphics;3DGraphics;", ""),
+                                 ("Audacity", "AudioVideo;Audio;AudioVideoEditing;", ""),
+                                 ("Kdenlive", "Qt;KDE;AudioVideo;AudioVideoEditing;", ""),
+                                 ("Hidden Painter", "Graphics;", "NoDisplay=true\n"),
+                                 ("Text Editor", "Utility;TextEditor;", ""),
+                                 ("Godot Engine", "Development;IDE;", "")):
+            fid = "org.godotengine.Godot" if name.startswith("Godot") else name.replace(" ", "")
+            self.desktop(fid, name, cats, more)
+        # the look reads the made-up directories, whatever this machine is (its system Flatpak's too)
+        mine = lambda: [d for d in studio.desktop_dirs() if d.is_relative_to(tmp)]  # noqa: E731
+        apps = mock.patch.object(studio, "apps", lambda text="": studio.desktop_apps(mine(), text))
+        apps.start()
+        self.addCleanup(apps.stop)
+
+    def desktop(self, fid: str, name: str, cats: str, more: str = "") -> None:
+        (self.apps_dir / f"{fid}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName={name}\nName[de]=Anders\nExec={fid.lower()}\n"
+            f"Categories={cats}\n{more}[Desktop Action new]\nName=New window\n")
+
+    def exe(self, name: str) -> None:
+        f = self.bin / name
+        f.write_text("#!/bin/sh\nexit 0\n")
+        f.chmod(0o755)
+
+    def wb(self, *argv) -> tuple[int, str, str]:
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(list(argv))
+            except SystemExit as e:
+                code = e.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    def changes(self) -> list[dict]:
+        rows, _ = store.read_jsonl(store.home() / "settings-changes.jsonl")
+        return rows
+
+    def look(self, page_text: str = "") -> dict:
+        return studio.discover(self.project, page_text, studio.read_found())
+
+    # --- found ---------------------------------------------------------------------------------
+
+    def test_a_look_groups_apps_by_their_categories_and_skips_hidden_and_unnamed_ones(self):
+        doc = self.look()
+        got = {it["name"]: it["group"] for it in doc["items"] if "app" in it["how"]}
+        self.assertEqual(got, {"Krita": "pictures", "Blender": "3d", "Audacity": "sound", "Kdenlive": "video"})
+        # an app in none of the media categories joins only when How you work names it, by its
+        # name or its desktop id's last part
+        doc = self.look("I make a 2D game in godot; sprites in Krita.")
+        self.assertEqual([it["group"] for it in doc["items"] if it["name"] == "Godot Engine"], ["other"])
+        self.assertNotIn("Text Editor", [it["name"] for it in doc["items"]])
+        self.assertEqual(doc["counts"]["apps"], 5)
+        # where entries are: the user's, each XDG data directory, and Flatpak's exports (added to
+        # XDG_DATA_DIRS only in a session started after the install)
+        self.assertEqual(studio.desktop_dirs()[:3],
+                         [self.apps_dir, Path(self.tmp.name) / "no-system-data" / "applications",
+                          self.data / "flatpak" / "exports" / "share" / "applications"])
+        self.assertIn(Path("/var/lib/flatpak/exports/share/applications"), studio.desktop_dirs())
+
+    def test_a_connected_server_joins_its_apps_row_only_on_its_name_and_a_remote_one_says_where_files_go(self):
+        (self.claude / ".claude.json").write_text(json.dumps({
+            "mcpServers": {"krita-mcp": {"command": "krita-bridge", "env": {"TOKEN": "sekrit-token"}},
+                           "pixelgen": {"type": "http", "url": "https://api.pixelgen.example/mcp",
+                                        "headers": {"Authorization": "Bearer sekrit-header"}},
+                           "blender": {"type": "sse", "url": "http://localhost:9876/sse"},
+                           "lanbox": {"type": "http", "url": "http://192.168.1.20:8080/mcp"}},
+            "projects": {str(self.project): {"mcpServers": {"sound-design": {"command": "x"}}}}}))
+        (self.project / ".mcp.json").write_text(json.dumps({"mcpServers": {"tiledmap": {"command": "y"}}}))
+        cfg = json.loads(Path(os.environ["WB_OPENCODE_CONFIG"]).read_text())
+        cfg["mcp"] = {"servers": {"krita-mcp": {"type": "local", "command": ["krita-bridge"]},
+                                  "audacity": {"type": "local", "command": ["a"]},
+                                  "off-one": {"type": "local", "command": ["b"], "enabled": False}}}
+        Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps(cfg))
+        doc = self.look()
+        items = {it["name"]: it for it in doc["items"]}
+        self.assertEqual(items["Krita"]["how"], ["connected", "app"])  # the most direct first
+        self.assertNotIn("only_in", items["Krita"])                  # both drivers have it
+        self.assertEqual(items["Audacity"]["only_in"], "OpenCode")
+        self.assertEqual(items["Blender"]["how"], ["connected", "app"])
+        self.assertNotIn("online", items["Blender"])                 # localhost is this machine
+        self.assertEqual((items["pixelgen"]["group"], items["pixelgen"]["online"], items["pixelgen"]["files_to"]),
+                         ("other", True, "api.pixelgen.example"))
+        # "sound-design" shares a word with no app's whole name: its own row, never a guess
+        self.assertEqual(items["sound-design"]["group"], "other")
+        self.assertNotIn("online", items["lanbox"])                  # the user's own network
+        self.assertIn("tiledmap", items)                             # the project's .mcp.json
+        self.assertNotIn("off-one", items)                           # turned off in OpenCode
+        self.assertEqual(doc["counts"]["connected"], 7)
+        said = json.dumps(doc)
+        for secret in ("sekrit", "krita-bridge", "Bearer"):
+            self.assertNotIn(secret, said)                           # names only, never a command or header
+
+    def test_commands_the_page_names_pair_with_their_app_and_a_missing_one_is_said_missing(self):
+        self.exe("ffmpeg")
+        self.exe("krita")
+        self.exe("tiled")
+        doc = self.look("Sprites in `krita`, maps in `tiled`, palette `main.gpl`, and `nosuchtool`.")
+        items = {it["name"]: it for it in doc["items"]}
+        self.assertEqual(items["ffmpeg"]["group"], "video")
+        self.assertNotIn("ffprobe", items)
+        self.assertEqual(items["Krita"]["how"], ["command", "app"])
+        self.assertEqual((items["tiled"]["group"], items["tiled"]["how"]), ("other", ["command"]))
+        self.assertEqual((items["nosuchtool"]["how"], items["nosuchtool"]["missing"]), ([], True))
+        self.assertNotIn("main.gpl", items)  # a file name, not a tool the user lacks
+        self.assertEqual(doc["counts"]["commands"], 3)
+
+    def test_howtos_join_a_tool_by_name_and_the_rest_are_only_counted(self):
+        for root in (self.claude / "skills", self.project / ".claude" / "skills"):
+            for name in ("krita", "write-release-notes"):
+                (root / name).mkdir(parents=True, exist_ok=True)
+                (root / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: d\n---\n")
+        (self.project / ".claude" / "skills" / "blender-mcp").mkdir()
+        (self.project / ".claude" / "skills" / "blender-mcp" / "SKILL.md").write_text("---\nname: b\n---\n")
+        doc = self.look()
+        items = {it["name"]: it for it in doc["items"]}
+        self.assertEqual(items["Krita"]["how"], ["howto", "app"])
+        self.assertEqual(items["Blender"]["how"], ["howto", "app"])
+        self.assertEqual((doc["counts"]["howtos"], doc["howtos_other"]), (3, 1))
+        self.assertNotIn("write-release-notes", items)
+
+    def test_new_marks_only_what_the_last_look_lacked(self):
+        code, out, _ = self.wb("studio")
+        self.assertEqual(code, 0, out)
+        first = studio.read_found()
+        self.assertFalse(any(it["new"] for it in first["items"]))  # a first look has nothing to compare
+        self.desktop("Inkscape", "Inkscape", "Graphics;VectorGraphics;")
+        self.wb("studio")
+        new = [it["name"] for it in studio.read_found()["items"] if it["new"]]
+        self.assertEqual(new, ["Inkscape"])
+
+    def test_a_look_keeps_how_claude_will_choose_and_the_recipes_seen_before(self):
+        (self.project / ".workbench").mkdir()
+        (self.project / ".workbench" / "recipe.md").write_text("Look: 32x32.\n")
+        with mock.patch.object(os, "getcwd", lambda: str(self.project)):
+            code, out, _ = self.wb("studio")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"Recipe: {self.project / '.workbench' / 'recipe.md'}", out)
+        code, out, err = self.wb("studio", "choose", "Sprites -> Krita: on this computer (found)")
+        self.assertEqual(code, 0, err)
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        elsewhere.mkdir()
+        with mock.patch.object(os, "getcwd", lambda: str(elsewhere)):
+            self.wb("studio")  # from elsewhere: no recipe here, the one seen kept
+        doc = studio.read_found()
+        self.assertEqual(doc["choose"], ["Sprites -> Krita: on this computer (found)"])
+        self.assertIsNotNone(doc["choose_ts"])
+        self.assertEqual([r["path"] for r in doc["recipes"]], [str(self.project / ".workbench" / "recipe.md")])
+
+    def test_found_json_is_written_only_from_the_drivers_shell(self):
+        os.environ["WB_ACTOR"] = "web"  # the web server's child: its PATH is a copy, it has no keys
+        code, out, _ = self.wb("studio")
+        self.assertEqual(code, 0)
+        self.assertIn("not saved", out)
+        self.assertIsNone(studio.read_found())
+        del os.environ["WB_ACTOR"]
+        os.environ["WB_TASK"] = "some-task"  # an agent's shell
+        self.wb("studio")
+        self.assertIsNone(studio.read_found())
+        del os.environ["WB_TASK"]
+        os.environ["CLAUDECODE"] = "1"
+        self.wb("studio")
+        self.assertEqual((studio.read_found()["who"], studio.read_found()["sees_images"]), ("Claude", True))
+
+    def test_mac_bundles_are_grouped_by_their_info_plist_category(self):
+        root = Path(self.tmp.name) / "Applications"
+        for path, info in (("Pixelmator Pro.app", {"CFBundleName": "Pixelmator Pro",
+                                                   "LSApplicationCategoryType": "public.app-category.graphics-design"}),
+                           ("Vendor/Cutter.app", {"CFBundleDisplayName": "Cutter",
+                                                  "LSApplicationCategoryType": "public.app-category.video"}),
+                           ("Mail.app", {"CFBundleName": "Mail",
+                                         "LSApplicationCategoryType": "public.app-category.productivity"}),
+                           ("Godot.app", {"CFBundleName": "Godot"})):
+            (root / path / "Contents").mkdir(parents=True)
+            with open(root / path / "Contents" / "Info.plist", "wb") as fh:
+                plistlib.dump(info, fh)
+        got = {a["name"]: a["group"] for a in studio.mac_apps([root], "the game is in Godot")}
+        self.assertEqual(got, {"Pixelmator Pro": "pictures", "Cutter": "video", "Godot": "other"})
+
+    def test_the_report_ends_with_the_page_the_notes_and_the_asks_line(self):
+        os.environ["CLAUDECODE"] = "1"
+        code, out, _ = self.wb("studio")
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "What Claude can use (found now):")
+        self.assertIn("How you work: not written", lines)
+        self.assertIn("Claude's notes (0):", lines)
+        self.assertEqual(lines[-1], story.text("asks.tail.off"))
+        self.assertLessEqual(lines.index("How you work: not written"), 15)
+
+    # --- the page and the limit ----------------------------------------------------------------
+
+    def test_a_page_write_over_a_newer_version_is_refused_with_exit_3_and_changes_nothing(self):
+        f = Path(self.tmp.name) / "page.txt"
+        f.write_text("I make pixel art.\n")
+        code, out, err = self.wb("studio", "page", "--set-file", str(f), "--base", "")
+        self.assertEqual(code, 0, err)
+        text, ver = studio.page()
+        self.assertEqual(text, "I make pixel art.\n")
+        self.assertIn(f"version {ver}", out)
+        f.write_text("Something else.\n")
+        code, out, err = self.wb("studio", "page", "--set-file", str(f), "--base", "")  # a stale draft
+        self.assertEqual(code, 3)
+        self.assertEqual(err.strip(), f"wb: How you work changed since version not written (now {ver}): "
+                                      "read it again (wb studio page)")
+        self.assertEqual(studio.page(), (text, ver))
+        code, out, _ = self.wb("studio", "page")
+        self.assertEqual(out, f"How you work (version {ver}, 1 line):\nI make pixel art.\n")
+
+    def test_a_page_write_is_logged_in_line_counts_by_whoever_wrote_it_never_its_text(self):
+        f = Path(self.tmp.name) / "page.txt"
+        f.write_text("one\ntwo\nthree\n")
+        os.environ["WB_ACTOR"] = "web"  # the web app's Save
+        self.assertEqual(self.wb("studio", "page", "--set-file", str(f), "--base", "")[0], 0)
+        base = studio.page()[1]
+        f.write_text("one\nTWO\nthree\nfour\n")
+        del os.environ["WB_ACTOR"]
+        os.environ["CLAUDECODE"] = "1"
+        code, out, _ = self.wb("studio", "page", "--set-file", str(f), "--base", base)
+        self.assertEqual(out.splitlines()[-1], "How you work saved: +2 −1 lines")
+        self.wb("studio", "page", "--set-file", str(f), "--base", studio.page()[1])  # the same text again: no row
+        rows = self.changes()
+        self.assertEqual([(r["key"], r["label"], r["from"], r["to"], r["by"]) for r in rows],
+                         [("studio.page", "How you work", None, "3 lines", "web"),
+                          ("studio.page", "How you work", "3 lines", "4 lines", "claude")])
+        self.assertEqual(rows[1]["said"], "How you work saved: +2 −1 lines")
+        self.assertEqual(rows[1]["version"], studio.page()[1])
+        self.assertNotIn("TWO", json.dumps(rows))
+
+    def test_an_empty_page_is_refused_unless_allowed_and_a_big_one_always(self):
+        f = Path(self.tmp.name) / "page.txt"
+        f.write_text("  \n")
+        code, _, err = self.wb("studio", "page", "--set-file", str(f), "--base", "")
+        self.assertEqual(code, 1)
+        self.assertIn("--allow-empty", err)
+        self.assertEqual(self.wb("studio", "page", "--set-file", str(f), "--base", "", "--allow-empty")[0], 0)
+        f.write_text("x" * (studio.PAGE_MAX + 1))
+        code, _, err = self.wb("studio", "page", "--set-file", str(f), "--base", studio.page()[1])
+        self.assertEqual(code, 1)
+        self.assertIn("8,000 at most", err)
+        self.assertEqual(self.wb("studio", "page", "--set-file", str(f))[0], 2)  # no --base: no blind write
+
+    def test_the_limit_is_set_logged_and_said_in_the_asks_line(self):
+        self.assertEqual(self.wb("studio", "limit")[1], "Ask before paid media over: off (asks before any paid call)\n")
+        code, out, _ = self.wb("studio", "limit", "$2")
+        self.assertEqual(out, "Ask before paid media over: $2 a request, was off\n")
+        self.assertEqual(json.loads(studio.config_path().read_text()), {"ask_paid_over_usd": 2.0})
+        self.assertEqual(self.wb("studio")[1].splitlines()[-1],
+                         "Asks before: paid over $2 (or a service you didn't name) · graphics card over 10 min · "
+                         "overwrite, delete, publish · a real person's face or voice")
+        self.wb("studio", "limit", "2")  # unchanged: no row
+        self.wb("studio", "limit", "off")
+        self.assertEqual([(r["key"], r["label"], r["from"], r["to"]) for r in self.changes()],
+                         [("studio.limit", "Ask before paid media over", None, 2.0),
+                          ("studio.limit", "Ask before paid media over", 2.0, "off")])
+        for bad in ("-1", "0", "lots"):
+            with self.subTest(value=bad):
+                self.assertEqual(self.wb("studio", "limit", bad)[0], 2)
+        self.assertIsNone(studio.limit())
+
+    def test_the_asks_block_comes_from_the_story_with_the_live_limit(self):
+        block = studio.asks_block("opencode", 0.5, read=False)
+        self.assertEqual(block["head"], "OpenCode asks you first before:")
+        self.assertEqual(block["items"][0], "Paying over $0.50 for one request, or paying a service you didn't name")
+        self.assertEqual(studio.asks_block("claude-code", None, read=False)["items"][0], "Any paid call")
+        self.assertNotIn("Claude", json.dumps([block, studio.view_texts("opencode")]))
+        self.assertEqual(studio.view_texts("claude-code")["precedence"],
+                         "When these disagree: what you say in the chat wins, then the project's recipe, then "
+                         "How you work, then Claude's notes.")
+
+    def test_the_studio_folder_is_a_path_variable_and_kept_from_agents(self):
+        self.assertIn("WB_STUDIO", store.PATH_VARS)
+        os.environ["WB_STUDIO"] = str(Path(self.tmp.name) / "elsewhere" / "studio")
+        self.assertIn(os.path.realpath(os.environ["WB_STUDIO"]), context.private_paths())
+        self.assertEqual(settings.key_for(["studio", "page", "--set-file", "f", "--base", "x"]),
+                         ("studio.page", "edit"))
+        self.assertEqual(settings.key_for(["studio", "limit", "3"]), ("studio.limit", "3"))
+        self.assertIsNone(settings.key_for(["studio", "limit"]))  # a read
+        self.assertIsNone(settings.key_for(["studio", "learn", "x"]))  # notes aren't settings
+
+    # --- notes and choose ------------------------------------------------------------------------
+
+    def test_notes_keep_thirty_with_short_ids_and_drop_by_id_or_number(self):
+        with mock.patch.object(store, "now", side_effect=(float(i) for i in itertools.count(1))):
+            for i in range(studio.NOTES_MAX + 1):
+                code, out, err = self.wb("studio", "learn", f"tool fact {i}")
+                self.assertEqual(code, 0, err)
+        rows = studio.notes()
+        self.assertEqual(len(rows), studio.NOTES_MAX)
+        self.assertEqual(rows[0]["text"], "tool fact 1")  # the oldest went
+        self.assertTrue(all(len(r["id"]) == 6 for r in rows) and len({r["id"] for r in rows}) == len(rows))
+        self.assertEqual(self.wb("studio", "learn", "tool fact 5")[1].split(":")[0], "Already noted")
+        newest = rows[-1]
+        code, out, _ = self.wb("studio", "learn", "--drop", newest["id"])
+        self.assertEqual(out, f"Dropped {newest['id']}: tool fact 30\n")
+        code, out, _ = self.wb("studio", "learn", "--drop", "1")  # the newest now
+        self.assertEqual(out.split(":")[1].strip(), "tool fact 29")
+        self.assertEqual(self.wb("studio", "learn", "--drop", "zzzzzz")[0], 2)
+        self.assertEqual(self.wb("studio", "learn", "x" * (studio.NOTE_CHARS + 1))[0], 2)
+        code, out, _ = self.wb("studio", "learned")
+        self.assertEqual(out.splitlines()[0], "Claude's notes (28):")
+        self.assertTrue(out.splitlines()[1].endswith("tool fact 28"))
+        self.assertEqual(self.changes(), [])  # never a setting
+
+    def test_choose_takes_five_tagged_lines_and_refuses_an_untagged_one(self):
+        self.assertEqual(self.wb("studio", "choose", "x (found)")[0], 1)  # nothing found yet
+        self.wb("studio")
+        ok = ["Sprites -> Krita (your page)", "Clips -> online, asks over $2 (your limit)", "Cuts -> ffmpeg (found)",
+              "Blender open first (note a1b2c3)", "Levels by the recipe (recipe)"]
+        self.assertEqual(self.wb("studio", "choose", *ok)[0], 0)
+        self.assertEqual(studio.read_found()["choose"], ok)
+        for bad in (["no tag here"], ok + ["one more (default)"], ["x" * 75 + " (found)"]):
+            with self.subTest(lines=bad):
+                self.assertEqual(self.wb("studio", "choose", *bad)[0], 2)
+        self.assertEqual(studio.read_found()["choose"], ok)
+
+    # --- check ------------------------------------------------------------------------------------
+
+    def test_check_reads_a_pngs_size_alpha_colours_and_palette_through_every_filter(self):
+        red, green, blue, half = (255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255), (9, 9, 9, 128)
+        pixels = [[red, (0, 0, 0, 0), half, (1, 2, 3, 0)], [green, (0, 0, 0, 0), half, (5, 5, 5, 0)],
+                  [blue, (0, 0, 0, 0), half, (0, 0, 0, 0)], [red, (7, 0, 0, 0), half, (0, 0, 0, 0)]]
+        files = Path(self.tmp.name)
+        for filters in ((0,), (1,), (2,), (3,), (4,), (0, 1, 2, 3, 4)):
+            with self.subTest(filters=filters):
+                (files / "s.png").write_bytes(rgba_png(pixels, filters))
+                line, ok = studio.check_line(files / "s.png")
+                self.assertTrue(ok)
+                self.assertEqual(line, f"{files / 's.png'}: image (png) 4x4 · alpha yes: 50% clear, 25% partly · "
+                                       "4 colours besides clear")
+        (files / "main.gpl").write_text("GIMP Palette\nName: main\nColumns: 4\n#\n"
+                                        "255   0   0\tRed\n  0 255   0 Green\n")
+        code, out, _ = self.wb("studio", "check", str(files / "s.png"), "--palette", str(files / "main.gpl"))
+        self.assertEqual(code, 0)
+        self.assertTrue(out.rstrip().endswith("2 colours off the palette (5 pixels)"), out)
+        (files / "all.hex").write_text("#ff0000\n00ff00\n0000ff\n090909\n")
+        self.assertIn("palette exact", self.wb("studio", "check", str(files / "s.png"), "--palette",
+                                               str(files / "all.hex"))[1])
+
+    def test_check_decodes_palette_gray_sixteen_bit_and_interlaced_pngs(self):
+        files = Path(self.tmp.name)
+        # 2-bit palette, 3x2, index 0 clear through tRNS
+        rows = [bytes([0b00011000]), bytes([0b10010000])]  # 0,1,2 / 2,1,0
+        (files / "p.png").write_bytes(png(3, 2, 3, 2, filtered(rows, 1), plte=bytes([0, 0, 0, 255, 0, 0, 0, 0, 255]),
+                                          trns=bytes([0])))
+        # 16-bit gray, 2x1: 0 and 65535, 0 clear through tRNS
+        (files / "g.png").write_bytes(png(2, 1, 0, 16, filtered([b"\x00\x00\xff\xff"], 2), trns=b"\x00\x00"))
+        # 8-bit RGB, Adam7: 3x3, every pixel its own colour but two
+        grid = [[(x * 80, y * 80, 7) for x in range(3)] for y in range(3)]
+        grid[2][2] = grid[0][0]
+        raw = b""
+        for xs, ys, xi, yi in studio.ADAM7:
+            rows = [bytes(v for x in range(xs, 3, xi) for v in grid[y][x]) for y in range(ys, 3, yi)]
+            rows = [r for r in rows if r]
+            raw += filtered(rows, 3, (4, 1)) if rows else b""
+        (files / "i.png").write_bytes(png(3, 3, 2, 8, raw, interlace=1))
+        self.assertEqual([studio.check_line(files / n)[0].split(": ", 1)[1] for n in ("p.png", "g.png", "i.png")],
+                         ["image (png) 3x2 · alpha yes: 33% clear, 0% partly · 2 colours besides clear",
+                          "image (png) 2x1 · alpha yes: 50% clear, 0% partly · 1 colour besides clear",
+                          "image (png) 3x3 · alpha no · 8 colours"])
+
+    def test_check_reads_a_wavs_length_rate_and_channels_without_ffmpeg(self):
+        f = Path(self.tmp.name) / "beep.wav"
+        with wave.open(str(f), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes(b"".join(struct.pack("<h", 32767 if i % 2 else -32768) for i in range(4000)))
+        line, ok = studio.check_line(f)  # PATH is the test's empty bin: no ffmpeg, no ffprobe
+        self.assertTrue(ok)
+        self.assertEqual(line, f"{f}: sound 0.5 s · 8000 Hz · 1 channel · loudness and true peak: need ffmpeg · "
+                               "peak 0 dBFS · clipped 100%")
+        gone = Path(self.tmp.name) / "gone.png"
+        self.assertEqual(studio.check_line(gone), (f"{gone}: not found", False))
+        (Path(self.tmp.name) / "notes.txt").write_text("hello")
+        code, out, _ = self.wb("studio", "check", str(Path(self.tmp.name) / "notes.txt"))
+        self.assertEqual(code, 1)
+        self.assertIn("not a picture, sound or video wb reads", out)
+
+    # --- the weekly check -------------------------------------------------------------------------
+
+    def test_scout_shows_the_studio_section_only_with_a_look_or_a_page(self):
+        self.assertEqual(studio.scout_lines(), [])
+        studio.write_page("I make chiptune music.\n", "")
+        studio.learn("declined: How you work draft, 12-02")
+        lines = studio.scout_lines()
+        self.assertEqual(lines[1], "studio (pictures, sound and video: wb studio)")
+        self.assertIn("  How you work: 1 line · paid limit: off (asks before any paid call)", lines)
+        self.assertIn("declined: How you work draft, 12-02", lines[-2])
+        self.assertIn("at most 3 suggestions", lines[-1])
+        self.assertIn("never suggest a looser money limit", lines[-1])
+        scout = (tw.ROOT / "workbench" / "cli.py").read_text()
+        self.assertIn("for line in studio.scout_lines():", scout)
+
+    def test_the_weekly_prompt_points_at_scouts_studio_section_in_both_hosts(self):
+        for rel in ("mod/hooks/register.tsx", "opencode-plugin/commands.ts"):
+            with self.subTest(host=rel):
+                body = (tw.ROOT / rel).read_text()
+                note = body[body.index("SCOUT_NOTE =") :]
+                self.assertTrue(note.split("'", 2)[1].startswith("[workbench] The weekly model check is due."))
+                self.assertIn("Act on what it flags, its Studio section too when it has one.", note[:2000])

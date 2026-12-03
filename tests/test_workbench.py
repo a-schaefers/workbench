@@ -420,7 +420,10 @@ class Base(unittest.TestCase):
                           WB_CHAT_CONFIG=str(tmp / "chat.json"),
                           # the video engines (#1652, 2026-11-28): the test's own, so a user's
                           # videos.json never adds a row or a generator choice to a test's
-                          WB_VIDEOS=str(tmp / "videos.json"))
+                          WB_VIDEOS=str(tmp / "videos.json"),
+                          # the studio's page and paid limit: the test's own, so wb scout's Studio
+                          # section never reads the user's How you work
+                          WB_STUDIO=str(tmp / "studio"))
         (tmp / "opencode.json").write_text(json.dumps(OPENCODE_CONFIG))
         # the suite's own cgroup is no service's: CI's runner is one (a .service), so after #1407
         # every runner, chat and bench driver went through systemd-run's scope there, and tests
