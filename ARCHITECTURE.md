@@ -44,7 +44,9 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   `reference/*.md`, among them `checks.md` (the compiler, typecheck or lint ahead of a task's
   tests in `--test`: OpenCode 2 runs no language servers, 2026-11-22), `creative.md` (media work: which tool,
   who runs it, what always asks and what the user is told, *Media work: who does it*) and `techniques.md`
-  (a result asked for in the user's words → technique → kind of tool → the check). Only the user starts the
+  (a result asked for in the user's words → technique → kind of tool → the check), `landscape.md` with
+  `artapps.md` and `gameapps.md` (the creative and game apps, their MCP servers, CLIs and skills, where those
+  come from, how to vet and keep them current, *Media work: who does it*). Only the user starts the
   mode. The mod keeps it until a quit command, reminds Claude after a compaction or `/clear`,
   counts a delegating `wb` command as the mode, keeps it by session id in `$.store`, and turns it
   on when it adopts a task still delegated (#689; not one parked or taken over, #834). OpenCode
@@ -6687,8 +6689,17 @@ works", the decisions left to Claude), read before any media skill a vendor inst
 trigger); `reference/techniques.md` maps a result asked for in the user's words to a technique (the
 trade's or a vendor's term once, in brackets), the kind of tool and the check that accepts it, 3D and
 game work included (Godot's text scenes, map editors that only edit a file that exists, 3D apps whose
-connection needs the app open). Both are documentation: no code reads them, and they name no model
-(`tests/test_docs.py`); no tool, service or model is named in code.
+connection needs the app open). `reference/landscape.md` (the owner, 2026-12-02: "a brief lay of the land
+… where mcp / skills should be obtained and which ones are the best and keeping them up to date") is the
+driver's map of the popular creative and game apps, dated and checked live: where MCP servers and skills
+come from and how to vet one (maintainer, activity, what it can run, open ports, context cost: a CLI or a
+short skill before a many-tool server for a small model; which CLIs an agent's lane runs), how each
+driver installs them, how they stay current by install kind, and local generation (ComfyUI), with a job
+index at the top; `reference/artapps.md` (painting, pixel, vector, sprites, normal maps, 3D, glTF,
+voxels, free assets) and `reference/gameapps.md` (engines, level editors, skeletal animation, sound,
+chiptune and music, dialogue, capture, shipping) hold the per-app tables. creative.md's rung 2 and
+skills.md's *From outside* point to it. All of these are documentation: no code reads them, and they
+name no model (`tests/test_docs.py`); no tool, service or model is named in code.
 
 - **What it goes by**, the first winning: what the user says now, the project's recipe
   (`.workbench/recipe.md`), How you work, the driver's notes, then the ladder. `wb studio` runs silently

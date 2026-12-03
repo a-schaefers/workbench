@@ -324,7 +324,9 @@ class DocsMatchTheCode(unittest.TestCase):
         families = r"\b(qwen|llama|gemma|mistral|deepseek|gpt|grok|gemini|haiku|sonnet|opus|flux|sdxl|" \
                    r"stable[ -]?(diffusion|audio)|hunyuan|ltx|wan\d|kokoro|whisper|musicgen|veo|sora|kling|" \
                    r"midjourney|dall-?e|imagen|seedance)\w*"
-        for name, text in (("creative.md", creative), ("techniques.md", techniques)):
+        # the landscape's maps of creative and game apps (2026-12-02) name tools, never models
+        maps = {n: " ".join((ref / n).read_text().split()) for n in ("landscape.md", "artapps.md", "gameapps.md")}
+        for name, text in (("creative.md", creative), ("techniques.md", techniques), *maps.items()):
             with self.subTest(file=name):
                 self.assertIsNone(re.search(families, text, re.I))
                 # the words the user must never hear are named once, in the rule that bans them
@@ -561,6 +563,26 @@ class DocsMatchTheCode(unittest.TestCase):
         # Claude Code warns past 40,000 characters, and every session that changes the code
         # loads this file (local agents too, when workbench delegates work on itself)
         self.assertLess(len(CLAUDE), 25_000, "move detail to ARCHITECTURE.md")
+
+    def test_the_landscape_is_dated_and_reached_from_where_the_driver_chooses_tools(self):
+        # The owner, 2026-12-02: the driver should know the popular creative apps' MCP servers and
+        # skills, where to get them, which are best and how they stay current. That map is
+        # documentation that goes stale: it says when it was checked that picks change, and the
+        # two places the driver decides tools (creative.md's ladder, skills.md's From outside)
+        # point to it, or nothing ever reads it.
+        ref = ROOT / "skill/workbench/reference"
+        landscape = " ".join((ref / "landscape.md").read_text().split())
+        self.assertRegex(landscape, r"Checked \d{4}-\d{2}-\d{2}\. Picks change")
+        for part in ("artapps.md", "gameapps.md"):
+            self.assertIn(f"`reference/{part}`", landscape)
+            self.assertIn("`reference/landscape.md`", (ref / part).read_text())
+        for doc in ("creative.md", "skills.md"):
+            self.assertIn("`reference/landscape.md`", " ".join((ref / doc).read_text().split()), doc)
+        # the vetting a pick goes through, and the rule a small local model needs
+        for said in ("**Maintainer**", "**Licence**", "**What it can do.**", "**Network**",
+                     "**Context cost**", "**A pinnable install**"):
+            self.assertIn(said, landscape)
+        self.assertIn("one or two servers in a session at most for a small local model", landscape)
 
     def test_every_flag_the_skill_tells_claude_to_pass_is_one_wb_takes(self):
         # the review of #1025 (2026-11-23): SKILL.md said `--role writing`, which only #1016's
