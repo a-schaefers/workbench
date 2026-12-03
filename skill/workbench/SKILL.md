@@ -445,13 +445,11 @@ in ~30 minutes as three, every hidden check passing.)
 
 **Skills for the agents** are yours to write, hand out (`wb start … --skill <name>`, 0–2 that fit
 the task; never to a role with the user's own skills) and keep honest. `reference/skills.md` has how: read it before you write, patch, import
-or retire one, or triage lessons. **Images** (a sprite, an icon): a local engine draws them, you
-art-direct (`wb image --list`); read `reference/images.md` first. **Audio** (a voice line, a sound,
-music): the same with `wb audio --list`, but you can't hear: read `reference/audio.md` first. **Video**
-(a clip, a trailer): `wb video --list`; look at each clip's frames strip, then ask the user to watch the
-ones you'd keep: read `reference/video.md` first. **Any media work** (editing what the project has, a
-tool the user names such as Higgsfield or PhotoCraft, ffmpeg or ArtCraft's offline apps or a paid
-generator, whether you or an agent runs it): read `reference/creative.md` first.
+or retire one, or triage lessons. **Any media work** (a picture, a sound, music, a clip, a 3D or game
+asset; made or edited, local or paid, a tool the user names or not): read `reference/creative.md`
+first, before any media skill a vendor installed. It says which tool, who runs it, what always asks
+first and what to tell the user, and sends you on to `reference/images.md`, `reference/audio.md` or
+`reference/video.md` for `wb image|audio|video`.
 
 ## 3. Dispatch
 ```

@@ -42,8 +42,9 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   in proportion to size, accept). Every line of SKILL.md rides on each of Claude's calls, so it
   holds only what every session needs (46KB on 2026-11-17, 30KB by 11-18); the rest is in
   `reference/*.md`, among them `checks.md` (the compiler, typecheck or lint ahead of a task's
-  tests in `--test`: OpenCode 2 runs no language servers, 2026-11-22) and `creative.md` (media work: which tool,
-  and who runs it, *Media work: who does it*). Only the user starts the
+  tests in `--test`: OpenCode 2 runs no language servers, 2026-11-22), `creative.md` (media work: which tool,
+  who runs it, what always asks and what the user is told, *Media work: who does it*) and `techniques.md`
+  (a result asked for in the user's words → technique → kind of tool → the check). Only the user starts the
   mode. The mod keeps it until a quit command, reminds Claude after a compaction or `/clear`,
   counts a delegating `wb` command as the mode, keeps it by session id in `$.store`, and turns it
   on when it adopts a task still delegated (#689; not one parked or taken over, #834). OpenCode
@@ -6341,8 +6342,10 @@ shipped with a model (ComfyUI's custom nodes do).
 
 **How it works** (`workbench/images.py`, `cli.cmd_image`; shared with audio: `workbench/media.py`).
 - Keys: `command` or `url` (with `api`, `steps`, `workflow`), `ref_arg`, `model`, `label`, `notes`
-  (shown to Claude: the licence goes there), `timeout` (1800 s), `unload`, `unload_body`, `key`,
-  `gpu`, `devices`, `beside`, `online`.
+  (shown to Claude: the licence goes there; without it `wb image --list` says `licence: not noted (check
+  it, then put it in notes)`, as audio's and video's listings do), `timeout` (1800 s), `unload`,
+  `unload_body`, `key`, `gpu`, `devices`, `beside`, `online`, `paid` (Studio's tag only, *The studio*:
+  an engine wrapping a paid command line or service says `"online": true`, `"gpu": false`, `"paid": true`).
 - A command engine (`_argv`, `media.fill`): `shlex.split`, `~` per token, then `{prompt}`, `{out}`,
   `{width}`, `{height}`, `{seed}` filled token by token in one pass, never through a shell (a prompt
   saying `{seed}` arrives as written; a whole float without its `.0`, #596); `--ref` images as
@@ -6591,35 +6594,69 @@ server API is a standard yet).
 
 ## Media work: who does it
 
-*Images*, *Audio* and *Video* make what doesn't exist; *Roles* runs an engine as a task. The skill's
-`reference/creative.md` is the one flow for all media work, made or edited, local or paid, a tool the
-user names or not (the owner, 2026-12-02: "a documented unified flow … when a user just wants to 'use
-higgsfield to do X' … it just works", the decisions left to Claude). It is documentation: no code reads
-it, and no tool, service or model is named in code.
+*Images*, *Audio* and *Video* make what doesn't exist; *Roles* runs an engine as a task; *The studio*
+says what the driver can use and what the user wants. The skill's `reference/creative.md` is the one
+flow for all media work, made or edited, local or paid, a tool the user names or not (the owner,
+2026-12-02: "a documented unified flow … when a user just wants to 'use higgsfield to do X' … it just
+works", the decisions left to Claude), read before any media skill a vendor installed (SKILL.md's
+trigger); `reference/techniques.md` maps a result asked for in the user's words to a technique (the
+trade's or a vendor's term once, in brackets), the kind of tool and the check that accepts it, 3D and
+game work included (Godot's text scenes, map editors that only edit a file that exists, 3D apps whose
+connection needs the app open). Both are documentation: no code reads them, and they name no model
+(`tests/test_docs.py`); no tool, service or model is named in code.
 
-- **A tool the user names** skips the rest: Claude finds it (a tool of its session, an engine in a
-  `--list`, a command on PATH) and uses it, or says in one line what would add it. Naming a paid one is the
-  yes for that request: one candidate, its cost said when the tool reports it, a yes before more.
-- **Otherwise the cheapest tool that does it**, said with why: (1) ffmpeg, ffprobe and ImageMagick;
-  (2) ArtCraft's open-source offline apps (getartcraft.com, Flatpak on Linux: PhotoCraft, FilmCraft,
-  EffectCraft, LightCraft, SoundCraft, VectorCraft, DesignCraft, each with a headless CLI) and Aseprite;
-  (3) local generation (`wb image|audio|video`); (4) a paid or online generator, only when asked or when
-  nothing cheaper can.
-- **Who runs it goes by the work's shape, not the tool.** *Make* from a brief: Claude directs, the
-  engine makes (`wb image|audio|video`, or a generator role's task when slow or many), with no agent
-  between, since the brief is the prompt and writing it is art direction (Claude's final say). *One
-  edit* (a command or two): Claude, a spec costing more than the edit. *Many edits* in a checked loop
-  (a batch of clips, a slideshow): an agent, the role by size as for code, with `ffmpeg`, `ffprobe` and
-  `magick` on its allowlist (`context.ALLOWED_COMMANDS`; no `ffplay`, a window). *ArtCraft's apps and
-  Aseprite*: Claude, as neither runs in the lane (checked 2026-12-02: a Flatpak can't write its runtime
-  files there, `open(O_TMPFILE): Permission denied`; Aseprite loads the user's extensions, a paid API's
-  among them). *A live app* the user watches: Claude. *Motion, timing and sound*: the user's to judge.
-- **Paid and online generators** (Higgsfield, Grok Imagine, PixelLab, any API): only Claude calls one,
-  never an agent (agents get no MCP servers and no keys, *The keyhole*); a cheaper model between Claude
-  and the generator would only rewrite the brief, two bills for one result. One candidate at a time,
-  more on the user's word; `wb spend` doesn't count them, so Claude says what the tool reported; a
-  `local_only` repo sends them nothing (references, frames) until the user lifts it. An engine of `wb image|audio|video` on a paid
-  service keeps the same rules by itself (*Images*: online engines).
+- **What it goes by**, the first winning: what the user says now, the project's recipe
+  (`.workbench/recipe.md`), How you work, the driver's notes, then the ladder. `wb studio` runs silently
+  at the first media request of a session and before a choice between tools, paid work or a batch;
+  after a look that changed what it would say, the driver rewrites How Claude will choose (`wb studio
+  choose`, each line's source tag). **What always asks** is story.py's (`skill.asks`, a story block in
+  creative.md), the consult's triggers with one of the driver's own: an input it can't infer.
+- **A tool the user names** skips the ladder: the driver finds it (`wb studio`'s list, an engine in a
+  `--list`, a command on PATH) and uses it, or says in one line what would add it. Naming a paid one is
+  a yes to the tool, not to any cost.
+- **Otherwise the simplest tool that does it** (never "cheapest": spend is stated, never ranked, #1618),
+  by capability: (1) ffmpeg, ffprobe and ImageMagick, exact and measurable; (2) the user's apps,
+  through a connection (MCP), their command line, a how-to, or the user's own hands; (3) local
+  generation (`wb image|audio|video`, a generator role); (4) an online or paid service, when named or when
+  nothing above can (a consult).
+- **Who runs it goes by the work's shape, not the tool.** *Make* from a brief: the driver directs, the
+  engine makes (`wb image|audio|video`, or a generator role's task for candidates of one brief), with no
+  agent between, since the brief is the prompt and writing it is art direction (Claude's final say). *A
+  batch of different items from one locked recipe*: the driver loops `wb image|audio` with the voice,
+  seed and reference fixed. *One edit* (a command or two): the driver, a spec costing more than the edit.
+  *Many edits* in a checked loop in a git repo (a batch of clips, a slideshow): an agent, the role by
+  size as for code, with `ffmpeg`, `ffprobe` and `magick` on its allowlist (`context.ALLOWED_COMMANDS`;
+  no `ffplay`, a window); outside git the driver runs the loop, never a `git init` unasked. *An app with a
+  connection*: the driver, asking the user to open the app when the connection needs it; an agent only
+  when commands.json `mcp` gives it that server (one holding no credential, `context.mcp_refusal`).
+  *ArtCraft's apps and Aseprite*: the driver, as neither runs in the lane (checked 2026-12-02: a Flatpak
+  can't write its runtime files there, `open(O_TMPFILE): Permission denied`; Aseprite loads the user's
+  extensions, a paid API's among them). *Motion, timing, sound and taste*: the user's to judge. The
+  user's originals are never overwritten: new versions beside them, outside git in a named folder.
+- **Checks**: `wb studio check` on whatever was made (numbers a text-only model can read), a labelled
+  contact sheet per 16 to 25 items, before and after on 3 to 5 (sound level-matched); a driver looks at
+  an image only when `wb studio` says it sees pictures (a text-only session breaks on one), and its
+  result says what it couldn't check.
+- **What the user is told**: nothing, one line, a result block of up to 4 lines (Done, Checked,
+  Couldn't check, Cost) or a consult ("Your call:", at most 3 options with cost and where files go,
+  "I'd pick N", once per job unless the cost runs 25% over the quote or a check fails twice); one reason
+  per choice from the sources' order; while they're away only what needs them or is done (each message
+  buzzes the phone).
+- **Paid and online services** (any paid API): only the driver calls one, never an agent (agents get
+  no keys, *The keyhole*, and only the user's own MCP servers commands.json `mcp` names, never one
+  holding a credential, *What the agent knows*); a model between the driver and the service would only
+  rewrite the brief, two bills for one result. The user's limit (`wb studio limit`, Off by default: ask
+  before any paid call) is per request: a quote first, or the balance before and after, the request's
+  running total kept by the driver in the service's own figures, a stop before the call that would cross
+  it. One candidate at a time, more on the user's word; `wb spend` doesn't count them; a `local_only`
+  repo sends them nothing (references, frames) until the user lifts it. An engine of `wb
+  image|audio|video` on a paid service keeps the same rules by itself (*Images*: online engines). A
+  vendor's media skill is followed for its tool's how-to; its routing and cost claims yield.
+- **Remembering**: a tool fact goes to the driver's notes (`wb studio learn`), announced; a preference
+  to How you work or the recipe only on the user's yes (`wb studio page --set-file … --base …`, a
+  clash re-read, never overwritten); How you work offered once after a first finished job, saved on
+  "save", a refusal kept as a `declined:` note. A job across sessions keeps `.workbench/job.md`, kept
+  out of git through `.git/info/exclude`.
 
 The ArtCraft apps have two community skill collections, both named there:
 `a-schaefers/artcraft-skills-lite` (a few KB each, one command per app, tested recipes, checks a model
@@ -7238,15 +7275,17 @@ default after 2.0 turned it on.
   given with it kept for after *First run*, which ends with `wb setup --done`: the mod's and the
   plugin's `FIRSTRUN_NOTE`, #1574, #1606); `studio.intro`, `studio.precedence` and `asks.*` (*The studio*:
   what the driver always asks before, `$N` the live limit; read by studio.py, not in `PAGE`: the view
-  takes them from the settings payload).
+  takes them from the settings payload); `skill.asks` (reference/creative.md's quote of them, the
+  consult's triggers: made of the `asks.*` sentences themselves, `asks.head` first, in `HOST` so the
+  plugin's skill.ts swaps in OpenCode's).
 - **`scripts/gen_story.py`** writes `chat_static/src/story.ts` (`STORY_DRIVERS`, `STORY_TEXTS` for
   `PAGE`'s keys, `storyFill`, `storyText`; a plain script, loaded before app.js, built into
   `story.js` by `scripts/web.py`), `mod/hooks/story.ts` (`CLAUDE_CODE` and `OPENCODE`, `as const`
   tables of `HOST`'s keys filled for each host, pure data: `register.tsx` imports it as `SAY`,
   `opencode-plugin/chat.ts`, `skill.ts`, `upkeep.ts` and `pane.ts` as their own; in the plugin's shared files,
   `patches.PLUGIN_SHARED`, and the root package.json's `files`) and fills each doc block,
-  `<!-- story:KEY[:driver] -->` … `<!-- /story -->` (SKILL.md's
-  `skill.rule` and reference/driving.md's `skill.prompts`, both Claude Code's text);
+  `<!-- story:KEY[:driver] -->` … `<!-- /story -->` (SKILL.md's `skill.rule`, reference/driving.md's
+  `skill.prompts` and reference/creative.md's `skill.asks`, each Claude Code's text);
   `--check` writes nothing and names each copy that
   differs. `tests/test_story.py` runs the check, so CI holds the copies to the source.
 - **The skill's blocks on OpenCode**: `opencode-plugin/skill.ts`'s `STORY_BLOCKS`, first in
@@ -9897,8 +9936,10 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     is: OpenCode's Git install leaves it out), driving.md's *Headless: a scheduled run* left out
     (a scheduled fire is Claude Code headless), *Deep workflows*' `ultracode` beside a flow left out
     (OpenCode's driver has no Workflow tool), the suites `wb patch` runs keeping "the Claude Code
-    mod's" (its `mod/` tests, never this plugin's), and the wake paragraph as SKILL.md's mod branch,
-    the plugin waking the session with a `[workbench]` message (`notices.ts`, #1313) and no
+    mod's" (its `mod/` tests, never this plugin's), creative.md's Studio cards named for OpenCode
+    ("OpenCode's notes", "What OpenCode can use", "How OpenCode will choose", as the view names them
+    from `driver.who`; its `skill.asks` block is a story block), and the wake paragraph as SKILL.md's
+    mod branch, the plugin waking the session with a `[workbench]` message (`notices.ts`, #1313) and no
     without-the-mod branch (the prompt is the plugin's), or with the options' `wake: "off"`
     (`Where.wakes`, as `notices.ts` reads it) that none will come and `workbench_wait` only when the
     user asks; the user's two commands as the plugin's (`commands.ts`, #1315), which `the plugin runs
@@ -10287,7 +10328,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   off none is waited for, `workbench_wait` only when asked (#1313); the
   user's two commands the plugin's, a quit switching to Build and closing the panel, no words
   branch (#1315, #1312); every `workbench_` tool the text names is one the plugin registers, each
-  named, the recipes as tools (#1335); every
+  named, the recipes as tools (#1335); the media part's Studio cards and what always asks in
+  OpenCode's name; every
   named `workbench-<name>` skill exists; the wb line's forms; the skills
   replace the `~/.claude` copy; the agent; the prompt on the Workbench agent's requests alone;
   `keepOurs` registering again once), `Setup -k opencode` (the install and doctor's lines) and
@@ -12473,8 +12515,8 @@ doc needs its own `!/` line).
   `recipes`, `choose`, `choose_ts`) → the web app's Studio view and settings.py's `studio` group, which
   draw it without deciding anything, and *Files and formats*; **a group or a how** (`GROUPS`,
   `HOW_RANK`) → the view's names for them. **What always asks** (`story.py` `asks.*`) → `wb studio`'s
-  last line, the view (`studio.asks_block`) and the skill's copies (SKILL.md, reference/creative.md);
-  **the consult triggers** there → the skill's consult rule. **The page's and the limit's commands**
+  last line, the view (`studio.asks_block`) and the skill's copy (`skill.asks`, reference/creative.md's
+  story block); **the consult triggers** there → creative.md's consult rule. **The page's and the limit's commands**
   (`wb studio page --set-file … --base …`, `wb studio limit`) → `settings.key_for`, `current` and
   `_page_logged` (the log's line counts), `cli._setting_write`'s first words, and the Settings rows that
   write through them; **exit 3, the clash** → `settings.CLASH`, the web app's 409 and its `clash`, and the skill's

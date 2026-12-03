@@ -19080,6 +19080,23 @@ class Images(Base):
             self.assertIn("fake: ", run_wb("image", word))
         self.assertFalse((store.home() / "images").exists())
 
+    def test_an_image_engine_without_notes_is_listed_as_a_licence_never_noted_as_audio_and_video_are(self):
+        # 2026-12-02: ARCHITECTURE.md said every media engine without `notes` reads "licence: not
+        # noted", and scout's licence step leans on it, but the image listing printed nothing there
+        # while audio's and video's did: an image model's licence can bar commercial use or regions
+        tmp = Path(self.tmp.name)
+        self.engines({"bare": {"command": f"{sys.executable} {tmp / 'never.py'} {{out}}"},
+                      "kept": {"command": f"{sys.executable} {tmp / 'never.py'} {{out}}",
+                                "notes": "licence: Apache-2.0"}})
+        listed = run_wb("image", "--list")
+        bare = listed[listed.index("bare: "):listed.index("kept: ")]
+        self.assertIn("licence: not noted (check it, then put it in notes)", bare)
+        self.assertIn("licence: Apache-2.0", listed[listed.index("kept: "):])
+        self.assertEqual(listed.count("not noted"), 1)
+        section = run_wb("scout")
+        self.assertIn("licence: not noted (check it, then put it in notes)",
+                      section[section.index("image engines"):section.index("audio engines")])
+
     def test_a_prompt_that_names_a_placeholder_reaches_the_engine_verbatim(self):
         # "{seed}" and "{out}" in the prompt became the seed and the out path (the 2026-11-16 audit)
         from workbench import images

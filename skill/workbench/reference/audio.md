@@ -22,8 +22,8 @@ Never say a sound "sounds" good. Say what the checks show, and let the user's ea
    credits).
 2. `wb audio "<script or description>" [--kind speech|sfx|music] --n 3 [--seconds S] [--voice V]
    [--lyrics FILE] [--seed S]`, with Bash `run_in_background: true` (a batch can outrun Bash's
-   2 minutes; read its notification). **Read every check line and look at every spectrogram.** Never
-   pick by filename.
+   2 minutes; read its notification). **Read every check line**, and look at every spectrogram when
+   you see images (`wb studio` says). Never pick by filename.
 3. **Speech:** read the differences in brackets after the WER, not the number alone. The listener
    writes numbers as digits and spells odd names its own way ("twenty twenty six → 2026" is a
    match). A missing, extra or wrong word isn't. Keep a take whose differences are all harmless,
@@ -45,7 +45,8 @@ Never say a sound "sounds" good. Say what the checks show, and let the user's ea
    which engine, text and seed made it (the `.json` sidecar has them). Credit the model when its licence requires it (CC-BY).
 
 Mind each engine's `notes` in `wb audio --list`: an audio model's licence can forbid commercial
-use or require attribution. Without `--engine` each kind runs the one listed `default` (the user's
+use or require attribution. An engine that wraps a paid command line or service needs `"online":
+true` and `"gpu": false` (and `"paid": true`, which Studio shows). Without `--engine` each kind runs the one listed `default` (the user's
 pick in the web app's Settings), else its first; `wb audio --default NAME` changes it, only when the user asks. A `--ref` clip clones a voice: use only the user's own voice or one
 they have the rights to, and never a real person's voice taken from a recording found online. A
 GPU engine needs the GPU to itself: while a task holds it, `wb audio` refuses and names the

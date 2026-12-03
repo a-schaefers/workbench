@@ -56,7 +56,7 @@ DRIVERS: dict[str, dict[str, str]] = {
 # #1507), `refusal.*` (what a host tells
 # its driver instead of a dialog nobody watches: the mod's AWAY_QUESTION, AWAY_PLAN and
 # CONSENT_WAITING, the plugin's AWAY_QUESTION, through the generated mod/hooks/story.ts), and
-# `skill.*` (the driver's own procedure: SKILL.md's and reference/driving.md's blocks, which the
+# `skill.*` (the driver's own procedure: SKILL.md's, reference/driving.md's and creative.md's blocks, which the
 # OpenCode plugin's skill.ts swaps for OpenCode's text from the same module), and `tasks.pickup`
 # (the open-tasks context block's last line, both hosts' word for word: it named `wb watch`, which
 # follows a task until it closes, so a driver on one at review waited out its shell's timeout,
@@ -67,7 +67,7 @@ DRIVERS: dict[str, dict[str, str]] = {
 # reads its `[workbench-firstrun]` tag by name). `studio.*` and `asks.*`: the studio's (`wb studio`,
 # studio.py): the Studio view's opening line and precedence footer, and what the driver always asks
 # before, said once for the view (studio.asks_block), `wb studio`'s last line (`asks.tail`, Off's
-# `asks.tail.off`) and, through PR C, the skill. `$N` is the user's paid limit, filled live
+# `asks.tail.off`) and the skill (`skill.asks`, below the table). `$N` is the user's paid limit, filled live
 # (studio._fill_limit): a story field would need a value every renderer has (the UX panel's
 # spec, 2026-12-02).
 TEXTS: dict[str, str] = {
@@ -142,17 +142,26 @@ TEXTS: dict[str, str] = {
                      "at the terminal; it clears when the prompt is answered.",
 }
 
+# What always asks, as the skill's reference/creative.md quotes it to the driver (the consult's
+# triggers, the UX panel's spec, 2026-12-02): made of the `asks.*` sentences themselves, so the
+# skill, the Studio view and `wb studio`'s last line can't say different things. A `skill.*` key, so
+# the OpenCode plugin's skill.ts puts OpenCode's in its place; `$N` stays as written (the skill says
+# what it stands for).
+TEXTS["skill.asks"] = "\n".join(["> " + TEXTS["asks.head"],
+                                 *(f"> - {TEXTS[k]}" for k in ("asks.paid", "asks.gpu", "asks.change", "asks.person")),
+                                 ">", "> " + TEXTS["asks.never"]])
+
 # The drivers a key is said for, when not all: the grant names a command only those two have.
 # A refusal and a skill block are a host's own (OpenCode has no plan dialog to refuse).
 HOSTS = ("claude-code", "opencode")
 ONLY: dict[str, tuple[str, ...]] = {"next.grant": HOSTS, "refusal.question": HOSTS, "refusal.plan": ("claude-code",),
                                     "refusal.consent": HOSTS, "skill.rule": HOSTS, "skill.prompts": HOSTS,
-                                    "tasks.pickup": HOSTS, "firstrun.note": HOSTS}
+                                    "tasks.pickup": HOSTS, "firstrun.note": HOSTS, "skill.asks": HOSTS}
 
 # What the hosts' generated mod/hooks/story.ts carries, filled for each host a key is said for:
 # the mod (register.tsx) and the OpenCode plugin (chat.ts, skill.ts) import it.
 HOST: tuple[str, ...] = ("refusal.question", "refusal.plan", "refusal.consent", "skill.rule", "skill.prompts",
-                         "tasks.pickup", "firstrun.note")
+                         "tasks.pickup", "firstrun.note", "skill.asks")
 
 # What the web app's generated story.ts carries: the keys its page reads (`data-story`, app.ts).
 PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "rule.settings", "receipt.blocked", "lane")
@@ -163,6 +172,7 @@ PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "rule.settings", "receipt.b
 DOCS: dict[str, tuple[tuple[str, str], ...]] = {
     "skill/workbench/SKILL.md": (("skill.rule", "claude-code"),),
     "skill/workbench/reference/driving.md": (("skill.prompts", "claude-code"),),
+    "skill/workbench/reference/creative.md": (("skill.asks", "claude-code"),),
 }
 
 FIELD = re.compile(r"\{([A-Za-z_]+)\}")

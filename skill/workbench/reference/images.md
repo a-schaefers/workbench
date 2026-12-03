@@ -11,7 +11,8 @@ asset at review), and make it once the GPU is free.
    a flat background") so the framing fits.
 2. `wb image "<prompt>" --n 4 --size WxH [--seed S] [--ref img]` makes candidates (seeds S, S+1,
    ...) and prints their paths. Run it with Bash `run_in_background: true` and read its
-   notification: a batch can outrun Bash's 2 minutes. **Read every one**: look at it yourself, never pick by filename.
+   notification: a batch can outrun Bash's 2 minutes. **Check every one** (`wb studio check`), and look at
+   it yourself only when you see images (`wb studio` says): never pick by filename.
 3. Keep one, or rewrite the prompt for what was wrong and go again. A seed you liked comes back
    with `--seed` and a changed prompt. Stop after three rounds and show the user the best.
 4. Copy the keeper into the project (resized or cropped as needed), commit it, and say which
@@ -20,7 +21,9 @@ asset at review), and make it once the GPU is free.
    asset directory. For a sprite on a black background drawn additively, black is see-through
    and no alpha channel is needed.
 Mind the engine's `notes` in `wb image --list`: an image model's licence can restrict where and
-how its output may be used. Without `--engine` it runs the one listed `(default)` (the user's pick in
+how its output may be used (an engine without notes is listed `licence: not noted`). An engine that
+wraps a paid command line or service needs `"online": true` and `"gpu": false` (and `"paid": true`,
+which Studio shows): wb then makes one candidate a call and keeps it from `local_only` repos. Without `--engine` it runs the one listed `(default)` (the user's pick in
 the web app's Settings), else the first; `wb image --default NAME` changes it, only when the user asks. An engine listed `(off the GPU)` (`"gpu": false` in images.json, or a
 url on another host) runs beside tasks. One pinned to a card (`"devices"` or `"beside"` in
 images.json) waits only for tasks on that card. Any other generation needs the GPU to itself: while a task holds it,
@@ -44,5 +47,5 @@ Metal on macOS; built from its upstream source, with packages from the OS's own 
 and an image model you've just checked. It must fit the VRAM without spilling, and its licence
 must allow the user's use and country. Some licences exclude whole regions, so read the licence
 text, not the tag. Give the download size. Wait for a yes, then install, write
-`~/.config/workbench/images.json` (the licence goes in `notes`), make one test image, and look at
-it before saying it works.
+`~/.config/workbench/images.json` (the licence goes in `notes`), make one test image, and check it
+(`wb studio check`; look at it too when you see images) before saying it works.

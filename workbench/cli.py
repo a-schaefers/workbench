@@ -7765,7 +7765,12 @@ def image_lines() -> list[str]:
                    + (" · a server: it holds its GPU memory while it runs"
                       + ("" if e.get("unload") else " (no unload URL)")  # #749, as audio's
                       if e.get("url") and not e.get("command") and media.on_gpu(e) else "")
-                   + (f"\n    {e['notes']}" if e.get("notes") else ""))
+                   # a licence never written down is said, as audio's and video's are: an image
+                   # model's licence can bar commercial use or whole regions, and scout's licence
+                   # step (LICENCE_CHECK) reads these lines (ARCHITECTURE.md said so of every engine
+                   # while images printed nothing, 2026-12-02)
+                   + (f"\n    {e['notes']}" if e.get("notes") else
+                      "\n    licence: not noted (check it, then put it in notes)"))
     return out
 
 
