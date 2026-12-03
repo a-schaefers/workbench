@@ -832,6 +832,24 @@ def _listens_across(lst: dict, sid: str) -> bool:
     return not (isinstance(mine, str) and mine) and not os.environ.get("CLAUDE_PID", "").isdigit()
 
 
+def _hosts_own(lst: dict, extra: dict) -> bool:
+    """Whether a reply caller_listens can't place is still the listener's turn's, for its
+    `turn_by` stamp alone (threading keeps caller_listens): Claude Code's mod posts a turn's own
+    answer (`auto`, --turn-answer) and the consent-waiting line (`--to=user`) from its own
+    process, which carries no CLAUDE_PID, so the stricter caller_listens (2026-12-02: "a workbench
+    orchestrator may technically be anything") left both unstamped and any session's turn end
+    told the agent Claude was done (#1303's kind, the review, 2026-12-02). An OpenCode session is
+    never this: its plugin runs each call as its own session, which caller_listens matches, and a
+    session that isn't the listener stamping the listener's key had its agent wait on another
+    session's turn. Another driver's (AGENT_MARKS) isn't either, and a claim of another machine
+    never is."""
+    if store.opencode_session() or store.agent_marked():
+        return False
+    if isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine():
+        return False
+    return bool(extra.get("auto")) or not os.environ.get("CLAUDE_PID", "").isdigit()
+
+
 # A turn's own answer, which the mod posts when a turn that had a web message ended with no reply
 # to it (`wb chat reply --turn-answer`, an `auto` row; #1352, from #1340 F). The nudge turn it
 # replaced cost Claude a turn, and a driver that doesn't follow the skill (OpenCode's, #1296)
@@ -869,11 +887,9 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
             ids = [i for i in ids if rows[i].get("from") == "user"]
     # whose turn wrote it (`turn_by`, the listener's key, as its turns.jsonl rows have it): any
     # session's turn end counted, and another session's ending after the listener's "On it" told
-    # the agent Claude was done while the listener still worked (#1303, 2026-11-24). A turn's own
-    # answer (`auto`, --turn-answer) is the listener's by what posts it, the host's own part, whose
-    # process may carry no CLAUDE_PID that caller_listens matches (2026-12-02)
+    # the agent Claude was done while the listener still worked (#1303, 2026-11-24)
     if (lst := listener()) and isinstance(lst.get("session"), str) and lst["session"] and (
-            extra.get("auto") or caller_listens()):
+            caller_listens() or _hosts_own(lst, extra)):
         extra.setdefault("turn_by", lst["session"])
     whose = list(dict.fromkeys(["user"] * bool(to and "user" in to) + [
         "user" if rows[i].get("from") == "user" else str(rows[i].get("from")) for i in ids]))

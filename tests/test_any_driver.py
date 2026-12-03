@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
 from workbench import (chat, cli, models, patches, results, router, routes, runner, savings,  # noqa: E402
-                       schedule, settings, store, upstream)
+                       schedule, settings, store, studio, upstream)
 from tests.test_workbench import Base, run_wb  # noqa: E402
 
 ME = os.getpid()
@@ -62,6 +62,8 @@ class AnotherDriver(Base):
                 upstream.set_mode("auto")
         self.assertIn("other", routes.BY)
         self.assertEqual(cli._by_word("other"), "another driver")       # it read "you"
+        with mock.patch.dict(os.environ, {"AI_AGENT": "hermes"}):       # Studio's look: it read "you", "Claude"
+            self.assertEqual((studio.who(), studio.driver_name()), ("another driver", "the orchestrator agent"))
 
     def test_the_web_apps_and_a_schedules_children_drop_the_generic_marks_and_agents_never_get_them(self):
         with mock.patch.dict(os.environ, {"AI_AGENT": "hermes", "AGENT": "1"}):
@@ -107,12 +109,16 @@ class ListenerOfNoOne(Base):
         # message: sent to that agent alone, pushed to no phone (#1129's kind, 2026-12-02)
         self.claim(session="s1", parent=9000)                              # Claude Code's, its pid named
         mid = self.taken("s1")
-        for env in ({}, {"AI_AGENT": "hermes"}):
+        for env, by in (({}, "s1"), ({"AI_AGENT": "hermes"}, None)):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
                 r = chat.reply("a report")
-            self.assertEqual((r.get("re"), r.get("to"), r.get("turn_by")), (None, None, None))
+            # threaded onto nothing; stamped the listener's turn only from a process with no marks
+            # at all, as the mod's own is (its consent-waiting line, the 2026-12-02 review)
+            self.assertEqual((r.get("re"), r.get("to"), r.get("turn_by")), (None, None, by))
         r = chat.reply("the turn's own answer", [mid], auto=True)          # the mod's, whatever its env
         self.assertEqual((r["re"], r["turn_by"]), ([mid], "s1"))
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "4242"}):           # the mod under an outer claude
+            self.assertEqual(chat.reply("Claude is waiting.", ["user"], auto=True)["turn_by"], "s1")
         with mock.patch.dict(os.environ, {"CLAUDE_PID": "9000"}):          # the listener's own
             self.assertEqual(chat.reply("Summary.")["re"], [mid])
         self.claim(session="ses_a", tool="opencode", driver="opencode")    # OpenCode's, its session named
@@ -120,6 +126,11 @@ class ListenerOfNoOne(Base):
         self.assertIsNone(chat.reply("a terminal's report").get("re"))
         with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_a"}):
             self.assertEqual(chat.reply("On it.")["re"], [mid])
+        # an OpenCode session that isn't the listener's posting its turn's own answer (its plugin runs
+        # it as that session): never the listener's turn, or its agent waited on another session's
+        # turn end (the 2026-12-02 review)
+        with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_b"}):
+            self.assertNotIn("turn_by", chat.reply("its answer", [mid], auto=True))
         self.claim(session="s0")                                           # an older mod's: names no one
         mid = self.taken("s0")
         self.assertEqual(chat.reply("as before")["re"], [mid])
@@ -147,6 +158,18 @@ class SpendByDriver(Base):
         self.assertEqual({k: chat.week_spend()[k] for k in ("claude", "opencode")}, {"claude": 0, "opencode": 2})
         self.rows({"gpu_wh": 1.0, "claude": USAGE, "driver": "claude"})   # Claude Code's: its figure
         self.assertIn("2 GPU task(s) · Claude 56K tokens · GPU 601 Wh", run_wb("spend"))
+
+    def test_a_backlog_opencode_drove_says_once_its_own_tokens_arent_measured(self):
+        t = store.Task("t-night")
+        t.dir.mkdir(parents=True)
+        store.write_json(t.dir / "task.json", {"name": "t-night", "repo": "/r", "model": "m", "size": "trivial",
+                                               "created_at": store.now(), "backlog": "night-1"})
+        t.set_status(phase="discarded")
+        self.rows({"task": "t-night", "gpu_wh": 5.0, "driver": "opencode", "size": "trivial"})
+        out = run_wb("backlog", "night-1")
+        self.assertEqual(out.splitlines()[-1],
+                         "note: OpenCode's own tokens aren't measured (it drove 1 of these task(s))")
+        self.assertNotIn("Claude", out)
 
     def test_a_task_opencode_drove_records_its_driver(self):
         t = store.Task("t-oc")

@@ -23589,7 +23589,7 @@ class Backlog(Base):
         got = json.loads(run_wb("backlog", "night-1", "--json"))
         self.assertEqual([x["task"] for x in got["tasks"]], ["t-a", "t-b"])
         self.assertEqual(got["tasks"][0]["branch"], "delegate/t-a")
-        self.assertEqual(set(got["totals"]), {"tasks", "claude", "wh", "cost", "api"})
+        self.assertEqual(set(got["totals"]), {"tasks", "claude", "wh", "cost", "opencode", "api"})
         self.assertEqual(run_wb("backlog").strip(), "night-1: 2 task(s), 0 open")
         # #270 (the audit of 1.2): archived after 30 days, a batch's tasks dropped out of it
         self.assertEqual(store.archive(days=0), ["t-a", "t-b"])
