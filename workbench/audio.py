@@ -253,7 +253,7 @@ class _Meter:
 
     def __init__(self, rate: int, full: float):
         self.rate, self.full, self.block = rate, full, max(1, rate // 20)
-        self.frames, self.peak, self.clipped, self.loud = 0, 0.0, 0, []
+        self.frames, self.peak, self.clipped, self.loud, self.squares = 0, 0.0, 0, [], 0.0
 
     def add(self, mags) -> None:
         """One block's magnitudes, at most ``block`` of them."""
@@ -263,12 +263,15 @@ class _Meter:
         self.peak = max(self.peak, max(mags))
         top = 0.999 * self.full
         self.clipped += sum(map(top.__le__, mags))  # x >= top, in C
-        rms = math.sqrt(sum(map(operator.mul, mags, mags)) / len(mags)) / self.full
+        sq = sum(map(operator.mul, mags, mags))
+        self.squares += sq
+        rms = math.sqrt(sq / len(mags)) / self.full
         self.loud.append(_db(rms) > SILENT_DB)
 
     def result(self) -> dict:
         loud, rate = self.loud, self.rate
-        out = {"duration": round(self.frames / rate, 2) if rate else 0.0}
+        out = {"duration": round(self.frames / rate, 2) if rate else 0.0,
+               "rms_db": _db(math.sqrt(self.squares / self.frames) / self.full) if self.frames else -120.0}
         if not self.frames:
             return {**out, "peak_db": -120.0, "clipped": 0.0, "lead": 0.0, "tail": 0.0, "gaps": []}
         peak, clipped = _db(self.peak / self.full), round(self.clipped / self.frames, 4)
@@ -356,6 +359,11 @@ def _ffmpeg(*args: str, timeout: int = 300) -> subprocess.CompletedProcess | Non
                               encoding="utf-8", errors="replace", timeout=timeout)  # #743
     except (OSError, subprocess.TimeoutExpired):
         return None
+
+
+# EBU R128's integrated loudness gates 400 ms blocks: a shorter clip has none, and ffmpeg prints
+# its -70 LUFS floor for a 0.3 s coin chime peaking at -1.7 dBFS (the live trial, 2026-12-03)
+LUFS_MIN = 0.4
 
 
 def loudness(path: Path) -> float | None:
@@ -665,7 +673,9 @@ def inspect(path: Path, kind: str, script: str = "", seconds: float | None = Non
             found["unreadable"] = "not a PCM WAV the wave module reads" + ("" if r else "; no ffmpeg to convert it")
         else:
             found.update(measured)
-        if r is not None:
+        if r is not None and found.get("duration", LUFS_MIN) < LUFS_MIN:
+            found["lufs"], found["lufs_short"] = None, True  # no 400 ms block: ffmpeg says its -70 floor
+        elif r is not None:
             found["lufs"] = loudness(path)
             if draw:
                 spectrogram(path, path.with_suffix(".png"))
@@ -697,7 +707,9 @@ def summary(found: dict, seconds: float | None) -> str:
             bits.append("SILENT")
         bits.append(f"peak {found['peak_db']:g} dBFS"
                     + (f", clipped {found['clipped']:.1%}" if found["clipped"] >= 0.001 else ""))
-        if found.get("lufs") is not None:
+        if found.get("lufs_short"):
+            bits.append(f"too short for LUFS (under {LUFS_MIN:g} s), RMS {found['rms_db']:g} dBFS")
+        elif found.get("lufs") is not None:
             bits.append(f"{found['lufs']:g} LUFS")
         elif "lufs" not in found:
             bits.append("loudness: no ffmpeg")

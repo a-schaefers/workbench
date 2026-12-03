@@ -1402,10 +1402,15 @@ def _audio_line(f: Path) -> tuple[str, bool]:
     if facts.get("channels"):
         bits.append(f"{facts['channels']} channel{'s' if facts['channels'] != 1 else ''}")
     lufs, tp = true_peak(f)
+    short = isinstance(dur, (int, float)) and dur < audio.LUFS_MIN
     if lufs is None and tp is None and not shutil.which("ffmpeg"):
         bits.append("loudness and true peak: need ffmpeg")
     else:
-        bits.append(f"{lufs:g} LUFS" if lufs is not None else "loudness unknown")
+        if short:  # no 400 ms block to gate: ffmpeg's -70 was read as the clip's loudness (2026-12-03)
+            bits.append(f"too short for LUFS (under {audio.LUFS_MIN:g} s)"
+                        + (f", RMS {found['rms_db']:g} dBFS" if "rms_db" in found else ""))
+        else:
+            bits.append(f"{lufs:g} LUFS" if lufs is not None else "loudness unknown")
         if tp is not None:
             bits.append(f"true peak {tp:g} dBTP")
     if "peak_db" in found:

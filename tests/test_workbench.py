@@ -26,6 +26,7 @@ import socket
 import socketserver
 import stat
 import struct
+import wave
 import subprocess
 import sys
 import tempfile
@@ -19671,6 +19672,28 @@ class Audio(Base):
         Images.killed(self, ["audio", "a bell", "--n", "1", "--no-check", "--out", str(tmp / "o")],
                       pidfile)
         self.assertEqual(list((tmp / "o").glob(".wb-audio-*")), [])
+
+    def test_a_clip_shorter_than_one_loudness_block_says_so_with_its_rms_never_minus_70_lufs(self):
+        # the live trial of 2026-12-03: a 0.3 s coin chime peaking at -1.7 dBFS read "-70 LUFS",
+        # ffmpeg's floor for a clip with no 400 ms block to gate; the driver measured it by hand
+        from workbench import audio, studio
+        f = Path(self.tmp.name) / "chime.wav"
+        with wave.open(str(f), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(8000)
+            w.writeframes(b"".join(struct.pack("<h", 16384 if i % 2 else -16384) for i in range(2400)))
+        found = {"duration": 0.3, "peak_db": -6.0, "clipped": 0.0, "lead": 0.0, "tail": 0.0, "gaps": [],
+                 "rms_db": -6.0, "lufs": None, "lufs_short": True}
+        self.assertIn("too short for LUFS (under 0.4 s), RMS -6 dBFS", audio.summary(found, None))
+        self.assertEqual(audio._measure(f)["rms_db"], -6.0)          # a square wave at half scale
+        if shutil.which("ffmpeg"):
+            got = audio.inspect(f, "", draw=False)
+            self.assertEqual((got["lufs"], got.get("lufs_short")), (None, True))
+            line, ok = studio.check_line(f)
+            self.assertTrue(ok)
+            self.assertIn("too short for LUFS (under 0.4 s), RMS -6 dBFS", line)
+            self.assertNotIn("-70", line)
 
     def test_speech_candidates_carry_the_listeners_transcript_and_word_error_rate(self):
         tmp, tone, ear = Path(self.tmp.name), self.tone(), self.ear('{"text": "the gate is closed"}')
