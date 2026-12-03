@@ -800,6 +800,28 @@ patch. An issue or a comment upstream is `wb upstream post issue --title "…" -
 itself. A reply that says `queued` or `Never` is the answer: tell the user in a line and keep
 working. Never change the mode or send the outbox yourself: only the user does.
 
+## When a skill or tool you use has a bug
+The same for a tool workbench doesn't own: a skill (the usual ones, for ArtCraft's apps:
+github.com/a-schaefers/artcraft-skills-lite and github.com/midasmatterhorn/artcraft-skills), an
+`<app>-lite` command or an MCP server. Only you offer it, never an agent (agents don't get these).
+- **A bug or an improvement you found** (it's wrong, crashes or gives a false check): say so in a
+  line, decide everybody or just them as above, and offer "want me to fix it locally?". On a yes,
+  fix it yourself on branch `local` of the tool's own clone, `wb upstream track <clone>`, put it in
+  use; then, only for everybody, "want me to PR it upstream?". A no isn't asked again this session.
+- **Upstream drift**: a skill whose files declare `upstream:` lines (a derived one, like the lite
+  set) gets `wb upstream drift <its folder>` before you rely on it for a job, once a day at most
+  (its cache makes a repeat free; `not checked` never stops the job). A path changed: read the
+  diff it names, and if it changes what you'd do, fix the local copy without asking (a derived
+  skill follows its upstream), commit on `local`, put it in use, tell the user in one line, then
+  offer the PR to the skill's own repo. Bump a file's `upstream:` sha only once every change in
+  that diff bearing on the file is followed, not just this job's part (a bump marks the whole path
+  followed); else leave it and say what's still pending.
+
+A send goes only through `wb upstream post pr --dir <clone> …` or
+`wb upstream post issue --repo <owner/name> …` (without `--repo` an issue goes to workbench's
+tracker), when Posting to GitHub says: never gh, git push, a GitHub MCP tool or a script. Read
+`reference/patching.md`, *Other repos*, first.
+
 ## Report to the user
 Short and honest: what was built, on which model (GPU, or API and its provider), the role and
 who set it (`model:` at start, `routed:` in `wb watch`), rounds (automatic and review), test result,

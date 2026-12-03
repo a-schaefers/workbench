@@ -4388,7 +4388,8 @@ function upstreamWorld(on: any, files: Record<string, string>) {
     toasts: [] as string[], chats: [] as string[][],   // chats: wb chat's calls, the line for an away user
     push: '' as string, ghs: [] as string[][],         // what `gh api repos/<slug>` says of .permissions.push, and its calls
     pushBy: {} as Record<string, string>,              // a slug's own answer, over push
-    ups: [] as string[][], askOut: '' as string }      // wb upstream's calls; what `wb upstream ask --json` prints
+    ups: [] as string[][], askOut: '' as string,       // wb upstream's calls; what `wb upstream ask --json` prints
+    origins: {} as Record<string, string> }            // a directory's remote, as git says it (set below)
   files['/wb/patches.json'] = JSON.stringify({ source: SOURCE, upstream: SLUG })
   // the dialog per send (upstream.json's `ask`, no Settings stop): these tests are of that gate;
   // Posting to GitHub's own modes have theirs (#1005's, the owner's 2026-11-27 rule)
@@ -4401,6 +4402,7 @@ function upstreamWorld(on: any, files: Record<string, string>) {
     '/home/u/.claude/plugins/marketplaces/wb-renamed': `https://github.com/${SLUG}`,
     '/home/u/.claude/plugins/marketplaces/other': 'https://github.com/u/other.git',
   }
+  w.origins = origins
   on('session.cwd', () => ({ value: w.cwd }))
   on('ui.toast', (_: any, e: any) => { w.toasts.push(e.text); return { value: undefined } })
   on('process.run', (_: any, e: any) => {
@@ -4676,6 +4678,270 @@ test('a user who can\'t push to upstream, or whose gh can\'t say, is asked, and 
   w.push = 'false'
   expect(await bash('gh issue comment 5 --body x')).toContain('not sent')
   expect([w.asked.length, w.ghs.length]).toEqual([2, 1])                       // the no kept (PUSH_RECHECK_MS)
+  await clock.advance(1000)
+})
+
+// The clones the user tracks (the patch-any-tool design, 2026-12-02): a skill's clone and its
+// repo, as wb upstream track records them in upstream-repos.json (wb writes it; the hosts only read it)
+const SKILLS = '/home/u/repos/skills'
+const SKILLS_REPO = 'someone/skills'
+function trackClones(files: Record<string, string>, repos: Record<string, string> = { [SKILLS]: SKILLS_REPO }) {
+  files['/wb/upstream-repos.json'] = JSON.stringify({ repos: Object.fromEntries(Object.entries(repos)
+    .map(([dir, repo]) => [dir, { repo, at: 1_800_000_000, by: 'claude', sent: [] }])) })
+}
+
+test('a push in a clone the user tracks waits for the outbox in daily mode, stays local in never, and goes in auto', async ($, on) => {
+  // before 2026-12-02 a raw gh pr create or git push in a skill's clone passed both hosts ungated
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  trackClones(files)
+  w.cwd = SKILLS
+  await $.session.start({ cwd: SKILLS, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  for (const [mode, want] of [['daily', 'a pull request to another repo: wb upstream post pr'], [undefined, 'wb upstream post pr'],
+    ['never', 'Posting to GitHub is Never']] as const) {
+    if (mode === undefined) delete files[UPSTREAM_JSON]
+    else files[UPSTREAM_JSON] = JSON.stringify({ mode })
+    for (const command of ['git push -u origin fix', 'gh pr create --fill', `cd /home/u/project && git -C ${SKILLS} push`,
+      `gh pr create --repo ${SKILLS_REPO} --head u:fix --body-file /home/u/pr.md`])
+      expect([mode, command, await bash(command)]).toEqual([mode, command, expect.stringContaining(want)])
+  }
+  // wb patch send is Workbench's pass's alone (it queues itself in daily), and reading past it still
+  // finds a push after it in the same line
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  expect(await bash('wb patch send fix --title t --body-file /home/u/pr.md')).toBeUndefined()
+  expect(await bash(`wb patch send fix --title t --body-file /home/u/pr.md && git -C ${SKILLS} push`)).toContain('wb upstream post pr')
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'auto' })
+  expect(await bash('git push -u origin fix')).toBeUndefined()
+  // ask: the dialog names the tracked repo, not workbench
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'ask' })
+  expect(await bash('git push -u origin fix')).toContain('not sent: the user did not approve it')
+  expect(w.asked).toEqual([`Claude wants to send this to GitHub (${SKILLS_REPO}), publicly: git push -u origin fix — Send it?`])
+  w.answer = 'Send it'
+  expect(await bash('git push -u origin fix')).toBeUndefined()
+  // what only reads, and text naming a push, are no sends
+  w.answer = "Don't send"
+  for (const command of ['git log --oneline -3', 'git fetch origin', `echo "git push" > ${SKILLS}/notes.txt`, 'gh pr view 3'])
+    expect([command, await bash(command)]).toEqual([command, undefined])
+  expect(w.asked.length).toBe(2)
+  await clock.advance(1000)
+})
+
+test('a repo nobody tracked is gated as before, and an unreadable record tracks nothing', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  trackClones(files)
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  w.cwd = '/home/u/project'
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  for (const command of ['git push origin main', 'gh pr create --repo u/other --fill', 'cd /home/u/repos/skills-old && git push'])
+    expect([command, await bash(command)]).toEqual([command, undefined])
+  files['/wb/upstream-repos.json'] = '{"repos": '
+  w.cwd = SKILLS
+  expect(await bash('git push')).toBeUndefined()
+  // Workbench's own gate is untouched by it
+  expect(await bash(`git -C ${SOURCE} push`)).toContain('Posting to GitHub is once a day')
+  await clock.advance(1000)
+})
+
+test('a tracked repo\'s maintainer is never asked about it, and Workbench\'s maintainer exemption covers Workbench alone', async ($, on) => {
+  // the owner can push to his own skill repo (no fork needed): his driver's pushes there are his work
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  trackClones(files, { [SKILLS]: SKILLS_REPO, '/home/u/repos/theirs': 'other/theirs' })
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  w.pushBy = { [SKILLS_REPO]: 'true', 'other/theirs': 'false', [SLUG]: 'false', 'a-schaefers/claudes-workbench': 'false' }
+  w.cwd = SKILLS
+  await $.session.start({ cwd: SKILLS, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  expect(await bash('git push')).toBeUndefined()
+  expect(w.ghs.map(a => a[2])).toEqual([`repos/${SKILLS_REPO}`])   // that repo's own answer, not Workbench's
+  expect(await bash('git -C /home/u/repos/theirs push')).toContain('wb upstream post pr')
+  expect(await bash(`git -C ${SOURCE} push`)).toContain('wb upstream post issue')  // Workbench still gated
+  await clock.advance(1000)
+})
+
+test('Workbench\'s maintainer is asked before a push to a tracked repo they can\'t push to', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  trackClones(files)
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  w.pushBy = { [SKILLS_REPO]: 'false', [SLUG]: 'true', 'a-schaefers/claudes-workbench': 'true' }
+  w.cwd = '/home/u/project'
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  expect(await bash(`git -C ${SOURCE} push`)).toBeUndefined()
+  expect(await bash(`git -C ${SKILLS} push`)).toContain('wb upstream post pr')
+  await clock.advance(1000)
+})
+
+test('the most specific tracked clone decides, and a symlinked spelling of one is matched by its real path', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  // an MCP server's checkout inside a monorepo clone the user also tracks; they can push to the inner one only
+  trackClones(files, { '/home/u/repos/mono': 'other/mono', '/home/u/repos/mono/servers/paint': 'u/paint' })
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  w.pushBy = { 'u/paint': 'true', 'other/mono': 'false' }
+  w.cwd = '/home/u/project'
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  expect(await bash('cd /home/u/repos/mono/servers/paint && git push')).toBeUndefined()
+  expect(await bash('cd /home/u/repos/mono/docs && git push')).toContain('wb upstream post pr')
+  // judged over the whole line: a push in the outer clone after one in the inner is the outer's
+  // (the review of PR 2, 2026-12-02: the reading stopped at the inner push and let it through)
+  expect(await bash('git -C /home/u/repos/mono/servers/paint push && git -C /home/u/repos/mono push')).toContain('wb upstream post pr')
+  expect(await bash('cd /home/u/repos/mono/servers/paint && git push && cd /home/u/repos/mono && git push')).toContain('wb upstream post pr')
+  expect(await bash('git -C /home/u/repos/mono/servers/paint push && git -C /home/u/repos/mono/servers/paint push --tags')).toBeUndefined()
+  links['/home/u/paint-link'] = '/home/u/repos/mono/servers/paint'
+  links['/home/u/mono-link'] = '/home/u/repos/mono'
+  try {
+    expect(await bash('git -C /home/u/paint-link push')).toBeUndefined()
+    expect(await bash('git -C /home/u/mono-link push')).toContain('wb upstream post pr')
+  } finally {
+    delete links['/home/u/paint-link']
+    delete links['/home/u/mono-link']
+  }
+  await clock.advance(1000)
+})
+
+test('a push from a worktree or another clone of a tracked repo is gated as one in the clone, by its remote', async ($, on) => {
+  // the review of PR 2, 2026-12-02: by directory alone, the PR flow's own worktree (outside the
+  // clone) and a second clone of the repo pushed ungated
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  trackClones(files)
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  w.origins['/tmp/wt-fix'] = `git@github.com:${SKILLS_REPO}.git`
+  w.origins['/home/u/repos/skills-pr'] = `https://github.com/${SKILLS_REPO}`
+  w.cwd = '/tmp/wt-fix'
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  expect(await bash('git push -u origin pr/fix && gh pr create --fill')).toContain('wb upstream post pr')
+  w.cwd = '/home/u/project'
+  expect(await bash('git -C /home/u/repos/skills-pr push origin pr/fix')).toContain('wb upstream post pr')
+  expect(await bash('git push origin main')).toBeUndefined()                // its remote is another repo
+  expect(await bash('git -C /home/u/repos/elsewhere push')).toBeUndefined() // no remote git can name
+  await clock.advance(1000)
+})
+
+test('a GitHub MCP write to a tracked repo is gated as a push is, and its reads are not', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  trackClones(files)
+  w.cwd = '/home/u/project'
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const mcp = async (tool: string, input: Record<string, unknown>) => ((await $.tool.call({ tool, ...input } as any)) as any).deny as string | undefined
+  const pr = { owner: 'someone', repo: 'skills', title: 't', head: 'u:fix', base: 'main' }
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  expect(await mcp('mcp__github__create_pull_request', pr)).toContain('wb upstream post pr')
+  expect(await mcp('mcp__github__get_pull_request', pr)).toBeUndefined()
+  expect(await mcp('mcp__github__create_pull_request', { ...pr, owner: 'u', repo: 'project' })).toBeUndefined()
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'ask' })
+  expect(await mcp('mcp__github__create_pull_request', pr)).toContain('not sent')
+  expect(w.asked[0]).toContain(`Claude wants to send this to GitHub (${SKILLS_REPO}), publicly: mcp__github__create_pull_request {`)
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'auto' })
+  expect(await mcp('mcp__github__create_pull_request', pr)).toBeUndefined()
+  await clock.advance(1000)
+})
+
+test('upstream-repos.json is wb\'s record: no file tool, shell write, removal or move edits it, so no model untracks a clone', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  upstreamWorld(on, files)
+  trackClones(files)
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const call = async (e: Record<string, unknown>) => ((await $.tool.call(e as any)) as any).deny as string | undefined
+  const record = '/wb/upstream-repos.json'
+  expect(await call({ tool: 'Write', file_path: record, content: '{"repos": {}}' })).toContain('upstream-repos.json are the user\'s')
+  expect(await call({ tool: 'Edit', file_path: record, old_string: 'skills', new_string: 'x' })).toContain('are the user\'s')
+  expect(await call({ tool: 'Bash', command: `echo '{"repos": {}}' > ${record}` })).toContain('are the user\'s')
+  expect(await call({ tool: 'Bash', command: `echo '{}' > "$WB_HOME/upstream-repos.json"` })).toContain('are the user\'s')
+  // removing it or moving it away untracks every clone (the review of PR 2, 2026-12-02: these passed)
+  for (const command of [`rm "$WB_HOME/upstream-repos.json"`, `rm -f ${record}`, `mv ${record} /tmp/x`, `truncate -s0 ${record}`,
+    `cd /wb && rm upstream-repos.json`, `unlink ${record}`, `python3 -c "import os; os.remove('${record}')"`])
+    expect([command, await call({ tool: 'Bash', command })]).toEqual([command, expect.stringContaining('are the user\'s')])
+  expect(await call({ tool: 'Bash', command: `cat ${record}` })).toBeUndefined()   // reading it is fine
+  expect(await call({ tool: 'Bash', command: `cp ${record} /tmp/backup.json` })).toBeUndefined()
+  expect(await call({ tool: 'Bash', command: 'rm /home/u/notes/upstream-repos.json' })).toBeUndefined()
+  expect(await call({ tool: 'Write', file_path: '/home/u/notes/upstream-repos.json', content: '{}' })).toBeUndefined()
+  await clock.advance(1000)
+})
+
+test('in ask mode a queued pull request to another repo brings up the outbox dialog naming its repo, once, at the user\'s typed turn', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  const outbox: string[] = []                                     // fakeTasks lists these for any directory
+  fakeTasks(on, files, outbox)
+  const w = upstreamWorld(on, files)
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const settle = async () => { for (let i = 0; i < 50; i++) await new Promise(r => setTimeout(r, 1)) }
+  const yes = '/wb/upstream-ok.json'
+  outbox.push('bbbb0001.json', 'bbbb0001.md', 'aaaa0001.json', 'aaaa0001.md')
+  files['/wb/outbox/bbbb0001.json'] = JSON.stringify({ id: 'bbbb0001', kind: 'pr', repo: SKILLS_REPO, dir: SKILLS,
+    branch: 'pr/fix-scale', sha: 'f'.repeat(40), base: 'main', title: 'Fix the scale step', at: 1_800_000_000, by: 'claude' })
+  files['/wb/outbox/bbbb0001.md'] = Array.from({ length: 30 }, (_, i) => `body line ${i + 1}`).join('\n')
+  // Workbench's own pull request (no dir): wb patch send asks for itself in ask mode, so never here
+  files['/wb/outbox/aaaa0001.json'] = JSON.stringify({ id: 'aaaa0001', kind: 'pr', repo: SLUG, slug: 'fix', title: 'T' })
+  w.answer = "Don't send"
+  await $.prompt.submit({ text: 'next' } as any)
+  await settle()
+  expect(w.asked.length).toBe(1)
+  const q = w.asked[0]!
+  expect(q).toContain(`open a pull request on GitHub (${SKILLS_REPO})`)
+  expect(q).toContain(`bbbb0001  pull request pr/fix-scale on ${SKILLS_REPO}: Fix the scale step`)
+  expect(q).toContain(`From branch pr/fix-scale of ${SKILLS}`)
+  expect([q.includes('body line 20'), q.includes('body line 21')]).toEqual([true, false])
+  expect(w.options[0]).toEqual(['Send it', "Don't send"])
+  expect(yes in files).toBe(false)                               // a no: nothing sent, it waits in the outbox
+  expect(w.ups).toEqual([])
+  await $.prompt.submit({ text: 'again' } as any)                 // asked once this session
+  await settle()
+  expect(w.asked.length).toBe(1)
+  // a new one, said yes to: the daily dialog's yes for exactly that id, then wb upstream send
+  outbox.push('bbbb0002.json')
+  files['/wb/outbox/bbbb0002.json'] = JSON.stringify({ id: 'bbbb0002', kind: 'pr', repo: 'other/theirs', dir: '/home/u/repos/theirs',
+    branch: 'pr/typo', sha: 'e'.repeat(40), base: 'main', title: 'Typo', at: 1_800_000_001, by: 'claude' })
+  w.answer = 'Send it'
+  await $.prompt.submit({ text: 'and now' } as any)
+  await settle()
+  expect(w.asked.length).toBe(2)
+  expect(w.asked[1]).toContain('(other/theirs)')
+  expect(JSON.parse(files[yes]!).ids).toEqual(['bbbb0002'])
+  expect(w.ups).toEqual([['upstream', 'send', 'bbbb0002']])
+  // daily mode keeps its once-a-day dialog (wb upstream ask), never this one
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  outbox.push('bbbb0003.json')
+  files['/wb/outbox/bbbb0003.json'] = JSON.stringify({ id: 'bbbb0003', kind: 'pr', repo: SKILLS_REPO, dir: SKILLS, branch: 'b', title: 'T' })
+  await $.prompt.submit({ text: 'daily now' } as any)
+  await settle()
+  expect(w.asked.length).toBe(2)
+  expect(w.ups.at(-1)).toEqual(['upstream', 'ask', '--json'])
   await clock.advance(1000)
 })
 

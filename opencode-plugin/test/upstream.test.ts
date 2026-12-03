@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Answer } from '../consent.ts'
-import { NOT_SENT, SEND_VIA_TOOL, UPSTREAM_NEVER, UPSTREAM_OWN, UPSTREAM_QUEUE, guarded, places, upstreamMode } from '../gates.ts'
+import { gateOf } from '../../mod/hooks/core.ts'
+import { NOT_SENT, SEND_VIA_TOOL, UPSTREAM_NEVER, UPSTREAM_OWN, UPSTREAM_QUEUE, guarded, places, shellRefusal, upstreamMode } from '../gates.ts'
+import { simpleWords } from '../words.ts'
 import { NO_FORM_SENT, PUSH_RECHECK_MS, UPSTREAM_ASK, Upstream, githubTool, packageCaches, type UpstreamBefore } from '../upstream.ts'
 
 // The upstream gate on OpenCode's path (#1296's parity row 14, 2026-11-26): a gh write, a git push
@@ -231,7 +233,7 @@ test('Posting to GitHub: upstream.json and the daily yes are the user\'s, guarde
   expect(guarded('/u/state/upstream-ok.ses_abc.json', p)).toBe('upstream')
   expect(guarded('/u/state/send-ok.json', p)).toBe('approval')
   expect(guarded('/u/notes/upstream.json', p)).toBe('')
-  has(UPSTREAM_OWN, 'no command and no edit writes them')
+  has(UPSTREAM_OWN, 'no other command and no edit writes them')
 })
 
 test('Posting to GitHub\'s daily form: Send all writes the yes for exactly those posts, then sends them', async () => {
@@ -254,5 +256,221 @@ test('Posting to GitHub\'s daily form: Send all writes the yes for exactly those
     has(t.asked[0], 'aaaa0001  issue on x/y: T')
     expect(approved).toEqual([['ses_1', ['aaaa0001']]])
     expect(calls.at(-1)).toEqual(['ses_1', 'upstream', 'send', 'aaaa0001'])
+  } finally { t.done() }
+})
+
+// The clones the user tracks (the patch-any-tool design, 2026-12-02): $WB_HOME/upstream-repos.json,
+// as wb upstream track writes it (the plugin only reads it); before it a raw gh pr create or git
+// push in a skill's clone passed both hosts ungated
+function track(t: ReturnType<typeof setup>, repos: Record<string, string>) {
+  writeFileSync(join(t.root, 'upstream-repos.json'), JSON.stringify({ repos: Object.fromEntries(Object.entries(repos)
+    .map(([dir, repo]) => [dir, { repo, at: 1_800_000_000, by: 'opencode', sent: [] }])) }))
+}
+const withPush = (t: ReturnType<typeof setup>, canPush: (slug: string) => Promise<boolean>) =>
+  new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d, canPush })
+
+test('a push in a clone the user tracks waits for the outbox in daily mode, stays local in never, goes in auto, and asks naming its repo in ask', async () => {
+  const t = setup('no')
+  try {
+    const skills = join(t.top, 'skills')
+    mkdirSync(skills, { recursive: true })
+    track(t, { [skills]: 'someone/skills' })
+    for (const [mode, want] of [['daily', UPSTREAM_QUEUE], [undefined, UPSTREAM_QUEUE], ['never', UPSTREAM_NEVER], ['auto', '']] as const) {
+      if (mode === undefined) rmSync(t.mode, { recursive: true, force: true })
+      else writeFileSync(t.mode, JSON.stringify({ mode }))
+      for (const [command, workdir] of [['git push -u origin fix', skills], ['gh pr create --fill', skills],
+        [`git -C ${skills} push`, ''], ['gh pr create --repo someone/skills --head u:fix --body-file b.md', '']] as [string, string][])
+        expect([mode, command, await t.up.refusal(t.shell(command, workdir))]).toEqual([mode, command, want])
+    }
+    has(UPSTREAM_QUEUE, 'a pull request to another repo: wb upstream post pr')
+    // wb patch send is Workbench's pass's alone (it queues itself in daily), and reading past it
+    // still finds a push after it in the same line
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    expect(await t.up.refusal(t.shell('wb patch send fix --title T --body-file b.md', skills))).toBe('')
+    expect(await t.up.refusal(t.shell(`wb patch send fix --title T --body-file b.md && git -C ${skills} push`))).toBe(UPSTREAM_QUEUE)
+    expect(t.asked).toEqual([])
+    writeFileSync(t.mode, JSON.stringify({ mode: 'ask' }))
+    expect(await t.up.refusal(t.shell('git push', skills))).toBe(NOT_SENT)
+    expect(t.asked).toEqual(['The driver wants to send this to GitHub (someone/skills), publicly: git push\n\nSend it?'])
+    // what only reads, and text naming a push, are no sends
+    for (const command of ['git log --oneline -3', 'git fetch origin', 'echo "git push"', 'gh pr view 3'])
+      expect([command, await t.up.refusal(t.shell(command, skills))]).toEqual([command, ''])
+    expect(t.asked.length).toBe(1)
+  } finally { t.done() }
+})
+
+test('a repo nobody tracked is gated as before, and an unreadable record tracks nothing', async () => {
+  const t = setup('no')
+  try {
+    const skills = join(t.top, 'skills')
+    mkdirSync(join(t.top, 'skills-old'), { recursive: true })
+    mkdirSync(skills, { recursive: true })
+    track(t, { [skills]: 'someone/skills' })
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    expect(await t.up.refusal(t.shell('git push origin main'))).toBe('')
+    expect(await t.up.refusal(t.shell('gh pr create --repo u/other --fill'))).toBe('')
+    expect(await t.up.refusal(t.shell('git push', join(t.top, 'skills-old')))).toBe('')
+    writeFileSync(join(t.root, 'upstream-repos.json'), '{"repos": ')
+    expect(await t.up.refusal(t.shell('git push', skills))).toBe('')
+    expect(await t.up.refusal(t.shell('git push', join(t.root, 'upstream', 'fix')))).toBe(UPSTREAM_QUEUE)  // Workbench's, untouched
+  } finally { t.done() }
+})
+
+test('a tracked repo\'s maintainer is never asked about it, and Workbench\'s maintainer exemption covers Workbench alone', async () => {
+  const t = setup('no')
+  try {
+    const skills = join(t.top, 'skills'), theirs = join(t.top, 'theirs'), fix = join(t.root, 'upstream', 'fix')
+    for (const d of [skills, theirs]) mkdirSync(d, { recursive: true })
+    track(t, { [skills]: 'someone/skills', [theirs]: 'other/theirs' })
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    const ghs: string[] = []
+    let can = new Set(['someone/skills'])
+    let up = withPush(t, async slug => { ghs.push(slug); return can.has(slug) })
+    expect(await up.refusal(t.shell('git push', skills))).toBe('')
+    expect(ghs).toEqual(['someone/skills'])                           // that repo's own answer, not Workbench's
+    expect(await up.refusal(t.shell('git push', theirs))).toBe(UPSTREAM_QUEUE)
+    expect(await up.refusal(t.shell('git push', fix))).toBe(UPSTREAM_QUEUE)  // Workbench still gated
+    // Workbench's maintainer is no maintainer of another's repo
+    can = new Set(['a-schaefers/workbench', 'a-schaefers/claudes-workbench'])
+    up = withPush(t, async slug => can.has(slug))
+    expect(await up.refusal(t.shell('git push', fix))).toBe('')
+    expect(await up.refusal(t.shell('git push', skills))).toBe(UPSTREAM_QUEUE)
+  } finally { t.done() }
+})
+
+test('the most specific tracked clone decides, and a symlinked spelling of one is matched by its real path', async () => {
+  const t = setup('no')
+  try {
+    const mono = join(t.top, 'mono'), paint = join(mono, 'servers', 'paint')
+    for (const d of [paint, join(mono, 'docs')]) mkdirSync(d, { recursive: true })
+    track(t, { [mono]: 'other/mono', [paint]: 'u/paint' })
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    const up = withPush(t, async slug => slug === 'u/paint')
+    expect(await up.refusal(t.shell(`cd ${paint} && git push`))).toBe('')
+    expect(await up.refusal(t.shell(`cd ${mono}/docs && git push`))).toBe(UPSTREAM_QUEUE)
+    // judged over the whole line: a push in the outer clone after one in the inner is the outer's
+    // (the review of PR 2, 2026-12-02: the reading stopped at the inner push and let it through)
+    expect(await up.refusal(t.shell(`git -C ${paint} push && git -C ${mono} push`))).toBe(UPSTREAM_QUEUE)
+    expect(await up.refusal(t.shell(`cd ${paint} && git push && cd ${mono} && git push`))).toBe(UPSTREAM_QUEUE)
+    expect(await up.refusal(t.shell(`git -C ${paint} push && git -C ${paint} push --tags`))).toBe('')
+    symlinkSync(paint, join(t.top, 'paint-link'))
+    symlinkSync(mono, join(t.top, 'mono-link'))
+    expect(await up.refusal(t.shell(`git -C ${join(t.top, 'paint-link')} push`))).toBe('')
+    expect(await up.refusal(t.shell(`git -C ${join(t.top, 'mono-link')} push`))).toBe(UPSTREAM_QUEUE)
+  } finally { t.done() }
+})
+
+test('a push from a worktree or another clone of a tracked repo is gated as one in the clone, by its remote', async () => {
+  // the review of PR 2, 2026-12-02: by directory alone, the PR flow's own worktree (outside the
+  // clone) and a second clone of the repo pushed ungated
+  const t = setup('no')
+  try {
+    const skills = join(t.top, 'skills'), wt = join(t.top, 'wt-fix'), again = join(t.top, 'skills-pr'), other = join(t.top, 'other')
+    for (const d of [skills, wt, again, other]) mkdirSync(d, { recursive: true })
+    track(t, { [skills]: 'someone/skills' })
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    t.origins[wt] = 'git@github.com:someone/skills.git'
+    t.origins[again] = 'https://github.com/someone/skills'
+    t.origins[other] = 'https://github.com/u/other.git'
+    expect(await t.up.refusal(t.shell('git push -u origin pr/fix && gh pr create --fill', wt))).toBe(UPSTREAM_QUEUE)
+    expect(await t.up.refusal(t.shell(`git -C ${again} push origin pr/fix`))).toBe(UPSTREAM_QUEUE)
+    expect(await t.up.refusal(t.shell('git push origin main', other))).toBe('')       // its remote is another repo
+    expect(await t.up.refusal(t.shell('git push'))).toBe('')                          // no remote git can name
+    // every remote, not origin's alone, when the host reads them (a fork's clone: upstream is the repo)
+    const remotes: Record<string, string> = { [other]: 'origin\tgit@github.com:u/skills.git (push)\nupstream\thttps://github.com/someone/skills.git (fetch)\n' }
+    const up = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d, remotes: async d => remotes[d] ?? '' })
+    expect(await up.refusal(t.shell('gh pr create --fill', other))).toBe(UPSTREAM_QUEUE)
+    expect(await withPush(t, async slug => slug === 'someone/skills').refusal(t.shell('git push', wt))).toBe('')  // its maintainer
+  } finally { t.done() }
+})
+
+test('a GitHub MCP write to a tracked repo is gated as a push is, and its reads are not', async () => {
+  const t = setup('no')
+  try {
+    track(t, { [join(t.top, 'skills')]: 'someone/skills' })
+    const call = (name: string, input: Record<string, unknown>): UpstreamBefore =>
+      ({ tool: `github_${name}`, sessionID: 'ses_1', input, info: { name, options: { namespace: 'github' } } })
+    const pr = { owner: 'someone', repo: 'skills', title: 't', head: 'u:fix', base: 'main' }
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    expect(await t.up.refusal(call('create_pull_request', pr))).toBe(UPSTREAM_QUEUE)
+    expect(await t.up.refusal(call('get_pull_request', pr))).toBe('')
+    expect(await t.up.refusal(call('create_pull_request', { ...pr, owner: 'u', repo: 'project' }))).toBe('')
+    writeFileSync(t.mode, JSON.stringify({ mode: 'ask' }))
+    expect(await t.up.refusal(call('create_pull_request', pr))).toBe(NOT_SENT)
+    has(t.asked[0], 'GitHub (someone/skills), publicly: github_create_pull_request {')
+    writeFileSync(t.mode, JSON.stringify({ mode: 'auto' }))
+    expect(await t.up.refusal(call('create_pull_request', pr))).toBe('')
+  } finally { t.done() }
+})
+
+test('upstream-repos.json is wb\'s record, guarded as upstream.json is, its removal and move too, so no model untracks a clone', async () => {
+  const p = places({ HOME: '/u', WB_HOME: '/u/state' }, '/')
+  expect(guarded('/u/state/upstream-repos.json', p)).toBe('upstream')
+  expect(guarded('/u/notes/upstream-repos.json', p)).toBe('')
+  has(UPSTREAM_OWN, 'upstream-repos.json are the user\'s')
+  // removing it or moving it away untracks every clone (the review of PR 2, 2026-12-02: these passed)
+  const run = (lines: string[]) => shellRefusal(lines.map(simpleWords), '/repo', p, gateOf, async () => false)
+  for (const line of ['rm "$WB_HOME/upstream-repos.json"', 'rm -f /u/state/upstream-repos.json', 'mv /u/state/upstream-repos.json /tmp/x',
+    'truncate -s0 /u/state/upstream-repos.json', 'unlink /u/state/upstream-repos.json', 'shred -u /u/state/upstream-repos.json',
+    'mv -t /tmp /u/state/upstream-repos.json', 'echo {} > /u/state/upstream-repos.json'])
+    expect([line, await run([line])]).toEqual([line, UPSTREAM_OWN])
+  expect(await run(['cd /u/state', 'rm upstream-repos.json'])).toBe(UPSTREAM_OWN)
+  for (const line of ['cat /u/state/upstream-repos.json', 'cp /u/state/upstream-repos.json /tmp/b.json', 'rm /u/notes/upstream-repos.json',
+    'mv /tmp/a.json /tmp/upstream-repos.json', 'rm /u/state/upstream-ok.json'])
+    expect([line, await run([line])]).toEqual([line, ''])
+})
+
+test('in ask mode a queued pull request to another repo brings up the outbox form naming its repo, once, and its yes sends that row alone', async () => {
+  const t = setup('no')
+  try {
+    const box = join(t.root, 'outbox')
+    mkdirSync(box, { recursive: true })
+    const row = (id: string, fields: Record<string, unknown>) =>
+      writeFileSync(join(box, `${id}.json`), JSON.stringify({ id, kind: 'pr', at: 1_800_000_000, by: 'opencode', ...fields }))
+    row('bbbb0001', { repo: 'someone/skills', dir: join(t.top, 'skills'), branch: 'pr/fix-scale', sha: 'f'.repeat(40),
+      base: 'main', title: 'Fix the scale step' })
+    writeFileSync(join(box, 'bbbb0001.md'), Array.from({ length: 30 }, (_, i) => `body line ${i + 1}`).join('\n'))
+    row('aaaa0001', { repo: 'a-schaefers/workbench', slug: 'fix', title: 'T' })  // Workbench's own: its tool asks for it
+    const calls: string[][] = []
+    const approved: [string, string[]][] = []
+    let answer: Answer = 'no'
+    const up = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d,
+      list: d => { try { return readdirSync(d) } catch { return [] } },
+      wb: async (args, session) => { calls.push([session, ...args]); return { code: 0, out: args[1] === 'ask' ? '{"items": []}' : 'sent' } },
+      approve: async (session, ids) => { approved.push([session, ids]) },
+      asker: { ask: async (_s, q) => { t.asked.push(q.question); expect([q.yes, q.no]).toEqual(['Send it', "Don't send"]); return answer } } })
+    await up.daily('ses_1')
+    expect(t.asked.length).toBe(1)
+    has(t.asked[0], 'open a pull request on GitHub (someone/skills)')
+    has(t.asked[0], 'bbbb0001  pull request pr/fix-scale on someone/skills: Fix the scale step')
+    has(t.asked[0], `From branch pr/fix-scale of ${join(t.top, 'skills')}`)
+    expect([t.asked[0]!.includes('body line 20'), t.asked[0]!.includes('body line 21')]).toEqual([true, false])
+    expect([approved, calls]).toEqual([[], []])                       // a no: it waits in the outbox
+    await up.daily('ses_1')                                            // asked once
+    expect(t.asked.length).toBe(1)
+    row('bbbb0002', { repo: 'other/theirs', dir: join(t.top, 'theirs'), branch: 'pr/typo', sha: 'e'.repeat(40), base: 'main', title: 'Typo' })
+    answer = 'yes'
+    await up.daily('ses_1')
+    has(t.asked[1], '(other/theirs)')
+    expect(approved).toEqual([['ses_1', ['bbbb0002']]])
+    expect(calls).toEqual([['ses_1', 'upstream', 'send', 'bbbb0002']])
+    // a form never shown (no TUI in time) is no answer: asked again at the next prompt (the review
+    // of PR 2, 2026-12-02: marked asked first, the row was never offered again)
+    row('bbbb0004', { repo: 'someone/skills', dir: join(t.top, 'skills'), branch: 'pr/more', sha: 'd'.repeat(40), base: 'main', title: 'More' })
+    answer = 'none'
+    await up.daily('ses_1')
+    expect(t.asked.length).toBe(3)
+    answer = 'no'
+    await up.daily('ses_1')
+    expect(t.asked.length).toBe(4)
+    has(t.asked[3], 'pull request pr/more')
+    await up.daily('ses_1')
+    expect(t.asked.length).toBe(4)
+    // daily keeps its once-a-day form (wb upstream ask), never this one
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    row('bbbb0003', { repo: 'someone/skills', dir: join(t.top, 'skills'), branch: 'b', title: 'T' })
+    await up.daily('ses_1')
+    expect(t.asked.length).toBe(4)
+    expect(calls.at(-1)).toEqual(['ses_1', 'upstream', 'ask', '--json'])
   } finally { t.done() }
 })

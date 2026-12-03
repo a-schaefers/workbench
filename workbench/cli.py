@@ -9844,7 +9844,14 @@ def cmd_update(a):
 
 
 def _send_queued_pr(row: dict, body: str) -> str:
-    """A pull request the outbox held (upstream.py), sent as wb patch send, already approved."""
+    """A pull request the outbox held (upstream.py), already approved: one from a tracked clone
+    of another repo (its `dir`) through patches.open_pr, recorded on the clone; workbench's own
+    (its `slug`) as wb patch send."""
+    if row.get("dir"):
+        link = patches.open_pr(row["dir"], row["repo"], row["base"], row["branch"], row["sha"], row["title"],
+                               body, draft=bool(row.get("draft")), rerun=f"wb upstream send {row['id']}")
+        upstream.note_sent(row["dir"], row, link)
+        return link or "sent"
     patches.send(PKG_ROOT, _install_kind(), row["slug"], row["title"], body, draft=bool(row.get("draft")),
                  anyway=bool(row.get("anyway")), approved=True)
     return "sent"
@@ -9852,28 +9859,43 @@ def _send_queued_pr(row: dict, body: str) -> str:
 
 def cmd_upstream(a):
     """wb upstream: Posting to GitHub, the user's mode (auto, daily, never) and the outbox of
-    posts waiting for them (upstream.py; the owner, 2026-11-27)."""
+    posts waiting for them (upstream.py; the owner, 2026-11-27); the clones of other repos it
+    tracks, and upstream drift (2026-12-02)."""
     try:
         if a.action is None:
             print("\n".join(upstream.summary()))
+        elif a.action in ("track", "untrack"):
+            if len(a.args) != 1:
+                die(f"wb upstream {a.action} DIR")
+            print(upstream.track(a.args[0]) if a.action == "track" else upstream.untrack(a.args[0]))
+        elif a.action == "drift":
+            print("\n".join(upstream.drift(a.args)))
         elif a.action == "mode":
             if not a.args:
-                print(upstream.summary()[0])
+                print(upstream.mode_line())
             elif len(a.args) == 1:
                 print(upstream.set_mode(a.args[0]))
             else:
                 die("wb upstream mode auto|daily|never")
         elif a.action == "post":
             kind = a.args[0] if a.args else ""
-            if kind not in ("issue", "comment") or (kind == "comment") != (len(a.args) == 2):
-                die("wb upstream post issue --title T --body-file F, or post comment <number> --body-file F "
-                    "(a pull request: wb patch send)")
+            if kind not in ("issue", "comment", "pr") or len(a.args) != (2 if kind == "comment" else 1) \
+                    or (kind == "pr") != bool(a.dir and a.branch):
+                die("wb upstream post issue --title T --body-file F, or post comment <number> --body-file F, "
+                    "or post pr --dir D --branch B --title T --body-file F (a pull request to workbench: "
+                    "wb patch send)")
             if kind == "comment" and not a.args[1].isdigit():
                 die(f"{a.args[1]!r}: a comment goes on an issue or pull request by its number")
             if not a.body_file:
                 die("--body-file is needed")
-            row = upstream.add(kind, a.repo or upstream.default_repo(), a.body_file, title=a.title,
-                               number=int(a.args[1]) if kind == "comment" else None)
+            if kind == "pr":  # from a tracked clone of another repo (2026-12-02): tracked first if not yet
+                repo, fields, said = upstream.pr_fields(a.dir, a.branch, a.repo)
+                if said:
+                    print(said)
+                row = upstream.add("pr", repo, a.body_file, title=a.title, draft=a.draft, **fields)
+            else:
+                row = upstream.add(kind, a.repo or upstream.default_repo(), a.body_file, title=a.title,
+                                   number=int(a.args[1]) if kind == "comment" else None)
             if store.under_model() and upstream.mode() != "auto":  # the outbox: never a dialog mid-work
                 print(upstream.queued_line(row))
             else:
@@ -11502,14 +11524,20 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("commit", nargs="*", help="branch local's patches (default: every one upstream lacks)")
     x.add_argument("--name", help="the zip's slug (default: the newest commit's short sha)")
     s.set_defaults(f=cmd_patch)
-    s = sub.add_parser("upstream", help="Posting to GitHub: its mode (auto, daily, never) and the outbox of "
-                       "posts waiting for the user", allow_abbrev=False)
-    s.add_argument("action", nargs="?", choices=["mode", "post", "send", "drop", "ask"])
-    s.add_argument("args", nargs="*", help="mode: auto|daily|never; post: issue, or comment <number>; "
-                   "send, drop: outbox ids (default: all)")
-    s.add_argument("--title", help="post issue: its title")
+    s = sub.add_parser("upstream", help="Posting to GitHub: its mode (auto, daily, never), the outbox of "
+                       "posts waiting for the user, the clones of other repos it tracks, upstream drift",
+                       allow_abbrev=False)
+    s.add_argument("action", nargs="?", choices=["mode", "post", "send", "drop", "ask", "track", "untrack", "drift"])
+    s.add_argument("args", nargs="*", help="mode: auto|daily|never; post: issue, comment <number>, or pr; "
+                   "send, drop: outbox ids (default: all); track, untrack: a clone's directory; drift: "
+                   "skill folders or files")
+    s.add_argument("--title", help="post issue, post pr: its title")
     s.add_argument("--body-file", help="post: its body")
-    s.add_argument("--repo", help="post: owner/name (default: patches.json's upstream, else workbench's)")
+    s.add_argument("--repo", help="post: owner/name (default: patches.json's upstream, else workbench's); "
+                   "post pr: only a check of the clone's remote")
+    s.add_argument("--dir", help="post pr: the clone the branch is in (tracked first if it isn't)")
+    s.add_argument("--branch", help="post pr: the branch to send, its tip as it is now")
+    s.add_argument("--draft", action="store_true", help="post pr: open it as a draft")
     s.add_argument("--json", action="store_true", help="ask: as JSON, for the hosts")
     s.set_defaults(f=cmd_upstream)
     sub.add_parser("doctor", help="check the setup").set_defaults(f=cmd_doctor)

@@ -87,10 +87,10 @@ import type { Gate as CommandGate } from './core'
 import type { Part as RowPart } from './tasks'
 // the command line as bash reads it and the consent gate's reading of it, shared with the OpenCode
 // plugin's upstream gate (#1296); still exported from here
-import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, originIs, runs, shownCommand,
-  shownInput, spawns, upstreamAim, W } from './shell'
-import type { Aim } from './shell'
-export { absolutePath, delegates, mcpAimsUpstream, mentions, originIs, shownCommand, upstreamAim }
+import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, originIs, outwardPlaces, removedBy,
+  runs, shownCommand, shownInput, spawns, TRACKED, trackedAims, trackedWhere, upstreamAim, W } from './shell'
+import type { Aim, Target as TrackedTarget } from './shell'
+export { absolutePath, delegates, mcpAimsUpstream, mentions, originIs, shownCommand, trackedAims, trackedWhere, upstreamAim }
 export type { Aim }
 
 const PANE = 'workbench'
@@ -685,6 +685,16 @@ async function sendQuestion($: any, command: string, slug: string, aim: Aim, hom
   }
 }
 
+// `git remote -v` in a directory ('' when it fails): the tracked clones' pass, by remote
+async function remotesOf($: any, dir: string): Promise<string> {
+  try {
+    const r = await $.process.run(['git', '-C', dir, 'remote', '-v'], { timeoutMs: 5000 })
+    return r.exitCode === 0 ? String(r.stdout ?? '') : ''
+  } catch {
+    return ''
+  }
+}
+
 async function originOf($: any, dir: string): Promise<string> {
   try {
     const r = await $.process.run(['git', '-C', dir, 'remote', 'get-url', 'origin'], { timeoutMs: 5000 })
@@ -852,10 +862,15 @@ async function consent($: any, question: string, yes: string, no: string, outcom
 const realPath = async ($: any, p: string): Promise<string> =>
   (await $.fs.stat(p, { resolve: true }).catch(() => undefined))?.realPath ?? p
 
-// The deny for a Bash or Monitor command that would send to upstream without the user's yes now, else ''
+// The deny for a Bash or Monitor command that would send to upstream without the user's yes now, else ''.
+// Workbench's pass, then the tracked clones' (trackedRefusal)
 async function upstreamRefusal($: any, command: string): Promise<string> {
   if (!/\b(?:gh|git|wb|workbench)\b/i.test(command)) return '' // most calls: no parse
   const g = await gateConf($)
+  return (await workbenchRefusal($, command, g)) || trackedRefusal($, command, g)
+}
+
+async function workbenchRefusal($: any, command: string, g: Gate): Promise<string> {
   let aim = upstreamAim(command, g.cwd, g.home, g.slugs, g.dirs, mem.root, g.plugins)
   if (!aim.why && aim.outAt.length) { // a symlinked spelling of a gated directory: by real path
     const dirs = await Promise.all(g.dirs.map(d => realPath($, d)))
@@ -884,9 +899,52 @@ async function upstreamRefusal($: any, command: string): Promise<string> {
   return ''
 }
 
+// The clones the user tracks (upstream-repos.json, wb's: `wb upstream track`), minus any of
+// Workbench's own names, which its pass has decided already
+async function trackedTargets($: any, g: Gate): Promise<TrackedTarget[]> {
+  return trackedWhere(await readJson($, `${mem.root}/${TRACKED}`)).filter(t => !g.slugs.includes(t.repo.toLowerCase()))
+}
+
+// The second pass (the patch-any-tool design, 2026-12-02): a send to a clone the user tracks, a
+// skill's or an MCP server's, as Workbench's own is gated, each target on its own: its maintainer
+// (canPush of its repo alone) is never asked, the most specific clone decides (trackedAims), and
+// the mode decides the rest: auto lets it through, daily refuses with the way to the outbox (`wb
+// upstream post pr`), never with the local patch, ask asks naming that repo. `wb patch send` is
+// Workbench's pass's alone.
+async function trackedRefusal($: any, command: string, g: Gate): Promise<string> {
+  const tracked = await trackedTargets($, g)
+  if (!tracked.length) return ''
+  const places = outwardPlaces(command, g.cwd, g.home, mem.root)
+  if (!places.length) return '' // nothing outward in the line
+  const mode = await upstreamMode($)
+  if (mode === 'auto') return '' // before any git or gh call
+  const reals = new Map<string, string>() // read ahead: trackedAims is pure
+  for (const p of new Set([...places, ...tracked.flatMap(t => t.dirs)])) reals.set(p, await realPath($, p))
+  const real = (p: string) => reals.get(p) ?? p
+  // a place in no tracked clone: its remotes, for a worktree or another clone of a tracked repo
+  const remotes = new Map<string, string>()
+  for (const p of new Set(places)) {
+    if (!tracked.some(t => t.dirs.some(d => [p, real(p)].some(x => inside(x, d) || inside(x, real(d))))))
+      remotes.set(p, await remotesOf($, p))
+  }
+  const hits = trackedAims(command, g.cwd, g.home, mem.root, tracked, real, p => remotes.get(p) ?? '')
+  if (!hits.length) return ''
+  for (const { target, aim } of hits) {
+    if (await canPush($, target.repo)) continue
+    if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
+    const no = await askToSend($, `Claude wants to send this to GitHub (${target.repo}), publicly: ${shownCommand(command, aim)} — Send it?`)
+    if (no) return no
+  }
+  return ''
+}
+
 
 async function mcpRefusal($: any, tool: string, input: Row): Promise<string> {
   const g = await gateConf($)
+  return (await mcpWorkbenchRefusal($, tool, input, g)) || mcpTrackedRefusal($, tool, input, g)
+}
+
+async function mcpWorkbenchRefusal($: any, tool: string, input: Row, g: Gate): Promise<string> {
   if (!mcpAimsUpstream(tool, input, g.slugs)) return ''
   if (await developerClone($, g.cwd, g.slugs, [...g.dirs, ...g.plugins])) return ''
   if (await canPushAll($, g.slugs)) return ''
@@ -894,6 +952,21 @@ async function mcpRefusal($: any, tool: string, input: Row): Promise<string> {
   if (mode === 'auto') return ''
   if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
   return askToSend($, `Claude wants to send this to GitHub (${g.slug}), publicly: ${tool} ${shownInput(input)} — Send it?`)
+}
+
+// A GitHub MCP write to a tracked clone's repo: trackedRefusal's rule, by the input's repo
+async function mcpTrackedRefusal($: any, tool: string, input: Row, g: Gate): Promise<string> {
+  const hits = (await trackedTargets($, g)).filter(t => mcpAimsUpstream(tool, input, t.slugs))
+  if (!hits.length) return ''
+  const mode = await upstreamMode($)
+  if (mode === 'auto') return ''
+  for (const target of hits) {
+    if (await canPush($, target.repo)) continue
+    if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
+    const no = await askToSend($, `Claude wants to send this to GitHub (${target.repo}), publicly: ${tool} ${shownInput(input)} — Send it?`)
+    if (no) return no
+  }
+  return ''
 }
 
 // Posting to GitHub (workbench/upstream.py; the owner, 2026-11-27: the send dialog held work for
@@ -913,39 +986,46 @@ async function upstreamMode($: any): Promise<string> {
 export const UPSTREAM_QUEUE = 'workbench: not sent: Posting to GitHub is once a day (the user\'s Settings), so ' +
   'nothing waits on them mid-work. Put it in the outbox and keep working: wb upstream post issue --title "…" ' +
   '--body-file <file>, or wb upstream post comment <number> --body-file <file> (a pull request: wb patch send ' +
-  'queues itself). The user is asked once, at their first turn of the day.'
+  'queues itself; a pull request to another repo: wb upstream post pr --dir <clone> --branch <branch> --title "…" ' +
+  '--body-file <file>). The user is asked once, at their first turn of the day.'
 export const UPSTREAM_NEVER = 'workbench: not sent: Posting to GitHub is Never (the user\'s Settings): nothing ' +
   'goes to GitHub for them. Keep the fix a local patch (wb patch) and tell the user; a draft can wait in the ' +
   'outbox (wb upstream post …).'
-export const UPSTREAM_OWN = `workbench: not run: upstream.json and ${UPSTREAM_OK} are the user's (Settings › ` +
-  'Posting to GitHub, wb upstream mode in their own terminal, the daily dialog\'s yes); no command and no edit writes them.'
+export const UPSTREAM_OWN = `workbench: not run: upstream.json, ${UPSTREAM_OK} and ${TRACKED} are the user's (Settings › ` +
+  'Posting to GitHub, wb upstream mode in their own terminal, the daily dialog\'s yes; the tracked clones: wb upstream ' +
+  'track DIR adds one, only the user\'s own terminal untracks one); no other command and no edit writes them.'
 
-// The deny for an edit of upstream.json or upstream-ok.json (the file tools' path), else ''
+// The deny for an edit of upstream.json, upstream-ok.json or upstream-repos.json (the file tools'
+// path), else '': no model untracks a clone, and with it the gate, by editing the record
 async function upstreamFileRefusal($: any, path: string): Promise<string> {
   const home = await routesHome($)
   const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
   const abs = absolutePath(path, home, cwd)
-  const gated = [await upstreamPath($), `${mem.root}/${UPSTREAM_OK}`]
+  const gated = [await upstreamPath($), `${mem.root}/${UPSTREAM_OK}`, `${mem.root}/${TRACKED}`]
   if (gated.includes(abs)) return UPSTREAM_OWN
   const real = await realPath($, abs)
   return real !== abs && (await Promise.all(gated.map(g => realPath($, g)))).includes(real) ? UPSTREAM_OWN : ''
 }
 
-// The deny for a Bash or Monitor command that writes upstream.json or upstream-ok.json, else ''
+// The deny for a Bash or Monitor command that writes upstream.json, upstream-ok.json or
+// upstream-repos.json, or removes or moves away upstream-repos.json, else ''
 async function upstreamWriteRefusal($: any, e: Row): Promise<string> {
   const tool = String(e.tool ?? '')
   if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
-  if (!/upstream(?:-ok)?\.json/.test(e.command)) return '' // most calls: no parse
+  if (!/upstream(?:-ok|-repos)?\.json/.test(e.command)) return '' // most calls: no parse
   const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
   const home = await routesHome($)
   for (const file of [await upstreamPath($), `${mem.root}/${UPSTREAM_OK}`])
     if (writesTo(e.command, file, cwd, home, mem.root)) return UPSTREAM_OWN
+  // the tracked clones' record: removing it, or moving it away, untracks them all, the gate with them
+  if (writesTo(e.command, `${mem.root}/${TRACKED}`, cwd, home, mem.root, true)) return UPSTREAM_OWN
   return ''
 }
 
 // The daily dialog (upstream.ask): at the user's first typed turn of the day, once, the posts the
 // outbox holds, Send all or Not today; nothing else ever asks mid-work. wb marks the day asked
-// before it answers, so two hosts never both ask, and a dismissed dialog is a Not today
+// before it answers, so two hosts never both ask, and a dismissed dialog is a Not today. In ask
+// mode, the outbox's pull requests to other repos instead, one dialog each (askOutbox)
 export const UPSTREAM_SEND_ALL = 'Send all'
 export const UPSTREAM_NOT_TODAY = 'Not today'
 async function dailyUpstream($: any): Promise<void> {
@@ -954,9 +1034,11 @@ async function dailyUpstream($: any): Promise<void> {
   try {
     // wb only when it could have something to ask: daily, and a post in the outbox (a typed turn
     // is no reason to spawn wb otherwise)
-    if ((await upstreamMode($)) !== 'daily') return
+    const mode = await upstreamMode($)
+    if (mode !== 'daily' && mode !== 'ask') return
     const waiting = (await $.fs.list(`${mem.root}/outbox`).catch(() => [])) ?? []
     if (!waiting.some((x: Row) => String(x.name ?? '').endsWith('.json'))) return
+    if (mode === 'ask') return await askOutbox($, waiting)
     const r = await $.process.run([mem.wb, 'upstream', 'ask', '--json'], { timeoutMs: 30_000 })
     if (r.exitCode !== 0) return
     const doc = JSON.parse(String(r.stdout ?? ''))
@@ -972,6 +1054,38 @@ async function dailyUpstream($: any): Promise<void> {
     $.ui.toast(`workbench: ${brief(sent.out)}`)
   } catch { /* no wb, or its answer unreadable: asked another day */ } finally {
     mem.askingUpstream = false
+  }
+}
+
+// Ask mode's per-send yes for a pull request to another repo (the patch-any-tool design, 2026-12-02):
+// a model's `wb upstream post pr` queues the row (mid-work there is still no dialog), and at the
+// user's next typed turn the outbox dialog comes up for that one row, naming its repo, its branch
+// and clone, its title and the body's start: the daily dialog's path (upstream-ok.json's ids,
+// upstream.may_send), one row at a time. A row Workbench's own (no `dir`: wb patch send asks for
+// itself in ask mode) is never one; a row asked about is not asked again this session, a no
+// leaving it in the outbox (wb upstream send or drop, the user's).
+export const OUTBOX_LINE = (r: Row) => `${String(r.id)}  pull request ${String(r.branch)} on ${String(r.repo)}` +
+  (r.title ? `: ${String(r.title)}` : '')
+async function askOutbox($: any, waiting: Row[]): Promise<void> {
+  for (const f of waiting) {
+    const name = String(f.name ?? '')
+    if (!/^[0-9a-f]{8}\.json$/.test(name)) continue
+    let r: Row
+    try { r = JSON.parse(await $.fs.read(`${mem.root}/outbox/${name}`)) } catch { continue }
+    const id = String(r?.id ?? '')
+    if (r?.kind !== 'pr' || typeof r.dir !== 'string' || typeof r.repo !== 'string' || `${id}.json` !== name
+      || mem.outboxAsked.has(id)) continue
+    mem.outboxAsked.add(id)
+    const text: string = await $.fs.read(`${mem.root}/outbox/${id}.md`).catch(() => '')
+    const lines = text.split('\n')
+    const body = lines.slice(0, BODY_LINES).join('\n') + (lines.length > BODY_LINES ? '\n…' : '')
+    const q = `Claude wants to open a pull request on GitHub (${r.repo}), publicly (Posting to GitHub asks per ` +
+      `send):\n• ${OUTBOX_LINE(r)}\n\nFrom branch ${String(r.branch)} of ${r.dir}\n\nTitle: ${String(r.title ?? '')}\n\n` +
+      `Body:\n${body}\n\nSend it?`
+    if (!(await consent($, q, SEND_ASK, "Don't send", 'nothing was sent; it waits in the outbox'))) continue
+    await $.fs.write(`${mem.root}/${UPSTREAM_OK}`, JSON.stringify({ ids: [id], at: (await $.clock.now()) / 1000 }))
+    const sent = await runWb($, ['upstream', 'send', id], 600_000)
+    $.ui.toast(`workbench: ${brief(sent.out)}`)
   }
 }
 
@@ -1057,6 +1171,8 @@ export function routeCalls(command: string, cwd = '', home = ''): { calls: strin
   return { calls, hidden, at }
 }
 
+// An interpreter's code that removes a file (a move is WRITES_CODE's already): writesTo's `moves`
+const REMOVES_CODE = /\bos\.(?:remove|unlink)\s*\(|\.unlink\s*\(|\b(?:unlink|rm)(?:Sync)?\s*\(/
 // An interpreter's code that writes a file: Python's, Node's, Perl's, Ruby's, PHP's usual calls
 const WRITES_CODE = new RegExp([
   // open(…, 'w') with the path built inside (`os.path.join(…)`, two levels deep), the mode a string
@@ -1076,7 +1192,9 @@ const WRITES_CODE = new RegExp([
 // `WB_HOME`) or the one it runs in.
 // A word the mod can't resolve (another variable, a glob) is no write, and a mention never is: a
 // gh issue create whose heredoc named route-ok.json was refused as writing it (2026-11-24).
-export function writesTo(command: string, file: string, cwd: string, home: string, root: string): boolean {
+// `moves`: a removal or a move away counts too (shell.ts's removedBy, REMOVES_CODE), for the one
+// record whose loss lifts a gate, upstream-repos.json (the review of PR 2, 2026-12-02)
+export function writesTo(command: string, file: string, cwd: string, home: string, root: string, moves = false): boolean {
   const name = file.slice(file.lastIndexOf('/') + 1)
   const dir = file.slice(0, file.lastIndexOf('/')) || '/'
   const resolve = (w: string, at: string): string => {
@@ -1107,7 +1225,8 @@ export function writesTo(command: string, file: string, cwd: string, home: strin
       const p = resolve(t.to, at)
       if (p === file || (p === dir && t.names.some(n => base(n) === name))) return true
     }
-    if (run.code !== undefined && literal(cmd).test(run.code) && WRITES_CODE.test(run.code) &&
+    if (moves && removedBy(run.words).some(w => resolve(w, at) === file)) return true
+    if (run.code !== undefined && literal(cmd).test(run.code) && (WRITES_CODE.test(run.code) || (moves && REMOVES_CODE.test(run.code))) &&
       (mentions(run.code, dir, home, root) || (dir === root && /\bWB_HOME\b/.test(run.code)) || at === dir)) return true
   }
   return false
@@ -1607,6 +1726,7 @@ const mem = {
   flows: new Map<string, FlowCommand>(), // the flows' slash commands, registered at session.start (#1295)
   pushable: new Map<string, { ok: boolean; at: number }>(), // canPush's answers by slug
   askingUpstream: false, // the daily Posting to GitHub dialog is up (dailyUpstream)
+  outboxAsked: new Set<string>(), // ask mode's outbox rows asked about this session (askOutbox)
   wake: true,
   root: '',
   startedAt: 0,
@@ -3656,7 +3776,7 @@ export const register: Register = (on, options) => {
     if (typed) {
       await back($)
       userOwedClear() // back at the terminal: an answer there reaches them (#767), never an agent (#1273)
-      void dailyUpstream($) // Posting to GitHub's once-a-day question, beside the turn, never before it
+      void dailyUpstream($) // Posting to GitHub's once-a-day question (ask's per-row one), beside the turn, never before it
     }
     if (!typed || e.command) return next(e)
     const kw = keywords(e.text)

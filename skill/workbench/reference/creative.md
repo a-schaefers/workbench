@@ -278,3 +278,7 @@ together:
 **Offer, never install unasked:** one line on what it would take (the lite repo's `install.sh`
 adds ArtCraft's signed Flatpak remote, the app and the skill, for the user alone, no sudo); go on
 with what is installed if they decline.
+
+**A bug in either set, an `<app>-lite` command or an MCP server you use:** offer the local fix,
+then the pull request, and follow a lite skill's upstream by itself (`wb upstream drift`): SKILL.md,
+*When a skill or tool you use has a bug*.

@@ -358,9 +358,11 @@ export type Aim = { why: '' | 'send' | 'dir' | 'plugin' | 'slug'; at: string; wo
 // marketplace clone and cache), `plugins` Claude Code's plugins directories. The slug is matched
 // in the whole line, whenever any command in it is outward: `export GH_REPO=<slug> && gh issue
 // create` or `gh repo set-default <slug> && …` named it outside the outward command and went
-// through (the review of #1005). `cd`, `cd --` and pushd are followed from `cwd`.
+// through (the review of #1005). `cd`, `cd --` and pushd are followed from `cwd`. `sends: false`
+// passes over `wb patch send`, Workbench's own, for the tracked clones' pass (trackedAims): read as
+// a send, it ended the reading, and a `git push` after it in the same line went unread.
 export function upstreamAim(command: string, cwd: string, home: string, slug: string | string[], dirs: string[], root = '',
-  plugins: string[] = []): Aim {
+  plugins: string[] = [], sends = true): Aim {
   let here = cwd
   let fedHere = cwd // a fed shell's cd stays in it
   const textNames = dirs.some(d => mentions(command, d, home, root))
@@ -390,6 +392,7 @@ export function upstreamAim(command: string, cwd: string, home: string, slug: st
     // wb patch send, or another outward form (Kernel.Gate); wb patch zip only writes a file the
     // user may email themselves: nothing outward (#1291)
     if (g.gate !== 'send' && g.gate !== 'outward') continue
+    if (g.gate === 'send' && !sends) continue
     // fed to a shell: it runs, but the dialog shows the line, not this command of its own
     const own = run.fed ? { words: [] as string[], shown: words.map(quoted).join(' ') } : { words }
     if (g.gate === 'send') return { why: 'send', at: now, named, outAt, ...own }
@@ -407,7 +410,7 @@ export function upstreamAim(command: string, cwd: string, home: string, slug: st
     const code = codes.join('\n')
     const shown = code.split('\n').filter(l => OUTWARD_TEXT.test(l)).join('\n')
     const aim = (why: Aim['why'], at = runner): Aim => ({ why, at, words: [], named, outAt, shown })
-    if (SEND_TEXT.test(code)) return aim('send')
+    if (sends && SEND_TEXT.test(code)) return aim('send')
     if (textNames || dirs.some(d => inside(runner, d))) return aim('dir')
     if (inPlugins([runner])) return aim('plugin')
     if (named) return aim('slug')
@@ -492,3 +495,84 @@ export function gatedWhere(o: { patches: Record<string, unknown>; home: string; 
   const slugs = [...new Set([slug, UPSTREAM, ...FORMER_UPSTREAM].map(x => x.toLowerCase()))]
   return { slug, slugs, dirs, plugins: [...claude, ...(o.plugins ?? []).map(p => absolutePath(p, home, cwd))] }
 }
+
+// The clones the user tracks (`wb upstream track DIR`: a skill's, an MCP server's, any repo the
+// driver fixed for them), each a target of its own, gated as Workbench's patch clone is (the
+// patch-any-tool design, 2026-12-02: a raw `gh pr create` or `git push` in a skill's clone passed
+// both hosts ungated; a send to another repo goes `wb upstream post pr`, through the outbox and
+// the user's mode). `record`: $WB_HOME/upstream-repos.json as wb writes it (upstream.py, under
+// store.locked; both hosts only read it), `{"repos": {"<real path>": {"repo": "owner/name", "at",
+// "by", "sent": […]}}}`. A row that isn't an absolute path and an owner/name is no target. The
+// longest clone first, so the most specific one is met first (trackedAims).
+export type Target = { repo: string; slugs: string[]; dirs: string[] }
+export const TRACKED = 'upstream-repos.json'
+export function trackedWhere(record: unknown): Target[] {
+  const repos = record && typeof record === 'object' ? (record as Record<string, unknown>).repos : undefined
+  if (!repos || typeof repos !== 'object' || Array.isArray(repos)) return []
+  const out: Target[] = []
+  for (const [dir, row] of Object.entries(repos as Record<string, unknown>)) {
+    const repo = row && typeof row === 'object' ? (row as Record<string, unknown>).repo : undefined
+    if (!dir.startsWith('/') || typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo)) continue
+    out.push({ repo, slugs: [repo.toLowerCase()], dirs: [absolutePath(dir, '', '/')] })
+  }
+  return out.sort((a, b) => b.dirs[0]!.length - a.dirs[0]!.length)
+}
+
+// Which tracked clones a command line sends to, each with its aim, the most specific first: the
+// Workbench pass's reading (upstreamAim) per target, `wb patch send` passed over (Workbench's), no
+// plugins directory and no developer's clone (the tracked clone's own origin is its repo: the
+// per-target maintainer exemption is the hosts'). By real path too (`real`, sync: the hosts read
+// real paths ahead), and by remote: `remotes` is a place's `git remote -v` (read ahead for a place
+// in no clone), and a place whose remote names a tracked repo is that clone's. By directory alone, a
+// push from a worktree of a tracked clone (the PR flow builds pr/<slug> in one, outside the clone)
+// or from a second clone of its repo passed ungated (the review of PR 2, 2026-12-02). A place
+// inside a clone tracked inside another is the inner one's alone: the most specific clone decides,
+// so a nested clone the user can push to is never held by the outer one's gate; that is judged
+// over every outward place in the line (outwardPlaces), as `git -C <inner> push && git -C <outer>
+// push` stopped reading at the inner push and let the outer one through (the same review).
+export type Tracked = { target: Target; aim: Aim }
+export function trackedAims(command: string, cwd: string, home: string, root: string, targets: Target[],
+  real: (p: string) => string = p => p, remotes: (p: string) => string = () => ''): Tracked[] {
+  const named = (p: string, t: Target) => remotes(p).split(/\s+/).some(u => !!u && originIs(u, t.slugs))
+  const within = (p: string, t: Target) =>
+    [p, real(p)].some(x => t.dirs.some(d => inside(x, d) || inside(x, real(d)))) || named(p, t)
+  const places = outwardPlaces(command, cwd, home, root)
+  const out: Tracked[] = []
+  for (const t of targets) {
+    let aim = upstreamAim(command, cwd, home, t.slugs, t.dirs, root, [], false)
+    if (!aim.why) { // a symlinked spelling of the clone, a worktree or another clone of its repo
+      const p = aim.outAt.find(x => within(x, t))
+      if (p) aim = { ...aim, why: 'dir', at: p }
+    }
+    if (!aim.why) continue
+    const mine = places.filter(p => within(p, t))
+    const deeper = (p: string) => targets.some(o => o !== t && o.dirs[0]!.length > t.dirs[0]!.length && within(p, o))
+    if (aim.why === 'dir' && mine.length && mine.every(deeper)) continue
+    out.push({ target: t, aim })
+  }
+  return out
+}
+
+// The words a simple command removes or moves away, as written: rm's, unlink's, shred's and
+// truncate's operands, mv's sources (every operand but the last; all of them with -t). A word that
+// is no path (truncate's size) matches no file. The kernel's `writes` sees only a write's target, so
+// `rm "$WB_HOME/upstream-repos.json"` passed both hosts' guards and untracked every clone, the gate
+// with them: the one record whose loss lifts a gate (the review of PR 2, 2026-12-02)
+export function removedBy(words: ReadonlyArray<string>): string[] {
+  const cmd = (words[0] ?? '').split('/').pop()!.toLowerCase()
+  if (!['rm', 'unlink', 'shred', 'truncate', 'mv'].includes(cmd)) return []
+  const ops: string[] = []
+  let flags = true
+  for (const w of words.slice(1)) {
+    if (flags && w === '--') { flags = false; continue }
+    if (flags && w.startsWith('-')) continue
+    ops.push(w)
+  }
+  if (cmd !== 'mv' || words.some(w => w === '-t' || w.startsWith('--target-directory'))) return ops
+  return ops.slice(0, -1)
+}
+
+// The places a line's outward commands run in (every one: no target matched, nothing cut short),
+// for a host to read their real paths ahead of trackedAims
+export const outwardPlaces = (command: string, cwd: string, home: string, root: string): string[] =>
+  upstreamAim(command, cwd, home, [], [], root, [], false).outAt

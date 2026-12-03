@@ -10,7 +10,9 @@
 //   command (`gateOf`), never what a text mentions (#1364). A line OpenCode can't scan (a heredoc,
 //   `$(…)`, `bash -c`) passes here, and wb's own refusal (store.under_model) is the guarantee;
 // - an edit of routes.json or of an approval file (`route-ok*.json`, `send-ok*.json` in $WB_HOME),
-//   or a shell command that writes one (the kernel's `writes`), is denied for every agent;
+//   of upstream.json, `upstream-ok*.json` or upstream-repos.json (the tracked clones), or a shell
+//   command that writes one (the kernel's `writes`; upstream-repos.json's removal or move away
+//   too: removedBy), is denied for every agent;
 // - an edit in a task's worktree meets the coding gate (the kernel's `codingGate`): pass, start,
 //   ask (the form) or refuse;
 // - an edit of commands.json that drops a repo's `"local_only": true` is refused (execute.before,
@@ -62,13 +64,16 @@ export function upstreamMode(text: string | undefined): string {
 export const UPSTREAM_QUEUE = 'workbench: not sent: Posting to GitHub is once a day (the user\'s Settings), so ' +
   'nothing waits on them mid-work. Put it in the outbox and keep working: wb upstream post issue --title "…" ' +
   '--body-file <file>, or wb upstream post comment <number> --body-file <file> (a pull request: the ' +
-  'workbench_patch_send tool queues it). The user is asked once, at their first turn of the day.'
+  'workbench_patch_send tool queues it; a pull request to another repo: wb upstream post pr --dir <clone> --branch ' +
+  '<branch> --title "…" --body-file <file>). The user is asked once, at their first turn of the day.'
 export const UPSTREAM_NEVER = 'workbench: not sent: Posting to GitHub is Never (the user\'s Settings): nothing ' +
   'goes to GitHub for them. Keep the fix a local patch (wb patch) and tell the user; a draft can wait in the ' +
   'outbox (wb upstream post …).'
-export const UPSTREAM_OWN = 'workbench: not run: upstream.json and the daily yes (upstream-ok*.json) are the ' +
-  "user's (Settings › Posting to GitHub, wb upstream mode in their own terminal, the daily form); no command " +
-  'and no edit writes them.'
+export const UPSTREAM_OWN = 'workbench: not run: upstream.json, the daily yes (upstream-ok*.json) and ' +
+  "upstream-repos.json are the user's (Settings › Posting to GitHub, wb upstream mode in their own terminal, the " +
+  "daily form; the tracked clones: wb upstream track DIR adds one, only the user's own terminal untracks one); no " +
+  'other command and no edit writes them.'
+export const TRACKED_FILE = 'upstream-repos.json' // wb's record of the tracked clones (shell.ts's TRACKED), in $WB_HOME
 
 // The host's one-shot yes in $WB_HOME: Claude Code's mod writes route-ok.json and send-ok.json, this
 // plugin `<stem>.<session>.json` (store.approval_name, #1363); none is any model's to write
@@ -82,6 +87,8 @@ export function guarded(abs: string, p: Places, real: (path: string) => string =
     if (path === up || path === real(up)) return 'upstream'
     if (/^upstream-ok/.test(basename(path)) && APPROVAL.test(basename(path)) &&
       (dirname(path) === p.home || dirname(path) === real(p.home))) return 'upstream'
+    // the tracked clones' record: no model untracks a clone, and with it the gate, by editing it
+    if (basename(path) === TRACKED_FILE && (dirname(path) === p.home || dirname(path) === real(p.home))) return 'upstream'
     if (APPROVAL.test(basename(path)) && (dirname(path) === p.home || dirname(path) === real(p.home))) return 'approval'
   }
   return ''
@@ -195,6 +202,11 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
       if (kind === 'routes') return ROUTES_EDIT
       if (kind === 'upstream') return UPSTREAM_OWN
     }
+    // the tracked clones' record: removing it, or moving it away, untracks them all, the gate with them
+    for (const w of removedBy(c.words)) {
+      const to = wordPath(w, here, p)
+      if (to && basename(to) === TRACKED_FILE && guarded(to, p, real) === 'upstream') return UPSTREAM_OWN
+    }
     if (g.gate === 'cd') {
       const to = g.args[0]
       here = !to ? p.user : to === '-' || /[$`]/.test(to) ? '' : wordPath(to, here, p)
@@ -213,6 +225,26 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
     if (live && await dry(g.args, here || dir)) return VIA_TOOL(TOOL[g.gate as 'route' | 'start' | 'settings'])
   }
   return ''
+}
+
+// The words a simple command removes or moves away, as written: rm's, unlink's, shred's and
+// truncate's operands, mv's sources (every operand but the last; all of them with -t); a word that
+// is no path matches no file. The kernel's `writes` sees only a write's target, so `rm
+// "$WB_HOME/upstream-repos.json"` passed and untracked every clone, the gate with them (the review of
+// PR 2, 2026-12-02). shell.ts's removedBy, the same rule: this file imports nothing of the mod's, so
+// a copy without it keeps these gates
+export function removedBy(words: ReadonlyArray<string>): string[] {
+  const cmd = (words[0] ?? '').split('/').pop()!.toLowerCase()
+  if (!['rm', 'unlink', 'shred', 'truncate', 'mv'].includes(cmd)) return []
+  const ops: string[] = []
+  let flags = true
+  for (const w of words.slice(1)) {
+    if (flags && w === '--') { flags = false; continue }
+    if (flags && w.startsWith('-')) continue
+    ops.push(w)
+  }
+  if (cmd !== 'mv' || words.some(w => w === '-t' || w.startsWith('--target-directory'))) return ops
+  return ops.slice(0, -1)
 }
 
 // --- the coding gate
