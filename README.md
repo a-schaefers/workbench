@@ -89,7 +89,15 @@ aren't measured).
 
 Workbench sorts the subagents' work into large steps, small steps and writing such as docs, and lets
 you give each of these [roles](ARCHITECTURE.md#roles-which-model-a-kind-of-work-goes-to) its own
-model. For example, large steps can go to an API model and the rest to your GPU.
+model. The GPU is optional. The three most common setups:
+
+- **All local:** OpenCode with a strong local thinking model as the orchestrator agent, and local
+  models for the subagents. Nothing leaves your machine and nothing is billed per token, but the
+  GPU must hold both models at once.
+- **All API:** a premium model as the orchestrator agent, such as Claude Opus in Claude Code, and a
+  low-cost API model for the subagents, under a daily spending cap. No GPU needed.
+- **Hybrid:** a premium orchestrator agent, your GPU for the small steps and writing, and a low-cost
+  API model for the large steps, which can also take the small ones when the GPU is busy.
 
 On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
 from your results which local model suits each kind of work. Once a week it checks for better ones.
