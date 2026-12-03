@@ -25,7 +25,8 @@ def expected(key: str, value) -> list[str]:
              "progress": ["progress", value], "splash": ["splash", value],
              "probe": ["experiment", "probe", value], "optimize": ["optimize", "start"],
              "cap": ["route", "cap", value], "driver": ["route", "driver", value],
-             "upstream": ["upstream", "mode", value], "outbox": ["upstream", value]}  # Posting to GitHub
+             "upstream": ["upstream", "mode", value], "outbox": ["upstream", value],  # Posting to GitHub
+             "studio.limit": ["studio", "limit", value]}  # Studio's paid limit
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if key in fixed:
