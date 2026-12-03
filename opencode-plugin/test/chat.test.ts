@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
-  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, ChatLane, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SOURCE, WEB_NOTE,
+  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, ChatLane, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS, SOURCE, WEB_NOTE,
   WorkbenchChat, chat, chatPrompt, chatTui, inboxId, replyTool,
 } from '../chat.ts'
 import { readFileSync } from 'node:fs'
@@ -25,8 +25,10 @@ function world(files: Record<string, string> = {}) {
     'chat url --json': { ok: true, out: '{"state": "up", "url": "http://localhost:8090/#t"}' },
     'chat away': { ok: true, out: 'here' },
   }
-  const sessions: Record<string, { id: string; parentID?: string; revert?: unknown }> = {
-    ses_root: { id: 'ses_root' }, ses_child: { id: 'ses_child', parentID: 'ses_root' }, ses_two: { id: 'ses_two' },
+  // on the Workbench agent (#1695): a prompt typed in a session on another one moves nothing
+  const sessions: Record<string, { id: string; parentID?: string; agent?: string; revert?: unknown }> = {
+    ses_root: { id: 'ses_root', agent: 'workbench' }, ses_child: { id: 'ses_child', parentID: 'ses_root' },
+    ses_two: { id: 'ses_two', agent: 'workbench' },
   }
   let clock = 1_800_000_000_000
   let size = 100
@@ -51,13 +53,19 @@ function world(files: Record<string, string> = {}) {
     prompt: async input => { prompts.push(input); return {} },
     hook: async () => ({}),
   }
-  // the sessions a TUI shows (#1492): a prompt in any other is a script's `opencode run`
-  lane.shown('ses_root')
-  lane.shown('ses_two')
+  // the sessions a TUI shows (#1492): a prompt in any other is a script's `opencode run`; the TUIs
+  // say them again as the clock moves, their beat (#1696)
+  const screens = new Set(['ses_root', 'ses_two'])
+  for (const sid of screens) lane.shown(sid)
   const mine = () => { files['listener.json'] = JSON.stringify({ session: lane.listening, tool: 'opencode', pid: 4242 }) }
   return {
-    lane, calls, prompts, answers, files, sessions, mine,
-    tick: (ms: number) => { clock += ms },
+    lane, calls, prompts, answers, files, sessions, mine, screens,
+    tick: (ms: number) => {
+      for (let left = ms; left > 0; left -= SHOWN_AGAIN_MS) {
+        clock += Math.min(left, SHOWN_AGAIN_MS)
+        for (const sid of screens) lane.shown(sid)
+      }
+    },
     grow: () => { size += 50 },
     said: () => calls.map(c => c.args.join(' ')),
   }
@@ -120,7 +128,7 @@ test('a prompt in a session no TUI shows, a script\'s opencode run, neither take
   // since 2.4 `opencode run` goes through the background service, its prompt unmarked as a typed
   // one: it ran `wb chat back` and took the listener, and the phone's messages went into it (2026-11-26)
   const w = world()
-  w.sessions.ses_run = { id: 'ses_run' }
+  w.sessions.ses_run = { id: 'ses_run', agent: 'workbench' }
   w.lane.shownWaitMs = 20
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
   w.calls.length = 0
@@ -129,7 +137,7 @@ test('a prompt in a session no TUI shows, a script\'s opencode run, neither take
   expect(w.lane.listening).toBe('ses_root')
   // the TUI moves to a new session after its first prompt: once it says it shows it, it is the user's
   w.lane.shownWaitMs = 5_000
-  w.sessions.ses_new = { id: 'ses_new' }
+  w.sessions.ses_new = { id: 'ses_new', agent: 'workbench' }
   const typing = w.lane.typed({ sessionID: 'ses_new', prompt: { text: 'hi' } })
   await new Promise(r => setTimeout(() => r(undefined), 10))
   expect(w.said()).toEqual([])
@@ -158,6 +166,62 @@ test('the TUI says the session on its screen once and again a while after, and n
   await new Promise(r => setTimeout(() => r(undefined), 600))
   expect(said).toEqual(['ses_a', 'ses_a'])
   stop()
+})
+
+test('a prompt typed in a Build-agent session neither takes nor moves the chat, and the listening one leaving Workbench lets it go (#1695)', async () => {
+  // a typed prompt in any shown session took the claim, and the web's messages went into a session
+  // not working in Workbench, where Claude Code's mod listens only in workbench mode (2026-12-03)
+  const w = world()
+  w.sessions.ses_root!.agent = 'build'
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  expect(w.said()).toEqual(['chat url --json', 'chat back'])          // back at the terminal all the same
+  expect(w.lane.holding).toBe(false)
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'go' } })
+  expect([w.lane.listening, w.lane.holding]).toEqual(['ses_two', true])
+  w.mine()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'more' } })
+  expect([w.lane.listening, w.lane.holding]).toEqual(['ses_two', true]) // a Build prompt elsewhere: where it was
+  w.calls.length = 0
+  await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_two', agent: 'build' } })
+  await w.lane.poll()
+  expect(w.said()).toEqual(['chat listener --drop --pid 4242'])       // /workbench-quit, or Tab to Build
+  w.files['listener.json'] = '{}'
+  w.calls.length = 0
+  await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_two', agent: 'workbench' } })
+  await w.lane.poll()
+  expect(w.said()).toEqual(['chat listener ses_two --pid 4242'])      // back in the mode: taken again
+})
+
+test('with no TUI saying it shows the listening session for three beats the claim is emptied, and taken again once one does (#1696)', async () => {
+  // 2.4's background service outlived every TUI and kept the claim: messages went into a session
+  // nobody saw, and Claude Code's mod stood by behind it (2026-12-03)
+  const id = '1800000000000-abc123'
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  w.tick(SHOWN_FOR_MS * 2)                                             // a TUI shows it: it holds
+  w.calls.length = 0
+  await w.lane.poll()
+  expect(w.said().some(s => s.includes('--drop'))).toBe(false)
+  expect(w.lane.holding).toBe(true)
+  w.screens.clear()                                                    // every TUI closed
+  w.tick(SHOWN_FOR_MS - 1)
+  await w.lane.poll()
+  expect(w.said().some(s => s.includes('--drop'))).toBe(false)         // within the window
+  w.tick(1)
+  await w.lane.poll()
+  expect(w.said().at(-1)).toBe('chat listener --drop --pid 4242')
+  expect(w.lane.holding).toBe(false)
+  w.files['listener.json'] = '{}'
+  w.files['open.json'] = waiting(message(id, 'hi'))
+  w.calls.length = 0
+  await w.lane.poll()
+  await w.lane.check(true)
+  expect(w.said()).toEqual(['chat url --json'])                        // nothing taken, nothing delivered
+  expect(w.prompts).toEqual([])
+  w.lane.shown('ses_root')                                             // a TUI shows it again
+  await w.lane.poll()
+  expect(w.said().includes('chat listener ses_root --pid 4242')).toBe(true)
 })
 
 test('a waiting message is claimed, prompted in as a steer, and acked once OpenCode delivers it', async () => {

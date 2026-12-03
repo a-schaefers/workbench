@@ -102,6 +102,22 @@ class OpenCodeChat(Base):
                          {"session": "claude-key", "cwd": "/c", "pid": ME, "start": "1"})  # gone
         self.assertEqual(run_wb("chat", "listener", "ses_a", "--pid", str(ME)).strip(), "listening")
 
+    def test_a_server_whose_tuis_all_closed_lets_the_claim_go_and_a_claude_code_claim_stands(self):
+        # #1696 (2026-12-03): 2.4's background service outlived its TUIs and kept the claim while its
+        # pid lived and its beat listed the session; Claude Code stood by behind it. The plugin now
+        # drops it once no TUI has said it shows the session for three beats (chat.ts SHOWN_FOR_MS)
+        run_wb("chat", "listener", "ses_a", "--pid", str(ME))
+        self.beat("ses_a", store="/db/opencode.db")
+        self.assertEqual(chat.listener()["session"], "ses_a")
+        self.assertEqual(run_wb("chat", "listener", "--drop", "--pid", str(ME)).strip(), "dropped")
+        self.assertIsNone(chat.listener())                             # alive and beating, yet not listening
+        store.write_json(chat.chat_dir() / "listener.json",            # the Claude Code mod's claim
+                         {"session": "claude-key", "cwd": "/c", "pid": ME, "start": models._started(ME)})
+        self.assertEqual(chat.listener()["session"], "claude-key")
+        # a TUI shows the session again: the server stands by behind Claude Code's claim
+        self.assertIn("standing by: Claude listens in /c", fails("chat", "listener", "ses_a", "--pid", str(ME)))
+        self.assertEqual(chat.listener()["session"], "claude-key")
+
     def test_a_server_cannot_take_the_chat_while_it_is_switched_off(self):
         # #1480 (2026-11-26): the plugin's poll took the claim `wb chat off` had emptied again on a
         # check cached for a minute, and /api/health said OpenCode listened while nothing delivered
