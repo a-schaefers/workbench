@@ -23728,6 +23728,7 @@ class ScheduledRuns(Base):
                            "env": {{k: os.environ.get(k) for k in ("WB_SCHEDULE", "CLAUDECODE",
                                                                   "CLAUDE_CODE_SESSION_ID", "WB_HOME")}}}}, f)
             print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "num_turns": 7,
+                              "session_id": "0b9c3f6e-1d2a-4c55-9e1f-7a8b9c0d1e2f",
                               "usage": {{"input_tokens": 100, "output_tokens": 2000,
                                         "cache_read_input_tokens": 50000, "cache_creation_input_tokens": 3000}}}}))
             """))
@@ -24040,6 +24041,29 @@ class ScheduledRuns(Base):
         self.assertEqual(schedule.opencode_outcome(0, f"not json\n{step}\n", ""),
                          {"opencode": {"steps": 1, "input": 10, "output": 7, "cache_read": 7, "cache_write": 1,
                                        "usd": 0.25}, "outcome": "ran"})
+
+    def test_a_fires_row_keeps_its_drivers_session_and_list_prints_the_way_back_into_it(self):
+        # #1698, 2026-12-03: the output went to last.json(l), overwritten by the next fire, and the
+        # row kept no session id: the conversation behind a night's tasks could not be resumed
+        from workbench import schedule
+        self.add()
+        self.assertEqual(self.fire(), 0)
+        self.assertEqual(schedule.runs("night")[-1]["session"], "0b9c3f6e-1d2a-4c55-9e1f-7a8b9c0d1e2f")
+        back = f"  resume its driver: cd {self.repo} && claude --resume 0b9c3f6e-1d2a-4c55-9e1f-7a8b9c0d1e2f"
+        self.assertIn(back, run_wb("schedule", "list").splitlines())
+        schedule._row("night", {"ts": store.now(), "outcome": "skipped", "why": "no room"})
+        self.assertIn(back, run_wb("schedule", "list").splitlines())     # the newest fire that has one
+        os.environ.pop("OPENCODE_CONFIG_CONTENT", None)
+        self.add("oc", "Sun 03:00", "--driver", "opencode")
+        os.environ.update(FAKE_SCENARIO="say", FAKE_RUNS=str(Path(self.tmp.name) / "oc-runs.jsonl"))
+        self.assertEqual(self.fire("oc"), 0)
+        said = json.loads((schedule.sched_dir("oc") / "last.jsonl").read_text().splitlines()[0])["sessionID"]
+        self.assertEqual(schedule.runs("oc")[-1]["session"], said)
+        self.assertIn(f"  resume its driver: cd {self.repo} && opencode -s {said}",
+                      run_wb("schedule", "list").splitlines())
+        # an id no command line carries as it is: none recorded, none printed
+        self.assertNotIn("session", schedule.opencode_outcome(0, json.dumps({"sessionID": "a b; rm"}), ""))
+        self.assertIsNone(schedule.resume_line({"repo": str(self.repo)}, {"session": "$(x)"}))
 
     def test_a_fire_is_skipped_while_the_last_lives_and_without_room_for_api_money(self):
         import fcntl
@@ -43780,6 +43804,62 @@ class OpenCodeDriver(Base):
         spec = store.Task("t-c").spec
         self.assertEqual((spec["session"], spec["driver"]["tool"]), ("ses_new", "opencode"))
         self.assertFalse({"claude_pid", "claude_start", "claude_machine"} & set(spec))
+
+    def test_a_scheduled_fires_opencode_tasks_are_wbs_for_the_next_opencode_session_to_claim_once_the_fire_ends(self):
+        # #1699, 2026-12-03: a beat lists every session of its store, the fire's too, so the
+        # session of `opencode run --standalone` was never gone and the morning's OpenCode session
+        # in the repo never owned the night's tasks. The fire's exit says so. wb's side: its scope
+        # and wb adopt; the plugin's wake goes through that adopt (notices.test.ts, fireOwner)
+        from workbench import models, schedule
+        fire = subprocess.Popen(["sleep", "60"]); self.addCleanup(fire.wait); self.addCleanup(fire.kill)
+        schedule.sched_dir("night").mkdir(parents=True)
+        store.write_json(schedule.sched_dir("night") / "fire.json",
+                         {"pid": fire.pid, "started": store.now(), "batch": "night-x"})
+        os.environ.update(WB_SCHEDULE="night", OPENCODE_SESSION_ID="ses_fire")
+        self.beat("ses_fire", "ses_day")
+        with mock.patch.object(store, "_lineage", return_value=[os.getpid(), fire.pid]):
+            keys = cli._owner_keys()
+        self.assertEqual(keys["driver"]["headless"],
+                         {"schedule": "night", "pid": fire.pid, "start": models._started(fire.pid)})
+        self.assertNotIn("headless", cli._owner_keys()["driver"])      # a wb not under the fire's process
+        os.environ.pop("WB_SCHEDULE")
+        with mock.patch.object(store, "_lineage", return_value=[os.getpid(), fire.pid]):
+            self.assertNotIn("headless", cli._owner_keys()["driver"])  # nor one outside a fire
+        self.task("t-night", session="ses_fire", driver=keys["driver"])
+        self.opencode_task("t-day", "ses_day")                         # a live interactive owner's
+        self.beat("ses_fire", "ses_day", "ses_morning")
+        self.assertEqual(self.mine("opencode", "ses_morning"), [])      # the fire still drives it
+        fire.kill(); fire.wait()
+        self.assertEqual(self.mine("opencode", "ses_morning"), ["t-night"])
+        self.assertEqual(self.mine("claude", "sess-1"), [])            # never Claude Code's by directory
+        os.environ["OPENCODE_SESSION_ID"] = "ses_morning"
+        self.assertEqual(self.wb("adopt", "t-day")[0], 1)              # a live owner's, never taken
+        self.assertEqual(self.wb("adopt", "t-night"), (0, "adopted t-night\n", ""))
+        self.assertNotIn("headless", store.Task("t-night").spec["driver"])  # ses_morning's now, for good
+
+    def test_a_wb_under_a_fires_shell_finds_the_fires_process_among_its_real_ancestors(self):
+        # #1699's review, 2026-12-03: the claim rests on the fire's pid among a wb start's
+        # ancestors (store._lineage), the fire's python, then its opencode run, its shell, then wb
+        fire = Path(self.tmp.name) / "fire.py"
+        fire.write_text(textwrap.dedent(f"""
+            import os, subprocess, sys
+            sys.path.insert(0, {str(ROOT)!r})
+            from workbench import schedule, store
+            schedule.sched_dir("night").mkdir(parents=True, exist_ok=True)
+            store.write_json(schedule.sched_dir("night") / "fire.json", {{"pid": os.getpid(), "batch": "night-x"}})
+            wb = "import json, sys; sys.path.insert(0, %r); from workbench import cli; print(json.dumps(cli._headless_fire()))"
+            print(os.getpid())
+            sys.stdout.flush()
+            subprocess.run(["sh", "-c", ': ; "$0" -c "$1"; :', sys.executable, wb % {str(ROOT)!r}])
+            """))
+        env = {**os.environ, "WB_SCHEDULE": "night"}
+        pid, got = subprocess.run([sys.executable, str(fire)], env=env, capture_output=True, text=True,
+                                  timeout=60, check=True).stdout.split("\n", 1)
+        self.assertEqual(json.loads(got)["headless"]["pid"], int(pid))
+        env.pop("WB_SCHEDULE")
+        _, got = subprocess.run([sys.executable, str(fire)], env=env, capture_output=True, text=True,
+                                timeout=60, check=True).stdout.split("\n", 1)
+        self.assertEqual(json.loads(got), {})                          # a wb outside a fire
 
     def test_the_claude_code_mods_adopt_of_an_opencode_task_waits_until_its_session_is_gone(self):
         self.opencode_task("t-x", "ses_old")

@@ -21,7 +21,8 @@ const P = Object.fromEntries([...ACTIVE, ...NEEDS, ...CLOSED].map(p => [p, p])) 
 const HOME = '/state'
 type Synth = { sessionID: string; id?: string; text: string; delivery?: string; resume?: boolean; metadata?: Record<string, unknown> }
 
-function world(opts: { wake?: boolean; ack?: number; failSynthetic?: boolean } = {}) {
+function world(opts: { wake?: boolean; ack?: number; failSynthetic?: boolean
+  on?: (args: readonly string[], session?: string) => { code: number; out: string } | undefined } = {}) {
   const files: Record<string, string> = {}
   const calls: string[] = []
   const limits: Record<string, number | undefined> = {} // each call's time limit, by its line
@@ -44,7 +45,7 @@ function world(opts: { wake?: boolean; ack?: number; failSynthetic?: boolean } =
       calls.push(session ? `${line} @${session}` : line)
       limits[args[0] === 'ack' ? 'ack' : line] = timeoutMs
       if (args[0] === 'ack' && !args.includes('--if')) return { code: opts.ack ?? 0, out: '' }
-      return answers[line] ?? { code: 0, out: '' }
+      return opts.on?.(args, session) ?? answers[line] ?? { code: 0, out: '' }
     },
     read: (path, tail) => { const t = files[path]; return t === undefined ? undefined : tail ? t.slice(-tail) : t },
     size: path => files[path] === undefined ? -1 : files[path]!.length,
@@ -481,6 +482,54 @@ test('a scheduled flow done overnight still wakes the session that opens its rep
   await w.lane.ended('ses_repo')
   expect(w.acks()).toEqual([`ack nightly-1 ${ts} --run`])
   expect(w.admitted.map(s => [s.sessionID, s.metadata?.run])).toEqual([['ses_repo', 'nightly-1']])
+})
+
+// #1699's review (2026-12-03): a scheduled fire's `opencode run --standalone` writes its session to
+// the user's store, so once the fire had exited the morning's server still found that session and
+// sent the night's review into it, an unwatched turn, acked; the session the user opened was never told
+test('a scheduled fire\'s task goes to the session shown near it once the fire has exited, taken with wb adopt, never to the fire\'s session', async () => {
+  const adopted: string[] = []
+  let refuse = false
+  const w: ReturnType<typeof world> = world({ on: (args, session) => {
+    if (args[0] !== 'adopt') return undefined
+    if (refuse) return { code: 1, out: '' }
+    adopted.push(`${args[1]} @${session}`)
+    const path = `${HOME}/tasks/${args[1]}/task.json`
+    w.files[path] = JSON.stringify({ ...JSON.parse(w.files[path]!), session, driver: { tool: 'opencode' } })
+    return { code: 0, out: `adopted ${args[1]}` }
+  } })
+  const fire = { tool: 'opencode', headless: { schedule: 'night', pid: 999, start: '1' } }
+  w.sessions.ses_fire = { id: 'ses_fire', location: { directory: '/src/app' } }   // the fire's, in this store
+  w.sessions.ses_morning = { id: 'ses_morning', location: { directory: '/src/app' } }
+  w.task('t-night', P.review, { cwd: '/src/app', repo: '/src/app', driver: fire }, 'ses_fire')
+  w.task('t-run', P.running, { cwd: '/src/app', repo: '/src/app', driver: fire }, 'ses_fire')
+  const ts = w.now / 1000
+  w.notify({ task: 't-night', kind: P.review, ts, text: 'diff' })
+  const chat = chatLane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => w.now, pid: 1, home: HOME }))
+  try {
+    chat.lane.shown('ses_morning')
+    w.lane.started('ses_morning')
+    await w.lane.ended('ses_morning')
+    expect(w.admitted.map(s => [s.sessionID, s.metadata?.task])).toEqual([['ses_fire', 't-night']]) // the fire lives: its own
+    expect(adopted).toEqual([])
+    w.files[`${HOME}/tasks/t-night/acked`] = '0'
+    w.admitted.length = 0
+    w.notify({ task: 't-night', kind: P.review, ts: ts + 1, text: 'diff' })
+    w.task('t-night', P.review, { cwd: '/src/app', repo: '/src/app', driver: { ...fire, headless: { ...fire.headless, pid: 998 } } }, 'ses_fire')
+    w.task('t-run', P.running, { cwd: '/src/app', repo: '/src/app', driver: { ...fire, headless: { ...fire.headless, pid: 998 } } }, 'ses_fire')
+    refuse = true                                                     // wb says the fire isn't gone: nobody's here
+    await w.lane.scan()
+    expect([w.admitted, adopted]).toEqual([[], []])
+    await w.lane.scan()                                               // and it isn't asked again at once
+    expect(w.calls.filter(c => c.startsWith('adopt ')).length).toBe(2)
+    refuse = false
+    w.tick(60_000)
+    await w.lane.scan()
+    expect(adopted.sort()).toEqual(['t-night @ses_morning', 't-run @ses_morning'])   // the running one too: the pane's
+    expect(w.admitted.map(s => [s.sessionID, s.metadata?.task])).toEqual([['ses_morning', 't-night']])
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
 })
 
 // #1542 (2026-11-26): `started` put every executing session into `lately`, and `nearest` took

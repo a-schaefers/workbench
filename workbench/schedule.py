@@ -23,6 +23,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -643,6 +644,9 @@ def listing() -> list[str]:
                        + (f", batch {r['batch']}" if r.get("batch") else ""))
         rows = runs(name)
         out.append(f"  last: {summary(rows[-1])}" if rows else "  never fired yet")
+        # the newest fire that recorded its driver's session: a skipped one after it has none (#1698)
+        if back := next((line for r in reversed(rows) if (line := resume_line(s, r))), None):
+            out.append(f"  resume its driver: {back}")
     return out or ["no schedules (wb schedule add <name> --file <backlog.md> | --flow <flow> --repo DIR --at 'Sun 02:00')"]
 
 
@@ -948,12 +952,14 @@ def opencode_outcome(code: int, out: str, err: str) -> dict:
     step}, and `outcome` ran, or `why`: its error event's message, or the exit."""
     from . import events
     use = {"steps": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
-    usd, error, seen = 0.0, None, False
+    usd, error, seen, sid = 0.0, None, False, None
     for line in out.splitlines():
         try:
             raw = json.loads(line)
         except ValueError:
             continue
+        if sid is None and isinstance(raw, dict):  # every run event names its session (#1698)
+            sid = session_of(raw.get("sessionID"))
         if not isinstance(ev := events.normalize(raw, 1), dict):
             continue
         seen = True
@@ -967,6 +973,8 @@ def opencode_outcome(code: int, out: str, err: str) -> dict:
         elif ev["kind"] == "error":
             error = ev["text"] or "an error event"
     row: dict = {"opencode": {**use, **({"usd": round(usd, 4)} if usd else {})}} if seen else {}
+    if sid:
+        row["session"] = sid
     if code == 0 and seen and error is None:
         row["outcome"] = "ran"
     elif error:
@@ -976,6 +984,25 @@ def opencode_outcome(code: int, out: str, err: str) -> dict:
     else:
         row["why"] = f"exit {code}"
     return row
+
+
+# The conversation behind a night's work (#1698, 2026-12-03): a fire's output went to last.json(l),
+# overwritten by the next, and its row kept no session id, so the driver's reasoning about the
+# night's tasks could be neither found nor resumed. The row's `session`, from the driver's own
+# output (Claude's result `session_id`, OpenCode's run events' `sessionID`), and `wb schedule
+# list` prints the way back into it. Only an id a command line can carry as it is.
+def session_of(sid) -> str | None:
+    """A driver's session id fit to print in a command, else None."""
+    return sid if isinstance(sid, str) and store.SESSION_RE.fullmatch(sid) else None
+
+
+def resume_line(s: dict, row: dict) -> str | None:
+    """The command that resumes a backlog fire's driver session, in the schedule's repo: Claude
+    Code's `claude --resume <id>`, OpenCode's `opencode -s <id>`; None when the row has no session."""
+    if not (sid := session_of(row.get("session"))):
+        return None
+    cmd = f"opencode -s {sid}" if row.get("driver") == "opencode" else f"claude --resume {sid}"
+    return f"cd {shlex.quote(str(s['repo']))} && {cmd}" if s.get("repo") else cmd
 
 
 def _fire(name: str, s: dict, started: float, batch: str) -> int:
@@ -1037,6 +1064,8 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
                               f"{(p.stderr or p.stdout or '').strip()[:200]}")
             else:
                 row["claude"] = bench._self_usage(result, calls)
+                if sid := session_of(result.get("session_id")):
+                    row["session"] = sid
                 if p.returncode == 0 and not result.get("is_error"):
                     row["outcome"] = "ran"
                 else:
