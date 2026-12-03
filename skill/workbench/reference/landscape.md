@@ -227,6 +227,9 @@ lands silently.
 | OpenCode plugin | `@latest`, ranges and branches are checked every 24 h | exact versions stay put |
 | app add-on | the app's updater | e.g. `blender -c extension update`; keep it matched to its server |
 | Flatpak app | `flatpak remote-ls --updates` | `flatpak update <id>` |
+| distro package (pacman, AUR, apt, dnf, zypper), snap | `checkupdates`, `yay -Qua`, `apt list --upgradable`, `dnf check-update`, `snap refresh --list` | the user's: `sudo pacman -Syu`, `yay -Syu`, `sudo apt install --only-upgrade <pkg>`; snapd refreshes itself |
+| Homebrew formula or cask | `brew outdated --json=v2` | `brew upgrade [--cask] <name>` (no going back) |
+| AppImage | its `.upd_info` GitHub releases | download beside it, keep `<file>.previous` |
 | official registry entry | `/v0.1/servers/<name>/versions` | as its package kind |
 
 **A bug or an improvement** in a skill, an `<app>-lite` command or an MCP server you use: SKILL.md,

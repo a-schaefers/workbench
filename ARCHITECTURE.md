@@ -6837,7 +6837,9 @@ ladder (`story.py` `studio.precedence`).
     joins: `Graphics` or `AudioVideo` alone also cover every desktop's players, viewers and volume mixers,
     30 of the owner's 57 (2026-12-02). macOS: `*.app` in `/Applications` and `~/Applications` and one folder down, `Info.plist`
     through plistlib, `LSApplicationCategoryType` (`MAC_CATEGORIES`: graphics-design and photography
-    pictures, video, music sound), `CFBundleDisplayName` or `CFBundleName`. An app in none of them joins
+    pictures, video, music sound), `CFBundleDisplayName` or `CFBundleName`. Each app also carries what `wb upstream
+    outdated` reads of it, never written to found.json: a desktop entry's command (`exec`, `studio.exec_argv`) and file,
+    a bundle's path, version, Sparkle feed and App Store receipt (*Keeping tools up to date*). An app in none of them joins
     (group `other`) only when How you work names it, its name or its desktop id's (bundle's) last part as
     a whole word.
   - **Commands**: `ffmpeg`, `ffprobe` (video) and `magick` (pictures), the three the agents' lane already
@@ -11362,9 +11364,9 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb upstream track DIR` | | *Pull requests to other repos*. The user, Claude or an OpenCode driver; never an agent (`an agent posts nothing upstream: …`). DIR inside a git checkout, else refused; records its top level by its real path (a link is the same clone) and the owner/name its `upstream` remote names, else `origin`'s (`patches.github_remote`), in `upstream-repos.json` (one there but unreadable is refused, `… is unreadable …, so it was left as it is`, never written over). A remote off GitHub is refused with the way without it, `git -C <dir> format-patch -1 <commit> -o ~/Downloads`. Reads git's config only: never a branch switched or a file of the clone written. Prints `tracked <repo> in <dir>[ (again)]: …`. |
 | `wb upstream untrack DIR` | | The user's own terminal only (`caller_kind() == "terminal"`; else `not untracked: only the user untracks a clone, …`, `upstream.ONLY_USER_UNTRACK`); a clone gone from disk by its path. `untracked <repo> in <dir>`; one not tracked refused. |
 | `wb upstream drift PATH…` | | *Upstream drift*. Each PATH a skill's folder (every file under it but dot-directories, `node_modules`, `__pycache__`; at most `DRIFT_FILES` 2,000), a SKILL.md or any file. Each distinct declared source (`upstream.declared`) checked once, whatever the number of files: `<file>[ (+N more)]: <repo> <path>: up to date since <sha7>`, `N[+] commit(s) since <sha7> (newest <date>: <subject>); diff: gh api repos/<repo>/compare/<sha12>...<head12> (or git diff <sha12> <head12> -- <path> in a clone)`, or `not checked (<why>)` (`not on GitHub`, `offline: …`, `GitHub's rate limit`, `GitHub: not found`, `out of time: 5 s for every check`); each `app:` line as `<file>: app <name version> (compare with the installed app's own version)`; a PATH declaring nothing, `<path>: declares no upstream: line`. Exit 0 whatever the network did; only no PATH or a missing one is an error. |
-| `wb upstream outdated` | `--json` (`{mode, at, items: [{name, what, kind, key, drivers?, also?, state, to?, installed?, why?, says?, line}], counts}`), `--fresh` (every index asked again, past the day's cache) | *Keeping tools up to date*. The driver's shell only (`studio.may_write_found`; else `the driver's own shell runs this: …`, exit 1). What `wb studio` finds (both drivers' servers, `studio.howto_dirs`), the tracked clones, the library's `Source:` seeds and the Flatpak apps the last look found, each its install kind (`toolupdates.inventory`, `classify`); each index asked once (`BUDGET` 20 s for all, `CALL_SECS` 8 s a call), its answer cached a day in tool-updates.json. Prints `Tools (keep up to date: <mode>): N updates[, N upstream changed (to read), N waiting, N held, N not checked]`, then a line each: `<name> (<what>, <kind>, <drivers>): <installed> → <to>[ (<newer> waits until <date>)]` (`unpinned → <to>, pin it`; a checkout's `<sha7> → <sha7> (N commits; M newer wait until <date>)[ (local: N held, N landed)]`), `…, waiting: …`, `held: <why> (<version>)`, a derived skill's or seed's `<repo> <path>: N since <sha7> (re-apply by hand …)`, `not checked (<why>)`; then `up to date: …`, `hosted, nothing to update here: …`, `no upstream known (copies): …` (8 names, `+N more`). Exit 0 whatever the network did. |
-| `wb upstream record <name>` | `--from VERSION`, `--to VERSION`, `--how COMMAND` (all needed; one line) | The driver's shell only. Appends `{id, name, from, to, how, at, by}` to tool-updates.jsonl (`toolupdates.record`), ends a hold on `<name>` and drops its cached index answer (a library skill's record `--to <sha>` moves its seed, `_followed`): `recorded <id>: <name> <from> → <to> (undo: wb upstream revert <id>)`. |
-| `wb upstream revert [<id>]` | `--run`, `--why TEXT` | No id: the 10 newest ledger rows, `<id>  <date> <name> <from> → <to>[ (undone)]`. An id: `undo <id> (<name> <to> → <from>: <how>)`, printed only. `--run` (the driver's shell only): runs `how` through the shell from the home directory (10 minutes at most), then appends `{id, name, from, to, reverts, at, by}` and holds `<to>` (`--why`, else `undone`): `undone <id> as <new id>: …`; a failure exit 1 with its last 3 lines scrubbed; one undone already refused. |
+| `wb upstream outdated` | `--json` (`{mode, at, items: [{name, what, kind, key, drivers?, also?, state, to?, installed?, why?, says?, pkg?, path?, how?, undo?, line}], counts}`; `state` one of ok, update, user, waiting, held, read, skip, hosted, none), `--fresh` (every index asked again, past the day's cache) | *Keeping tools up to date*. The driver's shell only (`studio.may_write_found`; else `the driver's own shell runs this: …`, exit 1). What `wb studio` finds (both drivers' servers, `studio.howto_dirs`), the tracked clones, the library's `Source:` seeds and the apps and commands the last look kept (a Flatpak's, a package manager's, an AppImage, a macOS bundle's, or by hand: `toolupdates._app_items`), each its install kind (`toolupdates.inventory`, `classify`); each index asked once (`BUDGET` 20 s for all, `CALL_SECS` 8 s a call, `MANAGER_SECS` 15 s a package manager's), its answer cached a day in tool-updates.json. Prints `Tools (keep up to date: <mode>): N updates[, N for the user, N upstream changed (to read), N waiting, N held, N not checked]`, then a line each: `<name> (<what>, <kind>, <drivers>): <installed> → <to>[ (<newer> waits until <date>)]` (`unpinned → <to>, pin it`; a brew formula's or an AppImage's `…: <command>[; undo: <command>]`; a system package's, a snap's or a Sparkle app's `<installed> → <to>, the user runs: <command>` (`sudo pacman -Syu`, `yay -Syu`, `sudo apt update && sudo apt install --only-upgrade <pkg> (as of the last apt update)`, `sudo dnf upgrade <pkg>`, `sudo zypper update <pkg>`), `…, snapd refreshes it itself (sudo snap refresh <name> now)`, `…, its own updater takes it (Check for Updates in the app)`; one package's several files once, `[also: …]`; a checkout's `<sha7> → <sha7> (N commits; M newer wait until <date>)[ (local: N held, N landed)]`), `…, waiting: …`, `held: <why> (<version>)`, a derived skill's or seed's `<repo> <path>: N since <sha7> (re-apply by hand …)`, `not checked (<why>)`; then `up to date: …`, `hosted, nothing to update here: …`, `no upstream known (copies): …` (8 names, `+N more`). Exit 0 whatever the network did. |
+| `wb upstream record <name>` | `--from VERSION`, `--to VERSION`, `--how COMMAND` (all needed; one line; `none` for an update its installer can't take back, brew's) | The driver's shell only. Appends `{id, name, from, to, how, at, by}` to tool-updates.jsonl (`toolupdates.record`), ends a hold on `<name>` and drops its cached index answer (a library skill's record `--to <sha>` moves its seed, `_followed`): `recorded <id>: <name> <from> → <to> (undo: wb upstream revert <id>)`. |
+| `wb upstream revert [<id>]` | `--run`, `--why TEXT` | No id: the 10 newest ledger rows, `<id>  <date> <name> <from> → <to>[ (undone)]`. An id: `undo <id> (<name> <to> → <from>: <how>)`, printed only; a row recorded `--how none`: `no undo for <id>: <name> <to> can't be put back to <from> (its installer keeps no older version)`, exit 1 with `--run`, nothing run. `--run` (the driver's shell only): runs `how` through the shell from the home directory (10 minutes at most), then appends `{id, name, from, to, reverts, at, by}` and holds `<to>` (`--why`, else `undone`): `undone <id> as <new id>: …`; a failure exit 1 with its last 3 lines scrubbed; one undone already refused. |
 | `wb upstream hold <name> <version>` | `--why TEXT` (needed) | The driver's shell only. tool-updates.json's `held.<name>` (`toolupdates.hold`): outdated says `held: <why> (<version>)` while that release is the one offered; a newer one is read afresh. `held <name> <version>: <why>`. |
 | `wb upstream pin <name>` | `--from WORD`, `--to WORD` | The driver's shell only. In OpenCode's server `<name>` (2.x `mcp.servers`, else 1.x `mcp`), the one `command` word equal to `--from` made `--to`, through `models.own_config` (its refusals: comments, two layered files; none or two such words refused, nothing written): `pinned <name> (OpenCode): <from> → <to> in <file>; its undo: wb upstream pin <name> --from <to> --to <from>`. Claude Code's entries change by `claude mcp` (the skill). |
 | `wb upstream health <name>` | | The driver's shell only. Each connected server of that name, both drivers' (`toolupdates._mcp_probe`: started as its config says, `command`/`args` or OpenCode's `command` list, with its `env`/`environment`, `${VAR}`, `${VAR:-default}` and `{env:VAR}` expanded and never printed; `initialize` then `tools/list`, newline-delimited JSON-RPC, `HEALTH_SECS` 10 s; its process group killed after): `healthy: <name> (MCP server, <driver>): N tools in T s` or `unhealthy: … initialize: no answer in 10 s` (`it exited (N) before answering`, `it answered an error: …`); a hosted one `nothing here to check`. Else the skill (`skills.parse` of its SKILL.md: a `name` and a `description`), else the command on PATH (`--version`, then `--help`, exit 0 within 10 s). Exit 1 when one is unhealthy; no such name, exit 1. |
@@ -11499,14 +11501,17 @@ $WB_HOME (~/.local/state/workbench)
                                  drift's answers, good for upstream.DRIFT_SECS (a day), dropped after 30 days; a failed check is never kept;
                                  `files`, the declaring files, let wb upstream count a changed source without the network
   upstream-asked.json            {day (local ISO date), at}: the day the hosts' daily question was asked (upstream.ask, under upstream-asked.lock)
-  tool-updates.json              {checks: {<index key>: {releases: [[version, released at]] (stable, newest first, 30) | fetched | updates
-                                 (flatpak: {<app id>: version}) | commits, more, head, date, subject (a seed), at}}, held: {<name>: {version,
-                                 why, at}}, names: {<name>: <index key>}, at, counts: {update, waiting, held, read, skip, ok}, said_day}: wb
+  tool-updates.json              {checks: {<index key>: {releases: [[version, released at]] (stable, newest first, 30; an AppImage's GitHub
+                                 releases with assets: {<version>: [[name, url]]}) | fetched | updates (flatpak: {<app id>: version}; a package
+                                 manager's: {<pkg>: {from?, to}}, brew's casks as cask:<token>, via: yay|paru|dnf|zypper) | commits, more, head,
+                                 date, subject (a seed), at}}, held: {<name>: {version,
+                                 why, at}}, names: {<name>: <index key>}, at, counts: {update, user, waiting, held, read, skip, ok}, said_day}: wb
                                  upstream outdated's index answers, good for toolupdates.CACHE_SECS (a day), dropped after 30 days, a failed
-                                 one never kept (keys npm:<pkg>, pypi:<pkg>, crates:<pkg>, git:<dir>, seed:<repo>@<sha> <path>, flatpak); the
+                                 one never kept (keys npm:<pkg>, pypi:<pkg>, crates:<pkg>, git:<dir>, seed:<repo>@<sha> <path>, flatpak, pacman, aur,
+                                 apt, rpm, brew, snap, appimage:<owner/repo>, sparkle:<feed url>); the
                                  driver's holds (wb upstream hold, a revert --run); `at` and `counts` the last run's, which wb studio's Tools
                                  line reads, `said_day` the day it was said. Written under locks/tool-updates.lock (*Keeping tools up to date*)
-  tool-updates.jsonl             the driver's tool updates, one row each: {id (6 hex), name, from, to, how (the one command line that undoes it),
+  tool-updates.jsonl             the driver's tool updates, one row each: {id (6 hex), name, from, to, how (the one command line that undoes it, or none),
                                  at, by} (wb upstream record), and an undo's {id, name, from, to, reverts: <id>, at, by} (wb upstream revert --run)
   upstream-repos.json            {repos: {<real path>: {repo (owner/name), at, by, sent}}}: the clones the user tracks (wb upstream track); both
                                  hosts' gates read it (shell.ts trackedWhere: *The tracked clones' gate*) and deny any other writer, a removal or a
@@ -12287,7 +12292,29 @@ line and the weekly check are the two times it runs.
   and `args`, or a `url`: never `env` or `headers` but by `health`), the skills (`studio.howto_dirs`), plus the clones
   `wb upstream track` recorded, the library's skills imported from outside (the newest `Source: <url>@<commit>` of each
   in `$WB_SKILLS`'s log, skills.add's trailer or one in a `wb skill patch` message, its subject too; a later `wb upstream
-  record <skill> --to <sha>` moves it, so a seed followed is said changed no longer: a seed), and the Flatpak apps among the last look's apps (`flatpak list --app`, by name).
+  record <skill> --to <sha>` moves it, so a seed followed is said changed no longer: a seed), and the apps and commands
+  the last look kept (found.json's `app` and `command` items: the apps that make things or that a connection, how-to or
+  command joined, so 60 system apps never flood it): the Flatpak ones by `flatpak list --app` (by name), the rest by who
+  installed their file (`_app_items`, `_native`; the owner, 2026-12-03: "it would be nice to support non flatpak versions
+  as well though, like if the apps were just found plain on the normal path … if homebrew installed it or if pacman or
+  apt had installed it").
+- **An app's or a command's install kind** (`_native`) is read from its file, never by running it (an app asked
+  `--version` may open a window): an app's file is its desktop entry's `Exec` (`studio.exec_argv`, studio's own finder's:
+  `env` and its `VAR=x` skipped, field codes dropped; a shell's or interpreter's script is that script, a `sh -c` line's
+  word that is the app's own name is the app: Mixxx's `pasuspender -- mixxx || mixxx`), a command's its `PATH` entry,
+  a macOS app its bundle (`studio.mac_apps`: `CFBundleShortVersionString`, `SUFeedURL`, `_MASReceipt/receipt`). Then, its
+  link before it resolves and its real path: under `/snap/` → `snap` (`snap list`'s version); an AppImage (named
+  `*.AppImage`, or an ELF whose bytes 8 to 10 are `AI` 1 or 2: `_is_appimage`) → `appimage`, its version from its file
+  name, or the ledger's newest row for it when that is newer than the file (an update in place keeps the name), its
+  feed from its `.upd_info` ELF section (`_elf_section`, struct, no tool: `gh-releases-zsync|owner|repo|latest|pattern`);
+  under `brew --prefix`'s `Cellar/<formula>/<version>` or `Caskroom/<cask>/<version>`, or a macOS bundle whose
+  name is a cask's token (`brew list --cask --versions`) → `brew`; a macOS bundle from the App Store → not checked (it
+  updates it), with a Sparkle feed → `sparkle`; then the system's database, one call for every path: `pacman -Qo`
+  (`LC_ALL=C`; foreign, `pacman -Qmq`, is `aur`), else `dpkg-query -S` (merged `/usr`: `/bin/x` too) and `-W` for the
+  versions, else `rpm -qf --qf`; a package named `-git` (`VCS`) is a snapshot of its repo, not checked, said to follow it
+  (`yay -Syu --devel` rebuilds it); what none owns is `installed by hand (<path>): the driver reads the app's own site`.
+  Every manager is behind `shutil.which`: one that isn't here is skipped, never an error (macOS has no pacman, WSL is
+  dpkg's). One package's several files (ffmpeg and ffprobe) are one item, the others in `also` (`[also: …]`).
 - **Its install kind** comes from what is on disk (`toolupdates.classify`): `npx`/`bunx`/`pnpm dlx`/`npm exec` →
   `npm` (`pkg@x.y.z` pinned, else it floats); `uvx`/`uv tool run`/`pipx run` (`--from` anywhere before `--`, `--spec`; uv's valued options
   in `UV_VALUED`) → `pypi` (`pkg==x`, `pkg@x`); the command's own file in a git checkout, its link before it resolves (a venv's python), or an
@@ -12308,7 +12335,13 @@ line and the weekly check are the two times it runs.
   registry document (`registry.npmjs.org/<pkg>`: every version's date), PyPI's JSON (`pypi.org/pypi/<pkg>/json`,
   yanked files skipped), crates.io (`/api/v1/crates/<pkg>`, yanked skipped); `git fetch --no-tags` of the checkout's
   remote (no hooks, no prompt: `patches._git`, `_net_env`; its remote-tracking refs move, never a branch or a file);
-  `flatpak remote-ls --updates --app`; a derived skill through `wb upstream drift` (one call for all, its own cache and
+  `flatpak remote-ls --updates --app`; a package manager's own read-only check, once for all its packages (`MANAGED`,
+  `MANAGER_SECS` 15 s): `checkupdates` (pacman-contrib: a temporary copy of the databases, never root, never `pacman
+  -Sy`; missing: `not checked (checkupdates isn't installed: pacman-contrib)`), `yay -Qua` or `paru -Qua` for the AUR,
+  `apt list --upgradable` (the lists as of the last `apt update`), `dnf check-update -q` (exit 100: updates) or `zypper -q
+  list-updates`, `brew outdated --json=v2` (`HOMEBREW_NO_AUTO_UPDATE`, `_ANALYTICS`, `_ENV_HINTS`), `snap refresh --list`;
+  an AppImage's GitHub releases (`api.github.com/repos/<owner>/<repo>/releases`, stable ones and their assets), a macOS
+  app's Sparkle appcast (`_get_bytes`'s limits, xml.etree: `sparkle:shortVersionString`, else `sparkle:version`); a derived skill through `wb upstream drift` (one call for all, its own cache and
   5 s), a seed through drift's `_ask_github` for its path. urllib with no credentials (`_get_json`, 8 MB at most, the
   whole answer within its time, not each read); a
   failure is `not checked (<why>)` and never cached. Answers are kept a day (`CACHE_SECS`); what is installed is read
@@ -12320,9 +12353,16 @@ line and the weekly check are the two times it runs.
   upstream changed is `read`: the driver reads the change and re-applies what matters by hand (a library skill is a
   rewrite of its seed: never re-imported). An unpinned package is offered a pin. A hold (`wb upstream hold`, or a
   revert) is said while the release offered is the one held (`_same_release`: the same version; a checkout's sha
-  however short either is written); a newer one is read afresh.
+  however short either is written); a newer one is read afresh. A system package's update is the user's (`user`: the
+  driver never runs sudo), its line their exact command (Arch takes no partial upgrade, so pacman's is always `sudo
+  pacman -Syu`; the AUR's `yay -Syu`; apt's, dnf's and zypper's name the package), a snap's snapd's own, a Sparkle app's
+  its own updater's; no 7-day wait (the distro curates), and an answer under a day old whose package moved since is
+  up to date. `user` isn't counted in `wb studio`'s Tools line (no daily nudge for the user's own upgrade). A brew
+  formula or cask is the driver's (`HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade [--cask] <name>`, recorded `--how none`:
+  brew keeps no older version, and `revert` says so); an AppImage is offered as the others (7 days), its `how` a
+  download beside the file kept as `<file>.previous`, its `undo` `mv -f <file>.previous <file>`.
 - **The ledger** (`tool-updates.jsonl`): the driver records each change with the one command line that undoes it
-  (`wb upstream record`); `wb upstream revert <id>` prints it, `--run` runs it from the home directory and holds the
+  (`wb upstream record`; `none` when its installer keeps no older version: brew); `wb upstream revert <id>` prints it, `--run` runs it from the home directory and holds the
   version undone. `wb upstream health <name>` is the check after each update (a stdio server's `initialize` and
   `tools/list`; a skill's SKILL.md; a command's `--version`): on exit 1 the driver reverts at once.
 - **The driver's side** is the skill's (`reference/patching.md`, *Other repos*, *Keeping them up to date*;

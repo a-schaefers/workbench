@@ -44,6 +44,7 @@ import math
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -525,8 +526,30 @@ def desktop_apps(dirs: list[Path], page_text: str = "") -> list[dict]:
                     continue
                 group = "other"
             makes = named or bool(cats & EDITS) or (bool(cats & MAKES) and not cats & JUST_SHOWS)
-            out[name.lower()] = {"name": name, "group": group, "makes": makes}
+            out[name.lower()] = {"name": name, "group": group, "makes": makes,
+                                 "exec": exec_argv(entry.get("exec", "")), "desktop": str(f)}
     return list(out.values())
+
+
+FIELD_CODES = frozenset({"%f", "%F", "%u", "%U", "%d", "%D", "%n", "%N", "%i", "%c", "%k", "%v", "%m"})
+
+
+def exec_argv(line: str) -> list[str]:
+    """A desktop entry's Exec as the command it starts: `env` and its `VAR=x` (and `-u VAR`)
+    skipped, the field codes (%f, %U …) dropped, `%%` a percent sign. For `wb upstream outdated`,
+    which asks who installed the app (the owner, 2026-12-03: "if the apps were just found plain
+    on the normal path … if homebrew installed it or if pacman or apt had installed it"); nothing
+    here runs it."""
+    try:
+        argv = shlex.split(line)
+    except ValueError:
+        argv = line.split()
+    argv = [x.replace("%%", "%") for x in argv if x not in FIELD_CODES]
+    while argv and os.path.basename(argv[0]) == "env":
+        argv = argv[1:]
+        while argv and (re.match(r"[A-Za-z_]\w*=", argv[0]) or argv[0].startswith("-")):
+            argv = argv[2:] if argv[0] in ("-u", "--unset", "-C", "--chdir") else argv[1:]
+    return argv
 
 
 def _desktop_entry(f: Path) -> dict | None:
@@ -581,7 +604,12 @@ def mac_apps(roots: list[Path], page_text: str = "") -> list[dict]:
                 if not _page_names(page_text, name, (b.stem,)):
                     continue
                 group = "other"
-            out[name] = {"name": name, "group": group}
+            # what `wb upstream outdated` reads of a bundle: its version, a Sparkle feed (the app's
+            # own updater), an App Store receipt (the owner, 2026-12-03)
+            out[name] = {"name": name, "group": group, "bundle": str(b),
+                         "version": str(info.get("CFBundleShortVersionString") or info.get("CFBundleVersion") or ""),
+                         "feed": str(info.get("SUFeedURL") or ""),
+                         "store": (b / "Contents" / "_MASReceipt" / "receipt").is_file()}
     return list(out.values())
 
 
