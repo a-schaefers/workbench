@@ -264,11 +264,12 @@ decks, spreadsheets, CAD and file inspection. Alpha: check every result. Two ski
 together:
 
 - **github.com/a-schaefers/artcraft-skills-lite**: one `<app>-lite` command for each of the 17
-  Flatpak apps, a few KB each. The model writes short plan lines; the tool checks every line
+  apps, a few KB each. The model writes short plan lines; the tool checks every line
   against the app's own commands and parameters and reports all the mistakes at once, before
   anything runs (the apps often ignore a misspelt parameter silently), and reads results back as
   numbers (colours, levels, text, cell values, lengths), so a model without vision can check its
-  work. Linux and Flatpak. For doing the work, for small models, and the size the agents' skill
+  work. Linux, with the app installed any way ArtCraft ships it (the Flatpak, an AppImage, a
+  .deb, .rpm or Arch package, a tarball; macOS untested). For doing the work, for small models, and the size the agents' skill
   library takes (`reference/skills.md`: 8,000 bytes at most).
 - **github.com/midasmatterhorn/artcraft-skills**: everything each app can do, audited and cited,
   every platform (macOS and Windows too, and apps the lite set lacks), 45–60 KB each. For
@@ -279,7 +280,8 @@ together:
   Too big for the agents' library and for a small model's context.
 
 **Offer, never install unasked:** one line on what it would take (the lite repo's `install.sh`
-adds ArtCraft's signed Flatpak remote, the app and the skill, for the user alone, no sudo); go on
+links the skill and, for an app not already installed some way, adds ArtCraft's signed Flatpak
+remote and the app, for the user alone, no sudo); go on
 with what is installed if they decline.
 
 **A bug in either set, an `<app>-lite` command or an MCP server you use:** offer the local fix,

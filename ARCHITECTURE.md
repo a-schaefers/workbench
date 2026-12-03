@@ -6797,10 +6797,10 @@ name no model (`tests/test_docs.py`); no tool, service or model is named in code
   `.git/info/exclude`.
 
 The ArtCraft apps have two community skill collections, named there to be used together:
-`a-schaefers/artcraft-skills-lite` (one `<app>-lite` command for each of the 17 Flatpak apps, media,
+`a-schaefers/artcraft-skills-lite` (one `<app>-lite` command for each of the 17 apps, media,
 documents, PDFs, spreadsheets and CAD alike, a few KB each: plan lines checked against the app's own
-commands before anything runs, results read back as numbers a model without vision can check; Linux and
-Flatpak; for doing the work, small models, and the size the agents' library takes, *The skill library*)
+commands before anything runs, results read back as numbers a model without vision can check; Linux, any
+install of the app (Flatpak, AppImage, a distro package, a tarball; macOS untested); for doing the work, small models, and the size the agents' library takes, *The skill library*)
 and `midasmatterhorn/artcraft-skills` (45–60 KB each, every app and platform, audited: for knowing, the
 command a job needs that the lite words don't cover, then run as a lite `step` line; too big for the
 library). Claude finds what is installed (`wb studio`'s look: desktop entries, a lite command named on
