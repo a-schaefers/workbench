@@ -9143,7 +9143,7 @@ class Context(Base):
         run_wb("feedback", "t-c3", "--message", str(self.feedback), "--fresh")
         wait_phase("t-c3", {"review"})
         self.assertFalse(self.runs()[2]["session"])
-        self.assertIn("Claude asked for a fresh session", self.runs()[2]["prompt"])
+        self.assertIn(runner.ASKED_FRESH, self.runs()[2]["prompt"])
 
     def test_after_opencode_compacts_the_next_round_is_fresh(self):
         os.environ["FAKE_COMPACTED"] = "1"

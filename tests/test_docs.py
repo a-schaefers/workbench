@@ -207,7 +207,7 @@ class DocsMatchTheCode(unittest.TestCase):
         # #1024: the API-only first run is one question and one wb route with its cap; an API
         # model is the user's choice, never Claude's
         skill = (ROOT / "skill/workbench/SKILL.md").read_text()
-        first = skill[skill.index("- **First run**"):skill.index("- **Claude coding**")]
+        first = skill[skill.index("- **First run**"):skill.index("- **Orchestrator coding**")]
         self.assertIn("wb route", first)
         self.assertIn("--day-usd", first)
         self.assertIn("no role can run", first)

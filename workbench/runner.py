@@ -1139,9 +1139,6 @@ def _end_agent(task: store.Task) -> None:
         pass
 
 
-# The driver steering a running task (`wb steer`): queued notes wait for the agent's current run
-# to end; a --now note interrupts it. Either way the same session continues with the note as its
-# next prompt. steer.jsonl holds every note; status.steer_taken counts the delivered ones.
 # Who a task's lines name (#103: who acts next): its driver (store.driver_of: Claude, OpenCode),
 # else none by name. Every one said Claude whoever drove (the owner, 2026-12-02: "opencode is
 # first class and a workbench orchestrator may technically be anything").
@@ -1157,6 +1154,9 @@ def next_by(task: store.Task, does: str = "reviews") -> str:
     return f"{who} {does} next" if who else {"reviews": "ready for review", "picks": "ready to pick"}[does]
 
 
+# The driver steering a running task (`wb steer`): queued notes wait for the agent's current run
+# to end; a --now note interrupts it. Either way the same session continues with the note as its
+# next prompt. steer.jsonl holds every note; status.steer_taken counts the delivered ones.
 INTERRUPT_HEAD = "Your reviewer interrupted you."
 NOTE_HEAD = "A note from your reviewer before you go on."
 # Until 2026-12-03 these openings, and RESUME's, SELF_REVIEW's and skills_note's, named Claude to
@@ -5007,7 +5007,9 @@ def summary_text(task: store.Task, n: int, rnd: dict, tests) -> str:
 # model and window from how tasks went), or OpenCode has compacted it
 # (a small model's own summary of a coding session drops details), the next round starts a fresh
 # session that is handed exactly what it needs: the task, the work so far and the new instructions.
-ASKED_FRESH = "Claude asked for a fresh session"
+# "Claude asked for …" until 2026-12-03, from OpenCode or a terminal too (the owner, 2026-12-02: "a
+# workbench orchestrator may technically be anything"); read only by its constant, never its text
+ASKED_FRESH = "a fresh session was asked for"
 COMPACTED = "OpenCode had to compact the last session"
 # OpenCode's compaction failed (events.compaction_failed): the session was over its window, so
 # it counts as compacted (results.step, the tuning), and the successor is told why (#969).

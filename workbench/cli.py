@@ -1899,8 +1899,11 @@ def _start_refusals(a, dry: bool = False, generator: bool = False) -> tuple[Path
         return repo, spec_text, None, card, report
     if not shutil.which(exe := runner.opencode_bin()[0]):  # else the runner emptied the GPU, then
         # the round died as "opencode exited 1" (the 2026-11-16 audit)
+        # the host by name where the caller is one (it was "Claude Code" to any caller until
+        # 2026-12-03, the owner, 2026-12-02: "a workbench orchestrator may technically be anything")
+        host = story.DRIVERS[d]["app"] if (d := story.driver_of(store.caller_kind())) != "any" else "your orchestrator"
         die(f"{exe} isn't on PATH: install OpenCode 2.x ({runner.OPENCODE_GET}), or put it on the "
-            "PATH your orchestrator runs wb with; wb doctor checks the setup")
+            f"PATH {host} runs wb with; wb doctor checks the setup")
     # before anything is written: 1.x has no `run --standalone --auto` nor the layer's config
     # shape, so every round died as "opencode exited 1" after the GPU was emptied (#654)
     if (have := runner.opencode_version()) and have < (2, 0):
@@ -11115,9 +11118,9 @@ def parser() -> argparse.ArgumentParser:
                        "workflows on starts 2.2 with deepmode off (#1507); nothing otherwise")
         s.set_defaults(f=cmd_workflows)
     s = sub.add_parser("run", help="deep workflows (#1278): a flow's items as tasks on the user's agents, "
-                       "driven in the background; the driver is woken at checkpoints and the end")
+                       "driven in the background; the orchestrator is woken at checkpoints and the end")
     rs = s.add_subparsers(dest="run_cmd", required=True)
-    x = rs.add_parser("start", help="start a run of a flow (once: its notices wake the driver)")
+    x = rs.add_parser("start", help="start a run of a flow (once: its notices wake the orchestrator)")
     x.add_argument("name", help="the run's name: lowercase, digits, hyphens, at most 24")
     x.add_argument("--flow", help="a flow's name (wb run flows)")
     x.add_argument("--plan", metavar="FILE", help="a flow file the driver wrote or read")
@@ -11553,7 +11556,7 @@ def parser() -> argparse.ArgumentParser:
     g = x.add_mutually_exclusive_group(required=True)
     g.add_argument("--file", help="the backlog: what the driver is to run, as you would tell it")
     g.add_argument("--flow", help="a flow of yours or a shipped one (wb run flows): each fire starts "
-                   "wb run start <name>-YYMMDD --overnight itself, no driver (#1295)")
+                   "wb run start <name>-YYMMDD --overnight itself, no orchestrator (#1295)")
     x.add_argument("--param", action="append", metavar="K=V", help="--flow: a param (repeatable)")
     x.add_argument("--budget-usd", type=float, metavar="USD", help="--flow: each run's dollars "
                    "(default: the flow's budget_usd; 0 for a GPU-only night)")

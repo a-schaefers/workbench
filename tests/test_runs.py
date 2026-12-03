@@ -859,9 +859,9 @@ class ScheduledFlows(Base):
             self.assertEqual(schedule.fire("nightly"), 0)
         row = schedule.runs("nightly")[-1]
         self.assertEqual(row["outcome"], "skipped")
-        self.assertEqual(row["why"], f"run nightly-{day} waits for its driver at a checkpoint (nightly-code-1 (code 1) is failed: "
+        self.assertEqual(row["why"], f"run nightly-{day} waits for the orchestrator at a checkpoint (nightly-code-1 (code 1) is failed: "
                                      f"opencode exited 1): then wb run resume nightly-{day}")
-        self.assertIn("waits for its driver at a checkpoint", out.getvalue())
+        self.assertIn("waits for the orchestrator at a checkpoint", out.getvalue())
         r.set_status(phase="paused", why="the day cap: $5.00 spent today")
         self.assertEqual(schedule.held_why(r), f"run nightly-{day} is paused (the day cap: $5.00 spent today): once that "
                                                f"allows, wb run resume nightly-{day}; or wb run stop nightly-{day}")
@@ -1313,7 +1313,7 @@ class Runs(Base):
         from workbench import schedule
         feed = self.at_a_claude_checkpoint()
         self.assertEqual(schedule.held_why(runs.Run("chk")),
-                         f"run chk waits for its driver at a checkpoint (stage merge is the driver's): {feed}")
+                         f"run chk waits for the orchestrator at a checkpoint (stage merge is the orchestrator's): {feed}")
         code, _, err = wb("run", "resume", "chk")
         self.assertEqual(code, 1)
         self.assertIn(feed, err)
@@ -1335,6 +1335,17 @@ class Runs(Base):
         self.assertEqual(code, 1)
         self.assertIn(feed, err)
         self.assertEqual(runs.Run("chk").status["phase"], "checkpoint")
+
+    def test_a_checkpoint_raised_under_its_old_why_before_its_journal_row_still_awaits_its_feed(self):
+        # 2026-12-03: claude_why lost "is Claude's" (the owner, 2026-12-02: "a workbench orchestrator
+        # may technically be anything"); a run raised before that reads as raised all the same
+        self.at_a_claude_checkpoint()
+        run = runs.Run("chk")
+        rows = [r for r in run.journal() if not (r.get("kind") == "notice" and r.get("stage") == "merge")]
+        old = {**run.status, "why": "stage merge is Claude's"}
+        with mock.patch.object(runs.Run, "journal", lambda self: rows), \
+                mock.patch.object(runs.Run, "status", new_callable=mock.PropertyMock, return_value=old):
+            self.assertEqual(runs.awaiting_feed(run)["id"], "merge")
 
     def test_a_dead_driver_stops_its_run_once_and_resume_goes_on_from_the_journal(self):
         os.environ["FAKE_RESULT_BY"] = json.dumps({"Audit area": {"findings": [], "covered": ["README.md"]}})
@@ -1793,7 +1804,7 @@ class Runs(Base):
         self.assertIsNone(runs.awaiting_feed(runs.Run("pq")))
         self.assertIn("resumed pq", run_wb("run", "resume", "pq"))
         st = self.wait_run("pq", ("checkpoint", "review", "failed", "stopped"), timeout=60)
-        self.assertEqual((st["phase"], st["why"]), ("checkpoint", "stage merge is the driver's"), st)
+        self.assertEqual((st["phase"], st["why"]), ("checkpoint", "stage merge is the orchestrator's"), st)
         self.assertEqual([r["stage"] for r in runs.Run("pq").journal() if r.get("kind") == "notice"
                           and r.get("notice") == "run_checkpoint" and "stage" in r], ["merge"])
         due = runs.due("pq")

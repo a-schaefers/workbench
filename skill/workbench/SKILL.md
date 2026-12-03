@@ -119,7 +119,7 @@ the pane back (the mod answers it; with a task, the task is yours to take as usu
   7. `wb setup --done` once a role can run: after the trial run, or when the user declines it.
      Without it the note comes back at every `/workbench` until a task has run. Then do the task
      given with `/workbench`, if there was one; else ask what they'd like built.
-- **Claude coding** (the user's choice, `wb coding`): when you may write a task's code yourself,
+- **Orchestrator coding** (the user's choice, `wb coding`): when you may write a task's code yourself,
   a one-line fix in review or `wb takeover` alike. "Let Claude decide" (the default) is this
   skill as written. Otherwise a `claude-coding` context block gives the rule: "Ask me first", or
   "Only when I say"; a later change comes as a `[workbench]` note with the new rule. It covers

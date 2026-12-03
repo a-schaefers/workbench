@@ -120,8 +120,9 @@ export const HOST_LINES: readonly Rule[] = [
     '`/workbench-quit-and-hand-back`, or switch to another agent. Running `/workbench` again'),
   line('`$ARGUMENTS`. Empty? With no `workbench-firstrun` note after this skill, reply',
     'what the user typed after `/workbench`, if anything. Empty? With no `workbench-firstrun` note, reply'),
-  // `wb coding`'s rows say Claude, the driver on Claude Code's path: `decide` is the key either way
-  line('**Claude coding**', '**Your coding**'),
+  // the row is "Orchestrator coding" (cli.CODING_LABEL), its choices naming the driver, so here it is
+  // the agent's own, as upkeep.ts's rules say; `decide` is the key either way
+  line('**Orchestrator coding**', '**Your coding**'),
   line('"Let Claude decide" (the default) is this skill as written.', '`decide` (the default) is these instructions as written.'),
   // a rule's change is OpenCode's own update of its instruction entry (upkeep.ts, #1315), never a row
   line('a later change comes as a `[workbench]` note', 'a later change comes as an update of that context block'),

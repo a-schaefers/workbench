@@ -467,7 +467,7 @@ def _flow_check(name: str, flow_name: str, params: list[str], budget: float | No
                             "(0 for a GPU-only night)")
     if usd < 0:
         raise ScheduleError("--budget-usd is 0 or more")
-    notes = [f"note: stage {s['id']} is the driver's checkpoint: each run waits there until you open a session"
+    notes = [f"note: stage {s['id']} is the orchestrator's checkpoint: each run waits there until you open a session"
              for s in runs.stages(flow) if s.get("claude")]
     return {"flow": flow_name, "params": list(params), "budget_usd": usd}, notes
 
@@ -779,9 +779,9 @@ def held_why(run) -> str:
     # a claude stage (running, nothing due: only wb run feed goes on) and re-paused one at its budget
     if phase == "checkpoint":
         if st.get("cause") != "item" and (s := runs_.awaiting_feed(run)):
-            return (f"run {n} waits for its driver at a checkpoint ({held}): wb run report {n} --stage {s['from']}, "
+            return (f"run {n} waits for the orchestrator at a checkpoint ({held}): wb run report {n} --stage {s['from']}, "
                     f"then wb run feed {n} {s['id']} --file <list.json>")
-        return f"run {n} waits for its driver at a checkpoint ({held}): then wb run resume {n}"
+        return f"run {n} waits for the orchestrator at a checkpoint ({held}): then wb run resume {n}"
     if phase == "paused":
         why = str(st.get("why") or "")
         if why.startswith(("the run's budget", "the run's GPU budget")):  # runs._budget_stop's

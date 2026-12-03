@@ -269,7 +269,7 @@ def validate(flow) -> list[str]:
             if i != len(st) - 1:
                 errs.append(f"{where}: final is the last stage")
             if any(k in s for k in ("card", "kind", "items", "split", "keep", "claude")):
-                errs.append(f"{where}: the final stage is the driver's: no card, items or keep")
+                errs.append(f"{where}: the final stage is the orchestrator's: no card, items or keep")
             if "from" in s and s["from"] not in before:
                 errs.append(f"{where}: from names an earlier stage")
             continue
@@ -277,7 +277,7 @@ def validate(flow) -> list[str]:
             if "from" not in s or s["from"] not in before:
                 errs.append(f"{where}: a claude checkpoint takes the outputs of an earlier stage (from)")
             if any(k in s for k in ("card", "kind", "items")):
-                errs.append(f"{where}: a claude checkpoint has no card or items: the driver feeds it (wb run feed)")
+                errs.append(f"{where}: a claude checkpoint has no card or items: the orchestrator feeds it (wb run feed)")
             continue
         if ("items" in s) == ("from" in s):
             errs.append(f"{where}: items or from, one of them")
@@ -398,7 +398,7 @@ def validate(flow) -> list[str]:
             errs.append(f"{where}: after a code stage comes only a report over its {{diff}} (a compare "
                         "stage's {{diffs}}), or final")
     if st and not st[-1].get("final"):
-        errs.append("the last stage is final: the driver's, which has the final say")
+        errs.append("the last stage is final: the orchestrator's, which has the final say")
     return errs
 
 
@@ -1072,7 +1072,7 @@ def state(run: Run) -> dict:
     return out
 
 
-TAKEN_OVER = "taken over (wb takeover): the driver's to finish, not the run's"
+TAKEN_OVER = "taken over (wb takeover): the orchestrator's to finish, not the run's"
 SKIP_STOPPED = "stopped mid-run (wb run amend --skip)"
 
 
@@ -2106,7 +2106,7 @@ def tick(run: Run) -> bool:
                 # journalled only once raised: one that came at a checkpoint or a pause was marked
                 # said and never raised after the resume (#1510)
                 if _checkpoint(run, f"{it.task} ({s['id']} {it.key}) is {store.Task(it.task).status.get('phase')}: "
-                                    f"{it.why}; the driver decides it (wb feedback, wb resume or wb discard)", item=True):
+                                    f"{it.why}; the orchestrator decides it (wb feedback, wb resume or wb discard)", item=True):
                     run.log(kind="notice", notice="run_checkpoint", item=it.task)
     if _going(run.status):
         for s in stages(flow):
@@ -2184,7 +2184,7 @@ def _write_status(run: Run, st: dict) -> None:
 def _finish(run: Run) -> bool:
     rep = report_of(run.name)
     store.write_json(run.dir / "result.json", rep)
-    if run.set_status_if(lambda x: x.get("phase") == "running", phase="review", why="its final stage is the driver's",
+    if run.set_status_if(lambda x: x.get("phase") == "running", phase="review", why="its final stage is the orchestrator's",
                          pid=None):
         n = open_changes(rep["code"])
         tried = len({c["item"] for c in rep["code"] if c.get("tries") and c["phase"] not in store.CLOSED})
@@ -2647,7 +2647,7 @@ def _import_bundle(a) -> None:
     verdict = scan.verdict(findings)
     if a.install:
         if not Path(a.file).expanduser().is_dir():
-            _die("--install takes the directory wb flow import printed, once the driver has read it")
+            _die("--install takes the directory wb flow import printed, once the orchestrator has read it")
         try:
             put = install_bundle(root, a.force)
         except (RuntimeError, OSError, ValueError) as e:
@@ -2988,7 +2988,14 @@ def _ack_run(run: Run) -> None:
 
 def claude_why(stage: dict) -> str:
     """The status `why` of the checkpoint tick raises at a `claude` stage (awaiting_feed reads it)."""
-    return f"stage {stage['id']} is the driver's"
+    return f"stage {stage['id']} is the orchestrator's"
+
+
+def claude_whys(stage: dict) -> tuple[str, ...]:
+    """claude_why's text and its old one, "stage X is Claude's" until 2026-12-03 (the owner,
+    2026-12-02: "a workbench orchestrator may technically be anything"): a run raised before the
+    reword still reads as raised."""
+    return claude_why(stage), f"stage {stage['id']} is Claude's"
 
 
 def awaiting_feed(run: Run) -> dict | None:
@@ -3005,7 +3012,7 @@ def awaiting_feed(run: Run) -> dict | None:
     # named `wb run resume` for the merge and a resume there went through, #1546's wedge (CI,
     # 2026-12-02: check run 46973753648, suite (6), test_runs' claude checkpoint test)
     if cur.get("phase") == "checkpoint" and not cur.get("cause"):
-        raised |= {s["id"] for s in stages(run.flow) if s.get("claude") and cur.get("why") == claude_why(s)}
+        raised |= {s["id"] for s in stages(run.flow) if s.get("claude") and cur.get("why") in claude_whys(s)}
     return next((s for s in stages(run.flow) if s.get("claude") and complete.get(s.get("from"))
                  and st.get(s["id"]) is None and s["id"] in raised), None)
 
@@ -3016,7 +3023,7 @@ def cmd_resume(a) -> None:
     # at a claude stage only its feed goes on: a resume set the run running, acked the checkpoint
     # tick raises once, and left it with nothing due, every later scheduled fire skipped (#1546)
     if not _ended(run) and (s := awaiting_feed(run)):
-        _die(f"run {run.name} waits for the driver's merge at stage {s['id']}: wb run report {run.name} --stage "
+        _die(f"run {run.name} waits for the orchestrator's merge at stage {s['id']}: wb run report {run.name} --stage "
              f"{s['from']}, then wb run feed {run.name} {s['id']} --file <list.json> (a resume can't go on)")
     phase = run.status.get("phase")
     if phase == "running" and driver_alive(run):
