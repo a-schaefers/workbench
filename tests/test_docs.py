@@ -408,6 +408,34 @@ class DocsMatchTheCode(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertIsNone(old.search(text))
 
+    def test_the_skill_offers_fixes_to_the_tools_it_uses_and_follows_upstream_drift_by_itself(self):
+        # The patch-any-tool design (2026-12-02): a bug found in a skill, an <app>-lite command or
+        # an MCP server is offered (local fix first, then the pull request); a derived skill whose
+        # upstream moved is fixed locally without asking (the owner: "regardless we fix it auto per
+        # upstream"), then the pull request offered. Every send goes through wb upstream post,
+        # whose flags and drift command PR 1 added: a rename there fails here.
+        skill = " ".join((ROOT / "skill/workbench/SKILL.md").read_text().split())
+        ours = skill[skill.index("## When a skill or tool you use has a bug"):skill.index("## Report to the user")]
+        patching = " ".join((ROOT / "skill/workbench/reference/patching.md").read_text().split())
+        other = patching[patching.index("## Other repos"):patching.index("## gh, GitHub's CLI")]
+        for text in (ours, other):
+            for repo in ("github.com/a-schaefers/artcraft-skills-lite", "github.com/midasmatterhorn/artcraft-skills"):
+                self.assertIn(repo, text)
+            self.assertIn('"want me to fix it locally?"', text)
+            self.assertIn("wb upstream drift <its folder>", text)
+        self.assertIn("`wb upstream post pr|issue`, when Posting to GitHub says: never gh, git push", ours)
+        self.assertIn("fix the local copy without asking", ours)
+        self.assertIn("fix the local copy now, without asking", other)
+        self.assertIn("then offer the PR (step 5) to the skill's own repo", other)
+        self.assertIn("`wb upstream post pr --dir <clone> --branch pr/<slug> --title", other)
+        self.assertIn("`wb upstream track <clone>`", other)
+        self.assertIn("`git -C <clone> format-patch -1 <commit> -o ~/Downloads`", other)
+        self.assertIn("8. **Issue only**", other)
+        # the shapes the steps lean on: drift's diff line and the 40-hex sha the parser takes
+        from workbench import upstream
+        self.assertIn("diff: gh api repos/", (ROOT / "workbench/upstream.py").read_text())
+        self.assertIn("[0-9a-f]{40}", upstream._SOURCE.pattern)
+
     def test_every_web_chat_api_path_is_in_the_api_reference(self):
         # #1042: docs/chat-api.md is the page another agent is handed; a path the server answers
         # that it doesn't name is one nobody can find

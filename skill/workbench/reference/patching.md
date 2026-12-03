@@ -2,7 +2,8 @@
 
 Read from the /workbench skill when workbench itself misbehaves (a crash, a false report, a doc
 that is wrong), when `wb update` refuses over local changes or a patch that no longer applies,
-or when the user wants to change how workbench works for them. The contributor's rules are in
+or when the user wants to change how workbench works for them; and for a skill, an `<app>-lite`
+command or an MCP server you use (*Other repos*, below). The contributor's rules are in
 CONTRIBUTING.md at the root of workbench's code (two directories above `readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/workbench"`); read it, and that root's CLAUDE.md, before the first patch.
 
 ## Everybody, or just this user?
@@ -134,6 +135,88 @@ name. It is local: no fetch, no gh, nothing sent, so no dialog asks; it needs no
 first. Tell the user the path it printed (`~/Downloads`, else `$WB_HOME/patches/out/`) and the
 address it printed, and pass on its one line that the patch files name the commit author (their
 git name and email): they may edit those first. Sending it is theirs; never email it yourself.
+
+## Other repos: a skill, an `<app>-lite` command or an MCP server you use
+The same everybody-or-just-them rule (above), for a tool workbench doesn't own: the skills for
+ArtCraft's apps (github.com/a-schaefers/artcraft-skills-lite, github.com/midasmatterhorn/artcraft-skills),
+an `<app>-lite` command, an MCP server. `wb patch` stays workbench's own; these go through
+`wb upstream`. Only you notice and offer: agents never get the user's skills, and one that trips
+on a tool says so in a question. Two triggers, two levels of asking:
+- **A bug or an improvement you found** (wrong, a crash, a false check): say so in a line, say
+  which scope and why, ask "want me to fix it locally?"; on a yes, steps 1–4. Only for everybody,
+  then "want me to PR it upstream?" (step 5). A no isn't asked again this session.
+- **Upstream drift.** A derived skill (the lite set is one) names the revision each part was made
+  from, `upstream: <owner>/<repo>@<sha> <path>`, under `metadata:` in its SKILL.md's frontmatter
+  and in a header line of its scripts and references (`# upstream: …`, `<!-- upstream: … -->`);
+  `app: <App> <version> (<build>)` is the app it was checked on. Before relying on such a skill
+  for a job, run `wb upstream drift <its folder>`, once a day per skill at most (a day's cache
+  makes a repeat free; offline or rate-limited it says `not checked (<why>)`: go on with the job).
+  A source with commits since its sha ends with the diff to read (`diff: gh api …/compare/<a>...<b>`,
+  or a `git diff` in a clone); read it for that path alone:
+  `gh api repos/<owner>/<repo>/compare/<a>...<b> --jq '.files[] | select(.filename | startswith("<path>")) | .filename, .patch'`.
+  If it changes what the skill has you do for this job (a renamed flag, a new step, a recipe
+  upstream fixed), fix the local copy now, without asking: a derived skill follows its upstream.
+  A small, focused edit in the skill's own words, never upstream's text pasted in. In each file
+  you edit, bump the `upstream:` sha to the head the diff names, all 40 hex digits:
+  `gh api repos/<owner>/<repo>/commits/<b> --jq .sha`. Commit on `local` (steps 1–3), tell the
+  user in one line what changed upstream and what you changed, then offer the PR (step 5) to the
+  skill's own repo (github.com/a-schaefers/artcraft-skills-lite for the lite set), never the repo
+  it follows. A change that doesn't touch the job: leave the file as it is. An `app:` line older
+  than the installed app (`flatpak info <id>`, the app's own `--version`) is a reason to check a
+  recipe that misbehaves, not a fix by itself.
+
+Below, `<remote>` is the clone's `upstream` remote when it has one, else `origin`, and
+`<default>` its default branch.
+1. **Find the install**: `readlink -f` the skill's folder (`command -v` a command), an installer's
+   marker file in it (`.installed-by-<repo>` names its clone), `git -C <dir> rev-parse --show-toplevel`
+   and `git -C <dir> remote -v`; an MCP server's command in `~/.claude.json` or OpenCode's
+   `opencode.json`. Then the kind:
+
+   | Kind | The fix goes in | Put in use |
+   |---|---|---|
+   | Linked into a checkout (the lite skills in `~/.claude/skills`) | that clone | live from the next session |
+   | A copy whose marker names its clone (the lite's OpenCode copy) | the clone the marker names | that repo's `./install.sh` again (it replaces only copies it made) |
+   | A copy with no record of where it came from (midasmatterhorn's `install.sh` copy) | once the user confirms the repo, a full clone (never `--depth 1`) at `~/.local/share/workbench/repos/<owner>-<name>`, never under `$WB_HOME/imports/` (`wb gc` removes it); first `diff -r` the installed copy against it, and commit any edits of the user's as the first commit | its `install.sh --force` again, or a symlink to the clone (upstream's README allows it): either only on the user's yes, since `--force` deletes first |
+   | An MCP server run from a checkout | that checkout | rebuilt if it builds (`npm run build`), then restarted |
+   | A skill in the agents' library (`wb skill import`) | `wb skill patch` for this user; for upstream, the same fix in a full clone of the repo its library commit's `Source:` line names | as a copy |
+
+2. **Branch `local`, tracked.** A clean tree on `<default>`: `git -C <clone> switch -c local --track <remote>/<default>`.
+   A dirty tree or another branch: `git -C <clone> branch --track local <remote>/<default>`, the fix
+   committed in a worktree of it (`git -C <clone> worktree add <scratch> local`, removed after), and
+   tell the user it isn't live until they switch; never stash or switch for them. Either way
+   `git -C <clone> config branch.local.rebase true`. Write the fix yourself, not a wb task (that
+   needs a committed CLAUDE.md, which would end up in the pull request), following the repo's
+   CONTRIBUTING.md and AGENTS.md; run its own tests if it has any; commit with a `Scope: me` or
+   `Scope: everybody` trailer. Then `wb upstream track <clone>` once: it records the clone, writes
+   nothing in it, and refuses one off GitHub (step 6 instead).
+3. **Put it in use** as the table says, and tell the user in a line. Anything that replaces a
+   directory of theirs waits for their yes.
+4. **Kept across updates.** Their usual `git -C <clone> pull` rebases `local` (that config); a
+   copy needs its installer again after. `wb upstream` shows each tracked clone, from local refs
+   only: the commits `local` holds, how many upstream already has (`landed`: the next pull drops
+   them), how far behind it is, the pull requests sent. If upstream reworded a fix and the rebase
+   conflicts on it, `git rebase --skip` once upstream's text holds the fix.
+5. **The pull request** (for everybody, on the user's yes): `git -C <clone> fetch <remote>`, then
+   `git -C <clone> worktree add -b pr/<slug> <scratch> <remote>/<default>` and cherry-pick the
+   commit there; reword its message in that repo's style, without the `Scope:` trailer; the body
+   from the repo's own template (`.github/pull_request_template.md`) and its CONTRIBUTING.md and
+   AGENTS.md. Show the user the title and the whole body and offer to redact paths, hostnames and
+   project names. Then, the clone itself as its directory (never the scratch worktree):
+   `wb upstream post pr --dir <clone> --branch pr/<slug> --title "…" --body-file <f>` (`--draft`
+   if they want one). Remove the worktree and leave the branch as it is until it's sent: one that
+   moved since is refused (post it again). When it goes is Posting to GitHub's, as for any post:
+   a reply saying `queued` or `Never` is the answer, one line to the user. wb forks only when
+   they can't push there. Never gh, git push, a GitHub MCP tool or a script.
+6. **Off GitHub** (projects.blender.org, say) **or no gh**: `git -C <clone> format-patch -1 <commit> -o ~/Downloads`,
+   and tell the user to send it the way that project takes changes; never workbench's contact
+   address.
+7. **An issue instead**: search the repo's issues first, then
+   `wb upstream post issue --repo <owner/name> --title "…" --body-file <f>`, its issue form's
+   fields under their labels.
+8. **Issue only**: a Claude Code marketplace or cached plugin (re-cloned shallow, so a fix there is
+   wiped), a package cache (uvx, npx, cargo: using a fix would mean rewriting the MCP configs), a
+   remote HTTP MCP server with a public repo. An extracted package with no repository: tell the
+   user; there is nowhere to send it.
 
 ## gh, GitHub's CLI
 `wb patch upstream`, `wb patch send` and `wb doctor` say gh's state (`gh: ready as <login> over

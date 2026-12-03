@@ -12031,6 +12031,15 @@ main` once fast-forwarded upstream's main), and an agent's call. A sent pull req
 from local refs only: how many commits `local` holds, how many of them upstream already has by patch (`git cherry`'s
 `-`; the user's next `git pull --rebase` drops them), how far behind it is, its sent pull requests. No network polling.
 A remote off GitHub is refused at `track` with `git format-patch`, the way that project takes changes.
+The driver's side is the skill's (SKILL.md's *When a skill or tool you use has a bug*, `reference/patching.md`'s *Other
+repos*): only the driver notices and offers (agents never get the user's skills); a bug or an improvement it finds is
+offered as a local fix, then, for everybody only, as a pull request; where the fix goes and how it is put back in use
+follows the install's kind (a skill linked into a checkout, a copy whose installer's marker names its clone, a copy with
+no record, cloned in full under `~/.local/share/workbench/repos/` once the user confirms the repo, an MCP server run
+from a checkout, a library skill), found by hand (`readlink -f`, the marker, `git remote -v`, the hosts' MCP configs),
+never by wb; a marketplace or cached plugin, a package cache or a remote server gets an issue only. The pull request is
+cut in a scratch worktree from the remote's default branch, without the `Scope:` trailer, and goes only through `wb
+upstream post pr`; off GitHub, `git format-patch` to `~/Downloads`.
 
 #### Upstream drift
 
@@ -12049,6 +12058,11 @@ read or printed; `DRIFT_BUDGET` 5 s for every call of one run. An answer is cach
 `upstream-drift.json`; a failure is `not checked (<why>)` and never cached. An `app:` line is reported, never checked:
 the driver compares it with the app's own version. It informs and never blocks: exit 0 unless a PATH is bad. A repo
 with a host in its name (`projects.blender.org/x/y`) is `not checked (not on GitHub)`.
+The skill has the driver run it before relying on a skill that declares `upstream:` lines for a job, once a day per
+skill at most, read the diff of a changed path (the compare's files under that path), and when it changes the job, fix
+the local copy without asking (the owner, 2026-12-02: "regardless we fix it auto per upstream"), bump the `upstream:`
+sha in each file it edited, commit on `local` in the skill's clone, track and put it in use, say so in one line, then
+offer the pull request to the skill's own repo, never the one it follows.
 
 **The tracked clones' gate** (the patch-any-tool design, 2026-12-02: a raw `gh pr create` or `git push` in a skill's
 clone passed both hosts ungated). The clones the user tracks (`$WB_HOME/upstream-repos.json`, `wb upstream track`;
@@ -12997,7 +13011,7 @@ doc needs its own `!/` line).
   (toasts only `update available` and `LOCAL_CHANGES`, the opening of `patches.CHECK_LINE`) and `UPDATE` (reloads only
   after `updated`).
 - **`patches.json`'s keys** (`source`, `upstream`) **and `patches.source_dir`'s default** → the mod's `upstreamRefusal`.
-- **Pull requests to other repos** (2026-12-02): the outbox's `dir` row (`upstream.pr_fields`, `upstream.items`' rule, `upstream.line`) ↔ `cli._send_queued_pr` ↔ `patches.open_pr` ↔ `patches.send`, which calls it with `agent_ok` (its own #1310 rule) and without `ask_push` (its gh calls are pinned by LocalPatches' send tests) or `branch_guard`; `patches.branch_refusal` ↔ `upstream.pr_fields` and `open_pr`, both refusing it. `upstream-repos.json`'s shape (`upstream.tracked`, `note_sent`) ↔ `clone_lines`; `upstream.STOPS`' `auto` wording ↔ what tracking covers. **The declared-source format** (`upstream.declared`'s docstring and regexes) ↔ the skill sets that write it (artcraft-skills-lite, bdf27bd) ↔ `upstream-drift.json`'s key (`<repo>@<sha> <path>`, `_SOURCE`) ↔ `_drift_cached`, which rereads the files to drop a bumped sha.
+- **Pull requests to other repos** (2026-12-02): the outbox's `dir` row (`upstream.pr_fields`, `upstream.items`' rule, `upstream.line`) ↔ `cli._send_queued_pr` ↔ `patches.open_pr` ↔ `patches.send`, which calls it with `agent_ok` (its own #1310 rule) and without `ask_push` (its gh calls are pinned by LocalPatches' send tests) or `branch_guard`; `patches.branch_refusal` ↔ `upstream.pr_fields` and `open_pr`, both refusing it. `upstream-repos.json`'s shape (`upstream.tracked`, `note_sent`) ↔ `clone_lines`; `upstream.STOPS`' `auto` wording ↔ what tracking covers. **The declared-source format** (`upstream.declared`'s docstring and regexes) ↔ the skill sets that write it (artcraft-skills-lite, bdf27bd) ↔ `upstream-drift.json`'s key (`<repo>@<sha> <path>`, `_SOURCE`) ↔ `_drift_cached`, which rereads the files to drop a bumped sha. SKILL.md's *When a skill or tool you use has a bug* and patching.md's *Other repos* ↔ `wb upstream`'s `track`, `post pr` (`--dir`, `--branch`), `post issue --repo` and `drift`, and drift's `diff: gh api repos/…/compare/…` line (`upstream._said`) and `_SOURCE`'s 40-hex sha, which the steps quote (`tests/test_docs.py` pins both sides).
   **Where workbench lives on GitHub** → the mod's `UPSTREAM` and, on a rename, the old name into `FORMER_UPSTREAM` (patches.py keeps no constant: `note_install` reads the
   remote's URL), `webpush.SUBJECT`, `scripts/github-settings.sh`, `.github/ISSUE_TEMPLATE/config.yml`, the README's badges and CONTRIBUTING.md's `gh issue` lines. **The owner's GitHub Sponsors** (`github.com/sponsors/a-schaefers`) → `.github/FUNDING.yml` (GitHub's own Sponsor button on the repo page) and the README's Sponsor button, a large badge on its own line under the tagline. **Workbench's contact** (`patches.UPSTREAM_CONTACT`, #1291) →
   `wb patch zip`'s README.txt and output (its row in *Every `wb` command* quotes the line), CONTRIBUTING.md's
