@@ -43,8 +43,8 @@ Do small, local edits yourself: a round trip costs more than they do.
    It checks health, uploads each `--file`, sends, prints the driver's replies as they come, and
    exits. On stderr it names which driver answered, `[answered by Claude Code]` or `[answered by
    OpenCode (<its model>)]`, when the chat says (workbench 2.2 and later).
-   - `0`: the driver's turn is done (or, with no driver listening, its reply came). Read the
-     report.
+   - `0`: the driver's turn is done (or, with no driver listening, its reply came and nobody
+     listened for 10 s after). Read the report.
    - `1`: an error, or `--timeout` (default 3600 s) passed while the driver still works: wait
      again with `--after <id>` (stderr names it). A send or a wait cut by the chat restarting is
      asked again for up to two minutes; a send carries an `Idempotency-Key`, so it never lands
@@ -65,17 +65,18 @@ Do small, local edits yourself: a round trip costs more than they do.
 
    Only a new request needs a driver listening. `--after`, and a wait whose driver stops
    listening, keep waiting: the session that took your request, or a later one, can still reply.
-   The script says `no driver is listening now` once, and stops on the reply, on the message
-   expiring, or at `--timeout`.
+   The script says `no driver is listening now` once, and stops on the reply (with nobody
+   listening 10 s after it), on the message expiring or an error, or at `--timeout`.
 5. **Follow up** with a new message: a new `ask_workbench.py "<request>"`.
 
 **Over MCP instead.** If you take tools from an MCP client, the user can add
 `scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives you three tools:
 - `ask_workbench(text)`: sends one request and returns its id at once.
 - `get_reply(id)`: the driver's replies, which driver answered, and whether it is done, still
-  working, waiting on the user's yes, queued (not read yet, nobody listening) or expired;
-  `listening` says whether a driver listens now. A request already read stays still working
-  with nobody listening: its reply can still come. It holds up to `wait` seconds (20 by
+  working, waiting on the user's yes, replied (its reply came with nobody listening: that is
+  the answer), queued (not read yet, nobody listening) or expired; `listening` says whether a
+  driver listens now. A request already read stays still working with nobody listening until
+  its reply comes. It holds up to `wait` seconds (20 by
   default).
 - `list_requests()`: your recent requests.
 

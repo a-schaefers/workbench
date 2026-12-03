@@ -33649,6 +33649,33 @@ class WebChat(Base):
         self.assertEqual(out.getvalue().split(), "On it. Done: the parser's fix is on branch parser-fix.".split())
         self.assertEqual(err.getvalue().count("no driver is listening now: waiting on"), 1)
 
+    def test_ask_workbench_goes_on_past_a_reply_when_its_listener_blinks_out_and_comes_back(self):
+        # #1697's review, 2026-12-03: a reply on a wait saying `listener: null` ended the follow at
+        # once, so "On it" read as the answer while the mod's `wb events` child was being replaced
+        # or the chat toggled; nobody listening for ALONE_GRACE after it, only then is it the answer
+        tok = self._agent()
+        self._listening()
+        ac = self._ask_client("ask_workbench_1697c")
+        ac.clock.sleep = time.sleep                                       # real time, short pauses
+        ac.QUIET_PAUSE, ac.ALONE_GRACE = 0.1, 6.0
+        t, got, out, err = self._run_client(ac, ["fix the parser in ~/src/app", "--timeout", "60"], tok)
+        self._until(lambda: self.chat.pending())
+        (mid,) = [m["id"] for m in self.chat.pending()]
+        self.chat.ack(mid, "s1")
+        (self.chat.chat_dir() / "listener.json").unlink()                 # the blink: gone as it replies
+        self.chat.reply("On it.", [mid])
+        self._until(lambda: "[reply " in err.getvalue())
+        self._listening()                                                 # back within the grace
+        time.sleep(0.5)
+        self.assertTrue(t.is_alive(), err.getvalue())                     # "On it" didn't end it
+        self.chat.reply("Done: the parser's fix is on branch parser-fix.", [mid])
+        self.chat.turn_ended([mid], "s1")
+        t.join(20)
+        self.assertEqual(got.get("rc"), 0, err.getvalue())
+        self.assertEqual(out.getvalue().split(), "On it. Done: the parser's fix is on branch parser-fix.".split())
+        self.assertIn("[done: follow up with", err.getvalue())
+        self.assertNotIn("a later report comes", err.getvalue())
+
     def test_the_chats_task_strip_leaves_out_a_task_wb_stop_all_parked(self):
         # #1097: open_tasks listed every task not accepted or discarded, so a review the quit
         # parked (out of `wb status` and the status line, #541) stayed on the phone's strip for good
@@ -34683,13 +34710,24 @@ class AgentMcp(Base):
         self.assertLessEqual(len(waits), 4, waits)
         self.assertEqual(rpc.tool("get_reply", id=second, wait=3)["structuredContent"]["status"], "done")
 
+    def _quick(self, pause):
+        """The scripts copied, their QUIET_PAUSE ``pause`` seconds (ALONE_GRACE two of them): the
+        MCP server's path to give _server's ``script``."""
+        d = Path(self.tmp.name) / f"quick-{pause}"
+        d.mkdir()
+        for name in ("mcp_server.py", "ask_workbench.py"):
+            text = (self.SCRIPT.parent / name).read_text()
+            self.assertIn("QUIET_PAUSE = 5.0\n", text)
+            (d / name).write_text(text.replace("QUIET_PAUSE = 5.0\n", f"QUIET_PAUSE = {pause}\n"))
+        return d / "mcp_server.py"
+
     def test_get_reply_with_no_driver_listening_holds_for_a_reply_to_a_request_it_took(self):
         # #1697, 2026-12-03: with nobody listening get_reply said "queued" for a request a driver
         # had read already and returned at once; its reply can still come (the session that took
         # it, or a later one, `wb chat reply --to`), as ask_workbench.py --after now waits for it
         tok = self._agent()
         self._listening()
-        rpc = self._server(token=tok)
+        rpc = self._server(token=tok, script=self._quick(0.5))
         rpc("initialize", {"protocolVersion": "2025-06-18"})
         taken = rpc.tool("ask_workbench", text="refactor the parser")["structuredContent"]["id"]
         unread = rpc.tool("ask_workbench", text="and the docs")["structuredContent"]["id"]
@@ -34710,7 +34748,38 @@ class AgentMcp(Base):
         t.join(20)
         r = got["r"]["structuredContent"]
         self.assertEqual([x["text"] for x in r["replies"]], ["Done: the parser's fix is on branch parser-fix."])
-        self.assertFalse(r["listening"])
+        self.assertEqual((r["status"], r["listening"]), ("replied", False))
+        # #1697's review: with nobody listening no turn's end comes, so it said "still working"
+        # for good, each get_reply holding its whole wait, while ask_workbench.py exited 0
+        start = time.monotonic()
+        r = rpc.tool("get_reply", id=taken, wait=20)
+        self.assertLess(time.monotonic() - start, 10)                    # the grace, not the wait
+        self.assertEqual(r["structuredContent"]["status"], "replied")
+        self.assertIn("the reply is the answer", r["content"][0]["text"])
+        self.assertNotIn("call get_reply again.", r["content"][0]["text"])
+
+    def test_get_reply_goes_on_past_a_reply_when_its_listener_blinks_out_and_comes_back(self):
+        # #1697's review, 2026-12-03: a reply with nobody listening is the answer only once nobody
+        # has listened for ALONE_GRACE: a listener replaced as it replied made "On it" the answer
+        tok = self._agent()
+        self._listening()
+        rpc = self._server(token=tok, script=self._quick(2.0))
+        rpc("initialize", {"protocolVersion": "2025-06-18"})
+        rid = rpc.tool("ask_workbench", text="refactor the parser")["structuredContent"]["id"]
+        self.chat.ack(rid, "s1")
+        (self.chat.chat_dir() / "listener.json").unlink()                 # the blink: gone as it replies
+        self.chat.reply("On it.", [rid])
+        got = {}
+        t = threading.Thread(target=lambda: got.update(r=rpc.tool("get_reply", id=rid, wait=30)))
+        t.start()
+        time.sleep(1)
+        self._listening()                                                 # back within the grace
+        self.chat.reply("Done: the parser's fix is on branch parser-fix.", [rid])
+        self.chat.turn_ended([rid], "s1")
+        t.join(30)
+        r = got["r"]["structuredContent"]
+        self.assertEqual(r["status"], "done")
+        self.assertEqual([x["text"] for x in r["replies"]], ["On it.", "Done: the parser's fix is on branch parser-fix."])
 
     @unittest.skipUnless(shutil.which("opencode"), "needs the real opencode")
     def test_real_opencode_calls_the_mcp_servers_tools_end_to_end(self):
