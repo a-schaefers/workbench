@@ -55,6 +55,7 @@ interface WbApi {
   roving(e: KeyboardEvent, items: HTMLElement[]): void
   on(event: 'state' | 'view', fn: (arg: any) => void): void
   current(): string
+  driver(): string | null
 }
 declare var WB: WbApi
 

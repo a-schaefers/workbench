@@ -34,14 +34,21 @@ import re
 # approves what the rules don't deny); `reply` how the driver answers in the chat (the mod's
 # Bash, the OpenCode plugin's tool: opencode-plugin/chat.ts's REPLY_ID); `prompts` the kinds of
 # prompt it raises in its terminal (OpenCode has no plan dialog: Plan is an agent).
+# `orchestrator` the role's name in the web app's tour, the program by name and "your orchestrator"
+# when none is known, never a bare "Claude": the orchestrator may be anything (the owner's rule,
+# 2026-12-02); `orchestrator_intro` the same, said the first time, with what it is.
 DRIVERS: dict[str, dict[str, str]] = {
     "claude-code": {"who": "Claude", "app": "Claude Code", "listen": "and run /workbench",
                     "grant": "claude --permission-mode auto", "reply": "`wb chat reply`",
-                    "prompts": "a permission, an AskUserQuestion question, a plan, an MCP server's form"},
+                    "prompts": "a permission, an AskUserQuestion question, a plan, an MCP server's form",
+                    "orchestrator": "Claude Code", "orchestrator_intro": "Claude Code, your orchestrator in the terminal,"},
     "opencode": {"who": "OpenCode", "app": "OpenCode", "listen": "and type in a session", "grant": "opencode --auto",
-                 "reply": "the workbench_chat_reply tool", "prompts": "a permission, a question, an MCP server's form"},
+                 "reply": "the workbench_chat_reply tool", "prompts": "a permission, a question, an MCP server's form",
+                 "orchestrator": "OpenCode", "orchestrator_intro": "OpenCode, your orchestrator in the terminal,"},
     "any": {"who": "Claude or OpenCode", "app": "Claude Code or OpenCode", "listen": "and run /workbench", "grant": "",
-            "reply": "`wb chat reply`", "prompts": "a permission, a question, a plan, an MCP server's form"},
+            "reply": "`wb chat reply`", "prompts": "a permission, a question, a plan, an MCP server's form",
+            "orchestrator": "your orchestrator",
+            "orchestrator_intro": "your orchestrator (Claude Code or OpenCode, in your terminal)"},
 }
 
 # Each sentence once. Keys by family: `purpose` (the chat's first-open line, #1341), `rule.*` (the
@@ -69,7 +76,9 @@ DRIVERS: dict[str, dict[str, str]] = {
 # before, said once for the view (studio.asks_block), `wb studio`'s last line (`asks.tail`, Off's
 # `asks.tail.off`) and the skill (`skill.asks`, below the table). `$N` is the user's paid limit, filled live
 # (studio._fill_limit): a story field would need a value every renderer has (the UX panel's
-# spec, 2026-12-02).
+# spec, 2026-12-02). `tour.*`: the web app's tour (tour.ts), a slide each, in its order: what Workbench is,
+# the terminal first, then the views it points at (the owner, 2026-12-02: "only up and running
+# essentials", in plain words, naming the orchestrator as the page's state does).
 TEXTS: dict[str, str] = {
     "purpose": "Message {who} from anywhere: most work can run from here. A prompt {who} raises waits in "
                "its terminal (`ssh` + `tmux`); run {who} with permissions granted to skip those. "
@@ -138,6 +147,22 @@ TEXTS: dict[str, str] = {
                  "overwrite, delete, publish · a real person's face or voice",
     "asks.tail.off": "Asks before: any paid call · graphics card over 10 min · overwrite, delete, publish · "
                      "a real person's face or voice",
+    "tour.welcome": "Workbench is a harness: {orchestrator_intro} hands work to agents running on your graphics "
+                    "card or on API models, then checks what they made. This page is its dashboard.",
+    "tour.terminal": "Open {orchestrator} in your project and type `/workbench`, then work as you always do: it "
+                     "hands the work out, reviews what comes back and tells you what landed. The status up here "
+                     "says whether it's listening.",
+    "tour.chat": "Away from the terminal? Message {orchestrator} here. Its replies and finished work show up here "
+                 "too, on your phone as well.",
+    "tour.stats": "What's running right now, and what was spent: API dollars, graphics card energy and "
+                  "{orchestrator}'s tokens.",
+    "tour.studio": "Pictures, sound, video and 3D. Here you'll find notes on how you like your work done (kept up to "
+                   "date by {orchestrator} as it learns you), the tools it can use, and what it always asks you first.",
+    "tour.settings": "Choose which models do the work for each role (on your graphics card or by API), the daily "
+                     "spending cap, and the rest. What you set here is what {orchestrator} follows. Each row says "
+                     "what it does.",
+    "tour.done": "That's it. Everything else explains itself as you go. Show this tour again any time from "
+                 "Settings, under This device.",
     "skill.prompts": "Your prompts ({prompts}) are answered only in the terminal, never in the chat: the terminal "
                      "is where work gets done, the chat is for a message in a pinch. While one waits, the chat "
                      "shows one line at the top within seconds, \"{Who} is waiting for you in the terminal\" and "
@@ -167,8 +192,10 @@ ONLY: dict[str, tuple[str, ...]] = {"next.grant": HOSTS, "refusal.question": HOS
 HOST: tuple[str, ...] = ("refusal.question", "refusal.plan", "refusal.consent", "skill.rule", "skill.prompts",
                          "tasks.pickup", "firstrun.note", "skill.asks")
 
-# What the web app's generated story.ts carries: the keys its page reads (`data-story`, app.ts).
-PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "rule.settings", "receipt.blocked", "lane")
+# What the web app's generated story.ts carries: the keys its page reads (`data-story`, app.ts; tour.ts's slides).
+PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "rule.settings", "receipt.blocked", "lane",
+                         "tour.welcome", "tour.terminal", "tour.chat", "tour.stats", "tour.studio", "tour.settings",
+                         "tour.done")
 
 # The doc blocks gen_story.py fills: {repo path: ((key, driver), ...)}, each one's text between
 # `<!-- story:KEY[:driver] -->` and `<!-- /story -->`.

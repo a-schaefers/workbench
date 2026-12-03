@@ -157,7 +157,7 @@ jobs:
       - run: python3 scripts/kernel.py check
       # The web app's scripts (#1323): workbench/chat_static/src/*.ts built again with the pinned
       # TypeScript (scripts/install-tsc.sh, by hash), strict; the committed app.js, stats.js,
-      # settings.js, studio.js and sw.js must be what it builds, and nothing else new beside them
+      # settings.js, studio.js, tour.js and sw.js must be what it builds, and nothing else new beside them
       - run: python3 scripts/web.py build
       - run: git diff --exit-code -- workbench/chat_static && test -z "$(git status --porcelain -- workbench/chat_static)"
 

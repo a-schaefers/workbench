@@ -172,7 +172,9 @@ class Story(unittest.TestCase):
         src = "\n".join(p.read_text() for p in sorted((ROOT / "workbench").glob("*.py")) if p.name != "story.py")
         hosts = "\n".join(p.read_text() for p in [ROOT / "mod" / "hooks" / "register.tsx",
                                                      *sorted((ROOT / "opencode-plugin").glob("*.ts"))])
-        page = (ROOT / "workbench" / "chat_static" / "src" / "app.ts").read_text() \
+        # the page's scripts (app.ts's data-story, tour.ts's slides, 2026-12-02), never the generated story.ts
+        page = "\n".join(f.read_text() for f in sorted((ROOT / "workbench" / "chat_static" / "src").glob("*.ts"))
+                          if f.name != "story.ts" and not f.name.endswith(".d.ts")) \
             + (ROOT / "workbench" / "chat_static" / "index.html").read_text()
         docs = {k for blocks in story.DOCS.values() for k, _ in blocks}
         computed = {f"state.{s}" for s in STATES} | {f"next.{s}" for s in STATES} \
