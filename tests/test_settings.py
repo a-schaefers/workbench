@@ -1145,6 +1145,16 @@ class StudioRows(Rows):
                 mock.patch.object(chat, "driver_state", return_value=state):
             self.assertEqual(self.by()[settings.STUDIO_FOUND]["label"], "What Claude can use")
 
+    def test_a_studio_write_with_json_first_or_equals_flags_is_still_logged_as_its_row(self):
+        # `wb studio --json limit 5` and `--base=` wrote unlogged (the integrated review, 2026-12-02)
+        for argv, want in ((["studio", "--json", "limit", "5"], ("studio.limit", "5")),
+                           (["studio", "limit", "5"], ("studio.limit", "5")),
+                           (["studio", "page", "--base=", "--set-file=F"], ("studio.page", "edit")),
+                           (["studio", "--json", "page", "--set-file", "F", "--base", "abc"], ("studio.page", "edit")),
+                           (["studio", "limit"], None), (["studio", "page"], None), (["studio", "learn", "x"], None)):
+            with self.subTest(argv=argv):
+                self.assertEqual(settings.key_for(argv), want)
+
     def test_kept_from_agents_counts_the_skills_and_names_the_first_servers(self):
         kept = ["19 skills kept out by name (Claude's, ~/.agents and workbench's own)",
                 *(f"MCP server {n}" for n in ("aseprite", "blender", "krita", "ldtk", "tiled", "sfxr")), "plugin x.ts"]

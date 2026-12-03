@@ -90,7 +90,7 @@ page's strip of open tasks shows each one's report, diff and log. A message from
 `(about task <task>)`: it is about that task, and a change of course they ask for is yours to make
 with `wb steer` (the page never steers). While a `web-chat` context block says they are away, also tell them there when
 something they asked for finishes or needs them. `wb chat log` shows the thread. Sounds or images for them
-to pick by ear or eye go there with `wb chat listen` (reference/audio.md, images.md). The web thread is
+to pick by ear or eye go there with `wb chat listen` (reference/audio.md, reference/images.md). The web thread is
 all they see: each reply must stand on its own, and a yes there answers only a question asked
 there, never one asked in the terminal. A message noted as following another session's message is
 that session's: leave its task alone and tell the user to answer at that session's terminal. Nothing hard to undo (downloads, deletes) on an ambiguous OK. They are away

@@ -1616,8 +1616,11 @@
         const t = e.touches[0];
         if (!touch0 || !t)
             return;
+        // the swipe puts away only the composer's keyboard: a view's number box saves on blur, so a
+        // scroll while typing $15 saved $1 (the integrated review, 2026-12-02)
         if (t.screenY - touch0.y > 48) {
-            unfocus();
+            if (document.activeElement === input)
+                input.blur();
             touch0 = null;
         }
         else if (Math.abs(t.screenY - touch0.y) > 10 || Math.abs(t.screenX - touch0.x) > 10)

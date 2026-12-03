@@ -559,7 +559,7 @@
         const li = el('li'); li.append(el('b', '', t), `: ${d}`); dl.append(li)
       }
       legend.append(dl)
-      body.append(legend, el('p', 'small sd-dim', `${w} uses these itself; coding agents don't get them.`))
+      body.append(legend, el('p', 'small sd-dim', `${w} uses these itself; coding agents get only ffmpeg, ffprobe, magick and a connected app you name for them in commands.json.`))
       let first = true
       for (const [g, name] of GROUPS) {
         const items = f.items.filter(it => it.group === g)

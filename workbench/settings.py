@@ -1373,11 +1373,17 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
             a[i:i + 1] = x.split("=", 1)
             break
     # How you work's write is its flags (`wb studio page --set-file F --base V`): its value is the
-    # page, which the log never holds (logged() says its line counts and version instead)
-    if a[:2] == ["studio", "page"] and "--set-file" in a:
-        return STUDIO_PAGE, "edit"
-    if len(a) == 3 and a[:2] == ["studio", "limit"] and not a[2].startswith("-"):
-        return STUDIO_LIMIT, a[2]
+    # page, which the log never holds (logged() says its line counts and version instead). Every
+    # `--x=y` split and studio's own `--json` dropped: `wb studio --json limit 5` and `--base=`
+    # wrote unlogged (the integrated review, 2026-12-02)
+    if a[:1] == ["studio"]:
+        s = [p for x in argv for p in (str(x).split("=", 1) if str(x).startswith("--") and "=" in str(x) else [str(x)])]
+        s = [x for i, x in enumerate(s) if not (x == "--json" and i == 1)]
+        if s[:2] == ["studio", "page"] and "--set-file" in s:
+            return STUDIO_PAGE, "edit"
+        if len(s) == 3 and s[:2] == ["studio", "limit"] and not s[2].startswith("-"):
+            return STUDIO_LIMIT, s[2]
+        return None
     if a[:2] == ["route", "add"] and len(a) > 2 and "--dry-run" not in a and "--json" not in a:
         return "add-role", a[2]  # Add a role's form (#1625): its flags are its fields
     # a role's Used for, Skills and upload (#1652): `wb route <role> --used-for|--skills|--skill-from X`
