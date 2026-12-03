@@ -6,6 +6,7 @@ import io
 import json
 import shutil
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import cli, patches, settings, store, toolupdates, upstream  # noqa: E402
+from workbench import cli, patches, settings, store, studio, toolupdates, upstream  # noqa: E402
 from tests.test_workbench import FAKE_GH, Base, run_wb  # noqa: E402
 
 
@@ -633,6 +634,19 @@ def npm_doc(**ages) -> dict:
             "time": times}
 
 
+def appimage_elf(upd_info: str) -> bytes:
+    """A 64-bit little-endian ELF with AppImage's magic (bytes 8 to 10, `AI` type 2) and an .upd_info
+    section holding ``upd_info``: what toolupdates reads of an AppImage, no runtime in it."""
+    import struct
+    names = b"\0.shstrtab\0.upd_info\0"
+    info = upd_info.encode().ljust(1024, b"\0")
+    shoff = 64 + len(names) + len(info)
+    head = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"AI\x02" + bytes(5)
+    head += struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0, 0, shoff, 0, 64, 0, 0, 64, 3, 1)
+    sec = lambda name, off, size: struct.pack("<IIQQQQIIQQ", name, 3 if name == 1 else 7, 0, 0, off, size, 0, 0, 1, 0)  # noqa: E731
+    return head + names + info + bytes(64) + sec(1, 64, len(names)) + sec(11, 64 + len(names), len(info))
+
+
 class ToolUpdates(Base):
     """Keeping the tools the driver uses up to date (the owner, 2026-12-02: "keeping them up to date
     automatically as part our basic systems including upstream PRs"): `wb upstream outdated` from
@@ -1036,6 +1050,335 @@ class ToolUpdates(Base):
             row = self.outdated()["cut-lite"]
         self.assertEqual(row["state"], "read")
         self.assertIn("owner/skills cut/: 2 since aaaaaaa (re-apply by hand: wb upstream drift", row["line"])
+
+
+    # --- apps and commands that aren't Flatpaks (the owner, 2026-12-03: "it would be nice to support
+    # non flatpak versions as well though, like if the apps were just found plain on the normal path
+    # … if homebrew installed it or if pacman or apt had installed it")
+
+    def native(self, apps=(), commands=(), fakes=None) -> tuple[Path, Path]:
+        """found.json naming ``apps`` (name, Exec) and ``commands``; their desktop entries in a
+        folder of the test's; a PATH of only git and the fake managers ``fakes`` ({name: sh body}),
+        each logging its argv (and HOMEBREW_NO_AUTO_UPDATE) to calls.log."""
+        tmp = Path(self.tmp.name)
+        bindir, apps_dir, log = tmp / "fakebin", tmp / "applications", tmp / "calls.log"
+        bindir.mkdir(exist_ok=True)
+        apps_dir.mkdir(exist_ok=True)
+        if not (bindir / "git").exists():
+            (bindir / "git").symlink_to(shutil.which("git"))
+        for name, body in (fakes or {}).items():
+            (bindir / name).write_text(f'#!/bin/sh\necho "{name} $* ${{HOMEBREW_NO_AUTO_UPDATE:-}}" >> {log}\n{body}\n')
+            (bindir / name).chmod(0o755)
+        items = []
+        for name, exe in apps:
+            (apps_dir / f"{name.lower().replace(' ', '-')}.desktop").write_text(
+                f"[Desktop Entry]\nType=Application\nName={name}\nExec={exe}\nCategories=Graphics;2DGraphics;\n")
+            items.append({"name": name, "group": "pictures", "how": ["app"]})
+        items += [{"name": c, "group": "video", "how": ["command"]} for c in commands]
+        store.write_json(studio.found_path(), {"v": 1, "items": items})
+        patcher = mock.patch.object(studio, "apps", lambda text="": studio.desktop_apps([apps_dir], text))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.dict(os.environ, {"PATH": str(bindir)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for k in [k for k in os.environ if k.startswith("HOMEBREW_")]:
+            # a runner's own brew never answers for the fakes, and its HOMEBREW_NO_AUTO_UPDATE=1
+            # landed in calls.log as one more word of pacman's argv (CI's shard 1, 2026-12-03)
+            patcher = mock.patch.dict(os.environ)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            os.environ.pop(k)
+        return bindir, log
+
+    def exe(self, rel: str, data: bytes = b"#!/bin/sh\n") -> Path:
+        f = Path(self.tmp.name) / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data)
+        f.chmod(0o755)
+        return Path(os.path.realpath(f))  # what the managers are asked: macOS's /var is /private/var
+
+    def test_an_app_pacman_installed_names_the_users_own_upgrade_and_each_manager_is_asked_once(self):
+        usr = Path(os.path.realpath(self.tmp.name)) / "usr" / "bin"
+        blender, aseprite, sfxr = self.exe("usr/bin/blender"), self.exe("usr/bin/aseprite"), self.exe("usr/bin/sfxr-qt")
+        ffmpeg, ffprobe, mixxx = self.exe("usr/bin/ffmpeg"), self.exe("usr/bin/ffprobe"), self.exe("usr/bin/mixxx")
+        ldtk = self.exe("opt/ldtk/ldtk")
+        owned = {blender: "blender 4.5.1-1", aseprite: "aseprite-git 1.3.18.r15.g809ca08-1",
+                 sfxr: "sfxr-qt-bin 1.5.1-2", ffmpeg: "ffmpeg 2:9.1-1", ffprobe: "ffmpeg 2:9.1-1", mixxx: "mixxx 2.5.6-8"}
+        qo = "\n".join(f'  {f}) echo "{f} is owned by {o}";;' for f, o in owned.items())
+        bindir, log = self.native(
+            apps=[("Blender", "blender %f"), ("Aseprite", f"env GDK_BACKEND=x11 {aseprite} %U"), ("SFXR Qt", "sfxr-qt"),
+                  ("Mixxx", 'sh -c "pasuspender -- mixxx || mixxx"'), ("LDtk", f"{ldtk} %U")],
+            commands=["ffmpeg", "ffprobe"],
+            fakes={"pacman": f'if [ "$1" = -Qmq ]; then printf "aseprite-git\\nsfxr-qt-bin\\n"; exit 0; fi\n'
+                             f'shift; for p; do case "$p" in\n{qo}\n  *) echo "error: No package owns $p" >&2;;\n'
+                             f'esac; done',
+                   "checkupdates": 'echo "blender 4.5.1-1 -> 4.5.2-1"; echo "cef 1-1 -> 2-1"',
+                   "yay": 'echo "sfxr-qt-bin 1.5.1-2 -> 1.6.0-1 [3d]"'})
+        for name in ("blender", "sfxr-qt", "ffmpeg", "ffprobe", "mixxx"):
+            (bindir / name).symlink_to(usr / name)
+        rows = self.outdated()
+        self.assertEqual((rows["Blender"]["kind"], rows["Blender"]["state"]), ("pacman", "user"))
+        self.assertEqual(rows["Blender"]["line"],
+                         "Blender (app, pacman): 4.5.1-1 → 4.5.2-1, the user runs: sudo pacman -Syu")
+        self.assertEqual(rows["SFXR Qt"]["line"], "SFXR Qt (app, aur): 1.5.1-2 → 1.6.0-1, the user runs: yay -Syu")
+        self.assertIn("aseprite-git is built from its repo's newest commit: it follows the repo (yay -Syu --devel",
+                      rows["Aseprite"]["line"])
+        self.assertEqual((rows["ffmpeg"]["state"], rows["ffmpeg"]["also"]), ("ok", ["ffprobe"]))  # one package, once
+        self.assertEqual(rows["Mixxx"]["pkg"], "mixxx")               # the app's word in its shell line
+        self.assertIn(f"LDtk (app): not checked (installed by hand ({ldtk}): the driver reads the app's own site)",
+                      rows["LDtk"]["line"])
+        calls = log.read_text().splitlines()
+        self.assertEqual(sorted(c.split()[0] for c in calls), ["checkupdates", "pacman", "pacman", "yay"], calls)
+        qo = next(c for c in calls if c.startswith("pacman -Qo"))
+        self.assertEqual(len([w for w in qo.split() if w.startswith("/")]), 7)  # all seven files in one call
+        self.assertNotIn("-Sy", log.read_text())
+        doc = toolupdates.read_cache()
+        self.assertEqual(doc["counts"]["user"], 2)
+        self.assertNotIn("updates", toolupdates.studio_line(mark=False) or "")   # the user's: no daily nudge
+        self.outdated()
+        self.assertEqual(sum(c.startswith("checkupdates") for c in log.read_text().splitlines()), 1)  # a day's cache
+        (bindir / "checkupdates").unlink()
+        rows = self.outdated(fresh=True)
+        self.assertEqual(rows["Blender"]["line"],
+                         "Blender (app, pacman): not checked (checkupdates isn't installed: pacman-contrib)")
+
+    def test_on_debian_dpkg_owns_the_app_apt_lists_its_update_and_a_snap_refreshes_itself(self):
+        krita = self.exe("usr/bin/krita")
+        snap_root = Path(self.tmp.name) / "snap"
+        inkscape = snap_root / "bin" / "inkscape"
+        inkscape.parent.mkdir(parents=True)
+        inkscape.symlink_to(self.exe("usr/bin/snap-launcher"))       # /snap/bin/<name> links to snapd itself
+        bindir, log = self.native(
+            apps=[("Krita", f"{krita} %U"), ("Inkscape", f"env BAMF_DESKTOP_FILE_HINT=x.desktop {inkscape} %F")],
+            fakes={"dpkg-query": f'if [ "$1" = -S ]; then echo "krita:amd64: {krita}"; '
+                                 f'echo "dpkg-query: no path found matching pattern" >&2; exit 1; fi\n'
+                                 f'echo "krita 1:5.2.2+dfsg-2"',
+                   "apt": 'echo "WARNING: apt does not have a stable CLI interface." >&2; echo "Listing..."\n'
+                          'echo "krita/noble-updates 1:5.2.3+dfsg-1 amd64 [upgradable from: 1:5.2.2+dfsg-2]"',
+                   "snap": 'if [ "$1" = list ]; then printf "Name Version Rev Tracking Publisher Notes\\n'
+                           'inkscape 1.4 100 latest/stable inkscape* -\\n"; exit 0; fi\n'
+                           'printf "Name Version Rev Size Publisher Notes\\ninkscape 1.4.1 110 120MB inkscape* -\\n"'})
+        with mock.patch.object(toolupdates, "SNAP_ROOTS", (f"{snap_root}/",)):
+            rows = self.outdated()
+        self.assertEqual(rows["Krita"]["line"], "Krita (app, dpkg): 1:5.2.2+dfsg-2 → 1:5.2.3+dfsg-1, the user runs: "
+                                                "sudo apt update && sudo apt install --only-upgrade krita "
+                                                "(as of the last apt update)")
+        self.assertEqual(rows["Inkscape"]["line"], "Inkscape (app, snap): 1.4 → 1.4.1, snapd refreshes it itself "
+                                                   "(sudo snap refresh inkscape now)")
+        self.assertNotIn("refresh inkscape", log.read_text())        # only `snap refresh --list`
+
+    def test_a_homebrew_formula_is_the_drivers_to_upgrade_with_no_undo_and_a_mac_apps_feed_is_its_own(self):
+        prefix = Path(self.tmp.name) / "brew"
+        real = self.exe("brew/Cellar/ffmpeg/7.1_1/bin/ffmpeg")
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "bin" / "ffmpeg").symlink_to(real)
+        bindir, log = self.native(commands=["ffmpeg"], fakes={
+            "brew": f'case "$1" in --prefix) echo {prefix};; list) echo "visual-studio-code 1.99.0";;\n'
+                    'outdated) echo \'{"formulae": [{"name": "ffmpeg", "installed_versions": ["7.1_1"], '
+                    '"current_version": "7.1.2"}], "casks": []}\';; esac'})
+        (bindir / "ffmpeg").symlink_to(prefix / "bin" / "ffmpeg")
+        row = self.outdated()["ffmpeg"]
+        self.assertEqual(row["line"], "ffmpeg (command, brew): 7.1_1 → 7.1.2 (no undo: brew keeps no older version): "
+                                      "HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade ffmpeg")
+        self.assertTrue(all(c.endswith(" 1") for c in log.read_text().splitlines()))  # never brew's auto-update
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            out = run_wb("upstream", "record", "ffmpeg", "--from", "7.1_1", "--to", "7.1.2", "--how", "none")
+        uid = re.search(r"recorded ([0-9a-f]{6})", out).group(1)
+        self.assertEqual(toolupdates.revert(uid, run=True),
+                         ([f"no undo for {uid}: ffmpeg 7.1.2 can't be put back to 7.1_1 (its installer keeps no "
+                           "older version)"], 1))
+        # macOS bundles, read by studio's own finder: a cask's, a Sparkle feed's, the App Store's
+        root = Path(self.tmp.name) / "Applications"
+        for name, extra in (("Visual Studio Code", {}), ("Paint Tool", {"SUFeedURL": "https://paint.invalid/cast.xml"}),
+                            ("Store App", {})):
+            b = root / f"{name}.app" / "Contents"
+            b.mkdir(parents=True)
+            with open(b / "Info.plist", "wb") as fh:
+                plistlib.dump({"CFBundleName": name, "CFBundleShortVersionString": "2.0",
+                               "LSApplicationCategoryType": "public.app-category.graphics-design", **extra}, fh)
+        (root / "Store App.app" / "Contents" / "_MASReceipt").mkdir()
+        (root / "Store App.app" / "Contents" / "_MASReceipt" / "receipt").write_bytes(b"x")
+        srcs = {a["name"]: a for a in studio.mac_apps([root])}
+        casks = toolupdates._brew_casks()
+        kinds = {n: toolupdates._mac_item({"name": n, "what": "app"}, srcs[n], casks)[1] for n in srcs}
+        self.assertEqual((kinds["Visual Studio Code"]["kind"], kinds["Visual Studio Code"]["pkg"]),
+                         ("brew", "visual-studio-code"))
+        self.assertEqual(kinds["Store App"]["why"], "from the App Store: it updates it")
+        cast = (b'<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel>'
+                b'<item><pubDate>Mon, 01 Dec 2026 10:00:00 +0000</pubDate>'
+                b'<enclosure url="https://paint.invalid/2.1.zip" sparkle:shortVersionString="2.1"/></item>'
+                b'<item><enclosure url="https://paint.invalid/2.0.zip" sparkle:shortVersionString="2.0"/></item>'
+                b'</channel></rss>')
+        with mock.patch.object(toolupdates, "_get_bytes", return_value=cast):
+            ans = toolupdates.ask_sparkle("https://paint.invalid/cast.xml", 5)
+        it = kinds["Paint Tool"]
+        self.assertEqual(toolupdates.line(it, toolupdates.judge(it, ans, None, time.time())),
+                         "Paint Tool (app, sparkle): 2.0 → 2.1, its own updater takes it (Check for Updates in the app)")
+
+    def test_an_appimage_names_its_github_release_and_swaps_beside_a_previous_copy_it_can_undo(self):
+        img = self.exe("Apps/pixelorama-v1.0.2", appimage_elf("gh-releases-zsync|acme|pixel|latest|pixel-*-x86_64.AppImage.zsync"))
+        bare = self.exe("Apps/sketch-2.0.AppImage", appimage_elf(""))
+        self.native(apps=[("Pixelorama", str(img)), ("Sketch", str(bare))])
+        day = lambda d: datetime.fromtimestamp(time.time() - d * 86400, timezone.utc).isoformat()  # noqa: E731
+        asset = lambda v: [{"name": f"pixel-{v}-x86_64.AppImage",  # noqa: E731
+                            "browser_download_url": f"https://github.com/acme/pixel/releases/download/v{v}/pixel-{v}-x86_64.AppImage"}]
+        self.index["https://api.github.com/repos/acme/pixel/releases?per_page=20"] = [
+            {"tag_name": "v1.1.0-rc1", "prerelease": True, "published_at": day(1), "assets": []},
+            {"tag_name": "v1.0.4", "published_at": day(2), "assets": asset("1.0.4")},
+            {"tag_name": "v1.0.3", "published_at": day(20), "assets": asset("1.0.3")},
+            {"tag_name": "v1.0.2", "published_at": day(60), "assets": asset("1.0.2")}]
+        rows = self.outdated()
+        row = rows["Pixelorama"]
+        self.assertEqual((row["kind"], row["state"], row["to"]), ("appimage", "update", "1.0.3"))
+        self.assertIn("1.0.2 → 1.0.3 (1.0.4 waits until ", row["line"])
+        self.assertIn(f"curl -fsSL --proto =https -o {img}.new https://github.com/acme/pixel/releases/download/v1.0.3/"
+                      f"pixel-1.0.3-x86_64.AppImage && chmod +x {img}.new && mv -f {img} {img}.previous && "
+                      f"mv {img}.new {img}; undo: mv -f {img}.previous {img}", row["line"])
+        self.assertIn("an AppImage with no update information", rows["Sketch"]["line"])
+        # the file keeps its name: the driver's record says which version it is now
+        os.utime(img, (time.time() - 60, time.time() - 60))
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            run_wb("upstream", "record", "Pixelorama", "--from", "1.0.2", "--to", "1.0.3", "--how", row["undo"])
+        row = self.outdated()["Pixelorama"]
+        self.assertEqual((row["installed"], row["state"]), ("1.0.3", "waiting"))
+
+    # --- the review of 2026-12-03 on apps that aren't Flatpaks
+
+    def test_an_apps_health_after_its_update_reads_its_files_and_never_runs_it(self):
+        img = self.exe("Apps/pixelorama-v1.0.2", appimage_elf("gh-releases-zsync|acme|pixel|latest|pixel-*.AppImage.zsync"))
+        ran = Path(self.tmp.name) / "ran"
+        tool = self.exe("opt/tool/tool", f"#!/bin/sh\ntouch {ran}\n".encode())
+        self.native(apps=[("Pixelorama", str(img)), ("Tool", str(tool))])
+        self.outdated()
+        self.assertEqual(toolupdates.health("Pixelorama", self.project),
+                         ([f"healthy: Pixelorama (app, appimage): {img} is in place and executable (an app isn't run)"], True))
+        self.assertTrue(toolupdates.health("Tool", self.project)[1])
+        self.assertFalse(ran.exists())                     # an app is never started to check it
+        img.write_bytes(b"<html>Not Found</html>")         # a download that saved an error page
+        self.assertEqual(toolupdates.health("Pixelorama", self.project),
+                         ([f"unhealthy: Pixelorama (app, appimage): {img} is no longer a program (no ELF header)"], False))
+        with self.assertRaises(toolupdates.ToolError):
+            toolupdates.health("Nothing By This Name", self.project)
+
+    def test_a_sparkle_feed_is_compared_like_with_like_and_a_beta_channel_is_left_out(self):
+        def cast(*items):
+            body = "".join(f"<item>{x}</item>" for x in items)
+            return f'<rss xmlns:sparkle="{toolupdates.SPARKLE}"><channel>{body}</channel></rss>'.encode()
+
+        def judged(it, feed):
+            with mock.patch.object(toolupdates, "_get_bytes", return_value=feed):
+                ans = toolupdates.ask_sparkle("https://app.invalid/cast.xml", 5)
+            return toolupdates.line(it, toolupdates.judge(it, ans, None, time.time()))
+        root = Path(self.tmp.name) / "Applications"
+        for name, ver in (("Short App", {"CFBundleShortVersionString": "2.3.1", "CFBundleVersion": "1234"}),
+                          ("Build App", {"CFBundleVersion": "1234"})):
+            b = root / f"{name}.app" / "Contents"
+            b.mkdir(parents=True)
+            with open(b / "Info.plist", "wb") as fh:
+                plistlib.dump({"CFBundleName": name, "SUFeedURL": "https://app.invalid/cast.xml",
+                               "LSApplicationCategoryType": "public.app-category.graphics-design", **ver}, fh)
+        srcs = {a["name"]: a for a in studio.mac_apps([root])}
+        short = toolupdates._mac_item({"name": "Short App", "what": "app"}, srcs["Short App"], {"short-app": "2.3.1"})[1]
+        self.assertEqual(short["kind"], "sparkle")         # its own feed, though a cask installed it
+        # a feed of builds only: 1234 is this app's own build, not a version above 2.3.1
+        with mock.patch.object(toolupdates, "_get_bytes", return_value=cast('<enclosure sparkle:version="1234"/>')):
+            ans = toolupdates.ask_sparkle("https://app.invalid/cast.xml", 5)
+        self.assertEqual(toolupdates.judge(short, ans, None, time.time()), {"state": "ok"})
+        self.assertEqual(judged(short, cast('<enclosure sparkle:version="1240"/>', '<enclosure sparkle:version="1234"/>')),
+                         "Short App (app, sparkle): 1234 → 1240, its own updater takes it (Check for Updates in the app)")
+        # a beta channel's item is offered only to those who opted in
+        beta = cast('<sparkle:channel>beta</sparkle:channel><enclosure sparkle:shortVersionString="5.0b2"/>',
+                    '<enclosure sparkle:shortVersionString="2.3.1" sparkle:version="1234"/>')
+        with mock.patch.object(toolupdates, "_get_bytes", return_value=beta):
+            self.assertEqual(toolupdates.judge(short, toolupdates.ask_sparkle("https://app.invalid/cast.xml", 5), None,
+                                               time.time()), {"state": "ok"})
+        # an app with only a build against a feed of marketing versions: nothing alike to compare
+        build = toolupdates._mac_item({"name": "Build App", "what": "app"}, srcs["Build App"], {})[1]
+        self.assertEqual(judged(build, cast('<enclosure sparkle:shortVersionString="2.4"/>')),
+                         "Build App (app, sparkle): not checked (its feed and the app name no version of the same kind)")
+
+    def test_apps_not_checked_for_one_reason_share_one_report_line_and_brew_is_asked_once(self):
+        apps = [(f"Hand {i}", str(self.exe(f"opt/hand{i}/hand{i}"))) for i in range(10)]
+        lone = self.exe("Apps/lone-1.0.AppImage", appimage_elf(""))
+        bindir, log = self.native(apps=[*apps, ("Lone", str(lone))],
+                                  fakes={"brew": 'case "$1" in --prefix) exit 1;; esac'})
+        doc = toolupdates.outdated(self.project)
+        lines = toolupdates.report(doc)
+        self.assertIn("  not checked (installed by hand: the driver reads each app's own site): Hand 0, Hand 1, Hand 2, "
+                      "Hand 3, Hand 4, Hand 5, Hand 6, Hand 7, +3 more", lines)
+        self.assertEqual(sum("not checked" in x for x in lines[1:]), 1)      # Lone joins the others' line
+        rows = {r["name"]: r for r in doc["items"]}
+        self.assertEqual(rows["Lone"]["group"], toolupdates.BY_HAND_GROUP)  # one of the eleven
+        self.assertIn(f"installed by hand ({apps[0][1]})", rows["Hand 0"]["why"])  # --json keeps each one's why
+        self.assertEqual(sum(c.startswith("brew --prefix") for c in log.read_text().splitlines()), 1)
+        # alone, an app keeps its own line, path and all
+        doc["items"] = [r for r in doc["items"] if r["name"] == "Hand 0"]
+        self.assertEqual(toolupdates.report(doc)[1:], [f"  {rows['Hand 0']['line']}"])
+        # macOS's own commands are Software Update's, not installed by hand
+        sips = self.exe("System/bin/sips")
+        with mock.patch.object(toolupdates.sys, "platform", "darwin"), \
+                mock.patch.object(toolupdates, "MACOS_ROOTS", (f"{sips.parent}/",)):
+            (_, it), = toolupdates._native([{"name": "sips", "what": "command", "exe": str(sips)}])
+        self.assertEqual(it["why"], "part of macOS: Software Update updates it")
+
+    def test_a_tapped_brew_formula_is_found_by_its_cellar_name_and_a_pinned_one_is_the_users(self):
+        prefix = Path(self.tmp.name) / "brew"
+        (prefix / "bin").mkdir(parents=True)
+        for name in ("ffmpeg", "magick"):
+            (prefix / "bin" / name).symlink_to(self.exe(f"brew/Cellar/{name}/7.1_3/bin/{name}"))
+        bindir, log = self.native(commands=["ffmpeg", "magick"], fakes={
+            "brew": f'case "$1" in --prefix) echo {prefix};;\n'
+                    'outdated) echo \'{"formulae": [{"name": "homebrew-ffmpeg/ffmpeg/ffmpeg", "installed_versions": '
+                    '["7.1_3"], "current_version": "7.1.1"}, {"name": "magick", "installed_versions": ["7.1_3"], '
+                    '"current_version": "7.2", "pinned": true}], "casks": []}\';; esac'})
+        for name in ("ffmpeg", "magick"):
+            (bindir / name).symlink_to(prefix / "bin" / name)
+        rows = self.outdated()
+        self.assertEqual((rows["ffmpeg"]["state"], rows["ffmpeg"]["to"]), ("update", "7.1.1"))
+        self.assertEqual(rows["magick"]["line"],
+                         "magick (command, brew): not checked (pinned by the user (brew pin magick): 7.2 is out)")
+
+    def test_an_appimage_a_package_installed_is_that_packages_to_update(self):
+        img = self.exe("opt/appimages/Joplin.AppImage", appimage_elf("gh-releases-zsync|laurent|joplin|latest|*.AppImage.zsync"))
+        self.native(apps=[("Joplin", str(img))], fakes={
+            "pacman": f'if [ "$1" = -Qmq ]; then echo joplin-appimage; exit 0; fi\n'
+                      f'echo "{img} is owned by joplin-appimage 3.0.1-1"',
+            "yay": 'echo "joplin-appimage 3.0.1-1 -> 3.1.0-1"'})
+        row = self.outdated()["Joplin"]
+        self.assertEqual(row["line"], "Joplin (app, aur): 3.0.1-1 → 3.1.0-1, the user runs: yay -Syu")
+        self.assertEqual(self.asked, [])                    # never its GitHub releases: pacman's file, not ours to swap
+
+    def test_an_appimage_undo_is_refused_once_a_later_update_replaced_its_previous_copy(self):
+        img = Path(self.tmp.name) / "pixel.AppImage"
+        undo = f"mv -f {img}.previous {img}"
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            first = toolupdates.record("Pixelorama", "1.0.2", "1.0.3", undo)
+            later = toolupdates.record("Pixelorama", "1.0.3", "1.0.4", undo)
+            said, code = toolupdates.revert(first["id"], run=True)
+        self.assertEqual(code, 1)
+        self.assertIn(f"updated again since ({later['id']}, 1.0.3 → 1.0.4)", said[0])
+        self.assertIn(f"undo {later['id']} first", said[0])
+        self.assertFalse(any(r.get("reverts") for r in toolupdates.ledger()))   # nothing run, nothing recorded
+
+    def test_on_fedora_rpm_names_the_epoch_and_a_wrapped_dnf_row_is_read(self):
+        krita, shared = self.exe("usr/bin/krita"), self.exe("usr/bin/shared")
+        self.native(apps=[("Krita", f"{krita} %U"), ("Shared", str(shared))], fakes={
+            # rpm: a file two packages own (multilib) prints two lines; asked alone, each path answers
+            # (the epoch only when the query format asks for it, as rpm does)
+            "rpm": f'e=; case "$3" in *EPOCH*) e=1:;; esac; shift 3\n'
+                   f'if [ $# -gt 1 ]; then echo "krita ${{e}}5.2.2-1"; echo "shared 2-1"; echo "shared 2-1"; exit 0; fi\n'
+                   f'case "$1" in {krita}) echo "krita ${{e}}5.2.2-1";; *) echo "shared 2-1"; echo "shared 2-1";; esac',
+            "dnf": 'printf "krita.x86_64\\n    1:5.2.3-1.fc40    updates\\n'
+                   'Obsoleting Packages\\nold.x86_64    1-1    updates\\n    old.i686    1-1    @System\\n"; exit 100'})
+        rows = self.outdated()
+        self.assertEqual(rows["Krita"]["line"], "Krita (app, rpm): 1:5.2.2-1 → 1:5.2.3-1.fc40, the user runs: "
+                                                "sudo dnf upgrade krita")
+        self.assertEqual((rows["Shared"]["kind"], rows["Shared"]["state"]), ("rpm", "ok"))
+        # a version that couldn't be read is "?", never "unpinned" (an npm word)
+        self.assertEqual(toolupdates.line({"name": "Inkscape", "what": "app", "kind": "snap"},
+                                          {"state": "user", "to": "1.4.1", "says": "snapd refreshes it itself"}),
+                         "Inkscape (app, snap): ? → 1.4.1, snapd refreshes it itself")
 
 
 if __name__ == "__main__":

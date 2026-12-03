@@ -224,9 +224,9 @@ Below, `<remote>` is the clone's `upstream` remote when it has one, else `origin
    user; there is nowhere to send it.
 
 ### Keeping them up to date
-The tools you use (connected servers, skills, clones you track, app add-ons) are kept up to
-date as part of the job, by you, without the user starting anything. Run `wb upstream outdated`
-when `wb studio` says `Tools: N updates` or `Tools: not checked today` (at most once a day), and
+The tools you use (connected servers, skills, clones you track, app add-ons, the apps and
+commands `wb studio` found) are kept up to date as part of the job, by you, without the user
+starting anything. Run `wb upstream outdated` when `wb studio` says `Tools: N updates` or `Tools: not checked today` (at most once a day), and
 in the weekly check (`reference/models.md`); after the job in hand, never in the middle of one.
 Its first line says the user's choice (Settings, `wb studio updates`; a How you work line about
 updates wins over it):
@@ -266,17 +266,29 @@ new owner. The user may say "take it anyway": then take it. A release under 7 da
   it can (`npm ci --ignore-scripts && npm run build`, `uv sync --locked`). A fix still on `local`
   that upstream lacks: offer its pull request again, step 5 (Posting to GitHub decides when).
 - A Flatpak app: `flatpak update -y <id>`, only while the app isn't running.
+- A Homebrew formula or cask (`brew`): the command on its line (`HOMEBREW_NO_INSTALL_CLEANUP=1 brew
+  upgrade [--cask] <name>`), recorded with `--how none`: brew can't go back, so say "no undo".
+- An AppImage: the command on its line (the new file downloaded beside it, the old one kept as
+  `<file>.previous`); record its `undo` (`mv -f <file>.previous <file>`) as `--how`. Only its
+  newest update can be undone (the next one replaces `.previous`).
 - A derived skill or a library skill whose upstream changed (`… since <sha>`): never re-imported
   over. Read the change, re-apply what matters by hand (the derived skill's steps above; a library
   skill by `wb skill patch`, `Source: <url>@<new sha>` in the message), as for drift. Nothing worth
   taking: record it to the new sha all the same, so it isn't said again.
-- A distro package, a container, a hosted server: report only.
+- **For the user** (`…, the user runs: <command>`): a package the system's manager installed
+  (pacman, the AUR's yay or paru, apt, dnf, zypper), a snap, a macOS app's own updater. Never run
+  it (no sudo: your shell can't answer a password, and it upgrades the whole system); tell the
+  user once, in your one line, with their command as wb wrote it ("Blender 4.5.2 is out: `sudo
+  pacman -Syu` when you're ready"). Arch takes no partial upgrade: never `pacman -S <pkg>`.
+- A container, a hosted server, an app installed by hand: report only (an app's own site says
+  what's new).
 
 A server or app that is running now takes the update at its next start: say "next session".
 **Record** each one at once: `wb upstream record <name> --from <old> --to <new> --how "<undo>"`,
 the one command line that puts the old one back (`git -C <checkout> reset --keep <old sha>`; the
 pin back; `flatpak update -y --commit=<old> <id>`). Then **check it**: `wb upstream health <name>`
-(a server starts and lists its tools in 10 s; a skill parses; a command answers `--version`). On
+(a server starts and lists its tools in 10 s; a skill parses; an app is checked from its files,
+never started; a command answers `--version`). On
 exit 1, `wb upstream revert <id> --run --why "health check failed"` at once (it holds that
 version) and say so in the same line. "Undo" from the user: `wb upstream revert` lists the ids,
 `wb upstream revert <id> --run` puts it back.

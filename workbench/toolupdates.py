@@ -1,7 +1,10 @@
 """Keeping the tools the driver uses up to date (the owner, 2026-12-02: "keeping them up to date
 automatically as part our basic systems including upstream PRs"): the connected (MCP) servers
 and skills `wb studio` finds for both drivers, the clones `wb upstream track` records, the skills
-derived from another's (their `upstream:` lines) and the library's imported seeds (`Source:`).
+derived from another's (their `upstream:` lines), the library's imported seeds (`Source:`), and the
+apps and commands `wb studio` kept: a Flatpak's, a package manager's (pacman, the AUR, dpkg, rpm,
+brew, snap), an AppImage, a macOS bundle's own feed (2026-12-03). A system package's update is
+the user's own command, never the driver's (no sudo).
 
 - `wb upstream outdated` works out each one's install kind from what is on disk (a command's
   shape: npx, uvx, a binary in a Python venv or cargo's bin, a path in a git checkout; a skill
@@ -30,12 +33,15 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import queue
 import re
 import secrets
 import shlex
 import shutil
+import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -468,25 +474,22 @@ def inventory(cwd: Path | None = None) -> list[dict]:
         else:
             add(f"other:seed:{s['name']}", {"name": s["name"], "what": "library skill", "kind": "other",
                                              "why": f"its source isn't on GitHub ({s['url']})"})
-    for app in _flatpak_apps():
-        add(f"flatpak:{app['id']}", {"name": app["name"], "what": "app", "kind": "flatpak", **app})
+    for key, it in _app_items():
+        add(key, it, also=it.pop("_also", None))
     return list(items.values())
 
 
-def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess | None:
+def _run(argv: list[str], timeout: float, env: dict[str, str] | None = None) -> subprocess.CompletedProcess | None:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=max(0.5, timeout),
-                              stdin=subprocess.DEVNULL, start_new_session=True)
+        return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=max(0.5, timeout),
+                              stdin=subprocess.DEVNULL, start_new_session=True,
+                              env={**os.environ, **env} if env else None)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
 
-def _flatpak_apps() -> list[dict]:
-    """The Flatpak apps `wb studio` found (found.json's apps, by name): {id, name, installed}."""
-    from . import studio
-    found = studio.read_found() or {}
-    names = {str(it.get("name")).casefold() for it in found.get("items") or []
-             if isinstance(it, dict) and "app" in (it.get("how") or [])}
+def _flatpak_apps(names: set[str]) -> list[dict]:
+    """The Flatpak apps among ``names`` (casefolded: the apps `wb studio` found): {id, name, installed}."""
     if not names or not shutil.which("flatpak"):
         return []
     r = _run(["flatpak", "list", "--app", "--columns=application,name,version"], 5)
@@ -499,12 +502,636 @@ def _flatpak_apps() -> list[dict]:
     return out
 
 
+# --- apps and commands that aren't Flatpaks ---------------------------------------------------------
+# The owner, 2026-12-03: "it would be nice to support non flatpak versions as well though, like if
+# the apps were just found plain on the normal path, this would probably be a similar situation for
+# if homebrew installed it or if pacman or apt had installed it", and "as long as things arent
+# totally broken on non linux or non flatpak setups". Who installed an app or a command is read
+# from its file, one call per package manager for every path (never one per app), and an app is
+# never run to ask it anything (an app asked --version may open a window). A manager that isn't
+# here is skipped; what none owns was installed by hand.
+
+MANAGED = ("pacman", "aur", "dpkg", "rpm", "brew", "snap")   # one index each: their own update check
+MANAGER_SECS = 15.0       # a package manager's own check (checkupdates syncs a temp copy of the databases)
+SHELLS = {"sh", "bash", "dash", "zsh", "fish", "ksh"}
+VCS = re.compile(r"-(?:git|svn|hg|bzr|darcs|fossil|cvs)$")   # a package built from its repo's newest commit
+SNAP_ROOTS = ("/snap/", "/var/lib/snapd/snap/")
+C_LOCALE = {"LC_ALL": "C", "LANG": "C"}                    # the managers' lines parsed, never translated
+BREW_ENV = {"HOMEBREW_NO_AUTO_UPDATE": "1", "HOMEBREW_NO_ANALYTICS": "1", "HOMEBREW_NO_ENV_HINTS": "1"}
+BY_HAND = "the driver reads the app's own site"
+BY_HAND_GROUP = "installed by hand: the driver reads each app's own site"   # report's one line for them all
+MACOS_ROOTS = ("/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "/System/")
+MACOS_OWN = "part of macOS: Software Update updates it"
+NO_UNDO = "none"          # `wb upstream record --how none`: an update its installer can't take back (brew)
+SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+
+
+def _app_items() -> list[tuple[str, dict]]:
+    """(key, item) of the apps and commands the last `wb studio` look kept: the Flatpak ones by
+    `flatpak list`, the rest by who installed their file (`_native`)."""
+    from . import studio
+    found = studio.read_found() or {}
+    apps, cmds = [], []
+    for it in found.get("items") or []:
+        if not isinstance(it, dict) or not isinstance(it.get("name"), str):
+            continue
+        how = it.get("how") or []
+        if "app" in how:
+            apps.append(it["name"])
+        elif "command" in how and not it.get("missing"):
+            cmds.append(it["name"])
+    flat = _flatpak_apps({n.casefold() for n in apps})
+    out = [(f"flatpak:{a['id']}", {"name": a["name"], "what": "app", "kind": "flatpak", **a}) for a in flat]
+    done = {a["name"].casefold() for a in flat}
+    rest = [n for n in apps if n.casefold() not in done]
+    srcs: dict[str, dict] = {}
+    if rest:  # studio's own finders, read again for each app's desktop entry or bundle
+        srcs = {str(a.get("name")).casefold(): a for a in studio.apps(studio.page()[0])}
+    cands = []
+    for n in rest:
+        src = srcs.get(n.casefold())
+        if src is None:
+            continue  # gone since the look: nothing to check
+        if src.get("bundle"):
+            cands.append({"name": n, "what": "app", "src": src})
+            continue
+        exe, why = _app_exe(src.get("exec") or [], n)
+        cands.append({"name": n, "what": "app", "exe": exe, "why": why})
+    for n in cmds:
+        if exe := shutil.which(n):
+            cands.append({"name": n, "what": "command", "exe": exe})
+    return out + _native(cands)
+
+
+def _app_exe(argv: list[str], name: str = "") -> tuple[str | None, str | None]:
+    """The file a desktop entry's command starts (studio.exec_argv's), or None and why: a shell's or
+    an interpreter's script is that script; a shell line's word that is the app's own name is the
+    app (Mixxx's `sh -c "pasuspender -- mixxx || mixxx"` on the owner's machine, 2026-12-03)."""
+    if not argv:
+        return None, "its desktop entry has no Exec"
+    base = os.path.basename(argv[0])
+    if base == "flatpak":
+        return None, "a Flatpak that flatpak list doesn't name"
+    if base in SHELLS and "-c" in argv[1:-1]:
+        try:
+            words = shlex.split(argv[argv.index("-c", 1) + 1])
+        except ValueError:
+            words = []
+        own = re.sub(r"[^a-z0-9]+", "", name.casefold())
+        hit = next((w for w in words if own and re.sub(r"[^a-z0-9]+", "", os.path.basename(w).casefold()) == own
+                    and shutil.which(os.path.expanduser(w))), None)
+        return (shutil.which(os.path.expanduser(hit)), None) if hit else \
+            (None, f"its desktop entry starts it through a {base} line")
+    if base.rstrip("0123456789.") in SHELLS | INTERPRETERS:
+        script = next((x for x in argv[1:] if not x.startswith("-") and "/" in x and " " not in x), None)
+        script = script and os.path.expanduser(script)
+        if not script or not os.path.isfile(script):
+            return None, f"its desktop entry starts it through {base}"
+        return script, None
+    found = shutil.which(os.path.expanduser(argv[0]))
+    return (found, None) if found else (None, f"{argv[0]} isn't on PATH here")
+
+
+def _native(cands: list[dict]) -> list[tuple[str, dict]]:
+    """Each candidate's install kind: snap, brew, a macOS bundle's (sparkle, App Store), pacman (aur
+    when foreign), dpkg, rpm, then an AppImage none of them owns, else by hand. One package's
+    several (ffmpeg and ffprobe) are one item, the others in `also`."""
+    out: list[tuple[str, dict]] = []
+    pending: dict[str, list[dict]] = {}
+    snaps: list[dict] = []
+    casks = None
+    prefix: str | None | bool = False   # not asked yet: brew is asked once a run, even when it fails
+    for c in cands:
+        base = {"name": c["name"], "what": c["what"]}
+        if src := c.get("src"):
+            if casks is None:
+                casks = _brew_casks()
+            out.append(_mac_item(base, src, casks))
+            continue
+        if not c.get("exe"):
+            out.append((f"other:app:{c['name']}", {**base, "kind": "other", "why": c["why"]}))
+            continue
+        exe, real = c["exe"], os.path.realpath(c["exe"])
+        if snap := _snap_name(exe, real):
+            it = {**base, "kind": "snap", "pkg": snap, "path": exe}
+            snaps.append(it)
+            out.append((f"snap:{snap}", it))
+            continue
+        if prefix is False:
+            prefix = _brew_prefix()
+        if prefix and (got := _brew_owned(real, prefix)):
+            out.append((f"brew:{got['pkg']}", {**base, **got, "path": real}))
+            continue
+        pending.setdefault(real, []).append(base)
+    if snaps:
+        vers = _snap_versions()
+        for it in snaps:
+            it["installed"] = vers.get(it["pkg"])
+    owners = _owners(list(pending)) if pending else {}
+    for real, bases in pending.items():
+        for base in bases:
+            o = owners.get(real)
+            if o:
+                out.append((f"{o['kind']}:{o['pkg']}", {**base, **o, "path": real}))
+            elif _is_appimage(real):
+                # only an AppImage no package owns is swapped in place: an AUR *-appimage
+                # package's file is pacman's, and its update is yay's (the review of 2026-12-03)
+                out.append((f"appimage:{real}", _appimage_item(base, real)))
+            elif _macos_own(real):
+                out.append((f"other:app:{base['name']}", {**base, "kind": "other", "why": MACOS_OWN}))
+            else:
+                out.append((f"other:app:{base['name']}", {**base, "kind": "other", "group": BY_HAND_GROUP, "path": real,
+                                                         "why": f"installed by hand ({_shown(real)}): {BY_HAND}"}))
+    seen: set[str] = set()
+    final = []
+    for key, it in out:  # a package's second file (ffprobe beside ffmpeg) joins the first's line
+        if key in seen and not key.startswith("other:"):
+            final.append((key, {"_also": it["name"]}))
+            continue
+        seen.add(key)
+        final.append((key, it))
+    return final
+
+
+def _macos_own(real: str) -> bool:
+    """A command macOS itself ships (sips, afconvert): Software Update's, not installed by hand."""
+    return sys.platform == "darwin" and real.startswith(MACOS_ROOTS)
+
+
+def _owners(paths: list[str]) -> dict[str, dict]:
+    """{path: {kind, pkg, installed[, vcs]}} from the system's package database: `pacman -Qo` (a
+    foreign package, `pacman -Qmq`, is the AUR's), else `dpkg-query -S`, else `rpm -qf`; one call
+    each for every path."""
+    got: dict[str, dict] = {}
+    left = list(paths)
+    if left and shutil.which("pacman"):
+        r = _run(["pacman", "-Qo", *left], 5, C_LOCALE)
+        for ln in (r.stdout if r else "").splitlines():
+            if m := re.fullmatch(r"(/.+) is owned by (\S+) (\S+)", ln.strip()):
+                got[m.group(1)] = {"kind": "pacman", "pkg": m.group(2), "installed": m.group(3)}
+        if got:
+            r = _run(["pacman", "-Qmq"], 5, C_LOCALE)
+            foreign = set((r.stdout if r and not r.returncode else "").split())
+            for o in got.values():
+                if o["pkg"] in foreign:
+                    o["kind"] = "aur"
+        left = [p for p in left if p not in got]
+    if left and shutil.which("dpkg-query"):
+        alias = {}
+        for p in left:  # merged /usr: dpkg may know /usr/bin/x as /bin/x
+            alias[p] = p
+            if p.startswith("/usr/"):
+                alias.setdefault(p[4:], p)
+        r = _run(["dpkg-query", "-S", *alias], 5, C_LOCALE)
+        pkgs: dict[str, str] = {}
+        for ln in (r.stdout if r else "").splitlines():
+            names, sep, path = ln.partition(": ")
+            if sep and not ln.startswith("diversion") and path.strip() in alias:
+                pkgs.setdefault(alias[path.strip()], names.split(",")[0].strip().partition(":")[0])
+        if pkgs:
+            r = _run(["dpkg-query", "-W", "-f=${Package} ${Version}\\n", *sorted(set(pkgs.values()))], 5, C_LOCALE)
+            vers = dict(ln.split(" ", 1) for ln in (r.stdout if r else "").splitlines() if " " in ln)
+            for p, pkg in pkgs.items():
+                got[p] = {"kind": "dpkg", "pkg": pkg, "installed": vers.get(pkg)}
+        left = [p for p in left if p not in got]
+    if left and shutil.which("rpm"):
+        # the epoch as zypper and dnf print it (1:2.3-4.1): without it an epoch package's "from"
+        # never matched and its update read as done (the review of 2026-12-03)
+        qf = ["rpm", "-qf", "--qf", "%{NAME} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\\n"]
+        r = _run([*qf, *left], 5, C_LOCALE)
+        lines = (r.stdout if r else "").splitlines()
+        # one line a path; a file two packages own (a multilib pair) makes more: only then each
+        # path asked alone, so one shared file costs the batch nothing (the review of 2026-12-03)
+        rows = list(zip(left, lines)) if len(lines) == len(left) else \
+            [(p, ((x.stdout if x else "").splitlines() or [""])[0]) for p in left for x in [_run([*qf, p], 5, C_LOCALE)]]
+        for p, ln in rows:
+            bits = ln.split()
+            if len(bits) == 2 and "owned" not in ln:
+                got[p] = {"kind": "rpm", "pkg": bits[0], "installed": bits[1].removeprefix("0:")}  # dnf omits 0:
+    for o in got.values():
+        if VCS.search(o["pkg"]):
+            o["vcs"] = True
+    return got
+
+
+def _snap_name(exe: str, real: str) -> str | None:
+    """A snap's name from its command's path (/snap/bin/<snap>[.<app>], a link to snapd itself)."""
+    for p in (exe, real):
+        for root in SNAP_ROOTS:
+            if p.startswith(root):
+                rest = p[len(root):].split("/")
+                name = rest[1] if rest[0] == "bin" and len(rest) > 1 else rest[0]
+                return name.split(".")[0] or None
+    return None
+
+
+def _snap_versions() -> dict[str, str]:
+    if not shutil.which("snap"):
+        return {}
+    r = _run(["snap", "list"], 5, C_LOCALE)
+    out = {}
+    for ln in (r.stdout if r and not r.returncode else "").splitlines()[1:]:
+        bits = ln.split()
+        if len(bits) >= 2:
+            out[bits[0]] = bits[1]
+    return out
+
+
+def _brew_prefix() -> str | None:
+    if not shutil.which("brew"):
+        return None
+    if p := os.environ.get("HOMEBREW_PREFIX"):
+        return os.path.realpath(p)
+    r = _run(["brew", "--prefix"], 5, BREW_ENV)
+    p = (r.stdout.strip() if r and not r.returncode else "")
+    return os.path.realpath(p) if p else None
+
+
+def _brew_owned(real: str, prefix: str) -> dict | None:
+    """A formula's or cask's file: <prefix>/Cellar/<formula>/<version>/…, <prefix>/Caskroom/<cask>/<version>/…."""
+    for room, cask in (("Cellar", False), ("Caskroom", True)):
+        head = f"{prefix}/{room}/"
+        if real.startswith(head):
+            bits = real[len(head):].split("/")
+            if len(bits) >= 2:
+                return {"kind": "brew", "pkg": bits[0], "installed": bits[1], **({"cask": True} if cask else {})}
+    return None
+
+
+def _brew_casks() -> dict[str, str]:
+    """{cask token: installed version}: `brew list --cask --versions`, for a macOS app a cask put in
+    /Applications."""
+    if not shutil.which("brew"):
+        return {}
+    r = _run(["brew", "list", "--cask", "--versions"], 8, BREW_ENV)
+    out = {}
+    for ln in (r.stdout if r and not r.returncode else "").splitlines():
+        bits = ln.split()
+        if len(bits) >= 2:
+            out[bits[0]] = bits[-1]
+    return out
+
+
+def _cask_token(name: str) -> str:
+    """Homebrew's token for an app's name: `Visual Studio Code.app` → visual-studio-code."""
+    t = name.lower().removesuffix(".app").replace("+", "-plus-").replace("@", "-at-")
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9.-]+", "-", t)).strip("-")
+
+
+def _mac_item(base: dict, src: dict, casks: dict[str, str]) -> tuple[str, dict]:
+    """A macOS bundle's kind (mac_apps' facts): the App Store's, a cask's (brew), its own Sparkle
+    feed's, else installed by hand."""
+    b = src["bundle"]
+    short, build = src.get("version") or None, src.get("build") or None
+    if src.get("store"):
+        return f"other:app:{base['name']}", {**base, "kind": "other", "why": "from the App Store: it updates it"}
+    # its own feed first, even when a cask put it there: `brew outdated` leaves out a cask that
+    # updates itself (auto_updates), so its feed is the one that knows (the review of 2026-12-03)
+    if src.get("feed"):
+        return f"sparkle:{b}", {**base, "kind": "sparkle", "feed": src["feed"], "installed": short or build,
+                                "short": short, "build": build, "path": b}
+    for tok in dict.fromkeys((_cask_token(Path(b).stem), _cask_token(base["name"]))):
+        if tok in casks:
+            return f"brew:{tok}", {**base, "kind": "brew", "pkg": tok, "cask": True, "installed": casks[tok], "path": b}
+    return f"other:app:{base['name']}", {**base, "kind": "other", "group": BY_HAND_GROUP, "path": b,
+                                         "why": f"installed by hand ({_shown(b)}): {BY_HAND}"}
+
+
+def _is_appimage(p: str) -> bool:
+    """An AppImage: its name, or an ELF whose bytes 8 to 10 are AppImage's magic (AI, type 1 or 2)."""
+    if p.lower().endswith(".appimage"):
+        return True
+    try:
+        with open(p, "rb") as fh:
+            head = fh.read(11)
+    except OSError:
+        return False
+    return len(head) == 11 and head[:4] == b"\x7fELF" and head[8:10] == b"AI" and head[10] in (1, 2)
+
+
+def _elf_section(path: str, want: str, cap: int = 8192) -> bytes | None:
+    """One ELF section's bytes by name (an AppImage's .upd_info), read from the section table with
+    struct: no tool run, no more than ``cap`` bytes."""
+    try:
+        with open(path, "rb") as fh:
+            h = fh.read(64)
+            if len(h) < 52 or h[:4] != b"\x7fELF" or h[4] not in (1, 2) or h[5] not in (1, 2):
+                return None
+            e = "<" if h[5] == 1 else ">"
+            if h[4] == 2:
+                shoff, = struct.unpack_from(e + "Q", h, 0x28)
+                entsize, num, strndx = struct.unpack_from(e + "HHH", h, 0x3A)
+                fmt = e + "IIQQQQ"   # name, type, flags, addr, offset, size
+            else:
+                shoff, = struct.unpack_from(e + "I", h, 0x20)
+                entsize, num, strndx = struct.unpack_from(e + "HHH", h, 0x2E)
+                fmt = e + "IIIIII"
+            if not shoff or not 0 < num <= 4096 or strndx >= num or entsize < struct.calcsize(fmt):
+                return None
+            fh.seek(shoff)
+            table = fh.read(entsize * num)
+            if len(table) < entsize * num:
+                return None
+            secs = [struct.unpack_from(fmt, table, i * entsize) for i in range(num)]
+            if secs[strndx][5] > 1 << 20:
+                return None
+            fh.seek(secs[strndx][4])
+            names = fh.read(secs[strndx][5])
+            for sec in secs:
+                end = names.find(b"\0", sec[0])
+                if names[sec[0]:end if end >= 0 else None] == want.encode():
+                    if sec[5] > cap:
+                        return None
+                    fh.seek(sec[4])
+                    return fh.read(sec[5])
+    except (OSError, struct.error, ValueError):
+        return None
+    return None
+
+
+def _appimage_item(base: dict, real: str) -> dict:
+    """An AppImage: its version from its file name, or from the ledger when the driver updated it
+    in place since (the file keeps its name); its GitHub release feed from .upd_info."""
+    it = {**base, "kind": "appimage", "path": real}
+    m = re.search(r"[-_ ]v?(\d+(?:\.\d+)+)", Path(real).name)
+    it["installed"] = m.group(1) if m else None
+    try:
+        mtime = os.stat(real).st_mtime
+    except OSError:
+        mtime = None
+    rows = [r for r in ledger() if r.get("name") == base["name"] and isinstance(r.get("at"), (int, float))]
+    if rows and mtime is not None and rows[-1]["at"] >= mtime:
+        it["installed"] = str(rows[-1]["to"])
+    info = (_elf_section(real, ".upd_info") or b"").split(b"\0")[0].decode("utf-8", "replace").strip()
+    bits = info.split("|")
+    if bits[0] == "gh-releases-zsync" and len(bits) >= 5 and re.fullmatch(r"[\w.-]+", bits[1]) \
+            and re.fullmatch(r"[\w.-]+", bits[2]):
+        if bits[3] == "latest":
+            it.update(gh=f"{bits[1]}/{bits[2]}", asset=bits[4].removesuffix(".zsync"))
+        else:
+            it["why"] = f"its update information follows the tag {bits[3]} of {bits[1]}/{bits[2]}: {BY_HAND}"
+    else:
+        it["why"] = (f"an AppImage whose update information isn't GitHub's ({_shown(real)}): {BY_HAND}" if info else
+                     f"an AppImage with no update information ({_shown(real)}): {BY_HAND}")
+        it["group"] = BY_HAND_GROUP
+    return it
+
+
+def ask_pacman(timeout: float) -> dict:
+    """The repositories' updates: `checkupdates` (pacman-contrib) syncs a temporary copy of the
+    databases as the user, never root and never `pacman -Sy` (a partial upgrade breaks Arch)."""
+    if not shutil.which("checkupdates"):
+        raise ToolError("checkupdates isn't installed: pacman-contrib")
+    r = _run(["checkupdates"], timeout, C_LOCALE)
+    if r is None:
+        raise ToolError(f"checkupdates didn't answer in {timeout:.0f} s")
+    if r.returncode not in (0, 2):  # 2: no updates
+        err = (r.stderr or r.stdout).strip().splitlines()
+        raise ToolError(f"checkupdates: {err[-1][:120] if err else f'exit {r.returncode}'}")
+    return {"updates": _arrows(r.stdout)}
+
+
+def _arrows(text: str) -> dict:
+    """`<pkg> <old> -> <new>` lines (checkupdates, yay/paru -Qua): {pkg: {from, to}}."""
+    out = {}
+    for ln in text.splitlines():
+        if m := re.match(r"(\S+) (\S+) -> (\S+)", ln.strip()):
+            out[m.group(1)] = {"from": m.group(2), "to": m.group(3)}
+    return out
+
+
+def ask_aur(timeout: float) -> dict:
+    helper = next((h for h in ("yay", "paru") if shutil.which(h)), None)
+    if not helper:
+        raise ToolError("no AUR helper (yay or paru) to ask the AUR")
+    r = _run([helper, "-Qua"], timeout, C_LOCALE)
+    if r is None:
+        raise ToolError(f"{helper} -Qua didn't answer in {timeout:.0f} s")
+    if r.returncode not in (0, 1) or r.returncode and r.stderr.strip():
+        err = (r.stderr or r.stdout).strip().splitlines()
+        raise ToolError(f"{helper} -Qua: {err[-1][:120] if err else f'exit {r.returncode}'}")
+    return {"updates": _arrows(r.stdout), "via": helper}
+
+
+def ask_apt(timeout: float) -> dict:
+    """`apt list --upgradable`: the package lists as of the last `apt update`, which is root's."""
+    if not shutil.which("apt"):
+        raise ToolError("apt isn't here to ask")
+    r = _run(["apt", "list", "--upgradable"], timeout, C_LOCALE)
+    if r is None or r.returncode:
+        raise ToolError("apt list --upgradable didn't answer")
+    out = {}
+    for ln in r.stdout.splitlines():
+        if m := re.match(r"([^/\s]+)/\S+ (\S+) \S+ \[upgradable from: ([^\]]+)\]", ln.strip()):
+            out[m.group(1)] = {"from": m.group(3).strip(), "to": m.group(2)}
+    return {"updates": out}
+
+
+def ask_rpm(timeout: float) -> dict:
+    """`dnf check-update -q` (exit 100: updates), else `zypper -q list-updates`."""
+    out = {}
+    if shutil.which("dnf"):
+        r = _run(["dnf", "check-update", "-q"], timeout, C_LOCALE)
+        if r is None or r.returncode not in (0, 100):
+            raise ToolError("dnf check-update didn't answer")
+        # dnf4 wraps a row too wide for its columns onto an indented next line: joined back (the
+        # review of 2026-12-03); the obsoletes table below its header is indented the same way
+        text = re.split(r"^Obsoleting Packages", r.stdout, maxsplit=1, flags=re.M)[0]
+        for ln in re.sub(r"\n[ \t]+", " ", text).splitlines():
+            bits = ln.split()
+            if len(bits) == 3 and "." in bits[0] and not ln.startswith(" "):
+                out[bits[0].rsplit(".", 1)[0]] = {"to": bits[1]}
+        return {"updates": out, "via": "dnf"}
+    if shutil.which("zypper"):
+        r = _run(["zypper", "-q", "--non-interactive", "list-updates"], timeout, C_LOCALE)
+        if r is None or r.returncode:
+            raise ToolError("zypper list-updates didn't answer")
+        for ln in r.stdout.splitlines():
+            cols = [c.strip() for c in ln.split("|")]
+            if len(cols) >= 6 and cols[0] == "v":
+                out[cols[2]] = {"from": cols[3], "to": cols[4]}
+        return {"updates": out, "via": "zypper"}
+    raise ToolError("neither dnf nor zypper is here to ask")
+
+
+def ask_brew(timeout: float) -> dict:
+    """`brew outdated --json=v2`, formulae and casks, without brew's own auto-update."""
+    if not shutil.which("brew"):
+        raise ToolError("brew isn't here to ask")
+    r = _run(["brew", "outdated", "--json=v2"], timeout, BREW_ENV)
+    if r is None or r.returncode:
+        raise ToolError("brew outdated didn't answer")
+    try:
+        doc = json.loads(r.stdout or "{}")
+    except ValueError:
+        raise ToolError("brew outdated answered something else") from None
+    out = {}
+    for group, pre in (("formulae", ""), ("casks", "cask:")):
+        for f in doc.get(group) or [] if isinstance(doc, dict) else []:
+            if isinstance(f, dict) and f.get("name") and f.get("current_version"):
+                had = [str(v) for v in f.get("installed_versions") or []] if isinstance(f.get("installed_versions"), list) \
+                    else [str(f.get("installed_versions") or "")]
+                # a tap's formula is named owner/tap/formula; its Cellar folder is the last part
+                # (homebrew-ffmpeg's ffmpeg read as up to date: the review of 2026-12-03)
+                out[pre + str(f["name"]).rsplit("/", 1)[-1]] = {"from": had, "to": str(f["current_version"]),
+                                                               **({"pinned": True} if f.get("pinned") else {})}
+    return {"updates": out}
+
+
+def ask_snap(timeout: float) -> dict:
+    if not shutil.which("snap"):
+        raise ToolError("snap isn't here to ask")
+    r = _run(["snap", "refresh", "--list"], timeout, C_LOCALE)
+    if r is None or r.returncode:
+        raise ToolError("snap refresh --list didn't answer")
+    out = {}
+    for ln in r.stdout.splitlines()[1:]:  # "All snaps up to date." alone, or a table under its header
+        bits = ln.split()
+        if len(bits) >= 2 and not ln.startswith("All snaps"):
+            out[bits[0]] = {"to": bits[1]}
+    return {"updates": out}
+
+
+def ask_github_releases(repo: str, timeout: float) -> dict:
+    """An AppImage's GitHub releases (its .upd_info names the repo): stable ones, their assets."""
+    doc = _get_json(f"https://api.github.com/repos/{repo}/releases?per_page=20", timeout)
+    if not isinstance(doc, list):
+        raise ToolError("it answered something else")
+    rows, assets = [], {}
+    for rel in doc:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        v = str(rel.get("tag_name") or "").lstrip("vV")
+        rows.append((v, _ts(rel.get("published_at"))))
+        assets[v] = [[str(a.get("name")), str(a.get("browser_download_url"))] for a in rel.get("assets") or []
+                     if isinstance(a, dict) and str(a.get("browser_download_url") or "").startswith("https://")][:40]
+    kept = _releases(rows, "github")
+    return {"releases": kept, "assets": {r[0]: assets.get(r[0], []) for r in kept}}
+
+
+def ask_sparkle(feed: str, timeout: float) -> dict:
+    """A macOS app's own Sparkle appcast: each item's sparkle:shortVersionString (or version)."""
+    import email.utils
+    import xml.etree.ElementTree as ET
+    if not feed.startswith("https://"):
+        raise ToolError("its update feed isn't https")
+    try:
+        root = ET.fromstring(_get_bytes(feed, timeout, "application/rss+xml, application/xml, text/xml"))
+    except ET.ParseError:
+        raise ToolError("its feed isn't XML") from None
+    shorts, builds = [], []
+    for item in root.iter("item"):
+        if item.find(f"{{{SPARKLE}}}channel") is not None:
+            continue  # a beta channel's: the app's updater offers it only to those who opted in
+        enc = item.find("enclosure")
+        attrs = enc.attrib if enc is not None else {}
+        short = (item.findtext(f"{{{SPARKLE}}}shortVersionString") or attrs.get(f"{{{SPARKLE}}}shortVersionString")
+                 or "").strip()
+        build = (item.findtext(f"{{{SPARKLE}}}version") or attrs.get(f"{{{SPARKLE}}}version") or "").strip()
+        try:
+            t = email.utils.parsedate_to_datetime(item.findtext("pubDate") or "").timestamp()
+        except (TypeError, ValueError):
+            t = None
+        shorts.append((short, t))
+        builds.append((build, t))
+    # the marketing version and the build number apart, compared like with like as Sparkle does:
+    # shortVersionString is optional, and a build 1234 against 2.3.1 read as an update every day
+    # (the review of 2026-12-03)
+    return {"releases": _releases(shorts, "sparkle"), "builds": _releases(builds, "sparkle")}
+
+
+def _system_says(it: dict, ans: dict, to: str) -> dict:
+    """An update the user takes, never the driver: their system's command (root's), or snapd's or
+    the app's own updater. Arch takes no partial upgrade, so pacman's is always -Syu."""
+    k, pkg = it["kind"], it.get("pkg", "")
+    if k == "pacman":
+        how = "sudo pacman -Syu"
+    elif k == "aur":
+        how = f"{ans.get('via') or 'yay'} -Syu"
+    elif k == "dpkg":
+        how = f"sudo apt update && sudo apt install --only-upgrade {pkg}"
+    elif k == "rpm":
+        how = f"sudo zypper update {pkg}" if ans.get("via") == "zypper" else f"sudo dnf upgrade {pkg}"
+    elif k == "snap":
+        return {"state": "user", "to": to, "how": f"sudo snap refresh {pkg}",
+                "says": f"snapd refreshes it itself (sudo snap refresh {pkg} now)"}
+    else:  # sparkle
+        return {"state": "user", "to": to, "says": "its own updater takes it (Check for Updates in the app)"}
+    tail = " (as of the last apt update)" if k == "dpkg" else ""
+    return {"state": "user", "to": to, "how": how, "says": f"the user runs: {how}{tail}"}
+
+
+def _native_line(it: dict, ans: dict, now: float) -> dict:
+    k = it["kind"]
+    if k in MANAGED:
+        if it.get("vcs"):  # its version is a git snapshot: an update count would say nothing
+            helper = next((h for h in ("yay", "paru") if shutil.which(h)), "an AUR helper") if k == "aur" else None
+            again = f"{helper} -Syu --devel rebuilds it" if helper else "its package manager rebuilds it"
+            follows = f"built from its repo's newest commit: it follows the repo ({again})"
+            return {"state": "skip", "why": f"{it['pkg']} is {follows}", "group": follows}
+        up = (ans.get("updates") or {}).get(("cask:" if it.get("cask") else "") + str(it.get("pkg")))
+        if not isinstance(up, dict) or not up.get("to"):
+            return {"state": "ok"}
+        to, had, inst = str(up["to"]), up.get("from"), it.get("installed")
+        had = had if isinstance(had, list) else [had] if had else []
+        # the answer is a day old at most: one taken since (installed moved) is no longer due
+        if inst and (inst == to or had and inst not in had):
+            return {"state": "ok"}
+        if k == "brew":
+            if up.get("pinned"):  # brew upgrade refuses it: the user's pin, not an update to take
+                return {"state": "skip", "why": f"pinned by the user (brew pin {it['pkg']}): {to} is out",
+                        "group": "pinned by the user (brew pin)"}
+            flag = " --cask" if it.get("cask") else ""
+            return {"state": "update", "to": to, "says": "no undo: brew keeps no older version",
+                    "how": f"HOMEBREW_NO_INSTALL_CLEANUP=1 brew upgrade{flag} {it['pkg']}"}
+        return _system_says(it, ans, to)
+    if k == "appimage":
+        rel = ans.get("releases") or []
+        if not it.get("installed"):
+            newest = f"; {it['gh']}'s newest is {rel[0][0]}" if rel else ""
+            return {"state": "skip", "why": f"its version isn't in its file name{newest}"}
+        st = _pick(it["installed"], rel, now)
+        if st["state"] == "update":
+            import fnmatch
+            url = next((u for n, u in (ans.get("assets") or {}).get(st["to"], []) if fnmatch.fnmatch(n, it["asset"])), None)
+            if not url:
+                return {"state": "skip", "why": f"{it['gh']} {st['to']} has no file like {it['asset']}"}
+            f = shlex.quote(it["path"])
+            st.update(how=f"curl -fsSL --proto =https -o {f}.new {shlex.quote(url)} && chmod +x {f}.new && "
+                          f"mv -f {f} {f}.previous && mv {f}.new {f}", undo=f"mv -f {f}.previous {f}")
+        return st
+    if k == "sparkle":
+        shorts, builds = ans.get("releases") or [], ans.get("builds") or []
+        if not shorts and not builds:
+            return {"state": "skip", "why": "its feed lists no release"}
+        # like with like: the bundle's short version against the feed's, else build against build
+        if it.get("short") and shorts:
+            mine, rel = it["short"], shorts
+        elif it.get("build") and builds:
+            mine, rel = it["build"], builds
+        else:
+            return {"state": "skip", "why": "its feed and the app name no version of the same kind"}
+        if vkey(rel[0][0]) <= vkey(mine):
+            return {"state": "ok"}
+        return {**_system_says(it, ans, rel[0][0]), "installed": mine}
+    return {"state": "skip", "why": "not checked"}
+
+
 # --- asking the indexes --------------------------------------------------------------------------------
 
 def _get_json(url: str, timeout: float) -> object:
     """One index's JSON answer (GET, no credentials, READ_MAX bytes at most). Raises ToolError."""
+    data = _get_bytes(url, timeout, "application/json")
+    try:
+        return json.loads(data)
+    except ValueError:
+        raise ToolError("it answered something else") from None
+
+
+def _get_bytes(url: str, timeout: float, accept: str) -> bytes:
+    """One index's answer (GET, no credentials, READ_MAX bytes at most, whole within ``timeout``)."""
     from .patches import scrub
-    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "workbench (tool updates)"})
+    req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "workbench (tool updates)"})
     end = time.monotonic() + max(0.5, timeout)
     try:
         with urllib.request.urlopen(req, timeout=max(0.5, timeout)) as resp:
@@ -527,10 +1154,7 @@ def _get_json(url: str, timeout: float) -> object:
         raise ToolError(f"offline: {scrub(str(getattr(e, 'reason', None) or e))[:100]}") from None
     if len(data) > READ_MAX:
         raise ToolError("its answer is too large to read")
-    try:
-        return json.loads(data)
-    except ValueError:
-        raise ToolError("it answered something else") from None
+    return data
 
 
 def _ts(s) -> float | None:
@@ -646,6 +1270,12 @@ def _check_key(it: dict) -> str | None:
         return it["key"]
     if k == "flatpak":
         return "flatpak"
+    if k in MANAGED:  # one answer for all of a manager's packages; dpkg's is apt's
+        return None if it.get("vcs") else {"dpkg": "apt"}.get(k, k)
+    if k == "appimage":
+        return f"appimage:{it['gh']}" if it.get("gh") else None
+    if k == "sparkle":
+        return f"sparkle:{it['feed']}"
     if k == "derived":
         return it["key"]  # asked through drift, whose own cache holds the answers
     return None
@@ -668,6 +1298,14 @@ def _ask(it: dict, deadline: float) -> dict:
         return ask_seed(it, deadline)
     if k == "flatpak":
         return ask_flatpak(left)
+    if k in MANAGED:
+        asks = {"pacman": ask_pacman, "aur": ask_aur, "dpkg": ask_apt, "rpm": ask_rpm, "brew": ask_brew,
+                "snap": ask_snap}
+        return asks[k](min(MANAGER_SECS, deadline - time.monotonic()))
+    if k == "appimage":
+        return ask_github_releases(it["gh"], left)
+    if k == "sparkle":
+        return ask_sparkle(it["feed"], left)
     raise ToolError("nothing to ask")
 
 
@@ -758,15 +1396,18 @@ def _seed_line(it: dict, ans: dict) -> dict:
 
 
 def judge(it: dict, ans: dict | None, why: str | None, now: float) -> dict:
-    """An item's state: ok, update, waiting, read (an upstream changed: the driver re-applies by
-    hand), skip (not checked) or none (nothing to check), with what its line says."""
+    """An item's state: ok, update, user (the user's or the app's own to take: a system package,
+    a snap, a Sparkle app), waiting, read (an upstream changed: the driver re-applies by hand), skip
+    (not checked) or none (nothing to check), with what its line says."""
     k = it["kind"]
     if k == "copy":
         return {"state": "none"}
     if k == "remote":
         return {"state": "hosted"}
-    if k == "other":
+    if k == "other" or k == "appimage" and not it.get("gh"):
         return {"state": "skip", "why": it.get("why") or "not checked"}
+    if k in MANAGED and it.get("vcs"):  # asks nothing: a snapshot of its repo
+        return _native_line(it, {}, now)
     if k == "git":  # a fetch that failed: the last one's refs still say what they knew
         got = _git_line(it, now)
         if why and got["state"] in ("ok", "skip"):
@@ -785,6 +1426,8 @@ def judge(it: dict, ans: dict | None, why: str | None, now: float) -> dict:
         if to and to == it.get("installed"):  # the same version, rebuilt: "0.3.0 → 0.3.0" read as nothing
             to = f"{to} (a new build)"
         return {"state": "update", "to": to} if to else {"state": "ok"}
+    if k in (*MANAGED, "appimage", "sparkle"):
+        return _native_line(it, ans, now)
     return _pick(it.get("installed"), ans.get("releases") or [], now)
 
 
@@ -799,7 +1442,7 @@ def line(it: dict, st: dict) -> str:
     s = st["state"]
     head = _label(it)
     if it.get("also"):
-        head += f" [skills: {', '.join(it['also'][:SHOWN])}]"
+        head += f" [{'skills' if it['what'] == 'clone' else 'also'}: {', '.join(it['also'][:SHOWN])}]"
     if s == "skip":
         return f"{head}: not checked ({st.get('why')})"
     if s == "held":
@@ -807,13 +1450,17 @@ def line(it: dict, st: dict) -> str:
     if s == "read":
         return f"{head}: {st['says']}"
     installed = st.get("installed") or it.get("installed")
-    frm = installed or "unpinned"
+    # "unpinned" is a floating npm, pypi or crates spec; a package whose version couldn't be read is "?"
+    frm = installed or ("unpinned" if it["kind"] in ("npm", "pypi", "crates") else "?")
     tail = st.get("tail", "")
     if s == "waiting":
         return f"{head}: {frm}{tail}, waiting: {st.get('says') or st.get('to')}"
+    if s == "user":
+        return f"{head}: {frm} → {st.get('to')}, {st['says']}"
     says = f" ({st['says']})" if st.get("says") else ""
     pin = ", pin it" if not installed and it["kind"] in ("npm", "pypi", "crates") else ""
-    return f"{head}: {frm} → {st.get('to')}{tail}{says}{pin}"
+    how = f": {st['how']}" + (f"; undo: {st['undo']}" if st.get("undo") else "") if st.get("how") else ""
+    return f"{head}: {frm} → {st.get('to')}{tail}{says}{pin}{how}"
 
 
 def _same_release(kind: str, to: str, version: str) -> bool:
@@ -914,7 +1561,7 @@ def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
                 answers[key] = {**res, "at": now}
         answers.pop("drift", None)
         whys.pop("drift", None)  # a derived skill's line reads drift's own cache: unreached is said there
-    rows, names = [], {}
+    rows, names, apps = [], {}, {}
     held = cache["held"]
     for it in items:
         key = _check_key(it)
@@ -927,14 +1574,18 @@ def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
             st = {"state": "skip", "why": f"failed: {str(e)[:100]}"}
         st = _held(it, st, held)
         names[it["name"]] = key
+        if it.get("what") == "app":
+            apps[it["name"]] = {k: it[k] for k in ("kind", "path", "id") if it.get(k)}
         rows.append({**{k: v for k, v in it.items() if not k.startswith("_")}, **st, "line": line(it, st)})
-    counts = {s: sum(1 for r in rows if r["state"] == s) for s in ("update", "waiting", "held", "read", "skip", "ok")}
+    counts = {s: sum(1 for r in rows if r["state"] == s)
+              for s in ("update", "user", "waiting", "held", "read", "skip", "ok")}
 
     def keep(doc):
         doc["checks"].update(answers)
         doc["checks"] = {k: v for k, v in doc["checks"].items()
                          if isinstance(v, dict) and now - float(v.get("at") or 0) < 30 * 86400}
         doc["names"] = names
+        doc["apps"] = apps   # `wb upstream health` checks an app without running it
         doc["at"] = now
         doc["counts"] = counts
     _update_cache(keep)
@@ -960,15 +1611,30 @@ def report(doc: dict) -> list[str]:
     from . import studio
     c = doc["counts"]
     parts = [_many(c["update"], "update")] + [f"{c[k]} {said}" for k, said in (
-        ("read", "upstream changed (to read)"), ("waiting", "waiting"), ("held", "held"), ("skip", "not checked")) if c[k]]
+        ("user", "for the user"), ("read", "upstream changed (to read)"), ("waiting", "waiting"), ("held", "held"),
+        ("skip", "not checked")) if c.get(k)]
     out = [f"Tools (keep up to date: {studio.UPDATES_WORDS[doc['mode']]}): {', '.join(parts)}"]
-    order = {"update": 0, "read": 1, "held": 2, "waiting": 3, "skip": 4}
-    for r in sorted((r for r in doc["items"] if r["state"] in order), key=lambda r: order[r["state"]]):
+    order = {"update": 0, "user": 1, "read": 2, "held": 3, "waiting": 4, "skip": 5}
+    # the apps and commands not checked for one reason share a line (15 apps a Mac user installed
+    # by hand made 15 lines a day: the review of 2026-12-03); one alone keeps its own, path and all
+    alike: dict[str, list[dict]] = {}
+    for r in doc["items"]:
+        if r["state"] == "skip" and r.get("what") in ("app", "command"):
+            alike.setdefault(str(r.get("group") or r.get("why")), []).append(r)
+    shared = {id(r) for rs in alike.values() if len(rs) > 1 for r in rs}
+    for r in sorted((r for r in doc["items"] if r["state"] in order and id(r) not in shared),
+                    key=lambda r: order[r["state"]]):
         out.append(f"  {r['line']}")
 
-    def names(state):
-        got = list(dict.fromkeys(r["name"] for r in doc["items"] if r["state"] == state))  # both drivers' once
+    def listed(got):
+        got = list(dict.fromkeys(got))  # both drivers' once
         return ", ".join(got[:SHOWN]) + (f", +{len(got) - SHOWN} more" if len(got) > SHOWN else "")
+    for why, rs in alike.items():
+        if len(rs) > 1:
+            out.append(f"  not checked ({why}): {listed(r['name'] for r in rs)}")
+
+    def names(state):
+        return listed(r["name"] for r in doc["items"] if r["state"] == state)
     if c["ok"]:
         out.append(f"  up to date: {names('ok')}")
     if any(r["state"] == "hosted" for r in doc["items"]):
@@ -1070,7 +1736,20 @@ def revert(item_id: str, run: bool = False, why: str | None = None) -> tuple[lis
     if row is None:
         raise ToolError(f"no update {item_id} in the ledger (wb upstream revert lists them)")
     undone = next((r for r in rows if r.get("reverts") == item_id), None)
+    if row["how"].strip().casefold() == NO_UNDO:  # brew keeps no older version: no fake undo
+        said = (f"no undo for {item_id}: {row['name']} {row['to']} can't be put back to {row['from']} "
+                f"(its installer keeps no older version)")
+        return [said], 1 if run else 0
     said = f"{row['name']} {row['to']} → {row['from']}: {row['how']}"
+    # an AppImage keeps one .previous: a later update of the same app replaced it, so this undo
+    # would put back that one's old file and record the wrong version (the review of 2026-12-03)
+    later = next((r for r in rows[rows.index(row) + 1:] if r.get("name") == row["name"] and not r.get("reverts")), None)
+    if later and ".previous" in row["how"]:
+        msg = (f"not undone: {row['name']} was updated again since ({later['id']}, {later.get('from')} → "
+               f"{later.get('to')}), whose update replaced the .previous file this undo puts back; undo {later['id']} first")
+        if run:
+            return [msg], 1
+        said += f"; {msg.removeprefix('not undone: ')}"
     if not run:
         return [f"undo {item_id} ({said})" + (f"; already undone by {undone['id']}" if undone else "")], 0
     _guard()
@@ -1198,9 +1877,47 @@ def _mcp_probe(argv: list[str], env: dict[str, str], timeout: float | None = Non
             pass
 
 
+def _app_health(name: str, app: dict) -> tuple[list[str], bool]:
+    """An app the last `wb upstream outdated` named, checked from its files and never run (an app
+    may open a window): an AppImage in place, executable and still one; a bundle whose Info.plist
+    parses; a Flatpak flatpak still lists; a package's file in place. Its name matched no server,
+    skill or command, so the driver's check after an update was exit 1 and undid a good one (the
+    review of 2026-12-03)."""
+    kind, path = str(app.get("kind") or "other"), str(app.get("path") or "")
+    head = f"{name} (app{', ' + kind if kind != 'other' else ''})"
+    if kind == "flatpak" and app.get("id"):
+        r = _run(["flatpak", "info", str(app["id"])], HEALTH_SECS) if shutil.which("flatpak") else None
+        if r is None:
+            return [f"healthy: {head}: nothing here to check it with (it isn't run)"], True
+        good = not r.returncode
+        return [f"{'healthy' if good else 'unhealthy'}: {head}: "
+                f"{'flatpak lists it' if good else 'flatpak no longer lists it'}"], good
+    if not path:
+        return [f"healthy: {head}: nothing here to check without running it"], True
+    if path.endswith(".app"):
+        try:
+            with open(Path(path) / "Contents" / "Info.plist", "rb") as fh:
+                info = plistlib.load(fh)
+        except (OSError, plistlib.InvalidFileException, ValueError) as e:
+            return [f"unhealthy: {head}: its Info.plist can't be read ({type(e).__name__})"], False
+        ver = info.get("CFBundleShortVersionString") or info.get("CFBundleVersion") if isinstance(info, dict) else None
+        return [f"healthy: {head}: its Info.plist parses" + (f", version {ver}" if ver else "")], True
+    if not os.path.isfile(path) or not os.access(path, os.X_OK):
+        return [f"unhealthy: {head}: {_shown(path)} is gone or not executable"], False
+    if kind == "appimage":
+        try:
+            with open(path, "rb") as fh:
+                elf = fh.read(4) == b"\x7fELF"
+        except OSError:
+            elf = False
+        if not elf:  # a download that saved an error page, or a cut-off file
+            return [f"unhealthy: {head}: {_shown(path)} is no longer a program (no ELF header)"], False
+    return [f"healthy: {head}: {_shown(path)} is in place and executable (an app isn't run)"], True
+
+
 def health(name: str, cwd: Path | None = None) -> tuple[list[str], bool]:
     """`wb upstream health <name>`: each connected server of that name (both drivers'), else the
-    skill, else the command."""
+    skill, else an app the last outdated named (from its files, never run), else the command."""
     from . import skills, studio
     _guard()
     cwd = Path(os.getcwd() if cwd is None else cwd)
@@ -1230,6 +1947,9 @@ def health(name: str, cwd: Path | None = None) -> tuple[list[str], bool]:
         if missing:
             return [f"unhealthy: {name} (skill): SKILL.md has no {' or '.join(missing)} in its front matter"], False
         return [f"healthy: {name} (skill): SKILL.md parses"], True
+    app = (read_cache().get("apps") or {}).get(name)
+    if isinstance(app, dict):
+        return _app_health(name, app)
     if exe := shutil.which(name):
         for flag in ("--version", "--help"):
             r = _run([exe, flag], HEALTH_SECS)
