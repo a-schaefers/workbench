@@ -2,9 +2,10 @@
 // splash on a device's first load, a "don't show this again", and Settings to bring it back).
 // e2e_chat.mts calls check(page, ctx) once per device; every other page there opens as a device
 // that has seen the tour (its contexts' init script), so these open their own, untoured
-// (ctx.untoured): a first load, Next, Back and the dots, the ring on the element each slide
-// explains and the card beside it at the run's size (1280×800, or the phone's), Esc that keeps
-// it gone, and This device's checkbox and button.
+// (ctx.untoured): a first load, Next, Back and the dots, the focus kept in the card, the ring on
+// the element each slide explains and the card beside it at the run's size (1280×800, or the
+// phone's), Done and Esc that keep it gone, a refused key's prompt never covered, and This
+// device's checkbox and button.
 
 const SLIDES = 7
 // what each slide points at: none for the first and last, the header's status, then the tabs
@@ -21,11 +22,18 @@ export async function check(_page: any, ctx: E2eCtx) {
     back: !(document.querySelector('.tour-back') as HTMLElement).hidden, next: document.querySelector('.tour-next')!.textContent,
     focusIn: !!document.activeElement && !!document.activeElement.closest('.tour-card'),
   }))
-  const opened = async (opts?: object) => {
+  const opened = async (opts?: object, key = token) => {
     const c = await ctx.untoured(opts)
     const p = await c.newPage()
-    await p.goto(base + '#token=' + token, { waitUntil: 'load' })
+    await p.goto(base + '#token=' + key, { waitUntil: 'load' })
     return { c, p }
+  }
+  // a reload that leaves it gone: the page's first state come, then a while for a tour that would show
+  const staysGone = async (p: any, why: string) => {
+    await p.reload({ waitUntil: 'load' })
+    await until(async () => (await p.textContent('#presence-text')) !== 'connecting…')
+    await sleep(500)
+    if (await shown(p)) throw new Error(why)
   }
 
   await check('a first load shows the tour, focused in its card; Next, Back, the arrows and the dots step through it', async () => {
@@ -53,6 +61,14 @@ export async function check(_page: any, ctx: E2eCtx) {
       // the page behind is out of reach: Tab goes round the card's buttons
       for (let i = 0; i < 4; i++) await p.keyboard.press('Tab')
       if (!(await slide(p)).focusIn) throw new Error('Tab left the card')
+      // a focused Skip hidden by the arrows on the last slide hands the focus to Done: Chromium dropped
+      // it to the body, where Enter did nothing (review, 2026-12-02)
+      await p.focus('.tour-skip')
+      for (let i = 1; i < SLIDES; i++) await p.keyboard.press('ArrowRight')
+      s = await slide(p)
+      if (s.next !== 'Done' || !s.focusIn) throw new Error('the last slide from a focused Skip: ' + JSON.stringify(s))
+      await p.keyboard.press('Enter')
+      await until(async () => !(await shown(p)))
     } finally { await c.close() }
   })
 
@@ -89,6 +105,9 @@ export async function check(_page: any, ctx: E2eCtx) {
       if ((await slide(p)).next !== 'Done') throw new Error('the last button: ' + (await slide(p)).next)
       await p.click('.tour-next')
       await until(async () => !(await shown(p)))
+      // Done keeps it gone, as Esc does
+      if (await p.evaluate(() => localStorage.getItem('wb-tour-seen')) !== 'true') throw new Error('Done: not kept as seen')
+      await staysGone(p, 'it came back after Done and a reload')
     } finally { await c.close() }
   })
 
@@ -100,10 +119,7 @@ export async function check(_page: any, ctx: E2eCtx) {
       await until(async () => !(await shown(p)))
       if (await p.evaluate(() => !!document.activeElement && !!document.activeElement.closest('.tour-card'))) throw new Error('the focus stayed in the card')
       if (await p.evaluate(() => localStorage.getItem('wb-tour-seen')) !== 'true') throw new Error('not kept as seen')
-      await p.reload({ waitUntil: 'load' })
-      await until(async () => (await p.textContent('#presence-text')) !== 'connecting…')
-      await sleep(500)  // a claim that it does not come back
-      if (await shown(p)) throw new Error('it came back after a reload')
+      await staysGone(p, 'it came back after a reload')
       // the page works again: a tab goes where it's told, nothing left inert
       await p.click('#tabbar .tab[data-view="stats"]')
       await until(() => p.evaluate(() => document.body.dataset.view === 'stats'))
@@ -127,10 +143,7 @@ export async function check(_page: any, ctx: E2eCtx) {
         await until(async () => !(await shown(p)))
       }
       await p.uncheck('#tour-always')
-      await p.reload({ waitUntil: 'load' })
-      await until(async () => (await p.textContent('#presence-text')) !== 'connecting…')
-      await sleep(500)  // a claim that it does not come back
-      if (await shown(p)) throw new Error('shown with the box unchecked')
+      await staysGone(p, 'shown with the box unchecked')
       await p.click('#tabbar .tab[data-view="settings"]')
       await until(() => p.evaluate(() => document.body.dataset.view === 'settings'))
       await p.click('#tour-now')
@@ -139,6 +152,19 @@ export async function check(_page: any, ctx: E2eCtx) {
       await p.keyboard.press('Escape')
       await until(async () => !(await shown(p)))
       if (await p.evaluate(() => document.activeElement && document.activeElement.id) !== 'tour-now') throw new Error('the focus didn\'t come back to the button')
+    } finally { await c.close() }
+  })
+
+  await check('a refused key\'s prompt comes first: the tour shows once a key is taken', async () => {
+    // it opened over "This page needs its key" for a stale link, before the 401 (review, 2026-12-02)
+    const { c, p } = await opened({}, 'x'.repeat(32))
+    try {
+      await until(() => p.evaluate(() => !!document.querySelector('.keyless')))
+      await sleep(800)
+      if (await shown(p)) throw new Error('over the key prompt')
+      await p.fill('.keyless input', base + '#token=' + token)
+      await p.locator('.keyless input').blur()          // its change event takes the key
+      await until(() => shown(p))
     } finally { await c.close() }
   })
 }

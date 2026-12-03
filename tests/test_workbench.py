@@ -31770,6 +31770,7 @@ class WebChat(Base):
                            ("/stats.js", "text/javascript"), ("/stats.css", "text/css"),
                            ("/settings.js", "text/javascript"), ("/settings.css", "text/css"),
                            ("/studio.js", "text/javascript"), ("/studio.css", "text/css"),
+                           ("/tour.js", "text/javascript"),
                            ("/icon.svg", "image/svg+xml"), ("/manifest.webmanifest", "application/manifest+json")):
             import http.client
             c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

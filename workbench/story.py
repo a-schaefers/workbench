@@ -156,8 +156,8 @@ TEXTS: dict[str, str] = {
                  "too, on your phone as well.",
     "tour.stats": "What's running right now, and what was spent: API dollars, graphics card energy and "
                   "{orchestrator}'s tokens.",
-    "tour.studio": "Pictures, sound, video and 3D. Here you'll find How you work (kept up to date by {orchestrator} "
-                   "as it learns you), the tools it can use, and what it always asks you first.",
+    "tour.studio": "Pictures, sound, video and 3D. Here you'll find notes on how you like your work done (kept up to "
+                   "date by {orchestrator} as it learns you), the tools it can use, and what it always asks you first.",
     "tour.settings": "Choose which models do the work for each role (on your graphics card or by API), the daily "
                      "spending cap, and the rest. What you set here is what {orchestrator} follows. Each row says "
                      "what it does.",

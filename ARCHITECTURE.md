@@ -8127,8 +8127,8 @@ a refusal, `WB.toast(text, {error: true})`, `.toast.error`, `max(12 s, 90 ms a c
 the ends, nothing picked; the task sheet's tabs show the one it lands on), `ask(text)` (the Chat view, shown at once rather than at `hashchange`, a focus
 given to a hidden box going nowhere, with its box filled with `text` and focused, sent by the user, never by the
 call: Settings' and Studio's Ask links), `on('state' | 'view', fn)` (each snapshot applied; each switch, its name),
-`driver()` (the story's driver now, `claude-code`, `opencode` or `any`: the tour, loaded after a first state may have
-come, names it at once),
+`driver()` (the story's driver now, `claude-code`, `opencode` or `any`, null before the server's first state: the
+tour, loaded after a first state may have come, names it at once and else waits for one),
 `current()`. Beside it, a window event: `wb:open-task` with `detail: {task}` (#1339; `types.d.ts`'s
 `WindowEventMap`) shows the Chat view with the task sheet open on that task (`openTask`, as a tap on the
 strip and its row; focus on `#ts-back`), which Stats' Running rows dispatch. Each view's files are its own,
@@ -8762,12 +8762,14 @@ keys move, Tab goes round the card's buttons, the rest of the page is `inert` wh
 goes back where it was (else nowhere) after.
 - **Not interactive, it points** ("if you look over here"): a slide with an element (`SLIDES[].at`: the
   header's `#presence` for the terminal's, `#tabbar .tab[data-view=…]` for the views', the rail on a desktop
-  and the bar on a phone) gets a ring around it (`.tour-ring`, `PAD` 4 px, kept 2 px inside the window,
-  its own 9999 px shadow the dim, so the element shows through), and the card beside it, `GAP` 12 px off,
-  never over it: right of the rail, below the header, above the bar, else the side with room (`place`, on
-  every resize and state). The first and last slides have none: the card centred over a plain dim. It never
+  and the bar on a phone) gets a ring around it (`.tour-ring`, `PAD` 6 px, kept 2 px inside the window,
+  its accent an inset shadow so an edge never cuts it, its own 9999 px shadow the dim, so the element shows
+  through), and the card beside it, `GAP` 12 px off and `EDGE` 16 px from the window's edge, never over it:
+  right of the rail, below the header, above the bar, else the side with room, and on a desktop never over
+  the rail (`place`, on every resize and state). The first and last slides have none: the card centred over a plain dim. It never
   switches the view.
-- **When it shows**: on a keyed page's load (the keyless one asks for its key first) when `wb-tour-seen`
+- **When it shows**: on the server's first state, so after a key it took (a missing or refused key's prompt
+  comes first; a key pasted there shows it once taken), when `wb-tour-seen`
   isn't set, or always with `wb-tour-always`; ending it (Done, Skip, Esc) sets `wb-tour-seen`. Both are
   localStorage `'true'`, read and written in try/catch: a storage that throws shows it once per load.
   Settings' This device has the checkbox, `Show the tour each time this page opens` (`#tour-always`), and
@@ -12353,9 +12355,10 @@ card's hint saying Claude keeps How you work and tells each change, Claude's own
 work (+1 −0 lines).` (`−1` when the last line had no newline) with `Changed by Claude` on the card, and Settings' pointer
 and Recent changes' `off → $N a request` for the paid limit's first set; the home's `WB_STUDIO` its own), and the
 tour's, `e2e_tour.mts` (*The tour*: in its own contexts, `untoured`, as every other context `e2e_chat.mts` opens
-has `wb-tour-seen` set by an init script: a first load shows it, Next, Back, the arrows and the dots, the ring on
-each slide's element and the card beside it at the run's size, under reduced motion, Esc keeping it gone after
-a reload, This device's checkbox and Show the tour now; the check where storage throws ends it with Esc first).
+has `wb-tour-seen` set by an init script: a first load shows it, Next, Back, the arrows and the dots, the focus kept in the card when the arrows hide a
+focused Skip, the ring on each slide's element and the card beside it at the run's size, under reduced motion,
+Done and Esc keeping it gone after a reload, a refused key's prompt never covered (the tour once a pasted key is
+taken), This device's checkbox and Show the tour now; the check where storage throws ends it with Esc first).
 The five are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
 their types stripped; `tests/tsconfig.json` checks them strict, against `@types/node`, lib dom (the code
 `page.evaluate` runs) and `tests/e2e_page.d.ts` (what a check leaves on the page's `window` and `document`,

@@ -38,9 +38,9 @@
         { title: 'Settings', key: 'tour.settings', at: tab('settings') },
         { title: "You're all set", key: 'tour.done' },
     ];
-    const PAD = 4; // the ring's room around its element
+    const PAD = 6; // the ring's room around its element (its accent drawn inside it: kept on screen at an edge)
     const GAP = 12; // between the ring and the card
-    const EDGE = 12; // the card's least distance from the window's edge
+    const EDGE = 16; // the card's least distance from the window's edge: the page's gutter, as its CSS width assumes
     const el = (tag, cls, text) => {
         const e = document.createElement(tag);
         if (cls)
@@ -121,7 +121,7 @@
     });
     // the slide's words for the driver now, its backticks as code (as app.ts's storyInto draws them)
     function words() {
-        const said = storyText(SLIDES[at].key, WB.driver());
+        const said = storyText(SLIDES[at].key, WB.driver() || 'any');
         text.replaceChildren(...said.split('`').map((part, i) => i % 2 ? el('code', '', part) : document.createTextNode(part)));
     }
     function go(i) {
@@ -133,11 +133,13 @@
         title.textContent = s.title;
         words();
         dots.querySelectorAll('i').forEach((d, n) => d.classList.toggle('on', n === i));
-        const focusedBack = document.activeElement === back;
+        const had = document.activeElement;
         back.hidden = i === 0;
         skip.hidden = i === SLIDES.length - 1; // the last slide's Done says the same
         next.textContent = i === SLIDES.length - 1 ? 'Done' : 'Next';
-        if (focusedBack && back.hidden)
+        // a focused button hidden here hands the focus to Next: Chromium dropped it to the body when the
+        // arrows reached the last slide from a focused Skip, out of the dialog (review, 2026-12-02)
+        if ((had === back || had === skip) && had.hidden)
             next.focus();
         place();
     }
@@ -152,6 +154,10 @@
         const r = target ? target.getBoundingClientRect() : null;
         const cw = card.offsetWidth, ch = card.offsetHeight;
         const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+        // the desktop's rail (the tab bar standing upright) is the next slides' subject: the card stays
+        // right of it, as the header's slide had it over the rail's labels (review, 2026-12-02)
+        const tb = document.getElementById('tabbar')?.getBoundingClientRect();
+        const lo = tb && tb.height > tb.width ? Math.max(EDGE, tb.right + GAP) : EDGE;
         if (!r || !r.width || !r.height) { // the first and last slides, or an element not shown
             ring.hidden = true;
             dim.hidden = false;
@@ -166,7 +172,7 @@
         dim.hidden = true;
         Object.assign(ring.style, { left: `${box.left}px`, top: `${box.top}px`,
             width: `${box.right - box.left}px`, height: `${box.bottom - box.top}px` });
-        const midX = clamp((box.left + box.right) / 2 - cw / 2, EDGE, vw - cw - EDGE);
+        const midX = clamp((box.left + box.right) / 2 - cw / 2, lo, vw - cw - EDGE);
         const midY = clamp((box.top + box.bottom) / 2 - ch / 2, EDGE, vh - ch - EDGE);
         const sides = {
             right: [box.right + GAP, midY, box.right + GAP + cw <= vw - EDGE],
@@ -183,15 +189,25 @@
         if (!side)
             side = vh - box.bottom > box.top ? 'below' : 'above'; // a window too small: the roomier way
         const [x, y] = sides[side];
-        card.style.left = `${Math.round(clamp(x, EDGE, vw - cw - EDGE))}px`;
+        card.style.left = `${Math.round(clamp(x, lo, vw - cw - EDGE))}px`;
         card.style.top = `${Math.round(clamp(y, EDGE, vh - ch - EDGE))}px`;
         card.dataset.side = side;
     }
     addEventListener('resize', () => place());
-    WB.on('state', () => { if (root && !root.hidden) {
-        words();
-        place();
-    } });
+    // shown on the first state the server sends (a key it took), at once if one came before this
+    // script: at load it opened over the key prompt of a stale or mistyped link, before the 401 (review,
+    // 2026-12-02); a key pasted there shows it once that key is taken
+    let due = false;
+    WB.on('state', () => {
+        if (due) {
+            due = false;
+            open();
+        }
+        else if (root && !root.hidden) {
+            words();
+            place();
+        }
+    });
     function open() {
         if (!root)
             build();
@@ -229,7 +245,10 @@
         always.addEventListener('change', () => { alwaysOn = always.checked; save(ALWAYS, alwaysOn); });
     }
     document.getElementById('tour-now')?.addEventListener('click', () => open());
-    // a keyed page only: the keyless one asks for its key first, and the tour waits for the next load
-    if (WB.token() && (alwaysOn || !load(SEEN)))
-        open();
+    if (alwaysOn || !load(SEEN)) {
+        if (WB.driver() !== null)
+            open();
+        else
+            due = true;
+    }
 })();
