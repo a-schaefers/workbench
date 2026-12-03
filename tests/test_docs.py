@@ -413,7 +413,10 @@ class DocsMatchTheCode(unittest.TestCase):
         # an MCP server is offered (local fix first, then the pull request); a derived skill whose
         # upstream moved is fixed locally without asking (the owner: "regardless we fix it auto per
         # upstream"), then the pull request offered. Every send goes through wb upstream post,
-        # whose flags and drift command PR 1 added: a rename there fails here.
+        # whose flags and drift command PR 1 added: a rename there fails here, read from the
+        # parser (the global flag check can't: `--dir` is `wb patch init`'s too), and drift's
+        # diff line from _said's own output. Its review (2026-12-02): an issue without --repo
+        # lands on workbench's tracker, and a sha bumped past changes the job skipped hides them.
         skill = " ".join((ROOT / "skill/workbench/SKILL.md").read_text().split())
         ours = skill[skill.index("## When a skill or tool you use has a bug"):skill.index("## Report to the user")]
         patching = " ".join((ROOT / "skill/workbench/reference/patching.md").read_text().split())
@@ -423,7 +426,12 @@ class DocsMatchTheCode(unittest.TestCase):
                 self.assertIn(repo, text)
             self.assertIn('"want me to fix it locally?"', text)
             self.assertIn("wb upstream drift <its folder>", text)
-        self.assertIn("`wb upstream post pr|issue`, when Posting to GitHub says: never gh, git push", ours)
+        self.assertIn("`wb upstream post issue --repo <owner/name> …` (without `--repo` an issue goes to "
+                      "workbench's tracker), when Posting to GitHub says: never gh, git push", ours)
+        self.assertIn("`wb upstream post pr --dir <clone> …`", ours)
+        self.assertIn("Bump a file's `upstream:` sha only once every change in that diff bearing on the file "
+                      "is followed, not just this job's part", ours)
+        self.assertIn("only once every change in the diff that bears on that file is followed", other)
         self.assertIn("fix the local copy without asking", ours)
         self.assertIn("fix the local copy now, without asking", other)
         self.assertIn("then offer the PR (step 5) to the skill's own repo", other)
@@ -431,9 +439,21 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertIn("`wb upstream track <clone>`", other)
         self.assertIn("`git -C <clone> format-patch -1 <commit> -o ~/Downloads`", other)
         self.assertIn("8. **Issue only**", other)
+        # what the texts run: `wb upstream`'s own actions and options, not wb's at large
+        sub = next(a for a in wb_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        up = sub.choices["upstream"]
+        actions = next(a.choices for a in up._actions if a.dest == "action")
+        self.assertLessEqual({"track", "drift", "post"}, set(actions))
+        options = {o for a in up._actions for o in a.option_strings}
+        self.assertLessEqual({"--dir", "--branch", "--repo", "--title", "--body-file", "--draft"}, options)
+        for text in (ours, other):
+            for span in re.findall(r"`wb upstream ([a-z]+)([^`]*)`", text):
+                self.assertIn(span[0], actions, span)
+                self.assertLessEqual(set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", span[1])), options, span)
         # the shapes the steps lean on: drift's diff line and the 40-hex sha the parser takes
         from workbench import upstream
-        self.assertIn("diff: gh api repos/", (ROOT / "workbench/upstream.py").read_text())
+        said = upstream._said("o/r", "a" * 40, "p/", {"commits": 1, "head": "b" * 40, "date": "d", "subject": "s"})
+        self.assertIn(f"diff: gh api repos/o/r/compare/{'a' * 12}...{'b' * 12}", said)
         self.assertIn("[0-9a-f]{40}", upstream._SOURCE.pattern)
 
     def test_every_web_chat_api_path_is_in_the_api_reference(self):

@@ -156,9 +156,13 @@ on a tool says so in a question. Two triggers, two levels of asking:
   `gh api repos/<owner>/<repo>/compare/<a>...<b> --jq '.files[] | select(.filename | startswith("<path>")) | .filename, .patch'`.
   If it changes what the skill has you do for this job (a renamed flag, a new step, a recipe
   upstream fixed), fix the local copy now, without asking: a derived skill follows its upstream.
-  A small, focused edit in the skill's own words, never upstream's text pasted in. In each file
-  you edit, bump the `upstream:` sha to the head the diff names, all 40 hex digits:
-  `gh api repos/<owner>/<repo>/commits/<b> --jq .sha`. Commit on `local` (steps 1–3), tell the
+  A small, focused edit in the skill's own words, never upstream's text pasted in. Bump a file's
+  `upstream:` sha to the head the diff names, all 40 hex digits
+  (`gh api repos/<owner>/<repo>/commits/<b> --jq .sha`), only once every change in the diff that
+  bears on that file is followed (or judged to matter to nothing the file covers), not just this
+  job's part: a bump marks the whole path followed, and drift then says `up to date`, so a change
+  skipped for this job would never come back for the one it does affect. Until then leave its sha
+  and tell the user what's still pending. Commit on `local` (steps 1–3), tell the
   user in one line what changed upstream and what you changed, then offer the PR (step 5) to the
   skill's own repo (github.com/a-schaefers/artcraft-skills-lite for the lite set), never the repo
   it follows. A change that doesn't touch the job: leave the file as it is. An `app:` line older

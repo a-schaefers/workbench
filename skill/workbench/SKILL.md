@@ -812,11 +812,15 @@ github.com/a-schaefers/artcraft-skills-lite and github.com/midasmatterhorn/artcr
   set) gets `wb upstream drift <its folder>` before you rely on it for a job, once a day at most
   (its cache makes a repeat free; `not checked` never stops the job). A path changed: read the
   diff it names, and if it changes what you'd do, fix the local copy without asking (a derived
-  skill follows its upstream), bump the `upstream:` sha in the file you edited, commit on `local`,
-  put it in use, tell the user in one line, then offer the PR to the skill's own repo.
+  skill follows its upstream), commit on `local`, put it in use, tell the user in one line, then
+  offer the PR to the skill's own repo. Bump a file's `upstream:` sha only once every change in
+  that diff bearing on the file is followed, not just this job's part (a bump marks the whole path
+  followed); else leave it and say what's still pending.
 
-A send goes only through `wb upstream post pr|issue`, when Posting to GitHub says: never gh, git
-push, a GitHub MCP tool or a script. Read `reference/patching.md`, *Other repos*, first.
+A send goes only through `wb upstream post pr --dir <clone> …` or
+`wb upstream post issue --repo <owner/name> …` (without `--repo` an issue goes to workbench's
+tracker), when Posting to GitHub says: never gh, git push, a GitHub MCP tool or a script. Read
+`reference/patching.md`, *Other repos*, first.
 
 ## Report to the user
 Short and honest: what was built, on which model (GPU, or API and its provider), the role and
