@@ -30,7 +30,8 @@ import { beforeWake } from './upkeep.ts'
 export const SCAN_MS = 15_000          // the timer's look: held notices, the rewake net, the jobs
 export const EARS_RETRY_MS = 2_000     // wb events respawned this long after it ends, doubling to a minute
 export const RUN_MS = 15_000           // a wb call's limit (ack, chat away)
-export const JOB_MS = 120_000          // a background job's (jobs.ts): the mod's runWb, as `wb update --check` fetches
+export const CLAIM_MS = 60_000         // a fire's task wb adopt refused is asked about again after this (#1699)
+export const JOB_MS = 120_000         // a background job's (jobs.ts): the mod's runWb, as `wb update --check` fetches
 export const NOTIFY_TAIL = 1 << 20     // the mod's: far more than an hour of notices
 export const SOURCE = 'workbench.notice' // our synthetic messages' metadata `source`
 // The kinds a desktop notification goes with too, and their toasts' look. Keyed by the kinds' bare
@@ -228,6 +229,7 @@ export class NoticeLane {
   readonly heldAsks = new Set<string>()         // a question a busy turn refused (#542)
   readonly dropped = new Map<string, number>()  // task → when its wake failed (ms): a minute before the net
   readonly rewoken = new Set<string>()          // `${task}:${updatedAt}`: one re-wake each
+  readonly fireRefused = new Map<string, number>() // task → when wb adopt last refused a fire's (ms)
   readonly noticed = new Map<string, number>()  // task → its newest notice's ts this load
   readonly roots = new Map<string, string>()
   readonly delegated = new Set<string>()        // tasks this server owned in this load
@@ -274,10 +276,44 @@ export class NoticeLane {
     const tool = spec.driver && typeof spec.driver === 'object' ? String(spec.driver.tool ?? '') : ''
     if (!sid) return this.nearest(spec)
     if (tool !== 'opencode') return ''
+    const fire = await this.fireOwner(spec)
+    if (fire !== undefined) return fire
     const root = await this.root(sid)
     const mine = owns({ session: sid, ids: [root ? sid : '-'], driver: tool, host: 'opencode', gone: false,
       cwd: '', repo: '', subdir: '', here: '', home: '', fold: false }).mine
     return mine && root ? root : ''
+  }
+
+  // A scheduled fire's task (task.json `driver.headless`, cli._headless_fire) once the fire's
+  // process has exited: the session shown here near it (`nearest`) takes it with `wb adopt`, which
+  // judges the fire gone as wb does (cli._owner_gone: its start, its machine) and makes the task
+  // that session's for good, the pane's too; '' while no session here takes it. undefined: not a
+  // fire's, or the fire lives (a pid it can't tell lives too), so its session is the owner. The
+  // fire's session sits in the same store, so a fire's notice went to it as the owner, an unwatched
+  // turn in a dead run's session, acked, and the morning's session was never woken (#1699's
+  // review, 2026-12-03), as Claude Code's mod claims a headless Claude fire's by its pid.
+  async fireOwner(spec: TaskFile): Promise<string | undefined> {
+    const d = spec.driver && typeof spec.driver === 'object' && spec.driver.tool === 'opencode' ? spec.driver : null
+    const fire = d?.headless && typeof d.headless === 'object' ? d.headless as Row : null
+    const pid = Number(fire?.pid)
+    if (!fire || !Number.isInteger(pid) || pid <= 1 || this.deps.alive(pid)) return undefined
+    const name = String(spec.name ?? '')
+    if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(name)) return ''
+    if (this.deps.now() - (this.fireRefused.get(name) ?? -Infinity) < CLAIM_MS) return ''
+    const near = await this.nearest(spec)
+    if (!near) return ''
+    if ((await this.deps.run(['adopt', name], near)).code === 0) return near
+    this.fireRefused.set(name, this.deps.now()) // wb's no (another machine's fire, a recycled pid): later
+    return ''
+  }
+
+  // Every open fire's task a session here takes once the fire has ended, a running one too, so the
+  // pane shows the night's work before its first notice (fireOwner); the list then says its owner
+  async claimFires(list: ReturnType<NoticeLane['tasks']>) {
+    for (const t of list) {
+      if (!(await this.fireOwner(t.spec))) continue
+      t.spec = json<TaskFile>(this.deps.read(this.path('tasks', t.name, 'task.json')))
+    }
   }
 
   // A task or run that records no session: the root session the user last typed in here, else
@@ -355,6 +391,7 @@ export class NoticeLane {
       const now = this.deps.now()
       await this.deliver(now)
       const list = this.tasks(now)
+      await this.claimFires(list)
       await this.rewake(now, list)
       await this.jobs.tick(now, list)
     } finally {

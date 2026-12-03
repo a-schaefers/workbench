@@ -43805,10 +43805,11 @@ class OpenCodeDriver(Base):
         self.assertEqual((spec["session"], spec["driver"]["tool"]), ("ses_new", "opencode"))
         self.assertFalse({"claude_pid", "claude_start", "claude_machine"} & set(spec))
 
-    def test_a_scheduled_fires_opencode_tasks_pass_to_the_next_opencode_session_once_the_fire_ends(self):
+    def test_a_scheduled_fires_opencode_tasks_are_wbs_for_the_next_opencode_session_to_claim_once_the_fire_ends(self):
         # #1699, 2026-12-03: a beat lists every session of its store, the fire's too, so the
         # session of `opencode run --standalone` was never gone and the morning's OpenCode session
-        # in the repo never owned, nor was woken for, the night's tasks. The fire's exit says so
+        # in the repo never owned the night's tasks. The fire's exit says so. wb's side: its scope
+        # and wb adopt; the plugin's wake goes through that adopt (notices.test.ts, fireOwner)
         from workbench import models, schedule
         fire = subprocess.Popen(["sleep", "60"]); self.addCleanup(fire.wait); self.addCleanup(fire.kill)
         schedule.sched_dir("night").mkdir(parents=True)
@@ -43835,6 +43836,30 @@ class OpenCodeDriver(Base):
         self.assertEqual(self.wb("adopt", "t-day")[0], 1)              # a live owner's, never taken
         self.assertEqual(self.wb("adopt", "t-night"), (0, "adopted t-night\n", ""))
         self.assertNotIn("headless", store.Task("t-night").spec["driver"])  # ses_morning's now, for good
+
+    def test_a_wb_under_a_fires_shell_finds_the_fires_process_among_its_real_ancestors(self):
+        # #1699's review, 2026-12-03: the claim rests on the fire's pid among a wb start's
+        # ancestors (store._lineage), the fire's python, then its opencode run, its shell, then wb
+        fire = Path(self.tmp.name) / "fire.py"
+        fire.write_text(textwrap.dedent(f"""
+            import os, subprocess, sys
+            sys.path.insert(0, {str(ROOT)!r})
+            from workbench import schedule, store
+            schedule.sched_dir("night").mkdir(parents=True, exist_ok=True)
+            store.write_json(schedule.sched_dir("night") / "fire.json", {{"pid": os.getpid(), "batch": "night-x"}})
+            wb = "import json, sys; sys.path.insert(0, %r); from workbench import cli; print(json.dumps(cli._headless_fire()))"
+            print(os.getpid())
+            sys.stdout.flush()
+            subprocess.run(["sh", "-c", ': ; "$0" -c "$1"; :', sys.executable, wb % {str(ROOT)!r}])
+            """))
+        env = {**os.environ, "WB_SCHEDULE": "night"}
+        pid, got = subprocess.run([sys.executable, str(fire)], env=env, capture_output=True, text=True,
+                                  timeout=60, check=True).stdout.split("\n", 1)
+        self.assertEqual(json.loads(got)["headless"]["pid"], int(pid))
+        env.pop("WB_SCHEDULE")
+        _, got = subprocess.run([sys.executable, str(fire)], env=env, capture_output=True, text=True,
+                                timeout=60, check=True).stdout.split("\n", 1)
+        self.assertEqual(json.loads(got), {})                          # a wb outside a fire
 
     def test_the_claude_code_mods_adopt_of_an_opencode_task_waits_until_its_session_is_gone(self):
         self.opencode_task("t-x", "ses_old")

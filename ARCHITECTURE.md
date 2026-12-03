@@ -1297,9 +1297,13 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   repo never owned, nor was woken for, the night's tasks (#1699): a `wb start` under `WB_SCHEDULE` whose
   ancestors include the fire's process (fire.json `pid`, `store._lineage`) records it in task.json
   `driver.headless` (`cli._headless_fire`), and once that process has exited (`cli._gone`) the task's
-  owner is gone (`cli._owner_gone`), so the directory rule hands it to an OpenCode session there, as
-  Claude Code's takes a headless Claude fire's by its pid. A live interactive owner's tasks have no
-  `headless` and stay its own; `wb adopt` drops the key.
+  owner is gone (`cli._owner_gone`), so the directory rule hands it to an OpenCode session there (wb's
+  scope, `wb wait`, `wb adopt`), as Claude Code's takes a headless Claude fire's by its pid. The
+  plugin's wakes and pane go by the session task.json records, which the fire's left in the same store,
+  so its notices went there, an unwatched turn in a dead run's session, acked (#1699's review): its lane
+  has the session a TUI shows near the task claim it with `wb adopt` once the fire's pid is gone
+  (`NoticeLane.fireOwner`, each look's `claimFires`, a running task too: *Notices on OpenCode*). A
+  live interactive owner's tasks have no `headless` and stay its own; `wb adopt` drops the key.
 - **A flow, with no driver** (`wb schedule add <name> --flow <flow> [--param K=V…] [--budget-usd N]`, #1295):
   each fire, under the same lock and after `spend_skip` on the roles its stages and their escalations run on
   (`runs.flow_roles`: every role on API, one the flow never used without its key or at the cap, skipped a GPU-only
@@ -10688,7 +10692,13 @@ record: the plugin reads `notify.jsonl` (its last `NOTIFY_TAIL` 1 MiB), each tas
   reports to its driver) when its `driver.tool` is `opencode` and this server's store holds the
   session (`session.get`), judged by `owns`; another server's or Claude Code's task is left alone,
   unacked and untoasted (its own host, or `wb wait`, delivers it), and a recorded session gone stays
-  `wb adopt`'s to move. A task (or run) that records no session (a scheduled flow's run, a `wb
+  `wb adopt`'s to move. But a scheduled fire's task (task.json `driver.headless`, #1699), whose
+  session sits in this store though nobody drives it, once the fire's pid is no longer alive
+  (`deps.alive`): `fireOwner` gives it to the session `nearest` finds near it, through `wb adopt
+  <task>` as that session (wb judges the fire gone, its start and machine too, and the task is that
+  session's for good, its pane's too); refused, it is asked again after `CLAIM_MS` 60 s, and until a
+  session takes it, it goes to none. Each look's `claimFires` does the same for every open task, a
+  running one too (Claude Code's mod claims a gone process's tasks so, `claim`). A task (or run) that records no session (a scheduled flow's run, a `wb
   start` typed in a terminal) goes by directory (`nearest`, #1493: it went to none, so its done or
   checkpoint wake never came): the root session the user last typed in here, else those whose
   executions started here and a TUI has shown (`shownHere`, chat.ts's `shownAt`, true with no chat
