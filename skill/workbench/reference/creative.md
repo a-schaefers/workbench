@@ -77,7 +77,7 @@ By the shape of the work, not the tool:
 | **Many edits** in a git repo: steps or files in a loop, each checked (forty clips to 9:16, a slideshow, a batch of sprites) | an agent | `wb start`, the role by size as for code; it may run `ffmpeg`, `ffprobe` and `magick`. Hand it a library skill that fits; review its probes and a contact sheet as you review a diff |
 | **Many edits outside git** (a folder of photos or recordings) | you | run the loop yourself; never `git init` a media folder unasked |
 | **An app with a connection** (an MCP server) | you | drive it; if its connection needs the app open, ask the user to open it (or do it another way, a script render) |
-| **ArtCraft apps, Aseprite** | you | not in the agents' lane: a Flatpak can't write its runtime files there, and Aseprite loads the user's extensions (paid ones too). Use the lite command (`photocraft-lite …`) or the app's CLI |
+| **ArtCraft apps, Aseprite** | you | not in the agents' lane: a Flatpak can't write its runtime files there, and Aseprite loads the user's extensions (paid ones too). Use its lite command (`<app>-lite …`) or the app's CLI |
 | **Many checked edits through a connection** | an agent, only when commands.json `mcp` gives it that server | wb hands an agent only a server holding no credential; otherwise you |
 | **Judging** motion, timing, sound, taste | the user | you shortlist and say why |
 
@@ -235,16 +235,24 @@ for it, and consent for a real person's face or voice.
 
 ## Skills for the ArtCraft apps
 
-ArtCraft (getartcraft.com): open-source offline apps with a headless CLI each, one per Adobe-style
-job (PhotoCraft, FilmCraft, EffectCraft, LightCraft, SoundCraft, VectorCraft, DesignCraft); alpha:
-check every result.
+ArtCraft (getartcraft.com): open-source offline apps, each with a headless CLI, one per
+Adobe- or Office-style job: pictures, video, photos, motion graphics, 2D animation, sound and
+music, 3D textures and materials, vector art, page layout, UI design, PDFs, documents, slide
+decks, spreadsheets, CAD and file inspection. Alpha: check every result. Two skill sets, used
+together:
 
-- **github.com/a-schaefers/artcraft-skills-lite**: a few KB each, one command per app
-  (`photocraft-lite` first; its README lists the apps covered so far), tested recipes, checks a
-  model without vision can read. Linux and Flatpak. For small models, and the size the agents'
-  skill library takes (`reference/skills.md`: 8,000 bytes at most).
-- **github.com/midasmatterhorn/artcraft-skills**: thorough and evidence-backed, every app on every
-  platform, 45–60 KB each. For a large model; too big for the agents' library.
+- **github.com/a-schaefers/artcraft-skills-lite**: one `<app>-lite` command for each of the 17
+  Flatpak apps, a few KB each. The model writes short plan lines; the tool checks every line
+  against the app's own commands and parameters and reports all the mistakes at once, before
+  anything runs (the apps often ignore a misspelt parameter silently), and reads results back as
+  numbers (colours, levels, text, cell values, lengths), so a model without vision can check its
+  work. Linux and Flatpak. For doing the work, for small models, and the size the agents' skill
+  library takes (`reference/skills.md`: 8,000 bytes at most).
+- **github.com/midasmatterhorn/artcraft-skills**: everything each app can do, audited and cited,
+  every platform (macOS and Windows too, and apps the lite set lacks), 45–60 KB each. For
+  knowing: when the lite plan words don't cover a job, read the app's full skill to find the
+  right command, then run it as a raw `step` line through the lite tool, checked the same way.
+  Too big for the agents' library and for a small model's context.
 
 **Offer, never install unasked:** one line on what it would take (the lite repo's `install.sh`
 adds ArtCraft's signed Flatpak remote, the app and the skill, for the user alone, no sudo); go on

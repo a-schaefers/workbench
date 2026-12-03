@@ -6678,12 +6678,15 @@ connection needs the app open). Both are documentation: no code reads them, and 
   "save", a refusal kept as a `declined:` note. A job across sessions keeps `.workbench/job.md`, kept
   out of git through `.git/info/exclude`.
 
-The ArtCraft apps have two community skill collections, both named there:
-`a-schaefers/artcraft-skills-lite` (a few KB each, one command per app, tested recipes, checks a model
-without vision can read; Linux and Flatpak; small models, and the size the agents' library takes,
-*The skill library*) and `midasmatterhorn/artcraft-skills` (45–60 KB each, every app and platform;
-large models, too big for the library). Claude finds what is installed (`flatpak list`, `command -v`)
-and offers what's missing in one line (the lite repo's `install.sh`), never installing unasked
+The ArtCraft apps have two community skill collections, named there to be used together:
+`a-schaefers/artcraft-skills-lite` (one `<app>-lite` command for each of the 17 Flatpak apps, media,
+documents, PDFs, spreadsheets and CAD alike, a few KB each: plan lines checked against the app's own
+commands before anything runs, results read back as numbers a model without vision can check; Linux and
+Flatpak; for doing the work, small models, and the size the agents' library takes, *The skill library*)
+and `midasmatterhorn/artcraft-skills` (45–60 KB each, every app and platform, audited: for knowing, the
+command a job needs that the lite words don't cover, then run as a lite `step` line; too big for the
+library). Claude finds what is installed (`wb studio`'s look: desktop entries, a lite command named on
+the page) and offers what's missing in one line (the lite repo's `install.sh`), never installing unasked
 (*Images*: setup is optional).
 
 ## The studio
