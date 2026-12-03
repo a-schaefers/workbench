@@ -292,6 +292,80 @@ class PullRequestsToOtherRepos(Base):
         self.assertEqual([a[:2] for a in self.gh_argv()], [["pr", "create"]])
         self.assertIn("owner:fix-x", self.gh_argv()[0])
 
+    def test_a_collaborator_gets_a_branch_on_upstream_and_no_fork(self):
+        Path(os.environ["FAKE_GH_API"]).write_text(json.dumps(
+            {"repos/owner/skills": [0, json.dumps({"full_name": "owner/skills", "permissions": {"push": True}})]}))
+        out = self.post()                                            # "someone" may push to owner/skills
+        self.assertIn("pushed fix-x to owner/skills\n", out)
+        self.assertEqual(self.g(self.up, "rev-parse", "fix-x"), self.fix)
+        self.assertFalse(self.fork.exists())
+        self.assertEqual([a[:2] for a in self.gh_argv()], [["api", "repos/owner/skills"], ["pr", "create"]])
+        self.assertIn("owner:fix-x", self.gh_argv()[1])
+
+    def test_a_pull_request_never_moves_upstreams_own_branch_nor_comes_from_branch_local(self):
+        # the 2026-12-02 review: `--branch main` from the owner's clone fast-forwarded upstream's main
+        self.auth("owner")
+        self.g(self.up, "config", "receive.denyCurrentBranch", "updateInstead")  # it takes a push, as GitHub does
+        before = self.g(self.up, "rev-parse", "main")
+        self.g(self.clone, "merge", "-q", "--ff-only", "fix-x")
+        self.g(self.clone, "branch", "local", "fix-x")
+        (self.up / "other.txt").write_text("theirs\n")              # upstream has a branch of its own
+        self.g(self.up, "switch", "-q", "-c", "theirs")
+        self.g(self.up, "add", "other.txt")
+        self.g(self.up, "commit", "-qm", "Theirs")
+        self.g(self.up, "switch", "-q", "main")
+        self.g(self.clone, "fetch", "-q", "origin")
+        self.g(self.clone, "branch", "theirs", "fix-x")
+        for branch in ("main", "local", "theirs"):
+            with self.subTest(branch):
+                said = refused("upstream", "post", "pr", "--dir", str(self.clone), "--branch", branch,
+                               "--title", "Fix", "--body-file", str(self.body))
+                self.assertIn("nothing was posted", said)
+                self.assertIn("pr/<slug> from origin/main", said)
+        self.g(self.clone, "remote", "set-head", "origin", "-d")    # upstream's main not fetched: still its base
+        self.g(self.clone, "update-ref", "-d", "refs/remotes/origin/main")
+        self.assertIn("origin has a main of its own", refused(
+            "upstream", "post", "pr", "--dir", str(self.clone), "--branch", "main", "--title", "Fix",
+            "--body-file", str(self.body)))
+        self.assertEqual(upstream.items(), [])
+        with self.assertRaises(patches.PatchError) as e:            # a row queued some other way: refused at the send too
+            patches.open_pr(self.clone, "owner/skills", "main", "main", self.fix, "Fix", str(self.body))
+        self.assertIn("nothing was sent: origin has a main of its own", str(e.exception))
+        self.assertEqual(self.g(self.up, "rev-parse", "main"), before)
+        self.assertEqual(self.gh_argv(), [])
+
+    def test_a_change_to_github_workflows_is_refused_before_the_fork_even_with_upstreams_base_unfetched(self):
+        self.g(self.clone, "switch", "-q", "fix-x")
+        (self.clone / ".github/workflows").mkdir(parents=True)
+        self.commit(self.clone, ".github/workflows/ci.yml", "on: push\n", "Run the tests")
+        self.g(self.clone, "switch", "-q", "main")
+        first = self.g(self.clone, "rev-list", "--max-parents=0", "HEAD")
+        for fetched in (True, False):
+            with self.subTest(fetched=fetched):
+                if not fetched:                                      # only an older ref of upstream's is here
+                    self.g(self.clone, "remote", "set-head", "origin", "-d")
+                    self.g(self.clone, "update-ref", "-d", "refs/remotes/origin/main")
+                    self.g(self.clone, "update-ref", "refs/remotes/origin/old", first)
+                out = self.post()                                    # the user's terminal: sent at once, or not
+                self.assertIn("not sent", out)
+                self.assertIn("workflow scope", upstream.items()[-1]["error"])
+                run_wb("upstream", "drop")
+        self.assertEqual(self.gh_argv(), [])                         # no fork, no push, no pull request
+        self.assertFalse(self.fork.exists())
+
+    def test_an_unreadable_record_of_tracked_clones_is_never_written_over_nor_a_pull_request_sent_twice(self):
+        self.auth("owner")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.post()                                              # tracked, and queued
+        upstream.repos_path().write_text("{not json")
+        self.assertIn("is unreadable", refused("upstream", "track", str(self.clone)))
+        self.assertEqual(upstream.repos_path().read_text(), "{not json")
+        out = run_wb("upstream", "send")
+        self.assertIn("sent, but not recorded on the clone", out)
+        self.assertEqual(upstream.items(), [])                       # gone from the outbox: never sent again
+        self.assertEqual(upstream.repos_path().read_text(), "{not json")
+        self.assertEqual([a[:2] for a in self.gh_argv()], [["pr", "create"]])
+
     def test_a_remote_off_github_is_refused_with_the_format_patch_way(self):
         self.g(self.clone, "remote", "set-url", "origin", "https://projects.example.org/x/skills.git")
         said = refused("upstream", "track", str(self.clone))
@@ -438,6 +512,13 @@ class UpstreamDrift(Base):
         late = "\n" * 15 + f"# upstream: owner/skills@{SHA} cut/\n"     # line 16 of a file without frontmatter
         self.assertEqual(upstream.declared(late), ([], []))
         self.assertEqual(upstream.declared(f"# upstream: owner/skills@{SHA[:12]} cut/\n"), ([], []))  # a full sha only
+
+    def test_an_app_line_counts_only_beside_an_upstream_source(self):
+        # the 2026-12-02 review: any file's own `app:` line was reported as an app to compare
+        self.assertEqual(upstream.declared("app: my-service\nport: 8080\n"), ([], []))
+        self.assertEqual(upstream.declared("---\napp: my-service\n---\n"), ([], []))
+        listed = f"# upstream: owner/skills@{SHA} cut/\n# app:\n#  - not an app\n"
+        self.assertEqual(upstream.declared(listed), ([("owner/skills", SHA, "cut/")], []))
 
     def test_a_skill_folder_checks_each_distinct_source_once(self):
         with self.api:

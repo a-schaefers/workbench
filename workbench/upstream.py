@@ -301,10 +301,20 @@ def tracked() -> dict[str, dict]:
 
 @contextmanager
 def _repos():
-    """upstream-repos.json's clones to change, under its lock, written back atomically."""
+    """upstream-repos.json's clones to change, under its lock, written back atomically. A file
+    that is there but unreadable is refused, never written over: read as none, the next track
+    lost every clone and its sent pull requests (the 2026-12-02 review; routes.json's rule)."""
     with store.locked(repos_path().with_name("upstream-repos.lock")):
-        doc = store.read_json(repos_path(), {})
-        doc = doc if isinstance(doc, dict) else {}
+        try:
+            doc = json.loads(repos_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            doc = {}
+        except (OSError, ValueError) as e:
+            raise UpstreamError(f"{_shown(repos_path())} is unreadable ({type(e).__name__}), so it was left as it "
+                                "is: the user fixes or removes it") from None
+        if not isinstance(doc, dict):
+            raise UpstreamError(f"{_shown(repos_path())} isn't a JSON object, so it was left as it is: the user "
+                                "fixes or removes it")
         if not isinstance(doc.get("repos"), dict):
             doc["repos"] = {}
         yield doc["repos"]
@@ -401,6 +411,8 @@ def pr_fields(d, branch, repo=None) -> tuple[str, dict, str | None]:
     if not sha:
         raise UpstreamError(f"no branch {branch} in {_shown(clone)}")
     base = _base(clone, remote)
+    if why := patches.branch_refusal(clone, remote, branch, base, sha):  # never upstream's own branch
+        raise UpstreamError(f"nothing was posted: {why}")
     up = f"refs/remotes/{remote}/{base}"
     if patches._out(clone, "rev-parse", "-q", "--verify", up, check=False) and \
             patches._out(clone, "rev-list", "--count", f"{up}..{sha}", check=False) == "0":
@@ -409,15 +421,20 @@ def pr_fields(d, branch, repo=None) -> tuple[str, dict, str | None]:
 
 
 def note_sent(d, row: dict, url: str) -> None:
-    """A tracked clone's sent pull request, newest last: {branch, sha, number, url, at}."""
+    """A tracked clone's sent pull request, newest last: {branch, sha, number, url, at}. Called
+    once the pull request is open, so a record it can't write is said, never raised: a raise kept
+    the row in the outbox, and the next send opened it twice."""
     m = re.search(r"/pull/(\d+)", url or "")
-    with _repos() as repos:
-        rec = repos.get(str(d))
-        if isinstance(rec, dict):
-            sent = rec.get("sent") if isinstance(rec.get("sent"), list) else []
-            rec["sent"] = [*sent, {"branch": row.get("branch"), "sha": row.get("sha"),
-                                   "number": int(m.group(1)) if m else None, "url": url or None,
-                                   "at": store.now()}][-SENT_KEEP:]
+    try:
+        with _repos() as repos:
+            rec = repos.get(str(d))
+            if isinstance(rec, dict):
+                sent = rec.get("sent") if isinstance(rec.get("sent"), list) else []
+                rec["sent"] = [*sent, {"branch": row.get("branch"), "sha": row.get("sha"),
+                                       "number": int(m.group(1)) if m else None, "url": url or None,
+                                       "at": store.now()}][-SENT_KEEP:]
+    except (UpstreamError, OSError) as e:
+        print(f"sent, but not recorded on the clone: {e}")
 
 
 def _held(clone) -> str:
@@ -488,15 +505,17 @@ _SOURCE = re.compile(r"(\S+)@([0-9a-f]{40})\s+(\S+)")
 def declared(text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
     """The upstream sources a derived file declares, (repo, sha, path) each, and its app lines.
 
-    The format (artcraft-skills-lite, bdf27bd, 2026-12-02; it may still change, so it is read
-    here and nowhere else):
+    The format (as the first derived skill set committed it, 2026-12-02; it may still change, so
+    it is read here and nowhere else):
     - SKILL.md: in the frontmatter, under `metadata:`, `  upstream: <owner>/<repo>@<40-hex sha> <path>`
       and `  app: <App> <version> (<build>)`; or a YAML list, `upstream:` alone, then
       `- <owner>/<repo>@<sha> <path>` items;
     - any other file: such a line among its first 15, in any comment syntax (`# upstream: …`,
       `<!-- upstream: … -->`).
-    The path is usually a folder, ending in `/`. An app line is reported, never checked here: the
-    driver compares it with the app's own version."""
+    The path is usually a folder, ending in `/`. An app line counts only in a file that declares
+    an upstream source too (the format pairs them: a YAML config's or prose's own `app:` line was
+    reported as an app, the 2026-12-02 review), and only `upstream:` takes the list form. It is
+    reported, never checked here: the driver compares it with the app's own version."""
     lines = text.splitlines()
     end = HEADER_LINES
     if lines and lines[0].strip() == "---":  # the whole frontmatter, however long
@@ -512,14 +531,14 @@ def declared(text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
     for raw in lines[:end]:
         line = re.sub(r"\s*(?:-->|\*/)\s*$", "", raw.rstrip())
         if m := _KEY.match(line):
-            key = None if m.group(2) else m.group(1)  # a key alone: its list follows
+            key = "upstream" if not m.group(2) and m.group(1) == "upstream" else None  # its list follows
             if m.group(2):
                 take(m.group(1), m.group(2))
         elif key and (item := _ITEM.match(line)):
             take(key, item.group(1))
         else:
             key = None
-    return list(dict.fromkeys(sources)), list(dict.fromkeys(apps))
+    return list(dict.fromkeys(sources)), list(dict.fromkeys(apps)) if sources else []
 
 
 def _head(f: Path) -> str:
@@ -548,7 +567,7 @@ def _files(arg) -> list[Path]:
 
 
 def _github(repo: str) -> str | None:
-    """owner/name on GitHub, else None (a host named in it, as projects.blender.org/x/y)."""
+    """owner/name on GitHub, else None (a host named in it, as forge.example.org/x/y)."""
     r = repo.removeprefix("https://").removeprefix("github.com/").removesuffix(".git")
     return r if re.fullmatch(r"[\w-]+/[\w.-]+", r) else None
 

@@ -1468,7 +1468,7 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
         # no gh, or no login: the zip is the way without GitHub (#1291)
         raise PatchError("gh can't send it yet, nothing was sent:\n" + gh_line(st)
                          + (f"\n{ZIP_HINT}" if st["state"] in ("missing", "logged-out") else ""))
-    _workflow_scope(wt, st, f"{base}...HEAD", pr)
+    _workflow_scope(st, pr, _out(wt, "diff", "--name-only", f"{base}...HEAD", "--", ".github/workflows/"))
     # Posting to GitHub (upstream.py, the owner, 2026-11-27): a model's send in daily mode goes
     # into the outbox, never a dialog mid-work; in never mode it stays a local patch; in auto it
     # goes. ``approved``: the outbox's own send of it, on the user's yes (upstream.send)
@@ -1507,16 +1507,17 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
     # an agent's send got here only on the dialog's yes (_approved, #1310): open_pr's own agent
     # refusal is for the outbox's sends, which never take one
     link = open_pr(root, repo, target, pr, _out(root, "rev-parse", f"refs/heads/{pr}"), title, body_file, draft,
-                   remote=remote, st=st, cwd=wt, rerun=f"wb patch send {slug}", agent_ok=True, ask_push=False)
+                   remote=remote, st=st, cwd=wt, rerun=f"wb patch send {slug}", agent_ok=True, ask_push=False,
+                   branch_guard=False)
     if link:
         note_sent(root, slug, repo, link)
     print("once it merges, the next wb update drops the local patch")
 
 
-def _workflow_scope(cwd, st, span, what) -> None:
+def _workflow_scope(st, what, workflows: str) -> None:
     """GitHub refuses a push that changes .github/workflows/ over https unless the token has the
-    workflow scope (#1005): refused here, before anything is sent."""
-    workflows = _out(cwd, "diff", "--name-only", span, "--", ".github/workflows/", check=False)
+    workflow scope (#1005): refused here, before anything is sent. ``workflows``: the files under
+    it that the change touches, as the caller's git found them (a failed git raises there)."""
     if workflows and st["protocol"] == "https" and "workflow" not in st["scopes"]:
         raise PatchError(f"{what} changes .github/workflows/, and GitHub refuses that push over https without "
                          "the token's workflow scope, so nothing was sent: "
@@ -1533,8 +1534,26 @@ def github_remote(root) -> tuple[str, str | None, str]:
     return "origin", None, ""
 
 
+def branch_refusal(root, remote, branch, base, sha) -> str:
+    """Why ``branch`` can't carry a pull request from a tracked clone into ``base``, or ''. The push
+    goes to upstream itself when the login may push there, so a branch named as upstream's base or
+    HEAD branch, or as one the remote already has at another commit, would move that branch with
+    nobody's review (the 2026-12-02 review: `--branch main` fast-forwarded upstream's main); and
+    `local` holds every fix, not the one approved. The remote's own copy at ``sha`` is a rerun's."""
+    head = _out(root, "symbolic-ref", "-q", "--short", f"refs/remotes/{remote}/HEAD", check=False)
+    there = _out(root, "rev-parse", "-q", "--verify", f"refs/remotes/{remote}/{branch}^{{commit}}", check=False)
+    if branch == "local":
+        why = "branch local holds every fix, not one pull request's"
+    elif branch == base or head == f"{remote}/{branch}" or there and there != sha:
+        why = f"{remote} has a {branch} of its own, which a push there would move unreviewed"
+    else:
+        return ""
+    return (f"{why}; build a branch of the pull request's own, e.g. pr/<slug> from {remote}/{base} with the "
+            "fix cherry-picked, and post that")
+
+
 def open_pr(root, repo, base, branch, sha, title, body_file, draft=False, *, remote=None, st=None, cwd=None,
-            rerun="", agent_ok=False, ask_push=True) -> str:
+            rerun="", agent_ok=False, ask_push=True, branch_guard=True) -> str:
     """The fork (none when the user can push to ``repo``), the push of ``sha`` to ``branch`` there
     and the pull request into ``base`` on ``repo``: wb patch send's tail, and the outbox's send of a
     pull request from a clone wb upstream tracks (upstream.py, 2026-12-02: fixes to the skills and
@@ -1542,7 +1561,9 @@ def open_pr(root, repo, base, branch, sha, title, body_file, draft=False, *, rem
     wb patch send's own rule, #1310), a branch whose tip is no longer ``sha`` (the user approved
     that change, not what the branch holds now) and a remote that no longer names ``repo``; then
     gh's state, unless ``st`` is it already. ``ask_push``: GitHub is asked whether the login may
-    push to ``repo`` (wb patch send forks unless the login owns it). Every message passes scrub().
+    push to ``repo`` (wb patch send forks unless the login owns it). ``branch_guard``: a branch
+    branch_refusal() names is refused (wb patch send's own pr/<slug> needs none). Every message
+    passes scrub().
     The pull request's URL, '' when gh printed none."""
     if store.caller_kind() == "agent" and not agent_ok:
         raise PatchError("an agent posts nothing upstream: ask the reviewer (ask_reviewer)")
@@ -1556,12 +1577,20 @@ def open_pr(root, repo, base, branch, sha, title, body_file, draft=False, *, rem
     url = _out(root, "config", "--get", f"remote.{remote}.url", check=False)
     if str(_owner_repo(url)).lower() != repo.lower():
         raise PatchError(f"{remote} ({_shown_url(url)}) no longer names {repo}, so nothing was sent")
+    if branch_guard and (why := branch_refusal(root, remote, branch, base, sha)):
+        raise PatchError(f"nothing was sent: {why}")
     cwd = cwd or root
     if st is None:
         st = gh_state(root)
         if st["state"] != "ready":
             raise PatchError("gh can't send it yet, nothing was sent:\n" + gh_line(st))
-        _workflow_scope(root, st, f"refs/remotes/{remote}/{base}...{sha}", branch)
+        # against upstream's base when it is fetched, else every commit the remote has none of: a
+        # failed check skipped silently let GitHub refuse only after the fork (the 2026-12-02 review)
+        up = f"refs/remotes/{remote}/{base}"
+        span = [f"{up}...{sha}"] if _out(root, "rev-parse", "-q", "--verify", up, check=False) else []
+        _workflow_scope(st, branch, _out(root, "diff", "--name-only", *span, "--", ".github/workflows/") if span
+                        else _out(root, "log", "--format=", "--name-only", sha, "--not", f"--remotes={remote}",
+                                  "--", ".github/workflows/"))
     login, protocol = st["login"], st["protocol"]
     owner = repo.split("/", 1)[0]
     done = []
