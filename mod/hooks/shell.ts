@@ -521,28 +521,55 @@ export function trackedWhere(record: unknown): Target[] {
 // Which tracked clones a command line sends to, each with its aim, the most specific first: the
 // Workbench pass's reading (upstreamAim) per target, `wb patch send` passed over (Workbench's), no
 // plugins directory and no developer's clone (the tracked clone's own origin is its repo: the
-// per-target maintainer exemption is the hosts'). By real path too (`real`, sync: the mod reads
-// its real paths ahead). A place inside a clone tracked inside another is the inner one's alone:
-// the most specific clone decides, so a nested clone the user can push to is never held by the
-// outer one's gate.
+// per-target maintainer exemption is the hosts'). By real path too (`real`, sync: the hosts read
+// real paths ahead), and by remote: `remotes` is a place's `git remote -v` (read ahead for a place
+// in no clone), and a place whose remote names a tracked repo is that clone's. By directory alone, a
+// push from a worktree of a tracked clone (the PR flow builds pr/<slug> in one, outside the clone)
+// or from a second clone of its repo passed ungated (the review of PR 2, 2026-12-02). A place
+// inside a clone tracked inside another is the inner one's alone: the most specific clone decides,
+// so a nested clone the user can push to is never held by the outer one's gate; that is judged
+// over every outward place in the line (outwardPlaces), as `git -C <inner> push && git -C <outer>
+// push` stopped reading at the inner push and let the outer one through (the same review).
 export type Tracked = { target: Target; aim: Aim }
 export function trackedAims(command: string, cwd: string, home: string, root: string, targets: Target[],
-  real: (p: string) => string = p => p): Tracked[] {
-  const within = (p: string, t: Target) => [p, real(p)].some(x => t.dirs.some(d => inside(x, d) || inside(x, real(d))))
+  real: (p: string) => string = p => p, remotes: (p: string) => string = () => ''): Tracked[] {
+  const named = (p: string, t: Target) => remotes(p).split(/\s+/).some(u => !!u && originIs(u, t.slugs))
+  const within = (p: string, t: Target) =>
+    [p, real(p)].some(x => t.dirs.some(d => inside(x, d) || inside(x, real(d)))) || named(p, t)
+  const places = outwardPlaces(command, cwd, home, root)
   const out: Tracked[] = []
   for (const t of targets) {
     let aim = upstreamAim(command, cwd, home, t.slugs, t.dirs, root, [], false)
-    if (!aim.why) { // a symlinked spelling of the clone: by real path
+    if (!aim.why) { // a symlinked spelling of the clone, a worktree or another clone of its repo
       const p = aim.outAt.find(x => within(x, t))
       if (p) aim = { ...aim, why: 'dir', at: p }
     }
     if (!aim.why) continue
-    const mine = aim.outAt.filter(p => within(p, t))
+    const mine = places.filter(p => within(p, t))
     const deeper = (p: string) => targets.some(o => o !== t && o.dirs[0]!.length > t.dirs[0]!.length && within(p, o))
     if (aim.why === 'dir' && mine.length && mine.every(deeper)) continue
     out.push({ target: t, aim })
   }
   return out
+}
+
+// The words a simple command removes or moves away, as written: rm's, unlink's, shred's and
+// truncate's operands, mv's sources (every operand but the last; all of them with -t). A word that
+// is no path (truncate's size) matches no file. The kernel's `writes` sees only a write's target, so
+// `rm "$WB_HOME/upstream-repos.json"` passed both hosts' guards and untracked every clone, the gate
+// with them: the one record whose loss lifts a gate (the review of PR 2, 2026-12-02)
+export function removedBy(words: ReadonlyArray<string>): string[] {
+  const cmd = (words[0] ?? '').split('/').pop()!.toLowerCase()
+  if (!['rm', 'unlink', 'shred', 'truncate', 'mv'].includes(cmd)) return []
+  const ops: string[] = []
+  let flags = true
+  for (const w of words.slice(1)) {
+    if (flags && w === '--') { flags = false; continue }
+    if (flags && w.startsWith('-')) continue
+    ops.push(w)
+  }
+  if (cmd !== 'mv' || words.some(w => w === '-t' || w.startsWith('--target-directory'))) return ops
+  return ops.slice(0, -1)
 }
 
 // The places a line's outward commands run in (every one: no target matched, nothing cut short),

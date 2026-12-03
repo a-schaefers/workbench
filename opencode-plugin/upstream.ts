@@ -50,6 +50,8 @@ export interface UpstreamDeps {
   readonly read: (path: string) => string | undefined
   readonly real: (path: string) => string
   readonly origin: (dir: string) => Promise<string> // `git -C <dir> remote get-url origin`, '' when it fails
+  // `git -C <dir> remote -v`, '' when it fails: the tracked clones' pass, by remote (origin alone without it)
+  readonly remotes?: (dir: string) => Promise<string>
   readonly asker: Pick<Asker, 'ask'>
   // whether the signed-in GitHub user can push to the slug (`gh api repos/<slug> --jq
   // .permissions.push`), false when gh can't say: none, no gate is lifted
@@ -150,8 +152,8 @@ export class Upstream {
   // upstream post pr` queues the row, and at the user's next typed prompt the form comes up for that
   // one row, naming its repo, branch, clone, title and the body's start; its yes writes the daily
   // form's file for exactly that id (upstream-ok.<session>.json: upstream.may_send), then sends it.
-  // A row of Workbench's own (no `dir`) is never one; each row is asked once in the server's life,
-  // a no leaving it in the outbox.
+  // A row of Workbench's own (no `dir`) is never one; each row answered is asked once in the server's
+  // life, a no leaving it in the outbox; a form not shown is asked again at the next prompt.
   async outbox(session: string): Promise<void> {
     if (this.asking || !this.d.wb || !this.d.list) return
     this.asking = true
@@ -164,14 +166,18 @@ export class Upstream {
         const id = String(r?.id ?? '')
         if (r?.kind !== 'pr' || typeof r.dir !== 'string' || typeof r.repo !== 'string' || `${id}.json` !== name
           || this.asked.has(id)) continue
-        this.asked.add(id)
         const lines = (this.d.read(`${root}/outbox/${id}.md`) ?? '').split('\n')
         const body = lines.slice(0, BODY_LINES).join('\n') + (lines.length > BODY_LINES ? '\n…' : '')
         const line = `${id}  pull request ${String(r.branch)} on ${r.repo}${r.title ? `: ${String(r.title)}` : ''}`
         const question = `The driver wants to open a pull request on GitHub (${r.repo}), publicly (Posting to GitHub ` +
           `asks per send):\n• ${line}\n\nFrom branch ${String(r.branch)} of ${r.dir}\n\nTitle: ${String(r.title ?? '')}\n\n` +
           `Body:\n${body}\n\nSend it?`
-        if (await this.d.asker.ask(session, { title: 'Workbench', question, ...SEND_ASK }) !== 'yes') continue
+        // a form never shown (no TUI in time) is no answer: asked again at the next prompt, which
+        // a row marked asked first never was for the server's life (the review of PR 2, 2026-12-02)
+        const answer = await this.d.asker.ask(session, { title: 'Workbench', question, ...SEND_ASK })
+        if (answer === 'none') break
+        this.asked.add(id)
+        if (answer !== 'yes') continue
         await this.d.approve?.(session, [id])
         await this.d.wb(['upstream', 'send', id], session)
       }
@@ -260,8 +266,15 @@ export class Upstream {
   // its repo alone), the most specific clone deciding, then the mode; `wb patch send` is Workbench's
   private async tracked(session: string, command: string, cwd: string, g: Where & { home: string; root: string }): Promise<string> {
     const targets = this.targets(g)
-    if (!targets.length || !outwardPlaces(command, cwd, g.home, g.root).length) return ''
-    const hits = trackedAims(command, cwd, g.home, g.root, targets, this.d.real)
+    if (!targets.length || this.mode(this.d.env()) === 'auto') return '' // auto: before any git or gh call
+    // a place in no tracked clone: its remotes, for a worktree or another clone of a tracked repo
+    const remotes = new Map<string, string>()
+    const read = this.d.remotes ?? this.d.origin
+    for (const p of new Set(outwardPlaces(command, cwd, g.home, g.root))) {
+      if (!targets.some(t => t.dirs.some(d => [p, this.d.real(p)].some(x => inside(x, d) || inside(x, this.d.real(d))))))
+        remotes.set(p, await read(p))
+    }
+    const hits = trackedAims(command, cwd, g.home, g.root, targets, this.d.real, p => remotes.get(p) ?? '')
     return this.decide(session, hits.map(h => ({ repo: h.target.repo, shown: shownCommand(command, h.aim) })))
   }
 

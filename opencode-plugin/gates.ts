@@ -11,7 +11,8 @@
 //   `$(…)`, `bash -c`) passes here, and wb's own refusal (store.under_model) is the guarantee;
 // - an edit of routes.json or of an approval file (`route-ok*.json`, `send-ok*.json` in $WB_HOME),
 //   of upstream.json, `upstream-ok*.json` or upstream-repos.json (the tracked clones), or a shell
-//   command that writes one (the kernel's `writes`), is denied for every agent;
+//   command that writes one (the kernel's `writes`; upstream-repos.json's removal or move away
+//   too: removedBy), is denied for every agent;
 // - an edit in a task's worktree meets the coding gate (the kernel's `codingGate`): pass, start,
 //   ask (the form) or refuse;
 // - an edit of commands.json that drops a repo's `"local_only": true` is refused (execute.before,
@@ -201,6 +202,11 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
       if (kind === 'routes') return ROUTES_EDIT
       if (kind === 'upstream') return UPSTREAM_OWN
     }
+    // the tracked clones' record: removing it, or moving it away, untracks them all, the gate with them
+    for (const w of removedBy(c.words)) {
+      const to = wordPath(w, here, p)
+      if (to && basename(to) === TRACKED_FILE && guarded(to, p, real) === 'upstream') return UPSTREAM_OWN
+    }
     if (g.gate === 'cd') {
       const to = g.args[0]
       here = !to ? p.user : to === '-' || /[$`]/.test(to) ? '' : wordPath(to, here, p)
@@ -219,6 +225,26 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
     if (live && await dry(g.args, here || dir)) return VIA_TOOL(TOOL[g.gate as 'route' | 'start' | 'settings'])
   }
   return ''
+}
+
+// The words a simple command removes or moves away, as written: rm's, unlink's, shred's and
+// truncate's operands, mv's sources (every operand but the last; all of them with -t); a word that
+// is no path matches no file. The kernel's `writes` sees only a write's target, so `rm
+// "$WB_HOME/upstream-repos.json"` passed and untracked every clone, the gate with them (the review of
+// PR 2, 2026-12-02). shell.ts's removedBy, the same rule: this file imports nothing of the mod's, so
+// a copy without it keeps these gates
+export function removedBy(words: ReadonlyArray<string>): string[] {
+  const cmd = (words[0] ?? '').split('/').pop()!.toLowerCase()
+  if (!['rm', 'unlink', 'shred', 'truncate', 'mv'].includes(cmd)) return []
+  const ops: string[] = []
+  let flags = true
+  for (const w of words.slice(1)) {
+    if (flags && w === '--') { flags = false; continue }
+    if (flags && w.startsWith('-')) continue
+    ops.push(w)
+  }
+  if (cmd !== 'mv' || words.some(w => w === '-t' || w.startsWith('--target-directory'))) return ops
+  return ops.slice(0, -1)
 }
 
 // --- the coding gate

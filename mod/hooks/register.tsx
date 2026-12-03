@@ -87,8 +87,8 @@ import type { Gate as CommandGate } from './core'
 import type { Part as RowPart } from './tasks'
 // the command line as bash reads it and the consent gate's reading of it, shared with the OpenCode
 // plugin's upstream gate (#1296); still exported from here
-import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, originIs, outwardPlaces, runs,
-  shownCommand, shownInput, spawns, TRACKED, trackedAims, trackedWhere, upstreamAim, W } from './shell'
+import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, originIs, outwardPlaces, removedBy,
+  runs, shownCommand, shownInput, spawns, TRACKED, trackedAims, trackedWhere, upstreamAim, W } from './shell'
 import type { Aim, Target as TrackedTarget } from './shell'
 export { absolutePath, delegates, mcpAimsUpstream, mentions, originIs, shownCommand, trackedAims, trackedWhere, upstreamAim }
 export type { Aim }
@@ -685,6 +685,16 @@ async function sendQuestion($: any, command: string, slug: string, aim: Aim, hom
   }
 }
 
+// `git remote -v` in a directory ('' when it fails): the tracked clones' pass, by remote
+async function remotesOf($: any, dir: string): Promise<string> {
+  try {
+    const r = await $.process.run(['git', '-C', dir, 'remote', '-v'], { timeoutMs: 5000 })
+    return r.exitCode === 0 ? String(r.stdout ?? '') : ''
+  } catch {
+    return ''
+  }
+}
+
 async function originOf($: any, dir: string): Promise<string> {
   try {
     const r = await $.process.run(['git', '-C', dir, 'remote', 'get-url', 'origin'], { timeoutMs: 5000 })
@@ -906,12 +916,19 @@ async function trackedRefusal($: any, command: string, g: Gate): Promise<string>
   if (!targets.length) return ''
   const places = outwardPlaces(command, g.cwd, g.home, mem.root)
   if (!places.length) return '' // nothing outward in the line
+  const mode = await upstreamMode($)
+  if (mode === 'auto') return '' // before any git or gh call
   const reals = new Map<string, string>() // read ahead: trackedAims is pure
   for (const p of new Set([...places, ...targets.flatMap(t => t.dirs)])) reals.set(p, await realPath($, p))
-  const hits = trackedAims(command, g.cwd, g.home, mem.root, targets, p => reals.get(p) ?? p)
+  const real = (p: string) => reals.get(p) ?? p
+  // a place in no tracked clone: its remotes, for a worktree or another clone of a tracked repo
+  const remotes = new Map<string, string>()
+  for (const p of new Set(places)) {
+    if (!targets.some(t => t.dirs.some(d => [p, real(p)].some(x => inside(x, d) || inside(x, real(d))))))
+      remotes.set(p, await remotesOf($, p))
+  }
+  const hits = trackedAims(command, g.cwd, g.home, mem.root, targets, real, p => remotes.get(p) ?? '')
   if (!hits.length) return ''
-  const mode = await upstreamMode($)
-  if (mode === 'auto') return ''
   for (const { target, aim } of hits) {
     if (await canPush($, target.repo)) continue
     if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
@@ -991,15 +1008,17 @@ async function upstreamFileRefusal($: any, path: string): Promise<string> {
 }
 
 // The deny for a Bash or Monitor command that writes upstream.json, upstream-ok.json or
-// upstream-repos.json, else ''
+// upstream-repos.json, or removes or moves away upstream-repos.json, else ''
 async function upstreamWriteRefusal($: any, e: Row): Promise<string> {
   const tool = String(e.tool ?? '')
   if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
   if (!/upstream(?:-ok|-repos)?\.json/.test(e.command)) return '' // most calls: no parse
   const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
   const home = await routesHome($)
-  for (const file of [await upstreamPath($), `${mem.root}/${UPSTREAM_OK}`, `${mem.root}/${TRACKED}`])
+  for (const file of [await upstreamPath($), `${mem.root}/${UPSTREAM_OK}`])
     if (writesTo(e.command, file, cwd, home, mem.root)) return UPSTREAM_OWN
+  // the tracked clones' record: removing it, or moving it away, untracks them all, the gate with them
+  if (writesTo(e.command, `${mem.root}/${TRACKED}`, cwd, home, mem.root, true)) return UPSTREAM_OWN
   return ''
 }
 
@@ -1152,6 +1171,8 @@ export function routeCalls(command: string, cwd = '', home = ''): { calls: strin
   return { calls, hidden, at }
 }
 
+// An interpreter's code that removes a file (a move is WRITES_CODE's already): writesTo's `moves`
+const REMOVES_CODE = /\bos\.(?:remove|unlink)\s*\(|\.unlink\s*\(|\b(?:unlink|rm)(?:Sync)?\s*\(/
 // An interpreter's code that writes a file: Python's, Node's, Perl's, Ruby's, PHP's usual calls
 const WRITES_CODE = new RegExp([
   // open(…, 'w') with the path built inside (`os.path.join(…)`, two levels deep), the mode a string
@@ -1171,7 +1192,9 @@ const WRITES_CODE = new RegExp([
 // `WB_HOME`) or the one it runs in.
 // A word the mod can't resolve (another variable, a glob) is no write, and a mention never is: a
 // gh issue create whose heredoc named route-ok.json was refused as writing it (2026-11-24).
-export function writesTo(command: string, file: string, cwd: string, home: string, root: string): boolean {
+// `moves`: a removal or a move away counts too (shell.ts's removedBy, REMOVES_CODE), for the one
+// record whose loss lifts a gate, upstream-repos.json (the review of PR 2, 2026-12-02)
+export function writesTo(command: string, file: string, cwd: string, home: string, root: string, moves = false): boolean {
   const name = file.slice(file.lastIndexOf('/') + 1)
   const dir = file.slice(0, file.lastIndexOf('/')) || '/'
   const resolve = (w: string, at: string): string => {
@@ -1202,7 +1225,8 @@ export function writesTo(command: string, file: string, cwd: string, home: strin
       const p = resolve(t.to, at)
       if (p === file || (p === dir && t.names.some(n => base(n) === name))) return true
     }
-    if (run.code !== undefined && literal(cmd).test(run.code) && WRITES_CODE.test(run.code) &&
+    if (moves && removedBy(run.words).some(w => resolve(w, at) === file)) return true
+    if (run.code !== undefined && literal(cmd).test(run.code) && (WRITES_CODE.test(run.code) || (moves && REMOVES_CODE.test(run.code))) &&
       (mentions(run.code, dir, home, root) || (dir === root && /\bWB_HOME\b/.test(run.code)) || at === dir)) return true
   }
   return false

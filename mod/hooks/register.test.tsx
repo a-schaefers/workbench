@@ -4388,7 +4388,8 @@ function upstreamWorld(on: any, files: Record<string, string>) {
     toasts: [] as string[], chats: [] as string[][],   // chats: wb chat's calls, the line for an away user
     push: '' as string, ghs: [] as string[][],         // what `gh api repos/<slug>` says of .permissions.push, and its calls
     pushBy: {} as Record<string, string>,              // a slug's own answer, over push
-    ups: [] as string[][], askOut: '' as string }      // wb upstream's calls; what `wb upstream ask --json` prints
+    ups: [] as string[][], askOut: '' as string,       // wb upstream's calls; what `wb upstream ask --json` prints
+    origins: {} as Record<string, string> }            // a directory's remote, as git says it (set below)
   files['/wb/patches.json'] = JSON.stringify({ source: SOURCE, upstream: SLUG })
   // the dialog per send (upstream.json's `ask`, no Settings stop): these tests are of that gate;
   // Posting to GitHub's own modes have theirs (#1005's, the owner's 2026-11-27 rule)
@@ -4401,6 +4402,7 @@ function upstreamWorld(on: any, files: Record<string, string>) {
     '/home/u/.claude/plugins/marketplaces/wb-renamed': `https://github.com/${SLUG}`,
     '/home/u/.claude/plugins/marketplaces/other': 'https://github.com/u/other.git',
   }
+  w.origins = origins
   on('session.cwd', () => ({ value: w.cwd }))
   on('ui.toast', (_: any, e: any) => { w.toasts.push(e.text); return { value: undefined } })
   on('process.run', (_: any, e: any) => {
@@ -4801,6 +4803,11 @@ test('the most specific tracked clone decides, and a symlinked spelling of one i
   const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
   expect(await bash('cd /home/u/repos/mono/servers/paint && git push')).toBeUndefined()
   expect(await bash('cd /home/u/repos/mono/docs && git push')).toContain('wb upstream post pr')
+  // judged over the whole line: a push in the outer clone after one in the inner is the outer's
+  // (the review of PR 2, 2026-12-02: the reading stopped at the inner push and let it through)
+  expect(await bash('git -C /home/u/repos/mono/servers/paint push && git -C /home/u/repos/mono push')).toContain('wb upstream post pr')
+  expect(await bash('cd /home/u/repos/mono/servers/paint && git push && cd /home/u/repos/mono && git push')).toContain('wb upstream post pr')
+  expect(await bash('git -C /home/u/repos/mono/servers/paint push && git -C /home/u/repos/mono/servers/paint push --tags')).toBeUndefined()
   links['/home/u/paint-link'] = '/home/u/repos/mono/servers/paint'
   links['/home/u/mono-link'] = '/home/u/repos/mono'
   try {
@@ -4810,6 +4817,29 @@ test('the most specific tracked clone decides, and a symlinked spelling of one i
     delete links['/home/u/paint-link']
     delete links['/home/u/mono-link']
   }
+  await clock.advance(1000)
+})
+
+test('a push from a worktree or another clone of a tracked repo is gated as one in the clone, by its remote', async ($, on) => {
+  // the review of PR 2, 2026-12-02: by directory alone, the PR flow's own worktree (outside the
+  // clone) and a second clone of the repo pushed ungated
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  trackClones(files)
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  w.origins['/tmp/wt-fix'] = `git@github.com:${SKILLS_REPO}.git`
+  w.origins['/home/u/repos/skills-pr'] = `https://github.com/${SKILLS_REPO}`
+  w.cwd = '/tmp/wt-fix'
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  expect(await bash('git push -u origin pr/fix && gh pr create --fill')).toContain('wb upstream post pr')
+  w.cwd = '/home/u/project'
+  expect(await bash('git -C /home/u/repos/skills-pr push origin pr/fix')).toContain('wb upstream post pr')
+  expect(await bash('git push origin main')).toBeUndefined()                // its remote is another repo
+  expect(await bash('git -C /home/u/repos/elsewhere push')).toBeUndefined() // no remote git can name
   await clock.advance(1000)
 })
 
@@ -4836,7 +4866,7 @@ test('a GitHub MCP write to a tracked repo is gated as a push is, and its reads 
   await clock.advance(1000)
 })
 
-test('upstream-repos.json is wb\'s record: no file tool and no shell write edits it, so no model untracks a clone', async ($, on) => {
+test('upstream-repos.json is wb\'s record: no file tool, shell write, removal or move edits it, so no model untracks a clone', async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}
   fakeTasks(on, files, [])
@@ -4850,7 +4880,13 @@ test('upstream-repos.json is wb\'s record: no file tool and no shell write edits
   expect(await call({ tool: 'Edit', file_path: record, old_string: 'skills', new_string: 'x' })).toContain('are the user\'s')
   expect(await call({ tool: 'Bash', command: `echo '{"repos": {}}' > ${record}` })).toContain('are the user\'s')
   expect(await call({ tool: 'Bash', command: `echo '{}' > "$WB_HOME/upstream-repos.json"` })).toContain('are the user\'s')
+  // removing it or moving it away untracks every clone (the review of PR 2, 2026-12-02: these passed)
+  for (const command of [`rm "$WB_HOME/upstream-repos.json"`, `rm -f ${record}`, `mv ${record} /tmp/x`, `truncate -s0 ${record}`,
+    `cd /wb && rm upstream-repos.json`, `unlink ${record}`, `python3 -c "import os; os.remove('${record}')"`])
+    expect([command, await call({ tool: 'Bash', command })]).toEqual([command, expect.stringContaining('are the user\'s')])
   expect(await call({ tool: 'Bash', command: `cat ${record}` })).toBeUndefined()   // reading it is fine
+  expect(await call({ tool: 'Bash', command: `cp ${record} /tmp/backup.json` })).toBeUndefined()
+  expect(await call({ tool: 'Bash', command: 'rm /home/u/notes/upstream-repos.json' })).toBeUndefined()
   expect(await call({ tool: 'Write', file_path: '/home/u/notes/upstream-repos.json', content: '{}' })).toBeUndefined()
   await clock.advance(1000)
 })
