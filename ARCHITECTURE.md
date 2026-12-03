@@ -7262,7 +7262,8 @@ On:
 - `PROBE_MAX_TOKENS` (the user's, else 2000) in its environment (`runner.agent_env`; one search
   printed 169 KB, #857); it caps matched code, not output, hence the note's `--dry-run -o plain`;
 - **a read cap**: the layer's `tool_output` at a tenth of the window (`runner.output_cap`), which
-  bounds shell output but not `read` (2,000 lines or 50 KB; OpenCode 2.3.2, 2026-11-21);
+  bounds shell output but not `read` (2,000 lines or 50 KB; OpenCode 2.3.2, 2026-11-21; it keeps the
+  shell's last lines, from 2.4.4 its start and end);
 - **an outline in round 1** (`runner.add_outline`, once, a restarted runner adds nothing; before the
   GPU lease, since a hanging probe would hold the GPU, the review, 2026-11-21; status `outline`, `[]`
   when none): `probe symbols --allow-tests -o json` (`runner.probe_symbols`, `OUTLINE_TIMEOUT` 20 s;
@@ -12325,7 +12326,10 @@ line and the weekly check are the two times it runs.
   `npm` (`pkg@x.y.z` pinned, else it floats); `uvx`/`uv tool run`/`pipx run` (`--from` anywhere before `--`, `--spec`; uv's valued options
   in `UV_VALUED`) → `pypi` (`pkg==x`, `pkg@x`); the command's own file in a git checkout, its link before it resolves (a venv's python), or an
   interpreter's script or project folder (`INTERPRETERS`: node, python, bun, deno, uv, ruby, java; another command's
-  path arguments are its data) → `git` (the checkout; never the home directory's own repo, never the user's project);
+  path arguments are its data) → `git` (the checkout; never the home directory's own repo, never the user's project;
+  a path the checkout ignores only as its virtualenv, for the command, or its build, for a script, never under
+  `node_modules` or `site-packages`: `_holds`, as Homebrew's prefix, nvm, pyenv and asdf are git clones that ignore what
+  they install, and a Mac's `node` read as a checkout of /opt/homebrew, the nightly of 2026-12-03);
   an interpreter's script in an unpacked npm package (its nearest `package.json` with a name and version, not
   `private`, below the home: `_npm_folder`) → `npm` with that version; a command in a Python tool's venv (uv tool, pipx: its `pyvenv.cfg`, the package's dist-info) → `pypi` with that
   version; a binary in cargo's bin (`.crates2.json`, a registry source) → `crates`; a container, a path or URL to npx

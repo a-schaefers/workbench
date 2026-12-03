@@ -13256,7 +13256,8 @@ class RealOpenCode(Base):
     def test_probes_output_cap_bounds_the_shell_but_not_the_read_tool_and_no_project_lifts_it(self):
         # the owner's design (2026-11-21, #857): tool_output sized to the window, in the layer
         # and in OPENCODE_CONFIG_CONTENT (RESTATED). Measured on OpenCode 2.3.2: it cuts the
-        # shell's output to its last lines; `read` keeps its own 2,000 lines or 50 KB
+        # shell's output to its last lines (2.4.4: its start and end); `read` keeps its own 2,000
+        # lines or 50 KB
         fake_probe(Path(self.tmp.name))
         long_code(self.repo)
         run_wb("experiment", "probe", "on")
@@ -13276,7 +13277,9 @@ class RealOpenCode(Base):
         shell = json.loads(answers[1])
         shell = shell if isinstance(shell, str) else json.dumps(shell)
         self.assertLess(len(shell.encode()), cap["max_bytes"] + 1000)     # cut, with its notice
-        self.assertIn(f"of {lines}; full output saved to ", shell)
+        # 2.3.2 to 2.4.3 keep the last lines, "[showing lines A-B of N; full output saved to …]";
+        # 2.4.4 keeps the start and the end, "[lines A-B of N cut (K KB); full output saved to …]"
+        self.assertRegex(shell, rf"of {lines}(?: cut \([\d.]+ KB\))?; full output saved to ")
         self.assertIn(f"line {lines - 1:05d}", shell)                     # the last lines kept
         read = json.loads(answers[0])
         read = read if isinstance(read, str) else json.dumps(read)

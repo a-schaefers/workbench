@@ -764,6 +764,55 @@ class ToolUpdates(Base):
         self.assertNotIn(toolupdates.OWN.name, [i["name"] for i in toolupdates.inventory(self.project)
                                                if i["kind"] == "git"])
 
+    def test_node_from_a_tool_managers_clone_is_never_the_servers_checkout_but_a_projects_venv_and_build_are(self):
+        # the nightly of 2026-12-03 on macOS: /opt/homebrew is Homebrew's own git clone, so `node`
+        # (its Cellar, which the clone ignores) read as a checkout of /opt/homebrew and the server
+        # was offered Homebrew's commits; nvm, pyenv and asdf are clones that ignore their installs too
+        tmp = Path(self.tmp.name)
+        def repo(d, ignore, tracked=()):
+            d.mkdir(parents=True, exist_ok=True)
+            self.g(d, "init", "-q")
+            (d / ".gitignore").write_text(ignore)
+            for t in tracked:
+                (d / t).parent.mkdir(parents=True, exist_ok=True)
+                (d / t).write_text("x\n")
+            self.g(d, "add", "-A")
+            self.g(d, "commit", "-qm", "init")
+            return d
+        def exe(p):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("#!/bin/sh\n")
+            p.chmod(0o755)
+            return p
+        def package(d, name):
+            (d / "dist").mkdir(parents=True)
+            (d / "dist" / "index.js").write_text("")
+            (d / "package.json").write_text(json.dumps({"name": name, "version": "0.1.0"}))
+            return str(d / "dist" / "index.js")
+        brew = repo(tmp / "homebrew", "/*\n!/.gitignore\n!/bin\n/bin/*\n!/bin/brew\n!/Library/\n",
+                    ["bin/brew", "Library/Homebrew/brew.sh"])
+        (brew / "bin" / "node").symlink_to(exe(brew / "Cellar" / "node" / "9.9.9" / "bin" / "node"))
+        nvm_node = exe(repo(tmp / ".nvm", "/versions\n", ["nvm.sh"]) / "versions" / "node" / "v22" / "bin" / "node")
+        unpacked = package(tmp / "servers" / "tiled-mcp", "tiled-mcp")
+        global_pkg = package(brew / "lib" / "node_modules" / "paint-mcp", "paint-mcp")
+        proj = repo(tmp / "proj", ".venv/\ndist/\n", ["server.py"])
+        venv_py = exe(proj / ".venv" / "bin" / "python")
+        (proj / ".venv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (proj / "dist").mkdir()
+        (proj / "dist" / "index.js").write_text("")
+        k = toolupdates.classify
+        with mock.patch.dict(os.environ, {"PATH": f"{brew / 'bin'}{os.pathsep}{os.environ['PATH']}"}):
+            got = k(["node", unpacked])
+            self.assertEqual((got["kind"], got.get("pkg")), ("npm", "tiled-mcp"))
+            got = k([str(nvm_node), unpacked])
+            self.assertEqual((got["kind"], got.get("pkg")), ("npm", "tiled-mcp"))
+            got = k(["node", global_pkg])                              # npm -g under Homebrew's prefix
+            self.assertEqual((got["kind"], got.get("pkg")), ("npm", "paint-mcp"))
+            self.assertNotEqual(k(["node"]).get("kind"), "git")
+            real = os.path.realpath(proj)
+            self.assertEqual(k([str(venv_py), "-m", "server"]), {"kind": "git", "dir": real})
+            self.assertEqual(k(["node", str(proj / "dist" / "index.js")]), {"kind": "git", "dir": real})
+
     def test_an_unpinned_uvx_server_is_offered_a_pin_from_pypi(self):
         Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps({"mcp": {"servers": {
             "sound": {"type": "local", "command": ["uvx", "sound-mcp"]}}}}))
