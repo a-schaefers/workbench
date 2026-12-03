@@ -444,7 +444,7 @@ in ~30 minutes as three, every hidden check passing.)
 - The agent sees only the images you give it (`--image`, below): hand it the mockup or the
   screenshot rather than describing it, when its model takes images. It cannot see what it
   draws: look at the result yourself (`wb shot`) when you see images (`wb studio` says), else
-  `wb shot --chat` it for the user's eyes; after one miss on a visual detail, fix it yourself
+  show the user (`wb shot <name> --chat`); after one miss on a visual detail, fix it yourself
   rather than describing it again.
 
 **Skills for the agents** are yours to write, hand out (`wb start … --skill <name>`, 0–2 that fit
