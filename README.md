@@ -18,7 +18,7 @@ work, and OpenCode subagents via API or GPU write the code.
 <a href="https://github.com/a-schaefers/workbench/commits/main"><img alt="last commit" src="https://img.shields.io/github/last-commit/a-schaefers/workbench"></a>
 </p>
 
-https://github.com/user-attachments/assets/74cefbca-da3e-468b-82ef-ef1eed1e3d0c
+https://github.com/user-attachments/assets/30ba580b-2e35-461e-bd69-057dcde1059e
 
 > "Workbench is considerably more sophisticated than a conventional AI coding plugin. It is
 > effectively an orchestration and execution infrastructure that combines premium reasoning models,
