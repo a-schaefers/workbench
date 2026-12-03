@@ -793,7 +793,7 @@ def _build() -> dict:
     # automatically as part our basic systems"): studio.json's, through `wb studio updates`
     # named from the driver's state as the Studio rows are (_driver_key), never the install's guess:
     # the install alone said Claude under OpenCode (the review of 2026-12-03)
-    from . import story, studio
+    from . import studio
     found = studio.read_found()
     looked = found.get("who") if isinstance(found, dict) else None
     out.append(_choice("tool-updates", "shared", LABELS["tool-updates"],
