@@ -12308,7 +12308,7 @@ per device; Studio's: the cards' places, a Save of How you work through the serv
 answer is held back (the page's own `fetch` wrapped: a route sees no service worker's request) kept as a draft and
 saved next, a clash made with `wb studio page` under `CLAUDECODE` and won with Save yours over it, the asks and the
 card's hint saying Claude keeps How you work and tells each change, Claude's own write toasted `Claude changed How you
-work (+1 −0 lines).` with `Changed by Claude` on the card, and Settings' pointer
+work (+1 −0 lines).` (`−1` when the last line had no newline) with `Changed by Claude` on the card, and Settings' pointer
 and Recent changes' `off → $N a request` for the paid limit's first set; the home's `WB_STUDIO` its own).
 The four are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
 their types stripped; `tests/tsconfig.json` checks them strict, against `@types/node`, lib dom (the code

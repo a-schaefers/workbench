@@ -134,7 +134,8 @@ export async function check(page: any, ctx: E2eCtx) {
     // card's line are how the user sees each change it made
     await until(async () => !(await toast()))                          // the last check's toast gone first
     claudeWrites(saved()[0] + `Claude learned this (${who}).\n`)
-    await until(async () => (await toast()) === 'Claude changed How you work (+1 −0 lines).', 30000)
+    // +1 −1 when the page's last line had no newline: wb counts that line as changed
+    await until(async () => /^Claude changed How you work \(\+1 −[01] lines?\)\.$/.test(await toast()), 30000)
       .catch(async () => { throw new Error('toast: ' + await toast()) })
     await until(async () => ((await page.textContent(`${pageCard} .sd-changed`)) || '').startsWith('Changed by Claude'), 30000)
   })
