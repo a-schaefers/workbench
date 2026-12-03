@@ -5422,7 +5422,9 @@ its name on screen: every loop over the roles reads them (wb route's lines and J
 wb scout, wb schedule's money checks, the driver's models, the summary and the mod's `routesSummary`,
 `routesValid`). `wb start --role <name>` takes any of them (exit 2 for none), and task.json keeps `handbook`
 for a role that has one, which results.jsonl copies (its rows are the role's own all the same, #1652). Flows may name one for a stage or an escalation
-(`runs.validate`: `runs.named_roles`, a deep workflow's too), and a user's role card from before #1652 in its
+(`runs.validate`: `runs.named_roles`, a deep workflow's too; never a generator role, refused as `role <r> makes
+<kind>s with engine <e>, and a run can't start a generator: run it outside the flow (wb start --role <r>, or wb
+<kind> --role <r>)`: it passed, then the driver's `--run` start was refused for every item, which ended null), and a user's role card from before #1652 in its
 `role` key (`cards.load`).
 **Deep workflows' roles** (#1652, the owner, 2026-11-28: "one list of roles"). The shipped role cards a flow's
 stages name (`agent/roles/<name>.md`) are default roles of their own, `routes.WORKFLOW`: `find`, `verify`, `judge`,
@@ -10536,7 +10538,7 @@ nor Claude (#1504). The shipped best-of is code → review → choose (the `choo
 and whose report's `results` carry each review: nothing is discarded on the chooser's word (#1134's study: Claude read every review and most diffs, N times the handoff; SWE-agent's
 Chooser).
 **Escalation** (`escalate: [roles]` on a code stage, 1 to `ESCALATE_MAX` 3 distinct roles, `runs.named_roles`: any
-role, a deep workflow's too, run as the role it follows while it has no model of its own, `runs._run_as`): an item
+role but a generator, a deep workflow's too, run as the role it follows while it has no model of its own, `runs._run_as`): an item
 that ends null (stuck, failed, discarded), or whose review's asks are left once refix's `max` is spent (`_take`
 journals `escalate` {stage, key, task, why} and supersedes that review: `escalated: …`; the attempt's task
 stays at review for Claude), is tried again from the base as `<key>#e<k>` on the k-th role (`runs.escalation`,
