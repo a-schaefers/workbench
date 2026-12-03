@@ -194,6 +194,9 @@ rows record it as `models_path`, and OPENCODE_CONFIG_CONTENT as `content`. `run 
 takes an agent OpenCode 2.3.2 has built in or the config defines (`agents.<id>` in
 OPENCODE_CONFIG, then OPENCODE_CONFIG_CONTENT; `disabled: true` removes it), else prints
 `Agent not found: "<id>"`, exit 1 (#1290); FAKE_RUNS rows record it as `agent` (None: no flag).
+wb schedule's OpenCode fire (2026-12-02) is such a run: `run --standalone --agent workbench --auto
+--format json --title … -- <prompt>`, its agent defined in OPENCODE_CONFIG_CONTENT (`agents.workbench`,
+its `steps` and `permissions`), played as `say` by ScheduledRuns, which reads its FAKE_RUNS row.
   http   a model request as OpenCode makes one, through its config (#1015): the run's provider's
          options from OPENCODE_CONFIG, then OPENCODE_CONFIG_CONTENT over them; POST
          <baseURL>/chat/completions with `Authorization: Bearer <apiKey>` (an `anthropic`

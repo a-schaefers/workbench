@@ -23878,6 +23878,95 @@ class ScheduledRuns(Base):
         self.assertTrue(any(ok and "schedule night (Sun 02:00): last" in said
                             for ok, said in schedule.doctor_lines()))
 
+    def test_a_backlog_added_from_an_opencode_session_fires_opencode_headless_as_the_workbench_agent(self):
+        # 2026-12-02, the owner: "we assume its claude a lot ... opencode is first class and a
+        # workbench orchestrator may technically be anything": every backlog fire ran claude -p
+        from workbench import schedule
+        os.environ.pop("OPENCODE_CONFIG_CONTENT", None)
+        os.environ["OPENCODE_SESSION_ID"] = "ses_day"            # added from an OpenCode session's shell
+        out = self.add()
+        self.assertEqual(schedule.read("night")["driver"], "opencode")
+        self.assertIn("each fire: opencode run (the Workbench agent) on the backlog", out)
+        self.assertEqual(schedule.needs(schedule.read("night")), ("opencode",))
+        (self.repo / "AGENTS.md").write_text("Run make check.\n")
+        runs = Path(self.tmp.name) / "oc-runs.jsonl"
+        os.environ.update(FAKE_SCENARIO="say", FAKE_RUNS=str(runs), CLAUDECODE="1", AI_AGENT="opencode")
+        batch = f"night-{time.strftime('%Y-%m-%d')}"
+        self.assertEqual(self.fire(), 0)
+        self.assertFalse(Path(os.environ["FAKE_CLAUDE_LOG"]).exists())    # no claude -p
+        call = json.loads(runs.read_text().splitlines()[-1])
+        self.assertEqual(call["agent"], "workbench")                     # wb's driver agent, never default_agent
+        self.assertEqual(call["cwd"], str(self.repo))
+        self.assertIn("Fix issues #1 and #2.", call["prompt"])
+        self.assertIn(f"--backlog {batch}", call["prompt"])
+        self.assertTrue(call["prompt"].startswith("A scheduled workbench run, `night`, with nobody at the "
+                                                  "terminal: OpenCode runs headless"))
+        # the fire's own: no session it was fired from, no driver's marks, its accept never merges,
+        # and no project config to lift its rules
+        names = set(call["env_names"])
+        self.assertLessEqual({"WB_SCHEDULE", "OPENCODE_DISABLE_PROJECT_CONFIG"}, names)
+        self.assertFalse(names & {"OPENCODE_SESSION_ID", "CLAUDECODE", "AI_AGENT"})
+        content = json.loads(call["content"])
+        agent = content["agents"]["workbench"]
+        self.assertEqual((agent["mode"], agent["steps"]), ("primary", schedule.TURNS))
+        rules = agent["permissions"]
+        self.assertEqual(rules[0], {"action": "*", "resource": "*", "effect": "deny"})
+        allowed = {(r["action"], r["resource"]) for r in rules if r["effect"] == "allow"}
+        self.assertIn(("shell", "wb *"), allowed)
+        self.assertIn(("read", "*"), allowed)
+        self.assertFalse({a for a, _ in allowed} & {"edit", "webfetch", "question", "*"})
+        self.assertFalse({res for a, res in allowed if a == "shell"} - {
+            "wb", "wb *", str(ROOT / "bin" / "wb"), f"{ROOT / 'bin' / 'wb'} *"})
+        self.assertEqual(content["instructions"], [str(self.repo / "AGENTS.md")])
+        row = schedule.runs("night")[-1]
+        self.assertEqual((row["outcome"], row["batch"], row["driver"]), ("ran", batch, "opencode"))
+        self.assertEqual(row["opencode"], {"steps": 1, "input": 120, "output": 30, "cache_read": 0, "cache_write": 0})
+        self.assertNotIn("claude", row)
+        listed = run_wb("schedule", "list")
+        self.assertIn(f"{self.backlog} · OpenCode", listed)
+        self.assertIn(f"ran · batch {batch} · 0 task(s) · OpenCode 1 steps, 150 tokens", listed)
+
+    def test_a_backlogs_driver_is_the_flag_else_the_callers_else_the_one_on_the_units_path(self):
+        # 2026-12-02: Claude Code first only when both are found and no session's shell says which
+        from workbench import schedule
+        tmp = Path(self.tmp.name)
+        both, oc_only, none = tmp / "both", tmp / "oc-only", tmp / "none"
+        for d, exes in ((both, ("claude", "opencode")), (oc_only, ("opencode",)), (none, ())):
+            d.mkdir()
+            for e in exes:
+                (d / e).write_text("#!/bin/sh\n")
+                (d / e).chmod(0o755)
+        self.assertEqual(schedule.pick_driver(None, str(both)), "claude")
+        self.assertEqual(schedule.pick_driver(None, str(oc_only)), "opencode")
+        self.assertEqual(schedule.pick_driver(None, str(none)), "opencode")  # every fire needs it anyway
+        self.assertEqual(schedule.pick_driver("opencode", str(both)), "opencode")
+        os.environ["OPENCODE_SESSION_ID"] = "ses_x"
+        self.assertEqual(schedule.pick_driver(None, str(both)), "opencode")
+        os.environ["CLAUDECODE"] = "1"
+        self.assertEqual(schedule.pick_driver(None, str(oc_only)), "claude")
+        self.assertEqual(schedule.driver_of({"file": "b.md"}), "claude")      # a schedule from before it
+        self.add("day", "Sun 02:00", "--driver", "opencode")
+        self.assertEqual(schedule.read("day")["driver"], "opencode")
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(err):
+            run_wb("schedule", "add", "fl", "--flow", "any", "--driver", "opencode", "--repo", str(self.repo),
+                   "--at", "Sun 02:00")
+        self.assertIn("--driver goes with --file", err.getvalue())
+
+    def test_an_opencode_fires_error_event_or_silent_exit_is_its_rows_why(self):
+        from workbench import schedule
+        err = json.dumps({"type": "error", "error": {"type": "unknown", "message": 'Agent not found: "workbench"'}})
+        self.assertEqual(schedule.opencode_outcome(1, err + "\n", ""),
+                         {"opencode": {"steps": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+                          "why": 'Agent not found: "workbench"'})
+        self.assertEqual(schedule.opencode_outcome(1, "", "boom\n"),
+                         {"why": "opencode run exited 1 without an event: boom"})
+        step = json.dumps({"type": "step_finish", "part": {"cost": 0.25, "tokens": {
+            "input": 10, "output": 5, "reasoning": 2, "cache": {"read": 7, "write": 1}}}})
+        self.assertEqual(schedule.opencode_outcome(0, f"not json\n{step}\n", ""),
+                         {"opencode": {"steps": 1, "input": 10, "output": 7, "cache_read": 7, "cache_write": 1,
+                                       "usd": 0.25}, "outcome": "ran"})
+
     def test_a_fire_is_skipped_while_the_last_lives_and_without_room_for_api_money(self):
         import fcntl
         from workbench import schedule

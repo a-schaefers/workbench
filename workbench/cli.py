@@ -5761,7 +5761,7 @@ def cmd_shot(a):
 @one_at_a_time
 def cmd_accept(a):
     a.merge = a.merge or bool(a.merge_as)  # --merge-as says how, so it merges (#352)
-    if a.merge and os.environ.get("WB_SCHEDULE"):  # a scheduled run's headless Claude (#1204)
+    if a.merge and os.environ.get("WB_SCHEDULE"):  # a scheduled run's headless driver (#1204)
         die(f"a scheduled run ({os.environ['WB_SCHEDULE']}) never merges: accept without --merge, "
             "and the user merges the branch when they are back")
     task = need(a.name)
@@ -11459,13 +11459,13 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("name", nargs="?")
     s.add_argument("--json", action="store_true")
     s.set_defaults(f=cmd_backlog)
-    s = sub.add_parser("schedule", help="a backlog Claude runs on a timer with no session open "
-                       "(claude -p), or a flow run with no driver: add, list, rm, run now; fire is the timer's")
+    s = sub.add_parser("schedule", help="a backlog a driver runs headless on a timer with no session open "
+                       "(claude -p or opencode run), or a flow run: add, list, rm, run now; fire is the timer's")
     ss = s.add_subparsers(dest="action", required=True)
     x = ss.add_parser("add", help="write the timer: a systemd user timer, or a launchd agent on macOS")
     x.add_argument("name")
     g = x.add_mutually_exclusive_group(required=True)
-    g.add_argument("--file", help="the backlog: what Claude is to run, as you would tell it")
+    g.add_argument("--file", help="the backlog: what the driver is to run, as you would tell it")
     g.add_argument("--flow", help="a flow of yours or a shipped one (wb run flows): each fire starts "
                    "wb run start <name>-YYMMDD --overnight itself, no Claude (#1295)")
     x.add_argument("--param", action="append", metavar="K=V", help="--flow: a param (repeatable)")
@@ -11474,8 +11474,11 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--repo", default=".", help="the project the backlog's tasks are in")
     x.add_argument("--at", required=True, help="when: [DAYS] HH:MM ('Sun 02:00', 'Mon..Fri 01:30', "
                    "'daily 03:00'), or on Linux a systemd OnCalendar")
-    x.add_argument("--max-turns", type=int, help=f"Claude's turns a fire may take (default {schedule.TURNS})")
-    ss.add_parser("list", help="each schedule and its last run (tasks, API dollars, Claude's tokens)")
+    x.add_argument("--max-turns", type=int, help=f"the driver's turns a fire may take (default {schedule.TURNS})")
+    x.add_argument("--driver", choices=schedule.DRIVERS, help="--file: who runs the backlog headless, claude "
+                   "(claude -p) or opencode (opencode run); default: the driver you run this from, else the "
+                   "one on PATH (claude when both)")
+    ss.add_parser("list", help="each schedule and its last run (tasks, API dollars, the driver's tokens)")
     x = ss.add_parser("rm", help="remove a schedule and its timer"); x.add_argument("name")
     x = ss.add_parser("run", help="fire a schedule now, in the background"); x.add_argument("name")
     x = ss.add_parser("fire", help="the timer's command: one headless run, one runs.jsonl row")

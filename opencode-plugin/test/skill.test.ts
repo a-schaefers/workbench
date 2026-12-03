@@ -77,8 +77,19 @@ test('the prompt is SKILL.md\'s body, without its frontmatter, and the workbench
   expect(R.prompt.startsWith('# /workbench — an OpenCode agent writes, you review\n')).toBe(true)
   expect(R.skill).toEqual({ id: SKILL_ID, name: SKILL_ID, description: R.skill.description, content: R.prompt })
   expect(R.skill.description.startsWith('Workbench mode: you hand the coding of each request to OpenCode agents')).toBe(true)
-  // the scheduled run is Claude Code headless, never this agent: its section is left out
-  expect(offenders(/^## Headless/)).toEqual([])
+})
+
+test("a scheduled backlog's fire runs this agent headless, so its section is OpenCode's: opencode run, the shell's background wait, the start tool (2026-12-02)", () => {
+  const driving = OPENCODE['workbench-driving'] ?? ''
+  const headless = driving.split('\n## Headless: a scheduled run\n')[1]?.split('\n## ')[0] ?? ''
+  expect(headless.startsWith('When your prompt says it is a scheduled workbench run (`opencode run`, from `wb schedule`)')).toBe(true)
+  for (const said of ['your run ends when your turn does, unless a shell command of yours still runs in the background',
+    'Start each task with `workbench_start`', '`["--backlog", "<batch>"]`', '`background: true`, then end your response: OpenCode resumes you'])
+    expect(headless.includes(said)).toBe(true)
+  // nothing of claude -p's: its Bash timeout, its tools, its heredoc, the mod
+  expect(headless.match(/claude -p|Bash|Edit or Write|<<'EOF'|no mod/g)).toEqual(null)
+  expect(driving.includes('`opencode run` for OpenCode, the driver you are unless')).toBe(true)
+  expect(R.prompt.includes('a run of yours that is headless (`opencode run` from `wb schedule`, nobody at the terminal).')).toBe(true)
 })
 
 test("the plugin's wakes (#1313) end the driver's turn, and with its wake option off it waits only when asked, never for a wake", () => {

@@ -184,15 +184,16 @@ run it as a backlog. Each task still gets the same review it would by day.
   outcome and branch, and what the batch spent. That is the morning summary.
 - A batch to run again and again with no session open (weekly maintenance, a nightly backlog):
   offer `wb schedule add <name> --file <backlog.md> --repo <dir> --at "Sun 02:00"` (the user's
-  yes first: it writes their own systemd timer or launchd agent, and each run spends Claude's
-  turns and, on an API role, money under the day cap). Each fire runs you headless on the file's
-  text as batch `<name>-YYYY-MM-DD` (`-2` after it for a second run that day); `wb schedule list` shows each run's tasks, API dollars and
+  yes first: it writes their own systemd timer or launchd agent, and each run spends your turns,
+  headless: `claude -p` for Claude Code, `opencode run` for OpenCode, the driver you are unless
+  `--driver claude|opencode` says; and, on an API role, money under the day cap). Each fire runs
+  you headless on the file's text as batch `<name>-YYYY-MM-DD` (`-2` after it for a second run that day); `wb schedule list` shows each run's tasks, API dollars and
   your tokens, `wb schedule run <name>` fires one now, `wb schedule rm <name>` removes it. The
   backlog file is what you would be told: the issues or the work, the tests, what may wait.
 
 ## Headless: a scheduled run
-When your prompt says it is a scheduled workbench run (`claude -p`, from `wb schedule`), nobody
-is at the terminal and nothing wakes you: no mod, no pane, no dialog.
+When your prompt says it is a scheduled workbench run (`claude -p` or `opencode run`, from `wb
+schedule`), nobody is at the terminal and nothing wakes you: no mod, no pane, no dialog.
 - You may run `wb` commands and read files; nothing else (no Edit or Write, no git, no gh).
   Write a spec straight into `wb start <name> --spec - --backlog <batch> … <<'EOF'`
   (a heredoc), feedback with `wb feedback <name> --text "…"`.

@@ -1,12 +1,13 @@
-"""wb schedule (#1204): a backlog that starts on a timer, with no Claude Code session open.
+"""wb schedule (#1204): a backlog that starts on a timer, with no driver's session open.
 
 The night itself was built already (an overnight backlog: `wb start … --queue --backlog`, the
 keep-awake inhibitors, the web chat, `wb backlog` as the morning summary); what was missing is the
 trigger. `wb schedule add` writes the user's own timer, a systemd user .timer/.service pair (Linux,
 WSL2 with systemd) or a launchd agent (macOS), whose one command is `wb schedule fire <name>`:
-under a lock, and only when the day cap leaves an API role room, it runs Claude Code headless
-(`claude -p`) on the backlog file, with wb commands and read-only tools alone, and writes one row
-per fire to schedules/<name>/runs.jsonl: the run history and its costs.
+under a lock, and only when the day cap leaves an API role room, it runs the schedule's driver
+headless on the backlog file, Claude Code (`claude -p`) or OpenCode (`opencode run`, its Workbench
+agent), with wb commands and read-only tools alone, and writes one row per fire to
+schedules/<name>/runs.jsonl: the run history and its costs.
 
 A schedule of a flow (`--flow`, #1295) needs no Claude at night: each fire runs `wb run start
 <name>-YYMMDD --flow … --overnight --budget-usd N` itself, and the run's own driver, budget and
@@ -38,8 +39,8 @@ NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,33}\Z")
 # a flow schedule's (#1295) is shorter: its run, `<name>-YYMMDD[-NN]`, is a run name (runs.RUN_RE, 24)
 FLOW_NAME_MAX = 14
 SAME_DAY = 99         # fires on one date, each its own batch
-TURNS = 300           # claude -p's --max-turns for one fire, unless `wb schedule add --max-turns`
-FIRE_HOURS = 12       # a fire's Claude is stopped past this, whatever its turns
+TURNS = 300           # claude -p's --max-turns (OpenCode: the agent's steps) for one fire, unless `--max-turns`
+FIRE_HOURS = 12       # a fire's driver is stopped past this, whatever its turns
 # headless Claude's Bash timeouts (ms), unless the user set theirs: the whole fire, so driving.md's
 # one `wb wait --backlog <batch>` blocks, outside Claude, until a task needs it or the batch is done
 # (cli._batch_left). Under Bash's 120 s default it polled every 100 s, a paid turn re-reading the
@@ -75,6 +76,39 @@ The backlog ({file}):
 
 {text}
 """
+# A backlog's headless driver (2026-12-02; the owner: "we assume its claude a lot ... opencode is
+# first class and a workbench orchestrator may technically be anything"): every fire ran
+# `claude -p`, so a user with OpenCode alone could schedule a flow but no backlog. schedule.json
+# `driver` (absent: claude, as every schedule before it) picks the binary.
+DRIVERS = ("claude", "opencode")
+DRIVER_NAMES = {"claude": "Claude Code", "opencode": "OpenCode"}
+# OpenCode's fire: `opencode run --standalone` (a private server of its own, which takes the
+# fire's config and loads the user's global plugins, as the runner's rounds run) as wb's
+# driver agent, the plugin's `workbench` (agent.ts AGENT: its prompt is the rendered skill), never
+# the user's default_agent (#1290's reason). OPENCODE_CONFIG_CONTENT defines it too, so it exists
+# without the plugin, with its steps (claude -p's --max-turns) and its rules last: an agent's own
+# rules come after the top-level ones (checked on 2.4.1: `opencode debug agents`). The rules are
+# claude -p's: everything denied, then reading, wb in the shell and the plugin's own tools
+# (workbench_*: their gates' forms fail closed with no TUI, consent.ts SHOWN_MS); `--auto` then
+# answers no ask, as nothing is left unmatched; doom_loop as MCP_RULES give it.
+FIRE_AGENT = "workbench"
+FIRE_ALLOW = ("read", "grep", "glob", "list", "skill", "todowrite", "todoread", "external_directory",
+              "doom_loop", "workbench_*")
+FIRE_DENY_READ = ("*.env", "*.env.*")  # the agent's own asks, a prompt nobody answers: refused
+PROMPT_OPENCODE = """\
+A scheduled workbench run, `{name}`, with nobody at the terminal: OpenCode runs headless (opencode run).
+{first} In it, follow the sections *Overnight: a backlog left to run* and *Headless: a scheduled run*.
+You may run wb commands ({wb}) and read files, nothing else.
+The batch: --backlog {batch}. The repository: {repo}.
+The backlog ({file}):
+
+{text}
+"""
+# its first line: the plugin's Workbench agent has the procedure in its prompt and each reference
+# part as a skill; without the plugin, the files themselves
+FIRST_PLUGIN = "You are the Workbench agent: first load the `workbench-driving` skill."
+FIRST_FILES = ("First read the /workbench skill, {skill} (its Bash is your shell tool), and its "
+               "reference/driving.md.")
 
 
 class ScheduleError(RuntimeError):
@@ -272,7 +306,7 @@ def _sd_quote(word: str, exec_line: bool = False) -> str:
 
 def systemd_units(name: str, s: dict) -> dict[str, str]:
     env = "".join(f"Environment={_sd_quote(f'{k}={v}')}\n" for k, v in s["env"].items())
-    what = f"a run of flow {s['flow']}" if s.get("flow") else f"Claude runs the backlog {s['file']}"
+    what = f"a run of flow {s['flow']}" if s.get("flow") else f"{DRIVER_NAMES[driver_of(s)]} runs the backlog {s['file']}"
     service = (f"[Unit]\nDescription=workbench schedule {name}: {what.replace('%', '%%')}\n\n"
                "[Service]\nType=oneshot\n"
                f"WorkingDirectory={s['repo'].replace('%', '%%')}\n{env}"  # a path, never quoted
@@ -438,8 +472,25 @@ def _flow_check(name: str, flow_name: str, params: list[str], budget: float | No
     return {"flow": flow_name, "params": list(params), "budget_usd": usd}, notes
 
 
+def driver_of(s: dict) -> str:
+    """A backlog schedule's headless driver: schedule.json `driver`, else claude (every schedule
+    written before 2026-12-02)."""
+    return s.get("driver") if s.get("driver") in DRIVERS else "claude"
+
+
+def pick_driver(given: str | None, path: str) -> str:
+    """wb schedule add's driver for a backlog: --driver; else the caller's (store.caller_kind: a
+    Claude Code or an OpenCode session's shell); else the one on the unit's ``path``, Claude Code
+    when both are; else opencode, which every fire needs anyway (its agents run in it)."""
+    if given:
+        return given
+    if (kind := store.caller_kind()) in DRIVERS:
+        return kind
+    return next((d for d in DRIVERS if shutil.which(d, path=path)), "opencode")
+
+
 def add(name: str, file: str | None, repo: str, at: str, turns: int | None = None, flow: str | None = None,
-        params: list[str] | None = None, budget_usd: float | None = None) -> list[str]:
+        params: list[str] | None = None, budget_usd: float | None = None, driver: str | None = None) -> list[str]:
     """`wb schedule add`: schedule.json and the unit. Returns the lines to print."""
     from . import gitops
     if not NAME_RE.match(name):
@@ -451,11 +502,15 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
         raise ScheduleError("--file <backlog.md> or --flow <name>, one of them")
     if not flow and (params or budget_usd is not None):
         raise ScheduleError("--param and --budget-usd go with --flow")
+    if flow and driver:
+        raise ScheduleError("--driver goes with --file: a flow's run has its own driver")
+    if driver and driver not in DRIVERS:
+        raise ScheduleError(f"--driver is {' or '.join(DRIVERS)}")
     path = None
     if file:
         path = Path(file).expanduser().resolve()
         if not path.is_file():
-            raise ScheduleError(f"{file}: no such file (the backlog: what Claude is to run, as you'd tell it)")
+            raise ScheduleError(f"{file}: no such file (the backlog: what the driver is to run, as you'd tell it)")
         if not path.read_text(encoding="utf-8").strip():
             raise ScheduleError(f"{file} is empty")
     try:
@@ -463,10 +518,12 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
     except gitops.GitError:
         raise ScheduleError(f"{repo} is not inside a git repository") from None
     if turns is not None and (turns < 1 or flow):
-        raise ScheduleError("--max-turns goes with --file (Claude's turns), and is at least 1")
+        raise ScheduleError("--max-turns goes with --file (the driver's turns), and is at least 1")
     fl, notes = _flow_check(name, flow, params or [], budget_usd, top) if flow else ({}, [])
+    env = unit_env()
     s = {"name": name, **({"file": str(path)} if path else fl), "repo": str(top), "at": parse_at(at),
-         **({} if flow else {"max_turns": turns or TURNS}), "env": unit_env(), **unit_wb(), "created_at": store.now()}
+         **({} if flow else {"max_turns": turns or TURNS, "driver": pick_driver(driver, env["PATH"])}),
+         "env": env, **unit_wb(), "created_at": store.now()}
     d = sched_dir(name)
     d.mkdir(parents=True, exist_ok=True)
     try:
@@ -481,8 +538,9 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
                f"{s['budget_usd']:g} (-2 for a second that day), its own driver, no Claude; the run waits "
                "at its final stage for you (wb run status; wb schedule list shows its runs)", *notes]
     else:
+        how = "claude -p" if s["driver"] == "claude" else "opencode run (the Workbench agent)"
         out = [f"scheduled {name}: {s['at']['said']} · {top} · {path}",
-               f"each fire: claude -p on the backlog as batch {name}-YYYY-MM-DD (-2 for a second that day), "
+               f"each fire: {how} on the backlog as batch {name}-YYYY-MM-DD (-2 for a second that day), "
                f"wb commands and reading "
                f"only, at most {s['max_turns']} turns; wb schedule list shows its runs"]
     missing = [p for p in needs(s) if not shutil.which(p, path=s["env"]["PATH"])]
@@ -521,8 +579,9 @@ def _env_key_notes() -> list[str]:
 
 
 def needs(s: dict) -> tuple[str, ...]:
-    """What a fire runs, which the unit's PATH must find: a flow's run needs no Claude (#1295)."""
-    return ("opencode",) if s.get("flow") else ("claude", "opencode")
+    """What a fire runs, which the unit's PATH must find: a flow's run needs no Claude (#1295),
+    nor does a backlog OpenCode drives (2026-12-02)."""
+    return ("opencode",) if s.get("flow") or driver_of(s) == "opencode" else ("claude", "opencode")
 
 
 def remove(name: str) -> str:
@@ -538,7 +597,7 @@ def remove(name: str) -> str:
 
 
 def summary(row: dict) -> str:
-    """One runs.jsonl row as a line: when, what happened, its tasks, its API dollars, Claude's tokens."""
+    """One runs.jsonl row as a line: when, what happened, its tasks, its API dollars, the driver's tokens."""
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(row.get("ts") or 0))
     if row.get("outcome") == "skipped":
         return f"{when} skipped: {row.get('why')}"
@@ -561,6 +620,10 @@ def summary(row: dict) -> str:
     if c := row.get("claude"):
         parts.append(f"Claude {c.get('turns', 0)} turns, "
                      f"{_tok(sum(c.get(k) or 0 for k in ('input', 'cache_write_5m', 'cache_write_1h', 'cache_read', 'output')))} tokens")
+    if o := row.get("opencode"):  # an OpenCode fire's driver (2026-12-02): its steps and tokens
+        parts.append(f"OpenCode {o.get('steps', 0)} steps, "
+                     f"{_tok(sum(o.get(k) or 0 for k in ('input', 'cache_write', 'cache_read', 'output')))} tokens"
+                     + (f", {meter.usd(o['usd'])}" if o.get("usd") else ""))
     return " · ".join(parts)
 
 
@@ -572,7 +635,7 @@ def listing() -> list[str]:
     out = []
     for name in names():
         s = read(name) or {}
-        what = f"flow {s['flow']}" if s.get("flow") else s.get("file")
+        what = f"flow {s['flow']}" if s.get("flow") else f"{s.get('file')} · {DRIVER_NAMES[driver_of(s)]}"
         out.append(f"{name}: {(s.get('at') or {}).get('said')} · {s.get('repo')} · {what}")
         if (r := running(name)) is not None:
             since = r.get("started")
@@ -584,7 +647,7 @@ def listing() -> list[str]:
 
 
 def run_now(name: str) -> str:
-    """`wb schedule run`: a fire now, detached (it lasts the night; Claude's Bash stops at 2 min)."""
+    """`wb schedule run`: a fire now, detached (it lasts the night; a driver's shell call stops at 2 min)."""
     from .cli import detach
     if read(name) is None:
         raise ScheduleError(f"no schedule {name!r} (wb schedule list)")
@@ -597,7 +660,10 @@ def run_now(name: str) -> str:
 
 
 def _fire_env(name: str) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in CLAUDE_MARKS}
+    from .runner import DRIVER_ENV
+    # and an OpenCode driver's marks (runner.DRIVER_ENV): a fire started from its shell (`wb schedule
+    # run`) handed a headless driver that session's OPENCODE, AGENT and AI_AGENT (2026-12-02)
+    env = {k: v for k, v in os.environ.items() if k not in CLAUDE_MARKS and k not in DRIVER_ENV}
     env["WB_SCHEDULE"] = name  # wb accept --merge refuses under it
     for k, v in BASH_TIMEOUT_MS.items():
         env.setdefault(k, v)
@@ -639,7 +705,7 @@ def spend_skip(roles=None) -> str | None:
     an exported variable this fire's environment lacks (_env_key_skip, #1495). None when every
     role is on the GPU, or each API role has room. routes.json unreadable is a skip too.
     ``roles``: the only roles to check (a flow's, runs.flow_roles, #1621); a backlog's headless
-    Claude may start any, so its fire checks every one."""
+    driver may start any, so its fire checks every one."""
     try:
         doc = routes.read()
     except routes.RoutesError as e:
@@ -772,8 +838,8 @@ def _tasks_of(batch: str) -> tuple[list[dict], float | None]:
 
 
 def fire(name: str) -> int:
-    """`wb schedule fire`, the unit's command: one headless Claude run on the backlog, one runs.jsonl
-    row. Skips (a row saying why) while the last fire lives, or for money or a key (spend_skip)."""
+    """`wb schedule fire`, the unit's command: one headless run of the driver on the backlog, one
+    runs.jsonl row. Skips (a row saying why) while the last fire lives, or for money or a key (spend_skip)."""
     s = read(name)
     if s is None:
         print(f"wb schedule fire: no schedule {name!r}", file=sys.stderr)
@@ -806,6 +872,107 @@ def fire(name: str) -> int:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def _opencode_bin() -> list[str] | None:
+    """The opencode a fire runs (runner.opencode_bin's: the tests' fake too), None when the unit's
+    PATH has none."""
+    from .runner import opencode_bin
+    if os.environ.get("WB_OPENCODE_BIN"):
+        return opencode_bin()
+    return [found] if (found := shutil.which("opencode")) else None
+
+
+def plugin_loaded() -> bool:
+    """Whether OpenCode loads the Workbench plugin, whose `workbench` agent carries the rendered
+    skill: its last entry in load order (ocplugin.installs) adds it, not a removal."""
+    from . import ocplugin
+    try:
+        found = ocplugin.installs()
+    except (RuntimeError, OSError):
+        return False
+    return bool(found) and found[-1]["kind"] != "off"
+
+
+def _opencode_first() -> str:
+    return FIRST_PLUGIN if plugin_loaded() else FIRST_FILES.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md")
+
+
+def _fire_wb(env: dict) -> str:
+    """The wb an OpenCode fire's prompt names: `wb` when the fire's PATH finds one, else this copy's
+    by its full path (OpenCode's Git install puts none on PATH)."""
+    return "wb" if shutil.which("wb", path=env.get("PATH")) else str(PKG_ROOT / "bin" / "wb")
+
+
+def fire_rules(wb: str) -> list[dict]:
+    """The OpenCode fire's agent rules, claude -p's tool set (TOOLS, ALLOWED): everything denied,
+    then reading and the plugin's tools, wb alone in the shell (each simple command matched, so
+    `wb x; git push` runs nothing past wb), and no .env read, an ask nobody answers."""
+    rules = [{"action": "*", "resource": "*", "effect": "deny"}]
+    rules += [{"action": a, "resource": "*", "effect": "allow"} for a in FIRE_ALLOW]
+    rules += [{"action": "read", "resource": r, "effect": "deny"} for r in FIRE_DENY_READ]
+    rules += [{"action": "read", "resource": "*.env.example", "effect": "allow"}]
+    for w in dict.fromkeys(("wb", wb, str(PKG_ROOT / "bin" / "wb"))):
+        rules += [{"action": "shell", "resource": w, "effect": "allow"},
+                  {"action": "shell", "resource": f"{w} *", "effect": "allow"}]
+    return rules
+
+
+def opencode_fire_env(repo: str, turns: int, wb: str) -> dict:
+    """The OpenCode fire's config: OPENCODE_CONFIG_CONTENT, the user's own with wb's `workbench`
+    agent entry (FIRE_AGENT) over theirs, and the project's config off, as runner.rules_env has
+    it: loaded after the content, a repo's opencode.json could lift the fire's denies. Its
+    instructions come back by name (the repo's AGENTS.md, else CLAUDE.md), as claude -p reads them."""
+    from . import models
+    from .runner import CONFIG_CONTENT_MAX, PROJECT_CONFIG_OFF
+    users = models.users_config_content()
+    agents = users.get("agents") if isinstance(users.get("agents"), dict) else {}
+    theirs = agents.get(FIRE_AGENT) if isinstance(agents.get(FIRE_AGENT), dict) else {}
+    ours: dict = {"agents": {**agents, FIRE_AGENT: {**theirs, "mode": "primary", "steps": turns,
+                                                    "permissions": fire_rules(wb)}}}
+    if own := next((str(p) for n in ("AGENTS.md", "CLAUDE.md") if (p := Path(repo) / n).is_file()), None):
+        listed = users.get("instructions") if isinstance(users.get("instructions"), list) else []
+        ours["instructions"] = [*listed, own]
+    text = json.dumps({**users, **ours}, separators=(",", ":"))
+    if len(text.encode()) > CONFIG_CONTENT_MAX:  # the user's own, too long to add to: wb's alone
+        text = json.dumps(ours, separators=(",", ":"))
+    return {**dict.fromkeys(PROJECT_CONFIG_OFF, "1"), "OPENCODE_CONFIG_CONTENT": text}
+
+
+def opencode_outcome(code: int, out: str, err: str) -> dict:
+    """An OpenCode fire's row fields from `run --format json`'s events (events.normalize): `opencode`
+    {steps, input, output (reasoning in it), cache_read, cache_write, usd when OpenCode priced a
+    step}, and `outcome` ran, or `why`: its error event's message, or the exit."""
+    from . import events
+    use = {"steps": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    usd, error, seen = 0.0, None, False
+    for line in out.splitlines():
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev := events.normalize(raw, 1), dict):
+            continue
+        seen = True
+        if ev["kind"] == "step":
+            use["steps"] += 1
+            use["input"] += ev["in"]
+            use["output"] += ev["out"] + ev.get("reasoning", 0)
+            use["cache_read"] += ev["cache_read"]
+            use["cache_write"] += ev["cache_write"]
+            usd += ev.get("cost") or 0
+        elif ev["kind"] == "error":
+            error = ev["text"] or "an error event"
+    row: dict = {"opencode": {**use, **({"usd": round(usd, 4)} if usd else {})}} if seen else {}
+    if code == 0 and seen and error is None:
+        row["outcome"] = "ran"
+    elif error:
+        row["why"] = error[:200]
+    elif not seen:
+        row["why"] = f"opencode run exited {code} without an event: {(err or out).strip()[:200]}"
+    else:
+        row["why"] = f"exit {code}"
+    return row
+
+
 def _fire(name: str, s: dict, started: float, batch: str) -> int:
     from . import bench, cli, media
     if why := spend_skip():
@@ -813,43 +980,62 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
         print(f"{name}: skipped: {why}")
         return 0
     row = {"ts": started, "batch": batch, "outcome": "error"}
-    claude = shutil.which("claude")
+    driver = driver_of(s)
+    if driver == "opencode":
+        row["driver"] = driver
+        exe = _opencode_bin()
+    else:
+        exe = [found] if (found := shutil.which("claude")) else None
     text = None
     try:
         text = Path(s["file"]).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as e:
         row["why"] = f"the backlog file: {e}"
-    if text is not None and not claude:
-        row["why"] = "claude (Claude Code) isn't on the unit's PATH"
+    if text is not None and not exe:
+        row["why"] = f"{driver} ({DRIVER_NAMES[driver]}) isn't on the unit's PATH"
     if "why" in row:
         _row(name, {**row, "end": store.now()})
         print(f"{name}: {row['why']}", file=sys.stderr)
         return 1
     store.write_json(sched_dir(name) / "fire.json", {"pid": os.getpid(), "started": started, "batch": batch})
-    # a stop (systemctl stop, a kill) ends Claude's whole group through run_group, and the row is written
+    # a stop (systemctl stop, a kill) ends the driver's whole group through run_group, and the row is written
     old = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    cli.keep_awake(os.getpid(), f"schedule {name}")  # claude -p between tasks too, not only runners
-    prompt = PROMPT.format(name=name, skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md", batch=batch,
-                           repo=s["repo"], file=s["file"], text=text.strip())
-    argv = [claude, "-p", "--output-format", "json", "--max-turns", str(s.get("max_turns") or TURNS),
-            "--permission-mode", "dontAsk", "--tools", TOOLS, "--allowedTools", *ALLOWED,
-            "--disallowedTools", *DENIED, "--", prompt]
+    cli.keep_awake(os.getpid(), f"schedule {name}")  # the driver between tasks too, not only runners
+    turns = int(s.get("max_turns") or TURNS)
+    env = _fire_env(name)
+    if driver == "opencode":
+        prompt = PROMPT_OPENCODE.format(name=name, first=_opencode_first(), wb=_fire_wb(env), batch=batch,
+                                        repo=s["repo"], file=s["file"], text=text.strip())
+        argv = [*exe, "run", "--standalone", "--agent", FIRE_AGENT, "--auto", "--format", "json",
+                "--title", f"wb schedule {name}: {batch}", "--", prompt]
+        env.update(opencode_fire_env(s["repo"], turns, _fire_wb(env)))
+        last = "last.jsonl"
+    else:
+        prompt = PROMPT.format(name=name, skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md", batch=batch,
+                               repo=s["repo"], file=s["file"], text=text.strip())
+        argv = [*exe, "-p", "--output-format", "json", "--max-turns", str(turns),
+                "--permission-mode", "dontAsk", "--tools", TOOLS, "--allowedTools", *ALLOWED,
+                "--disallowedTools", *DENIED, "--", prompt]
+        last = "last.json"
     try:
-        p = media.run_group(argv, FIRE_HOURS * 3600, cwd=s["repo"], env=_fire_env(name),
+        p = media.run_group(argv, FIRE_HOURS * 3600, cwd=s["repo"], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        (sched_dir(name) / "last.json").write_text(p.stdout or "", encoding="utf-8")
+        (sched_dir(name) / last).write_text(p.stdout or "", encoding="utf-8")
         row["exit"] = p.returncode
-        try:
-            result, calls = bench._self_result(json.loads(p.stdout))
-        except ValueError:
-            row["why"] = (f"claude -p exited {p.returncode} without a JSON result: "
-                          f"{(p.stderr or p.stdout or '').strip()[:200]}")
+        if driver == "opencode":
+            row.update(opencode_outcome(p.returncode, p.stdout or "", p.stderr or ""))
         else:
-            row["claude"] = bench._self_usage(result, calls)
-            if p.returncode == 0 and not result.get("is_error"):
-                row["outcome"] = "ran"
+            try:
+                result, calls = bench._self_result(json.loads(p.stdout))
+            except ValueError:
+                row["why"] = (f"claude -p exited {p.returncode} without a JSON result: "
+                              f"{(p.stderr or p.stdout or '').strip()[:200]}")
             else:
-                row["why"] = str(result.get("subtype") or f"exit {p.returncode}")
+                row["claude"] = bench._self_usage(result, calls)
+                if p.returncode == 0 and not result.get("is_error"):
+                    row["outcome"] = "ran"
+                else:
+                    row["why"] = str(result.get("subtype") or f"exit {p.returncode}")
     except subprocess.TimeoutExpired:
         row["why"] = f"stopped after {FIRE_HOURS} h"
     except SystemExit:
@@ -864,8 +1050,8 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
 
 
 def doctor_lines() -> list[tuple[bool, str]]:
-    """wb doctor's: each schedule, its last run, its unit, and whether its PATH finds claude and
-    opencode and its wb is there."""
+    """wb doctor's: each schedule, its last run, its unit, and whether its PATH finds what it needs
+    (needs: claude for a backlog Claude Code drives, opencode always) and its wb is there."""
     out = []
     for name in names():
         s = read(name) or {}
@@ -891,7 +1077,8 @@ def cmd(a) -> None:
     from .cli import die
     try:
         if a.action == "add":
-            print("\n".join(add(a.name, a.file, a.repo, a.at, a.max_turns, a.flow, a.param, a.budget_usd)))
+            print("\n".join(add(a.name, a.file, a.repo, a.at, a.max_turns, a.flow, a.param, a.budget_usd,
+                                  a.driver)))
         elif a.action == "list":
             print("\n".join(listing()))
         elif a.action == "rm":

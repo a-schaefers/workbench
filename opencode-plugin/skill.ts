@@ -166,8 +166,9 @@ export const HOST_LINES: readonly Rule[] = [
   // a Claude Code session's tasks come to OpenCode only by `wb adopt`: the directory rule never
   // crosses drivers (#1309), and "gone" read as if it did (#1482, 2026-11-26)
   line('one whose Claude Code process has exited,', "one whose OpenCode session is gone (a Claude Code session's only by `wb adopt`),"),
-  // a scheduled run is Claude Code headless (`wb schedule`): never this agent
-  line(', and a run of yours that is headless (`claude -p`, nobody at the terminal).', '.'),
+  // a scheduled run of this agent is `opencode run` (wb schedule's OpenCode fire, 2026-12-02)
+  line('a run of yours that is headless (`claude -p` or `opencode run`, nobody at the terminal).',
+    'a run of yours that is headless (`opencode run` from `wb schedule`, nobody at the terminal).'),
   line("Claude Code's dialogs in that turn", "OpenCode's prompts in that turn"),
   line('(a plan under ~/.claude, another repo)', '(a plan file of yours, another repo)'),
   // deep workflows (#1278): `ultracode` is Claude Code's keyword, and its run waits in the background
@@ -201,8 +202,17 @@ export const HOST_LINES: readonly Rule[] = [
   line("While they're away, AskUserQuestion and ExitPlanMode are refused (the mod does it):", "While they're away, ask nothing with the question tool:", ['reference/driving.md']),
   line('a question (AskUserQuestion) or a plan (ExitPlanMode) is refused instead, so ask in the chat (`wb chat reply`) and end your turn',
     'a question or a plan goes in the chat instead (`wb chat reply`), and you end your turn', ['reference/driving.md']),
-  line("and each run spends Claude's turns", 'and each run starts Claude Code headless (`claude -p`), so it needs Claude Code and spends its turns', ['reference/driving.md']),
-  { from: /\n## Headless: a scheduled run\n[\s\S]*?(?=\n## )/, to: '', files: ['reference/driving.md'] },
+  // a scheduled backlog's fire runs this agent headless (`opencode run --agent workbench`, wb
+  // schedule's OpenCode driver, 2026-12-02; the owner: "opencode is first class"): the section is
+  // OpenCode's, its shell and its tools. Every shell call past its timeout moves to the background
+  // and OpenCode resumes the session when it ends (2.4.1's shell tool), so one wait costs no step
+  line('`claude -p` or `opencode run`, from `wb schedule`', '`opencode run`, from `wb schedule`', ['reference/driving.md']),
+  line('nothing wakes you: no mod, no pane, no dialog.',
+    'no one answers a form: your run ends when your turn does, unless a shell command of yours still runs in the background.', ['reference/driving.md']),
+  line("(no Edit or Write, no git, no gh). Write a spec straight into `wb start <name> --spec - --backlog <batch> … <<'EOF'` (a heredoc), feedback with `wb feedback <name> --text \"…\"`.",
+    '(no edit, no git, no gh). Start each task with `workbench_start` (`name`, the whole `spec`, `args` `["--backlog", "<batch>"]`), feedback with `workbench_feedback`.', ['reference/driving.md']),
+  line('(the fire sets Bash\'s timeout to its whole 12 hours, so one call waits for free until a task needs you; if Bash stops it anyway, run it again)',
+    "(in the shell, `background: true`, then end your response: OpenCode resumes you when it prints, so the wait costs no step; not `workbench_wait`, each of whose calls ends within the hour and costs one)", ['reference/driving.md']),
 
   // the suites wb patch runs: the mod's are Claude Code's mod/ tests, never this plugin's
   line("(claude for the mod's,", "(claude for the Claude Code mod's,", ['reference/patching.md']),
