@@ -467,7 +467,7 @@ def _flow_check(name: str, flow_name: str, params: list[str], budget: float | No
                             "(0 for a GPU-only night)")
     if usd < 0:
         raise ScheduleError("--budget-usd is 0 or more")
-    notes = [f"note: stage {s['id']} is a checkpoint of Claude's: each run waits there until you open a session"
+    notes = [f"note: stage {s['id']} is the driver's checkpoint: each run waits there until you open a session"
              for s in runs.stages(flow) if s.get("claude")]
     return {"flow": flow_name, "params": list(params), "budget_usd": usd}, notes
 
@@ -535,7 +535,7 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
     if flow:
         out = [f"scheduled {name}: {s['at']['said']} · {top} · flow {flow}",
                f"each fire: wb run start {name}-YYMMDD --flow {flow} --overnight --budget-usd "
-               f"{s['budget_usd']:g} (-2 for a second that day), its own driver, no Claude; the run waits "
+               f"{s['budget_usd']:g} (-2 for a second that day), its own driver, no orchestrator; the run waits "
                "at its final stage for you (wb run status; wb schedule list shows its runs)", *notes]
     else:
         how = "claude -p" if s["driver"] == "claude" else "opencode run (the Workbench agent)"
@@ -779,9 +779,9 @@ def held_why(run) -> str:
     # a claude stage (running, nothing due: only wb run feed goes on) and re-paused one at its budget
     if phase == "checkpoint":
         if st.get("cause") != "item" and (s := runs_.awaiting_feed(run)):
-            return (f"run {n} waits for Claude at a checkpoint ({held}): wb run report {n} --stage {s['from']}, "
+            return (f"run {n} waits for its driver at a checkpoint ({held}): wb run report {n} --stage {s['from']}, "
                     f"then wb run feed {n} {s['id']} --file <list.json>")
-        return f"run {n} waits for Claude at a checkpoint ({held}): then wb run resume {n}"
+        return f"run {n} waits for its driver at a checkpoint ({held}): then wb run resume {n}"
     if phase == "paused":
         why = str(st.get("why") or "")
         if why.startswith(("the run's budget", "the run's GPU budget")):  # runs._budget_stop's

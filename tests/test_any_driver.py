@@ -16,7 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
 from workbench import (chat, cli, models, patches, results, router, routes, runner, savings,  # noqa: E402
-                       schedule, settings, store, studio, upstream)
+                       schedule, settings, store, story, studio, transcript, upstream)
 from tests.test_workbench import Base, run_wb  # noqa: E402
 
 ME = os.getpid()
@@ -192,6 +192,71 @@ class SpendByDriver(Base):
                          (56000.0, 1))
         self.assertEqual(router._per_step([{**acc, "driver": "opencode"}, {**acc, "claude": {}}]), (None, 0))
 
+
+
+class DriverWords(unittest.TestCase):
+    """What wb tells a user names the driver it knows, else no one (the owner, 2026-12-02: "we
+    assume its claude a lot ... opencode is first class"): every line below said Claude."""
+    OC = {"driver": {"tool": "opencode"}, "session": "ses_a"}
+    CC = {"session": "s-1"}
+
+    def task(self, spec: dict) -> store.Task:
+        t = mock.Mock(spec=store.Task)
+        t.spec = spec
+        return t
+
+    def test_a_tasks_lines_name_its_own_driver_and_none_without_one(self):
+        for spec, who, nxt, line in ((self.OC, "OpenCode", "OpenCode reviews next", "■ done: OpenCode reviews next"),
+                                     (self.CC, "Claude", "Claude reviews next", "■ done: Claude reviews next"),
+                                     ({}, "", "ready for review", "■ done: ready for review")):
+            with self.subTest(spec=spec):
+                t = self.task(spec)
+                self.assertEqual(transcript.driver_who(t), who)
+                self.assertEqual(runner.next_by(t), nxt)
+                self.assertEqual(transcript.phase_line("review", who)[1], line)
+                self.assertEqual(transcript._user_message("the spec", False, who)[0],
+                                 f"{who or 'the reviewer'} → agent · spec")
+        self.assertEqual(runner.next_by(self.task({}), "picks"), "ready to pick")
+        self.assertEqual(runner.reviewer(self.task(self.OC)), "OpenCode")
+
+    def test_the_callers_words_say_its_name_and_a_neutral_one_for_any_other(self):
+        for env, who in (({"CLAUDECODE": "1"}, "Claude"), ({"OPENCODE_SESSION_ID": "ses_a"}, "OpenCode"),
+                         ({"AI_AGENT": "hermes"}, "your orchestrator"), ({}, "your orchestrator")):
+            clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "OPENCODE_SESSION_ID", "WB_TASK",
+                                                                        "AI_AGENT", "AGENT")}
+            with self.subTest(env=env), mock.patch.dict(os.environ, {**clean, **env}, clear=True):
+                label, says = cli.coding_said("decide")
+                self.assertEqual(label, f"Let {who} decide")
+                self.assertTrue(says.startswith(who[:1].upper() + who[1:] + " uses its judgment"), says)
+                self.assertEqual(cli._actor(), who if who != "your orchestrator" else "the reviewer")
+        self.assertEqual(cli._by_word("opencode"), "OpenCode")      # it read "the driver"
+        self.assertEqual((story.who("claude"), story.who("opencode"), story.who(None), story.who("x", "y")),
+                         ("Claude", "OpenCode", "the driver", "y"))
+
+    def test_a_thread_row_with_no_driver_is_claude_codes_only_before_2_2(self):
+        self.assertEqual(cli._row_writer({"driver": {"tool": "opencode"}}), "OpenCode")
+        self.assertEqual(cli._row_writer({"claude_pid": 7}), "Claude")
+        self.assertEqual(cli._row_writer({}), "the driver")
+
+    def test_the_settings_words_name_the_pages_driver_and_both_with_none_known(self):
+        for key, who in (("claude-code", "Claude"), ("opencode", "OpenCode"), ("any", "Claude or OpenCode")):
+            with self.subTest(key=key):
+                stops = settings._named(settings.CODING, story.DRIVERS[key]["who"])
+                self.assertEqual(stops[2][1], f"Let {who} decide (default)")
+                self.assertNotIn("{", repr(settings._named(settings.REVIEW, who)))
+        with mock.patch.object(chat, "driver_state", return_value={"driver": "any"}):
+            for oc, cc, key in ((True, False, "opencode"), (False, True, "claude-code"), (False, False, "any"),
+                                (True, True, "any")):
+                with self.subTest(oc=oc, cc=cc), mock.patch.object(settings, "_opencode_path", return_value=oc), \
+                        mock.patch.object(cli, "mod_listed", return_value=cc):
+                    self.assertEqual(settings._driver_key(), key)
+
+    def test_a_stop_from_before_the_words_changed_still_reads_as_one_from_outside(self):
+        for last in (runner.SIGNAL_STOP, "the runner was stopped by a signal (a shutdown, a logout or a kill), not by Claude",
+                     cli.UPDATE_STOP, "stopped for a workbench update (wb update --stop), not by Claude"):
+            with self.subTest(last=last):
+                self.assertTrue(cli._interrupted(last))
+                self.assertIsNotNone(cli.stopped_outside({"phase": "stuck", "last": last}))
 
 if __name__ == "__main__":
     unittest.main()

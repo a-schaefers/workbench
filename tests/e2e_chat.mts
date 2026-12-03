@@ -224,7 +224,8 @@ async function run(engine: string, device?: string) {
     if (await page.locator('.thread .working').count()) throw new Error('still shows working')
     const named = await page.evaluate(() => { const r = [...document.querySelectorAll('.row.claude')].at(-1)!
       return { label: r.getAttribute('aria-label'), copy: r.querySelector('.meta button')!.getAttribute('aria-label') } })
-    if (!/^Claude, \d/.test(named.label || '') || named.copy !== 'Copy this reply') throw new Error(JSON.stringify(named))  // #1339
+    if (!/^The driver, \d/.test(named.label || '')  // no driver wrote it (env has none): unnamed, 2026-12-02
+         || named.copy !== 'Copy this reply') throw new Error(JSON.stringify(named))  // #1339
   })
   await check("Claude's reply copies over plain http at a LAN address, where navigator.clipboard is missing", async () => {
     // #745 (the 2026-11-21 audit, finding 104): navigator.clipboard exists only in a secure
@@ -546,7 +547,7 @@ async function run(engine: string, device?: string) {
       claude: usage, diff: { files: 4, added: 61, removed: 1 }, gpu_wh: 600 }) + '\n')
     await page.reload()
     await goTo('stats')
-    await until(async () => (await page.textContent('#spend')) === 'Claude used 56K tokens on the week\'s tasks. The GPU used 600 Wh.')
+    await until(async () => (await page.textContent('#spend')) === 'Claude Code used 56K tokens on the week\'s tasks. The GPU used 600 Wh.')
       .catch(async () => { throw new Error(await page.textContent('#spend')) })
     // #1618: no score, no badge, no saving against an estimate
     const shown = await page.textContent('#view-stats')
@@ -577,7 +578,7 @@ async function run(engine: string, device?: string) {
     await goTo('stats')
     await until(async () => /API ≈\$0\.52 \(.+ ≈\$0\.42 · .+ \$0\.10\)$/.test(await week())).catch(async () => { throw new Error(await week()) })
     // the API task's Claude tokens join the card's (none recorded here), its dollars stay History's
-    if ((await page.textContent('#spend')) !== 'Claude used 56K tokens on the week\'s tasks. The GPU used 600 Wh, cost 0.18.') throw new Error(await page.textContent('#spend'))
+    if ((await page.textContent('#spend')) !== 'Claude Code used 56K tokens on the week\'s tasks. The GPU used 600 Wh, cost 0.18.') throw new Error(await page.textContent('#spend'))
     writeFileSync(env.WB_SAVINGS, '{}')  // no price again, for the next engine
     await goTo('chat')
     await until(async () => await page.locator('#spend').isHidden())
@@ -1599,7 +1600,7 @@ async function run(engine: string, device?: string) {
     // unread while the page was hidden; it names the agent, and only a reply to the user counts
     const reply = page.locator('.row.claude').last()
     await until(async () => (await reply.locator('.bubble').textContent()).includes('Reviewed: two nits.'))
-    if ((await reply.locator('.meta').textContent()).indexOf(`Claude to e2e-${engine} · `) !== 0
+    if ((await reply.locator('.meta').textContent()).indexOf(`The driver to e2e-${engine} · `) !== 0
         || !(await reply.getAttribute('class')).includes('to-agent')) throw new Error(await reply.locator('.meta').textContent())
     await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: true, configurable: true }))
     try {
@@ -2047,7 +2048,7 @@ await check('a push for a prompt waiting in the terminal says so, with the comma
   if (reply.body !== 'Tests pass') throw new Error(JSON.stringify(reply))
 })
 
-await check("a push's title names the driver: a reply's own `driver`, else the listener's, else Claude (#1319)", async () => {
+await check("a push's title names the driver: a reply's own `driver`, else the listener's, else Workbench (#1319)", async () => {
   const oc = { id: 'r2', ts: 260, from: 'claude', text: 'Done', driver: { tool: 'opencode', model: 'p/m' } }
   const titles = [
     (await swSays({ now: 300, push: {}, messages: [oc] })).title,
@@ -2056,7 +2057,7 @@ await check("a push's title names the driver: a reply's own `driver`, else the l
     (await swSays({ now: 300, push: {}, messages: [{ id: 'r5', ts: 260, from: 'claude', text: 'Done' }], listener: null })).title,
     (await swSays({ now: 300, push: {}, messages: [], listener: { driver: { tool: 'opencode' } } })).title,
   ]
-  if (JSON.stringify(titles) !== JSON.stringify(['OpenCode', 'OpenCode', 'Claude', 'Claude', 'OpenCode'])) throw new Error(JSON.stringify(titles))
+  if (JSON.stringify(titles) !== JSON.stringify(['OpenCode', 'OpenCode', 'Claude', 'Workbench', 'OpenCode'])) throw new Error(JSON.stringify(titles))
   const test = await swSays({ now: 300, push: { test: 299 }, messages: [], listener: { driver: { tool: 'opencode' } } })
   if (test.body !== "You'll hear from OpenCode here while you're away.") throw new Error(JSON.stringify(test))
 })

@@ -859,9 +859,9 @@ class ScheduledFlows(Base):
             self.assertEqual(schedule.fire("nightly"), 0)
         row = schedule.runs("nightly")[-1]
         self.assertEqual(row["outcome"], "skipped")
-        self.assertEqual(row["why"], f"run nightly-{day} waits for Claude at a checkpoint (nightly-code-1 (code 1) is failed: "
+        self.assertEqual(row["why"], f"run nightly-{day} waits for its driver at a checkpoint (nightly-code-1 (code 1) is failed: "
                                      f"opencode exited 1): then wb run resume nightly-{day}")
-        self.assertIn("waits for Claude at a checkpoint", out.getvalue())
+        self.assertIn("waits for its driver at a checkpoint", out.getvalue())
         r.set_status(phase="paused", why="the day cap: $5.00 spent today")
         self.assertEqual(schedule.held_why(r), f"run nightly-{day} is paused (the day cap: $5.00 spent today): once that "
                                                f"allows, wb run resume nightly-{day}; or wb run stop nightly-{day}")
@@ -1313,7 +1313,7 @@ class Runs(Base):
         from workbench import schedule
         feed = self.at_a_claude_checkpoint()
         self.assertEqual(schedule.held_why(runs.Run("chk")),
-                         f"run chk waits for Claude at a checkpoint (stage merge is Claude's): {feed}")
+                         f"run chk waits for its driver at a checkpoint (stage merge is the driver's): {feed}")
         code, _, err = wb("run", "resume", "chk")
         self.assertEqual(code, 1)
         self.assertIn(feed, err)
@@ -1793,7 +1793,7 @@ class Runs(Base):
         self.assertIsNone(runs.awaiting_feed(runs.Run("pq")))
         self.assertIn("resumed pq", run_wb("run", "resume", "pq"))
         st = self.wait_run("pq", ("checkpoint", "review", "failed", "stopped"), timeout=60)
-        self.assertEqual((st["phase"], st["why"]), ("checkpoint", "stage merge is Claude's"), st)
+        self.assertEqual((st["phase"], st["why"]), ("checkpoint", "stage merge is the driver's"), st)
         self.assertEqual([r["stage"] for r in runs.Run("pq").journal() if r.get("kind") == "notice"
                           and r.get("notice") == "run_checkpoint" and "stage" in r], ["merge"])
         due = runs.due("pq")
@@ -3144,7 +3144,7 @@ class Wiring(Base):
         other = self.open_run("own", alive=False)
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "WB_ACTOR": "web"}):
             self.assertEqual(wb("run", "stop", "own")[0], 0)
-        self.assertEqual(other.status["why"], "stopped by Claude (wb run stop)")
+        self.assertEqual(other.status["why"], "stopped (wb run stop)")
         self.assertEqual(len(store.notices(runs=True)), 1)
 
     def test_wb_top_json_carries_each_run_not_closed_with_its_drivers_life(self):
@@ -3228,7 +3228,7 @@ class Wiring(Base):
         self.assertEqual(runs.Run("other").status["phase"], "running")
 
     def test_deepmode_is_workflows_new_name_and_prints_the_deepcode_rule(self):
-        self.assertEqual(run_wb("deepmode"), "Dynamic workflows (deepmode): Off (default). Claude runs one task at "
+        self.assertEqual(run_wb("deepmode"), "Dynamic workflows (deepmode): Off (default). One task at "
                                              "a time; deepcode asks for a deep workflow once.\n")
         self.assertIn("Dynamic workflows (deepmode): On.", run_wb("deepmode", "on"))
         self.assertIn("On.", run_wb("workflows"))

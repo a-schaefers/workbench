@@ -1079,7 +1079,7 @@ class Lifecycle(Base):
                                            "the agent's environment: "), summary)
         self.assertIn("(exit 127, as on the base); no round can fix that", summary)
         self.assertEqual(st["last"], "the acceptance command can't run in the agent's environment: "
-                                     "Claude reviews next")
+                                     "ready for review")
         # a script the step was to make (No such file or directory; dash: not found) still goes back
         self.start("t-nf2", "ok", "--test", "./made-by-the-step.sh", "--auto-fix", "1",
                    "--no-self-review")
@@ -1734,7 +1734,7 @@ class Lifecycle(Base):
         self.assertIn("nosuch-tool-1172: command not found (exit 127, a tool the command itself "
                       "names); no round can fix that", summary)
         self.assertEqual(st["last"], "the acceptance command can't run in the agent's environment: "
-                                     "Claude reviews next")
+                                     "ready for review")
         # a tool a script names, which the step may write or change, still goes back to the agent
         (task.worktree / "check.sh").write_text("nosuch-inner-1172 answer.txt\n")
         run_wb("next", "t-nfn", "--spec", str(step2), "-m", "test: the check",
@@ -6195,7 +6195,7 @@ class RoundEnd(Base):
         os.environ["FAKE_LINGER"] = "1"
         self.start("t-hung", "ok", "--test", TEST_CMD, "--no-base-check", "--silence-timeout", "2")
         st = wait_phase("t-hung", {"review", "stuck", "failed"})
-        self.assertEqual((st["phase"], st["last"]), ("review", "tests passed: Claude reviews next"))
+        self.assertEqual((st["phase"], st["last"]), ("review", "tests passed: ready for review"))
 
 
 class RepoProfile(Base):
@@ -6449,7 +6449,7 @@ class AutoFix(Base):
         st = wait_phase("t-slow", {"review", "stuck", "failed"})
         self.assertEqual((st["phase"], st["round"], st.get("auto_fixes", 0)), ("review", 1, 0))
         self.assertEqual(st["last"], "the acceptance command ran past --test-timeout (1s): "
-                                     "Claude reviews next")
+                                     "ready for review")
         self.assertTrue(self.notice("t-slow").startswith(
             "auto-fix skipped: the acceptance command ran past --test-timeout (1s): its failure "
             "says nothing about the change"))
@@ -6470,7 +6470,7 @@ class AutoFix(Base):
                                     "will stop there too: quiet it (-q, less logging) or narrow it "
                                     "(wb discard, then start again)"])
         self.assertEqual(st["last"], "the acceptance command's output passed 20 MB, where wb stops "
-                                     "it: Claude reviews next")
+                                     "it: ready for review")
         review = [r["text"] for r in store.notices() if r["task"] == "t-loud" and r["kind"] == "review"]
         self.assertTrue(review[0].startswith(
             "auto-fix skipped: the acceptance command's output passed 20 MB, where wb stops it: "
@@ -6529,7 +6529,7 @@ class AutoFix(Base):
                    f"echo 'qemu: could not open {dev}: Permission denied'; exit 1")
         st = wait_phase("t-kvm", {"review", "stuck", "failed"})
         self.assertEqual((st["phase"], st["round"], st.get("auto_fixes", 0)), ("review", 1, 0))
-        self.assertEqual(st["last"], f"the lane refused {dev}: Claude reviews next")
+        self.assertEqual(st["last"], f"the lane refused {dev}: ready for review")
         self.assertTrue(self.notice("t-kvm").startswith(
             f"auto-fix skipped: the lane refused {dev}: wb allow t-kvm --path {dev}, then "
             "wb feedback, if the tests need it"))
@@ -7355,15 +7355,15 @@ class WorktreeSetup(Base):
         with self.assertRaises(SystemExit), redirect_stderr(err):
             run_wb("takeover", "t-co")
         self.assertIn("its worktree isn't ready yet", err.getvalue())
-        self.assertNotEqual(task.status["last"], "Claude took over")
+        self.assertNotEqual(task.status["last"], "the reviewer took over")
         # one taken over before the refusal: the runner fails it, never makes it again
-        task.set_status(phase="review", last="Claude took over", taken_over=True)
+        task.set_status(phase="review", last="the reviewer took over", taken_over=True)
         (task.worktree / "claude.txt").write_text("mine\n")
         run_wb("feedback", "t-co", "--text", "carry on")
         wait_phase("t-co", {"failed"})
         self.assertEqual((task.worktree / "claude.txt").read_text(), "mine\n")
         note = [r for r in store.notices() if r["task"] == "t-co"][-1]["text"]
-        self.assertIn("handed to Claude before its checkout finished", note)
+        self.assertIn("handed to the reviewer before its checkout finished", note)
 
     def test_copy_refuses_a_virtualenv_and_says_to_recreate_it_with_setup(self):
         # #260 (the audit of 1.2): a copied .venv's activate and shebangs named the checkout, so
@@ -8408,7 +8408,7 @@ class Context(Base):
         self.assertEqual((st["phase"], st["round"]), ("review", 2), st.get("last"))
         self.assertEqual(t.worktree.joinpath("answer.txt").read_text(), "42\n")
         self.assertEqual((st["tests"]["ok"], st["tests"]["round"]), (True, 2))   # the tree it is left on
-        self.assertEqual(st["last"], "tests passed: Claude reviews next")
+        self.assertEqual(st["last"], "tests passed: ready for review")
         trees = st["review_trees"]
         self.assertEqual(trees["2s"]["reviewed"], False)
         self.assertTrue(trees["1"]["green"])                     # kept as the self-review began
@@ -8444,7 +8444,7 @@ class Context(Base):
         st = wait_phase("t-src", {"review", "stuck", "failed"}, timeout=60)
         rows = [r for r in store.read_jsonl(store.home() / "notify.jsonl")[0] if r["task"] == "t-src"]
         self.assert_settled("t-src", st, rows, "opencode exited 1")
-        self.assertEqual(st["last"], "tests passed: Claude reviews next")
+        self.assertEqual(st["last"], "tests passed: ready for review")
         self.assertIn("self-review: opencode exited 1, the tree its tests passed on: stopped as its finish",
                       run_wb("watch", "t-src", "--once", "--no-color"))
 
@@ -9708,10 +9708,10 @@ class Steering(Base):
         self.assertTrue(note.startswith(runner.INTERRUPT_HEAD))
         self.assertIn("Use 42.", note)
         out = run_wb("watch", "t-int", "--once", "--no-color")
-        for want in ("■ Claude interrupts the agent", "■ the agent was interrupted"):
+        for want in ("■ the reviewer interrupts the agent", "■ the agent was interrupted"):
             self.assertIn(want, out)
         head, _ = transcript._user_message(note, False)    # how the session shows the note
-        self.assertEqual(head, "Claude → agent · INTERRUPT, high priority")
+        self.assertEqual(head, "the reviewer → agent · INTERRUPT, high priority")  # no driver named
 
     def test_a_round_written_when_the_openings_named_claude_reads_as_one_written_now(self):
         # 2026-12-03, the owner: "opencode is first class and a workbench orchestrator may
@@ -9751,7 +9751,7 @@ class Steering(Base):
         st = wait_phase("t-step", {"review"}, timeout=30)
         self.assertEqual((st["round"], st.get("auto_fixes", 0), st["step_note"]), (2, 0, True))
         self.assertFalse(st["tests"]["ok"])
-        self.assertEqual(st["last"], "a smaller step (wb steer --step): Claude reviews next")
+        self.assertEqual(st["last"], "a smaller step (wb steer --step): ready for review")
         rows, _ = store.read_jsonl(store.Task("t-step").dir / "events.jsonl")
         self.assertNotIn("autofix", [r["kind"] for r in rows])
         self.assertIn("auto-fix skipped: " + runner.STEP_SKIP, run_wb("report", "t-step"))
@@ -9837,7 +9837,7 @@ class Steering(Base):
         run_wb("note", "t-chk", "--text", "Slow start, reading first.")
         run_wb("stop", "t-chk")
         out = run_wb("watch", "t-chk", "--once", "--no-color")
-        self.assertIn("Claude (captain):\n  Slow start, reading first.", out)
+        self.assertIn("the reviewer (captain):\n  Slow start, reading first.", out)
         self.assertIn("reasoning", out.splitlines()[0])
 
     def test_bail_out_stops_every_agent_and_keeps_the_work(self):
@@ -10116,7 +10116,7 @@ class Steering(Base):
         self.start("t-rev", "ok", "--test", TEST_CMD)
         wait_phase("t-rev", {"review"})
         out = run_wb("stop", "--all", "--park-waiting", "--repo", os.getcwd())
-        self.assertIn("parked as they stand (waiting on Claude): t-rev", out)
+        self.assertIn("parked as they stand (waiting on review): t-rev", out)
         st = store.Task("t-rev").status
         self.assertEqual(st["phase"], "review")                # its state unchanged
         self.assertTrue(store.parked(st))
@@ -10205,11 +10205,11 @@ class Steering(Base):
                 cli.main(["doctor"])
             return buf.getvalue()
         out = doctor()
-        self.assertIn(f"--  waiting on Claude for {cli.IDLE_DAYS}+ days: t-idle (review 4d): "
+        self.assertIn(f"--  waiting on review for {cli.IDLE_DAYS}+ days: t-idle (review 4d): "
                       "wb resume <name>", out)
         self.assertNotIn("t-fresh", out)
         run_wb("discard", "t-idle")
-        self.assertNotIn("waiting on Claude for", doctor())
+        self.assertNotIn("waiting on review for", doctor())
 
     def test_get_it_done_takes_over_every_open_task(self):
         self.start("t-g1", "slow")
@@ -10217,7 +10217,7 @@ class Steering(Base):
         self.assertIn("took over t-g1", run_wb("takeover", "--all"))
         task = store.Task("t-g1")
         self.assertFalse(cli.runner_alive(task))
-        self.assertEqual(task.status["last"], "Claude took over")
+        self.assertEqual(task.status["last"], "the reviewer took over")
 
     def test_a_task_handed_back_after_a_takeover_is_no_longer_marked_taken_over(self):
         # #926: taken_over stayed set after wb feedback, so the mod, adopting the task's next
@@ -10626,14 +10626,14 @@ class Watch(Base):
         self.start("t-watch", "fix", "--test", TEST_CMD)
         wait_phase("t-watch", {"review"})
         out = run_wb("watch", "t-watch", "--once", "--no-color")
-        for want in ("Claude → agent · spec", "│ Write the answer.",  # what Claude sent
+        for want in ("the reviewer → agent · spec", "│ Write the answer.",  # what the driver sent
                      "✻ Thought for 1.5s", "It wants 42.",            # its reasoning, timed
                      "⏺ Update(answer.txt)",                          # Claude Code's grammar,
                      "⎿  1 line(s) added, 1 removed", "-41", "+42",   # the patch as a diff
                      "⏺ Wrote 42.",                                   # its own words
                      "1.2k tokens in, read in 1.0s · 80 out in 2.0s · 40 tok/s",
                      "■ tests FAIL", "⎿  $ grep -qx 42 answer.txt", "round 2", "■ tests PASS",
-                     "■ done: Claude reviews next"):
+                     "■ done: ready for review"):  # started from a terminal: no driver to name
             self.assertIn(want, out)
         lines = [json.loads(x) for x in run_wb("watch", "t-watch", "--json").splitlines()]
         clock = next(x["t"] for x in lines if x["s"] == "clock")
@@ -10739,7 +10739,7 @@ class Watch(Base):
         shown = "\n".join(json.loads(x)["t"] for x in out.splitlines())
         for kind in kinds:
             self.assertIn(f"TEXT-OF-{kind}", shown, kind)
-        self.assertIn("■ Claude: the spec missed: TEXT-OF-spec_gap", shown)
+        self.assertIn("■ the reviewer: the spec missed: TEXT-OF-spec_gap", shown)
 
     def test_every_event_kind_wb_log_prints_has_a_line_in_wb_watch_too(self):
         # #861: wb log and wb watch kept their own lists of kinds, and wb log's left out the
@@ -10956,7 +10956,7 @@ class Watch(Base):
         self.assertTrue(all(len(x["t"]) <= transcript.JSON_LINE_CHARS for x in full))
         self.assertTrue(any(x["t"].endswith("…") for x in full))   # the note, cut
         kept = ("meta", "routed", "activity", "clock")                # routed: how its model was chosen (#1016)
-        body = [x for x in full if x["s"] not in kept and x["t"] != transcript.PHASE_LINE["review"][1]]
+        body = [x for x in full if x["s"] not in kept and x["t"] != transcript.phase_line("review", "")[1]]
         self.assertEqual([x["s"] for x in tail[:2]], ["meta", "routed"])
         self.assertEqual(tail[2:5], body[-3:])                       # the newest three, in order
         self.assertEqual([x["s"] for x in tail[5:]],                 # then what is happening
@@ -12636,7 +12636,7 @@ class SkillLibrary(Base):
         self.assertIn("`beta`: Use when BETA.", second)                  # only what changed
         self.assertIn("Your reviewer took back: `alpha`", second)
         self.assertNotIn("ALPHA.", second)
-        self.assertIn("Claude → agent · skills", "\n".join(
+        self.assertIn("the reviewer → agent · skills", "\n".join(
             t for e in transcript.task_entries(task) for _, t in e.lines))
         run_wb("accept", "t-sk", "-m", "feat: answer")
         row = store.read_jsonl(store.home() / "results.jsonl")[0][-1]
@@ -24460,13 +24460,13 @@ class Coding(Base):
         return e.exception.code, err.getvalue()
 
     def test_without_a_saved_choice_claude_decides_as_before(self):
-        self.assertIn("Claude coding: Let Claude decide.", run_wb("coding"))
+        self.assertIn("Orchestrator coding: Let your orchestrator decide.", run_wb("coding"))
         self.start("t", "ok")
         wait_phase("t", {"review"})
         self.assertIn("took over t", run_wb("takeover", "t"))
 
     def test_ask_me_first_takes_the_users_yes_for_that_task_until_it_goes_back_to_the_agent(self):
-        self.assertIn("Ask me first. Claude asks you in a dialog", run_wb("coding", "ask"))
+        self.assertIn("Ask me first. Your orchestrator asks you in a dialog", run_wb("coding", "ask"))
         self.start("t", "ok")
         wait_phase("t", {"review"})
         code, err = self.refused("takeover", "t")
@@ -24474,7 +24474,7 @@ class Coding(Base):
         self.assertIn("ask the user; on their yes, wb coding allow t", err)
         out = run_wb("coding", "allow", "t", "--edit", "divide the reading by 1000 in power.py",
                      "--said", "yes, fix it")
-        self.assertIn("Claude may make this edit", out)
+        self.assertIn("the reviewer may make this edit", out)
         self.assertIn('t: allowed until handed back: divide the reading by 1000 in power.py '
                       '(the user: "yes, fix it")', run_wb("coding"))
         self.assertIn("took over t", run_wb("takeover", "t"))
@@ -24490,7 +24490,7 @@ class Coding(Base):
         run_wb("coding", "ask")
         self.start("t", "ok")
         wait_phase("t", {"review"})
-        self.assertIn("Claude may make this edit until it hands the task back: its code",
+        self.assertIn("the reviewer may make this edit until it hands the task back: its code",
                       run_wb("coding", "allow", "t"))
         self.assertIn("t: allowed until handed back: its code\n", run_wb("coding") + "\n")
         self.assertIn("took over t", run_wb("takeover", "t"))
@@ -24534,11 +24534,11 @@ class Coding(Base):
         self.assertIn("report the blocker to the user", err)
         self.assertEqual(self.refused("takeover", "--all")[0], 3)
         self.assertIn("took over t", run_wb("takeover", "--all", "--user"))   # /workbench-quit-and-hand-back
-        self.assertIn("the user handed it to Claude", run_wb("coding"))     # so the mod lets Claude edit
+        self.assertIn("the user handed it to the reviewer", run_wb("coding"))  # so the mod lets the driver edit
         self.assertIn("Only when I say", run_wb("coding"))           # kept: a restart reads it again
         # #1322: --said is optional (the mod's dialog records a plain yes): it records, and still lasts
         # only until the task goes back to the agent
-        self.assertIn("Claude may make this edit until it hands the task back: x",
+        self.assertIn("the reviewer may make this edit until it hands the task back: x",
                       run_wb("coding", "allow", "t", "--edit", "x"))
 
     def test_takeover_all_says_each_refusal_and_still_takes_over_the_rest(self):
@@ -24554,8 +24554,8 @@ class Coding(Base):
         self.assertEqual(e.exception.code, 3)
         self.assertIn("report the blocker to the user", err.getvalue())   # t's refusal, said
         self.assertIn("took over t2", out.getvalue())                     # and t2 still taken
-        self.assertEqual(store.Task("t2").status["last"], "Claude took over")
-        self.assertNotEqual(store.Task("t").status["last"], "Claude took over")
+        self.assertEqual(store.Task("t2").status["last"], "the reviewer took over")
+        self.assertNotEqual(store.Task("t").status["last"], "the reviewer took over")
 
     def test_takeover_all_skips_a_task_not_checked_out_and_exits_zero_for_the_rest(self):
         # #918: a task still checking out (or failed at checkout) was a refusal: the hand-back
@@ -24572,7 +24572,7 @@ class Coding(Base):
         self.assertIn("took over t", out)
         self.assertIn("not ready: t-nc (its checkout hasn't finished): wait for it, "
                       "or wb discard t-nc", out)
-        self.assertEqual(store.Task("t").status["last"], "Claude took over")
+        self.assertEqual(store.Task("t").status["last"], "the reviewer took over")
         self.assertFalse(store.Task("t-nc").status.get("taken_over"))
 
     def test_the_skills_no_mod_hand_back_command_passes_user_so_the_coding_gate_lets_it(self):
@@ -25814,7 +25814,7 @@ class DynamicWorkflows(Base):
     workflows.json beside coding.json, which the mod reads for its dynamic-workflows block."""
     def test_off_by_default_and_wb_workflows_keeps_the_choice_where_the_mod_reads_it(self):
         # #1278 named it deepmode: the label says both names, and wb workflows stays wb deepmode's
-        self.assertEqual(run_wb("workflows"), "Dynamic workflows (deepmode): Off (default). Claude runs one "
+        self.assertEqual(run_wb("workflows"), "Dynamic workflows (deepmode): Off (default). One "
                                               "task at a time; deepcode asks for a deep workflow once.\n")
         self.assertFalse((store.home() / "workflows.json").exists())
         self.assertIn("Dynamic workflows (deepmode): On. substantive requests run as deep workflows (wb run)",
@@ -26208,7 +26208,7 @@ class Setup(Base):
         code, out = self.setup(cmd="doctor")
         self.assertEqual(code, 1)
         for want in ("BAD opencode opencode v1.9.0: workbench needs OpenCode 2.x",
-                     "BAD wb isn't on PATH: Claude runs it by name in Bash; the mod runs WB_BIN=/x/wb;",
+                     "BAD wb isn't on PATH: Claude Code runs it by name in Bash; the mod runs WB_BIN=/x/wb;",
                      "WB_BIN=/x/wb covers only the mod's calls",
                      f"ok  state dir {home / '.local/state/workbench'}\n",
                      f"BAD /workbench isn't in {home / '.claude/skills'}: wb setup links it",
@@ -26254,7 +26254,7 @@ class Setup(Base):
                           PATH=os.path.dirname(shutil.which("git")))
         os.environ.pop("WB_BIN", None)
         out = self.setup(cmd="doctor")[1]
-        self.assertIn("BAD wb isn't on PATH: Claude runs it by name in Bash; the mod runs ~/.local/bin/wb (wb setup's link);", out)
+        self.assertIn("BAD wb isn't on PATH: Claude Code runs it by name in Bash; the mod runs ~/.local/bin/wb (wb setup's link);", out)
 
     def test_wb_setup_done_records_the_first_run_once_and_links_nothing(self):
         # #1606, 2026-11-27: First run's last step, the marker both hosts' /workbench reads; a
@@ -31396,7 +31396,7 @@ class KeepAwake(Base):
         waiter = waiters[0]
         self.addCleanup(waiter.wait)
         self.assertIsNone(waiters[1])                                # a task outside a batch: none
-        self.assertEqual(held, [(waiter.pid, "task t-night waits on Claude's review")])
+        self.assertEqual(held, [(waiter.pid, "task t-night waits on review")])
         time.sleep(0.5)
         self.assertIsNone(waiter.poll())                             # held while Claude lives
         claude.kill()
@@ -31424,7 +31424,7 @@ class KeepAwake(Base):
                 mock.patch.object(cli, "awake_how", return_value="systemd-inhibit"), \
                 mock.patch.object(cli, "keep_awake", lambda pid, why: held.append((pid, why)) or True):
             runner.main()
-        self.assertEqual([why for _, why in held], ["task t-batch waits on Claude's review"])
+        self.assertEqual([why for _, why in held], ["task t-batch waits on review"])
         waiter = held[0][0]                                          # this process's child: reaped here
 
         def exited(timeout):
@@ -33026,7 +33026,7 @@ class WebChat(Base):
         mine, reply = st["messages"]
         self.assertEqual(mine["received"]["by"], "s1")
         self.assertEqual((reply["from"], reply["text"]), ("claude", "Step 2 is in review."))
-        self.assertIn("Claude: Step 2 is in review.", run_wb("chat", "log"))
+        self.assertIn("the driver: Step 2 is in review.", run_wb("chat", "log"))  # no driver wrote it: none named
 
     def test_a_reply_names_the_claude_code_session_that_wrote_it_so_the_users_answer_goes_back_to_it(self):
         # #1096 (2026-11-23): one session listens for all, and the user's answer to session B's
@@ -42754,7 +42754,7 @@ class Routes(Base):
         asked = self.dry("trivial", "--thinking-review", "on")
         self.assertEqual((asked["change"], asked["gate"]), (
             "trivial: self-review thinking off → on (thinking: review only: the agent reviews its own change in "
-            "one more round before Claude)", True))
+            "one more round before review)", True))
         self.assertEqual(asked["approval"]["argv"], ["route", "trivial", "--thinking-review", "on"])
         self.assertEqual(self.route("trivial", "--thinking-review", "on")[0], 3)    # no yes: unchanged
         self.assertNotIn("thinking_review", self.doc()["roles"]["trivial"])
@@ -43379,7 +43379,7 @@ class OpenCodeDriver(Base):
         self.assertEqual(self.route("significant", "--gpu", "qwen")[0], 0)  # a GPU pin needs no yes
         self.assertEqual(json.loads(self.path.read_text())["roles"]["significant"]["gpu_by"], "opencode")
         self.assertIn("opencode", routes.BY)
-        self.assertIn("significant  GPU ollama/qwen3.8-27b (pinned) · set by the driver", self.route()[1])
+        self.assertIn("significant  GPU ollama/qwen3.8-27b (pinned) · set by OpenCode", self.route()[1])
 
     def test_the_web_apps_click_is_the_users_even_from_a_server_an_opencode_driver_started(self):
         # main's web Settings (#1279) met #1309 at the merge: a server started from an OpenCode
@@ -49835,7 +49835,7 @@ class Writing(Base):
         self.assertEqual(bench._spec_of(prompt), brief + "\n")
         self.assertEqual(bench.TEST_LINE.search(prompt).group(1), "true")
         head, lines = transcript._user_message(prompt, verbose=False)
-        self.assertEqual(head, "Claude → agent · spec")
+        self.assertEqual(head, "the reviewer → agent · spec")
         shown = "\n".join(t for _, t in lines)
         self.assertIn("(+ the workbench protocol; -v shows it)", shown)
         self.assertNotIn("writing task", shown)
@@ -53881,7 +53881,7 @@ class Rewind(Base):
         st = task.status
         self.assertEqual(st["reviewed"]["tree"], st["review_trees"]["2"]["tree"])  # the next diff's base
         self.assertEqual((st["rewound_to"], st["context"], st["phase"]), (2, "fresh", "review"))
-        self.assertIn("Claude rewound the files to round 2's", run_wb("log", name))
+        self.assertIn("the reviewer rewound the files to round 2's", run_wb("log", name))
         out = run_wb("rewind", name, "3")                                        # and forward again
         self.assertIn("round 3's tests on these files: failed (exit 1)", out)
         self.assertEqual((task.worktree / "answer.txt").read_text(), "41\n")

@@ -176,7 +176,7 @@ export async function check(page: any, ctx: E2eCtx) {
       if (idx.some((v: number, i: number) => v < 0 || (i && v <= idx[i - 1]))) throw new Error('the groups out of order: ' + got.groups.join())
     })
 
-    await ctx.check('choosing Claude coding → "Ask me first" lights at once, runs wb coding ask and writes coding.json; the toast says it in the page\'s words', async () => {
+    await ctx.check('choosing Orchestrator coding → "Ask me first" lights at once, runs wb coding ask and writes coding.json; the toast says it in the page\'s words', async () => {
       const file = join(home, 'state', 'coding.json')
       const mode = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).mode : undefined
       const ask = row('coding').locator('[role="radio"][data-value="ask"]')
@@ -184,10 +184,10 @@ export async function check(page: any, ctx: E2eCtx) {
       if ((await ask.getAttribute('aria-checked')) !== 'true') throw new Error('not lit at once')
       await until(() => mode() === 'ask').catch(() => { throw new Error('coding.json: ' + mode()) })
       // the row's label and the choice's, then its new sentence: never wb's stdout (the web app's review, 2026-11-26)
-      await until(async () => (await toast()).startsWith('Claude coding: Ask me first. '))
+      await until(async () => (await toast()).startsWith('Orchestrator coding: Ask me first. '))
         .catch(async () => { throw new Error('toast: ' + await toast()) })
       await until(async () => (await row('coding').locator('[aria-checked="true"]').getAttribute('data-value')) === 'ask')
-      if (!ctx.wb('coding').startsWith('Claude coding: Ask me first.')) throw new Error('wb coding disagrees: ' + ctx.wb('coding'))
+      if (!ctx.wb('coding').startsWith('Orchestrator coding: Ask me first.')) throw new Error('wb coding disagrees: ' + ctx.wb('coding'))
       await row('coding').locator('[role="radio"][data-value="decide"]').click()  // as it was
       await until(() => mode() === 'decide')
     })
@@ -306,9 +306,10 @@ export async function check(page: any, ctx: E2eCtx) {
       const stamp = await row('coding').locator('.set-changed').textContent()
       if (!stamp.startsWith('Changed by Claude')) throw new Error(stamp)
       // by the row's choice labels, the raw value only for a row not drawn (the web app's review, 2026-11-26)
-      await until(async () => (await toast()).includes('Claude coding set to Ask me first by Claude')).catch(async () => { throw new Error('toast: ' + await toast()) })
+      await until(async () => (await toast()).includes('Orchestrator coding set to Ask me first by Claude')).catch(async () => { throw new Error('toast: ' + await toast()) })
       const listed = await page.locator('#settings-rows .set-changes').textContent()
-      if (!listed.includes('Claude coding: Let Claude decide → Ask me first, by Claude')) throw new Error(listed)
+      // the page's driver names the choice (settings._named): whichever the page knows, both with none
+      if (!/Orchestrator coding: Let (Claude|OpenCode|Claude or OpenCode) decide → Ask me first, by Claude/.test(listed)) throw new Error(listed)
       await asClaude('decide')                               // as it was
       await until(async () => await lit() === 'decide', 3000)
     })

@@ -111,7 +111,7 @@
   const pageText = () => String(pageRow()?.value ?? '')
   const version = () => pageRow()?.version ?? ''
   // the driver as the page names it: the listener's, else the one the rows were written for
-  const who = () => driverWho && !driverWho.includes(' or ') ? driverWho : (row('studio.asks')?.who || 'Claude')
+  const who = () => driverWho && !driverWho.includes(' or ') ? driverWho : (row('studio.asks')?.who || STORY_DRIVERS['any']!.who)
 
   // ---- the user's edits: one draft for the inline box and the phone's sheet ----
   // `base` the version the edit began from, `baseText` that version's text (the clash's "since your base")

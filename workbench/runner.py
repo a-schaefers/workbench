@@ -35,7 +35,7 @@ from collections import deque
 from pathlib import Path
 
 from . import (ask_mcp, context, gitguard, gitops, hardware, keyhole, lane, lessons, models, progress,
-               routes, schema, skills, store, tuning)
+               routes, schema, skills, store, story, tuning)
 from . import audio, images, videos  # a generator role's task (#1652; video, 2026-11-28)
 from . import meter
 from . import privacy
@@ -1142,6 +1142,21 @@ def _end_agent(task: store.Task) -> None:
 # The driver steering a running task (`wb steer`): queued notes wait for the agent's current run
 # to end; a --now note interrupts it. Either way the same session continues with the note as its
 # next prompt. steer.jsonl holds every note; status.steer_taken counts the delivered ones.
+# Who a task's lines name (#103: who acts next): its driver (store.driver_of: Claude, OpenCode),
+# else none by name. Every one said Claude whoever drove (the owner, 2026-12-02: "opencode is
+# first class and a workbench orchestrator may technically be anything").
+def reviewer(task: store.Task) -> str:
+    """``task``'s driver by name, else "the reviewer"."""
+    return story.who(store.driver_of(task.spec), "the reviewer")
+
+
+def next_by(task: store.Task, does: str = "reviews") -> str:
+    """Status `last`'s who-acts-next at review: "Claude reviews next", or with no driver known
+    "ready for review" ("ready to pick" for ``does`` "picks"); the mod's tasks.ts reads both."""
+    who = story.who(store.driver_of(task.spec), "")
+    return f"{who} {does} next" if who else {"reviews": "ready for review", "picks": "ready to pick"}[does]
+
+
 INTERRUPT_HEAD = "Your reviewer interrupted you."
 NOTE_HEAD = "A note from your reviewer before you go on."
 # Until 2026-12-03 these openings, and RESUME's, SELF_REVIEW's and skills_note's, named Claude to
@@ -2543,7 +2558,7 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
             task.event({"ts": store.now(), "round": n, "kind": "interrupted",
                         **({"by": "workbench"} if ours else {}),
                         "text": "the runner interrupted the agent with a nudge" if ours
-                        else "Claude interrupted the agent"})
+                        else f"{reviewer(task)} interrupted the agent"})
             out["interrupted"] = True
             _stop(proc)
             break
@@ -3701,7 +3716,7 @@ def checkout(task: store.Task) -> bool:
     # Claude has had this worktree (wb takeover refuses one not checked out, but not a task taken
     # over before it did): never removed and made again under Claude's edits (#655)
     if task.status.get("taken_over") and os.path.lexists(wt):
-        return _checkout_failed(task, "the worktree was handed to Claude before its checkout "
+        return _checkout_failed(task, f"the worktree was handed to {reviewer(task)} before its checkout "
                                 "finished", f"wb discard {task.name} and start again")
     repo = Path(spec["repo"])
     task.set_status(last="checking out the base")
@@ -6698,7 +6713,7 @@ def _leased(task: store.Task, m: models.Model, say):
             _round_end(task, n, rnd, began)
             if rnd["interrupted"] or (pending_steer(task) and not rnd["stuck"]):
                 _steer_round(task, n, rnd["interrupted"])
-                if not _go_on(task, n, "Claude's note", lease):
+                if not _go_on(task, n, f"{reviewer(task)}'s note", lease):
                     return
                 continue
             if rnd["guard"] in HELD and getattr(lease, "recheck", "") == "held" and not rnd["answered"]:
@@ -6854,7 +6869,7 @@ def _leased(task: store.Task, m: models.Model, say):
                     tests = run_tests(task, n)  # the green tree's, put back: status tests says it
             if pending_steer(task):  # a note that came in while the tests ran
                 _steer_round(task, n, False)
-                if not _go_on(task, n, "Claude's note", lease):
+                if not _go_on(task, n, f"{reviewer(task)}'s note", lease):
                     return
                 continue
             text = summary_text(task, n, rnd, tests)
@@ -6864,7 +6879,7 @@ def _leased(task: store.Task, m: models.Model, say):
                 text = f"auto-fix skipped: {skip}\n" + text  # first: what Claude must do about it
             if pending_steer(task):  # a note that came in while the report was written
                 _steer_round(task, n, False)
-                if not _go_on(task, n, "Claude's note", lease):
+                if not _go_on(task, n, f"{reviewer(task)}'s note", lease):
                     return
                 continue
             write_report(task, n, rnd, text)
@@ -6903,9 +6918,9 @@ def _leased(task: store.Task, m: models.Model, say):
                             # a tool or path the agent's environment lacks, whose fix is Claude's
                             # wb feedback once it is given: no review round (cli.cmd_feedback)
                             env_skip=skip.split(":")[0] if THEN_FEEDBACK in skip else None,
-                            last="tests passed: Claude reviews next" if tests and tests["ok"]
-                            else f"{skip.split(':')[0]}: Claude reviews next" if skip
-                            else "Claude reviews next")
+                            last=f"tests passed: {next_by(task)}" if tests and tests["ok"]
+                            else f"{skip.split(':')[0]}: {next_by(task)}" if skip
+                            else next_by(task))
             task.notify("review", text + review_diff(task, n), round=n)
             return
 
@@ -6980,7 +6995,7 @@ def generate(task: store.Task) -> None:
     task.round_dir(1).mkdir(parents=True, exist_ok=True)
     task.round_dir(1).joinpath("summary.md").write_text(text + "\n", encoding="utf-8")  # wb report's
     task.set_status(phase="review", hands_off_at=store.now(), candidates=[p.name for p in made],
-                    last=f"{len(made)} candidate(s) made: Claude picks next")
+                    last=f"{len(made)} candidate(s) made: {next_by(task, 'picks')}")
     task.notify("review", text, round=1)
 
 
@@ -7073,7 +7088,7 @@ def report_end(task: store.Task, n: int, rnd: dict) -> bool:
         task.notify("failed", text, round=n, cause="agent")
         return False
     store.write_json(task.dir / RESULT, obj)
-    task.set_status(phase="review", hands_off_at=store.now(), last="result checked: Claude reviews next")
+    task.set_status(phase="review", hands_off_at=store.now(), last=f"result checked: {next_by(task)}")
     task.notify("review", text, round=n)
     return False
 
@@ -7320,7 +7335,9 @@ def _successor(task: store.Task) -> None:
 # A SIGTERM that didn't come from wb (a shutdown, a logout, a kill): wb marks its own stops
 # (status `stopping`, cli._stop_runner); any other leaves the task stuck, with a notice, so it
 # doesn't sit in a live phase that nothing will ever end (the 2026-11-16 audit).
-SIGNAL_STOP = "the runner was stopped by a signal (a shutdown, a logout or a kill), not by Claude"
+SIGNAL_STOP = "the runner was stopped by a signal (a shutdown, a logout or a kill), not by wb stop"
+# ... and before 2026-12-03, "not by Claude" whoever drove: a task stopped then still reads as one
+SIGNAL_STOPS = (SIGNAL_STOP, SIGNAL_STOP.replace("not by wb stop", "not by Claude"))
 # ... and its status `infra`: not the step's, which wb discard and wb feedback read (cli.stopped_outside)
 SIGNAL_INFRA = "signal"
 # A shutdown or logout signals every runner at once: each raised a stuck notice of its own, and
@@ -7346,7 +7363,7 @@ def _signal_notice(task: store.Task, at: float) -> None:
         if task.name in named:
             return  # another runner's notice named this one
         batch = [t for t in ours() if t.name not in named and t.status.get("phase") == "stuck"
-                 and t.status.get("last") == SIGNAL_STOP
+                 and t.status.get("last") in SIGNAL_STOPS
                  and abs((t.status.get("signalled") or 0) - at) <= SIGNAL_SETTLE]
         if task.name not in (t.name for t in batch):
             batch.append(task)  # resumed meanwhile, or no owner known: its own notice still
@@ -7358,7 +7375,7 @@ def _signal_notice(task: store.Task, at: float) -> None:
             f"task {task.name}: {SIGNAL_STOP}. wb resume {task.name} continues it in a fresh "
             f"session, wb discard {task.name} drops it" if len(batch) == 1 else
             f"{len(batch)} tasks' runners were stopped by a signal (a shutdown, a logout or a "
-            f"kill), not by Claude: {', '.join(names)}. wb resume {' '.join(names)}"
+            f"kill), not by wb stop: {', '.join(names)}. wb resume {' '.join(names)}"
             # by name: `--all --repo <cwd>` resumed nothing for a session in ~, and another
             # session's tasks in a shared repo (#692)
             + " continues them in the order they were started")
@@ -7467,7 +7484,7 @@ def awake_for_review(task: store.Task):
                                   stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return None
-    cli.keep_awake(waiter.pid, f"task {task.name} waits on Claude's review")
+    cli.keep_awake(waiter.pid, f"task {task.name} waits on review")
     return waiter
 
 

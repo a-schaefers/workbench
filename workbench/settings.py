@@ -52,7 +52,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import chat, cli, context, driver, ocplugin, progress, routes, runs, savings, store, upstream
+from . import chat, cli, context, driver, ocplugin, progress, routes, runs, savings, store, story, upstream
 
 # display order. A card per role first (#1553, 2026-11-26): its
 # GPU or API, then its GPU model, API model and thinking under More (`more`), where one role's
@@ -71,7 +71,7 @@ WB = Path(__file__).resolve().parent.parent / "bin" / "wb"  # the clone's launch
 CLASH = 3  # `wb studio page --set-file`'s exit when the page changed since --base: HTTP 409 with it now
 IN_USE = "In use"  # an API row's first group: the role's own model, the other roles', those used (#1617)
 
-OLDER_WB = "wb is older than the mod: wb update"
+OLDER_WB = "wb is older than this page: wb update"
 NO_PROVIDER = "No API provider connected: /connect in OpenCode adds one; every role runs on the GPU."
 # in NO_PROVIDER's place when OpenCode's catalog couldn't be read: /connect was no fix for a
 # server that couldn't find OpenCode, whose keys were stored (#1342)
@@ -99,12 +99,14 @@ AGENTS = [("gpu", "GPU", "Every role runs on its GPU model: nothing spends, and 
 BUSY = [("wait", "Wait (default)", "A task waits until the GPU is free."),
         ("api", "Use the role's API model", "A task whose role has an API model starts on it while "
          "the GPU is busy; a running task never moves.")]
-CODING = [("only", "Only when I say", "You tell Claude when to write code."),
-          ("ask", "Ask me first", "Claude can ask to make a specific fix and waits for your yes."),
-          ("decide", "Let Claude decide (default)", "Claude uses its judgment to guide the agent or make a "
+# `{who}`, `{Who}` in a stop's label or says: the page's driver (_driver_key, filled by _named):
+# every one said Claude to an OpenCode user too (the owner, 2026-12-02: "opencode is first class")
+CODING = [("only", "Only when I say", "You tell {who} when to write code."),
+          ("ask", "Ask me first", "{Who} can ask to make a specific fix and waits for your yes."),
+          ("decide", "Let {who} decide (default)", "{Who} uses its judgment to guide the agent or make a "
            "fix itself.")]
-WORKFLOWS = [("off", "Off (default)", "Claude runs one task at a time."),
-             ("on", "On", "Claude may split a request into tasks that run at once, each on its own role's model.")]
+WORKFLOWS = [("off", "Off (default)", "{Who} runs one task at a time."),
+             ("on", "On", "{Who} may split a request into tasks that run at once, each on its own role's model.")]
 # The workflows group (#1278's S12): deepmode, a row per run not closed (runs.snapshot) with its
 # Stop and its Summary (the morning's look at an overnight run), and the flows there are. A run row
 # is no setting: neither is recorded as a change (record), and the web's Stop is said to the run's
@@ -129,13 +131,13 @@ DEEP_SIDES = [("roles", "As each role says (default)", "Each item runs on its ro
                "nothing is paid."),
               ("api", "API only", "Every item runs on its role's API model, within the day cap; a role "
                "without one can't take part.")]
-PROGRESS_OFF = ("off", "Off (default)", "No progress checks: each one wakes Claude, which spends its tokens.")
+PROGRESS_OFF = ("off", "Off (default)", "No progress checks: each one wakes {who}, which spends its tokens.")
 THINK = [("off", "Off (default)", "Faster and cheaper; for tasks started after this."),
          ("on", "On", "Better on hard steps, slower and costs more; for tasks started after this.")]
 # a role's `thinking_review` (#1059): only a role with an API model gets the row
-REVIEW = [("off", "Off (default)", "An API task skips its own review round: Claude reviews its work."),
+REVIEW = [("off", "Off (default)", "An API task skips its own review round: {who} reviews its work."),
           ("on", "On", "With thinking off, an API task reviews its own change in one more round before "
-           "Claude, that round alone thinking: it costs more; for tasks started after this.")]
+           "{who}, that round alone thinking: it costs more; for tasks started after this.")]
 SIZES = [("all", "Any size (default)", "For roles on Auto, the router may give it any task."),
          ("trivial", "Trivial only", "For roles on Auto, the router gives it trivial coding tasks only."),
          ("significant", "Complex only", "For roles on Auto, the router gives it complex coding tasks only.")]
@@ -190,7 +192,7 @@ BY = ("web", "claude")  # apply()'s writers: the web app's click, Claude's `wb s
 
 # Each row's label, as the web app shows it and settings-changes.jsonl records it: the fixed ones
 # here, a role's from routes.LABELS (label_of), a model's tasks row from its id
-LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver", "coding": "Claude coding",
+LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver", "coding": cli.CODING_LABEL,
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
           "splash": "Opening animation", "probe": "Agent code navigation",
@@ -421,9 +423,14 @@ def _progress_stops(after) -> list:
     if not after:
         return [PROGRESS_OFF, ("on", "On", "A task past its typical length (20 min trivial, 45 significant, until "
                                "3 of the size are timed on its model) gets a check, again at 2x and 4x, each "
-                               "with one recommendation, waking Claude.")]
+                               "with one recommendation, waking {who}.")]
     return [PROGRESS_OFF, ("on", f"On, after {after:g} min",
-                           f"A task past {after:g} min of active work gets a check and one recommendation, waking Claude.")]
+                           f"A task past {after:g} min of active work gets a check and one recommendation, waking {{who}}.")]
+
+
+def _named(stops: list, who: str) -> list:
+    """``stops`` with `{who}` filled in each label and says (CODING's and the rest)."""
+    return [(v, story.fill(label, {"who": who}), story.fill(says, {"who": who})) for v, label, says in stops]
 
 
 # The driver row (#1316): the standing default routes.json's `driver` holds, which the OpenCode
@@ -483,7 +490,8 @@ def _probe_row() -> dict:
     for v, lab, says in PROBE:
         named = f"{lab} (recommended)" if v == "on" and recommended else lab
         if v == mode == "on" and "not set up" in line:
-            named, says = f"{named}, not set up", "probe isn't installed, so nothing changes yet: Claude can set it up."
+            named, says = f"{named}, not set up", ("probe isn't installed, so nothing changes yet: "
+                                                   f"{story.DRIVERS[_driver_key()]['who']} can set it up.")
         elif v == mode == "on" and "and working" in line:
             found = line.split("and working (", 1)[1].split(")", 1)[0] if "and working (" in line else ""
             named, says = f"{named}, working", says.replace("with probe", f"with probe ({found})" if found else "with probe")
@@ -720,7 +728,7 @@ def _build() -> dict:
     gpu_only = r is not None and not stored and not any_api and not r.get("catalog_error")
     quiet = {"hidden": True} if gpu_only else {}
     no_gpu = m is not None and not m.get("gpu")  # discover() finds none: a GPU role's tasks can't start
-    who = "OpenCode" if _opencode_path() else "Claude"
+    who = story.DRIVERS[_driver_key()]["who"]  # the page's driver, not only the installed plugin's
 
     # the roles, then the rows for every role (shared)
     if r is None:
@@ -764,8 +772,8 @@ def _build() -> dict:
         out.append(_add_role_row())
     if r is not None:
         out.append(_driver_row(r, m))
-    out.append(_choice("coding", "shared", LABELS["coding"], CODING, cli.coding_mode()))
-    out.append(_choice("workflows", "workflows", LABELS["workflows"], WORKFLOWS, cli.workflows_mode()))
+    out.append(_choice("coding", "shared", LABELS["coding"], _named(CODING, who), cli.coding_mode()))
+    out.append(_choice("workflows", "workflows", LABELS["workflows"], _named(WORKFLOWS, who), cli.workflows_mode()))
     out.append(_choice("deep-side", "workflows", LABELS["deep-side"], DEEP_SIDES, routes.run_side()))
     out.extend(_follow_rows(r))
     out.extend(_run_rows())
@@ -774,7 +782,7 @@ def _build() -> dict:
     # spend --price keep the rest): a `recording` row read a key stats.settings() no longer has
     prog = progress.settings()
     after = progress.user_after(prog) or 0
-    out.append(_choice("progress", "shared", LABELS["progress"], _progress_stops(after),
+    out.append(_choice("progress", "shared", LABELS["progress"], _named(_progress_stops(after), who),
                        "on" if prog.get("on") is True else "off"))
     # Posting to GitHub (upstream.py, the owner, 2026-11-27): the user's click is their yes, as
     # their terminal is (the child isn't Claude); Claude's `wb settings set` of it is refused
@@ -853,7 +861,7 @@ def _build() -> dict:
                                        more=True))
             for name, label, row in roles:
                 if row.get("api"):
-                    out.append(_choice(f"review-{name}", name, label_of(f"review-{name}"), REVIEW,
+                    out.append(_choice(f"review-{name}", name, label_of(f"review-{name}"), _named(REVIEW, who),
                                        row.get("thinking_review") or "off", more=True))
             out += [_remove_row(name, label) for name, label, row in roles if row.get("custom")]
 
@@ -885,20 +893,19 @@ def setup_rows() -> list[dict]:
         said = context.setup_said(context.agent_setup())
     except (OSError, RuntimeError) as e:
         return [_note("setup-why", "setup", f"What your agents get can't be read: {e}")]
+    from . import studio
+    found = studio.read_found()
+    who = story.DRIVERS[_driver_key(found.get("who") if isinstance(found, dict) else None)]["who"]  # Studio's driver: the line points there
     lines = [("setup-instructions", "Instructions", said["instructions"],
               "and each project's CLAUDE.md, AGENTS.md and rules"),
              ("setup-skills", "Skills", said["skills"],
-              f"and what Claude hands a task from {said['library'] or 'the skill library'}"),
+              f"and what {who} hands a task from {said['library'] or 'the skill library'}"),
              ("setup-plugins", "Plugins", said["plugins"], "allowed: yours"),
              ("setup-runs", "Also running", said["runs"], "")]
     out = [_info(key, "setup", label, f"{label}: {', '.join(got)}" + (f"; {tail}." if tail else ".")
                  if got else f"{label}: {tail.removeprefix('and ')}.")
            for key, label, got, tail in lines if got or key in ("setup-instructions", "setup-skills")]
     if said["kept"]:
-        from . import story
-        from . import studio
-        found = studio.read_found()
-        who = story.DRIVERS[_driver_key(found.get("who") if isinstance(found, dict) else None)]["who"]  # Studio's driver: the line points there
         out.append(_info("setup-kept", "setup", "Kept from agents",
                          f"Kept from agents: {kept_words(said['kept'])}. {who} itself can still use them: see Studio."))
     out.append({**_info("setup-size", "setup", "Size", f"About {said['tokens'] / 1000:.1f}K tokens, with "
@@ -936,9 +943,10 @@ STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write
 def _driver_key(looked: str | None = None) -> str:
     """story.DRIVERS' name for the driver the studio rows name: the page's own (chat.driver_state:
     the live listener, else the thread's newest driver); when that is no one in particular, the
-    driver that last looked (``looked``, found.json's `who`), else the OpenCode path's OpenCode,
-    else Claude Code, the name studio.ts falls back to
-    (the asks row's `who`). The install alone named OpenCode in the asks and the limit while the
+    driver that last looked (``looked``, found.json's `who`), else the one host installed (the
+    OpenCode plugin or Claude Code's mod), else `any`, as studio.ts falls back to (the asks row's
+    `who`): the install's guess named Claude Code wherever the plugin wasn't (the owner,
+    2026-12-02: "a workbench orchestrator may technically be anything"). The install alone named OpenCode in the asks and the limit while the
     page's cards said Claude, with both drivers here and Claude Code listening (the PR B review,
     2026-12-02)."""
     try:
@@ -950,8 +958,10 @@ def _driver_key(looked: str | None = None) -> str:
     # nobody listening: the driver that last looked (found.json's `who`) wrote what the cards show,
     # so its name heads them; the install alone titled them OpenCode under "Written by Claude"
     # (2026-12-02, the integrated branch's own look)
-    return {"Claude": "claude-code", "OpenCode": "opencode"}.get(looked or "") or (
-        "opencode" if _opencode_path() else "claude-code")
+    if key := {"Claude": "claude-code", "OpenCode": "opencode"}.get(looked or ""):
+        return key
+    oc, cc = _opencode_path(), cli.mod_listed()
+    return "opencode" if oc and not cc else "claude-code" if cc and not oc else "any"
 
 
 def _newest_change(key: str) -> dict | None:

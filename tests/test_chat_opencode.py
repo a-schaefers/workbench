@@ -96,7 +96,7 @@ class OpenCodeChat(Base):
         # first live claim wins, either driver's: a Claude Code session's `wb events` here
         store.write_json(chat.chat_dir() / "listener.json",
                          {"session": "claude-key", "cwd": "/c", "pid": ME, "start": models._started(ME)})
-        self.assertIn("standing by: claude listens in /c", fails("chat", "listener", "ses_a", "--pid", "777"))
+        self.assertIn("standing by: Claude listens in /c", fails("chat", "listener", "ses_a", "--pid", "777"))
         self.assertEqual(chat.listener()["session"], "claude-key")
         store.write_json(chat.chat_dir() / "listener.json",
                          {"session": "claude-key", "cwd": "/c", "pid": ME, "start": "1"})  # gone

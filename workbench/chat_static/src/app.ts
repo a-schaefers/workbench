@@ -259,7 +259,8 @@
 
   // Whom the chat talks to (#1319): the driver, Claude Code ("Claude") or OpenCode. A reply is
   // named by its own row's `driver`, the rest by the listener's; with none listening, by the
-  // driver that wrote last (a row's or a waiting line's `driver`), else Claude, as before 2.2.
+  // driver that wrote last (a row's or a waiting line's `driver`), else the story's `any`, both
+  // named: it fell back to Claude (the owner, 2026-12-02: "the orchestrator may be anything").
   // OpenCode's user read "Waiting for a Claude session" and "Read by Claude" of their own driver
   const DRIVER_NAMES: Record<string, string> = { claude: 'Claude', opencode: 'OpenCode' }
   const nameOf = (d?: Driver | null) => (d && DRIVER_NAMES[d.tool]) || ''
@@ -270,8 +271,11 @@
       const m = state.messages[i]!
       if ((m.from === 'claude' || m.from === 'notice') && nameOf(m.driver)) return nameOf(m.driver)
     }
-    return 'Claude'
+    return STORY_DRIVERS['any']!.who
   }
+  // a reply's writer: its `driver`; none, Claude Code's before 2.2 (its session or pid), else
+  // unnamed (a terminal's `wb chat reply`, another driver's), which read "Claude" (2026-12-02)
+  const writerOf = (m: Msg) => nameOf(m.driver) || (m.claude_pid || m.session ? 'Claude' : 'The driver')
   const aSession = (n: string) => (/^[AEIOU]/.test(n) ? 'an ' : 'a ') + n + ' session'
   // who read it: the receipt's `by`, a session id, OpenCode's `ses_…` (its identifier's prefix) or
   // Claude Code's UUID; so yesterday's receipt from Claude Code never reads as today's listener's
@@ -286,7 +290,7 @@
     }
     if (m.role === 'agent') return agentMeta(meta, m)
     if (m.from === 'claude') {
-      const who = nameOf(m.driver) || 'Claude'  // its writer's; none: Claude Code's, or before 2.2
+      const who = writerOf(m)
       if (forUser(m)) meta.append(span('', who + ' · ' + clock(m.ts) + ' · '))
       else meta.append(span('', who + ' to '), span('agent-name', m.to!.join(', ')), span('', ' · ' + clock(m.ts) + ' · '))
       // named for a screen reader: 'copy copy copy' said nothing of what each copies (#1339)
@@ -338,7 +342,7 @@
   // the ticks are the words beside them, drawn: a screen reader hears the words alone (#1339)
   const tick = (mark: string) => { const t = span('tick', mark); t.setAttribute('aria-hidden', 'true'); return t }
   // whose a row is and when, for a screen reader (#1339): the user's messages were never named theirs
-  const rowName = (m: Msg) => (m.role === 'agent' ? m.from : m.from === 'user' ? 'You' : nameOf(m.driver) || 'Claude') + ', ' + clock(m.ts)
+  const rowName = (m: Msg) => (m.role === 'agent' ? m.from : m.from === 'user' ? 'You' : writerOf(m)) + ', ' + clock(m.ts)
   // an unread message's line: delivered, behind a prompt in the terminal (the driver can't read it
   // until that is answered, #1355), or waiting for a session
   const delivered = (who: string) => !state.listener ? `Waiting for ${aSession(who)} · `
@@ -1832,7 +1836,7 @@
       $('spend').textContent = 'Nothing spent yet this week.'
       return
     }
-    const claude = t.claude ? `Claude used ${tokens(t.claude)} tokens on the week's tasks.` : ''
+    const claude = t.claude ? `Claude Code used ${tokens(t.claude)} tokens on the week's tasks.` : ''
     const gpu = t.wh ? `The GPU used ${t.wh >= 1000 ? `${(t.wh / 1000).toFixed(1)} kWh` : `${Math.round(t.wh)} Wh`}${t.cost != null ? `, cost ${t.cost.toFixed(2)}` : ''}.` : ''  // no currency sign: the price is the user's, in theirs (#845, as #609)
     // only Claude Code's tokens are measured: an OpenCode-driven week says its own aren't, never
     // "No Claude tokens" (chat.week_spend's `opencode`, 2026-12-02)
