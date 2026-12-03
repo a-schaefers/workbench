@@ -397,6 +397,18 @@ class Flows(Base):
             flow = runs.load_flow(n)
             self.assertTrue(runs.stages(flow)[-1]["final"], n)
 
+    def test_a_stage_on_a_generator_role_is_refused_before_the_run_not_null_in_every_item(self):
+        # it passed validation, then the driver's --run start was refused (exit 2) for every item
+        # (the media design's maps, 2026-12-02)
+        Path(os.environ["WB_ROUTES"]).write_text(json.dumps({"roles": {
+            "icons": {"custom": True, "label": "Icons", "generator": "image:sketch"}}}))
+        st = json.loads(json.dumps(AUDIT["stages"]))
+        st[0]["role"] = "icons"
+        self.assertIn("role icons makes images with engine sketch, and a run can't start a generator: run it "
+                      "outside the flow (wb start --role icons, or wb image --role icons)", self.errs(stages=st))
+        st[0]["role"] = "significant"
+        self.assertNotIn("generator", self.errs(stages=st))
+
     def test_the_last_stage_is_claudes(self):
         self.assertIn("the last stage is final", self.errs(stages=AUDIT["stages"][:2]))
 

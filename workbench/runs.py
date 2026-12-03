@@ -299,6 +299,12 @@ def validate(flow) -> list[str]:
         code = is_code(s)
         if s.get("role") is not None and s["role"] not in (roles := named_roles()):  # #1625: the user's own too
             errs.append(f"{where}: role is one of {', '.join(roles)}")
+        for r in [s.get("role")] + list(s.get("escalate") or [] if isinstance(s.get("escalate"), list) else []):
+            # a generator role passed here, then every item ended null: the driver starts items with
+            # --run, which a generator's start refuses (exit 2) (the media design's maps, 2026-12-02)
+            if isinstance(r, str) and (gen := routes.generator_of(r)):
+                errs.append(f"{where}: role {r} makes {gen[0]}s with engine {gen[1]}, and a run can't start a "
+                            f"generator: run it outside the flow (wb start --role {r}, or wb {gen[0]} --role {r})")
         if s.get("flow", "pipeline") not in ("pipeline", "barrier"):
             errs.append(f"{where}: flow is pipeline or barrier")
         for k, top in (("batch", 50), ("attempts", ATTEMPTS_MAX), ("max_items", MAX_ITEMS)):
