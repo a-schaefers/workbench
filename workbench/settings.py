@@ -879,7 +879,9 @@ def setup_rows() -> list[dict]:
            for key, label, got, tail in lines if got or key in ("setup-instructions", "setup-skills")]
     if said["kept"]:
         from . import story
-        who = story.DRIVERS[_driver_key()]["who"]  # Studio's driver: the line points there
+        from . import studio
+        found = studio.read_found()
+        who = story.DRIVERS[_driver_key(found.get("who") if isinstance(found, dict) else None)]["who"]  # Studio's driver: the line points there
         out.append(_info("setup-kept", "setup", "Kept from agents",
                          f"Kept from agents: {kept_words(said['kept'])}. {who} itself can still use them: see Studio."))
     out.append({**_info("setup-size", "setup", "Size", f"About {said['tokens'] / 1000:.1f}K tokens, with "
@@ -914,10 +916,11 @@ STUDIO_POINTER_TEXT = "Pictures, sound and video: see Studio."
 STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write: the page's are its own
 
 
-def _driver_key() -> str:
+def _driver_key(looked: str | None = None) -> str:
     """story.DRIVERS' name for the driver the studio rows name: the page's own (chat.driver_state:
-    the live listener, else the thread's newest driver), and only when that is no one in
-    particular the OpenCode path's OpenCode, else Claude Code, the name studio.ts falls back to
+    the live listener, else the thread's newest driver); when that is no one in particular, the
+    driver that last looked (``looked``, found.json's `who`), else the OpenCode path's OpenCode,
+    else Claude Code, the name studio.ts falls back to
     (the asks row's `who`). The install alone named OpenCode in the asks and the limit while the
     page's cards said Claude, with both drivers here and Claude Code listening (the PR B review,
     2026-12-02)."""
@@ -925,7 +928,13 @@ def _driver_key() -> str:
         got = chat.driver_state()["driver"]
     except (OSError, ValueError, KeyError, TypeError):
         got = "any"
-    return got if got != "any" else "opencode" if _opencode_path() else "claude-code"
+    if got != "any":
+        return got
+    # nobody listening: the driver that last looked (found.json's `who`) wrote what the cards show,
+    # so its name heads them; the install alone titled them OpenCode under "Written by Claude"
+    # (2026-12-02, the integrated branch's own look)
+    return {"Claude": "claude-code", "OpenCode": "opencode"}.get(looked or "") or (
+        "opencode" if _opencode_path() else "claude-code")
 
 
 def _newest_change(key: str) -> dict | None:
@@ -949,8 +958,6 @@ def studio_rows(driver: str | None = None) -> list[dict]:
     name for the words (default: _driver_key). A file that can't be read is a `note` row, and the
     rest are still drawn."""
     from . import story, studio
-    driver = driver or _driver_key()
-    who = story.DRIVERS.get(driver, story.DRIVERS["any"])["who"]
     out: list[dict] = []
     try:
         text, version = studio.page()
@@ -963,6 +970,8 @@ def studio_rows(driver: str | None = None) -> list[dict]:
         notes = list(reversed(studio.notes()))  # newest first, as the view and `wb studio learned` list them
     except OSError as e:
         return [_note("studio-why", "studio", f"Studio can't be read: {e}")]
+    driver = driver or _driver_key(found.get("who") if isinstance(found, dict) else None)
+    who = story.DRIVERS.get(driver, story.DRIVERS["any"])["who"]
     lines = studio.line_count(text)
     edited = _newest_change(STUDIO_PAGE)
     out.append({"key": STUDIO_PAGE, "group": "studio", "label": label_of(STUDIO_PAGE), "kind": "page",

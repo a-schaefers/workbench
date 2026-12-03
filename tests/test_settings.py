@@ -1134,6 +1134,16 @@ class StudioRows(Rows):
             with self.subTest(plugin=plugin), mock.patch.object(settings, "_opencode_path", return_value=plugin), \
                     mock.patch.object(chat, "driver_state", return_value=state):
                 self.assertEqual(self.by()[settings.STUDIO_ASKS]["who"], who)
+        # ...unless a driver looked: its name heads what it wrote, whatever is installed (the
+        # integrated branch titled them OpenCode under "Written by Claude", 2026-12-02)
+        doc = {"v": 1, "ts": 1.0, "who": "Claude", "items": [], "counts": {}}
+        studio_found = Path(os.environ["WB_HOME"]) / "studio" / "found.json"
+        studio_found.parent.mkdir(parents=True, exist_ok=True)
+        studio_found.write_text(json.dumps(doc))
+        state = {"driver": "any", "who": "Claude or OpenCode", "state": "off"}
+        with mock.patch.object(settings, "_opencode_path", return_value=True), \
+                mock.patch.object(chat, "driver_state", return_value=state):
+            self.assertEqual(self.by()[settings.STUDIO_FOUND]["label"], "What Claude can use")
 
     def test_kept_from_agents_counts_the_skills_and_names_the_first_servers(self):
         kept = ["19 skills kept out by name (Claude's, ~/.agents and workbench's own)",

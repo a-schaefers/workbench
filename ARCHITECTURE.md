@@ -8445,8 +8445,9 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   lines, `ts`, `stale` when the page changed after them); `studio.asks` (info: `asks`, `studio.asks_block`'s, `intro`,
   `precedence`, `who`). `found`, `learned` and `choose` run nothing (`STUDIO_READ_ONLY`). A file that can't be read is
   one `studio-why` note. `<Who>` (and `setup-kept`'s) is the page's driver, `_driver_key`: `chat.driver_state`'s (the
-  live listener, else the thread's newest driver), and with none known the OpenCode path's OpenCode, else Claude; the
-  plugin's install alone had the asks say OpenCode beside cards saying Claude (the PR B review, 2026-12-02).
+  live listener, else the thread's newest driver), with none known the driver that last looked (found.json's `who`:
+  it wrote what the cards show), else the OpenCode path's OpenCode, else Claude; the plugin's install alone had the
+  asks say OpenCode beside cards saying Claude, and titled the cards OpenCode under "Written by Claude" (2026-12-02).
 - *workflows* (#1278's S12): `workflows` → `wb workflows on|off`; `deep-side` → `wb workflows side
   roles|gpu|api` (`DEEP_SIDES`, #1627); `follow-<name>` per deep workflow's role (#1652, `settings._follow_rows`,
   from wb route --json's `workflow`), "<Label>'s model": **Follows \<role\>** or **Its own model** → `wb route <name>
