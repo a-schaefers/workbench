@@ -1139,11 +1139,17 @@ def _end_agent(task: store.Task) -> None:
         pass
 
 
-# Claude steering a running task (`wb steer`): queued notes wait for the agent's current run to
-# end; a --now note interrupts it. Either way the same session continues with the note as its
+# The driver steering a running task (`wb steer`): queued notes wait for the agent's current run
+# to end; a --now note interrupts it. Either way the same session continues with the note as its
 # next prompt. steer.jsonl holds every note; status.steer_taken counts the delivered ones.
-INTERRUPT_HEAD = "Claude, your reviewer, interrupted you."
-NOTE_HEAD = "A note from Claude, your reviewer, before you go on."
+INTERRUPT_HEAD = "Your reviewer interrupted you."
+NOTE_HEAD = "A note from your reviewer before you go on."
+# Until 2026-12-03 these openings, and RESUME's, SELF_REVIEW's and skills_note's, named Claude to
+# every agent whatever drove its task (the owner: "opencode is first class and a workbench
+# orchestrator may technically be anything"); their readers take the old ones too, so the rounds
+# of tasks begun before still parse
+INTERRUPT_HEADS = (INTERRUPT_HEAD, "Claude, your reviewer, interrupted you.")
+NOTE_HEADS = (NOTE_HEAD, "A note from Claude, your reviewer, before you go on.")
 
 
 # The runner's own steer when the agent generates past its thinking budget with nothing to show.
@@ -1873,8 +1879,8 @@ def images_dir(task: store.Task) -> Path:
 
 # After the prompt, on a round that attaches images: their names, and where the agent's read
 # tool opens them again (context.external_rules lets it there)
-ATTACHED = ("\n\nAttached: {names}, the image{s} Claude gave you (the user's mockup, screenshot or "
-            "error capture). To look again, read {it} in {dir}.")
+ATTACHED = ("\n\nAttached: {names}, the image{s} your reviewer gave you (the user's mockup, "
+            "screenshot or error capture). To look again, read {it} in {dir}.")
 
 
 def attachments(task: store.Task, n: int) -> list[Path]:
@@ -5174,8 +5180,8 @@ def handoff_prompt(task: store.Task, why: str, instructions: str, last: str = ""
             + (f"Earlier steps, committed:\n```\n{steps}\n```\n\n" if steps else "")
             + (f"Uncommitted changes (`git diff HEAD`):\n{work}" if diff != "" else
                "No uncommitted changes yet.")
-            + (f"\n\n## Claude's answers to your questions\n\nAn earlier session asked, and "
-               f"Claude answered; follow these, and don't ask them again:\n\n{qa}"
+            + (f"\n\n## Your reviewer's answers to your questions\n\nAn earlier session asked, and "
+               f"your reviewer answered; follow these, and don't ask them again:\n\n{qa}"
                if (qa := answered(task)) else "")
             + (f"\n\n## Your last words in the earlier session\n\n{last}" if last else "")
             + f"\n\n## Now\n\n{instructions}")
@@ -5190,15 +5196,16 @@ def skills_note(task: store.Task, n: int) -> str:
     lines = []
     if told is None:
         new, gone = now, []
-        head = "Claude picked these skills for this task. Load each with the skill tool " \
+        head = "Your reviewer picked these skills for this task. Load each with the skill tool " \
                "before the part of the work it covers, and follow it:"
     else:
         new, gone = [x for x in now if x not in told], [x for x in told if x not in now]
-        head = "Claude handed you more skills; load each before the part of the work it covers:"
+        head = ("Your reviewer handed you more skills; load each before the part of the work it "
+                "covers:")
     if new:
         lines += [head] + [f"- `{x}`: {have[x]['description']}" for x in new if x in have]
     if gone:
-        lines.append("Claude took back: " + ", ".join(f"`{x}`" for x in gone)
+        lines.append("Your reviewer took back: " + ", ".join(f"`{x}`" for x in gone)
                      + ". They no longer apply to this work; don't follow them.")
     # skills_shown, what any of its sessions was ever told, is results' skills_offered: a skill
     # handed after the last run (wb start's hint lands once round 1 is under way) reached no
@@ -5240,7 +5247,7 @@ def _start_fresh(task: store.Task, n: int, why: str) -> None:
     # made (the 2026-11-16 audit). A carry-on or a resume carries the asks already.
     if n == (task.status.get("step_round") or 1):
         now = "Start on the task above."
-    elif raw.startswith((CARRY_ON[:60], RESUME[:60])):
+    elif raw.startswith(CARRIED):
         now = raw
     else:
         asks = round_asks(task, n)  # ends with this round's own: instructions.md is written
@@ -5293,8 +5300,8 @@ def _fresh_said(task: store.Task, n: int) -> str | None:
 # shared name, and two tasks self-reviewing a cli.py at once could copy back each other's (#1085,
 # 2026-11-23); /tmp held 27 such backups, never removed
 SELF_REVIEW = (
-    "Before Claude reviews this, review your own change as a strict senior reviewer would: `git "
-    "diff`, and `git status` for new files. Check each point, and fix what fails:\n"
+    "Before your reviewer sees this, review your own change as a strict senior reviewer would: "
+    "`git diff`, and `git status` for new files. Check each point, and fix what fails:\n"
     "1. Every rule in the task (each must, only, at most, rejects, limit and error message) has a "
     "test that fails if that rule alone breaks. A rule without one: write the test. Check each "
     "rejection and limit by doing it, one at a time: copy the file aside (`cp f.c {aside}/f.c`, "
@@ -7076,10 +7083,13 @@ CARRY_ON = ("Your last session filled up, so you are continuing in a fresh one. 
             "the task above from where the work stands: re-read the files you are changing, then "
             "finish them and run the tests.{asked} Your last words before the switch:\n\n{last}")
 ASKED = "\n\nWhat you were asked to do, and it isn't done until it is:\n\n{}\n\n"
-# What the fresh session is told when Claude resumes a task it stopped (wb resume).
-RESUME = ("Claude stopped your last session and is resuming the task in a fresh one. Carry on "
-          "with the task above from where the work stands: re-read the files you are changing, "
+# What the fresh session is told when the driver resumes a task it stopped (wb resume).
+RESUME = ("Your reviewer stopped your last session and is resuming the task in a fresh one. Carry "
+          "on with the task above from where the work stands: re-read the files you are changing, "
           "then finish them and run the tests.{asked}")
+# The prompts that carry a step's asks already (round_asks, handover, lessons.feedback): a
+# handover's carry-on, a resume's, and a resume's from before 2026-12-03 (INTERRUPT_HEADS)
+CARRIED = (CARRY_ON[:60], RESUME[:60], "Claude stopped your last session")
 
 
 # A round whose prompt is the runner's own nudge, think or explore (_steer_round): round_asks
@@ -7122,7 +7132,7 @@ def round_asks(task: store.Task, n: int) -> list[str]:
     for r in range(n, first, -1):
         f = store.round_prompt(task, r)
         raw = f.read_text().strip() if f.is_file() else ""
-        if (not raw or raw.startswith((CARRY_ON[:60], RESUME[:60]))
+        if (not raw or raw.startswith(CARRIED)
                 or (task.round_dir(r) / NUDGED).exists()):
             # but the notes folded into it (folded_notes): skipped with it, a note sent as a
             # session filled reached that successor alone, and the next was never told (#677)

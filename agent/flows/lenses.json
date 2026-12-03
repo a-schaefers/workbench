@@ -1,7 +1,7 @@
 {
   "v": 1,
   "name": "lenses",
-  "description": "Finders read one target through a lens each, blind judges apply the bar to the findings in batches, Claude decides",
+  "description": "Finders read one target through a lens each, blind judges apply the bar to the findings in batches, the orchestrator agent decides",
   "params": {"target": "string"},
   "stages": [
     {"id": "find", "card": "find",

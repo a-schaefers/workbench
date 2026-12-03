@@ -1,7 +1,7 @@
 {
   "v": 1,
   "name": "best-of",
-  "description": "Three builders try the same change apart, a reviewer reads each diff, a chooser ranks the attempts side by side, Claude keeps the best and discards the rest",
+  "description": "Three builders try the same change apart, a reviewer reads each diff, a chooser ranks the attempts side by side, the orchestrator agent keeps the best and discards the rest",
   "params": {"request": "string"},
   "stages": [
     {"id": "code", "card": "build", "items": ["the request"], "attempts": 3,

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from . import models, store
 from .watch import Watcher
-from .runner import INTERRUPT_HEAD, NOTE_HEAD, RERUN, api_task, opencode_bin
+from .runner import INTERRUPT_HEADS, NOTE_HEADS, RERUN, api_task, opencode_bin
 
 STYLE = {"claude": "1;38;5;208", "agent": "1;36", "think": "2;3", "tool": "33", "out": "2",
          "ok": "1;32", "bad": "1;31", "sys": "34", "add": "32", "del": "31", "head": "1"}
@@ -219,7 +219,12 @@ def _block(style: str, text: str, n: int, indent: str = "    ", tail: bool = Fal
     return [(style, indent + line) for line in _clip(text, n, tail)]
 
 
-SKILLS_HEADS = ("Claude picked these skills", "Claude handed you more skills", "Claude took back:")
+# runner.skills_note's openings, and SELF_REVIEW's, with the ones that named Claude before
+# 2026-12-03 (runner.INTERRUPT_HEADS): a task begun before still reads
+SKILLS_HEADS = ("Your reviewer picked these skills", "Your reviewer handed you more skills",
+                "Your reviewer took back:", "Claude picked these skills", "Claude handed you more skills",
+                "Claude took back:")
+SELF_REVIEW_HEADS = ("Before your reviewer sees this", "Before Claude reviews this")
 
 
 def _user_message(text: str, verbose: bool) -> tuple[str, list[tuple[str, str]]]:
@@ -228,7 +233,7 @@ def _user_message(text: str, verbose: bool) -> tuple[str, list[tuple[str, str]]]
         text = text.split("\n\n", 1)[1]
     if text.startswith("Review feedback from the senior reviewer"):
         head = "Claude → agent · review feedback"
-    elif text.startswith("Before Claude reviews this"):  # runner.SELF_REVIEW
+    elif text.startswith(SELF_REVIEW_HEADS):  # runner.SELF_REVIEW
         head = "workbench → agent · its own review first, before Claude's"
     elif text.startswith("The acceptance tests fail"):  # runner.auto_fix_prompt
         head = "workbench → agent · tests failed, sent back automatically"
@@ -236,13 +241,13 @@ def _user_message(text: str, verbose: bool) -> tuple[str, list[tuple[str, str]]]
         head = "workbench → agent · fresh session: the task, the work so far, what's next"
     elif text.startswith("Step ") and " of this task is done and committed" in text[:60]:
         head = "Claude → agent · next step"
-    elif text.startswith(INTERRUPT_HEAD) and "without a tool call. Stop planning" in text:
+    elif text.startswith(INTERRUPT_HEADS) and "without a tool call. Stop planning" in text:
         head = "workbench → agent · nudge: thinking too long without acting"  # runner.NUDGE
-    elif text.startswith(INTERRUPT_HEAD) and "without changing a file: make the first edit" in text:
+    elif text.startswith(INTERRUPT_HEADS) and "without changing a file: make the first edit" in text:
         head = "workbench → agent · nudge: many calls without changing a file"  # runner.EXPLORE_NUDGE
-    elif text.startswith(INTERRUPT_HEAD):
+    elif text.startswith(INTERRUPT_HEADS):
         head = "Claude → agent · INTERRUPT, high priority"
-    elif text.startswith(NOTE_HEAD):
+    elif text.startswith(NOTE_HEADS):
         head = "Claude → agent · note"
     elif text.startswith(RERUN[:40]):  # runner._run_again (#1235)
         head = "workbench → agent · the round again, after its provider or server stopped it"

@@ -72,8 +72,9 @@ RESERVED_COMMANDS = frozenset((
     # OpenCode's TUI
     "connect", "details", "editor", "models", "new", "redo", "sessions", "share", "themes", "thinking",
     "undo", "unshare"))
-RUN_REFUSED = ("No one answers in a run (wb run): Claude reads your result at its end, and nothing outside "
-               "your task's rules can be granted. Do the task without it, and say so in your result.")
+RUN_REFUSED = ("No one answers in a run (wb run): the orchestrator agent reads your result at its end, "
+               "and nothing outside your task's rules can be granted. Do the task without it, and say "
+               "so in your result.")
 ESCALATE_MAX = 3       # a code stage's `escalate` roles, at most
 MAX_ITEMS = 200        # a stage's items, at most (`max_items`): the rest not_run, named (no silent caps)
 ATTEMPTS_MAX = 5
@@ -1728,7 +1729,8 @@ def _take(run: Run, stage: dict, it: Item) -> None:
                                             f"{len(fixes)} refix(es)")
             elif isinstance(asks, list) and asks and src_item and len(fixes) < int(refix.get("max", 1)):
                 code = store.Task(src_item.task)
-                text = ("A reviewer read your change and asks for these before Claude reviews it:\n"
+                text = ("A reviewer read your change and asks for these before the orchestrator agent "
+                        "reviews it:\n"
                         + "\n".join(f"{i + 1}. {a}" for i, a in enumerate(asks))
                         + "\nApply each, and answer each in your summary: done, or declined with why.")
                 was = code.status.get("round") or 0  # the round reviewed: the next review is after it

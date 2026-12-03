@@ -1,7 +1,7 @@
 {
   "v": 1,
   "name": "fix-escalate",
-  "description": "fix, cheapest first: each finding's fixer on the trivial role, and one stuck, failed or with its reviewer's asks left after 2 refixes is tried again from the base on the significant role; Claude is asked only when that fails too",
+  "description": "fix, cheapest first: each finding's fixer on the trivial role, and one stuck, failed or with its reviewer's asks left after 2 refixes is tried again from the base on the significant role; the orchestrator agent is asked only when that fails too",
   "params": {"findings": "list"},
   "stages": [
     {"id": "code", "card": "fix", "role": "trivial", "escalate": ["significant"], "items": "{params.findings}",

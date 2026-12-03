@@ -8304,7 +8304,7 @@ class Context(Base):
         self.assertEqual((st["round"], len(self.runs())), (2, 2))
         t = store.Task("t-sr")
         self.assertTrue(t.round_dir(2).joinpath("prompt.md").read_text().startswith(
-            "Before Claude reviews this"))
+            "Before your reviewer sees this"))
         self.assertIn(f"`{TEST_CMD}`", t.round_dir(2).joinpath("prompt.md").read_text())
         rows = [r for r in store.read_jsonl(store.home() / "notify.jsonl")[0] if r["task"] == "t-sr"]
         self.assertEqual([r["kind"] for r in rows], ["review"])
@@ -9066,7 +9066,7 @@ class Context(Base):
         last = self.runs()[-1]
         self.assertFalse(last["session"])
         self.assertIn("Write the answer to answer.txt.", last["prompt"])
-        self.assertIn("Claude stopped your last session", last["prompt"].split("## Now")[1])
+        self.assertIn("Your reviewer stopped your last session", last["prompt"].split("## Now")[1])
         self.assertEqual(runner.round_asks(store.Task("t-c8"), 2), [])  # a resume adds nothing
 
     def test_a_task_stopped_before_its_session_began_resumes_with_the_task(self):
@@ -9081,7 +9081,7 @@ class Context(Base):
         wait_phase("t-c9", {"review", "stuck", "failed"}, timeout=60)
         last = self.runs()[-1]["prompt"]
         self.assertIn("Write the answer to answer.txt.", last)   # the task, not only "carry on"
-        self.assertIn("Claude stopped your last session", last.split("## Now")[1])
+        self.assertIn("Your reviewer stopped your last session", last.split("## Now")[1])
 
     def test_a_handover_reads_no_more_of_the_diff_than_its_prompt_has_room_for(self):
         # #474 (the audit of 1.8; #348's fix missed it): the handover read the whole diff and
@@ -9712,6 +9712,32 @@ class Steering(Base):
             self.assertIn(want, out)
         head, _ = transcript._user_message(note, False)    # how the session shows the note
         self.assertEqual(head, "Claude → agent · INTERRUPT, high priority")
+
+    def test_a_round_written_when_the_openings_named_claude_reads_as_one_written_now(self):
+        # 2026-12-03, the owner: "opencode is first class and a workbench orchestrator may
+        # technically be anything": the openings every agent reads said Claude whatever drove the
+        # task, and now say "your reviewer"; a task begun before keeps its rounds on disk, which wb
+        # watch labels, lessons gathers and a fresh session's round_asks skips as it did
+        from workbench import lessons
+        review = runner.SELF_REVIEW.format(cmd="make test", aside="/x")
+        skills = "Your reviewer picked these skills for this task.\n\n" + review
+        pairs = [(runner.steer_prompt([{"text": "Use 42."}], True), "Claude, your reviewer, interrupted you."),
+                 (runner.steer_prompt([{"text": "Use 42."}], False),
+                  "A note from Claude, your reviewer, before you go on."),
+                 (review, "Before Claude reviews this"), (skills, "Claude picked these skills")]
+        heads = (runner.INTERRUPT_HEAD, runner.NOTE_HEAD, "Before your reviewer sees this",
+                 "Your reviewer picked these skills")
+        for (now, was), head in zip(pairs, heads):
+            self.assertTrue(now.startswith(head), now[:60])
+            with self.subTest(was=was):
+                self.assertEqual(transcript._user_message(now.replace(head, was, 1), False)[0],
+                                 transcript._user_message(now, False)[0])
+        feedback = lessons.FEEDBACK_HEAD + " Make exactly these changes:\n\n1. Use 42."
+        for note in runner.NOTE_HEADS:
+            self.assertEqual(lessons.feedback(f"{feedback}\n\n{note} Take it into account now:"), ["1. Use 42."])
+        resumed = runner.RESUME.format(asked="\n\n" + feedback)
+        self.assertEqual(lessons.feedback(resumed), [])
+        self.assertEqual(lessons.feedback(resumed.replace("Your reviewer", "Claude", 1)), [])
 
     def test_a_smaller_step_whose_tests_test_the_whole_task_goes_to_review_with_no_auto_fix(self):
         # #1300 (bar loop round 8, 2026-11-24): after wb steer --step the runner spent both
@@ -11178,7 +11204,7 @@ class AskServer(Base):
         self.assertEqual(kinds.count("ask"), 2)
         self.assertEqual(kinds.count("answer"), 2)
 
-    def test_claudes_answers_reach_the_fresh_session_that_takes_the_task_over(self):
+    def test_the_reviewers_answers_reach_the_fresh_session_that_takes_the_task_over(self):
         # #659: an answer reached only the session that asked; a fresh one (a handover, wb
         # resume) asked again or, past the budget, assumed, and could contradict Claude
         self.start("t-qa", "ok", "--ask-budget", "3")
@@ -11197,7 +11223,7 @@ class AskServer(Base):
         run_wb("resume", "t-qa")
         wait_phase("t-qa", {"review"})
         last = json.loads(Path(os.environ["FAKE_PROMPTS"]).read_text().splitlines()[-1])
-        self.assertIn("## Claude's answers to your questions", last)
+        self.assertIn("## Your reviewer's answers to your questions", last)
         self.assertIn("Q: Which time zone for the timestamps?\nA: use UTC, reject naive datetimes", last)
         self.assertNotIn(ask_mcp.NO_ANSWER, last)
 
@@ -12597,7 +12623,7 @@ class SkillLibrary(Base):
         layer = json.loads((context.rules_dir(task) / "opencode.json").read_text())
         self.assertEqual(layer["skills"], [str(Path(os.environ["WB_SKILLS"]) / "alpha")])  # not beta
         first = json.loads(prompts.read_text().splitlines()[0])
-        self.assertIn("Claude picked these skills", first)
+        self.assertIn("Your reviewer picked these skills", first)
         self.assertIn("`alpha`: Use when ALPHA.", first)
         self.assertNotIn("BETA", first)
         self.assertIn("holds: alpha, beta", run_wb("skill", "hand", "t-sk", "beta"))
@@ -12608,7 +12634,7 @@ class SkillLibrary(Base):
         self.assertEqual(layer["skills"], [str(Path(os.environ["WB_SKILLS"]) / "beta")])
         second = json.loads(prompts.read_text().splitlines()[1])
         self.assertIn("`beta`: Use when BETA.", second)                  # only what changed
-        self.assertIn("Claude took back: `alpha`", second)
+        self.assertIn("Your reviewer took back: `alpha`", second)
         self.assertNotIn("ALPHA.", second)
         self.assertIn("Claude → agent · skills", "\n".join(
             t for e in transcript.task_entries(task) for _, t in e.lines))
@@ -14659,7 +14685,7 @@ class Lane(Base):
         self.assertIn(f"wb allow t-lp --path {want}", note)
         run_wb("allow", "t-lp", "--path", str(want))
         t.join(10)
-        self.assertIn(f"Claude allowed the directory {want}", got["a"])
+        self.assertIn(f"Your reviewer allowed the directory {want}", got["a"])
         self.assertTrue(want.is_dir())                          # made, so a rule can hold it
         self.assertEqual(context.grants(task)["paths"], [str(want)])
         self.assertIn(str(want), context.writable(task))
@@ -17690,7 +17716,7 @@ class Permission(Base):
         self.assertIn("PERMISSION to run: `curl -sO https://x/f.json`", notices()[-1]["text"])
         out = run_wb("allow", "t-perm", "curl *")
         t.join(10)
-        self.assertIn("Claude allowed `curl *` for this task", got["a"])
+        self.assertIn("Your reviewer allowed `curl *` for this task", got["a"])
         self.assertIn("restarts on its session", out)
         self.assertEqual(context.grants(task)["allow"], ["curl *"])
         layer = json.loads(Path(runner.write_config_layer(task)).read_text())
@@ -17722,7 +17748,7 @@ class Permission(Base):
         self.assertEqual(task.status["asking"], "aaaaaaaa")
         run_wb("allow", "t-two-kinds", "curl *")
         self.assertTrue(ask_mcp.is_open(task, "aaaaaaaa"))
-        self.assertIn("Claude allowed `curl *`",
+        self.assertIn("Your reviewer allowed `curl *`",
                       (context.ask_dir(task) / "bbbbbbbb.answer").read_text())
 
     @staticmethod
@@ -19457,7 +19483,7 @@ class ImageInput(Base):
         self.assertEqual(kept.read_bytes(), shot.read_bytes())   # a copy, its type's extension
         first = self.runs()[0]
         self.assertEqual(first["files"], [{"name": kept.name, "bytes": len(shot.read_bytes())}])
-        self.assertIn(f"Attached: {kept.name}, the image Claude gave you", first["prompt"])
+        self.assertIn(f"Attached: {kept.name}, the image your reviewer gave you", first["prompt"])
         self.assertIn(f"read it in {task.dir / 'images'}.", first["prompt"])
         self.assertNotIn("images", run_wb("diff", "t-img"))       # never in the worktree
         # a continued session has the image in its history: never sent again
@@ -19488,7 +19514,7 @@ class ImageInput(Base):
         last = self.runs()[-1]
         self.assertFalse(last["session"])
         self.assertEqual([f["name"] for f in last["files"]], ["1-a.png", "2-b.webp"])
-        self.assertIn("Attached: 1-a.png, 2-b.webp, the images Claude gave you", last["prompt"])
+        self.assertIn("Attached: 1-a.png, 2-b.webp, the images your reviewer gave you", last["prompt"])
 
     def test_wb_next_sends_its_image_with_the_next_step(self):
         self.declare(["text", "image"])
@@ -46113,7 +46139,7 @@ class RateLimits(Base):
         with mock.patch.object(runner, "RATE_WAIT_S", 3):
             runner.drive(task)
         rows = [json.loads(x) for x in Path(os.environ["FAKE_RUNS"]).read_text().splitlines()]
-        self.assertEqual([(r["session"], "Claude picked these skills" in r["prompt"]) for r in rows],
+        self.assertEqual([(r["session"], "Your reviewer picked these skills" in r["prompt"]) for r in rows],
                          [(False, True)] * 2, rows)
 
     def test_a_providers_stop_is_not_held_against_the_steps_size(self):

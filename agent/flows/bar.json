@@ -1,7 +1,7 @@
 {
   "v": 1,
   "name": "bar",
-  "description": "A bar round: finders read each area, a skeptic verifies each finding against the code, blind judges apply the bar to the confirmed in batches, Claude decides; the seen list keeps earlier rounds' findings out",
+  "description": "A bar round: finders read each area, a skeptic verifies each finding against the code, blind judges apply the bar to the confirmed in batches, the orchestrator agent decides; the seen list keeps earlier rounds' findings out",
   "params": {
     "areas": "list",
     "bar": {

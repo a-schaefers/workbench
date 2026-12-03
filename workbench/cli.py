@@ -51,7 +51,7 @@ PROTOCOL = """
 ---
 How to work (workbench protocol):
 - You are in a git worktree on branch {branch}. Git is read-only for you; leave the changes
-  uncommitted. Claude commits, pushes and deploys.
+  uncommitted. Your reviewer commits, pushes and deploys.
 {test_line}{experiment_protocol}- This step's full text, this message as it was sent, is saved in `{spec}`. If your
   session is compacted and only a summary of the task is left, read that file again before
   you go on; don't ask for it.
@@ -72,7 +72,7 @@ WRITING_PROTOCOL = """
 ---
 How to work (workbench protocol):
 - You are in a git worktree on branch {branch}. Git is read-only for you; leave the changes
-  uncommitted. Claude commits, pushes and deploys.
+  uncommitted. Your reviewer commits, pushes and deploys.
 {test_line}{experiment_protocol}- This step's full text, this message as it was sent, is saved in `{spec}`. If your
   session is compacted and only a summary of the task is left, read that file again before
   you go on; don't ask for it.
@@ -82,7 +82,8 @@ question(s) for this task). Otherwise make reasonable choices and say what you a
   config or dependency changes.
 - Facts come from the brief, the repository and the sources it names. Never invent a number,
   quote, name, command or link: write [TK: what is missing] and list it in your summary.
-- Don't reflow, rewrap or reformat text you aren't changing: Claude reviews the diff line by line.
+- Don't reflow, rewrap or reformat text you aren't changing: your reviewer reads the diff line by
+  line.
 - Finish with a short summary: the files you changed, every [TK] gap, the check's result if there
   is one, and any assumptions. If you hit something the next agent would trip on too, add a line
   `Lesson: <the rule, and why>` to it.
@@ -141,7 +142,7 @@ def test_line(test: str | None) -> str:
     passed (2026-11-18, #127), and the runner runs the command after each round anyway."""
     return (f"- The acceptance command is `{test}`. Run it before you finish and make it pass. "
             "Never weaken, skip or delete tests to get there. Don't run the whole suite unless the "
-            "spec asks: it can outlast your round, and Claude runs it at review.\n") if test else ""
+            "spec asks: it can outlast your round, and your reviewer runs it at review.\n") if test else ""
 
 
 
@@ -3858,7 +3859,7 @@ def _resume(task: store.Task) -> None:
         fresh=None if first else True)
     if _first_round(st):
         # it never ran a round (queued behind the GPU, its model or the base check): round 1
-        # again, its prompt as wb start wrote it, not "Claude stopped your last session…"
+        # again, its prompt as wb start wrote it, not "Your reviewer stopped your last session…"
         handled = store.now()
         gpu = _gpu_note(task)
         task.set_status(phase="queued", last="resumed by the reviewer", round_for="resume",
@@ -4022,7 +4023,7 @@ def cmd_allow(a):
     context.commands_conf()  # refused unless it parses, before any grant: rewriting it would lose it
     said = ", ".join([f"`{p}`" for p in pats] + [f"the directory {d}" for d in dirs]
                      + [f"TCP port {p}" for p in ports])
-    text = (f"Claude allowed {said}" + (" from now on" if a.always else " for this task")
+    text = (f"Your reviewer allowed {said}" + (" from now on" if a.always else " for this task")
             + ". Run it again now and carry on." + (f" {a.text.strip()}" if a.text else ""))
     # the answer as written, before any grant (#605): a guess at the words around --text let
     # many patterns past it, the grants were saved and write_answer's refusal was a traceback

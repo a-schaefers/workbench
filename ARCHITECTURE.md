@@ -444,7 +444,7 @@ worktree, `OPENCODE_CONFIG` the layer. Later rounds continue the session until a
 that starts a session (round 1, a handover, a resume), and on a continued session only the round's
 own (a feedback's or a next step's): resent, the session would carry and bill it twice. OpenCode's
 client reads each `-f` file in the lane and sends it as a `data:` URI; the prompt ends with
-`runner.ATTACHED` (`Attached: <names>, the image(s) Claude gave you … read it in <task>/images/`),
+`runner.ATTACHED` (`Attached: <names>, the image(s) your reviewer gave you … read it in <task>/images/`),
 and `external_rules` lets the agent's `read` open them there again. Which models take one:
 `models.takes_images`, *Every `wb` command* (`wb start`). Every request carries each image of the
 session as base64 (4/3 of its bytes; the read tool's copy too), and OpenCode 2.3.2's `boundImages`
@@ -1799,8 +1799,8 @@ bench add`), `## The work so far` (`git log --oneline base..HEAD`, `git diff HEA
 over `HANDOFF_DIFF_SHARE` (9%) of the window at 4 characters a token, or `HANDOFF_DIFF_MAX` (60K),
 its `--stat` and "read the changed files", read only that far, #474; the stat capped at
 `CHANGED_SHOWN`, unignored build directories named by `gitops.build_dirs`, "don't read them",
-#863), `## Claude's answers to your questions` when any ("An earlier session asked, and Claude
-answered; follow these, and don't ask them again:", `Q:`/`A:` from the `ask`/`answer` events since
+#863), `## Your reviewer's answers to your questions` when any ("An earlier session asked, and your
+reviewer answered; follow these, and don't ask them again:", `Q:`/`A:` from the `ask`/`answer` events since
 `step_round`, `runner.answered`, never `NO_ANSWER`, latest first within `ANSWERS_MAX` 4000, #659),
 for `OLD_STORE` `## Your last words in the earlier session` (its last assistant text, `LAST_WORDS_MAX`
 2000 characters, `runner.last_words`, exported by wb from the user's store), and `## Now`: "Start on the task above" on a step's first round; a `CARRY_ON`/`RESUME` round's own
@@ -1874,9 +1874,9 @@ machine's. A later runner resolves the model again and, on a catalog that lost i
 **Notes, nudges and interrupts.** `steer.jsonl` (`{ts, text, now}`) holds notes from `wb steer`,
 `wb allow` (to restart the agent under its rule) and the runner's nudges (`by: workbench`: the think
 and the explore nudge, both through `runner._runner_nudge`);
-`status.steer_taken` counts delivered ones. `_steer_round` opens with `INTERRUPT_HEAD` ("Claude,
-your reviewer, interrupted you. Stop what you were doing and do this first; it overrides anything
-earlier…") or `NOTE_HEAD` ("A note from Claude, your reviewer, before you go on…"). The nudge is a
+`status.steer_taken` counts delivered ones. `_steer_round` opens with `INTERRUPT_HEAD` ("Your
+reviewer interrupted you. Stop what you were doing and do this first; it overrides anything
+earlier…") or `NOTE_HEAD` ("A note from your reviewer before you go on…"). The nudge is a
 `now` note, once a round, ending it like an interrupt (`interrupted` `by: workbench`;
 `status.nudges`; no wake since #1322: the next round's report, marked `NUDGED`, says "nudged once"). The
 next round passing the budget again is stuck ("… even after a nudge"; else a silent command was
@@ -2113,7 +2113,12 @@ server read as ~12 tokens/s and later rounds waited an hour (#862). Never for an
 time to first token is the network's and the provider's queue, not a read (#1017).
 
 **Prompt text other code depends on.** Each prompt opens with a head that something else matches
-by prefix; rewording one silently changes those:
+by prefix; rewording one silently changes those, and its readers keep the old head too, for the
+rounds already on disk. Until 2026-12-03 the openings named Claude to every agent, whatever drove
+its task ("Claude, your reviewer, interrupted you.", "Before Claude reviews this", "Claude picked
+these skills", "Claude stopped your last session"); since then they say "your reviewer", and the
+readers take both (`runner.INTERRUPT_HEADS`, `NOTE_HEADS`, `CARRIED`, `transcript.SKILLS_HEADS`,
+`SELF_REVIEW_HEADS`):
 
 | Text | Written by | Read by |
 |---|---|---|
@@ -2121,15 +2126,15 @@ by prefix; rewording one silently changes those:
 | `Lesson:` lines in the agent's summary | the protocol asks for them | `lessons` |
 | `Review feedback from the senior reviewer` (`lessons.FEEDBACK_HEAD`) | `wb feedback` | `lessons` (feedback items), `round_asks` (stops there, but not at a round marked `resumed`, #1169), `transcript` (label) |
 | `The acceptance tests fail` | the auto-fix round | `transcript` |
-| `Before Claude reviews this` (`SELF_REVIEW`) | the self-review round | `transcript`, the fake OpenCode (`selfreads`) |
+| `Before your reviewer sees this` (`SELF_REVIEW`) | the self-review round | `transcript.SELF_REVIEW_HEADS`, the fake OpenCode (`selfreads`) |
 | `You are picking this task up in a fresh session` | `handoff_prompt` | `transcript`, the fake OpenCode (`fill`, `compact`, `compactfail`) |
 | `Step N of this task is done and committed` | `wb next` | `transcript` |
-| `INTERRUPT_HEAD`, `NOTE_HEAD` | `_steer_round` | `transcript`, the fake OpenCode (`FAKE_SELF_STALL`: `Claude, your reviewer`) |
+| `INTERRUPT_HEAD`, `NOTE_HEAD` | `_steer_round` | `transcript` (`INTERRUPT_HEADS`, `NOTE_HEADS`), `lessons.feedback` (a folded note ends a feedback), the fake OpenCode (`FAKE_SELF_STALL`) |
 | `NUDGE` (`without a tool call. Stop planning`), `REPORT_NUDGE` (the same opening, a report task's, #1489) | the think nudge | `transcript` (labelled the workbench's, not Claude's), the fake OpenCode (`FAKE_SELF_STALL`) |
 | `EXPLORE_NUDGE` (`without changing a file: make the first edit`) | the explore nudge (#1134) | `transcript` (labelled the workbench's, not Claude's) |
 | `RERUN` (`The round was cut off by the model's provider`) | `run_round`, a round run again (`_run_again`, #1235) | `transcript` (labelled the workbench's) |
-| `Claude picked these skills`, `Claude handed you more skills`, `Claude took back:` | `skills_note` | `transcript.SKILLS_HEADS` (skips the note to label what follows) |
-| `CARRY_ON`, `RESUME` (first 60 characters) | `_full_round`, `wb resume` | `round_asks` skips them (but their `notes.md`), `lessons.feedback` (none of their copied feedback), the fake OpenCode (`selfreads`, `FAKE_SELF_FILL`) |
+| `Your reviewer picked these skills`, `Your reviewer handed you more skills`, `Your reviewer took back:` | `skills_note` | `transcript.SKILLS_HEADS` (skips the note to label what follows) |
+| `CARRY_ON`, `RESUME` (first 60 characters: `runner.CARRIED`) | `_full_round`, `wb resume` | `round_asks` skips them (but their `notes.md`), the handover (carries them whole), `lessons.feedback` (none of their copied feedback), the fake OpenCode (`selfreads`, `FAKE_SELF_FILL`) |
 | `agent's summary:` | `summary_text` | `lessons` (a round with no `final.md`, from before #1186) |
 | `--title "wb: <task>"` | `run_round` | `transcript.find_session` |
 | `Outline of <file> (from probe symbols):` (`context.OUTLINE_HEAD`), `… N more: `+"`probe symbols <file>`"+` (`OUTLINE_MORE`) | `runner.add_outline`, after round 1's protocol (probe on, *Experiments*) | nothing by prefix: being after the protocol, `transcript`'s fold and `bench._spec_of` leave it out of the spec (a replay makes its own) |
@@ -3569,7 +3574,7 @@ skill add` refuses the personal names; `wb skill list` says when one shares a li
 and plugins never reach the agent: Claude applies the ones that fit and carries them into the spec
 (*The skill library*). Workbench names no plugin: which skills the user has is Claude Code's.
 
-**`ask_reviewer`**, an MCP tool for one blocking question to Claude (*Talking to a running agent*),
+**`ask_reviewer`**, an MCP tool for one blocking question to the driver (*Talking to a running agent*),
 listed as `workbench_ask_reviewer`.
 
 **Browsers and the web.** Workbench brings no browser; Claude's are its session's, the user's
@@ -3685,8 +3690,8 @@ apart, a late answer overwrote `NO_ANSWER` and counted as answered).
 **Granting.** `wb allow <task> "<pattern>"… [--path DIR…] [--port N…] [--always]` adds to
 `rules/<task>/grants.json` (`context.grant`), and with `--always` to `commands.json`
 (`context.allow_always` via `store.edit_config`: locked, through a symlink, mode kept, #495;
-refuses a malformed file). It answers a pending question "Claude allowed … Run it again now and
-carry on." and, if the agent runs, queues it as a `--now` note: rules are read when OpenCode starts.
+refuses a malformed file). It answers a pending question "Your reviewer allowed … Run it again now
+and carry on." and, if the agent runs, queues it as a `--now` note: rules are read when OpenCode starts.
 
 **Notes.** `wb steer <task> --text "…"` (queued, running, testing or asking, live runner) is
 delivered when the current run ends, before the tests. `--now` wakes the runner (`_steer_bell`),
@@ -6310,7 +6315,7 @@ start's hint followed once round 1 is under way, counts as offered nowhere, #134
 before it was kept records its `skills_told`). `context.layer` lists each skill's library
 directory in the config layer's `skills`, one directory each, and allows it for the file tools
 (`external_rules`). `runner.skills_note` prepends to the round's prompt argument (not prompt.md) the
-set at a session's start ("Claude picked these skills…"), then only changes, logging a `skills`
+set at a session's start ("Your reviewer picked these skills…"), then only changes, logging a `skills`
 event; a retired skill drops out silently. `skills.loaded(task)` reads the `skill` tool calls, so a
 repo's own `.claude/skills` count too. How OpenCode 2.3 lists them (RealOpenCodeSkillFiles): a `skills` entry naming a skill's directory lists that skill, a parent lists every skill under it, one naming a SKILL.md lists nothing (hence one directory each); a `disable-model-invocation` skill isn't listed; the `skill` tool takes `id` and returns the body, its base directory and its files.
 
@@ -11201,7 +11206,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb rewind <task> <round>` | | Reaps first. Review/stuck/failed with no live runner, the worktree there, not mid-accept (`_accepting`). Puts the worktree's files back to the tree round N's review notice showed, within the step (status `review_trees`; another round, or one before `wb next`, is refused with the step's reviewed rounds); no commit, the index untouched (`gitops.restore_tree`, *The runner, inside*). Keeps the files before it as the current round's when no review tree holds them (`round N's files (not reviewed) are kept`), or, when no round ran since (edits by hand), as round `<N>h` (`your edits since the last review are kept: wb rewind <task> <N>h brings them back`, #1566); `<round>` takes that label too, and `<N>s`, a self-review's files set aside off its green tree (#1572, #1582). Sets `reviewed`, `rewound_to`, context `fresh`; prints `rewound <task> to round N's files (step S); undone:` and the stat, `round N's tests on these files: passed\|failed (exit X)\|timed out`, `left as they are, in no review snapshot: …` (never written over), `deleted, not in round N's files (a later .gitignore hid them): …`, `not as round N's files, left as they are: …`, and `next: wb accept` (`--force` when not in review) or `wb feedback` (a fresh session unless `--keep-context`). |
 | `wb next <task> --spec <file> -m "…"` | `--include` (bulk additions, large binaries, ignored files the agent or Claude wrote), `--no-sign`, `--test` (replaces it, after the repo's commands.json `test` again, `context.with_repo_test`, granted to the shell too), `--skill` (replaces the set), `--fresh`, `--allow PATTERN…` (adds to the grants), `--spec-gap`, `--take-claude-md` (*Claude's files*), `--image PATH…` (as `wb feedback`'s, checked before the step is committed) | Review only; an API task whose repo became local-only exits 3 (`_local_only_since`, #1021); a snap `--test` while the task's lane is on is refused before the commit, as at start (`cli._snap_test`; it names `wb allow <task> --path '*'`, #1271, but not on an API task while commands.json marks anything local_only, where that grant is refused: `privacy.local_only_place`, #1268). Commits the step (`<m>` + `Workbench-Task: <task> (step N)` + `OpenCode-Session:`; an empty step advances uncommitted, #507, but edits in a filled submodule, which git status can't see, are no empty step: `cli._to_commit` sends them to `commit_all`'s refusal, as accept does, #1307); prompt "Step N of this task is done and committed (<sha>). The next step:" + spec + the task's protocol (`cli.protocol_for`: a writing task keeps `WRITING_PROTOCOL`); advances round, steps, step_round, `reviews` reset, `step_base` the worktree's HEAD (#652), phase queued in one status write right before the spawn (#191: written earlier, an interrupt left the step under review with no runner). A retry after its commit landed (`cli._step_landed`) advances from it (#85); the step is measured from where it began (`gitops.step_base`), so one an interrupted wb next committed still counts at accept (#1302). After `wb rewind` or a self-review's set-aside, a fresh session (status `rewound_to`) and `cli.REWOUND_LINE` after the committed sentence (#1610); the step's `review_trees` and their refs go (#1198). Says `runner.fresh_reason`'s verdict. Gathers lessons. |
 | `wb answer <task> --text "…" \| --file <f>` | `--id` | `ask/<id>.answer` via `ask_mcp.write_answer`; the id into status `answered`. Refuses empty, over `ask_mcp.FILE_MAX` 256 KiB (`too_long`: never read, the agent waited out its timeout, #605), or closed, racing too (`answer_once`, #938). |
-| `wb allow <task> ["<pattern>"…]` | `--path DIR…`, `--port N…` (a TCP port the lane refuses, `context.DAEMON_PORTS`; another is refused, as nothing would change, #1197), `--always`, `--text "…"` (the whole answer checked against `FILE_MAX` before any grant, #605) | Into `rules/<task>/grants.json` (`--always`: commands.json, once `context.commands_conf` passes); answers the oldest permission request (else the question) "Claude allowed … for this task. Run it again now and carry on." (`from now on` with `--always`), sent to a live agent as a `--now` steer. `--path` through `_lane_dir` (no link; not what `lane_refusal` or `kept_out` refuses, #912, nor a file the task's API lane hides, `api_hidden_refusal`, #1093; not in the task's repo or its git dir, where a planted hook runs outside the lane; a missing path named like a file refused, #670; made if missing); `*` turns the lane off. On an API task a directory local_only marks is refused first, exit 3 (`privacy.local_only_place`, #1268). |
+| `wb allow <task> ["<pattern>"…]` | `--path DIR…`, `--port N…` (a TCP port the lane refuses, `context.DAEMON_PORTS`; another is refused, as nothing would change, #1197), `--always`, `--text "…"` (the whole answer checked against `FILE_MAX` before any grant, #605) | Into `rules/<task>/grants.json` (`--always`: commands.json, once `context.commands_conf` passes); answers the oldest permission request (else the question) "Your reviewer allowed … for this task. Run it again now and carry on." (`from now on` with `--always`), sent to a live agent as a `--now` steer. `--path` through `_lane_dir` (no link; not what `lane_refusal` or `kept_out` refuses, #912, nor a file the task's API lane hides, `api_hidden_refusal`, #1093; not in the task's repo or its git dir, where a planted hook runs outside the lane; a missing path named like a file refused, #670; made if missing); `*` turns the lane off. On an API task a directory local_only marks is refused first, exit 3 (`privacy.local_only_place`, #1268). |
 | `wb progress [on\|off]` | `--after MIN` (default the task's typical length on its model; refused with `off` or while off, #602, and unless finite and positive, #1401; `0` clears) | The opt-in to *Progress checks*. |
 | `wb steer <task> --text "…" \| --message <file>` | `--now`, `--step` (opens with `runner.STEP_NOTE`: a `smaller` intervention after a progress check, else a `hint`; delivered, status `step_note`: no auto-fix or self-review until Claude's next wb feedback or wb next, #1300) | Queued/running/testing/asking with a live runner only. steer.jsonl, delivered when the run ends, before the tests; `--now` at once. |
 | `wb note <task> --text "…"` | | A `captain` event. |
