@@ -1161,9 +1161,11 @@ def _need_claude_md(repo: Path, base: str, a, sub: str | None = None) -> None:
         print(f"note: AGENTS.md and no CLAUDE.md: the agent gets it; for Claude Code, wb init "
               f"{shlex.quote(str(repo))} moves it to CLAUDE.md and links it back")
     elif not _claude_md_at(repo, base):
-        die(f"{repo} has no CLAUDE.md (or .claude/CLAUDE.md) at {base}: the agent would start "
-            "blind. Write it (what the project is, how to build and test it, its conventions), "
-            f"commit it, and run wb init {shlex.quote(str(repo))} to link AGENTS.md (a monorepo "
+        # either file passes (#1394), so the refusal names both: an OpenCode driver wrote a
+        # CLAUDE.md for its project because only that name was said (the live trial, 2026-12-03)
+        die(f"{repo} has no AGENTS.md or CLAUDE.md (or .claude/CLAUDE.md) at {base}: the agent would "
+            "start blind. Write one (what the project is, how to build and test it, its conventions), "
+            f"commit it, and run wb init {shlex.quote(str(repo))} to link the other (a monorepo "
             "package with its own: --repo <the package's directory>); --no-claude-md skips this check")
 
 
@@ -10773,7 +10775,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--group", metavar="NAME", help="one of the tasks a request fans out to (dynamic "
                    "workflows): the pane draws them under one header")
     s.add_argument("--no-claude-md", action="store_true",
-                   help="start even though the repo has no CLAUDE.md (or .claude/CLAUDE.md)")
+                   help="start even though the repo has no AGENTS.md or CLAUDE.md (or .claude/CLAUDE.md)")
     s.add_argument("--allow", action="append", metavar="PATTERN",
                    help="let the agent run a command outside the everyday list, e.g. \"curl *\"")
     s.add_argument("--allow-path", action="append", metavar="DIR",

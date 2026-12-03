@@ -276,7 +276,8 @@ is a list of such steps, with what stays the driver's marked apart.
 - `CLAUDE.md` or `.claude/CLAUDE.md` (`cli.PROJECT_MEMORY`) committed at the base
   (`--no-claude-md`); a gitignored one, either name (`cli._local_claude_md`; a gitignored
   `.claude/` with the only one was refused, #1298), passes with `note: <file> is gitignored: the
-  agent gets your checkout's copy`, the agent getting the checkout's copy
+  agent gets your checkout's copy`, the agent getting the checkout's copy; with neither the refusal names AGENTS.md
+  first (an OpenCode driver wrote a CLAUDE.md when only that was named, the live trial of 2026-12-03)
   (`context.instruction_files`); a committed `AGENTS.md` that isn't a link (`cli._agents_md_at`,
   OpenCode's and Codex's convention, #1394) passes with `note: AGENTS.md and no CLAUDE.md: the
   agent gets it; for Claude Code, wb init <repo> moves it to CLAUDE.md and links it back`.
@@ -6644,7 +6645,9 @@ effect's hit came 0.8-1.45 s in (the skill says to trim the lead); ACE-Step peak
   the listener's (`RuntimeError`).
 - The line: `3.4 s (asked 3) · peak -1.2 dBFS · -16 LUFS · lead 0.1 s, tail 0.3 s · gaps … · heard
   "…" WER 30% (twenty twenty six → 2026)` and the spectrogram's path; under 80% of the asked length,
-  "cut short". `lines()` (`wb audio --list`, `wb scout`) shows kind, readiness, voices and `notes`
+  "cut short". A clip under `LUFS_MIN` (0.4 s) has no 400 ms block for EBU R128 to gate, so it says `too short for
+  LUFS (under 0.4 s), RMS <x> dBFS` (the whole clip's RMS, `rms_db`), never ffmpeg's -70 floor (a 0.3 s coin chime,
+  the live trial of 2026-12-03); `wb studio check` says the same. `lines()` (`wb audio --list`, `wb scout`) shows kind, readiness, voices and `notes`
   ("licence: not noted"); `coverage()` is scout's summary.
 - **Listening by ear** (#397, `chat.listen`, `wb chat listen <clip>… [--text]`): up to `LISTEN_MAX`
   (8) takes of `AUDIO_TYPES` (what a browser plays), each at most `AUDIO_MAX` (64 MiB), are copied
@@ -6659,7 +6662,7 @@ effect's hit came 0.8-1.45 s in (the skill says to trim the lead); ACE-Step peak
   batch, one still in the outbox too): it reads `Kept`, outlined in the accent, and the rest `Keep
   this instead` (each said `Keep this one` after a pick, the kept one too, and a reload lost it).
 - The sidecar: `{text, kind, seed, seconds, voice, lyrics, refs, engine, secs, ts, duration, peak_db,
-  clipped, lead, tail, gaps, silent?, lufs?, transcript?, wer?, differences?, listener?,
+  clipped, lead, tail, gaps, rms_db, silent?, lufs?, lufs_short?, transcript?, wer?, differences?, listener?,
   listen_error?, unreadable?}`. `--out` defaults to `$WB_HOME/audio/<YYYYmmdd-HHMMSS>/`.
 
 ## Video
