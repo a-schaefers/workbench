@@ -6682,11 +6682,17 @@ connection needs the app open). Both are documentation: no code reads them, and 
   project-only one to the recipe the same way. Never erasing the user: always `--base` (exit 3 re-read
   and merged, never overwritten), a line the user wrote dropped or reworded only when their later words
   contradict it (and said so), lines merged rather than piled up, the driver's own merged first to stay
-  under `PAGE_MAX`. The first page is the driver's, after the first media job that taught it something,
-  announced with "Change it any time in Studio". A recipe is written on its own after the third similar
-  job (tested on 3 items, announced) and committed only on "commit". Still asked: money (the limit,
-  set only to a number the user named, never raised by the driver; API roles; the day cap), anything sent
-  off the machine or posted, and the consult's triggers. `declined:` notes are for declined offers (a pull
+  under `PAGE_MAX`. Nothing records a line's author (the page is plain text, its log line counts), so
+  every line already on the page counts as the user's but one the driver added in that conversation.
+  Never loosening an ask on its own: a line that would skip one (paying or a limit, a paid service
+  counted as named, the graphics card, overwriting or publishing, a real person's face or voice, a
+  recipe's Ask me line) only on the user's explicit yes to it or their own words making it standing;
+  the face-and-voice line an offer after the consult's yes, which is for that job. The first page is the
+  driver's, after the first media job that taught it something, announced with "Change it any time in
+  Studio", and holds no limit. A recipe is written on its own after the third similar job (tested on 3
+  items, announced) and committed only on "commit". Still asked: money (the limit only on the user's
+  clear ask: a number they name is offered as the standing limit, set on a yes and said, never higher;
+  API roles; the day cap), anything sent off the machine or posted, and the consult's triggers. `declined:` notes are for declined offers (a pull
   request, an install). A job across sessions keeps `.workbench/job.md`, kept out of git through
   `.git/info/exclude`.
 
@@ -6786,7 +6792,7 @@ ladder (`story.py` `studio.precedence`).
   request (rounded to cents, at least $0.01; a thousands comma refused, a decimal one taken) or null (Off, the default: ask before any paid call); a write has no dialog, as every Settings
   row's but a role's and the cap's (`settings.dry_run`). The driver writes How you work on its own,
   logged `by` `claude` or `opencode` and toasted on the web app as any change it didn't make (`Claude
-  changed How you work (+1 −0 lines).`); the limit only to a number the user named (the skill).
+  changed How you work (+1 −0 lines).`); the limit only on the user's clear ask (the skill).
 - **The driver's notes** (`$WB_HOME/studio/notes.json`): tool facts that change a future choice, plus
   `declined: <offer>, <date>` lines (a pull request, an install) so an offer isn't made twice. At most `NOTES_MAX` 30 (the 31st drops the
   oldest), `NOTE_CHARS` 200 each, one already there word for word kept as it was, each with an id

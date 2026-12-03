@@ -374,6 +374,22 @@ class DocsMatchTheCode(unittest.TestCase):
                      "Never drop or reword a line they wrote unless their later words contradict it",
                      "merging your own lines first", "Change it any time in Studio."):
             self.assertIn(said, remembering)
+        # what stays asked (the task's rule, 2026-12-02: money, consent and the consult unchanged):
+        # an unasked page must never loosen an ask, set the paid limit from a remark in passing,
+        # or turn one job's "it's fine" about a face into standing consent; and with no author on
+        # a line, the driver treats the page's lines as the user's
+        for said in ("Never loosen an ask on your own.", "written only on their explicit yes to that line",
+                     "It holds no money limit.", "The paid limit stays asked.",
+                     "Make $3 a request your standing limit? (Studio › paid limit)",
+                     "treat every line already on the page as theirs, except one you added in this conversation"):
+            self.assertIn(said, remembering)
+        self.assertIn("Want me to remember that for every job?", creative)
+        self.assertIn("and add it only on a yes", creative)
+        self.assertIn("never a line that loosens an ask", skill)
+        # `wb settings` is read by the driver: its page row says the same as its asks line
+        cli = (ROOT / "workbench/cli.py").read_text()
+        self.assertNotIn("writes it, on the user's ask", cli)
+        self.assertIn("keep it up to date as you learn the user, each change said in a line", cli)
         self.assertIn("The exception is what you learn about the user: Studio's How you work, your notes and a "
                       "project's recipe you keep up to date on your own, each change said in one line", skill)
         self.assertIn("a setting that costs money or posts stays asked", skill)
