@@ -12,8 +12,16 @@ import json
 import os
 from pathlib import Path
 
-from . import meter, spend, store
+from . import meter, spend, store, story
 from .meter import money, usd
+
+# Only Claude Code's tokens are measured (spend.py reads its transcripts; OpenCode's measuring,
+# #1318, was closed by the owner): a period of OpenCode-driven tasks printed "Claude 0K tokens", a
+# false zero (#718's rule). So the clause names the driver it measures and shows only with a
+# figure, and an OpenCode-driven period says once that its driver's tokens aren't (2026-12-02:
+# "we assume its claude a lot ... opencode is first class").
+CLAUDE_WHO = story.DRIVERS["claude-code"]["who"]
+UNMEASURED = f"{story.DRIVERS['opencode']['app']}'s own tokens aren't measured"
 
 
 def claude_of(row: dict) -> int:
@@ -24,11 +32,24 @@ def claude_of(row: dict) -> int:
 
 
 def of_row(row: dict) -> dict | None:
-    """One GPU task's spend: Claude's tokens and the GPU's energy (None when not measured); None
-    for an API task, whose money is api_totals' (its Claude tokens counted there)."""
+    """One GPU task's spend: Claude's tokens, the GPU's energy (None when not measured) and
+    whether OpenCode drove it (its tokens unmeasured); None for an API task, whose money is
+    api_totals' (its Claude tokens counted there)."""
     if row.get("kind") == "api":
         return None
-    return {"claude": claude_of(row), "wh": _wh(row)}
+    return {"claude": claude_of(row), "wh": _wh(row), "opencode": opencode_driven(row)}
+
+
+def opencode_driven(row: dict) -> bool:
+    """Whether an OpenCode session drove the task (results.jsonl `driver`): its tokens unmeasured."""
+    return row.get("driver") == "opencode"
+
+
+def unmeasured_note(*counts: int) -> str | None:
+    """`wb spend`'s one line for a period with OpenCode-driven tasks (each total's `opencode`),
+    said once under both lines; None with none."""
+    n = sum(counts)
+    return f"note: {UNMEASURED} (it drove {n} of these task(s))" if n else None
 
 
 def _wh(row: dict) -> float | None:
@@ -79,11 +100,13 @@ def set_price(kwh_price: float | None) -> None:
 def totals(rows: list[dict], since: float = 0) -> dict:
     """The GPU tasks measured after ``since``: ``tasks``, Claude's weighted tokens on them
     (``claude``), their GPU energy in watt-hours (``wh``) and what it cost at the set price,
-    rounded to a cent (``cost``; None with no price)."""
+    rounded to a cent (``cost``; None with no price), and how many an OpenCode session drove
+    (``opencode``: their driver's tokens unmeasured)."""
     parts = [p for r in rows if r.get("ts", 0) >= since and (p := of_row(r)) is not None]
     wh = round(sum(p["wh"] for p in parts if p["wh"] is not None), 1)
     cost = round(wh / 1000 * price(), 2) if parts and price() is not None else None
-    return {"tasks": len(parts), "claude": sum(p["claude"] for p in parts), "wh": wh, "cost": cost}
+    return {"tasks": len(parts), "claude": sum(p["claude"] for p in parts), "wh": wh, "cost": cost,
+            "opencode": sum(p["opencode"] for p in parts)}
 
 
 PERIODS = {"week": 7 * 86400, "month": 30 * 86400, "all": None}  # wb spend --week|--month|--all
@@ -99,15 +122,17 @@ def tokens(n: int) -> str:
 
 def summary(t: dict, period: str, api: int = 0) -> str:
     """`wb spend`'s line over ``totals`` (``period`` a PERIODS key, or a label: `wb backlog`'s
-    "the batch"): the GPU tasks, Claude's tokens on them, the energy and what it cost. ``api``:
-    the period's API tasks: with no GPU task, "" (their line follows alone, #1121)."""
+    "the batch"): the GPU tasks, Claude's tokens on them (only with a figure: never "0K" for a
+    period Claude Code drove none of), the energy and what it cost. ``api``: the period's API
+    tasks: with no GPU task, "" (their line follows alone, #1121)."""
     when = {"week": "the last 7 days", "month": "the last 30 days", "all": "all time"}.get(period, period)
     if not t["tasks"]:
         return "" if api else f"{when}: no task yet"
     gpu = f" · GPU {energy(t['wh'])}" if t["wh"] else ""
     # no currency sign: the price is the user's, in whatever they pay in (a `$` was hard-coded, #609)
     cost = f", cost {t['cost']:.2f}" if gpu and t["cost"] is not None else ""
-    return f"{when}: {t['tasks']} GPU task(s) · Claude {tokens(t['claude'])} tokens{gpu}{cost}"
+    claude = f" · {CLAUDE_WHO} {tokens(t['claude'])} tokens" if t["claude"] else ""
+    return f"{when}: {t['tasks']} GPU task(s){claude}{gpu}{cost}"
 
 
 def share(rows: list[dict], period: str, since: float, gpus: list[dict],
@@ -130,15 +155,19 @@ def share(rows: list[dict], period: str, since: float, gpus: list[dict],
                                                if sizes else "")]
     if not t["tasks"]:
         return "\n".join(out + ["- no GPU task yet"])
-    out.append(f"- tasks: {t['tasks']}; Claude used {tokens(t['claude'])} input-equivalent tokens on them")
+    out.append(f"- tasks: {t['tasks']}" + (f"; {CLAUDE_WHO} used {tokens(t['claude'])} input-equivalent "
+                                           "tokens on them" if t["claude"] else ""))
     by: dict = {}
     for r in used:
         b = by.setdefault(r.get("size") or "?", [0, 0, 0])
         b[0] += 1
         b[1] += r.get("outcome") == "accepted"
         b[2] += claude_of(r)
-    out.append("- by size: " + ", ".join(f"{size} {n} ({ok} accepted, Claude {tokens(c)})"
+    out.append("- by size: " + ", ".join(f"{size} {n} ({ok} accepted"
+                                         + (f", {CLAUDE_WHO} {tokens(c)})" if c else ")")
                                          for size, (n, ok, c) in sorted(by.items())))
+    if t["opencode"]:
+        out.append(f"- {UNMEASURED} ({t['opencode']} task(s) it drove)")
     if t["wh"]:
         out.append(f"- GPU energy: {energy(t['wh'])}")
     return "\n".join(out)
@@ -198,13 +227,13 @@ def api_totals(rows: list[dict], since: float = 0) -> dict:
     """The API rows measured after ``since``, trials and discards included (money spent is money
     spent): tasks, the known dollars (`cost`), how many have no known cost (`unknown`: no price,
     or a priced model whose figure never came back, #1106, said alike, #1322) or count against a
-    plan (`plan`), the trials among them, Claude's weighted tokens on them (`claude`), and the
-    dollars by provider. Closed tasks
+    plan (`plan`), the trials among them, Claude's weighted tokens on them (`claude`), how many an
+    OpenCode session drove (`opencode`: those tokens unmeasured), and the dollars by provider. Closed tasks
     only, by their close: the money by day is the ledger's (`spent`, #1094). `prices`, the total's
     and each provider's: meter.basis of the dollars (#1135)."""
     from .results import row_basis, row_cost
     out = {"tasks": 0, "cost": 0.0, "unknown": 0, "plan": 0, "trials": 0,
-           "claude": 0, "by_provider": {}}
+           "claude": 0, "opencode": 0, "by_provider": {}}
     for r in rows:
         if (r.get("ts") or 0) < since:
             continue
@@ -242,6 +271,7 @@ def api_totals(rows: list[dict], since: float = 0) -> dict:
             if cost:
                 p.setdefault("bases", set()).add(row_basis(r))
         out["claude"] += claude_of(r)
+        out["opencode"] += opencode_driven(r)
     out["cost"] = round(out["cost"], 6)
     every = set()
     for p in out["by_provider"].values():
@@ -313,7 +343,7 @@ def api_summary(a: dict) -> str | None:
     if not a["tasks"]:
         return None
     return (f"api: {a['tasks']} task(s) · {_money(a)}"
-            + (f" · Claude {tokens(a['claude'])} tokens" if a["claude"] else ""))
+            + (f" · {CLAUDE_WHO} {tokens(a['claude'])} tokens" if a["claude"] else ""))
 
 
 def api_report(a: dict, period: str, bench: dict | None = None, paid: dict | None = None) -> str:

@@ -830,18 +830,25 @@ PANE_OR_TERMINAL = "in OpenCode's terminal pane (ctrl+x t) or a terminal of thei
 
 
 def _user_runs(cmd, how="the user runs", sep=": ") -> str:
-    """How the user runs ``cmd``, which asks them something (a password, a login): Claude Code's
-    `! ` prefix; from an OpenCode driver, PANE_OR_TERMINAL, as its `!` has no terminal to prompt
-    on (and a pasted `! …` went to the model in 2.3.2)."""
-    if store.caller_kind() == "opencode":
+    """How the user runs ``cmd``, which asks them something (a password, a login): under Claude
+    Code its `! ` prefix; from an OpenCode driver, PANE_OR_TERMINAL, as its `!` has no terminal to
+    prompt on (and a pasted `! …` went to the model in 2.3.2); else the bare command in a terminal.
+    `! ` is Claude Code's alone, and a user at their own terminal (`wb doctor`) or another driver
+    was told `! gh auth login` too (2026-12-02: "we assume its claude a lot")."""
+    kind = store.caller_kind()
+    if kind == "opencode":
         return f"{how}, {PANE_OR_TERMINAL}: {cmd}"
-    return f"{how}{sep}! {cmd}"
+    if kind == "claude":
+        return f"{how}{sep}! {cmd}"
+    return f"{how}, in a terminal{' of their own' if kind == 'other' else ''}: {cmd}"
 
 
 def driver_name() -> str:
     """The model driving wb, as a hint names it (it asks the user first, never handles a token,
-    fixes a crash as a patch): OpenCode's from an OpenCode driver, else Claude (#1321, finding 27)."""
-    return "OpenCode's model" if store.caller_kind() == "opencode" else "Claude"
+    fixes a crash as a patch): Claude under Claude Code, OpenCode's from an OpenCode driver
+    (#1321, finding 27), else the orchestrator agent: a terminal's caller or another driver was
+    told "Claude" (2026-12-02)."""
+    return {"claude": "Claude", "opencode": "OpenCode's model"}.get(store.caller_kind(), "the orchestrator agent")
 
 
 def install_hint() -> list[str]:
@@ -1499,6 +1506,10 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
                              "and the user approved none for this send, so nothing was sent (the plugin's "
                              "workbench_patch_send tool asks them; is the plugin installed and loaded?). Or the "
                              f"user runs it {PANE_OR_TERMINAL}: {again}")
+        if store.caller_kind() == "other":  # a driver wb has no dialog in (2026-12-03, the any-driver audit)
+            raise PatchError("from a model's shell wb patch send goes only on the user's yes, and no dialog "
+                             "asks for it here, so nothing was sent: the user runs it in a terminal of their "
+                             f"own: {again}")
         raise PatchError("in Claude Code wb patch send goes only through the workbench mod's dialog, and "
                          "the user approved none for this send, so nothing was sent (is the mod installed "
                          "and loaded? wb doctor says). Or the user runs it in a terminal of their own, "

@@ -145,8 +145,9 @@ export type OpenRun = {
 export type ApiCost = { tasks: number; unknown: number; plan?: number; cost: number; prices?: string }
 export type ApiWeek = ApiCost & { by_provider?: Record<string, ApiCost>; names?: Record<string, string> }
 /** chat.week_saved */
-/** chat.week_spend (#1618): the week's spend, stated; `claude` Claude's weighted tokens on every task */
-export type Spend = { tasks?: number; claude?: number; wh?: number; cost?: number | null; api?: ApiWeek | null }
+/** chat.week_spend (#1618): the week's spend, stated; `claude` Claude's weighted tokens on every task;
+ * `opencode` the tasks an OpenCode session drove, whose driver's tokens aren't measured */
+export type Spend = { tasks?: number; claude?: number; opencode?: number; wh?: number; cost?: number | null; api?: ApiWeek | null }
 export type Limits = { file: number; message: number; files: number }
 export type FlowCommandRow = { command: string; flow: string; description: string; hint: string }
 /** chat.driver_state (#1355): the driver's state line, in the story's words. `driver` the story's

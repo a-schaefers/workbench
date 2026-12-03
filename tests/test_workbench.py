@@ -23296,8 +23296,9 @@ class Savings(Base):
                  "cache_write_1h": 10000, "cache_read": 200000, "output": 3000}
         self.assertEqual(spend.weighted(usage), 56000)
         row = {"claude": usage, "diff": {"files": 4, "added": 61, "removed": 1}, "gpu_wh": 12.4}
-        self.assertEqual(savings.of_row(row), {"claude": 56000, "wh": 12.4})
-        self.assertEqual(savings.of_row({"outcome": "discarded", "gpu_wh": 1.0}), {"claude": 0, "wh": 1.0})
+        self.assertEqual(savings.of_row(row), {"claude": 56000, "wh": 12.4, "opencode": False})
+        self.assertEqual(savings.of_row({"outcome": "discarded", "gpu_wh": 1.0}),
+                         {"claude": 0, "wh": 1.0, "opencode": False})
         self.assertIsNone(savings.of_row({"kind": "api", "claude": usage}))
         for gone in ("score", "card", "estimate_self", "per_call", "QUESTION", "NO_SCORE", "SELF_CALLS"):
             self.assertFalse(hasattr(savings, gone), gone)
@@ -23395,7 +23396,8 @@ class Savings(Base):
             {"ts": 3000.0, "outcome": "discarded"},             # no usage: a task, 0 tokens
             {"ts": 3000.0, "kind": "api", "claude": u1},        # the API line's
         ]
-        self.assertEqual(savings.totals(rows, since=1500), {"tasks": 2, "claude": 21500, "wh": 12.4, "cost": None})
+        self.assertEqual(savings.totals(rows, since=1500),
+                         {"tasks": 2, "claude": 21500, "wh": 12.4, "cost": None, "opencode": 0})
         savings.set_price(0.25)
         self.assertEqual(savings.totals(rows, since=1500)["cost"], 0.0)
         t2 = savings.totals(rows, since=0)
@@ -23587,7 +23589,7 @@ class Backlog(Base):
         got = json.loads(run_wb("backlog", "night-1", "--json"))
         self.assertEqual([x["task"] for x in got["tasks"]], ["t-a", "t-b"])
         self.assertEqual(got["tasks"][0]["branch"], "delegate/t-a")
-        self.assertEqual(set(got["totals"]), {"tasks", "claude", "wh", "cost", "api"})
+        self.assertEqual(set(got["totals"]), {"tasks", "claude", "wh", "cost", "opencode", "api"})
         self.assertEqual(run_wb("backlog").strip(), "night-1: 2 task(s), 0 open")
         # #270 (the audit of 1.2): archived after 30 days, a batch's tasks dropped out of it
         self.assertEqual(store.archive(days=0), ["t-a", "t-b"])
@@ -23875,6 +23877,104 @@ class ScheduledRuns(Base):
         self.assertIn(f"ran · batch {batch} · 1 task(s) (1 review) · Claude 7 turns, 55K tokens", listed)
         self.assertTrue(any(ok and "schedule night (Sun 02:00): last" in said
                             for ok, said in schedule.doctor_lines()))
+
+    def test_a_backlog_added_from_an_opencode_session_fires_opencode_headless_as_the_workbench_agent(self):
+        # 2026-12-02, the owner: "we assume its claude a lot ... opencode is first class and a
+        # workbench orchestrator may technically be anything": every backlog fire ran claude -p
+        from workbench import schedule
+        os.environ.pop("OPENCODE_CONFIG_CONTENT", None)
+        os.environ["OPENCODE_SESSION_ID"] = "ses_day"            # added from an OpenCode session's shell
+        out = self.add()
+        self.assertEqual(schedule.read("night")["driver"], "opencode")
+        self.assertIn("each fire: opencode run (the Workbench agent) on the backlog", out)
+        self.assertEqual(schedule.needs(schedule.read("night")), ("opencode",))
+        (self.repo / "AGENTS.md").write_text("Run make check.\n")
+        runs = Path(self.tmp.name) / "oc-runs.jsonl"
+        os.environ.update(FAKE_SCENARIO="say", FAKE_RUNS=str(runs), CLAUDECODE="1", AI_AGENT="opencode",
+                          PWD=self.tmp.name)                        # fired from a shell elsewhere
+        batch = f"night-{time.strftime('%Y-%m-%d')}"
+        self.assertEqual(self.fire(), 0)
+        self.assertFalse(Path(os.environ["FAKE_CLAUDE_LOG"]).exists())    # no claude -p
+        call = json.loads(runs.read_text().splitlines()[-1])
+        self.assertEqual(call["agent"], "workbench")                     # wb's driver agent, never default_agent
+        # OpenCode's project is $PWD's, not the cwd's: both the repo (the review, 2026-12-02)
+        self.assertEqual((call["cwd"], call["pwd"]), (str(self.repo), str(self.repo)))
+        # its own server, so the content's rules apply (attached, the service ignores them and the
+        # agent runs `* allow`, --auto approving every ask), and events wb can read
+        self.assertEqual(call["argv"][:3], ["run", "--standalone", "--agent"])
+        self.assertEqual(call["argv"][3], "workbench")
+        self.assertLessEqual({"--auto", "--format"}, set(call["argv"]))
+        self.assertEqual(call["argv"][call["argv"].index("--format") + 1], "json")
+        self.assertEqual(call["argv"][-1], "--")
+        self.assertIn("Fix issues #1 and #2.", call["prompt"])
+        self.assertIn(f"--backlog {batch}", call["prompt"])
+        self.assertTrue(call["prompt"].startswith("A scheduled workbench run, `night`, with nobody at the "
+                                                  "terminal: OpenCode runs headless"))
+        # the fire's own: no session it was fired from, no driver's marks, its accept never merges,
+        # and no project config to lift its rules
+        names = set(call["env_names"])
+        self.assertLessEqual({"WB_SCHEDULE", "OPENCODE_DISABLE_PROJECT_CONFIG"}, names)
+        self.assertFalse(names & {"OPENCODE_SESSION_ID", "CLAUDECODE", "AI_AGENT"})
+        content = json.loads(call["content"])
+        agent = content["agents"]["workbench"]
+        self.assertEqual((agent["mode"], agent["steps"]), ("primary", schedule.TURNS))
+        rules = agent["permissions"]
+        self.assertEqual(rules[0], {"action": "*", "resource": "*", "effect": "deny"})
+        allowed = {(r["action"], r["resource"]) for r in rules if r["effect"] == "allow"}
+        self.assertIn(("shell", "wb *"), allowed)
+        self.assertIn(("read", "*"), allowed)
+        self.assertFalse({a for a, _ in allowed} & {"edit", "webfetch", "question", "*"})
+        self.assertFalse({res for a, res in allowed if a == "shell"} - {
+            "wb", "wb *", str(ROOT / "bin" / "wb"), f"{ROOT / 'bin' / 'wb'} *"})
+        self.assertEqual(content["instructions"], [str(self.repo / "AGENTS.md")])
+        row = schedule.runs("night")[-1]
+        self.assertEqual((row["outcome"], row["batch"], row["driver"]), ("ran", batch, "opencode"))
+        self.assertEqual(row["opencode"], {"steps": 1, "input": 120, "output": 30, "cache_read": 0, "cache_write": 0})
+        self.assertNotIn("claude", row)
+        listed = run_wb("schedule", "list")
+        self.assertIn(f"{self.backlog} · OpenCode", listed)
+        self.assertIn(f"ran · batch {batch} · 0 task(s) · OpenCode 1 steps, 150 tokens", listed)
+
+    def test_a_backlogs_driver_is_the_flag_else_the_callers_else_the_one_on_the_units_path(self):
+        # 2026-12-02: Claude Code first only when both are found and no session's shell says which
+        from workbench import schedule
+        tmp = Path(self.tmp.name)
+        both, oc_only, none = tmp / "both", tmp / "oc-only", tmp / "none"
+        for d, exes in ((both, ("claude", "opencode")), (oc_only, ("opencode",)), (none, ())):
+            d.mkdir()
+            for e in exes:
+                (d / e).write_text("#!/bin/sh\n")
+                (d / e).chmod(0o755)
+        self.assertEqual(schedule.pick_driver(None, str(both)), "claude")
+        self.assertEqual(schedule.pick_driver(None, str(oc_only)), "opencode")
+        self.assertEqual(schedule.pick_driver(None, str(none)), "opencode")  # every fire needs it anyway
+        self.assertEqual(schedule.pick_driver("opencode", str(both)), "opencode")
+        os.environ["OPENCODE_SESSION_ID"] = "ses_x"
+        self.assertEqual(schedule.pick_driver(None, str(both)), "opencode")
+        os.environ["CLAUDECODE"] = "1"
+        self.assertEqual(schedule.pick_driver(None, str(oc_only)), "claude")
+        self.assertEqual(schedule.driver_of({"file": "b.md"}), "claude")      # a schedule from before it
+        self.add("day", "Sun 02:00", "--driver", "opencode")
+        self.assertEqual(schedule.read("day")["driver"], "opencode")
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), redirect_stderr(err):
+            run_wb("schedule", "add", "fl", "--flow", "any", "--driver", "opencode", "--repo", str(self.repo),
+                   "--at", "Sun 02:00")
+        self.assertIn("--driver goes with --file", err.getvalue())
+
+    def test_an_opencode_fires_error_event_or_silent_exit_is_its_rows_why(self):
+        from workbench import schedule
+        err = json.dumps({"type": "error", "error": {"type": "unknown", "message": 'Agent not found: "workbench"'}})
+        self.assertEqual(schedule.opencode_outcome(1, err + "\n", ""),
+                         {"opencode": {"steps": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+                          "why": 'Agent not found: "workbench"'})
+        self.assertEqual(schedule.opencode_outcome(1, "", "boom\n"),
+                         {"why": "opencode run exited 1 without an event: boom"})
+        step = json.dumps({"type": "step_finish", "part": {"cost": 0.25, "tokens": {
+            "input": 10, "output": 5, "reasoning": 2, "cache": {"read": 7, "write": 1}}}})
+        self.assertEqual(schedule.opencode_outcome(0, f"not json\n{step}\n", ""),
+                         {"opencode": {"steps": 1, "input": 10, "output": 7, "cache_read": 7, "cache_write": 1,
+                                       "usd": 0.25}, "outcome": "ran"})
 
     def test_a_fire_is_skipped_while_the_last_lives_and_without_room_for_api_money(self):
         import fcntl
@@ -26186,6 +26286,31 @@ class Setup(Base):
         self.assertEqual(json.loads((ocplugin.DIR / "package.json").read_text())["name"], ocplugin.PACKAGE)
         self.assertEqual(json.loads((copy / "package.json").read_text())["name"], ocplugin.PACKAGE)
 
+    def test_plain_wb_setup_takes_the_opencode_path_for_an_opencode_user_and_links_no_claude_skill(self):
+        # 2026-12-02 (the owner: "opencode is first class"): a clone's setup without --opencode
+        # always took Claude Code's path, so the Workbench agent's plain `wb setup` (First run's
+        # step 1) linked ~/.claude/skills, which OpenCode lists too (/workbench twice), and said
+        # Claude Code's First run lines
+        home = self.opencode_home()
+        real = shutil.which
+        no_claude = mock.patch.object(cli.shutil, "which",
+                                      lambda n, *a, **k: None if n == "claude" else real(n, *a, **k))
+        no_claude.start()
+        self.addCleanup(no_claude.stop)
+        skill, said = home / ".claude/skills/workbench", "--  set up for OpenCode"
+        with mock.patch.dict(os.environ, OPENCODE_SESSION_ID="ses_abc"):  # the Workbench agent's shell
+            code, out = self.setup("--no-service")
+        self.assertEqual(code, 0, out)
+        self.assertIn(said, out)
+        self.assertFalse(skill.exists())
+        self.assertEqual(len(self.plugins()), 1)                         # the plugin's entry, as --opencode's
+        code, out = self.setup("--no-service")                           # the user's terminal: the plugin, no Claude Code
+        self.assertEqual((code, said in out, skill.exists()), (0, True, False), out)
+        (home / ".claude").mkdir()
+        (home / ".claude/settings.json").write_text("{}")                # Claude Code here too: its path, as before
+        code, out = self.setup("--no-service")
+        self.assertEqual((code, said in out, skill.is_symlink()), (0, False, True), out)
+
     def test_the_root_package_opencode_installs_from_git_brings_the_plugin_and_its_wb(self):
         # #1311's review (2026-11-25): `opencode plugin add` of opencode-plugin/ alone brought no
         # wb. The root package.json is what the Git install fetches: the same name and parts as
@@ -28032,7 +28157,7 @@ class LocalPatches(Base):
         self.gh_auth(hosts=False)
         out = send(str(body))
         self.assertIn("gh can't send it yet, nothing was sent", out)
-        self.assertIn("! gh auth login --hostname github.com", out)
+        self.assertIn("the user runs, in a terminal: gh auth login --hostname github.com", out)  # no `! ` outside Claude Code
         real = shutil.which
         with mock.patch.object(patches.shutil, "which", lambda n: None if n == "gh" else real(n)):
             self.assertIn("gh: missing: gh (GitHub's CLI) isn't installed", send(str(body), "--anyway"))
@@ -28139,7 +28264,7 @@ class LocalPatches(Base):
         send = lambda: self.wb("patch", "send", "fix-thing", "--title", "Fix it", "--body-file", str(body))  # noqa: E731
         out = send()
         self.assertIn("changes .github/workflows/", out)
-        self.assertIn("! gh auth refresh -h github.com -s workflow", out)
+        self.assertIn("the user runs, in a terminal: gh auth refresh -h github.com -s workflow", out)
         self.assertEqual(self.gh_argv(), [])
         self.assertFalse(self.sent())
         self.gh_auth(protocol="ssh")                            # over ssh the scope isn't asked for
@@ -28256,7 +28381,7 @@ class LocalPatches(Base):
         self.assertEqual((st["login"], st["protocol"], st["source"]), ("someone", "https", "GH_TOKEN"))
         self.assertEqual(patches.gh_state()["scopes"], ["gist", "read:org", "repo"])
         self.gh_auth(hosts=False)
-        self.assertIn("! gh auth setup-git", patches.gh_state()["hint"])          # https: git's login too
+        self.assertIn("then, in a terminal: gh auth setup-git", patches.gh_state()["hint"])  # https: git's login too
         (Path(os.environ["HOME"]) / ".ssh").mkdir(parents=True)
         (Path(os.environ["HOME"]) / ".ssh/id_ed25519").write_text("key")
         hint = patches.gh_state()["hint"]
@@ -28273,9 +28398,11 @@ class LocalPatches(Base):
         real = shutil.which
 
         def hint(osrel, system="Linux", have=()):
+            # as Claude Code's Bash reads them: its `! ` and name (a terminal's: DriverNeutralCallers)
             with mock.patch.object(patches, "_os_release", lambda: osrel), \
                     mock.patch.object(patches.platform, "system", lambda: system), \
                     mock.patch.object(patches.hardware, "system", lambda: "linux"), \
+                    mock.patch.dict(os.environ, CLAUDECODE="1"), \
                     mock.patch.object(patches.shutil, "which",
                                       lambda n: f"/usr/bin/{n}" if n in have else None if n != "git" else real(n)):
                 st = patches.gh_state()
@@ -28336,8 +28463,12 @@ class LocalPatches(Base):
                       "so git pushes", login)
         self.assertNotIn("! ", missing + login)
         self.assertEqual(crash, "OpenCode's model")
-        self.assertIn("the user runs: ! gh auth login", patches.gh_state()["hint"])  # Claude Code's, as it was
-        self.assertEqual(patches.driver_name(), "Claude")
+        with mock.patch.dict(os.environ, CLAUDECODE="1"):  # Claude Code's, as it was
+            self.assertIn("the user runs: ! gh auth login", patches.gh_state()["hint"])
+            self.assertEqual(patches.driver_name(), "Claude")
+        # a terminal's: the bare command, and no driver named (2026-12-02)
+        self.assertIn("the user runs, in a terminal: gh auth login", patches.gh_state()["hint"])
+        self.assertEqual(patches.driver_name(), "the orchestrator agent")
 
     def test_doctor_says_the_install_its_local_patches_and_gh(self):
         # #1005: which install runs (a marketplace clone re-clones away a patch), the patches it
@@ -28362,7 +28493,7 @@ class LocalPatches(Base):
         out = self.wb("doctor")
         self.assertIn(f"ok  install: your own clone at {self.copy}, branch local (wb patch init)\n", out)
         self.assertIn("--  local patches: 2 (everybody, no Scope)\n", out)
-        self.assertIn("--  gh: logged-out: the user runs: ! gh auth login --hostname github.com", out)
+        self.assertIn("--  gh: logged-out: the user runs, in a terminal: gh auth login --hostname github.com", out)
 
     def test_update_on_a_clone_with_patches_records_where_they_are_for_the_mod(self):
         # #1005: $WB_HOME/patches.json tells the mod which clone holds the patches
@@ -28505,6 +28636,26 @@ class LocalPatches(Base):
         self.assertFalse(ok.exists())                           # one yes, one send
         self.assertEqual(self.g(self.fork, "rev-parse", "pr/fix-thing"), self.g(wt, "rev-parse", "HEAD"))
 
+    def test_from_another_drivers_shell_patch_send_names_no_host_and_sends_nothing_even_with_a_yes_file(self):
+        # the any-driver audit (2026-12-03): a driver that is neither Claude Code nor OpenCode
+        # (a generic AI_AGENT mark) has no dialog to approve a send, so the refusal names none, and
+        # the mod's one-shot yes file is Claude Code's: it never sends for another driver
+        wt, body = self.prepared()
+        self.to_fork()
+        os.environ["AI_AGENT"] = "some-harness"
+        from workbench import upstream
+        upstream.path().write_text(json.dumps({"mode": "ask"}))
+        store.write_json(store.home() / "send-ok.json", {
+            "slug": "fix-thing", "title": "Fix it", "body_file": str(body), "body": body.read_text(),
+            "draft": False, "anyway": False, "at": time.time()})
+        out = self.send(body)
+        self.assertIn("no dialog asks for it here, so nothing was sent: the user runs it in a terminal of their own: "
+                      f'wb patch send fix-thing --title "Fix it" --body-file {body}', out)
+        for host in ("Claude Code", "OpenCode", "the mod", "plugin"):
+            self.assertNotIn(host, out)
+        self.assertEqual(self.gh_argv(), [])
+        self.assertFalse(self.sent())
+
     def test_from_an_opencode_driver_patch_send_sends_only_what_the_plugins_dialog_approved(self):
         # #1309 (#1296 row 11): only CLAUDECODE was gated, so an OpenCode driver's shell ran the
         # fork, push and pull request with no one asked
@@ -28560,7 +28711,7 @@ class LocalPatches(Base):
         self.gh_auth(hosts=False)
         hint = patches.gh_state()["hint"]
         self.assertIn("--git-protocol https", hint)
-        self.assertIn("! gh auth setup-git", hint)
+        self.assertIn("then, in a terminal: gh auth setup-git", hint)
         (home / ".ssh").mkdir()
         (home / ".ssh/id_ed25519").write_text("key")
         self.assertEqual(patches._guess_protocol(), "https")      # a key, but git pushes GitHub over https
@@ -29058,7 +29209,7 @@ class LocalPatches(Base):
         self.assertEqual(e.exception.code, 1)
         self.assertIn("ZeroDivisionError: boom", err.getvalue())
         self.assertEqual(err.getvalue().splitlines()[-1],
-                         "wb crashed: a bug in workbench. Claude can fix it for you as a local patch "
+                         "wb crashed: a bug in workbench. The orchestrator agent can fix it for you as a local patch "
                          f"(wb patch) and offer it upstream ({self.copy / 'CONTRIBUTING.md'})")
         with mock.patch.object(cli, "cmd_doctor", side_effect=KeyboardInterrupt), \
                 mock.patch.object(sys, "argv", ["wb", "doctor"]), self.assertRaises(KeyboardInterrupt):

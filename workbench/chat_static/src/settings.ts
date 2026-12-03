@@ -82,7 +82,7 @@
     try { localStorage.setItem(OPEN_KEY, JSON.stringify(openState)) } catch {}
   }
   // who made a change, as settings-changes.jsonl's `by` says (store.caller_kind, or the web's click)
-  const BY: Record<string, string> = { web: 'the web app', claude: 'Claude', opencode: 'OpenCode', terminal: 'the terminal', agent: 'an agent' }
+  const BY: Record<string, string> = { web: 'the web app', claude: 'Claude', opencode: 'OpenCode', terminal: 'the terminal', agent: 'an agent', other: 'another driver' }
   const byWord = (by: string) => BY[by] || by || 'someone'
   const ago = (ts: number) => {
     const s = Math.max(0, Date.now() / 1000 - ts)

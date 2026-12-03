@@ -478,11 +478,27 @@ def opencode_family(sid: str) -> list[str]:
 def under_model() -> bool:
     """Whether a model's shell runs this `wb`, so a gated change (an API role, an API `--model`,
     `wb patch send`) needs the user's yes from the host's dialog: an agent's (WB_TASK, #1310),
-    Claude Code's Bash (CLAUDECODE=1), or an OpenCode driver's (OPENCODE_SESSION_ID). Before #1309
-    only CLAUDECODE counted, so an OpenCode driver's `wb route … --api` was taken for the user at
-    a terminal: no dialog, `by: terminal`. Any id at all counts here, a malformed one too: the
-    gate fails closed."""
+    Claude Code's Bash (CLAUDECODE=1), an OpenCode driver's (OPENCODE_SESSION_ID), or another
+    driver's (`other`: a generic agent mark, AGENT_MARKS). Before #1309 only CLAUDECODE counted, so
+    an OpenCode driver's `wb route … --api` was taken for the user at a terminal: no dialog, `by:
+    terminal`. Any id at all counts here, a malformed one too: the gate fails closed."""
     return caller_kind() != "terminal"
+
+
+# A driver that is neither Claude Code nor OpenCode (the owner, 2026-12-02: "opencode is first
+# class and a workbench orchestrator may technically be anything"): read as the user at a
+# terminal, every gate opened for it and its role changes were stamped `by: terminal`, "you". The
+# generic marks a model's shell carries say it: OpenCode's shell tool sets AGENT=1 and AI_AGENT
+# (core/src/tool/plugin/shell.ts), Claude Code's Bash AI_AGENT, and other harnesses follow the
+# AI_AGENT convention. OpenCode's terminal pane (Pty.create: process.env, TERM, OPENCODE_TERMINAL)
+# and its `!` set neither, so a wb typed there stays the user's (patches.PANE_OR_TERMINAL); a
+# harness that sets none is still read as the terminal: nothing else tells it apart.
+AGENT_MARKS = ("AI_AGENT", "AGENT")
+
+
+def agent_marked() -> bool:
+    """Whether this process carries a generic agent mark: AI_AGENT set, or AGENT=1."""
+    return bool(os.environ.get("AI_AGENT")) or os.environ.get("AGENT") == "1"
 
 
 # Who runs a wb call, WB_TASK first (#1310, 2026-11-25): OpenCode 2.4.1's shell tool sets
@@ -496,12 +512,15 @@ def under_model() -> bool:
 def caller_kind() -> str:
     """Who runs this `wb`, for the gates (under_model), their wording and a role's `by`/`gpu_by`:
     `agent` (WB_TASK set, whatever else is: ranked first), `claude` (CLAUDECODE=1), `opencode`
-    (an OpenCode driver: OPENCODE_SESSION_ID set), or `terminal`."""
+    (an OpenCode driver: OPENCODE_SESSION_ID set), `other` (another driver's shell: a generic agent
+    mark, agent_marked, and none of those), or `terminal`."""
     if os.environ.get("WB_TASK"):
         return "agent"
     if os.environ.get("CLAUDECODE") == "1":
         return "claude"
-    return "opencode" if os.environ.get("OPENCODE_SESSION_ID") else "terminal"
+    if os.environ.get("OPENCODE_SESSION_ID"):
+        return "opencode"
+    return "other" if agent_marked() else "terminal"
 
 
 def beat_path(pid: int) -> Path:
@@ -1055,9 +1074,13 @@ def approval_name(name: str) -> str | None:
     OpenCode driver, whose plugin writes `<stem>.<session>.json` for the session its form asked
     in (route-ok.ses_x.json). With one shared file a gated call of either driver renamed the
     other's yes away, unused, within seconds (#1363's matrix, 2026-11-25): one driver's yes
-    spent by the other's call. None for an OpenCode caller with no well-formed id: no file is
-    its yes (fail closed)."""
-    if caller_kind() != "opencode":
+    spent by the other's call. None for an OpenCode caller with no well-formed id, and for another
+    driver (`other`), whose host has no dialog: no file is its yes (fail closed; one would be the
+    Claude Code mod's yes, spent, 2026-12-02)."""
+    kind = caller_kind()
+    if kind == "other":
+        return None
+    if kind != "opencode":
         return name
     sid = opencode_session()
     if not sid:

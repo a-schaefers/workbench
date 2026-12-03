@@ -2269,8 +2269,9 @@ def cmd_start(a):
               f"as interrupted (wb resume {a.name} holds it again)")
     # Only a terminal caller is told to wait: under Claude Code the mod wakes Claude (#1322), and an
     # OpenCode driver's procedure is to end its turn for the plugin's wake, or with wakes off to wait
-    # only on the user's ask; the line held a driver's turn in a wait (#1514, 2026-11-26).
-    if store.caller_kind() == "terminal":
+    # only on the user's ask; the line held a driver's turn in a wait (#1514, 2026-11-26). Another
+    # driver's (`other`) has no host part to wake it, so it is told as a terminal is (2026-12-02).
+    if store.caller_kind() in ("terminal", "other"):
         print(f"next: wb wait {a.name}")
 
 
@@ -2399,7 +2400,7 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
               "service reported, and ask the user before more (--candidates)")
     if at := getattr(a, "after", None):
         print(f"note: held until {runner.clock(at)} (--after)")
-    if store.caller_kind() == "terminal":
+    if store.caller_kind() in ("terminal", "other"):  # no host wakes either (_start's, 2026-12-02)
         print(f"next: wb wait {a.name}")
 
 
@@ -4375,7 +4376,11 @@ def gate_refusal(what: str, command: str, tool: str = "workbench_route") -> str:
     patches' for a send (#1005): nothing Claude can type is the user's yes. Under an OpenCode
     driver (#1309) the same, naming the workbench plugin's ``tool``, whose form asks the user
     (#1314): nothing the driver types is either. In an agent's shell (WB_TASK, #1310) no dialog is
-    the agent's: its reviewer or the user decides."""
+    the agent's: its reviewer or the user decides. Another driver's shell (`other`, 2026-12-02) has
+    no dialog wb knows of: the user runs it in a terminal of their own."""
+    if store.caller_kind() == "other":
+        return (f"from a model's shell {what} only on the user's yes, and no dialog asks for it here, "
+                f"so nothing changed: the user runs it in a terminal of their own: {command}")
     if store.caller_kind() == "agent":
         return (f"in an agent's shell {what} only on the user's yes in the driver's dialog, and the "
                 f"user approved none for this change, so nothing changed. Ask the reviewer "
@@ -5756,7 +5761,7 @@ def cmd_shot(a):
 @one_at_a_time
 def cmd_accept(a):
     a.merge = a.merge or bool(a.merge_as)  # --merge-as says how, so it merges (#352)
-    if a.merge and os.environ.get("WB_SCHEDULE"):  # a scheduled run's headless Claude (#1204)
+    if a.merge and os.environ.get("WB_SCHEDULE"):  # a scheduled run's headless driver (#1204)
         die(f"a scheduled run ({os.environ['WB_SCHEDULE']}) never merges: accept without --merge, "
             "and the user merges the branch when they are back")
     task = need(a.name)
@@ -6936,6 +6941,7 @@ def cmd_spend(a):
         api_t = savings.api_totals(store.results(trials=True), since)
         _say(savings.summary(t, period, api_t["tasks"]))
         _say(savings.api_summary(api_t))
+        _say(savings.unmeasured_note(t["opencode"], api_t["opencode"]))  # OpenCode's tokens (2026-12-02)
 
 
 def _api_spend(a, period: str, since: float) -> None:
@@ -6996,6 +7002,7 @@ def cmd_backlog(a):
         print(f"{o['task']:22} {o['phase']:9} {o['rounds']:>3} {o['minutes']:>5.0f}m  {o['branch'] or ''}".rstrip())
     _say(savings.summary(batch, "the batch", api_t["tasks"]))
     _say(savings.api_summary(api_t))
+    _say(savings.unmeasured_note(batch["opencode"], api_t["opencode"]))
 
 
 def cmd_tune(a):
@@ -7265,8 +7272,9 @@ SCOUT_SPEND_DAYS = 7   # and the API spend
 
 def _by_word(by) -> str:
     """Who a role's `by`/`gpu_by` says set it: Claude, the OpenCode driver (#1309), an agent
-    (#1310), else you."""
-    return {"claude": "Claude", "opencode": "the driver", "agent": "an agent"}.get(by, "you")
+    (#1310), another driver (`other`, 2026-12-02: it read "you"), else you."""
+    return {"claude": "Claude", "opencode": "the driver", "agent": "an agent",
+            "other": "another driver"}.get(by, "you")
 
 
 def _role_where(doc: dict, r: str) -> str:
@@ -9126,7 +9134,8 @@ def cmd_setup(a):
     then the web app's service (install_service), unless --no-service. With --opencode, the
     OpenCode path's fallback (#1311): the wb link and the OpenCode plugin's entry
     (ocplugin.install), never Claude Code's skill link, which OpenCode would also list (it scans
-    ~/.claude/skills: #1296, row 8). With --done, only setup.json: First run is over."""
+    ~/.claude/skills: #1296, row 8); without it the same for an OpenCode user (_setup_opencode).
+    With --done, only setup.json: First run is over."""
     if a.done:
         setup_done()
         sys.exit(0)
@@ -9144,8 +9153,12 @@ def cmd_setup(a):
             print(line)
         print("next: wb doctor")
         sys.exit(0)
+    opencode = _setup_opencode(a)
+    if opencode and not a.opencode:
+        print("--  set up for OpenCode (an OpenCode session, or its plugin and no Claude Code here), "
+              "as --opencode: no Claude Code skill link")
     links = [(Path.home() / ".local/bin/wb", PKG_ROOT / "bin/wb")]
-    if not a.opencode:
+    if not opencode:
         links.append((context.claude_home() / "skills/workbench", PKG_ROOT / "skill/workbench"))
     bad = False
     for at, to in links:
@@ -9164,7 +9177,7 @@ def cmd_setup(a):
         at.parent.mkdir(parents=True, exist_ok=True)
         at.symlink_to(to)
         print(f"ok  {at} → {to} " + (f"(was {was})" if was is not None else "(made)"))
-    if a.opencode:
+    if opencode:
         try:
             for said in ocplugin.install():
                 print(said)
@@ -9182,7 +9195,7 @@ def cmd_setup(a):
         print(f"ok  {old} removed: /delegate is now /workbench")
     bindir = str(Path.home() / ".local/bin")
     if bindir not in os.environ.get("PATH", "").split(os.pathsep):
-        if a.opencode:  # the plugin runs the wb its options name, whatever OpenCode's PATH
+        if opencode:  # the plugin runs the wb its options name, whatever OpenCode's PATH
             print(f"--  {bindir} isn't on PATH: OpenCode's plugin runs {PKG_ROOT / 'bin/wb'} (its "
                   f"options), so only your own terminal lacks it. {path_advice(claude=False)}")
         elif mod_listed():  # the plugin's bin/ and the mod's lookup cover Claude Code (#1190)
@@ -9201,12 +9214,32 @@ def cmd_setup(a):
     except (RuntimeError, OSError):
         pass
     print("first run:")  # what a working setup still needs, each with its fix (#111)
-    for line in first_run(host="opencode" if a.opencode else "claude-code"):
+    for line in first_run(host="opencode" if opencode else "claude-code"):
         print(line)
     if chat.is_on():  # where the web app is: setup printed no word of it (#1355)
-        print("--  " + story.text("link.where", "opencode" if a.opencode else "claude-code"))
+        print("--  " + story.text("link.where", "opencode" if opencode else "claude-code"))
     print("next: wb doctor")
     sys.exit(1 if bad else 0)
+
+
+def _setup_opencode(a) -> bool:
+    """Whether `wb setup` takes the OpenCode path: --opencode; or run from an OpenCode driver's
+    shell (the Workbench agent runs First run's plain `wb setup` through the clone's bin/wb); or
+    the OpenCode plugin installed and no Claude Code here (no `claude` on PATH, nothing Claude
+    Code writes in its config directory, workbench not in its plugins). Without --opencode a clone's setup always
+    took Claude Code's path: an OpenCode user got a ~/.claude/skills link OpenCode lists too, so
+    /workbench twice, and Claude Code's First run lines (2026-12-02: "opencode is first class").
+    With both, or neither, Claude Code's, as before."""
+    if a.opencode or store.caller_kind() == "opencode":
+        return True
+    # what Claude Code itself makes, never ~/.claude alone: an earlier setup's skill link made that
+    ran = any((context.claude_home() / f).exists() for f in ("projects", "settings.json", "plugins"))
+    if store.caller_kind() == "claude" or shutil.which("claude") or ran or _claude_has_workbench():
+        return False
+    try:
+        return any(f["kind"] != "off" for f in ocplugin.installs())
+    except (RuntimeError, OSError):  # a config that can't be read: doctor says so
+        return False
 
 
 SETUP_DONE = "setup.json"
@@ -10511,7 +10544,8 @@ def main(argv=None):
         if argv is not None:  # in-process (the tests): a crash caught as SystemExit passed ~160
             raise             # refusal tests as if it were the refusal (#1005, 2026-11-22)
         traceback.print_exc()
-        print(f"wb crashed: a bug in workbench. {patches.driver_name()} can fix it for you as a local patch "
+        who = patches.driver_name()  # "the orchestrator agent" outside a known driver (2026-12-02)
+        print(f"wb crashed: a bug in workbench. {who[:1].upper() + who[1:]} can fix it for you as a local patch "
               f"(wb patch) and offer it upstream ({PKG_ROOT / 'CONTRIBUTING.md'})", file=sys.stderr)
         sys.exit(1)
 
@@ -11425,13 +11459,13 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("name", nargs="?")
     s.add_argument("--json", action="store_true")
     s.set_defaults(f=cmd_backlog)
-    s = sub.add_parser("schedule", help="a backlog Claude runs on a timer with no session open "
-                       "(claude -p), or a flow run with no driver: add, list, rm, run now; fire is the timer's")
+    s = sub.add_parser("schedule", help="a backlog a driver runs headless on a timer with no session open "
+                       "(claude -p or opencode run), or a flow run: add, list, rm, run now; fire is the timer's")
     ss = s.add_subparsers(dest="action", required=True)
     x = ss.add_parser("add", help="write the timer: a systemd user timer, or a launchd agent on macOS")
     x.add_argument("name")
     g = x.add_mutually_exclusive_group(required=True)
-    g.add_argument("--file", help="the backlog: what Claude is to run, as you would tell it")
+    g.add_argument("--file", help="the backlog: what the driver is to run, as you would tell it")
     g.add_argument("--flow", help="a flow of yours or a shipped one (wb run flows): each fire starts "
                    "wb run start <name>-YYMMDD --overnight itself, no Claude (#1295)")
     x.add_argument("--param", action="append", metavar="K=V", help="--flow: a param (repeatable)")
@@ -11440,23 +11474,26 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--repo", default=".", help="the project the backlog's tasks are in")
     x.add_argument("--at", required=True, help="when: [DAYS] HH:MM ('Sun 02:00', 'Mon..Fri 01:30', "
                    "'daily 03:00'), or on Linux a systemd OnCalendar")
-    x.add_argument("--max-turns", type=int, help=f"Claude's turns a fire may take (default {schedule.TURNS})")
-    ss.add_parser("list", help="each schedule and its last run (tasks, API dollars, Claude's tokens)")
+    x.add_argument("--max-turns", type=int, help=f"the driver's turns a fire may take (default {schedule.TURNS})")
+    x.add_argument("--driver", choices=schedule.DRIVERS, help="--file: who runs the backlog headless, claude "
+                   "(claude -p) or opencode (opencode run); default: the driver you run this from, else the "
+                   "one on PATH (claude when both)")
+    ss.add_parser("list", help="each schedule and its last run (tasks, API dollars, the driver's tokens)")
     x = ss.add_parser("rm", help="remove a schedule and its timer"); x.add_argument("name")
     x = ss.add_parser("run", help="fire a schedule now, in the background"); x.add_argument("name")
     x = ss.add_parser("fire", help="the timer's command: one headless run, one runs.jsonl row")
     x.add_argument("name")
     s.set_defaults(f=schedule.cmd)
     # `savings`, its name before #1618 (what delegating saved against an estimate), still runs it
-    s = sub.add_parser("spend", aliases=["savings"], help="what the tasks spent: Claude's tokens, GPU "
-                       "energy, API dollars; the week, by default")
+    s = sub.add_parser("spend", aliases=["savings"], help="what the tasks spent: Claude Code's tokens "
+                       "(OpenCode's own aren't measured), GPU energy, API dollars; the week, by default")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--week", action="store_true", help="the last 7 days (the default)")
     g.add_argument("--month", action="store_true", help="the last 30 days")
     g.add_argument("--all", action="store_true", help="every task recorded")
     s.add_argument("--json", action="store_true")
     s.add_argument("--share", action="store_true", help="a plain summary to paste into a "
-                   "discussion: the machine, model sizes (no names), tasks, Claude's tokens, energy")
+                   "discussion: the machine, model sizes (no names), tasks, Claude Code's tokens, energy")
     s.add_argument("--price", metavar="X|off", help="set the electricity price per kWh (off "
                    "clears it), then report")
     s.add_argument("--api", action="store_true", help="what the API tasks cost, by provider and "

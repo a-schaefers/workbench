@@ -256,8 +256,11 @@ def _per_step(real: list[dict]) -> tuple[float | None, int]:
     agent's (credit x steps), and how many rows that is. The mean a task set a model whose record
     held `wb next` chains (a row is the whole chain's cost) as dear beside one that ran single
     tasks, and counted a discard, which records only what Claude spent before giving up, as a
-    cheap task (#903, the third audit of 2026-11-21). None while no step landed."""
-    rows = [r for r in real if isinstance(r.get("claude"), dict)]
+    cheap task (#903, the third audit of 2026-11-21). None while no step landed. A row with no
+    usage is unknown, never free: an OpenCode-driven task's (only Claude Code's tokens are
+    measured, spend.py) or one whose usage weighs nothing; counted as a measured 0, an OpenCode
+    user's tasks would have made their model "cost Claude least" (2026-12-02)."""
+    rows = [r for r in real if isinstance(r.get("claude"), dict) and spend.weighted(r["claude"]) > 0]
     landed = sum(tuning.credit(r) * tuning._steps(r) for r in rows)
     if not landed:
         return None, 0

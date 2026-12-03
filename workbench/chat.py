@@ -790,18 +790,21 @@ def caller_listens() -> bool:
     listener's `parent` (the mod's claim, from `wb events`'s hello). Another delegating session,
     told to report through `wb chat reply` while the user is away, threaded its report onto the
     listener's in-flight message: sent to that agent alone, pushed to no phone (#1129,
-    2026-11-23). Either unknown (an older mod's claim, a caller outside Claude Code): yes, as
-    before; a claim of another machine's is never this process's."""
+    2026-11-23). A claim that names no `parent` (an older mod's): yes, as before. A caller with no
+    CLAUDE_PID against a claim that names one is no listener: a terminal's, or another driver's,
+    report threaded onto the listener's message as #1129's did (2026-12-02: "a workbench
+    orchestrator may technically be anything"). A claim of another machine's is never this
+    process's."""
     lst = listener() or {}
     sid = store.opencode_session()
     if lst and (sid or listener_driver(lst)["tool"] == "opencode"):
         return _listens_across(lst, sid)
     parent, me = lst.get("parent"), os.environ.get("CLAUDE_PID", "")
-    if not isinstance(parent, int) or isinstance(parent, bool) or not parent or not me.isdigit():
+    if not isinstance(parent, int) or isinstance(parent, bool) or not parent:
         return True
     if isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine():
         return False
-    return int(me) == parent
+    return me.isdigit() and int(me) == parent
 
 
 def _listens_across(lst: dict, sid: str) -> bool:
@@ -811,7 +814,8 @@ def _listens_across(lst: dict, sid: str) -> bool:
     Claude Code sessions: an OpenCode caller has no CLAUDE_PID to compare, and an OpenCode claim
     no `parent`. An OpenCode session (``sid``) listens when the claim is OpenCode's and its
     `session`, if it names one, is ``sid``; Claude Code (CLAUDE_PID) never does while OpenCode
-    listens; a caller of neither, unknown, does, as before. A caller whose session is the claim's
+    listens; a caller of neither does only when the claim names no `session` (one that names it
+    is a session wb can't match this caller to: 2026-12-02, as caller_listens). A caller whose session is the claim's
     `session` listens before any driver check: an OpenCode claim without `driver`, which no fresh
     heartbeat lists (none written, one past 120 s, a session newer than its last beat), read as
     Claude Code's, and the listener's own report missed the agent waiting on it (the #1366
@@ -822,10 +826,28 @@ def _listens_across(lst: dict, sid: str) -> bool:
         return True
     if listener_driver(lst)["tool"] != "opencode":
         return False  # an OpenCode session's call while Claude Code listens
+    mine = lst.get("session")
     if sid:
-        mine = lst.get("session")
         return not (isinstance(mine, str) and mine) or mine == sid
-    return not os.environ.get("CLAUDE_PID", "").isdigit()
+    return not (isinstance(mine, str) and mine) and not os.environ.get("CLAUDE_PID", "").isdigit()
+
+
+def _hosts_own(lst: dict, extra: dict) -> bool:
+    """Whether a reply caller_listens can't place is still the listener's turn's, for its
+    `turn_by` stamp alone (threading keeps caller_listens): Claude Code's mod posts a turn's own
+    answer (`auto`, --turn-answer) and the consent-waiting line (`--to=user`) from its own
+    process, which carries no CLAUDE_PID, so the stricter caller_listens (2026-12-02: "a workbench
+    orchestrator may technically be anything") left both unstamped and any session's turn end
+    told the agent Claude was done (#1303's kind, the review, 2026-12-02). An OpenCode session is
+    never this: its plugin runs each call as its own session, which caller_listens matches, and a
+    session that isn't the listener stamping the listener's key had its agent wait on another
+    session's turn. Another driver's (AGENT_MARKS) isn't either, and a claim of another machine
+    never is."""
+    if store.opencode_session() or store.agent_marked():
+        return False
+    if isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine():
+        return False
+    return bool(extra.get("auto")) or not os.environ.get("CLAUDE_PID", "").isdigit()
 
 
 # A turn's own answer, which the mod posts when a turn that had a web message ended with no reply
@@ -866,7 +888,8 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
     # whose turn wrote it (`turn_by`, the listener's key, as its turns.jsonl rows have it): any
     # session's turn end counted, and another session's ending after the listener's "On it" told
     # the agent Claude was done while the listener still worked (#1303, 2026-11-24)
-    if (lst := listener()) and isinstance(lst.get("session"), str) and lst["session"] and caller_listens():
+    if (lst := listener()) and isinstance(lst.get("session"), str) and lst["session"] and (
+            caller_listens() or _hosts_own(lst, extra)):
         extra.setdefault("turn_by", lst["session"])
     whose = list(dict.fromkeys(["user"] * bool(to and "user" in to) + [
         "user" if rows[i].get("from") == "user" else str(rows[i].get("from")) for i in ids]))
@@ -1285,11 +1308,14 @@ def patch(sent: dict, snap: dict) -> dict | None:
 
 def week_spend() -> dict:
     """Stats' Spend card: `wb spend` for the last 7 days (#1618: what was spent, never what was
-    saved against an estimate). `claude`, Claude's tokens on every task, GPU and API; `wh` and
-    `cost` the GPU's; `api`, the API tasks, whose dollars History's This week says (#1339)."""
+    saved against an estimate). `claude`, Claude's tokens on every task, GPU and API; `opencode`,
+    the tasks an OpenCode session drove, whose driver's tokens aren't measured (the card says so,
+    never "no Claude tokens": 2026-12-02); `wh` and `cost` the GPU's; `api`, the API tasks, whose
+    dollars History's This week says (#1339)."""
     since = store.now() - savings.PERIODS["week"]
     t, a = savings.totals(store.results(), since=since), _week_api(since)
-    return {**t, "claude": t["claude"] + a["claude"], "tasks": t["tasks"] + a["tasks"], "api": a}
+    return {**t, "claude": t["claude"] + a["claude"], "tasks": t["tasks"] + a["tasks"],
+            "opencode": t["opencode"] + a["opencode"], "api": a}
 
 
 def _week_api(since: float) -> dict:
@@ -1658,7 +1684,9 @@ def wait_up(port: int, pid: int | None, limit: float = START_WAIT) -> bool:
 # runs commands for the user's clicks, so one started from a Claude session (`wb chat url`, the
 # mod's ensure) must never carry them: it would run wb as Claude (#1281). An OpenCode driver's
 # session id the same: from its tool or shell, the user's clicks were the driver's, gated (#1309).
-CLAUDE_VARS = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID")
+# And the generic agent marks (store.AGENT_MARKS, 2026-12-02): a server started from any model's
+# shell would run the user's clicks as another driver's (`other`), refused.
+CLAUDE_VARS = ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID", *store.AGENT_MARKS)
 
 
 def start(port: int) -> int:

@@ -142,13 +142,21 @@ def _lock():
 
 def driver_name() -> str:
     """The driver as the page and the report name it: OpenCode from an OpenCode driver's shell,
-    else Claude (the web app's names follow driver.who)."""
-    return "OpenCode" if store.caller_kind() == "opencode" else "Claude"
+    the orchestrator agent from another driver's (store.caller_kind's `other`: it read "Claude",
+    2026-12-02: "a workbench orchestrator may technically be anything"), else Claude (the web
+    app's names follow driver.who)."""
+    return {"opencode": "OpenCode", "other": "the orchestrator agent"}.get(store.caller_kind(), "Claude")
 
 
 def who() -> str:
-    """found.json's `who`: Claude, OpenCode, or you (a terminal of the user's own)."""
-    return {"claude": "Claude", "opencode": "OpenCode"}.get(store.caller_kind(), "you")
+    """found.json's `who`: Claude, OpenCode, another driver (`other`: it read "you", the user, for
+    a model's look, 2026-12-02), or you (a terminal of the user's own)."""
+    return {"claude": "Claude", "opencode": "OpenCode", "other": "another driver"}.get(store.caller_kind(), "you")
+
+
+def _cap(s: str) -> str:
+    """``s`` opening a line: "the orchestrator agent's notes" starts with a capital."""
+    return s[:1].upper() + s[1:]
 
 
 def may_write_found() -> bool:
@@ -922,7 +930,7 @@ def cmd_studio(a) -> None:
                               "asks": asks_tail()}, ensure_ascii=False))
             return
         out = report(doc, written) + page_lines(text, ver)
-        out.append(f"{driver_name()}'s notes ({len(rows)}):")
+        out.append(f"{_cap(driver_name())}'s notes ({len(rows)}):")
         out += note_lines(rows, NOTES_SHOWN)
         if rec:
             out.append(f"Recipe: {rec}")
@@ -992,7 +1000,7 @@ def cmd_studio(a) -> None:
         return
     if sub == "learned":
         rows = notes()
-        print(f"{driver_name()}'s notes ({len(rows)}):")
+        print(f"{_cap(driver_name())}'s notes ({len(rows)}):")
         if rows:
             print("\n".join(note_lines(rows)))
         return

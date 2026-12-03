@@ -2518,7 +2518,10 @@
         }
         const claude = t.claude ? `Claude used ${tokens(t.claude)} tokens on the week's tasks.` : '';
         const gpu = t.wh ? `The GPU used ${t.wh >= 1000 ? `${(t.wh / 1000).toFixed(1)} kWh` : `${Math.round(t.wh)} Wh`}${t.cost != null ? `, cost ${t.cost.toFixed(2)}` : ''}.` : ''; // no currency sign: the price is the user's, in theirs (#845, as #609)
-        $('spend').textContent = [claude, gpu].filter(Boolean).join(' ') || 'No Claude tokens or GPU energy recorded this week.';
+        // only Claude Code's tokens are measured: an OpenCode-driven week says its own aren't, never
+        // "No Claude tokens" (chat.week_spend's `opencode`, 2026-12-02)
+        const oc = t.opencode ? `${STORY_DRIVERS['opencode'].app}'s own tokens aren't measured.` : '';
+        $('spend').textContent = [claude, gpu, oc].filter(Boolean).join(' ') || 'No orchestrator tokens or GPU energy recorded this week.';
     }
     function drawSettings() {
         drawApp();

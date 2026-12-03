@@ -90,7 +90,7 @@
         catch { }
     };
     // who made a change, as settings-changes.jsonl's `by` says (store.caller_kind, or the web's click)
-    const BY = { web: 'the web app', claude: 'Claude', opencode: 'OpenCode', terminal: 'the terminal', agent: 'an agent' };
+    const BY = { web: 'the web app', claude: 'Claude', opencode: 'OpenCode', terminal: 'the terminal', agent: 'an agent', other: 'another driver' };
     const byWord = (by) => BY[by] || by || 'someone';
     const ago = (ts) => {
         const s = Math.max(0, Date.now() / 1000 - ts);
