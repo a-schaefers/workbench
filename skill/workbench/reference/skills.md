@@ -35,7 +35,7 @@ Not a lesson (close it):
 3. A `references/<topic>.md` beside one of those, for depth only some tasks need, with a
    one-line pointer in its SKILL.md.
 4. Only then a new skill, named for the kind of work (`svg-charts`), never for one task or error.
-   Write the SKILL.md in the scratchpad, then
+   Write the SKILL.md in a scratch file outside the repo, then
    `wb skill add <name> --from <file> -m "<what review taught>"` (it checks, scans and commits it).
 The library follows the user into every project, so it holds only what holds beyond one. Knowledge
 of one project that only some of its tasks need goes in `<repo>/.claude/skills/<name>/`, committed

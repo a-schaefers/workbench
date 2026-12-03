@@ -110,9 +110,6 @@ export const HOST_LINES: readonly Rule[] = [
       + '  switches to it.',
     files: SKILL,
   },
-  line('# /workbench — an OpenCode agent writes, Claude reviews', '# /workbench — an OpenCode agent writes, you review'),
-  line("The user's Claude budget is tight; that is the point of this mode.",
-    "Your tokens are the user's budget, and it is tight; that is the point of this mode."),
   // the mode is the Workbench agent (the host-shape decision's "agent switch"), its prompt this text
   line('`/workbench` turns workbench mode on for the rest of this session;',
     'Workbench mode is the Workbench agent: `/workbench` switches this session to it;'),
@@ -171,9 +168,15 @@ export const HOST_LINES: readonly Rule[] = [
   line('a run of yours that is headless (`claude -p` or `opencode run`, nobody at the terminal).',
     'a run of yours that is headless (`opencode run` from `wb schedule`, nobody at the terminal).'),
   line("Claude Code's dialogs in that turn", "OpenCode's prompts in that turn"),
+  // the web chat's waiting line: OpenCode has no plan approval or permission mode, and the plugin
+  // refuses the question tool while the user is away (story's refusal.question; the owner,
+  // 2026-12-02: "opencode is first class")
+  line("Your dialogs (a permission, a question, a plan) are answered only in the terminal",
+    "Your prompts (a permission, a question, an MCP server's form) are answered only in the terminal"),
+  line("the user's own permission mode is the one policy. While they're away, a question or a plan is refused: post it in the web chat (`wb chat reply`) and end your turn; a plan is approved only at the terminal.",
+    "the user's own permission rules (`opencode --auto`) are the one policy. While they're away, ask nothing with the question tool: post a question or a plan in the web chat (`wb chat reply`) and end your turn; a plan is approved only at the terminal."),
   line('(a plan under ~/.claude, another repo)', '(a plan file of yours, another repo)'),
-  // deep workflows (#1278): `ultracode` is Claude Code's keyword, and its run waits in the background
-  line("`ultracode` is Claude's own", "`ultracode` is Claude Code's"),
+  // deep workflows (#1278): its run waits in the background
   // a Claude Code Workflow beside a flow: OpenCode's driver has no Workflow tool
   { from: /With `ultracode` and `deepcode` in one prompt,[\s\S]*?never redoes it\.\n/, to: '', files: SKILL },
   line('run in the background (Bash `run_in_background`)', "run in the background (the shell tool's `background: true`)"),
@@ -224,7 +227,6 @@ export const HOST_LINES: readonly Rule[] = [
   // OpenCode's `!` can't prompt (`BANG`): sudo's password goes to a terminal
   line("with Claude Code's `!` prefix or in a terminal of their own if sudo can't ask there",
     `${PANE_OR_TERMINAL} (${BANG}, so sudo couldn't ask)`, ['reference/models.md']),
-  line('Claude sets it up on request;', 'You set it up on request;', ['reference/models.md']),
   line('tell the user to restart Claude Code or run `/reload-plugins` after)',
     "OpenCode reloads the plugin by itself after it; an install OpenCode made from Git it updates itself, as wb update says)", ['reference/models.md']),
 

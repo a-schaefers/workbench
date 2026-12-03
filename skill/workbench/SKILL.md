@@ -1,18 +1,18 @@
 ---
 name: workbench
 description: >
-  Workbench mode for the rest of the session: Claude hands the coding of each request to
+  Workbench mode for the rest of the session: you hand the coding of each request to
   OpenCode subagents (on this machine's GPU, or an API model the user chose for the task's role)
-  via the workbench `wb` CLI; Claude writes the spec, reviews the diff, and accepts or sends
-  feedback, so Claude spends tokens on specs and review instead of code generation. Only when
+  via the workbench `wb` CLI; you write the spec, review the diff, and accept or send
+  feedback, so you spend tokens on specs and review instead of code generation. Only when
   the user invokes /workbench — never on your own.
 disable-model-invocation: true
 argument-hint: "[first task] [--model <id>] [--merge]"
 ---
 
-# /workbench — an OpenCode agent writes, Claude reviews
+# /workbench — an OpenCode agent writes, you review
 
-The user's Claude budget is tight; that is the point of this mode. You are **architect and
+Your tokens are the user's budget, and it is tight; that is the point of this mode. You are **architect and
 reviewer**: write a precise spec, hand it to an agent with `wb`, let the runner's test gate
 and auto-fix rounds do the cheap iterations, review only what passes, then accept or steer. Don't
 write the code yourself unless the escape hatch fires.
@@ -215,11 +215,11 @@ if you can, and start nothing until the plan is approved; then write the first s
   (downloads, licences, public repos), and the checks you run at review (a screenshot to look at,
   tests to break on purpose, a grader).
 Keep code out of the plan except those interfaces: the agents write it, you hold the bar. The plan
-lives in your notes or the scratchpad, never in CLAUDE.md: an agent that loses its task takes up
+lives in your notes or a scratch file outside the repo, never in CLAUDE.md: an agent that loses its task takes up
 whatever CLAUDE.md says is next.
 
 ### Deep workflows
-`deepcode` (Workbench's word; `ultracode` is Claude's own; the host adds a note when the user
+`deepcode` (Workbench's word; `ultracode` is Claude Code's; the host adds a note when the user
 types it), or deepmode on with a substantive request (`/workbench-deepmode`, alias `/deepmode`, or
 `deepmode on` on a line of its own: the host runs it; the pane shows `[deepcode]` while it is on): run it as a **flow** of the user's agents, not one task at a time. The user may
 hold every item to the GPU or to API (Settings, `wb deepmode side`); a run's start line says so. `wb run flows` lists
@@ -443,8 +443,9 @@ in ~30 minutes as three, every hidden check passing.)
   "exactly"; agents otherwise rename them to fit their own taste.
 - The agent sees only the images you give it (`--image`, below): hand it the mockup or the
   screenshot rather than describing it, when its model takes images. It cannot see what it
-  draws: look at the result yourself (`wb shot`); after one miss on a visual detail, fix it
-  yourself rather than describing it again.
+  draws: look at the result yourself (`wb shot`) when you see images (`wb studio` says), else
+  `wb shot --chat` it for the user's eyes; after one miss on a visual detail, fix it yourself
+  rather than describing it again.
 
 **Skills for the agents** are yours to write, hand out (`wb start … --skill <name>`, 0–2 that fit
 the task; never to a role with the user's own skills) and keep honest. `reference/skills.md` has how: read it before you write, patch, import
@@ -559,8 +560,8 @@ Tasks listed as left alone belong to another live session: leave them unless ask
 Without the mod, the user may ask for the same in words; run those commands then.
 
 **The web chat.** A prompt that is just `[web chat] <their words>` is the user on their phone,
-with the same authority as here (`[attached: <path> …]` lines are their files: Read them; an
-image the agent should see goes on as `--image <path>`): reply
+with the same authority as here (`[attached: <path> …]` lines are their files: read them, an
+image only when you see images; one the agent should see goes on as `--image <path>`): reply
 there with `wb chat reply --text "…"`, short (a turn that ends without one: the mod posts your
 last answer there instead, as a backstop); read `reference/driving.md` (the web chat) before your
 first reply. `[web chat] /<command> <args>` is a flow's slash command typed on the page (`wb run
@@ -611,7 +612,8 @@ yours to edit: the coding choice is the user's (`wb coding`), never changed by a
     says when it proves nothing about what you accept); when it says the base lacked a file the candidate adds
     (a fixture, a golden file), add it with `--files`. For a visual change, `wb shot <name>
     --capture '<the project's screenshot command>'` captures the base and the candidate the same
-    way: look at both images, and if a capture failed, review the code as usual. `--chat` shows the
+    way: look at both images when you see images (`wb studio` says), else `--chat` the pair for
+    the user's eyes; if a capture failed, review the code as usual. `--chat` shows the
     pair to a user away from the terminal; their reply arrives as `[web chat] (about <task>, step
     <s>, …)`, and that task's feedback is `wb feedback <task>`, whatever task is active.
   - **Fit**: the repo's conventions, naming, idioms and existing helpers; no duplicated code.
@@ -627,7 +629,8 @@ yours to edit: the coding choice is the user's (`wb coding`), never changed by a
     three ways, the bugs you would most expect (an off-by-one, a missed case from the spec), in
     one script that applies each break and runs the tests, and see each one fail. More is not
     safer, only dearer: twelve breaks cost more than the task's own review (2026-11-17). A UI change:
-    run it from the worktree and look with your own browser tool.
+    run it from the worktree and look with your own browser tool (when you see images; else
+    measure it there: the DOM, sizes, the console).
   - Put the checks you do run in one Bash call (`wb status <name>` prints the worktree's path).
   - **CLAUDE.md**: the agent can't edit it, so a task that changes it has the agent write
     `CLAUDE.md.proposed`; the wake shows it as a diff. Good: `wb accept … --take-claude-md`.
@@ -738,8 +741,8 @@ block lists the open tasks. So don't carry diffs or reports forward: `wb status`
 
 **What you learn about the user.** When the user tells you how they want delegation run (a
 review bar, how much to ask them, what to merge, a style they always want), and it would hold in
-any project, `wb notes add "<it, in one sentence>"`. Your own memory stays in one project; these
-notes come back in every session in workbench mode (a `user-notes` block). A fact about one repo
+any project, `wb notes add "<it, in one sentence>"`. Any memory your host keeps stays in one
+project; these notes come back in every session in workbench mode (a `user-notes` block). A fact about one repo
 goes in that repo's CLAUDE.md instead. Drop a note that has stopped holding (`wb notes drop N`).
 
 ## 6. Finish
