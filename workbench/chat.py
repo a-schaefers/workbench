@@ -2218,6 +2218,7 @@ def owed(ids, session: str) -> list[str]:
 THREADS = "threads.jsonl"
 THREAD_FIELDS = ("session", "pid", "start", "events", "events_start", "machine", "cwd", "repo", "follows",
                  "title", "headless", "by")
+PROCESS_FIELDS = ("events", "events_start", "headless", "by")  # the process's, not the conversation's
 
 
 def _repo(cwd: str) -> str:
@@ -2245,6 +2246,11 @@ def threads(live: bool = True) -> list[dict]:
                                      "sessions": [r["thread"].partition(":")[2]], "opened": r.get("ts")}
         if r["session"] not in t["sessions"]:
             t["sessions"].append(r["session"])
+        if r["kind"] in ("open", "attach"):
+            # a process's own: an attach's process never inherits the last one's (a scheduled
+            # run's `by`, its `headless`, its `wb events` child: the review of #1702, 2026-12-03)
+            for k in PROCESS_FIELDS:
+                t.pop(k, None)
         t.update({k: r[k] for k in THREAD_FIELDS if k in r})
         t["state"] = {"standby": "standby", "close": "closed"}.get(r["kind"], "on")
         t["ts"] = r.get("ts")
@@ -2255,6 +2261,16 @@ def threads(live: bool = True) -> list[dict]:
         lst = listener() if any(t["driver"] == "opencode" and t["state"] == "on" for t in out) else None
         for t in out:
             t["live"] = _thread_live(t, lst)
+        # one Claude Code process runs one conversation: of two threads that name it (rows from
+        # before thread_register stood the other by), only the newest can take a message
+        newest: dict[tuple, dict] = {}
+        for t in out:
+            if t["live"] and t["driver"] == "claude":
+                k = (t.get("pid"), t.get("start"))
+                if k in newest:
+                    older, t = sorted((newest[k], t), key=lambda x: x.get("ts") or 0)
+                    older["live"] = False
+                newest[k] = t
     return out
 
 
@@ -2300,10 +2316,21 @@ def unstamped(row: dict) -> dict:
     return out
 
 
-def _thread_row(kind: str, tid: str, fields: dict) -> dict:
-    return store.append_jsonl(chat_dir() / THREADS, {"kind": kind, "thread": tid,
-                                                    **{k: v for k, v in fields.items() if v not in (None, "", False)},
-                                                    "ts": store.now()})
+def _thread_row(kind: str, tid: str, fields: dict, recs: dict | None = None) -> dict:
+    """Append a row of thread ``tid``'s. Given ``recs`` (the roster before it), a Claude Code
+    process's registration stands by every other thread still on in that process: one process runs
+    one conversation, and an in-process /resume to an older thread left the one it came from on,
+    two live threads for one session (the review of #1702, 2026-12-03). An OpenCode server hosts
+    many: never."""
+    row = store.append_jsonl(chat_dir() / THREADS, {"kind": kind, "thread": tid,
+                                                   **{k: v for k, v in fields.items() if v not in (None, "", False)},
+                                                   "ts": store.now()})
+    if recs and fields.get("driver") == "claude":
+        for o in recs.values():
+            if o["thread"] != tid and o["driver"] == "claude" and o.get("state") == "on" \
+                    and (o.get("pid"), o.get("start"), o.get("machine")) == (fields["pid"], fields["start"], fields["machine"]):
+                _thread_row("standby", o["thread"], {k: o.get(k) for k in THREAD_FIELDS if k != "follows"} | {"driver": "claude"})
+    return row
 
 
 def thread_register(driver: str, session: str, pid: int, events: int | None = None, cwd: str | None = None,
@@ -2336,21 +2363,36 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
     t = recs.get(tid)
     same = t is not None and t.get("pid") == pid and t.get("start") == start and t.get("machine") == store.machine()
     if t is None:
-        # an earlier session of this process's (its ledger) is a thread this process runs: /clear
-        for s in mine:
+        # an earlier session of this process's (its ledger) is a thread this process runs: /clear.
+        # The newest first: after a /resume inside the process its current thread is the resumed
+        # one, never the ledger's first (the review of #1702, 2026-12-03)
+        for s in reversed(mine):
             o = recs.get(store.thread_of(s, rows))
             if s != session and o and o["driver"] == driver and o.get("pid") == pid and o.get("start") == start:
-                return o["thread"], _thread_row("alias", o["thread"], fields)["kind"]
+                return o["thread"], _thread_row("alias", o["thread"], fields, recs)["kind"]
         tid = f"{driver}:{(mine or [session])[0]}"
         if f := store.thread_of(follows, rows) if follows else "":
             fields["follows"] = f
+        if tid in recs and _owned_elsewhere(recs[tid], pid, start):
+            # the ledger's first thread taken by a `claude --resume` in another process that still
+            # runs: this process's new conversation is a thread of its own, never taken back, or
+            # the thread's pid flapped between the two at each /clear (the review, 2026-12-03)
+            tid = f"{driver}:{session}"
         # the ledger's first id already a thread (resumed here before the mode was on): it goes on
-        return tid, _thread_row("attach" if tid in recs else "open", tid, fields)["kind"]
+        return tid, _thread_row("attach" if tid in recs else "open", tid, fields, recs)["kind"]
     if not same or t.get("state") != "on" or (driver == "claude" and t.get("events") != fields.get("events")):
-        return tid, _thread_row("attach", tid, fields)["kind"]  # another process, back in the mode, a new child
+        # another process (`claude --resume`: it takes the thread, its newest process), back in
+        # the mode, a new child
+        return tid, _thread_row("attach", tid, fields, recs)["kind"]
     if t.get("session") != session:
-        return tid, _thread_row("alias", tid, fields)["kind"]
+        return tid, _thread_row("alias", tid, fields, recs)["kind"]
     return tid, "same"
+
+
+def _owned_elsewhere(t: dict, pid: int, start) -> bool:
+    """Whether thread ``t`` is on in another process of this machine's that still runs."""
+    return (t.get("state") == "on" and (t.get("pid"), t.get("start")) != (pid, start)
+            and t.get("machine") in (None, store.machine()) and _alive(t.get("pid"), t.get("start")))
 
 
 def thread_mark(kind: str, driver: str, session: str, pid: int | None = None) -> str:

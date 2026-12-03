@@ -83,6 +83,43 @@ class Threads(Base):
         self.assertEqual(self.claude("f1", pid=fork, events=ev), ("claude:f1", "open"))
         self.assertEqual([t["thread"] for t in chat.threads()], ["claude:s1", "claude:f1"])
 
+    def test_a_resume_inside_a_process_stands_by_the_thread_it_left_so_one_process_is_one_live_thread(self):
+        # the review of #1702 (2026-12-03): /resume D inside P left P's thread A on, with P's pid
+        # and live child, so one session read as two threads that can take a message
+        ev = self.proc()
+        earlier = subprocess.Popen(["true"])
+        earlier.wait()
+        self.claude("d1", pid=earlier.pid)                                     # D: an ended process's
+        self.assertEqual(self.claude("a1", events=ev), ("claude:a1", "open"))
+        self.assertEqual(self.claude("d1", events=ev), ("claude:d1", "attach"))  # `/resume d1` in this one
+        live = {t["thread"]: (t["state"], t["live"]) for t in chat.threads()}
+        self.assertEqual(live, {"claude:d1": ("on", True), "claude:a1": ("standby", False)})
+        self.assertFalse(chat.threads_shown())
+        self.assertEqual(self.claude("c1", events=ev), ("claude:d1", "alias"))  # /clear there: the resumed one's
+        # rows from before the standby (an older wb's): the newest of one process's is the live one
+        store.append_jsonl(chat.chat_dir() / chat.THREADS, {"kind": "attach", "thread": "claude:a1", "session": "a1",
+                                                            "pid": ME, "start": models._started(ME), "events": ev,
+                                                            "events_start": models._started(ev), "ts": 1.0})
+        self.assertEqual([t["thread"] for t in chat.live_threads()], ["claude:d1"])
+
+    def test_a_clear_in_a_process_whose_thread_a_running_resume_took_opens_its_own_and_never_takes_it_back(self):
+        ev = self.proc()
+        first = self.proc()
+        self.claude("s1", pid=first, events=ev)
+        later = self.proc()                                                    # `claude --resume s1`, both running
+        self.assertEqual(self.claude("s1", pid=later, events=ev), ("claude:s1", "attach"))
+        self.assertEqual(self.claude("s2", pid=first, events=ev), ("claude:s2", "open"))  # /clear in the first
+        self.assertEqual(self.claude("s3", pid=later, events=ev), ("claude:s1", "alias"))
+        self.assertEqual({t["thread"]: t["pid"] for t in chat.threads()}, {"claude:s1": later, "claude:s2": first})
+
+    def test_an_attach_keeps_none_of_the_last_processs_own_fields(self):
+        earlier = subprocess.Popen(["true"])
+        earlier.wait()
+        self.claude("s1", pid=earlier.pid, headless=True, by="schedule", title="nightly")
+        self.claude("s1", events=self.proc())                                  # resumed by hand
+        t, = chat.threads()
+        self.assertEqual((t.get("by"), t.get("headless"), t.get("title")), (None, None, "nightly"))
+
     def test_a_claude_thread_is_live_with_its_process_in_workbench_mode_and_its_events_child(self):
         ev = subprocess.Popen(["sleep", "300"])
         self.addCleanup(ev.wait)
@@ -210,10 +247,18 @@ class Threads(Base):
         self.assertEqual([r["text"] for r in chat.thread_rows("claude:quiet")], ["quiet reply", "one more"])
 
 
+GOLDEN = Path(__file__).resolve().parent / "fixtures" / "chat_gpu_only.json"
+
+
 class GpuOnly(Base):
     """The GPU-only guarantee (#1694): one thread (or none) that can take a message, and every API
-    reply reads byte for byte as before threads; the hosts' legacy routing is pinned on their
-    side (register.test.tsx: listener.json, answersTo, HANDOFF_MS, ELSEWHERE_NOTE)."""
+    reply reads byte for byte as before threads. Golden: tests/fixtures/chat_gpu_only.json holds
+    the replies of the wb before threads (bd5d98b1, the base of #1702) to the same exchange, so a
+    change to the legacy replies fails here even when it changes both the threaded and the
+    unthreaded output alike (the review of #1702, 2026-12-03: the first test compared the new code
+    with itself). The hosts' legacy routing is pinned on their side (register.test.tsx: answersTo's
+    handoff on stamped rows, HANDOFF_MS, ELSEWHERE_NOTE, listener.json's shape).
+    A deliberate change to a legacy reply rewrites the fixture: `WB_GOLDEN_WRITE=1` on this test."""
 
     def setUp(self):
         super().setUp()
@@ -234,15 +279,29 @@ class GpuOnly(Base):
         self.srv.RequestHandlerClass.hub.close()
         super().tearDown()
 
-    def call(self, method, path, body=None) -> bytes:
+    def call(self, method, path, body=None, tok=None) -> bytes:
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         c.request(method, path, json.dumps(body) if body is not None else None,
-                  {"Host": f"localhost:{self.port}", "Authorization": f"Bearer {self.tok}",
+                  {"Host": f"localhost:{self.port}", "Authorization": f"Bearer {tok or self.tok}",
                    "Content-Type": "application/json"})
         r = c.getresponse()
         out = r.read()
         c.close()
         return out
+
+    def first_event(self) -> bytes:
+        """/api/stream's first event, the whole state (`state`)."""
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        sock.sendall(f"GET /api/stream HTTP/1.1\r\nHost: localhost:{self.port}\r\n"
+                     f"Authorization: Bearer {self.tok}\r\n\r\n".encode())
+        got = b""
+        while chunk := sock.recv(65536):
+            got += chunk
+            _, sep, body = got.partition(b"\r\n\r\n")
+            if sep and b"\n\n" in body:
+                break
+        sock.close()
+        return body.split(b"\n\n", 1)[0]
 
     def proc(self) -> int:
         p = subprocess.Popen(["sleep", "300"])
@@ -252,37 +311,65 @@ class GpuOnly(Base):
 
     def scenario(self, stamped: bool) -> dict:
         """One exchange in a home of its own: the user's question, the receipt, Claude's reply and
-        the turn's end, with one thread registered and every row stamped (``stamped``), or as a wb
-        before threads wrote them. Then /api/state, /api/wait, /api/latest and /api/send's reply,
-        as bytes, at a fixed clock, the ids' time part blanked."""
-        home = Path(self.tmp.name) / ("stamped" if stamped else "legacy")
+        the turn's end, and an open task of the session's, with one thread registered and every row
+        stamped (``stamped``), or as a wb before threads wrote them (only calls that wb had: the
+        fixture is this run on it). Then each reply, as text, at a fixed clock: the user's
+        /api/state, /api/wait, /api/latest, /api/stream's first event, /api/task's sheet and
+        /api/send's reply; an agent's /api/health, /api/state and /api/wait. The ids' time part,
+        the home, the port and the host blanked."""
+        home = Path(self.tmp.name) / ("thread" if stamped else "legacy")  # one length: the bytes
         os.environ["WB_HOME"] = str(home)
         n = iter(range(1, 1000))
-        tid = "claude:s1" if stamped else None
+        th = {"thread": "claude:s1"} if stamped else {}
         with mock.patch.object(store, "now", lambda: 1_800_000_000.0), \
                 mock.patch.object(chat.secrets, "token_hex", lambda k: f"{next(n):06x}"):
             asked = chat.send("status?", "user")
             if stamped:
-                self.assertEqual(chat.thread_register("claude", "s1", ME, events=self.proc())[1], "open")
-            chat.ack(asked["id"], "k", thread=tid)
-            chat.reply("on it", [asked["id"]], thread=tid)
-            chat.turn_ended([asked["id"]], "k", thread=tid)
+                self.assertEqual(chat.thread_register("claude", "s1", ME, events=self.proc(), cwd="/r")[1], "open")
+            t = store.Task("t1")
+            t.dir.mkdir(parents=True)
+            store.write_json(t.dir / "task.json", {"name": "t1", "session": "s1", "repo": "/r", "model": "m",
+                                                   "spec": "do it", "created": 1_800_000_000.0})
+            store.write_json(t.dir / "status.json", {"phase": "running", "round": 1})
+            chat.ack(asked["id"], "k", **th)
+            chat.reply("on it", [asked["id"]], **th)
+            chat.turn_ended([asked["id"]], "k", **th)
+            chat.agent_revoke("helper")                                         # the first run's
+            agent = chat.agent_add("helper")
             out = {"state": self.call("GET", "/api/state"),
                    "wait": self.call("GET", f"/api/wait?after={asked['id']}&timeout=0"),
                    "latest": self.call("GET", "/api/latest"),
+                   "stream": self.first_event(),
+                   "task": self.call("GET", "/api/task?name=t1"),
+                   "agent_health": self.call("GET", "/api/health", tok=agent),
+                   "agent_state": self.call("GET", "/api/state", tok=agent),
+                   "agent_wait": self.call("GET", f"/api/wait?after={asked['id']}&timeout=0", tok=agent),
                    "send": self.call("POST", "/api/send", {"text": "and now?", "cid": "c1"})}
-        return {k: re.sub(rb'"[0-9]{13}-', b'"T-', v) for k, v in out.items()}
+        return {k: self.blanked(v.decode(), home) for k, v in out.items()}
+
+    def blanked(self, text: str, home: Path) -> str:
+        """``text`` with what differs between two runs, or two machines, blanked: the ids' time
+        part, the home, the port, the host, the push key (made per home), the page's build (its
+        scripts' hash) and `dictate` (whether this machine has a transcriber)."""
+        for pat, to in ((r'"[0-9]{13}-', '"T-'), (r'"key": "[A-Za-z0-9_-]{40,}"', '"key": "<key>"'),
+                        (r'"build": "[0-9a-f]+"', '"build": "<build>"'), (r'"dictate": (?:true|false)', '"dictate": "<d>"')):
+            text = re.sub(pat, to, text)
+        return text.replace(str(home), "<home>").replace(str(self.port), "<port>").replace(store.machine(), "<machine>")
 
     def test_with_one_thread_that_can_take_a_message_every_api_reply_reads_as_before_threads(self):
         legacy = self.scenario(stamped=False)
+        if os.environ.get("WB_GOLDEN_WRITE"):
+            GOLDEN.write_text(json.dumps(legacy, indent=1, sort_keys=True) + "\n")
+        golden = json.loads(GOLDEN.read_text())
         one = self.scenario(stamped=True)
         stamped = [r for f in ("messages.jsonl", "receipts.jsonl", "turns.jsonl")
                    for r in store.read_jsonl(chat.chat_dir() / f)[0] if r.get("thread") == "claude:s1"]
         self.assertEqual(len(stamped), 3)                                       # on disk: the reply, receipt, turn end
         self.assertEqual(len(chat.live_threads()), 1)
-        for k in ("state", "wait", "latest", "send"):
-            self.assertEqual(one[k], legacy[k], k)
-        self.assertNotIn(b'"thread"', b"".join(one.values()))
+        self.assertEqual(sorted(golden), sorted(legacy))
+        for k in golden:
+            self.assertEqual(legacy[k], golden[k], f"{k}: not as before threads (unthreaded)")
+            self.assertEqual(one[k], golden[k], f"{k}: not as before threads (one thread)")
         # a second conversation that can take a message: the stamps are served
         chat.thread_register("claude", "s2", self.proc(), events=ME)
         self.assertIn(b'"thread": "claude:s1"', self.call("GET", "/api/state"))

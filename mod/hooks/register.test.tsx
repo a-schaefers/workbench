@@ -7470,3 +7470,70 @@ test('#1702: workbench mode registers this process\'s thread once per session id
   await clock.advance(3000)
   expect(threads().slice(2)).toEqual([['chat', 'thread', '--standby', '--session', 'sess-2', '--pid', '9000']])
 })
+
+test('#1702: stamped rows route as before: an answer to another live session\'s row is left to it HANDOFF_MS, then taken with ELSEWHERE_NOTE', async ($, on) => {
+  // the GPU-only guarantee (#1694): a `thread` on the rows changes nothing of answersTo's handoff
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  chatOn(files)
+  files['/proc/self/stat'] = '1 (x) S 1'
+  files['/proc/778/stat'] = `778 (claude) S 1 ${'0 '.repeat(17)}1 0 0`
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.cwd', () => ({ value: '/home/u/a' }))
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: 'no open tasks', stderr: '' } }))
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  const row = (r: any) => { files['/wb/chat/messages.jsonl'] = (files['/wb/chat/messages.jsonl'] ?? '') + JSON.stringify(r) + '\n' }
+  row({ id: 'r1', ts: 1_800_000_000, from: 'claude', text: 'fix-b is ready: accept it?', to: ['user'], session: 'sess-b', claude_pid: 778, thread: 'claude:sess-b' })
+  const m = { id: 'm1', ts: 1_800_000_001, from: 'user', text: 'yes, accept it' }
+  row(m)
+  files['/wb/chat/open.json'] = JSON.stringify({ asks: {}, messages: { m1: m } })
+  await $.session.start({ cwd: '/home/u/a', surface: 'terminal', isInteractive: true })
+  await $.skill.prompt({ skill: 'workbench', text: 'x', frontmatter: {}, source: 'userSettings' })
+  await clock.advance(3000)
+  expect(asked).toEqual([])                                                    // B's to take
+  await clock.advance(HANDOFF_MS)
+  expect(asked).toEqual([`[web chat] ${ELSEWHERE_NOTE}yes, accept it`])
+})
+
+test('#1702: a thread registration that failed is tried again a minute on, and an older wb\'s refusal never', async ($, on) => {
+  // the review of #1702 (2026-12-03): the key was kept before the call, so a timeout under load
+  // left the thread unregistered and every row unstamped until the next /clear
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  on('process.spawn', async function* () {
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+    return { code: 0, signal: null }
+  })
+  chatOn(files)
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  let answer = { exitCode: 1, stdout: '', stderr: 'timed out' }
+  const calls: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    const a = e.argv.slice(1)
+    if (a[0] === 'chat' && a[1] === 'thread') { calls.push(a); return { value: answer } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  on('tool.call', () => ({ result: { stdout: '' }, text: '' }))
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '', turnId: 't0' })
+  await $.tool.call({ tool: 'Bash', command: 'wb start t --spec s.md' })
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(3000)
+  await clock.advance(3000)
+  expect(calls).toHaveLength(1)
+  await clock.advance(31_000)
+  expect(calls).toHaveLength(1)                                                // not every poll
+  answer = { exitCode: 2, stdout: '', stderr: "wb chat: argument action: invalid choice: 'thread'" }
+  await clock.advance(31_000)
+  expect(calls).toHaveLength(2)                                                // a minute on: again
+  await clock.advance(61_000)
+  await clock.advance(61_000)
+  expect(calls).toHaveLength(2)                                                // an older wb: never again
+})

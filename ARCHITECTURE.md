@@ -4080,8 +4080,8 @@ plugin can only fail to ask, never open a gate (`store.under_model`, *The gate*)
   notice and `wb adopt` (the #1309 review, 2026-11-25; #693/#696's kind). Each beat, rewritten
   every 30 s, is `{tool: "opencode", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, dir?, used?, parent?, shown?}}}`
   (`parent`: a subagent's session's `parentID`, #1477; `shown: true`, a session a TUI on that server
-  shows now, the chat's `showing` window of #1696, `chat.ts` `showingHere`: its thread can take a
-  message, `chat._thread_live`, #1702)
+  shows now, `chat.ts` `showingHere` (`ChatLane.onScreen`, `SHOWN_NOW_MS`): its thread can take a
+  message, `chat._thread_live`, #1702; a change to those sessions beats at once, `SHOWN_CHECK_MS`)
   (`pid` the name's; a file not of that shape, or of another machine's tag or `machine`, is left
   out; one of this machine's whose pid has exited is removed: `store.heartbeats`). **Which sessions
   are live** (#1296 row 3, "the session no longer exists"): `store` is the server's database (an
@@ -8528,14 +8528,22 @@ every reply stay as they were.
 events?, events_start?, follows?, title?, headless?, by?, ts}`. `repo` is the nearest directory up
 from `cwd` with a `.git` (`chat._repo`), `start` as wb reads it (`models._started`), `by:
 "schedule"` under `WB_SCHEDULE`. `chat.threads()` folds the rows: `{thread, driver, session (the
-newest), sessions, pid, start, …, state: on|standby|closed, opened, ts, live}`.
+newest), sessions, pid, start, …, state: on|standby|closed, opened, ts, live}`; an `open` or
+`attach` drops the last process's own fields (`PROCESS_FIELDS`: `events`, `events_start`,
+`headless`, `by`), so a scheduled run's `by` never outlives it into a resume by hand.
 `store.thread_rows`/`store.thread_of(session)` read it without the chat (a task's notice).
 - **Claude Code: the process lineage.** Thread `claude:<first session id>`, the first the process's
   ledger (`claude-sessions/<CLAUDE_PID>`, which `wb chat thread` writes too, through
   `store.note_claude_session(sid, pid)`) holds. A /clear's new id in the same process is an `alias`
-  (the same thread). `claude --resume <id>` in a new process is an `attach`. A fresh `claude`, or a
-  `--fork-session` (a new id in a new process), `open`s one. The mod's random listener key is no
-  thread id: rows carry the real session id.
+  (the same thread: the newest of the ledger's ids that is a thread of this process's, so after
+  an in-process `/resume` it is the resumed one). `claude --resume <id>` in a new process is an
+  `attach`: the thread is its newest process's. A fresh `claude`, or a `--fork-session` (a new id
+  in a new process), `open`s one. One process runs one conversation: a registration stands by
+  every other thread still on in that process (`chat._thread_row`; an in-process `/resume` to an
+  older thread left the one it came from on, the review of #1702), and of two that name one process
+  only the newest is live. A /clear in a process whose first thread a running `claude --resume`
+  took opens a thread of its own (`claude:<its new id>`, `chat._owned_elsewhere`), never takes it
+  back. The mod's random listener key is no thread id: rows carry the real session id.
 - **OpenCode: one root session.** Thread `opencode:<root ses_ id>`, a subagent's session folded to
   its root (`store.opencode_root`). A /new is a new thread whose `follows` names the old one.
   Only a Workbench-agent session registers.
@@ -8548,7 +8556,8 @@ calls it when workbench mode is on with the chat on: once, then again for a new 
 process or a new `wb events` child (`keepThread`, on the poll, keyed `<id>|<events pid>`). The
 plugin calls it as its session with `--pid <its server>` once per root session the user typed in
 on the Workbench agent (`ChatLane.thread`), with `--follows <the session it moved from>` for a
-new one; an older wb's refusal is never asked again. `--standby` (workbench mode off: the mod's
+/new: a session made at that first prompt (its `time.created` within `FOLLOWS_MS`, 60 s), never an
+older one picked from the list or begun in Build; an older wb's refusal is never asked again. `--standby` (workbench mode off: the mod's
 quit, the plugin's `session.agent.selected` away from the agent) and `--close` (`chat.thread_mark`) say `<thread>
 standby|close` or `none`. `wb chat thread list` prints the roster, one JSON line each, with
 `live`. An agent's call (`WB_TASK`) is refused, and so is a `--pid` that isn't a process this wb
@@ -8557,8 +8566,12 @@ runs under (`store._lineage`, as a beat's), so no caller registers another's con
 **Live means it can take a message now** (`chat._thread_live`). Claude Code: the thread is `on`
 (no `standby` since), its process runs (pid and start), and so does its `wb events` child.
 OpenCode: its server runs and holds the listener's claim for the session, or its fresh beat marks
-the session `shown` (a TUI on it shows the session now, #1696's window; one a TUI showed once and
-no longer never counts). Another machine's thread can't be judged here and is not live, so a
+the session `shown`: a TUI said it within `SHOWN_NOW_MS` (12.5 s, one say's repeat and slack, never
+before a sleep), and no other session has arrived on a screen since (`ChatLane.onScreen`), so one
+TUI moving from A to B takes A off at once while a second TUI still on A says it again within 10 s;
+the beat is written at once when that set changes (`driver.ts` `SHOWN_CHECK_MS`, 1 s, a wb call
+only on a change). #1696's 30 s window (`showing`) is the claim's alone: by it a session the TUI
+had left read as shown 30 s more, and every session for 30 s after a wake (the review of #1702). Another machine's thread can't be judged here and is not live, so a
 shared state directory never turns two machines' single threads into two.
 `chat.live_threads`, `chat.threads_shown` (two or more live).
 
@@ -8576,8 +8589,9 @@ byte as before threads: `chat.thread`, `wait_state`'s replies and `latest` drop 
 (`chat.unstamped`, a receipt's too), and the tasks and the task sheet leave out `repo` and
 `thread`. The stamps are served only while `threads_shown` (additive fields; the API stays 1).
 The legacy routing is untouched: listener.json's claim, `answersTo`, `HANDOFF_MS`,
-`ELSEWHERE_NOTE` and the prompt's words, pinned by `test_chat_threads.GpuOnly` and the mod's
-`#1702` test. `wb status` says nothing of threads.
+`ELSEWHERE_NOTE` and the prompt's words, pinned by `test_chat_threads.GpuOnly` (golden:
+`tests/fixtures/chat_gpu_only.json`, the replies of the wb before threads to the same exchange)
+and the mod's `#1702` tests (a stamped row's handoff). `wb status` says nothing of threads.
 
 **History that doesn't fall out.** `chat/offsets.json` beside open.json, `{key: [dev, inode], at,
 threads: {<thread>: [byte offsets]}, ids: {<id of a message to the driver>: offset}}`, is a cache
@@ -9400,9 +9414,10 @@ chat thread --session <id> --pid <claudePid> --events <eventsPid> --cwd <dir>`),
 `<session id>|<events pid>`: a /clear's new id says it again (an `alias`), as does a new events
 child. Leaving the mode (the quit commands, the chat off) writes `--standby`. Its reply,
 `<thread> open|alias|attach|same`, sets `mem.thread`, which `--thread` passes on the mod's acks,
-turn ends, notices and own replies (`threadArgs`); an older wb's refusal leaves it empty, and
-nothing is asked again until the key changes. The listener's claim and the delivery below don't
-read it.
+turn ends, notices and own replies (`threadArgs`); an older wb's refusal (`invalid choice`) leaves
+it empty, and nothing is asked again until the key changes; any other failure (a timeout under
+load) keeps the key and is tried again `THREAD_RETRY_MS` (60 s) on. The listener's claim and the
+delivery below don't read it.
 
 **The web chat listener** (`listen`: workbench mode, chat on, an events child). Another session's
 live claim makes this one stand by (`claimStands`, which `settingsTurns` asks too): its pid alive and, with a `start`, still started then (`alive`,
@@ -11039,10 +11054,12 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
   within 2 s.
 - **Threads** (#1702, *Threads*). A root session the user typed in on the Workbench agent, with the
   chat on, registers its thread once (`ChatLane.thread`: `wb chat thread --pid <server>` as the
-  session, `--follows <the session the listener moved from>` for one new to this server: /new);
-  again only after a `standby` (`session.agent.selected` away from the agent: `wb chat thread
-  --standby`); an older wb's refusal (`failed`) is never asked again. The beat marks the sessions
-  a TUI shows now `shown` (`showingHere`, `driver.ts` `beatOf`), which makes the thread live.
+  session, `--follows <the session the listener moved from>` for a /new: one made at that prompt,
+  `time.created` within `FOLLOWS_MS`); again only after a `standby` (`session.agent.selected` away
+  from the agent: `wb chat thread --standby`); an older wb's refusal (`failed`) is never asked
+  again. The beat marks the sessions a TUI shows now `shown` (`showingHere`: `onScreen`, said
+  within `SHOWN_NOW_MS` and none arrived since; `driver.ts` `beatOf`, a beat at once when they
+  change, `SHOWN_CHECK_MS`), which makes the thread live.
 - **Delivery.** Each message `open.json` holds (the user's, or an agent's: `agentOf`), oldest first,
   once `wb chat claim <id> --by <session>` grants it (refused: `RETRY_MS` 60 s later; expired:
   never), goes in as `session.prompt` with `delivery: "steer"` (it enters a running turn at its
@@ -12782,7 +12799,7 @@ OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 `test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, the polling watcher, the launchers);
 `test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd, #1281, #1342, #1343);
 `test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
-`test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread);
+`test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
 `test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, a dropped claim a Claude Code one stands after (#1696), `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
 round-tripping a `coding` change and its settings-changes.jsonl row, probe turned on without `probe` carrying `help`,
@@ -13881,6 +13898,9 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   `chat.went_away`, `chat.back`, the OpenCode plugin's) → `awayNow` (the kernel's, `Kernel.Away`; the mod's is an adapter)
   ↔ `chat.away` (`AWAY_FOR` ↔ the kernel's `awayMs`, the open-task rule),
   AWAY_NOTE, `#away-when`, *The web chat*.
+- **A thread's liveness** (#1702): the plugin's `ChatLane.onScreen` (`SHOWN_NOW_MS`, `arrivedAt`) → `showingHere` → the beat's
+  `shown` (`driver.ts` `beatOf`, `SHOWN_CHECK_MS`; `driver.write_beat` keeps only `true`) ↔ `chat._thread_live`; the mod's
+  `keepThread` (`THREAD_SAID`, `olderWb`) ↔ `cli.chat_thread`'s output and argparse's `invalid choice`.
 - **The web chat on OpenCode** (#1319): an OpenCode listener.json (`tool: "opencode"`, `chat.hold`) → `chat.listener`
   (`_server_listens`, `store.beat_of`), the mod's `claimStands` (its pid and `start`, which it judges as any claim's), `chat.ts`'s
   `poll` (`claim()`); `chat.ts`'s `chatPrompt`, `attachedLines`, `agentOf` ↔ the mod's; `inboxId` ↔ OpenCode's

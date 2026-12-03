@@ -1801,6 +1801,7 @@ const mem = {
   listenerBody: '', // what this session last wrote to chat/listener.json
   thread: '', // this process's conversation as the web chat's thread (`wb chat thread`, #1702): '' none yet, or an older wb
   threadKey: '', // what it last registered ("<session id>|<events pid>"), '' while not in workbench mode
+  threadRetry: 0, // a registration that failed (not an older wb's refusal) is tried again from this time
   waitSaid: null as Waiting | null, // the wait the claim last said (listen): a change wakes the poll (#1355)
   tick: 0, // the apprentice's frame count
   // the opening animation while it plays (#963): its plan once the pane drew it, the frame on
@@ -1909,24 +1910,30 @@ async function noteSession($: any): Promise<void> {
 // attach) or a new `wb events` child, whose life with Claude Code's is what makes the thread
 // able to take a message. The mode going off writes its standby. The listener key is no thread
 // id: the row carries this session's real id. An older wb (no `thread` action) leaves
-// mem.thread empty, and the rows go out unstamped, as before. Never per poll: wb's calls are few.
+// mem.thread empty, and the rows go out unstamped, as before. Never per poll: wb's calls are few,
+// and a call that failed otherwise (a timeout under load) is tried again THREAD_RETRY_MS on, not
+// left until the next /clear (the review of #1702, 2026-12-03).
 const THREAD_SAID = /^((?:claude|opencode):[\w-]+) (?:open|alias|attach|same)$/
+const THREAD_RETRY_MS = 60_000
+const olderWb = (out: string) => /invalid choice: 'thread'/.test(out)
 async function keepThread($: any) {
   if (!mem.eventsPid || !mem.claudePid) return // no child yet, or between two: nothing to say
   const st = await read($, chat)
   const id = st.delegating && webOn(st) ? await $.session.id().catch(() => '') : ''
   const key = id ? `${id}|${mem.eventsPid}` : ''
   if (key === mem.threadKey) return
+  const now = await $.clock.now()
+  if (now < mem.threadRetry) return
   const was = mem.threadKey
+  const r = key
+    ? await runWb($, ['chat', 'thread', '--session', id, '--pid', String(mem.claudePid), '--events', String(mem.eventsPid),
+      ...(mem.cwd ? ['--cwd', mem.cwd] : [])], 15_000)
+    : mem.thread ? await runWb($, ['chat', 'thread', '--standby', '--session', was.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
+      : { ok: true, out: '' }
+  const said = key && r.ok ? THREAD_SAID.exec(r.out.split('\n').pop()?.trim() ?? '') : null
+  if (!r.ok && !olderWb(r.out)) { mem.threadRetry = now + THREAD_RETRY_MS; return } // the key stays: tried again
   mem.threadKey = key
-  if (!key) {
-    if (mem.thread) await runWb($, ['chat', 'thread', '--standby', '--session', was.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
-    return
-  }
-  const r = await runWb($, ['chat', 'thread', '--session', id, '--pid', String(mem.claudePid), '--events', String(mem.eventsPid),
-    ...(mem.cwd ? ['--cwd', mem.cwd] : [])], 15_000)
-  const said = r.ok ? THREAD_SAID.exec(r.out.split('\n').pop()?.trim() ?? '') : null
-  mem.thread = said ? said[1] : ''
+  if (key) mem.thread = said ? said[1] : ''
 }
 // `--thread <id>` for the rows this mod writes (receipts, turn ends, notices, its own replies),
 // once wb has named the thread: none from an older wb, which wouldn't know the flag
