@@ -36,6 +36,55 @@ step's test runs; if it fails, the subagent sees the error and tries again witho
 orchestrator agent. When the test passes, the orchestrator agent reviews the change and reports to
 you. Each step is sized to the model that writes it ([why](ARCHITECTURE.md#why-its-built-this-way)).
 
+## What's new in 2.6.1
+
+[2.6.1](https://github.com/a-schaefers/workbench/releases/tag/v2.6.1), released December 3, 2026,
+takes Workbench well beyond code.
+
+<table>
+<tr>
+<td valign="top" width="44%">
+
+| Work | What the orchestrator agent does |
+|---|---|
+| [Images](ARCHITECTURE.md#images) | Makes them with local generators, or paid ones within a limit you set |
+| [Audio](ARCHITECTURE.md#audio) | Makes and processes speech, sound effects and music |
+| [Video](ARCHITECTURE.md#video) | Makes clips and edits them with FFmpeg |
+| [Creative apps](ARCHITECTURE.md#the-studio) | Works in your apps through their MCP servers and ArtCraft skills |
+| Your preferences | Learns how you work |
+| Your tools | Keeps the apps and tools it uses up to date |
+| Other projects | Prepares fixes for bugs it finds in those tools, to send upstream |
+
+</td>
+<td valign="top">
+
+**The Studio goes far beyond ffmpeg and ImageMagick.** It has deep support for the ArtCraft suite:
+PhotoCraft, VectorCraft, FilmCraft, LightCraft, TextureCraft, MaterialCraft, and SoundCraft. Blender
+with its MCP server. Aseprite for 2D game sprites. Generative work through ComfyUI. Local speech with
+Kokoro and Qwen, sound effects with MOSS, music with ACE-Step, and a lot more. It knows the general
+landscape of tools, can help set them up, keep your stack up to date, and make recommendations for
+your flow.
+
+It is also fully in tune with generative multimedia API providers such as VidLab and Higgsfield, and
+others. These give you **more than 130 models from over twenty makers**, including Seedance, Kling,
+Veo, and Wan for video, Nano Banana Pro and GPT Image for stills, and ElevenLabs for voice.
+
+</td>
+</tr>
+</table>
+
+All of this Studio support begged a question, and we developed a solution. **Should we use local
+tools, API tools, or both? How does it know what you want?** Once a machine has a real creative
+stack, almost any request can be done by several tools. They overlap, work differently, and cost
+differently. A list in the code can't know what's installed on your machine or which tool you'd reach
+for. An orchestrator agent left to guess would choose differently from one session to the next, and
+could spend money you didn't mean to spend.
+
+Workbench **checks what this machine actually has, then decides in a fixed order**: what you say in
+the chat, the project's recipe, your *How you work* page, what it has learned about you, and finally a
+default ladder. It shows how it will choose on the Studio page. As it learns your habits it updates
+*How you work* and tells you each change, so nothing it does is hidden.
+
 ## What you need
 
 - [OpenCode](https://opencode.ai) 2.3 or newer, even if you work in Claude Code, because the
@@ -75,10 +124,9 @@ Open Claude Code in your project, choose the strongest Claude model for the orch
 
 ## Using it
 
-After `/workbench`, you get work done in two places. Talk to the orchestrator agent as you normally
-would; the first time, it asks a few questions to set things up. Or open the web app at
-`http://localhost:8090/#token=…`, linked from the Workbench panel, to chat with the orchestrator
-agent, follow the subagents' tasks, see your stats and change settings.
+After `/workbench`, talk to the orchestrator agent as you normally would; the first time, it asks a
+few questions to set things up. The web app at `http://localhost:8090/#token=…`, linked from the
+Workbench panel, has the same chat beside the subagents' tasks, your stats and settings.
 
 ## Models and cost
 
@@ -89,13 +137,13 @@ aren't measured).
 
 Workbench sorts the subagents' work into large steps, small steps and writing such as docs, and lets
 you give each of these [roles](ARCHITECTURE.md#roles-which-model-a-kind-of-work-goes-to) its own
-model. The GPU is optional. The three most common setups:
+model. The three most common setups:
 
 - **All local:** OpenCode with a strong local thinking model as the orchestrator agent, and local
   models for the subagents. Nothing leaves your machine and nothing is billed per token, but the
   GPU must hold both models at once.
 - **All API:** a premium model as the orchestrator agent, such as Claude Opus in Claude Code, and a
-  low-cost API model for the subagents, under a daily spending cap. No GPU needed.
+  low-cost API model for the subagents. No GPU needed.
 - **Hybrid:** a premium orchestrator agent, your GPU for the small steps and writing, and a low-cost
   API model for the large steps, which can also take the small ones when the GPU is busy.
 
@@ -104,17 +152,15 @@ from your results which local model suits each kind of work. Once a week it chec
 Ollama has the fullest support. Any OpenAI-compatible server [works
 too](ARCHITECTURE.md#running-your-own-server), even one on another machine.
 
-Any provider you have connected in OpenCode with an API key works for the subagents, as does a
-GitHub Copilot sign-in. Their paid API usage counts against one daily [spending
-cap](ARCHITECTURE.md#spend-what-an-api-task-costs) in dollars, across all providers.
+A GitHub Copilot sign-in works for the subagents too. Paid API usage counts against one daily
+[spending cap](ARCHITECTURE.md#spend-what-an-api-task-costs) in dollars, across all providers.
 
 ## Safety and privacy
 
 The subagents never touch your checkout, and their work is merged only after you accept it. Each
 subagent runs in a [sandbox](ARCHITECTURE.md#what-the-agent-knows) that confines its writes to its
 copy of the project and never lets it see your API key. It can run only listed commands, and git
-only to read. The sandbox uses Landlock on Linux and Seatbelt on macOS. Workbench's code enforces
-these limits and the spending cap.
+only to read. The sandbox uses Landlock on Linux and Seatbelt on macOS.
 
 Subagents on your own GPU don't send your code to any provider. A subagent on an API model sends
 what it reads to that model's provider. The orchestrator agent sends what it reads to its own
@@ -141,9 +187,6 @@ model's provider, unless that model is local.
   Its requests never count as your yes: spending, pushing or deleting still waits for you.
 - When a review turns up a lesson, the orchestrator agent records it as a
   [skill](ARCHITECTURE.md#the-skill-library) and gives it to later subagents.
-- The orchestrator agent can also direct local [image](ARCHITECTURE.md#images) and
-  [audio](ARCHITECTURE.md#audio) models to make a project's icons, artwork, voice lines, sound
-  effects and music.
 - To have the orchestrator agent finish the subagents' open tasks itself when you quit, use
   `/workbench-quit-and-hand-back` (in Claude Code, `/workbench-quit-and-hand-back-claude`).
 
