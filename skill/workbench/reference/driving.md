@@ -188,7 +188,7 @@ run it as a backlog. Each task still gets the same review it would by day.
   headless: `claude -p` for Claude Code, `opencode run` for OpenCode, the driver you are unless
   `--driver claude|opencode` says; and, on an API role, money under the day cap). Each fire runs
   you headless on the file's text as batch `<name>-YYYY-MM-DD` (`-2` after it for a second run that day); `wb schedule list` shows each run's tasks, API dollars and
-  your tokens, `wb schedule run <name>` fires one now, `wb schedule rm <name>` removes it. The
+  your tokens, and the command that resumes the newest run's conversation, `wb schedule run <name>` fires one now, `wb schedule rm <name>` removes it. The
   backlog file is what you would be told: the issues or the work, the tests, what may wait.
 
 ## Headless: a scheduled run

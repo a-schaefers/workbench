@@ -1930,9 +1930,31 @@ def _owner_keys() -> dict:
            if (pid := os.environ.get("CLAUDE_PID", "")).isdigit() else {}),
         # or the OpenCode driver session whose tool or shell ran it (#1309): its id, never a pid
         # (shells run in OpenCode's long-lived service), and `driver` saying whose it is
-        **({"session": oc, "driver": store.driver_record(oc)}
+        **({"session": oc, "driver": {**store.driver_record(oc), **_headless_fire()}}
            if not sid and (oc := store.opencode_session()) else {}),
     }
+
+
+# A scheduled fire's OpenCode session (#1699, 2026-12-03): `opencode run --standalone` exits with
+# the fire, its beat with it, and an OpenCode owner was gone only once a beat of its store left
+# the session out (store.driver_server), which a session nobody deletes never is: the morning's
+# OpenCode session in the repo never owned, nor was woken for, the night's tasks, while Claude
+# Code's took a headless Claude fire's by its pid. The fire's own process is the evidence, as
+# Claude Code's is: task.json `driver.headless` records it, and its exit hands the tasks on, for
+# OpenCode sessions only (_scope's `kind`). A session the user resumes (`opencode -s`) keeps its
+# tasks by id; another nearby may take them too, as any gone owner's.
+def _headless_fire() -> dict:
+    """task.json `driver.headless` ({schedule, pid, start}) for a `wb start` a scheduled fire's
+    OpenCode driver runs: WB_SCHEDULE set and that schedule's fire (fire.json's `pid`) among this
+    process's ancestors; else nothing."""
+    name = os.environ.get("WB_SCHEDULE", "")
+    if not schedule.NAME_RE.fullmatch(name):
+        return {}
+    fire = store.read_json(schedule.sched_dir(name) / "fire.json", {})
+    pid = fire.get("pid") if isinstance(fire, dict) else None
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1 or pid not in store._lineage():
+        return {}
+    return {"headless": {"schedule": name, "pid": pid, "start": models._started(pid)}}
 
 
 def cmd_start(a):
@@ -3326,9 +3348,15 @@ def _gone(pid, start=None, machine=None) -> bool:
 def _owner_gone(spec: dict) -> bool:
     """Whether the driver session a task records is gone, so the directory rule may hand it on:
     a Claude Code task's process (`_gone`), an OpenCode task's session by its store's heartbeat
-    (store.driver_state: only `gone`, never `unknown`, #1309)."""
+    (store.driver_state: only `gone`, never `unknown`, #1309), or a scheduled fire's session
+    (`driver.headless`, #1699) once that fire's process has exited: a beat lists every session of
+    its store, the fire's too, so `live` says nothing of one nobody drives (_headless_fire)."""
     if store.driver_of(spec) == "opencode":  # against the store it recorded, never another's
-        return store.driver_state(spec.get("session"), spec.get("driver")) == "gone"
+        d = spec.get("driver")
+        fire = d.get("headless") if isinstance(d, dict) else None
+        if isinstance(fire, dict) and _gone(fire.get("pid"), fire.get("start"), d.get("machine")):
+            return True
+        return store.driver_state(spec.get("session"), d) == "gone"
     return _gone(spec.get("claude_pid"), spec.get("claude_start"), spec.get("claude_machine"))
 
 

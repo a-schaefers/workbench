@@ -1238,7 +1238,12 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   tasks the firing session's; and `store.AGENT_MARKS`, which headless Claude sets again for its own) and sets `WB_SCHEDULE`, under
   which `wb accept --merge` is refused. One runs.jsonl row per fire: its tasks (task.json
   `backlog` = the batch) with their phases, the closed ones' API dollars (`savings.api_totals`),
-  Claude's usage parsed as `wb bench self` parses it (`bench._self_result`, `_self_usage`). Its environment
+  Claude's usage parsed as `wb bench self` parses it (`bench._self_result`, `_self_usage`), and the driver's
+  session (`session`: Claude's result `session_id`, OpenCode's run events' `sessionID`; only an id
+  `store.SESSION_RE` takes, `schedule.session_of`), whose resume command `wb schedule list` prints for the newest
+  fire that has one (`schedule.resume_line`: `cd <repo> && claude --resume <id>` or `opencode -s <id>`; the
+  output in `last.json(l)` is overwritten by the next fire, and the conversation behind a night's tasks could
+  be neither found nor resumed, #1698). Its environment
   drops an OpenCode driver's marks too (`runner.DRIVER_ENV`: `wb schedule run` from its shell handed the fire
   that session's `OPENCODE`, `AGENT` and `AI_AGENT`, 2026-12-02), and its `PWD` is the repo
   (`schedule._fire_env`: OpenCode's project is `$PWD`'s, not the cwd's, and `wb schedule run` from a shell in
@@ -1287,7 +1292,14 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   too), and the wait costs no step, never `workbench_wait`'s hour a step; specs go through
   `workbench_start` (`args` `["--backlog", "<batch>"]`). Its wb calls carry the run's own
   `OPENCODE_SESSION_ID` (the shell tool's), so its tasks and gates are that session's (`store.caller_kind`
-  `opencode`): a gate's yes file is never written, so each fails closed.
+  `opencode`): a gate's yes file is never written, so each fails closed. A beat lists every session of
+  its store, the fire's too, so that session never read `gone` and the morning's OpenCode session in the
+  repo never owned, nor was woken for, the night's tasks (#1699): a `wb start` under `WB_SCHEDULE` whose
+  ancestors include the fire's process (fire.json `pid`, `store._lineage`) records it in task.json
+  `driver.headless` (`cli._headless_fire`), and once that process has exited (`cli._gone`) the task's
+  owner is gone (`cli._owner_gone`), so the directory rule hands it to an OpenCode session there, as
+  Claude Code's takes a headless Claude fire's by its pid. A live interactive owner's tasks have no
+  `headless` and stay its own; `wb adopt` drops the key.
 - **A flow, with no driver** (`wb schedule add <name> --flow <flow> [--param K=V…] [--budget-usd N]`, #1295):
   each fire, under the same lock and after `spend_skip` on the roles its stages and their escalations run on
   (`runs.flow_roles`: every role on API, one the flow never used without its key or at the cap, skipped a GPU-only
@@ -4080,7 +4092,8 @@ plugin can only fail to ask, never open a gate (`store.under_model`, *The gate*)
   exit (the #1309 reviews, 2026-11-25: each read as gone, and another session nearby took its
   tasks, their notices and `wb adopt`; the third, a service restart whose new beat didn't list the
   session yet), as `cli._gone` never says gone while Claude Code's process lives; and only `gone`
-  hands a task on (`store.driver_state`).
+  hands a task on (`store.driver_state`), but for a scheduled fire's task, whose owner is gone once
+  the fire's process has exited (task.json `driver.headless`, `cli._owner_gone`, #1699: *Scheduled runs*).
 - **Scope.** `cli._caller` from an OpenCode driver is the session's root and every session under it
   by the fresh beats (`store.opencode_family`: a task recorded under a subagent's own id before a
   beat named its parent, #1477; an OpenCode session keeps its id, no `claude-sessions/` ledger) and
@@ -4094,7 +4107,8 @@ plugin can only fail to ask, never open a gate (`store.under_model`, *The gate*)
   owner) when an OpenCode session holds one of them (`cli._elsewhere_line`), and the prompt's
   *Yours* calls `/clear` safe only with no task open (`skill.ts`, #1498).
 - **Adoption.** `wb adopt <task>` from an OpenCode driver (`cli._adopt_opencode`) takes a task
-  whose owner is gone, from either driver: an OpenCode session `gone` by its store's heartbeat, a
+  whose owner is gone, from either driver: an OpenCode session `gone` by its store's heartbeat (or a
+  scheduled fire's, its fire's process exited, #1699), a
   Claude Code process gone (`cli._gone`; one with no `claude_pid` is not known gone); a user moving
   a project between the two hands its tasks over with it, and the task records the adopting
   session's server (`store.driver_record`). wb permits `wb adopt --session … --pid` of an OpenCode
@@ -11331,7 +11345,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb bench run` | `--model ID…` (default: every GPU model that can run and takes the case's size), `--case NAME…`, `--skill NAME…`, `--label TEXT`, `--repeat N` (1) | A detached driver, one replay at a time behind real tasks, preempted by one; refused while another run runs; trims runs past `RUNS_KEPT` 20 (`bench.prune_runs`), `bench.sweep`s; skips what the label already passed or failed (an `error` runs again); an API `--model` refused (#1013). |
 | `wb backlog [NAME]` | `--json` | A `--backlog` batch, archived included: per task, then `savings.summary`, then the batch's `api:` line when it has API tasks (`api_summary`, trials in, #1121); `--json` `{backlog, tasks, totals}` (`totals.api`: api_totals), unnamed `[{backlog, tasks, open}]`. Unknown: exit 1. |
 | `wb schedule add <name>` | `--file <backlog.md>` or `--flow <name>` (one of them), `--param K=V…` and `--budget-usd USD` (a flow's: the flow's `budget_usd` without it), `--repo DIR` (.), `--at "<[DAYS] HH:MM, or on Linux an OnCalendar>"` (required), `--max-turns N` (a backlog's; `schedule.TURNS` 300: claude -p's turns, OpenCode's agent steps), `--driver claude\|opencode` (a backlog's; refused with `--flow`; default `schedule.pick_driver`: the caller's driver, else the one on PATH, Claude Code when both, else opencode) | A flow's (#1295): a name of at most `schedule.FLOW_NAME_MAX` 14 (its runs `<name>-YYMMDD[-N]` are run names), a flow of yours or a shipped one (never a repo's), its params checked at HEAD (`runs.parse_params`), a budget (refused without one: 0 for a GPU-only night); a note per `claude` checkpoint stage (the run waits there for a session). A backlog's: a name of at most 34 (`schedule.NAME_RE`: its batch `<name>-YYYY-MM-DD`, `-N` after it for a second fire that day, is a backlog name), a file with text, a git repo, an `--at` `schedule.parse_at` takes; writes `schedules/<name>/schedule.json` and the user's timer (`schedule.install`: systemd `wb-schedule-<name>.timer`/`.service` under `$XDG_CONFIG_HOME/systemd/user`, `daemon-reload`, `enable --now`; macOS `~/Library/LaunchAgents/workbench.schedule.<name>.plist`, `launchctl bootstrap`). Refused, nothing is left (no systemctl or a manager that won't take it: `schedule.NO_SYSTEMD`, with `wb schedule fire <name>` for the user's own cron). Prints `each fire: claude -p …` or `each fire: opencode run (the Workbench agent) …`. Notes: claude (a backlog Claude Code drives, `schedule.needs`) or opencode missing on the unit's PATH, no linger (`schedule.linger_note`), each role on API whose key is only an exported variable (`schedule.env_key_note`: `the <role> role's key is $VAR in your shell, which a fire gets only if your user manager has it …`, #1495), on WSL its idle stop (`schedule.WSL_IDLE`, #1511), on macOS a repo, backlog or wb in a folder its privacy keeps launchd out of (`schedule.privacy_note`, #1539). *Scheduled runs*. |
-| `wb schedule list` | | Each schedule (`when · repo · file · Claude Code\|OpenCode`, a flow's `flow <name>`), `running since …` while a fire holds its lock, and its last runs.jsonl row (`schedule.summary`: outcome, batch, tasks by phase, API dollars, Claude's turns and tokens or `OpenCode N steps, X tokens[, $Y]`), or `never fired yet`. |
+| `wb schedule list` | | Each schedule (`when · repo · file · Claude Code\|OpenCode`, a flow's `flow <name>`), `running since …` while a fire holds its lock, and its last runs.jsonl row (`schedule.summary`: outcome, batch, tasks by phase, API dollars, Claude's turns and tokens or `OpenCode N steps, X tokens[, $Y]`), or `never fired yet`; then `resume its driver: cd <repo> && claude --resume <id>` (or `opencode -s <id>`) for the newest backlog fire whose row has a `session` (`schedule.resume_line`, #1698). |
 | `wb schedule rm <name>` | | Refused while its fire runs; else the timer disabled and its files, `schedules/<name>/` and its lock removed. The tasks it started stay. |
 | `wb schedule run <name>` | | A fire now, detached (`cli.detach`; its output to `schedules/<name>/fire.log`), refused while one runs. |
 | `wb schedule fire <name>` | | The unit's command (`schedule.fire`): skips while the last fire holds its lock, or for money or an exported key its environment lacks (`schedule.spend_skip`, #1495; a flow's, only for the roles it runs on: `runs.flow_roles`, #1621), each a `skipped` row; else the schedule's driver headless on the backlog (`claude -p`, or `opencode run --standalone --agent workbench`) and one row, or a flow's `wb run start` (`schedule._fire_flow`; skipped while its last run's driver lives, the row saying why: `schedule.held_why`). Exit 1 on an error row. *Scheduled runs*. |
@@ -11471,7 +11485,8 @@ $WB_HOME (~/.local/state/workbench)
                                  (<name>-YYYY-MM-DD[-N]: schedule.batch_name; none on a lock skip), outcome ran|error|skipped, why?, end?, exit?, tasks [{task, phase}] (task.json
                                  backlog == batch), api_usd? (savings.api_totals of the closed ones' results rows), claude? (bench._self_usage:
                                  turns, calls, input, cache_write_5m, cache_write_1h, cache_read, output), driver? ("opencode" for OpenCode's
-                                 fire) and opencode? (schedule.opencode_outcome: steps, input, output, cache_read, cache_write, usd?)}; fire.json
+                                 fire) and opencode? (schedule.opencode_outcome: steps, input, output, cache_read, cache_write, usd?), session?
+                                 (the driver's session id: schedule.session_of, #1698)}; fire.json
                                  {pid, started, batch} while a fire runs; last.json (the last claude -p output) or last.jsonl (the last opencode
                                  run's events); fire.log (wb schedule run's, launchd's)
   patches.json                   {source (the clone install), upstream (owner/repo on GitHub, else null)}: patches.note_install, by wb patch init, upstream, send and wb update (not --check) on `local`; the mod's consent gate reads it.
@@ -11735,7 +11750,7 @@ mod's `absolutePath` does the same for `WB_HOME`, `CLAUDE_CONFIG_DIR`, `WB_BIN` 
 
 **task.json** (by `wb start`; `wb next --test` rewrites `test_cmd`, `wb relocate` `repo`, `git_common`, `cwd`):
 `name`, `repo`, `git_common` (the repo's git dir, real path: `gitops.repo_of` finds the repo once `repo` is gone),
-`cwd` (where `wb start` ran), `session` (`CLAUDE_CODE_SESSION_ID`, else an OpenCode driver's `OPENCODE_SESSION_ID`, a subagent's its lead's, `store.opencode_session`; with `cwd`/`repo`, whose task it is), `driver` (an OpenCode driver's task only, #1309: `{tool: "opencode", machine, pid?, start?, store?, seen?, model?, variant?}`, `store.driver_record`: at `wb start` or `wb adopt`, the server `wb` ran under, else one whose heartbeat listed the session, its start as wb read it, its beat's `store`, when the session was last known there (`seen`), the model and variant from that beat; with no beat then, filled in by the first scope check whose fresh beat lists the session, `store.driver_fill`; none on a Claude Code task, whose task.json is as before 2.2: `store.driver_of`; the mod reads `driver.tool` so the kernel's `owns` never adopts another driver's task by directory), `claude_pid` (`CLAUDE_PID`: once gone,
+`cwd` (where `wb start` ran), `session` (`CLAUDE_CODE_SESSION_ID`, else an OpenCode driver's `OPENCODE_SESSION_ID`, a subagent's its lead's, `store.opencode_session`; with `cwd`/`repo`, whose task it is), `driver` (an OpenCode driver's task only, #1309: `{tool: "opencode", machine, pid?, start?, store?, seen?, model?, variant?, headless?}`, `headless` `{schedule, pid, start}` the scheduled fire whose OpenCode session started it (`cli._headless_fire`: its exit makes the owner gone, #1699), `store.driver_record`: at `wb start` or `wb adopt`, the server `wb` ran under, else one whose heartbeat listed the session, its start as wb read it, its beat's `store`, when the session was last known there (`seen`), the model and variant from that beat; with no beat then, filled in by the first scope check whose fresh beat lists the session, `store.driver_fill`; none on a Claude Code task, whose task.json is as before 2.2: `store.driver_of`; the mod reads `driver.tool` so the kernel's `owns` never adopts another driver's task by directory), `claude_pid` (`CLAUDE_PID`: once gone,
 the directory rule adopts the task), `claude_start` (`models._started`, against a recycled pid), `claude_machine` (a process on another
 machine is never gone here, `cli._gone`, nor checked by the mod's `noteClaude`: two machines adopted each other's tasks,
 #922), `base` (full sha), `base_ref`, `base_branch` (where `--merge` lands: `HEAD`'s branch, or `--base` naming a local one; null on a detached HEAD, tag or commit; a run's item takes its run.json's, as the driver passes `--base <sha>`, `cli._start_branch`: one merged into whatever branch was out, #1541),
