@@ -10946,6 +10946,51 @@ fixed, and nothing here adds a lock (no case lost work or gave a wrong result wi
   (the mod's rows, the plugin's `calls.ts`, #1331), so `wb accept` tells either driver's hand from
   its builds.
 
+## What the drivers allow: the threads plan's probes
+
+The threads plan (#1694: a web chat thread per orchestrator conversation, answers from the web,
+headless threads, resume) rests on driver behaviour nobody had measured. #1701 measured it on
+2026-12-03, Claude Code 2.1.332 and OpenCode 2.4.1, in scratch directories and a private
+`opencode serve` (never the user's own service). Each later release cites the probe it depends on.
+
+- **E1, a Claude Code dialog and a waiting `PermissionRequest` hook race** (run twice, independently,
+  and once with a plugin's `hooks.json` hook): the terminal dialog is drawn about 0.2–1.5 s after the
+  hook starts, while it still runs. A terminal answer wins at once (the command ran 35–40 ms after
+  the key); the hook is not cancelled, runs to its end, and its late output is ignored. A hook that
+  returns `allow` while the dialog is up closes it and runs the command within about 80 ms, marked
+  "Allowed by PermissionRequest hook". So the web can answer an interactive session's prompts with
+  the terminal still live, first answer wins (#1712); a waiting hook must notice a terminal answer
+  itself and clean up, since nothing cancels it.
+- **E2, headless to terminal**: `claude -p --session-id <uuid>` runs in an untrusted directory with
+  no trust wall; `claude --resume <uuid>` in the TUI shows the headless turns, and
+  `CLAUDE_CODE_SESSION_ID` then equals the uuid. The TUI resume in a directory never trusted stops
+  first at Claude Code's trust dialog ("No, exit" preselected).
+- **E3, `claude agents --json`** lists a running `-p` process as `kind: interactive`, `status: busy`,
+  indistinguishable from a TUI (only `~/.claude/sessions/<pid>.json`'s `entrypoint: sdk-cli` tells
+  them apart), and drops it on exit with no record. Headless liveness is wb's own child pid.
+- **E4, `--permission-prompt-tool`**: a stdio MCP tool that waits 30, 150 and 330 s for the answer
+  completes each time (the defaults: `MCP_TOOL_TIMEOUT` about 28 h, a 30-minute stdio idle timeout,
+  so a longer wait sends MCP progress notifications). A timed-out call fails the gated tool, not the
+  run. `AskUserQuestion` in `-p` goes through the tool too, answered by `allow` with
+  `updatedInput.answers` (`{<question>: <option label>}`); a bare `allow` reads as unanswered.
+- **E5, OpenCode asks answered from another client**: a reply over the API (`…/permission/<id>/reply`)
+  closes the TUI's dialog; `reject` rejects every other pending ask of that session, and only that
+  session; a reply under the wrong session's path is a 404. An ask made before a TUI attached is
+  drawn when it attaches. An ask created through the API needs an `ask` rule: a fresh session's
+  defaults allow everything.
+- **E6, an ask with no client attached** waits (3 min 47 s observed, no timeout), but pending asks
+  live in the server's memory: a service restart drops them with no event, so a mirror treats a
+  restart as "ask gone".
+- **E7, which session a TUI shows** is known only to the TUI part (`router.current()`); the server
+  emits no event for it and an RPC carries no client identity. Shown-now is therefore the TUI's
+  repeated report and its age (*Shown now*, #1696).
+- **E8**: a turn sent over the API (`session.prompt`) renders live, streaming, in a TUI showing that
+  session.
+- **E9, the Claude Code mods API**: `$.session.messages()` exists (`{after}` and `{last}` reads), but
+  there is no `session.state` event; `turn.complete` (main loop, `!e.agentId`) carries the turn's
+  final text as `e.answer`. A turn's mirror (#1706) is that answer, with `messages({after})` to catch
+  up after a reload. In a `-p` run `session.end` hooks and `$.clock` timers don't outlive the process.
+
 ## Waiting without polling
 
 `workbench/watch.py`. Anything that waits for a file or a process sleeps in the kernel.
