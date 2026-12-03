@@ -4,6 +4,7 @@ and the outbox a post waits in, never a dialog mid-work."""
 import contextlib
 import io
 import json
+import shutil
 import os
 import re
 import subprocess
@@ -718,6 +719,36 @@ class ToolUpdates(Base):
         toolupdates.cache_path().write_text(json.dumps(doc))
         self.outdated()
         self.assertEqual(len(self.asked), 2)                           # a day later: asked again
+
+    def test_the_live_trials_servers_read_as_their_packages_a_rebuilt_flatpak_says_so_and_workbench_is_left_out(self):
+        # the live trial of 2026-12-03 on the owner's machine: a uvx line with uv's own valued
+        # options read `first-index` as the package; a server unpacked into a folder (node
+        # <dir>/dist/index.js, a package.json, no checkout) read "installed by hand"; a Flatpak
+        # rebuilt at the same version said "0.3.0 → 0.3.0"; workbench's own clone was a tool
+        uvx = ["uvx", "--isolated", "--index-strategy", "first-index", "--keyring-provider", "disabled",
+               "--exclude-newer", "2026-11-16T18:00:00Z", "--link-mode", "copy", "--a-later-uv-option", "x",
+               "--from", "godot-ai==4.4.2",
+               "godot-ai", "attach", "--port", "8000"]
+        self.assertEqual(toolupdates.classify(uvx), {"kind": "pypi", "pkg": "godot-ai", "installed": "4.4.2"})
+        tmp = Path(self.tmp.name)
+        pkg = tmp / "servers" / "tiled-mcp"
+        (pkg / "dist").mkdir(parents=True)
+        (pkg / "dist" / "index.js").write_text("")
+        (pkg / "package.json").write_text(json.dumps({"name": "tiled-mcp", "version": "0.1.0"}))
+        node = shutil.which("node") or shutil.which("python3")
+        got = toolupdates.classify([node, str(pkg / "dist" / "index.js")])
+        if os.path.basename(node).startswith("node"):
+            self.assertEqual((got["kind"], got["pkg"], got["installed"]), ("npm", "tiled-mcp", "0.1.0"))
+        (pkg / "package.json").write_text(json.dumps({"name": "x", "version": "1.0.0", "private": True}))
+        self.assertEqual(toolupdates.classify([node, str(pkg / "dist" / "index.js")])["kind"], "other")
+        it = {"name": "AniCraft", "what": "app", "kind": "flatpak", "id": "ai.x.anicraft", "installed": "0.3.0"}
+        self.assertEqual(toolupdates.judge(it, {"updates": {"ai.x.anicraft": "0.3.0"}}, None, time.time()),
+                         {"state": "update", "to": "0.3.0 (a new build)"})
+        self.assertEqual(toolupdates.judge(it, {"updates": {}}, None, time.time()), {"state": "ok"})
+        skills = self.claude / "skills"
+        (skills / "workbench").symlink_to(toolupdates.OWN / "skill" / "workbench")
+        self.assertNotIn(toolupdates.OWN.name, [i["name"] for i in toolupdates.inventory(self.project)
+                                               if i["kind"] == "git"])
 
     def test_an_unpinned_uvx_server_is_offered_a_pin_from_pypi(self):
         Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps({"mcp": {"servers": {

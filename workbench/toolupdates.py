@@ -59,6 +59,7 @@ SHOWN = 8                # names on the up-to-date and no-source lines, then "+N
 NPM = "https://registry.npmjs.org/"
 PYPI = "https://pypi.org/pypi/"
 CRATES = "https://crates.io/api/v1/crates/"
+OWN = Path(__file__).resolve().parents[1]  # the clone wb runs from: `wb update` updates it, never this
 INTERPRETERS = {"node", "nodejs", "python", "bun", "deno", "uv", "ruby", "java"}
 NOT_DRIVER = ("the driver's own shell runs this: an agent's lane and the web server's children aren't "
               "the environment its tools run in")
@@ -176,6 +177,29 @@ def _py_spec(spec: str) -> tuple[str, str | None]:
     return m.group(1), m.group(2) if m.group(2) and re.match(r"\d", m.group(2)) else None
 
 
+UV_VALUED = {"--from", "--with", "--with-editable", "--with-requirements", "-w", "--python", "-p", "--index",
+             "--index-url", "-i", "--default-index", "--extra-index-url", "--find-links", "-f", "--index-strategy",
+             "--keyring-provider", "--exclude-newer", "--exclude-newer-package", "--link-mode", "--spec",
+             "--constraint", "-c", "--constraints", "--override", "--overrides", "--build-constraint", "-b",
+             "--directory", "--project", "--config-file", "--cache-dir", "--color", "--resolution",
+             "--prerelease", "--refresh-package", "--reinstall-package", "--upgrade-package", "-P",
+             "--no-binary-package", "--no-build-package", "--config-setting", "-C", "--env-file",
+             "--python-platform", "--torch-backend", "--allow-insecure-host", "--fork-strategy",
+             "--python-preference", "--index-url-strategy"}
+
+
+def _flag_value(args: list[str], flag: str) -> str | None:
+    """``flag``'s value anywhere in ``args`` (`--from x` or `--from=x`), before a `--`."""
+    for i, x in enumerate(args):
+        if x == "--":
+            return None
+        if x == flag and i + 1 < len(args):
+            return args[i + 1]
+        if x.startswith(flag + "="):
+            return x.partition("=")[2]
+    return None
+
+
 def _after_flags(args: list[str], takes: set[str], named: set[str]) -> tuple[str | None, dict]:
     """The first argument that isn't a flag, and the values of the flags in ``named``."""
     vals: dict[str, str] = {}
@@ -195,6 +219,26 @@ def _after_flags(args: list[str], takes: set[str], named: set[str]) -> tuple[str
             continue
         return x, vals
     return None, vals
+
+
+def _npm_folder(p: Path, home: Path) -> dict | None:
+    """The npm package a script sits in (its nearest package.json with a name and a version, below
+    the home), for a server unpacked by hand (`node <dir>/dist/index.js`, the live trial of
+    2026-12-03: tiled-mcp read as "installed by hand")."""
+    for d in [p, *p.parents][:6]:
+        if d in (home, Path("/")) or d == d.parent:
+            return None
+        f = d / "package.json"
+        if f.is_file():
+            try:
+                meta = json.loads(f.read_text())
+            except (OSError, ValueError):
+                return None
+            name, ver = meta.get("name"), meta.get("version")
+            if isinstance(name, str) and isinstance(ver, str) and not meta.get("private"):
+                return {"kind": "npm", "pkg": name, "installed": ver, "dir": str(d)}
+            return None
+    return None
 
 
 def _venv_tool(exe: Path) -> dict | None:
@@ -255,9 +299,10 @@ def classify(argv: list[str], own: Path | None = None) -> dict:
     if exe == "pipx" and rest[:1] == ["run"]:
         exe, rest = "uvx", rest[1:]
     if exe == "uvx":
-        first, vals = _after_flags(rest, {"--from", "--with", "--python", "-p", "--index", "--index-url", "--spec",
-                                          "--extra-index-url", "-w"}, {"--from", "--spec"})
-        spec = vals.get("--from") or vals.get("--spec") or first
+        # uv's options that take a value: an unknown one read its value as the package (a real
+        # godot-ai entry's `--index-strategy first-index`, the live trial of 2026-12-03)
+        first, vals = _after_flags(rest, UV_VALUED, {"--from", "--spec"})
+        spec = vals.get("--from") or vals.get("--spec") or _flag_value(rest, "--from") or first
         if not spec or re.match(r"[./~]|[\w+-]+:", spec):
             return {"kind": "other", "why": "uvx from a path or URL: the driver reads where it points"}
         pkg, ver = _py_spec(spec)
@@ -287,6 +332,9 @@ def classify(argv: list[str], own: Path | None = None) -> dict:
             return {"kind": "git", "dir": str(top)}
     for p in exes:
         if got := _venv_tool(p) or _cargo_tool(p):
+            return got
+    for p in cands[len(exes):]:  # an interpreter's script in an unpacked npm package, no checkout
+        if got := _npm_folder(p, home):
             return got
     if found:
         return {"kind": "other", "why": f"installed by the system or by hand ({_shown(exes[-1])})"}
@@ -403,13 +451,15 @@ def inventory(cwd: Path | None = None) -> list[dict]:
         if srcs:
             add(f"derived:{real}", {"name": name, "what": "skill", "kind": "derived", "dir": str(real),
                                     "sources": [list(s) for s in srcs]})
+        if top and top == OWN:
+            continue  # workbench itself: wb update and its weekly toast keep it (the live trial, 2026-12-03)
         if top:
             add(f"git:{top}", {"name": top.name, "what": "clone", "kind": "git", "dir": str(top), "drivers": []},
                 also=name)
         elif not srcs:
             add(f"copy:{name}", {"name": name, "what": "skill", "kind": "copy"})
     for d, rec in upstream.tracked().items():
-        if os.path.isdir(d):
+        if os.path.isdir(d) and Path(os.path.realpath(d)) != OWN:
             add(f"git:{d}", {"name": Path(d).name, "what": "clone", "kind": "git", "dir": d, "drivers": [],
                              "repo": rec.get("repo")})
     for s in _seeds():
@@ -732,6 +782,8 @@ def judge(it: dict, ans: dict | None, why: str | None, now: float) -> dict:
         return _seed_line(it, ans)
     if k == "flatpak":
         to = (ans.get("updates") or {}).get(it["id"])
+        if to and to == it.get("installed"):  # the same version, rebuilt: "0.3.0 → 0.3.0" read as nothing
+            to = f"{to} (a new build)"
         return {"state": "update", "to": to} if to else {"state": "ok"}
     return _pick(it.get("installed"), ans.get("releases") or [], now)
 
@@ -915,7 +967,7 @@ def report(doc: dict) -> list[str]:
         out.append(f"  {r['line']}")
 
     def names(state):
-        got = [r["name"] for r in doc["items"] if r["state"] == state]
+        got = list(dict.fromkeys(r["name"] for r in doc["items"] if r["state"] == state))  # both drivers' once
         return ", ".join(got[:SHOWN]) + (f", +{len(got) - SHOWN} more" if len(got) > SHOWN else "")
     if c["ok"]:
         out.append(f"  up to date: {names('ok')}")

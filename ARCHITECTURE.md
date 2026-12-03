@@ -6863,7 +6863,9 @@ ladder (`story.py` `studio.precedence`).
   - **Pairing**: a server, how-to or named command joins an item's row when one name's tokens are all among
     the other's (`studio.tokens`: lowercase, split on anything not a letter or digit, without `STOP`: ai,
     mcp, server, app, studio, tool, pro, lite, cli, skill), an exact match first: `krita-mcp` joins Krita,
-    `godot` Godot Engine, `sound-design` nothing (its own row in `other`). A guessed pairing would be a
+    `godot` Godot Engine, `sound-design` nothing (its own row in `other`). A name made only of kind words
+    (`KIND_WORDS`: sfx, sound, image, video, 3d, sprite …) pairs only exactly: the owner's `sfx` server once read as
+    the moss-sfx generator, connected (the live trial, 2026-12-03). A guessed pairing would be a
     false fact, so never on a part of a word. Each item's `how` is sorted most direct first (`HOW_RANK`:
     connected, command, howto, generator, app), and so are a group's rows.
   - **`sees_images`**: Claude Code's driver true; an OpenCode driver's by its heartbeat's model
@@ -12284,16 +12286,20 @@ line and the weekly check are the two times it runs.
   in `$WB_SKILLS`'s log, skills.add's trailer or one in a `wb skill patch` message, its subject too; a later `wb upstream
   record <skill> --to <sha>` moves it, so a seed followed is said changed no longer: a seed), and the Flatpak apps among the last look's apps (`flatpak list --app`, by name).
 - **Its install kind** comes from what is on disk (`toolupdates.classify`): `npx`/`bunx`/`pnpm dlx`/`npm exec` →
-  `npm` (`pkg@x.y.z` pinned, else it floats); `uvx`/`uv tool run`/`pipx run` (`--from`, `--spec`) → `pypi`
-  (`pkg==x`, `pkg@x`); the command's own file in a git checkout, its link before it resolves (a venv's python), or an
+  `npm` (`pkg@x.y.z` pinned, else it floats); `uvx`/`uv tool run`/`pipx run` (`--from` anywhere before `--`, `--spec`; uv's valued options
+  in `UV_VALUED`) → `pypi` (`pkg==x`, `pkg@x`); the command's own file in a git checkout, its link before it resolves (a venv's python), or an
   interpreter's script or project folder (`INTERPRETERS`: node, python, bun, deno, uv, ruby, java; another command's
   path arguments are its data) → `git` (the checkout; never the home directory's own repo, never the user's project);
-  a command in a Python tool's venv (uv tool, pipx: its `pyvenv.cfg`, the package's dist-info) → `pypi` with that
+  an interpreter's script in an unpacked npm package (its nearest `package.json` with a name and version, not
+  `private`, below the home: `_npm_folder`) → `npm` with that version; a command in a Python tool's venv (uv tool, pipx: its `pyvenv.cfg`, the package's dist-info) → `pypi` with that
   version; a binary in cargo's bin (`.crates2.json`, a registry source) → `crates`; a container, a path or URL to npx
   or uvx, anything else → `other`, not checked, with why; a `url` server → hosted. A skill linked or cloned into a
   checkout is that checkout's (`git`, its skills in `also`), unless the checkout holds the skills folder itself (the
   user's dotfiles); a copy whose installer's `.installed-by-*` marker names a checkout is that one's; a skill with
-  `upstream:` lines is `derived`; the rest are copies with no upstream known. One package two drivers run is one item.
+  `upstream:` lines is `derived`; the rest are copies with no upstream known. One package two drivers run is one item, and a name
+  shows once in the summary lines. Workbench's own clone (`OWN`) is never an item: `wb update` and its weekly toast keep
+  it. A Flatpak listed at its installed version is a new build (`0.3.0 → 0.3.0 (a new build)`). (The live trial on
+  the owner's machine, 2026-12-03, found each of these.)
 - **The indexes**, each asked once a run, eight at a time on daemon threads (`_run_all`: one still asking at the
   budget is left behind and never holds the exit), `BUDGET` 20 s for all (`CALL_SECS` 8 s a request): npm's
   registry document (`registry.npmjs.org/<pkg>`: every version's date), PyPI's JSON (`pypi.org/pypi/<pkg>/json`,

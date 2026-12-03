@@ -444,10 +444,24 @@ def tokens(name: str) -> frozenset[str]:
     return frozenset(t for t in re.split(r"[^a-z0-9]+", name.lower()) if t and t not in STOP)
 
 
+# Words that name a kind of thing, not a tool: a name made only of them pairs only exactly. The
+# owner's `sfx` server (a jsfxr wrapper) read as Workbench's moss-sfx generator, connected (the
+# live trial, 2026-12-03)
+KIND_WORDS = frozenset({"sfx", "sound", "sounds", "audio", "music", "voice", "speech", "tts", "image", "images",
+                        "picture", "pictures", "photo", "video", "videos", "3d", "2d", "art", "sprite", "sprites",
+                        "texture", "textures", "model", "models", "pixel", "paint", "draw", "game", "level", "map"})
+
+
 def pairs(a: frozenset, b: frozenset) -> bool:
     """Whether two names are one tool's: one's tokens all among the other's (`krita-mcp` and
-    Krita; `godot` and Godot Engine), never a guess on a part of a word."""
-    return bool(a) and bool(b) and (a <= b or b <= a)
+    Krita; `godot` and Godot Engine), never a guess on a part of a word, and never on kind words
+    alone (`sfx` and moss-sfx: KIND_WORDS)."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    small = a if a <= b else b if b <= a else None
+    return small is not None and bool(small - KIND_WORDS)
 
 
 def _page_names(page_text: str, name: str, extra: tuple[str, ...] = ()) -> bool:
