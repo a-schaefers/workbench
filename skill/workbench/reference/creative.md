@@ -274,6 +274,8 @@ together:
   every platform (macOS and Windows too, and apps the lite set lacks), 45–60 KB each. For
   knowing: when the lite plan words don't cover a job, read the app's full skill to find the
   right command, then run it as a raw `step` line through the lite tool, checked the same way.
+  A raw step that would write a file (an export, a save as, a path param) is refused: save and
+  export through the plan's own words; a file a raw step reads is kept safe as an input.
   Too big for the agents' library and for a small model's context.
 
 **Offer, never install unasked:** one line on what it would take (the lite repo's `install.sh`
