@@ -400,7 +400,8 @@ def stored_key(task: store.Task) -> dict:
 # of the usable input. OpenCode's default, 51,200 bytes, is about 13-14K tokens, a third of a 40K
 # window from one result; the outlines, extracts and greps that stayed in context filled the
 # window in the A/B (2026-11-21, #857). Measured on OpenCode 2.3.2 (RealOpenCode): it bounds the
-# shell's output (the last lines kept, "[showing lines A-B of N; full output saved to <file>]"),
+# shell's output (the last lines kept, "[showing lines A-B of N; full output saved to <file>]";
+# from 2.4.4 the start and the end, "[lines A-B of N cut (K KB); full output saved to <file>]"),
 # not the built-in `read`, which keeps its own 2,000 lines or 50 KB ("[Output truncated. Continue
 # reading with offset: N]"): the probe note says so instead.
 OUTPUT_CAP_SHARE = 0.1

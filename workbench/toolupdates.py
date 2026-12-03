@@ -164,6 +164,35 @@ def _git_top(p: Path) -> Path | None:
     return Path(os.path.realpath(top)) if top else None
 
 
+def _holds(top: Path, p: Path, exe: bool) -> bool:
+    """Whether the checkout `top` holds `p` as its own code. A path the checkout ignores is a tool
+    manager's install when that manager is itself a git clone: Homebrew's prefix on Apple Silicon
+    (/opt/homebrew/Cellar/node/…), nvm's versions/, pyenv's and asdf's installs. The nightly of
+    2026-12-03 on macOS read `node` as a checkout of /opt/homebrew, and every server it ran was
+    offered Homebrew's commits. Ignored paths stay the checkout's own only as its virtualenv (the
+    command itself, a .venv's python) or its build output (a script it runs, dist/index.js), never
+    under node_modules or site-packages."""
+    from . import patches
+    real = Path(os.path.realpath(p))
+    rel = os.path.relpath(p, top)
+    if rel.startswith(".."):
+        rel = os.path.relpath(real, top)
+    if rel.startswith("..") or rel == ".":
+        return True
+    try:
+        ignored = patches._git(top, "check-ignore", "-q", "--", rel, check=False, timeout=10).returncode == 0
+    except Exception:  # noqa: BLE001 — a git that can't answer keeps the old reading
+        return True
+    if not ignored:
+        return True
+    parts = Path(rel).parts
+    if "node_modules" in parts or "site-packages" in parts:
+        return False
+    if exe:
+        return any((top.joinpath(*parts[:i]) / "pyvenv.cfg").is_file() for i in range(1, len(parts)))
+    return True
+
+
 def _under(p: Path, top: Path) -> bool:
     return p == top or top in p.parents
 
@@ -328,11 +357,11 @@ def classify(argv: list[str], own: Path | None = None) -> dict:
             if "/" in v or v.startswith("~"):
                 cands.append(Path(os.path.realpath(os.path.expanduser(v))))
     home = Path(os.path.realpath(Path.home()))
-    for p in cands:
+    for i, p in enumerate(cands):
         if not p.exists():
             continue
         top = _git_top(p)
-        if top and top not in (home, Path("/")):
+        if top and top not in (home, Path("/")) and _holds(top, p, exe=i < len(exes)):
             if own and _under(p, own):
                 return {"kind": "other", "why": "this project's own code"}
             return {"kind": "git", "dir": str(top)}
