@@ -816,6 +816,7 @@ github.com/a-schaefers/artcraft-skills-lite and github.com/midasmatterhorn/artcr
   offer the PR to the skill's own repo. Bump a file's `upstream:` sha only once every change in
   that diff bearing on the file is followed, not just this job's part (a bump marks the whole path
   followed); else leave it and say what's still pending.
+- **Keeping them up to date**: when `wb studio` says `Tools: …`, and in the weekly check, run `wb upstream outdated` and follow `reference/patching.md`, *Keeping them up to date*.
 
 A send goes only through `wb upstream post pr --dir <clone> …` or
 `wb upstream post issue --repo <owner/name> …` (without `--repo` an issue goes to workbench's

@@ -195,6 +195,7 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
           "splash": "Opening animation", "probe": "Agent code navigation",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
+          "tool-updates": "Keep tools up to date",
           # the studio's two settings (studio.py): the user's page and the paid limit
           "studio.page": "How you work", "studio.limit": "Ask before paid media over"}
 ROLE_LABELS = {"role": "{}", "gpu": "{} GPU model", "api": "{} API model", "think": "{} thinking",
@@ -780,6 +781,10 @@ def _build() -> dict:
     out.append(_choice("upstream", "shared", LABELS["upstream"], upstream.STOPS, upstream.mode()))
     if waiting := upstream.items():
         out.append(_outbox_row(waiting))
+    # Keep tools up to date (toolupdates.py; the owner, 2026-12-02: "keeping them up to date
+    # automatically as part our basic systems"): studio.json's, through `wb studio updates`
+    from . import studio
+    out.append(_choice("tool-updates", "shared", LABELS["tool-updates"], _updates_stops(who), studio.updates_mode()))
 
     # gpu
     if r is None:
@@ -858,6 +863,13 @@ def _build() -> dict:
     # a role of the user's own (#1625): its card after the built-ins', before Agents and roles
     out.sort(key=lambda x: order.get(x["group"], len(routes.ROLES) - 0.5))  # stable: each group's rows keep their order
     return {"at": time.monotonic(), "rows": out, "routes": r, "models": m}
+
+
+def _updates_stops(who: str) -> list:
+    return [("auto", "Automatically (default)", f"{who} updates the tools it uses (connections, skills, add-ons) and "
+             "tells you in one line; say undo to go back. A release under a week old, or one with a red flag, waits."),
+            ("ask", "Tell me first", f"{who} lists what's due once and updates on your yes."),
+            ("off", "Off", f"{who} only tells you what's due.")]
 
 
 def setup_rows() -> list[dict]:
@@ -1137,6 +1149,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["optimize", "start"]
     if key == "upstream":
         return ["upstream", "mode", value]
+    if key == "tool-updates":
+        return ["studio", "updates", value]
     if key == "outbox":
         return ["upstream", "send" if value == "send" else "drop"]
     if key == "driver":
@@ -1383,6 +1397,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
             return STUDIO_PAGE, "edit"
         if len(s) == 3 and s[:2] == ["studio", "limit"] and not s[2].startswith("-"):
             return STUDIO_LIMIT, s[2]
+        if len(s) == 3 and s[:2] == ["studio", "updates"] and not s[2].startswith("-"):
+            return "tool-updates", s[2]
         return None
     if a[:2] == ["route", "add"] and len(a) > 2 and "--dry-run" not in a and "--json" not in a:
         return "add-role", a[2]  # Add a role's form (#1625): its flags are its fields
@@ -1449,9 +1465,10 @@ def current(key: str):
     each write); None for none, an action, or a file that can't be read."""
     head, _, rest = key.partition("-")
     try:
-        if key in (STUDIO_PAGE, STUDIO_LIMIT):
+        if key in (STUDIO_PAGE, STUDIO_LIMIT, "tool-updates"):
             from . import studio
-            return studio.page_facts() if key == STUDIO_PAGE else studio.limit()
+            return studio.page_facts() if key == STUDIO_PAGE else studio.limit() if key == STUDIO_LIMIT \
+                else studio.updates_mode()
         if key == "add-role":  # the user's own roles as they stand (#1625): an add moves it
             # the user's own (a deep workflow's with a model of its own isn't one, #1652)
             return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
