@@ -11323,7 +11323,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb upstream untrack DIR` | | The user's own terminal only (`caller_kind() == "terminal"`; else `not untracked: only the user untracks a clone, …`, `upstream.ONLY_USER_UNTRACK`); a clone gone from disk by its path. `untracked <repo> in <dir>`; one not tracked refused. |
 | `wb upstream drift PATH…` | | *Upstream drift*. Each PATH a skill's folder (every file under it but dot-directories, `node_modules`, `__pycache__`; at most `DRIFT_FILES` 2,000), a SKILL.md or any file. Each distinct declared source (`upstream.declared`) checked once, whatever the number of files: `<file>[ (+N more)]: <repo> <path>: up to date since <sha7>`, `N[+] commit(s) since <sha7> (newest <date>: <subject>); diff: gh api repos/<repo>/compare/<sha12>...<head12> (or git diff <sha12> <head12> -- <path> in a clone)`, or `not checked (<why>)` (`not on GitHub`, `offline: …`, `GitHub's rate limit`, `GitHub: not found`, `out of time: 5 s for every check`); each `app:` line as `<file>: app <name version> (compare with the installed app's own version)`; a PATH declaring nothing, `<path>: declares no upstream: line`. Exit 0 whatever the network did; only no PATH or a missing one is an error. |
 | `wb upstream outdated` | `--json` (`{mode, at, items: [{name, what, kind, key, drivers?, also?, state, to?, installed?, why?, says?, line}], counts}`), `--fresh` (every index asked again, past the day's cache) | *Keeping tools up to date*. The driver's shell only (`studio.may_write_found`; else `the driver's own shell runs this: …`, exit 1). What `wb studio` finds (both drivers' servers, `studio.howto_dirs`), the tracked clones, the library's `Source:` seeds and the Flatpak apps the last look found, each its install kind (`toolupdates.inventory`, `classify`); each index asked once (`BUDGET` 20 s for all, `CALL_SECS` 8 s a call), its answer cached a day in tool-updates.json. Prints `Tools (keep up to date: <mode>): N updates[, N upstream changed (to read), N waiting, N held, N not checked]`, then a line each: `<name> (<what>, <kind>, <drivers>): <installed> → <to>[ (<newer> waits until <date>)]` (`unpinned → <to>, pin it`; a checkout's `<sha7> → <sha7> (N commits; M newer wait until <date>)[ (local: N held, N landed)]`), `…, waiting: …`, `held: <why> (<version>)`, a derived skill's or seed's `<repo> <path>: N since <sha7> (re-apply by hand …)`, `not checked (<why>)`; then `up to date: …`, `hosted, nothing to update here: …`, `no upstream known (copies): …` (8 names, `+N more`). Exit 0 whatever the network did. |
-| `wb upstream record <name>` | `--from VERSION`, `--to VERSION`, `--how COMMAND` (all needed; one line) | The driver's shell only. Appends `{id, name, from, to, how, at, by}` to tool-updates.jsonl (`toolupdates.record`), ends a hold on `<name>` and drops its cached index answer: `recorded <id>: <name> <from> → <to> (undo: wb upstream revert <id>)`. |
+| `wb upstream record <name>` | `--from VERSION`, `--to VERSION`, `--how COMMAND` (all needed; one line) | The driver's shell only. Appends `{id, name, from, to, how, at, by}` to tool-updates.jsonl (`toolupdates.record`), ends a hold on `<name>` and drops its cached index answer (a library skill's record `--to <sha>` moves its seed, `_followed`): `recorded <id>: <name> <from> → <to> (undo: wb upstream revert <id>)`. |
 | `wb upstream revert [<id>]` | `--run`, `--why TEXT` | No id: the 10 newest ledger rows, `<id>  <date> <name> <from> → <to>[ (undone)]`. An id: `undo <id> (<name> <to> → <from>: <how>)`, printed only. `--run` (the driver's shell only): runs `how` through the shell from the home directory (10 minutes at most), then appends `{id, name, from, to, reverts, at, by}` and holds `<to>` (`--why`, else `undone`): `undone <id> as <new id>: …`; a failure exit 1 with its last 3 lines scrubbed; one undone already refused. |
 | `wb upstream hold <name> <version>` | `--why TEXT` (needed) | The driver's shell only. tool-updates.json's `held.<name>` (`toolupdates.hold`): outdated says `held: <why> (<version>)` while that release is the one offered; a newer one is read afresh. `held <name> <version>: <why>`. |
 | `wb upstream pin <name>` | `--from WORD`, `--to WORD` | The driver's shell only. In OpenCode's server `<name>` (2.x `mcp.servers`, else 1.x `mcp`), the one `command` word equal to `--from` made `--to`, through `models.own_config` (its refusals: comments, two layered files; none or two such words refused, nothing written): `pinned <name> (OpenCode): <from> → <to> in <file>; its undo: wb upstream pin <name> --from <to> --to <from>`. Claude Code's entries change by `claude mcp` (the skill). |
@@ -12243,8 +12243,9 @@ line and the weekly check are the two times it runs.
 - **What is checked** (`toolupdates.inventory`) is what `wb studio` already finds, read through its own finders, never a
   second parser: both drivers' connected servers (`studio.claude_servers`, `studio.opencode_servers`; their `command`
   and `args`, or a `url`: never `env` or `headers` but by `health`), the skills (`studio.howto_dirs`), plus the clones
-  `wb upstream track` recorded, the library's skills imported from outside (the newest `Source: <url>@<commit>` trailer
-  of each in `$WB_SKILLS`'s log: a seed), and the Flatpak apps among the last look's apps (`flatpak list --app`, by name).
+  `wb upstream track` recorded, the library's skills imported from outside (the newest `Source: <url>@<commit>` of each
+  in `$WB_SKILLS`'s log, skills.add's trailer or one in a `wb skill patch` message, its subject too; a later `wb upstream
+  record <skill> --to <sha>` moves it, so a seed followed is said changed no longer: a seed), and the Flatpak apps among the last look's apps (`flatpak list --app`, by name).
 - **Its install kind** comes from what is on disk (`toolupdates.classify`): `npx`/`bunx`/`pnpm dlx`/`npm exec` →
   `npm` (`pkg@x.y.z` pinned, else it floats); `uvx`/`uv tool run`/`pipx run` (`--from`, `--spec`) → `pypi`
   (`pkg==x`, `pkg@x`); the command's own file in a git checkout, its link before it resolves (a venv's python), or an
@@ -12256,12 +12257,14 @@ line and the weekly check are the two times it runs.
   checkout is that checkout's (`git`, its skills in `also`), unless the checkout holds the skills folder itself (the
   user's dotfiles); a copy whose installer's `.installed-by-*` marker names a checkout is that one's; a skill with
   `upstream:` lines is `derived`; the rest are copies with no upstream known. One package two drivers run is one item.
-- **The indexes**, each asked once a run, eight at a time, `BUDGET` 20 s for all (`CALL_SECS` 8 s a request): npm's
+- **The indexes**, each asked once a run, eight at a time on daemon threads (`_run_all`: one still asking at the
+  budget is left behind and never holds the exit), `BUDGET` 20 s for all (`CALL_SECS` 8 s a request): npm's
   registry document (`registry.npmjs.org/<pkg>`: every version's date), PyPI's JSON (`pypi.org/pypi/<pkg>/json`,
   yanked files skipped), crates.io (`/api/v1/crates/<pkg>`, yanked skipped); `git fetch --no-tags` of the checkout's
   remote (no hooks, no prompt: `patches._git`, `_net_env`; its remote-tracking refs move, never a branch or a file);
   `flatpak remote-ls --updates --app`; a derived skill through `wb upstream drift` (one call for all, its own cache and
-  5 s), a seed through drift's `_ask_github` for its path. urllib with no credentials (`_get_json`, 8 MB at most); a
+  5 s), a seed through drift's `_ask_github` for its path. urllib with no credentials (`_get_json`, 8 MB at most, the
+  whole answer within its time, not each read); a
   failure is `not checked (<why>)` and never cached. Answers are kept a day (`CACHE_SECS`); what is installed is read
   fresh each run, so an update shows at once.
 - **What it offers**: the newest stable release at least `AGE_DAYS` 7 days old past the installed one (`_pick`;
@@ -12270,7 +12273,8 @@ line and the weekly check are the two times it runs.
   --before`), with `git cherry`'s count of its own commits and how many upstream landed. A derived skill or seed whose
   upstream changed is `read`: the driver reads the change and re-applies what matters by hand (a library skill is a
   rewrite of its seed: never re-imported). An unpinned package is offered a pin. A hold (`wb upstream hold`, or a
-  revert) is said while the release offered is the one held; a newer one is read afresh.
+  revert) is said while the release offered is the one held (`_same_release`: the same version; a checkout's sha
+  however short either is written); a newer one is read afresh.
 - **The ledger** (`tool-updates.jsonl`): the driver records each change with the one command line that undoes it
   (`wb upstream record`); `wb upstream revert <id>` prints it, `--run` runs it from the home directory and holds the
   version undone. `wb upstream health <name>` is the check after each update (a stdio server's `initialize` and
@@ -12407,9 +12411,11 @@ the install kind from a command's shape; npm's newest release a week old with a 
 skipped; one ask a day and one item for a package both drivers run; PyPI's yanked skipped and an unpinned one offered a
 pin; an unreachable index not checked and never cached; a checkout fetched with none of its hooks run, offered the
 commit a week old, its files untouched; a skill linked into a clone its clone's, a dotfiles skills folder a copy; a
-hold said until a newer release; the ledger's record, printed undo and one `--run` holding what it undid; an agent's
-and the web's children refused; health over a server started with its config's environment, none of it printed, a
-mute one failing in time, a skill and a command; studio's line once a day from the cache; the Settings row logged; an
+hold said until a newer release, and one on 10.11.12 never 10.11.13's; a library skill followed upstream (`Source:` in
+a one-line message, or a record) said changed no longer; an index still asking at the budget never holding the exit,
+and an answer dribbled past its time not waited for; the ledger's record, printed undo and one `--run` holding what it
+undid; an agent's and the web's children refused, `revert --run` and `pin` too, nothing run or written; health over a server started with its config's environment, none of it printed, a
+mute one failing in time, a skill and a command; studio's line once a day from the cache; the Settings row logged, its words naming the driver from its state; an
 OpenCode server's pin through `own_config`, one word only, a refusal writing nothing; a derived skill's changed
 upstream to read);
 `test_chat_driver.py` (*The driver's state line*: none named by the last driver that wrote, idle and working where it runs,
@@ -13126,12 +13132,13 @@ doc needs its own `!/` line).
   wording ↔ `upstream.may_send` (`upstream-ok.json`'s ids, one row's).
 - **Keeping tools up to date** (`toolupdates.py`): **what it checks** reads `wb studio`'s finders
   (`studio.claude_servers`, `studio.opencode_servers`, `studio.howto_dirs`, found.json's apps), `upstream.tracked`,
-  `upstream.declared`/`_drift_checks`/`_ask_github` and `skills.add`'s `Source:` trailer: change one, `inventory` and
-  `_seeds` with it. **Its words** (`report`'s lines, `studio_line`'s `Tools: …`) ↔ reference/patching.md's and
+  `upstream.declared`/`_drift_checks`/`_ask_github`, `skills.add`'s `Source:` trailer and the ledger's rows naming a
+  commit (`_followed`): change one, `inventory` and `_seeds` with it. **Its words** (`report`'s lines, `studio_line`'s `Tools: …`) ↔ reference/patching.md's and
   models.md's steps, which read them. **`tool-updates.json`'s `counts` and `said_day`** ↔ `studio_line`. **The
   ledger's `how` and `revert --run`** ↔ the skill's record step (one command line that undoes it). **studio.json's
   `tool_updates`** (`studio.UPDATES`) ↔ `wb studio updates`, `settings._updates_stops`, `key_for`/`current`/`_argv`
-  (`tool-updates`), `tests/test_settings.py`'s `expected`, and the skill's three modes. **The caller rule**
+  (`tool-updates`; its words name the driver by `_driver_key`, as the Studio rows do), `tests/test_settings.py`'s
+  `expected`, and the skill's three modes. **The caller rule**
   (`studio.may_write_found`) ↔ outdated, record, hold, health, pin and `revert --run`. **`pin`'s config shapes** ↔
   `context.users_mcp_servers` (2.x `mcp.servers` over 1.x `mcp`).
 - **A prompt's opening words** → `transcript` labels, `round_asks`, `lessons`, the fake OpenCode, the tests quoting them.

@@ -21,6 +21,9 @@ from workbench import cli, patches, settings, store, toolupdates, upstream  # no
 from tests.test_workbench import FAKE_GH, Base, run_wb  # noqa: E402
 
 
+REAL_GET_JSON = toolupdates._get_json  # ToolUpdates fakes it in setUp; one test reads its own timing
+
+
 def ok(stdout="https://github.com/x/y/issues/9\n"):
     return subprocess.CompletedProcess([], 0, stdout, "")
 
@@ -788,6 +791,86 @@ class ToolUpdates(Base):
         row = self.outdated(fresh=True)["paint"]
         self.assertEqual((row["state"], row["to"]), ("update", "1.1.1"))
 
+    def test_a_hold_on_one_release_never_holds_a_later_one_however_alike_its_version(self):
+        # `to[:7]` matched 10.11.12's hold to 10.11.13 and 2025.1.3's to 2025.1.10 (the review of
+        # 2026-12-03); a checkout's sha still matches however short either is written
+        self.serve(paint={"command": "npx", "args": ["-y", "paint-mcp@10.11.11"]})
+        self.index[toolupdates.NPM + "paint-mcp"] = npm_doc(**{"10_11_11": 60, "10_11_12": 20})
+        run_wb("upstream", "hold", "paint", "10.11.12", "--why", "phones home")
+        self.assertEqual(self.outdated()["paint"]["state"], "held")
+        self.index[toolupdates.NPM + "paint-mcp"] = npm_doc(**{"10_11_11": 60, "10_11_12": 20, "10_11_13": 8})
+        row = self.outdated(fresh=True)["paint"]
+        self.assertEqual((row["state"], row["to"]), ("update", "10.11.13"))
+        same = toolupdates._same_release
+        self.assertFalse(same("npm", "2025.1.10", "2025.1.3"))
+        self.assertFalse(same("npm", "abcdef12", "abcdef1"))           # a version, however hex
+        self.assertTrue(same("git", "abcdef1", "abcdef1234567890"))
+        self.assertFalse(same("git", "abcdef2", "abcdef1234567890"))
+
+    def test_a_library_skill_followed_upstream_is_said_changed_no_longer(self):
+        # the seed's sha never moved: `wb skill patch` writes no trailer, so a seed once changed
+        # upstream was said changed every day after (the review of 2026-12-03)
+        lib = Path(os.environ["WB_SKILLS"])
+        (lib / "cut").mkdir(parents=True)
+        self.g(lib, "init", "-q")
+        (lib / "cut" / "SKILL.md").write_text("---\nname: cut\ndescription: Cut.\n---\n")
+        self.g(lib, "add", "-A")
+        self.g(lib, "commit", "-qm", "cut: imported\n\nSource: https://github.com/acme/skills/tree/main/cut@aaaaaaa1, MIT",
+               days=30)
+        asked = []
+
+        def gh(repo, sha, path, deadline):
+            asked.append(sha)
+            return {"commits": 0 if sha in ("bbbbbbb2", "ccccccc3") else 2, "more": False, "head": "ccccccc3",
+                    "date": "2026-11-20", "subject": "faster cuts"}
+        with mock.patch.object(upstream, "_ask_github", side_effect=gh):
+            row = self.outdated()["cut"]
+            self.assertEqual((row["state"], row["sha"]), ("read", "aaaaaaa1"))
+            # followed by hand, `Source:` in a one-line message's subject
+            (lib / "cut" / "SKILL.md").write_text("---\nname: cut\ndescription: Cut faster.\n---\n")
+            self.g(lib, "commit", "-qam", "cut: followed upstream, Source: https://github.com/acme/skills/tree/main/cut@bbbbbbb2",
+                   days=2)
+            row = self.outdated()["cut"]
+            self.assertEqual((row["state"], row["sha"]), ("ok", "bbbbbbb2"))
+            # or nothing worth re-applying: the driver's record moves it all the same
+            with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+                run_wb("upstream", "record", "cut", "--from", "bbbbbbb2", "--to", "ccccccc3", "--how", "true")
+            row = self.outdated()["cut"]
+            self.assertEqual((row["state"], row["sha"]), ("ok", "ccccccc3"))
+        self.assertEqual(asked, ["aaaaaaa1", "bbbbbbb2", "ccccccc3"])
+
+    def test_an_index_still_asking_at_the_budget_never_holds_the_exit(self):
+        # a pool's threads are joined at exit: a dribbling index kept `wb upstream outdated` 12 s
+        # past a 2 s budget (the review of 2026-12-03)
+        root = str(Path(__file__).resolve().parent.parent)
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from workbench import toolupdates as t; "
+                "got = t._run_all([('slow', time.sleep, (30,)), ('quick', lambda: {'v': 1}, ())], 1.0); "
+                "print(sorted(got))")
+        t0 = time.monotonic()
+        r = subprocess.run([sys.executable, "-c", code, root], capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "['quick']"), r.stderr)
+        self.assertLess(time.monotonic() - t0, 15)
+
+    def test_an_answer_dribbled_past_its_time_is_not_waited_for(self):
+        class Slow:  # a byte each 0.2 s for 5 s: each read is in time, the whole answer isn't
+            left = 25
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n):
+                time.sleep(0.2)
+                self.left -= 1
+                return b" " if self.left > 0 else b""
+        with mock.patch.object(toolupdates.urllib.request, "urlopen", return_value=Slow()):
+            t0 = time.monotonic()
+            with self.assertRaisesRegex(toolupdates.ToolError, "no whole answer in 1 s"):
+                REAL_GET_JSON("https://index.invalid/x", 1.0)
+        self.assertLess(time.monotonic() - t0, 3)
+
     def test_the_ledger_records_an_update_and_its_undo_runs_from_the_drivers_shell_once(self):
         mark = Path(self.tmp.name) / "undone"
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
@@ -807,15 +890,30 @@ class ToolUpdates(Base):
         self.assertEqual([(r["name"], r["from"], r["to"], r.get("reverts")) for r in rows],
                          [("paint", "1.0.0", "1.1.0", None), ("paint", "1.1.0", "1.0.0", uid)])
 
-    def test_an_agent_and_the_web_servers_children_neither_check_record_nor_undo(self):
+    def test_an_agent_and_the_web_servers_children_neither_check_record_pin_nor_undo(self):
+        # the two that change the machine (the review of 2026-12-03): revert --run runs the
+        # ledger's undo through a shell, pin writes OpenCode's config
+        mark = Path(self.tmp.name) / "undone"
+        row = store.append_jsonl(toolupdates.ledger_path(), {"id": "abc123", "name": "paint", "from": "1.0.0",
+                                                            "to": "1.1.0", "how": f"touch {mark}", "at": store.now()})
+        cfg = Path(os.environ["WB_OPENCODE_CONFIG"])
+        doc = json.loads(cfg.read_text())
+        doc["mcp"] = {"servers": {"paint": {"type": "local", "command": ["npx", "-y", "paint-mcp@1.0.0"]}}}
+        cfg.write_text(json.dumps(doc))
+        before = cfg.read_text()
         for env in ({"WB_TASK": "t1"}, {"WB_ACTOR": "web"}):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
                 for argv in (("upstream", "outdated"), ("upstream", "health", "paint"),
                              ("upstream", "record", "paint", "--from", "1", "--to", "2", "--how", "true"),
-                             ("upstream", "hold", "paint", "2", "--why", "x")):
+                             ("upstream", "hold", "paint", "2", "--why", "x"),
+                             ("upstream", "revert", row["id"], "--run"),
+                             ("upstream", "pin", "paint", "--from", "paint-mcp@1.0.0", "--to", "paint-mcp@1.1.0")):
                     self.assertIn("the driver's own shell runs this", refused(*argv))
         self.assertEqual(self.asked, [])
-        self.assertFalse(toolupdates.ledger_path().exists())
+        self.assertFalse(mark.exists())
+        self.assertEqual(cfg.read_text(), before)
+        self.assertEqual(len(toolupdates.ledger()), 1)
+        self.assertFalse(toolupdates.cache_path().exists())
 
     def test_health_starts_a_server_as_its_config_does_and_prints_no_environment_value(self):
         fake = str(Path(__file__).resolve().parent / "fake_mcp.py")
@@ -874,6 +972,12 @@ class ToolUpdates(Base):
                          {"key": "tool-updates", "label": "Keep tools up to date", "from": "auto", "to": "ask"})
         doc = toolupdates.outdated(self.project)
         self.assertEqual(doc["mode"], "ask")
+        # its words name the driver from the driver's state, never the install's guess (the review
+        # of 2026-12-03: "Claude updates…" under OpenCode)
+        for drv, who in (("opencode", "OpenCode"), ("claude-code", "Claude")):
+            with mock.patch.object(settings.chat, "driver_state", return_value={"driver": drv}):
+                row = next(r for r in settings.rows(fresh=True) if r["key"] == "tool-updates")
+            self.assertTrue(row["choices"][0]["says"].startswith(f"{who} updates the tools it uses"), row["choices"][0])
         self.assertTrue(toolupdates.report(doc)[0].startswith("Tools (keep up to date: tell me first): 0 updates"))
 
     def test_an_opencode_servers_pin_moves_through_wbs_own_config_writer_and_only_one_word(self):

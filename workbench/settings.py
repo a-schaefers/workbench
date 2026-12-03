@@ -783,8 +783,13 @@ def _build() -> dict:
         out.append(_outbox_row(waiting))
     # Keep tools up to date (toolupdates.py; the owner, 2026-12-02: "keeping them up to date
     # automatically as part our basic systems"): studio.json's, through `wb studio updates`
-    from . import studio
-    out.append(_choice("tool-updates", "shared", LABELS["tool-updates"], _updates_stops(who), studio.updates_mode()))
+    # named from the driver's state as the Studio rows are (_driver_key), never the install's guess:
+    # the install alone said Claude under OpenCode (the review of 2026-12-03)
+    from . import story, studio
+    found = studio.read_found()
+    looked = found.get("who") if isinstance(found, dict) else None
+    out.append(_choice("tool-updates", "shared", LABELS["tool-updates"],
+                       _updates_stops(story.DRIVERS[_driver_key(looked)]["who"]), studio.updates_mode()))
 
     # gpu
     if r is None:

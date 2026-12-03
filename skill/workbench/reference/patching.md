@@ -268,7 +268,8 @@ new owner. The user may say "take it anyway": then take it. A release under 7 da
 - A Flatpak app: `flatpak update -y <id>`, only while the app isn't running.
 - A derived skill or a library skill whose upstream changed (`… since <sha>`): never re-imported
   over. Read the change, re-apply what matters by hand (the derived skill's steps above; a library
-  skill by `wb skill patch`, its `Source:` noted in the message), as for drift.
+  skill by `wb skill patch`, `Source: <url>@<new sha>` in the message), as for drift. Nothing worth
+  taking: record it to the new sha all the same, so it isn't said again.
 - A distro package, a container, a hosted server: report only.
 
 A server or app that is running now takes the update at its next start: say "next session".

@@ -41,7 +41,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -302,26 +301,47 @@ def _servers(cwd: Path) -> list[tuple[str, str, dict]]:
     return out
 
 
+def _followed() -> dict[str, tuple[str, float]]:
+    """Each name's newest ledger row that names a commit (`wb upstream record <skill> --from <old
+    sha> --to <new sha>`, or its revert): the commit a seed was followed to, and when."""
+    out: dict[str, tuple[str, float]] = {}
+    for r in ledger():
+        to, at = str(r.get("to") or ""), r.get("at")
+        if re.fullmatch(r"[0-9a-f]{7,40}", to) and isinstance(at, (int, float)):
+            if r.get("name") not in out or at >= out[r["name"]][1]:
+                out[str(r.get("name"))] = (to, float(at))
+    return out
+
+
 def _seeds() -> list[dict]:
-    """The library's skills imported from outside: the newest `Source: <url>@<commit>` of each
-    (skills.add's commit trailer), with the GitHub repo and path it names."""
+    """The library's skills imported from outside: the newest `Source: <url>@<commit>` of each,
+    skills.add's trailer or one the driver wrote in a `wb skill patch` message (its subject too: a
+    one-line `-m`), or a later `wb upstream record` of the skill to a newer commit. Without those a
+    seed once changed upstream was said changed every day after it was followed (the review of
+    2026-12-03)."""
     from . import patches, skills
     lib = Path(os.path.expanduser(str(skills.library())))
     if not (lib / ".git").exists():
         return []
-    log = patches._out(lib, "log", "--format=%s%x00%b%x1e", check=False)
+    log = patches._out(lib, "log", "--format=%s%x00%b%x00%ct%x1e", check=False)
+    followed = _followed()
     out: dict[str, dict] = {}
     for rec in log.split("\x1e"):
-        subject, _, body = rec.strip().partition("\x00")
-        m = re.search(r"^Source:\s*(\S+?)@([0-9a-f]{7,40})\b", body, re.M)
+        subject, _, rest = rec.strip().partition("\x00")
+        body, _, ct = rest.rpartition("\x00")
+        m = re.search(r"(?:^|\s)Source:\s*(\S+?)@([0-9a-f]{7,40})\b", f"{subject}\n{body}", re.M)
         name = subject.partition(":")[0].strip()
         if not m or not name or name in out:
             continue
+        sha = m.group(2)
+        f = followed.get(name)
+        if f and ct.strip().isdigit() and f[1] > int(ct):
+            sha = f[0]
         url = m.group(1).removeprefix("https://").removeprefix("http://").removesuffix(".git")
         g = re.fullmatch(r"github\.com/([\w-]+/[\w.-]+?)(?:/(?:tree|blob)/[^/]+(?:/(.*))?)?/?", url) or \
             re.fullmatch(r"([\w-]+/[\w.-]+)", url)
         path = (g.group(2) if g and g.re.groups >= 2 else None) or ""
-        out[name] = {"name": name, "repo": g.group(1) if g else None, "sha": m.group(2), "path": path,
+        out[name] = {"name": name, "repo": g.group(1) if g else None, "sha": sha, "path": path,
                      "url": m.group(1)}
     return list(out.values())
 
@@ -435,9 +455,21 @@ def _get_json(url: str, timeout: float) -> object:
     """One index's JSON answer (GET, no credentials, READ_MAX bytes at most). Raises ToolError."""
     from .patches import scrub
     req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "workbench (tool updates)"})
+    end = time.monotonic() + max(0.5, timeout)
     try:
         with urllib.request.urlopen(req, timeout=max(0.5, timeout)) as resp:
-            data = resp.read(READ_MAX + 1)
+            # urlopen's timeout is each read's: an answer dribbled in reads on past it, so the
+            # whole answer is held to ``timeout`` here
+            parts, n = [], 0
+            while n <= READ_MAX:
+                if time.monotonic() > end:
+                    raise ToolError(f"no whole answer in {timeout:.0f} s")
+                chunk = resp.read(min(65536, READ_MAX + 1 - n))
+                if not chunk:
+                    break
+                parts.append(chunk)
+                n += len(chunk)
+            data = b"".join(parts)
     except urllib.error.HTTPError as e:
         raise ToolError("not found there" if e.code == 404 else "rate-limited" if e.code == 429 else
                         f"HTTP {e.code}") from None
@@ -732,15 +764,60 @@ def line(it: dict, st: dict) -> str:
     return f"{head}: {frm} → {st.get('to')}{tail}{says}{pin}"
 
 
+def _same_release(kind: str, to: str, version: str) -> bool:
+    """The release offered is the one held: the same version, or for a checkout the same commit
+    however short either sha is written. Only a checkout's shas match by prefix: a hold on 10.11.12
+    isn't 10.11.13's (the review of 2026-12-03: `to[:7]` held every later patch release)."""
+    if to == version:
+        return True
+    a, b = to.casefold(), version.casefold()
+    sha = re.compile(r"[0-9a-f]{7,40}")
+    return kind == "git" and bool(sha.fullmatch(a) and sha.fullmatch(b)) and (a.startswith(b) or b.startswith(a))
+
+
 def _held(it: dict, st: dict, held: dict) -> dict:
     """A hold of the driver's (`wb upstream hold`, or a revert) applies while the release offered
     is the one held: a newer one is read afresh."""
     h = held.get(it["name"])
     to = str(st.get("to") or "")
     if st["state"] in ("update", "waiting") and isinstance(h, dict) and h.get("version") and to \
-            and (to == h["version"] or to[:7] == str(h["version"])[:7]):
+            and _same_release(it["kind"], to, str(h["version"])):
         return {"state": "held", "why": h.get("why") or "held", "to": to}
     return st
+
+
+def _run_all(jobs: list[tuple], within: float, workers: int = 8) -> dict:
+    """{key: fn(*args), or the exception it raised} of each job done ``within`` seconds, on daemon
+    threads: one still asking at the deadline is left behind and never holds the exit (a pool's
+    threads are joined at exit, so an index that dribbled its answer kept `wb upstream outdated`
+    past its budget: the review of 2026-12-03)."""
+    todo: queue.Queue = queue.Queue()
+    for job in jobs:
+        todo.put(job)
+    got: dict = {}
+    done = threading.Condition()
+
+    def work():
+        while True:
+            try:
+                key, fn, args = todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                res = fn(*args)
+            except Exception as e:  # noqa: BLE001: handed back as that job's answer
+                res = e
+            with done:
+                got[key] = res
+                done.notify_all()
+
+    for _ in range(min(workers, len(jobs))):
+        threading.Thread(target=work, daemon=True).start()
+    end = time.monotonic() + within
+    with done:
+        while len(got) < len(jobs) and (left := end - time.monotonic()) > 0:
+            done.wait(left)
+        return dict(got)
 
 
 def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
@@ -765,25 +842,24 @@ def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
     answers: dict[str, dict] = {}
     whys: dict[str, str] = {}
     if todo:
-        pool = ThreadPoolExecutor(max_workers=8)
         # the derived skills in one drift call: its cache file is written whole, so two at once
         # would each drop the other's answers
         derived = [it for it in todo.values() if it["kind"] == "derived"]
-        futs = {pool.submit(_ask, it, deadline): key for key, it in todo.items() if it["kind"] != "derived"}
+        jobs = [(key, _ask, (it, deadline)) for key, it in todo.items() if it["kind"] != "derived"]
         if derived:
-            futs[pool.submit(_ask_drift, [it["dir"] for it in derived])] = "drift"
-        done, _ = wait(futs, timeout=max(0.0, deadline - time.monotonic()) + 1)
-        for f, key in futs.items():
-            if f not in done:
+            jobs.append(("drift", _ask_drift, ([it["dir"] for it in derived],)))
+        got = _run_all(jobs, max(0.0, deadline - time.monotonic()) + 1)
+        for key, _, _ in jobs:
+            if key not in got:
                 whys[key] = f"out of time: {BUDGET:g} s for every check"
                 continue
-            try:
-                answers[key] = {**f.result(), "at": now}
-            except ToolError as e:
-                whys[key] = str(e)
-            except Exception as e:  # noqa: BLE001: one index's failure is that item's "not checked"
-                whys[key] = f"failed: {str(e)[:100]}"
-        pool.shutdown(wait=False, cancel_futures=True)
+            res = got[key]
+            if isinstance(res, ToolError):
+                whys[key] = str(res)
+            elif isinstance(res, Exception):  # one index's failure is that item's "not checked"
+                whys[key] = f"failed: {str(res)[:100]}"
+            else:
+                answers[key] = {**res, "at": now}
         answers.pop("drift", None)
         whys.pop("drift", None)  # a derived skill's line reads drift's own cache: unreached is said there
     rows, names = [], {}
