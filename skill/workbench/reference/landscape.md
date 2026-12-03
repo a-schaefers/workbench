@@ -229,12 +229,12 @@ lands silently.
 | Flatpak app | `flatpak remote-ls --updates` | `flatpak update <id>` |
 | official registry entry | `/v0.1/servers/<name>/versions` | as its package kind |
 
-**A bug or an improvement** in a skill, an `<app>-lite` command or an MCP server you use: fix it on
-a branch `local` in a clone of it (as `reference/patching.md` does for workbench: rebase `local`
-when you pull, and a commit upstream already has drops out), and report it upstream with `wb
-upstream post issue --repo owner/name`, which follows the user's Posting to GitHub mode. Off
-GitHub (Blender Lab's server lives on projects.blender.org), `git format-patch` and the user sends
-it.
+**A bug or an improvement** in a skill, an `<app>-lite` command or an MCP server you use: SKILL.md,
+*When a skill or tool you use has a bug* (the local fix on a yes, `wb upstream track` its clone, then
+the pull request through `wb upstream post pr`, which follows the user's Posting to GitHub mode;
+`reference/patching.md`, *Other repos*). A skill that declares `upstream:` lines: `wb upstream drift`
+before you rely on it, and follow upstream by yourself. Off GitHub (Blender Lab's server lives on
+projects.blender.org), `git format-patch` and the user sends it.
 
 **A library skill made from an outside one** (its `Source:` line): before you rely on it for a job,
 compare the source's latest commit with the one it names; a change that matters gets a `wb skill
