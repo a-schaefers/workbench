@@ -36,6 +36,23 @@ step's test runs; if it fails, the subagent sees the error and tries again witho
 orchestrator agent. When the test passes, the orchestrator agent reviews the change and reports to
 you. Each step is sized to the model that writes it ([why](ARCHITECTURE.md#why-its-built-this-way)).
 
+## What's new in 2.6.1
+
+[2.6.1](https://github.com/a-schaefers/workbench/releases/tag/v2.6.1), released December 3, 2026,
+takes Workbench well beyond code. The orchestrator agent can now work with:
+
+| Kind of work | What the orchestrator agent does |
+|---|---|
+| Software | Hands steps to subagents, tests them and reviews the result |
+| [Images](ARCHITECTURE.md#images) | Makes them with local generators, or paid ones within a limit you set |
+| [Audio](ARCHITECTURE.md#audio) | Makes and processes sound effects, voice lines and music |
+| [Video](ARCHITECTURE.md#video) | Makes clips and edits them with FFmpeg |
+| [Creative apps](ARCHITECTURE.md#the-studio) | Uses your apps through their MCP servers and ArtCraft skills |
+| Your preferences | Remembers how you work, and says so whenever it notes something |
+| Your tools | Keeps the apps and tools it uses up to date |
+| Other projects | Prepares fixes for bugs it finds in those tools, to send upstream |
+| [Schedules](ARCHITECTURE.md#scheduled-runs) | Runs work on a timer, unattended |
+
 ## What you need
 
 - [OpenCode](https://opencode.ai) 2.3 or newer, even if you work in Claude Code, because the
