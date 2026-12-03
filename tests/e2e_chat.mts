@@ -10,6 +10,7 @@ import { createServer, connect as dial } from 'node:net'
 import type { Socket } from 'node:net'
 import { runInNewContext } from 'node:vm'
 import { tmpdir } from 'node:os'
+import { deflateSync } from 'node:zlib'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as statsView from './e2e_stats.mts'
@@ -51,6 +52,20 @@ async function stopServer() {
 }
 const messages = () => existsSync(join(home, 'state/chat/messages.jsonl'))
   ? readFileSync(join(home, 'state/chat/messages.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : []
+// a whole RGBA PNG of w×h whose every pixel is `rgba` (four bytes): what `wb chat listen` sends as an image
+const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0 })
+const crc32 = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0 }
+function png(w: number, h: number, rgba: number[]) {
+  const chunk = (type: string, body: Buffer) => {
+    const head = Buffer.alloc(8); head.writeUInt32BE(body.length, 0); head.write(type, 4)
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), body])), 0)
+    return Buffer.concat([head, body, crc])
+  }
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr.set([8, 6, 0, 0, 0], 8)
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: w }, () => rgba).flat())])
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(Buffer.concat(Array.from({ length: h }, () => row)))), chunk('IEND', Buffer.alloc(0))])
+}
 const listen = (busy: boolean) => writeFileSync(join(home, 'state/chat/listener.json'),
   JSON.stringify({ session: 's1', cwd: '/home/u/project', pid: process.pid, busy }))
 
@@ -972,6 +987,59 @@ async function run(engine: string, device?: string) {
     if ((await page.inputValue('#input')) !== 'a draft kept as it was') throw new Error('the draft was touched')
     await page.fill('#input', '')
     await until(async () => (await page.$$eval('.about-tag', (t: Element[]) => t.at(-1)?.textContent)) === 'Kept take 2 · a-door-slam-2.wav')
+    // which take is kept comes from the thread: it said "Keep this one" on every take, the kept one too
+    const keeps = () => page.$$eval('.takes', (t: Element[]) => [...t.at(-1)!.querySelectorAll('.keep')].map(b => b.textContent).join('|'))
+    await until(async () => (await keeps()) === 'Keep this instead|Kept')
+    await page.reload()
+    await until(async () => (await keeps()) === 'Keep this instead|Kept')
+  })
+  await check("an image shortlist: numbered tiles, 2 across on a phone, pixel art scaled whole, Keep and the kept state from the thread, Reply about these (Studio)", async () => {
+    const d = join(home, 'art'); mkdirSync(d, { recursive: true })
+    const art = [['knight-a.png', png(16, 16, [217, 119, 87, 255])], ['knight-b.png', png(24, 24, [40, 90, 160, 128])],
+      ['castle.png', png(600, 400, [90, 140, 80, 255])]].map(([name, data]) => { const p = join(d, name as string); writeFileSync(p, data as Buffer); return p })
+    wb('chat', 'listen', ...art, '--check', '16×16 · 1 colour · palette exact', '--text', 'Your call: which knight? I\'d keep 2.')
+    await until(async () => (await page.$$eval('.picks', (p: Element[]) => p.at(-1)!.querySelectorAll('img.pick-img').length)) === 3)
+    // the newest shortlist's (each run of the test adds one); a function Playwright sends whole, no eval in the page (its CSP)
+    const last = (fn: (p: Element[]) => any) => page.$$eval('.picks', fn)
+    await until(async () => (await last((p: Element[]) => [...p.at(-1)!.querySelectorAll('img')].filter((i: any) => i.complete && i.naturalWidth > 0).length)) === 3)
+    const badges = await last((p: Element[]) => [...p.at(-1)!.querySelectorAll('.pick-n')].map(x => x.textContent).join('|'))
+    if (badges !== '1|2|3') throw new Error('badges ' + badges)
+    const lines = await last((p: Element[]) => [...p.at(-1)!.querySelectorAll('.pick-line')].map(x => x.textContent).join('|'))
+    if (lines !== '16×16 · 1 colour · palette exact|24×24|600×400') throw new Error('lines ' + lines)
+    // pixel art at a whole-number scale, its pixels square; the big render fitted, smoothed
+    const imgs = await last((p: Element[]) => [...p.at(-1)!.querySelectorAll('img')].map((i: any) => {
+      const r = i.getBoundingClientRect(), f = i.parentElement.getBoundingClientRect()
+      return { w: r.width, h: r.height, px: i.classList.contains('pixelated'), fits: r.width <= f.width + 0.5 && r.height <= f.height + 0.5 }
+    }))
+    if (!(imgs[0].px && imgs[0].w >= 32 && imgs[0].w % 16 === 0 && imgs[0].w === imgs[0].h)) throw new Error('16 px: ' + JSON.stringify(imgs[0]))
+    if (!(imgs[1].px && imgs[1].w % 24 === 0)) throw new Error('24 px: ' + JSON.stringify(imgs[1]))
+    if (imgs[2].px || !imgs.every((i: any) => i.fits)) throw new Error('600 px: ' + JSON.stringify(imgs))
+    const boxes = await last((p: Element[]) => [...p.at(-1)!.querySelectorAll('.pick')].map(x => x.getBoundingClientRect().toJSON()))
+    const across = boxes.filter((x: any) => Math.abs(x.top - boxes[0].top) < 1).length
+    if (across !== (desktop ? 3 : 2)) throw new Error(`${across} across`)
+    if (!(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))) throw new Error('the page scrolls sideways')
+    await until(async () => (await page.locator('.bubble.flowing').count()) === 0)
+    await page.fill('#input', 'a draft kept as it was')
+    await page.locator('.picks').last().locator('.pick').nth(1).locator('.keep').click()
+    await until(() => { const r = messages().at(-1); return r && r.from === 'user' && r.about && r.about.images })
+    const r = messages().at(-1)
+    if (r.text !== 'Keep 2: knight-b.png' || r.about.n !== 2 || r.about.path !== art[1]) throw new Error(JSON.stringify(r))
+    if ((await page.inputValue('#input')) !== 'a draft kept as it was') throw new Error('the draft was touched')
+    await page.fill('#input', '')
+    const keeps = () => last((p: Element[]) => [...p.at(-1)!.querySelectorAll('.pick')].map(t => (t.classList.contains('kept') ? '*' : '') + t.querySelector('.keep')!.textContent).join('|'))
+    await until(async () => (await keeps()) === 'Keep this instead|*Kept|Keep this instead')
+    await until(async () => (await page.$$eval('.about-tag', (t: Element[]) => t.at(-1)?.textContent)) === 'Kept image 2 · knight-b.png')
+    await page.reload()
+    await until(async () => (await keeps()) === 'Keep this instead|*Kept|Keep this instead')
+    await until(async () => (await page.locator('.bubble.flowing').count()) === 0)
+    await page.locator('.picks').last().locator('text=Reply about these').click()
+    await until(async () => (await page.textContent('#about-text')) === 'Replying about these 3 images')
+    await page.fill('#input', 'all a little dark')
+    await page.click('#send')
+    await until(() => { const r = messages().at(-1); return r && r.text === 'all a little dark' && r.about })
+    const about = messages().at(-1).about
+    if (about.count !== 3 || JSON.stringify(about.paths) !== JSON.stringify(art) || 'n' in about) throw new Error(JSON.stringify(about))
+    await until(async () => (await page.$$eval('.about-tag', (t: Element[]) => t.at(-1)?.textContent)) === 'About 3 images')
   })
   // the phone keyboard (2026-11-19): no browser here can raise one, so the touches are made by hand
   const touches = (moves: number[], on = 'main') => page.evaluate(([moves, on]: [number[], string]) => {

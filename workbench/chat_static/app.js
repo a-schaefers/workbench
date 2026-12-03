@@ -895,6 +895,7 @@
             anchor = el;
         }
         drawWorking(list, anchor);
+        drawKept(list);
         drawPresence();
         sweepSoon();
         toEnd();
@@ -951,6 +952,7 @@
     function makeListen(l) {
         const box = document.createElement('div');
         box.className = 'takes';
+        box.dataset.batch = l.batch;
         for (const c of l.clips || []) {
             const take = document.createElement('figure');
             take.className = 'take';
@@ -968,26 +970,118 @@
                 .catch(() => player.replaceWith(span('missing', 'This take is no longer kept.')));
             if (c.line)
                 take.append(span('take-line', c.line));
-            const keep = document.createElement('button');
-            keep.type = 'button';
-            keep.className = 'keep';
-            keep.textContent = 'Keep this one';
-            keep.onclick = () => pick({ audio: l.batch, n: c.n, name: c.name });
-            take.append(keep);
+            take.append(keepButton('Keep this one', c.n, { audio: l.batch, n: c.n, name: c.name }));
             box.append(take);
         }
         return box;
     }
-    // a task alone (`{task}`): from the task sheet (#1201)
-    const aboutBody = (a) => a.audio ? { audio: a.audio, n: a.n } : a.n == null ? { task: a.task } : { task: a.task, n: a.n };
-    const aboutTag = (a) => a.audio ? `Kept take ${a.n} · ${a.name}` : a.n == null ? `About ${a.task}` : `About ${a.task}, step ${a.step}`;
+    // A shortlist's Keep: what it says comes from the thread (drawKept), so a take or image already
+    // kept reads "Kept" and the rest "Keep this instead". It said "Keep this one" on every take after
+    // a pick, the kept one too, and a reload lost which (Studio, images on the phone, 2026-12-02)
+    function keepButton(first, n, a) {
+        const keep = btn('keep', first, () => pick(a));
+        keep.dataset.n = String(n);
+        keep.dataset.first = first;
+        return keep;
+    }
+    // the take or image kept from each shortlist: the user's newest Keep in the thread, a message
+    // still in the outbox included (it shows at once), one refused not
+    function drawKept(list) {
+        const kept = new Map();
+        for (const m of list) {
+            const a = m.about, batch = a && (a.audio || a.images);
+            if (batch && a.n != null && m.from === 'user' && m.role !== 'agent' && !m.error)
+                kept.set(batch, a.n);
+        }
+        for (const box of document.querySelectorAll('#thread [data-batch]')) {
+            const k = kept.get(box.dataset.batch);
+            for (const b of box.querySelectorAll('button.keep')) {
+                const mine = k != null && k === Number(b.dataset.n);
+                const text = k == null ? b.dataset.first : mine ? 'Kept' : 'Keep this instead';
+                if (b.textContent !== text)
+                    b.textContent = text;
+                b.disabled = mine;
+                b.setAttribute('aria-pressed', String(mine));
+                b.closest('figure')?.classList.toggle('kept', mine);
+            }
+        }
+    }
+    // ---- Claude's shortlist of images (Studio, 2026-12-02): a look is the user's to pick, and a
+    // text-only driver can't see at all. A grid of tiles, each numbered as Claude's message numbers
+    // them, its alpha over a checkerboard; one of 256 px or less scaled by a whole number with its
+    // pixels kept square, so pixel art reads as drawn, never blurred or unevenly doubled ----
+    const PIXEL_ART = 256;
+    function fitPick(img, frame) {
+        const w = img.naturalWidth, h = img.naturalHeight;
+        if (!w || !h || !frame.clientWidth)
+            return;
+        const k = Math.max(w, h) <= PIXEL_ART ? Math.floor(Math.min(frame.clientWidth / w, frame.clientHeight / h)) : 0;
+        img.classList.toggle('pixelated', k >= 1);
+        // a small one wider than its tile (a 256 px sprite in a phone's 170 px tile) fits it as a big one does
+        img.style.width = k >= 1 ? w * k + 'px' : '';
+        img.style.height = k >= 1 ? h * k + 'px' : '';
+    }
+    // a tile resized (a turned phone, a wider window): its whole-number scale again
+    const picksSized = typeof ResizeObserver === 'function' ? new ResizeObserver(es => {
+        for (const e of es) {
+            const img = e.target.querySelector('img');
+            if (img)
+                fitPick(img, e.target);
+        }
+    }) : null;
+    function makePicks(l) {
+        const clips = l.clips || [];
+        const box = document.createElement('div');
+        box.className = 'picks';
+        box.dataset.batch = l.batch;
+        box.style.setProperty('--cols', String(Math.min(4, clips.length) || 1));
+        box.style.setProperty('--cols-phone', String(Math.min(2, clips.length) || 1));
+        const grid = mk('div', 'pick-grid');
+        for (const c of clips) {
+            const tile = mk('figure', 'pick');
+            const frame = mk('div', 'pick-frame');
+            const img = mk('img', 'pick-img');
+            img.alt = `Image ${c.n}, ${c.name}`;
+            img.onload = () => fitPick(img, frame);
+            const badge = mk('span', 'pick-n', String(c.n));
+            badge.setAttribute('aria-hidden', 'true');
+            frame.append(img, badge);
+            picksSized?.observe(frame);
+            fetch(`/api/image?batch=${encodeURIComponent(l.batch)}&n=${c.n}`, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+                .then(r => r.ok ? r.blob() : Promise.reject(r.status))
+                .then(b => { img.src = URL.createObjectURL(b); })
+                .catch(() => img.replaceWith(span('missing', 'This image is no longer kept.')));
+            const cap = mk('figcaption');
+            cap.append(mk('b', '', String(c.n)), span('', ' · ' + c.name));
+            tile.append(frame, cap);
+            if (c.line)
+                tile.append(span('pick-line', c.line));
+            tile.append(keepButton('Keep', c.n, { images: l.batch, n: c.n, name: c.name }));
+            grid.append(tile);
+        }
+        const of = mk('div', 'shots-of');
+        of.append(btn('', 'Reply about these', () => { setAbout({ images: l.batch, count: clips.length }); input.focus(); }));
+        box.append(grid, of);
+        return box;
+    }
+    // a task alone (`{task}`): from the task sheet (#1201); a whole image shortlist (`{images}`): its
+    // Reply about these
+    const aboutBody = (a) => a.audio ? { audio: a.audio, n: a.n } : a.images ? (a.n == null ? { images: a.images } : { images: a.images, n: a.n })
+        : a.n == null ? { task: a.task } : { task: a.task, n: a.n };
+    const imagesOf = (a) => { const k = a.count ?? (a.paths || []).length; return `${k} image${k === 1 ? '' : 's'}`; };
+    const aboutTag = (a) => a.audio ? `Kept take ${a.n} · ${a.name}`
+        : a.images ? (a.n == null ? `About ${imagesOf(a)}` : `Kept image ${a.n} · ${a.name}`)
+            : a.n == null ? `About ${a.task}` : `About ${a.task}, step ${a.step}`;
+    // a Keep: sent as its own message, never through the box (pick)
+    const isKeep = (a) => !!a && (!!a.audio || (!!a.images && a.n != null));
     // what the next message is about: a pair of screenshots, so the reply reaches its task and step
     let about = load(K.about, null);
     function setAbout(a) {
         about = a;
         save(K.about, a);
         $('about').hidden = !a;
-        $('about-text').textContent = !a ? '' : a.audio ? aboutTag(a) : a.n == null ? `Replying about ${a.task}` : `Replying about ${a.task}, step ${a.step}`;
+        $('about-text').textContent = !a ? '' : isKeep(a) ? aboutTag(a) : a.images ? `Replying about these ${imagesOf(a)}`
+            : a.n == null ? `Replying about ${a.task}` : `Replying about ${a.task}, step ${a.step}`;
     }
     $('about-x').onclick = () => setAbout(null);
     setAbout(about);
@@ -1024,6 +1118,8 @@
             row.append(makeShots(m.shots));
         if (m.audio)
             row.append(makeListen(m.audio));
+        if (m.images)
+            row.append(makePicks(m.images));
         row.append(document.createElement('div'));
         row.lastChild.className = 'meta';
         return row;
@@ -2260,11 +2356,11 @@
         toEnd(true);
         flush(true);
     }
-    // a take kept from the shortlist: sent as its own message, the box left as it was
+    // a take or image kept from the shortlist: sent as its own message, the box left as it was
     function pick(a) {
         if (!token || held)
             return;
-        const o = { cid: newId(), text: `Keep take ${a.n}: ${a.name}`, ts: now(), about: a };
+        const o = { cid: newId(), text: a.images ? `Keep ${a.n}: ${a.name}` : `Keep take ${a.n}: ${a.name}`, ts: now(), about: a };
         if (!save(OUT + o.cid, o)) {
             held = o;
             banner('Sending…');
@@ -2300,10 +2396,10 @@
             grow();
             sendBtn.disabled = true;
         }
-        if (!(held.about && held.about.audio)) {
+        if (!isKeep(held.about)) {
             setAbout(null);
             clearTray(held.files || []);
-        } // a kept take left the box as it was
+        } // a kept take or image left the box as it was
         held = null;
         banner('');
     }

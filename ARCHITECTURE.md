@@ -6431,6 +6431,21 @@ shipped with a model (ComfyUI's custom nodes do).
   `-2.png`… (`media.free`; `.jpg`/`.webp` kept), claimed by creating the sidecar with `O_EXCL`
   (#267, #591): an earlier candidate is never replaced. `--out` defaults to
   `$WB_HOME/images/<YYYYmmdd-HHMMSS>/`. Tool output is decoded with bad bytes replaced (#743).
+- **Looking by eye** (Studio, images on the phone, 2026-12-02; `chat.listen`, `wb chat listen
+  <image>… [--check LINE]… [--text]`): the shortlist of *Listening by ear* (*Audio*) takes PNG,
+  JPEG, GIF and WebP (`IMAGE_SUFFIXES`) too, so taste is picked away from the desk and a text-only
+  driver's candidates reach eyes. A shortlist is all takes or all images. Each image is at most
+  `IMAGE_MAX` (8 MiB; over it: `send a smaller preview of it`), read once, and typed by its bytes
+  (`images.sniff`, `kind`'s on bytes, plus GIF's header: `IMAGE_TYPES`), never its suffix: a JPEG
+  named `.png` is copied as `<n>.jpg` and served as `image/jpeg`, an HTML error page is refused.
+  `audio.json` says `kind: "images"` and keeps each `w`, `h` measured; the message carries `images`
+  (`chat.image_batch`: `{batch, clips: [{n, name, line, w, h}]}`), the page fetches each from `GET
+  /api/image` (`chat.image_take`). The check line (`line`) is the n-th `--check` (an empty one skips
+  that file), else the sidecar's `check`, else `<w>×<h>`; for a take, `--check` and `check` come
+  before `audio.summary`. One line, at most `CHECK_MAX` (120) characters; more `--check` lines than
+  files is refused. More than 8: `send a labelled montage, at most 4 across, and shortlist from it`.
+  Keep returns as the user's `Keep <n>: <name>` with `about: {images, n, name, path}`; Reply about
+  these as their words with `about: {images, count, paths}` (every path, from the batch).
 
 ## Audio
 
@@ -6549,9 +6564,12 @@ effect's hit came 0.8-1.45 s in (the skill says to trim the lead); ACE-Step peak
   check lines) and sent as a Claude message carrying `audio` (`chat.audio_batch`: `{batch, clips:
   [{n, name, line}]}`); the page plays wb's copy, so a clip changed since plays as sent.
   Links, missing or unplayable clips, too many or too big are refused before any copy; a failed copy
-  removes the batch; the newest `LISTEN_KEPT` (20) batches are kept. The pick returns as the user's
+  removes the batch; the newest `LISTEN_KEPT` (20) batches are kept, shortlists of images among them
+  (*Looking by eye*, under *Images*). The pick returns as the user's
   `Keep take <n>: <name>` with `about: {audio, n, name, path}`, name and path from the batch, not
-  the page (*The web chat*).
+  the page (*The web chat*). Which take is kept comes from the thread (the user's newest Keep for the
+  batch, one still in the outbox too): it reads `Kept`, outlined in the accent, and the rest `Keep
+  this instead` (each said `Keep this one` after a pick, the kept one too, and a reload lost it).
 - The sidecar: `{text, kind, seed, seconds, voice, lyrics, refs, engine, secs, ts, duration, peak_db,
   clipped, lead, tail, gaps, silent?, lufs?, transcript?, wer?, differences?, listener?,
   listen_error?, unreadable?}`. `--out` defaults to `$WB_HOME/audio/<YYYYmmdd-HHMMSS>/`.
@@ -7221,7 +7239,16 @@ blocks or passes a review.
 gives Claude `[web chat] (about <task>, step <s>, screenshots <n>) <their words>`, for `wb feedback`.
 **Audio takes** (#397, `wb chat listen`, *Audio*, *Listening by ear*) come the same way: "Keep this
 one" sends `Keep take <n>: <name>` with `about: {audio, n}`, and Claude gets `[web chat] (keeps take
-<n> of the shortlist: <path>) Keep take <n>: <name>`.
+<n> of the shortlist: <path>) Keep take <n>: <name>`. **Images** (`wb chat listen <image>…`,
+*Looking by eye*) show as a grid of tiles (`app.ts` `makePicks`): 2 across at 600 px or less, up to
+4 wider (`--cols`, `--cols-phone`, never more than the images); each tile a number badge matching
+Claude's message, the image over a checkerboard (behind its pixels alone, so only transparency shows
+it), one of 256 px or less (`PIXEL_ART`) scaled by the largest whole number its square tile holds
+with `image-rendering: pixelated` (`fitPick`, again on a resize), its check line (12 px mono) and
+Keep (`Keep <n>: <name>`, `about: {images, n}`: Claude gets `(keeps image <n> of the shortlist:
+<path>)`). "Reply about these" under the grid tags the next message `about: {images}` (`Replying
+about these <k> images`; Claude gets `(about the shortlist's images: <path>, …)`). The kept state of
+takes and images alike comes from the thread (`drawKept`, *Listening by ear*).
 
 ## The web chat
 
@@ -7349,7 +7376,7 @@ and nothing else (the phone link and its QR code went with #1616).
 
 - **The path of a message.** The page posts it to `chat/messages.jsonl`; the listening session's
   mod submits `[web chat] <the user's words>` and nothing more (plus `(about <task>, step <s>,
-  screenshots <n>)`, `(about task <task>)` from the task sheet, `(keeps take <n> of the shortlist: <path>)`, and per file `[attached: <path>
+  screenshots <n>)`, `(about task <task>)` from the task sheet, `(keeps take <n> of the shortlist: <path>)`, `(keeps image <n> of the shortlist: <path>)`, `(about the shortlist's images: <path>, …)`, and per file `[attached: <path>
   (<size>, <type>)]`, `attachedLines`): into the running turn (`session.send`) or as the next
   prompt; a receipt (`wb chat ack`) shows at once. Claude answers with `wb chat reply` (the skill).
 - **Attachments, each uploaded once** (#623). Each file gets its id on the page when picked and is
@@ -7552,7 +7579,7 @@ client; the server needs no browser.
   named there (#1280: the deny-lists it replaced, `AGENT_DENIED` and `AGENT_UNREAD`, left every new
   one open to agents). Every other path is 403 `agent tokens can't use <path>` (`chat.agent_refusal`),
   or the old wording where there was one (`AGENT_CANT`, wording only: `/api/push`, `/api/active`,
-  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/transcribe/` (#1203), `/api/task` (#1201)); an unknown `/api/` path (off `chat.ROUTES`, #1138) is 401 without a token, 403 with an agent's, 404 with the user's. And 429 `{error, code: rate_limited, retry_after}` past
+  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/transcribe/` (#1203), `/api/task` (#1201)); an unknown `/api/` path (off `chat.ROUTES`, #1138) is 401 without a token, 403 with an agent's, 404 with the user's. And 429 `{error, code: rate_limited, retry_after}` past
   `AGENT_SENDS_PER_MIN` 30 sends in any 60 s (`chat.RateLimit`, per agent, in the server's memory).
   No switch of its own: answered while the server runs and a token exists. With the chat off no
   session listens, so `/api/health` says `listening: false` and a message waits, unread, until one
@@ -7694,7 +7721,7 @@ client; the server needs no browser.
   `chat.in_view` passes: its own, and Claude's whose `to` names it; `chat.thread(keep=…)`) for
   `/api/state`, `/api/stream` and `/api/send`'s `state`; no push, savings, build, tasks or dictate.
   `/api/wait` on a row not in its view is 404 (`chat.wait_state`). `/api/latest`,
-  `/api/shot`, `/api/audio` and `/api/task` are outside `AGENT_MAY` (403). Its upload keeps `by: <name>` in `.meta.json` (`save_upload(by=)`);
+  `/api/shot`, `/api/audio`, `/api/image` and `/api/task` are outside `AGENT_MAY` (403). Its upload keeps `by: <name>` in `.meta.json` (`save_upload(by=)`);
   a PUT on an id stored by anyone else is 409 `that upload id is another sender's`
   (`chat._not_theirs`: answered with the first upload, it read the user's file's name and path); a
   send naming another's upload is 400 `no upload <id>: …`; GET `/api/upload/<id>` and
@@ -7729,10 +7756,13 @@ client; the server needs no browser.
   a user row so found missing from `open.json` without a receipt is put back (`_reopen`, #446).
   `shots` (`chat.shots`): `{task, n, step, round, viewport, base: {rev, image, exit?},
   candidate: {…}}` (#268). `about`: `{task, n, step, round}` from the pair's shots.json, never the
-  page; or `{audio: <batch>, n, name, path}` from the batch's audio.json. `audio`
-  (`chat.audio_batch`, `wb chat listen`): `{batch, clips: [{n, name, line}]}`.
-- `audio/<batch>/`: `<n>.<ext>` copies and `audio.json` `{batch, ts, clips: [{n, name, path, file,
-  type, line, engine?, seed?, voice?}]}`; the newest `LISTEN_KEPT` 20 kept.
+  page; or `{audio: <batch>, n, name, path}` or `{images: <batch>, n, name, path}` from the batch's
+  audio.json, or `{images: <batch>, count, paths}` (Reply about these). `audio`
+  (`chat.audio_batch`, `wb chat listen`): `{batch, clips: [{n, name, line}]}`; `images`
+  (`chat.image_batch`): `{batch, clips: [{n, name, line, w, h}]}`.
+- `audio/<batch>/`: `<n>.<ext>` copies and `audio.json` `{batch, ts, kind?: "images", clips: [{n,
+  name, path, file, type, line, w?, h?, engine?, seed?, voice?}]}` (no `kind`: takes); the newest
+  `LISTEN_KEPT` 20 kept, takes and images together.
 - `receipts.jsonl`: `{id, ts, by, how: "now"|"into"|"queued"}` from `wb chat ack` (newest per id stands;
   `into`: an agent's message that may not have opened its turn: delivered into a running one, #1175, queued, or submitted behind another prompt, #1212; `queued` is acked `now`, an agent's `into`, when its turn ends); `{by: "wb", how: "expired"}` (retired unread);
   `{by: "terminal", how: "answered"}` (`chat.notice_done`, which also marks it seen).
@@ -7877,7 +7907,10 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   `n` with shots.json and a capture that worked, `O_NOFOLLOW`, at most `SHOT_MAX` 16 MB; `pruned`
   (`store.SLIM_DAYS`, #821) 410 "expired"; else 404 "no such screenshot". `GET /api/audio?batch=&n=`: a take, the batch matching
   `BATCH_RE`, a real directory with audio.json, a regular file `O_NOFOLLOW`, at most `AUDIO_MAX` 64
-  MiB; else 404 "no such take". The page shows both as blob URLs fetched with the token.
+  MiB; else 404 "no such take". `GET /api/image?batch=&n=`: an image of a shortlist of images, the
+  same checks, at most `IMAGE_MAX` 8 MiB, as the type its bytes are; else 404 "no such image" (a
+  take's batch too, and `/api/audio` on an images batch). The page shows them all as blob URLs
+  fetched with the token.
 - `GET /api/task?name=&part=summary|diff|log` (`Handler._task`, #1201): one open task for the page's
   task sheet, only a name `chat.open_task` finds among `open_tasks` (none parked, no bench replay;
   else 404 "no such open task"), read in-process from the task's files, never through `wb watch
@@ -11092,7 +11125,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb image "<prompt>"` | `--n` (4; an online engine's 1), `--size WxH` (1024x1024), `--seed`, `--ref <img>…`, `--out DIR`, `--engine`, `--role ROLE` (a role's image generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Images*; refuses while the GPU is held (`--wait` queues), an engine off this GPU (`"gpu": false`, another host) runs beside tasks; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets images.json's `"default"` (*The default engines*). |
 | `wb audio "<text>"` | `--kind speech\|sfx\|music`, `--n` (3; an online engine's 1), `--seconds S` (the entry's `seconds`, else `audio.DEFAULT_SECONDS`: 5 sfx, 30 music, 10 otherwise), `--voice NAME` (the entry's first of `voices`), `--ref <clip>…`, `--lyrics FILE\|-`, `--seed`, `--engine`, `--role ROLE` (a role's audio generator, #1652), `--out DIR`, `--no-check`, `--list`, `--default NAME`, `--wait` | *Audio*; `--n` below 1 refused before any lease (exit 2, #592); a clip that isn't audio fails it; GPU as `wb image`; an option the engine lacks is refused. `--default NAME` (no text) sets audio.json's `"default_<its kind>"`; never the listener (*The default engines*). |
 | `wb video "<prompt>"` | `--n` (2; an online engine's 1), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
-| `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back]` | `listen <clip>… [--text]`, `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once), `token list`, `token revoke <name>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
+| `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back]` | `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once), `token list`, `token revoke <name>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
 | `wb try` | `--model <id>` (a GPU model's fragment will do; an API id never matches one), `--queue` (accepted, a no-op: the sample queues behind the GPU's holders as any start does, #1251, #1322), `--force` (passed to wb start: the sample waits for a model whose server isn't up yet, else exit 3 with wb start's can't-run refusal, whose `--force` advice wb try once rejected as an unknown argument, #1297) | A sample trial (#112): `workbench/try/project/` copied to `~/.local/share/workbench/try/<n>` (not the state dir, hidden from the lane, #164), started as `try-<n>` on `workbench/try/spec.md`, `--size trivial --trial` (so the trivial role's model, an API one when the user put it there, #1016) and `--no-sign`, set up by `wb init --no-sign` (a locked key failed it or hung it on a prompt, #1226), its test `sys.executable` (#530); Claude's hidden check `workbench/try/check.py <worktree>`; a refusal removes the copy (#161). An API `--model`: exit 3, `<id> is an API model: wb try runs on GPU models only`, before the copy (#1014). A sample on the trivial role's API model (task.json `via`/`role`, #1016) says so in wb start's model line (#1322: its own line went). |
 | `wb chat reply --turn-answer` | `--text`, `--to <id>` (again for more), `--if-owed` (the OpenCode plugin's: only the `--to` messages its session still owes, `chat.owed`; none: `not owed: the session replied`, exit 0; a post says `sent to the web chat: <ids>`; without `--turn-answer` and `--to`, exit 1) | The mod's: a turn's own answer for a web message it didn't reply to (*The web chat listener*, #1352): an `auto` row, cut to `chat.TURN_ANSWER_MAX` 4,000 characters (`chat.turn_answer`). The OpenCode plugin's the same, with `--if-owed` (*The web chat on OpenCode*). |
 | `wb init <dir>` | `--no-sign` (its commits unsigned, whatever `commit.gpgsign` says; else signed as accept's, `UNLOCK` at once for a locked key, #1226) | git, a first commit, AGENTS.md → CLAUDE.md (#931; nothing while `gitops.under_way`), no hooks run (#1254). Refuses home or above, inside another repo (but a home repo nests, #684), a repo git refuses (`gitops.NotARepo`), no git identity, likely secrets or uncovered installed directories. |
@@ -11245,7 +11278,7 @@ $WB_HOME (~/.local/state/workbench)
   chat/                          messages.jsonl receipts.jsonl open.json listener.json (listener.lock: wb chat listener's, #1319) claims.json switch.json ({on, v})
                                  serve.pid ({pid, port, start}: chat.ensure waits on it; `{port}` alone after `wb chat off`) ensure.lock serve.log port.json ({port, pid, start})
                                  away.json ({at, by}; 0 once the user types in the terminal) page.json ({at})
-                                 audio/<batch>/ (wb chat listen: <n>.<ext>, audio.json; newest 20) uploads/<id>/ (<name> 0600, .meta.json, .transcript.txt) uploads.lock
+                                 audio/<batch>/ (wb chat listen's takes or images: <n>.<ext>, audio.json; newest 20) uploads/<id>/ (<name> 0600, .meta.json, .transcript.txt) uploads.lock
                                  turns.jsonl ({ids, ended, by}: the mod's turn ends, wb chat ended; #1042)
                                  idempotency.json idempotency.lock (POST /api/send's Idempotency-Key: caller and key's sha256 → {ts, req, id}; #1138)
                                  settings-rev.json ({ts, key, label, to, by, said?}: the newest Settings change, settings.record's stamp, the state's `settings`; #1355;
@@ -11975,6 +12008,7 @@ refusals; `RealOpenCode`'s `test_what_agent_setup_says_reaches_is_what_the_model
 OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 `test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, the polling watcher, the launchers);
 `test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd, #1281, #1342, #1343);
+`test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, an agent's 403, Keep and Reply about these naming the batch's paths, the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
 `test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
 round-tripping a `coding` change and its settings-changes.jsonl row, probe turned on without `probe` carrying `help`,
@@ -12294,7 +12328,7 @@ outages, reloads and a SIGSTOP past the 40 s watchdog; settings (no away setting
 `computer unreachable` while the server is down, `listening` once it is back (#1415), the thread
 in no live region (a presence change re-adds no row's line, and a focused `copy` keeps the focus; a reply said once,
 whole, in `#say`, #1408, #1409; *send again* pressable again once its copy landed), the message box's focus ring at 3:1 on the page (#1411), text in the green, amber and accent, and secondary text, at 4.5:1 or more on what is under it in light and dark (`textContrast`, #1556, #1560), a lead-in line and its bullets as a paragraph and a list
-(#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist, the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
+(#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist (a take kept reads `Kept` after a reload too), the image shortlist (numbered tiles, 2 across on a phone, pixel art at a whole-number scale, Keep, Reply about these), the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
 shown with its name and its reply through `/api/wait`, that reply named `Claude to <agent>` and
 never counted unread (#1128), its state without the user's, a 25-task backlog's strip at most three lines on a phone, the queued counted apart
 (#1097), the task sheet's summary, diff and log of a real worktree drawn as text (a report's and a diff's markup never
@@ -12948,7 +12982,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   chat/open.json, `wb watch`, `route`, `models`, `chat url`, `settings offers --json` and `settings help --json`) → `mod/types/wire.d.ts`,
   then the three type checks (*wb's shapes in one module*). **`scripts/install-tsc.sh`'s `version`** → its four hashes, and a rebuild (the
   headers name it). **`tests/e2e_*.mts`' page probes** (`window.<x>` a check sets) → `tests/e2e_page.d.ts`;
-  **chat.yml's `NODE_TYPES_VERSION`** → the Node line it runs. **`/api/state`'s asks or messages** → `sw.ts`. **A key of
+  **chat.yml's `NODE_TYPES_VERSION`** → the Node line it runs. **`/api/state`'s asks or messages** → `sw.ts`. **A message's `about`** (`Handler._send_message`: a task, a pair, a take, an image, an image shortlist) → both hosts' words for it (the mod's chat delivery in `register.tsx`, the OpenCode plugin's `chatPrompt`), `app.ts`'s `aboutBody`, `aboutTag`, `isKeep` and `drawKept`, wire.d.ts's `About`. **A shortlist's `kind`** (`chat.IMAGE_TYPES`, `AUDIO_TYPES`) → `/api/image` or `/api/audio`, `makePicks` or `makeListen`. **A key of
   `chat.snapshot` or `week_spend`** → docs/chat-api.md's `GET /api/state` (`test_docs`: both had gone unlisted, #1127).
 - **listener.json's `parent`** (the mod's `listen`) → `chat.caller_listens`; **a Claude row's `claude_pid`** (`chat.send`)
   → the mod's `owedAtTurnEnd` (#1129). **An OpenCode claim's `session` and `driver`** (the OpenCode plugin's

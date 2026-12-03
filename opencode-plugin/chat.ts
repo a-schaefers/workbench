@@ -123,6 +123,8 @@ export function chatPrompt(m: Partial<ChatMsg>): string {
   const a = m.about && typeof m.about === 'object' ? m.about : null
   const about = !a ? ''
     : a.audio ? `(keeps take ${Number(a.n)} of the shortlist: ${String(a.path ?? a.name ?? '')}) `
+    : a.images && a.n != null ? `(keeps image ${Number(a.n)} of the shortlist: ${String(a.path ?? a.name ?? '')}) `
+    : a.images ? `(about the shortlist's images: ${(Array.isArray(a.paths) ? a.paths : []).map(String).join(', ')}) `
     : a.n == null ? `(about task ${String(a.task)}) `
     : `(about ${String(a.task)}, step ${Number(a.step)}, screenshots ${Number(a.n)}) `
   const said = agent ? String(m.text ?? '').split(/\r\n|[\r\n\u2028\u2029]/).join('\n  ') : String(m.text ?? '')

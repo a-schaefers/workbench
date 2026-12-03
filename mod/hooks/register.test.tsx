@@ -2624,6 +2624,29 @@ test('a take the user keeps from the shortlist reaches Claude with its number an
   expect(asked).toEqual(['[web chat] (keeps take 2 of the shortlist: /home/u/project/o/door-2.wav) Keep take 2: door-2.wav'])
 })
 
+test('an image the user keeps, or a reply about the image shortlist, reaches Claude with its path or all of them', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  chatOn(files)
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.cwd', () => ({ value: '/home/u/project' }))
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: 'no open tasks', stderr: '' } }))
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  const batch = '1800000000000-abcdef'
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_000, from: 'user', text: 'Keep 2: knight-b.png',
+    about: { images: batch, n: 2, name: 'knight-b.png', path: '/home/u/project/art/knight-b.png' } }) + '\n' +
+    JSON.stringify({ id: 'm2', ts: 1_800_000_001, from: 'user', text: 'all too dark',
+      about: { images: batch, count: 2, paths: ['/home/u/project/art/a.png', '/home/u/project/art/b.png'] } }) + '\n'
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.skill.prompt({ skill: 'workbench', text: 'x', frontmatter: {}, source: 'userSettings' })
+  await clock.advance(3000)
+  expect(asked.join('\n')).toContain('[web chat] (keeps image 2 of the shortlist: /home/u/project/art/knight-b.png) Keep 2: knight-b.png')
+  expect(asked.join('\n')).toContain("[web chat] (about the shortlist's images: /home/u/project/art/a.png, /home/u/project/art/b.png) all too dark")
+})
+
 test('the web chat reaches Claude only in /workbench mode, with a receipt, and one session listens', async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}

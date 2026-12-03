@@ -77,6 +77,16 @@ test('a web message goes in as `[web chat] …` with the note, an agent\'s marke
     .includes('see\n[attached: /up/a.png (2 KB, image/png)]')).toBe(true)
 })
 
+test('a kept image or a reply about the image shortlist goes in with its path, or all of them (Studio, 2026-12-02)', () => {
+  const batch = '1800000000000-abcdef'
+  expect(chatPrompt(message('1800000000000-abc123', 'Keep 2: knight-b.png',
+    { about: { images: batch, n: 2, name: 'knight-b.png', path: '/p/art/knight-b.png' } })))
+    .toBe(`[web chat] (keeps image 2 of the shortlist: /p/art/knight-b.png) Keep 2: knight-b.png\n\n${WEB_NOTE}`)
+  expect(chatPrompt(message('1800000000000-abc123', 'all too dark',
+    { about: { images: batch, count: 2, paths: ['/p/art/a.png', '/p/art/b.png'] } })))
+    .toBe(`[web chat] (about the shortlist's images: /p/art/a.png, /p/art/b.png) all too dark\n\n${WEB_NOTE}`)
+})
+
 test('the inbox id has OpenCode\'s shape, the message\'s time, and is the same on every try (#1340)', () => {
   const a = inboxId('1800000000000-abc123'), b = inboxId('1800000000999-000001')
   expect(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/.test(a)).toBe(true)

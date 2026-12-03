@@ -15,6 +15,11 @@ asset at review), and make it once the GPU is free.
    it yourself only when you see images (`wb studio` says): never pick by filename.
 3. Keep one, or rewrite the prompt for what was wrong and go again. A seed you liked comes back
    with `--seed` and a changed prompt. Stop after three rounds and show the user the best.
+   **Asking them to pick** (taste, or you can't see images): with the web chat on (`wb chat url`
+   answers), `wb chat listen <img>… --check "<measured facts>"… --text "<which you'd keep and why>"`
+   (up to 8, one `--check` per image in order; a render over 8 MB goes as a preview, more than 8
+   as a labelled montage). They see numbered tiles with Keep; the pick comes back as `[web chat]
+   (keeps image <n> of the shortlist: <path>) Keep <n>: …`: use that file.
 4. Copy the keeper into the project (resized or cropped as needed), commit it, and say which
    engine, prompt and seed made it (its `.json` sidecar has them). A project often ignores
    `*.png` for its screenshots: `git check-ignore -v <file>`, and add an exception for the

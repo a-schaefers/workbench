@@ -8731,14 +8731,15 @@ def cmd_chat(a):
         chat_token(a.id, a.verdict)
     elif a.action == "ended":  # the mod: a turn of Claude's ended, having taken these messages (#1042)
         chat.turn_ended([i for i in (a.id, a.verdict, *a.more) if i], a.by)
-    elif a.action == "listen":  # the takes the user picks from by ear (#397)
+    elif a.action == "listen":  # the takes the user picks from by ear (#397), or images by eye
         clips = [c for c in (a.id, a.verdict, *a.more) if c]
         try:
-            m = chat.listen(clips, (a.text or "").strip())
+            m = chat.listen(clips, (a.text or "").strip(), a.check)
         except (ValueError, OSError) as e:
             die(f"wb chat listen: {e}")
-        print(f"sent {len(m['audio']['clips'])} take(s) to the web chat: the user's pick comes back "
-              "as a chat message")
+        what = "image(s)" if m.get("images") else "take(s)"
+        print(f"sent {len((m.get('images') or m['audio'])['clips'])} {what} to the web chat: the user's "
+              "pick comes back as a chat message")
     elif a.action == "ack":
         chat.ack(a.id, a.by or "claude", a.how)
         if a.away:  # the OpenCode plugin's: the user's message reached the session (#1319)
@@ -11277,8 +11278,8 @@ def parser() -> argparse.ArgumentParser:
                    help="seconds between ticks, 0.2 to 3600 (default: stats.json every, else 2)")
     s.set_defaults(f=cmd_top)
     s = sub.add_parser("chat", help="the web chat: turn it on or off (on starts a server; kept as "
-                       "left), serve it, its link, reply to the user there, takes for the user "
-                       "to pick by ear (listen), "
+                       "left), serve it, its link, reply to the user there, takes or images for "
+                       "the user to pick by ear or eye (listen), "
                        "the thread (log), receipts (ack, claim), what waits (pending), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|list|revoke), a turn's end (ended: the mod's), and the "
@@ -11287,11 +11288,15 @@ def parser() -> argparse.ArgumentParser:
                                       "claim", "pending", "notice", "token", "ended", "listener",
                                       "away", "back"], nargs="?",
                    default="log")
-    s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the clips (wb "
-                   "audio's takes, up to 8); token: add, list or revoke; ended: the messages the "
+    s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
+                   "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
+                   "list or revoke; ended: the messages the "
                    f"turn took; on: the port to keep (default {chat.PORT})")
     s.add_argument("verdict", nargs="?", help="token: the agent's name")
     s.add_argument("more", nargs="*", help=argparse.SUPPRESS)  # listen's further clips
+    s.add_argument("--check", action="append", metavar="LINE", help="listen: the next file's check "
+                   "line (again for each file, in order; at most "
+                   f"{chat.CHECK_MAX} characters), shown under its take or image")
     s.add_argument("--tool", help="notice: the tool asking")
     s.add_argument("--kind", default="permission", help="notice: permission, plan, question or "
                    "elicitation")

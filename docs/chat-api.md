@@ -84,6 +84,7 @@ runs the new scripts.
       (`change notifications` for `/api/push`, `mark the user away` for `/api/active`, `mark
       what the user has seen` for `/api/seen`, `read the user's notifications` for
       `/api/latest`, `read screenshots` for `/api/shot`, `read audio takes` for `/api/audio`,
+      `read shortlist images` for `/api/image`,
       `read tasks` for `/api/task`, `transcribe the user's voice clips` for
       `/api/transcribe/<id>`). An endpoint added later is the user's alone unless this list
       names it.
@@ -228,7 +229,7 @@ An agent's token reads only its own conversation:
   attached to a row in its view; any other id is 404, as if there were none. A `PUT` under an id
   someone else stored is `409 {"error": "that upload id is another sender's"}`, and a send can
   attach only its own uploads.
-- **403:** every path outside the allow-list (*Base URL and auth*): `/api/latest`, `/api/shot`, `/api/audio`, `/api/task`, the admin endpoints (`/api/settings`, `/api/stats`,
+- **403:** every path outside the allow-list (*Base URL and auth*): `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/task`, the admin endpoints (`/api/settings`, `/api/stats`,
   `/api/top`), and the user's `POST`s (`/api/transcribe/<id>` among them).
 - **`/api/health`** and the `listener` are as for the user.
 
@@ -378,7 +379,9 @@ long`):
   {"error": "that cid is another sender's"}`.
 - `files`: optional, up to 10 upload ids (uploaded first; the same content twice is kept once).
 - `about`: optional, the user's only, what it answers: `{task, n}` (a pair of `wb shot`
-  screenshots), `{audio: <batch>, n}` (a take of a `wb chat listen` shortlist) or `{task}` alone
+  screenshots), `{audio: <batch>, n}` (a take of a `wb chat listen` shortlist), `{images: <batch>,
+  n}` (an image of one: the page's Keep), `{images: <batch>}` (the whole image shortlist: Reply about
+  these; stored with `count` and every `paths`) or `{task}` alone
   (a task, from the page's task sheet: any task wb has, but a bench replay; the driver gets `(about
   task <task>)` and decides whether to steer it). An agent's send with `about` is `400 {"error":
   "agent messages can't carry about"}`.
@@ -386,7 +389,7 @@ long`):
 Header: `Idempotency-Key`, optional (*Retry safety*).
 
 Response: `{"message": {...}, "listener": {...}|null, "state": {...}}`. Errors: 400 `a message is
-1 to 8000 characters`, `bad cid`, `bad json`, `no such screenshots`, `no such take`, `no such task`, `no upload
+1 to 8000 characters`, `bad cid`, `bad json`, `no such screenshots`, `no such take`, `no such image`, `no such task`, `no upload
 <id>: it must be uploaded before the message` (for an agent, also another's upload), `files is a
 list of up to 10 upload ids`, `agent messages can't carry about`, and `bad_idempotency_key`; 409
 for another sender's `cid`; 413 `too much for one message: …`; 422 `idempotency_key_reused`; 429
@@ -423,6 +426,11 @@ else 404 `no such screenshot`.
 
 ### `GET /api/audio?batch=<batch>&n=<n>` (user only)
 One take of a `wb chat listen` shortlist, as its audio type (at most 64 MiB). 404 `no such take`.
+
+### `GET /api/image?batch=<batch>&n=<n>` (user only)
+One image of a `wb chat listen` shortlist of images, as the type its bytes are (`image/png`,
+`image/jpeg`, `image/gif` or `image/webp`; at most 8 MiB). 404 `no such image` (a take's batch
+too).
 
 ### `GET /api/task?name=<task>&part=summary|diff|log` (user only)
 One open task, as `wb status`, `wb report`, `wb diff` and `wb log` show it: the page's task sheet.
@@ -596,7 +604,9 @@ A **message** (`messages`, `replies`, `message`):
   user's are among them; from another session than the listening one, of either driver, none:
   it is the user's), `driver?: {tool, model?}` (which driver wrote it: *The driver*),
   `to?: ["user" | agent names]` (whose those messages are, or `"user"` for a question to the
-  user, `wb chat reply --to user`; absent means the user's), `shots?`, `audio?`, `auto?: true`
+  user, `wb chat reply --to user`; absent means the user's), `shots?`, `audio?` (a shortlist of
+  takes: `{batch, clips: [{n, name, line}]}`), `images?` (a shortlist of images: `{batch, clips:
+  [{n, name, line, w, h}]}`, `w` and `h` measured from the bytes), `auto?: true`
   (the turn's own answer, which the mod posted when a turn that had the message ended with no
   reply to it: at most 4,000 characters, the whole in the terminal), `claude_pid?`
   (the Claude Code process that wrote it, on every row Claude Code writes: a reply, a screenshot, a listen),

@@ -2758,11 +2758,14 @@ async function listen($: any, now: number) {
     mem.chatSent.add(id)
     // The terminal shows only `[web chat] <their words>`: how to answer is the skill's to say. A
     // reply to wb shot's pair says which task and step it's about, whichever is active now (#99);
-    // a take kept from Claude's shortlist (wb chat listen), which take and where it is (#397); a
-    // reply from the page's task sheet, which task (#1201): steering it is Claude's to decide.
+    // a take kept from Claude's shortlist (wb chat listen), which take and where it is (#397), and
+    // an image kept or a reply about the image shortlist, which image or all their paths (Studio,
+    // 2026-12-02); a reply from the page's task sheet, which task (#1201): steering it is Claude's.
     const a = m.about && typeof m.about === 'object' ? m.about : null
     const about = !a ? ''
       : a.audio ? `(keeps take ${Number(a.n)} of the shortlist: ${String(a.path ?? a.name ?? '')}) `
+      : a.images && a.n != null ? `(keeps image ${Number(a.n)} of the shortlist: ${String(a.path ?? a.name ?? '')}) `
+      : a.images ? `(about the shortlist's images: ${(Array.isArray(a.paths) ? a.paths : []).map(String).join(', ')}) `
       : a.n == null ? `(about task ${String(a.task)}) `
       : `(about ${String(a.task)}, step ${Number(a.step)}, screenshots ${Number(a.n)}) `
     // the keywords in the user's own web message (keywords.ts), never an agent's: a plugin's prompt

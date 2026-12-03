@@ -95,12 +95,16 @@ export type NoticeRow = {
 
 /** a message's file (chat.upload): its id, and where wb saved it (`path`) for the driver to read */
 export type ChatFile = { id: string; name: string; size: number; type: string; path?: string }
-/** what a message is about: a task, a pair of screenshots (n, step, round) or a kept take (audio, n,
- * name, path) */
-export type About = { task?: string | null; n?: number; step?: number; round?: number; audio?: string; name?: string; path?: string }
+/** what a message is about: a task, a pair of screenshots (n, step, round), a kept take (audio, n,
+ * name, path), a kept image (images, n, name, path) or a whole image shortlist (images, count, paths) */
+export type About = {
+  task?: string | null; n?: number; step?: number; round?: number; audio?: string; images?: string; name?: string; path?: string
+  count?: number; paths?: string[]
+}
 export type ShotSide = { pruned?: boolean; image?: unknown; exit?: number | null; rev?: string }
 export type Shots = { task: string; step: number; round: number; n: number; viewport: string; base: ShotSide; candidate: ShotSide }
-export type Listen = { batch: string; clips?: { n: number; name: string; line?: string }[] }
+/** a `wb chat listen` shortlist: takes (`audio`), or images (`images`, each with its measured w and h) */
+export type Listen = { batch: string; clips?: { n: number; name: string; line?: string; w?: number; h?: number }[] }
 /** which driver (#1366, #1319): on the listener, and on each reply as its writer (none before 2.2) */
 export type Driver = { tool: string; model?: string }
 /** one row of chat/messages.jsonl (chat.send), as the thread and chat/open.json carry it */
@@ -108,6 +112,7 @@ export type ChatMsg = {
   id: string; cid?: string; from: string; role?: string; text: string; ts: number; to?: string[]
   local?: boolean; error?: string; about?: About; files?: ChatFile[]
   received?: { how?: string; ts: number; by?: string }; expired?: boolean; what?: string; shots?: Shots; audio?: Listen
+  images?: Listen
   driver?: Driver
   /** the Claude Code session and process `wb chat reply` ran under (#1096, #1129) */
   session?: string; claude_pid?: number

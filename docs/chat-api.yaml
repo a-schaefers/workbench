@@ -386,6 +386,37 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/image:
+    get:
+      operationId: image
+      tags: [user]
+      x-user-only: true
+      summary: One image of a `wb chat listen` shortlist, as the image type its bytes are.
+      parameters:
+        - name: batch
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: n
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: the image (PNG, JPEG, GIF or WebP, at most 8 MiB)
+          content:
+            image/*:
+              schema:
+                type: string
+                contentMediaType: image/*
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/task:
     get:
       operationId: task
@@ -1214,7 +1245,7 @@ components:
           description: upload ids, uploaded first
         about:
           type: object
-          description: the user's only, what it answers (a pair of screenshots, an audio take, or {task})
+          description: the user's only, what it answers (a pair of screenshots, an audio take, a kept image, a whole image shortlist, or {task})
     SendResponse:
       type: object
       required: [message, listener, state]
