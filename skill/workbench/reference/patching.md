@@ -269,7 +269,8 @@ new owner. The user may say "take it anyway": then take it. A release under 7 da
 - A Homebrew formula or cask (`brew`): the command on its line (`HOMEBREW_NO_INSTALL_CLEANUP=1 brew
   upgrade [--cask] <name>`), recorded with `--how none`: brew can't go back, so say "no undo".
 - An AppImage: the command on its line (the new file downloaded beside it, the old one kept as
-  `<file>.previous`); record its `undo` (`mv -f <file>.previous <file>`) as `--how`.
+  `<file>.previous`); record its `undo` (`mv -f <file>.previous <file>`) as `--how`. Only its
+  newest update can be undone (the next one replaces `.previous`).
 - A derived skill or a library skill whose upstream changed (`… since <sha>`): never re-imported
   over. Read the change, re-apply what matters by hand (the derived skill's steps above; a library
   skill by `wb skill patch`, `Source: <url>@<new sha>` in the message), as for drift. Nothing worth
@@ -286,7 +287,8 @@ A server or app that is running now takes the update at its next start: say "nex
 **Record** each one at once: `wb upstream record <name> --from <old> --to <new> --how "<undo>"`,
 the one command line that puts the old one back (`git -C <checkout> reset --keep <old sha>`; the
 pin back; `flatpak update -y --commit=<old> <id>`). Then **check it**: `wb upstream health <name>`
-(a server starts and lists its tools in 10 s; a skill parses; a command answers `--version`). On
+(a server starts and lists its tools in 10 s; a skill parses; an app is checked from its files,
+never started; a command answers `--version`). On
 exit 1, `wb upstream revert <id> --run --why "health check failed"` at once (it holds that
 version) and say so in the same line. "Undo" from the user: `wb upstream revert` lists the ids,
 `wb upstream revert <id> --run` puts it back.

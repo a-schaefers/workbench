@@ -605,9 +605,12 @@ def mac_apps(roots: list[Path], page_text: str = "") -> list[dict]:
                     continue
                 group = "other"
             # what `wb upstream outdated` reads of a bundle: its version, a Sparkle feed (the app's
-            # own updater), an App Store receipt (the owner, 2026-12-03)
+            # own updater), an App Store receipt (the owner, 2026-12-03). The marketing version and
+            # the build number apart: a feed may carry either, and Sparkle compares like with like
+            # (the review of 2026-12-03: 2.3.1 against a feed's build 1234 read as an update daily)
             out[name] = {"name": name, "group": group, "bundle": str(b),
-                         "version": str(info.get("CFBundleShortVersionString") or info.get("CFBundleVersion") or ""),
+                         "version": str(info.get("CFBundleShortVersionString") or ""),
+                         "build": str(info.get("CFBundleVersion") or ""),
                          "feed": str(info.get("SUFeedURL") or ""),
                          "store": (b / "Contents" / "_MASReceipt" / "receipt").is_file()}
     return list(out.values())
