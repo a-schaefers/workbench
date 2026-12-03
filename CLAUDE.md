@@ -46,8 +46,10 @@ or comment without the user's yes for it.
   upstream (`wb patch`), so a sound default ships without exhaustive local testing or long local
   GPU benches. Measure when the answer is unclear and cheap to get; otherwise decide, ship and let
   real use correct it.
-- Versions are cut by hand: the last number runs .1, .2, .3 at most, then the next minor (1.91,
-  1.91.1, 1.91.2, 1.91.3, then 1.92, never 1.91.4); 2.0 only for a change big enough.
+- Versions are cut by hand. A minor names a theme, and its patches carry that theme's work as far
+  as it goes (2.6.1, 2.6.2, … 2.6.12: the owner, 2026-12-03, "jumping too fast under minor
+  numbers"); the next minor only for a new theme, never because a count ran out; 3.0 only for a
+  change big enough. A series' planned releases are GitHub milestones (2.6.2, 2.6.3, …).
 - `chat.py`, `webpush.py`, `chat_static/`: CI's `chat.yml` runs the browser test (Playwright isn't a dependency).
 - `workbench/story.py` (the chat's, hosts' and docs' sentences): `python3 scripts/gen_story.py` rewrites its copies (`mod/hooks/story.ts` too).
   The page's scripts are TypeScript, `chat_static/src/`: edit there, `python3 scripts/web.py build`, commit
