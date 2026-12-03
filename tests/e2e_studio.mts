@@ -48,6 +48,11 @@ export async function check(page: any, ctx: E2eCtx) {
         open: cards.map(c => (c as HTMLDetailsElement).open), w: innerWidth, scroll: document.documentElement.scrollWidth }
     })
     if (!got.asks.includes('asks you first before')) throw new Error('no word on what always asks: ' + JSON.stringify(got))
+    // the owner, 2026-12-02: Claude keeps How you work as it learns the user, no yes asked, and says so
+    const hint = await page.evaluate(() => document.querySelector('#studio-body .sd-hint')?.textContent || '')
+    if (!got.asks.includes('keeps How you work up to date as it learns you, and tells you each change') ||
+        !hint.includes('adds what it learns about how you work and tells you each change') || /only you change it|unless you ask/.test(hint + got.asks.replace('installs a tool unless you ask', '')))
+      throw new Error('who keeps How you work: ' + JSON.stringify({ asks: got.asks, hint }))
     if (got.scroll > got.w) throw new Error('the page scrolls sideways: ' + JSON.stringify(got))
     const at = (c: string) => got.lefts[got.cards.indexOf(c)]
     if (desktop) {
@@ -122,6 +127,17 @@ export async function check(page: any, ctx: E2eCtx) {
     await until(async () => saved()[0].includes(mine))
     await until(async () => !(await page.locator('.sd-clash-box').count()))
     if (saved()[0].includes(theirs)) throw new Error('Save yours over it kept Claude\'s line: yours was written from before it')
+  })
+
+  await check('Claude\'s own change to How you work, made with no yes asked, is toasted with its line counts and the card says Changed by Claude', async () => {
+    // the owner, 2026-12-02: the driver keeps the page as it learns the user, so the toast and the
+    // card's line are how the user sees each change it made
+    await until(async () => !(await toast()))                          // the last check's toast gone first
+    claudeWrites(saved()[0] + `Claude learned this (${who}).\n`)
+    // +1 −1 when the page's last line had no newline: wb counts that line as changed
+    await until(async () => /^Claude changed How you work \(\+1 −[01] lines?\)\.$/.test(await toast()), 30000)
+      .catch(async () => { throw new Error('toast: ' + await toast()) })
+    await until(async () => ((await page.textContent(`${pageCard} .sd-changed`)) || '').startsWith('Changed by Claude'), 30000)
   })
 
   await check('Settings points to Studio and draws none of its rows; Recent changes says the paid limit first set as off → $N, never started', async () => {

@@ -4267,8 +4267,11 @@ def settings_lines(rows: list[dict]) -> list[str]:
         # the whole look, which `wb studio` prints
         if kind == "page":
             now = f"{r['lines']} lines, version {r['version']}" if r.get("version") else "not written"
+            # kept up to date by the driver as it learns the user, unasked (the owner, 2026-12-02:
+            # "automatically updated by claude/orchestrators"); "on the user's ask" here told the
+            # driver the opposite of the asks line printed below it
             out.append(f"  {r['key']}: {r['label']}: {now} (wb studio page prints it; --set-file F --base V "
-                       "writes it, on the user's ask)")
+                       "writes it: keep it up to date as you learn the user, each change said in a line)")
             continue
         if kind == "found":
             doc = r.get("found") or {}

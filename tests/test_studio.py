@@ -368,6 +368,25 @@ class Studio(tw.Base):
         self.assertTrue(settings.change_said(rows[0]).startswith(
             "The user changed How you work from not written to 3 lines on the web app."))
 
+    def test_a_drivers_unasked_page_write_is_logged_as_its_own_and_stamped_for_the_web_apps_toast(self):
+        # The owner, 2026-12-02: How you work is kept by the driver as it learns the user, no yes
+        # asked ("automatically molded to him"), so the user's only view of those writes is Recent
+        # changes and the toast: each must name the driver (Claude or OpenCode), never "you", and
+        # carry the line counts the toast says ("Claude changed How you work (+1 −0 lines).")
+        from workbench import chat
+        f = Path(self.tmp.name) / "page.txt"
+        text = ""
+        for env, by in (({"CLAUDECODE": "1"}, "claude"), ({"OPENCODE_SESSION_ID": "ses_abc123"}, "opencode")):
+            with self.subTest(by=by), mock.patch.dict(os.environ, env):
+                text += f"Sprites stay 32x32 ({by}).\n"
+                f.write_text(text)
+                code, out, err = self.wb("studio", "page", "--set-file", str(f), "--base", studio.page()[1])
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.changes()[-1]["by"], by)
+                rev = json.loads((chat.chat_dir() / settings.REV).read_text())
+                self.assertEqual((rev["key"], rev["by"], rev["said"]),
+                                 ("studio.page", by, "How you work saved: +1 −0 lines"))
+
     def test_an_empty_page_is_refused_unless_allowed_and_a_big_one_always(self):
         f = Path(self.tmp.name) / "page.txt"
         f.write_text("  \n")
@@ -558,11 +577,13 @@ class Studio(tw.Base):
     def test_scout_shows_the_studio_section_only_with_a_look_or_a_page(self):
         self.assertEqual(studio.scout_lines(), [])
         studio.write_page("I make chiptune music.\n", "")
-        studio.learn("declined: How you work draft, 12-02")
+        # declined offers are a pull request's or an install's: How you work is the driver's to
+        # keep, never offered (the owner, 2026-12-02)
+        studio.learn("declined: the ArtCraft skills install, 12-02")
         lines = studio.scout_lines()
         self.assertEqual(lines[1], "studio (pictures, sound and video: wb studio)")
         self.assertIn("  How you work: 1 line · paid limit: off (asks before any paid call)", lines)
-        self.assertIn("declined: How you work draft, 12-02", lines[-2])
+        self.assertIn("declined: the ArtCraft skills install, 12-02", lines[-2])
         self.assertIn("at most 3 suggestions", lines[-1])
         self.assertIn("never suggest a looser money limit", lines[-1])
         scout = (tw.ROOT / "workbench" / "cli.py").read_text()

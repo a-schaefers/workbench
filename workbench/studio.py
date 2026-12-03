@@ -7,8 +7,10 @@ with and for the user, and it is described in the dashboard, no secret magic").
    shell (the environment that really runs the tools), looks generically and writes a dated
    snapshot, `$WB_HOME/studio/found.json`. The web server never looks: its PATH is a setup-time
    copy and it holds no keys, so a look from there would show false facts.
-2. **How you work** is the user's page (`$WB_STUDIO/how-you-work.md`), plain text they own, and
-   their paid limit (`$WB_STUDIO/studio.json`): both Settings writes, logged in
+2. **How you work** is the user's page (`$WB_STUDIO/how-you-work.md`), plain text they edit and the
+   driver keeps up to date as it learns them, each change said (the owner, 2026-12-02: "the
+   workbench is automatically molded to him"), and their paid limit (`$WB_STUDIO/studio.json`),
+   which the driver sets only to a number they named: both Settings writes, logged in
    settings-changes.jsonl as every other (settings.key_for, cli._setting_write). A write names the
    version it read (`--base`), and one made over a newer page is refused (exit 3), so a phone draft
    and the driver never erase each other.

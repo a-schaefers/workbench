@@ -356,6 +356,58 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertIn("write How Claude will choose afresh", creative)
         self.assertIn("`--base ''` when it says \"not written\"", creative)
 
+    def test_the_driver_keeps_how_you_work_up_to_date_unasked_and_every_surface_says_so(self):
+        # The owner, 2026-12-02: "no i'd prefer this stuff is automatically updated by
+        # claude/orchestrators ... this 'rule' i suspect is just too damn rigid. I spoke of
+        # flexibility, learning the user, that the workbench is automatically molded to him". The
+        # Studio was built with Claude changing How you work only when asked, a "Remember this?"
+        # offer and a first draft saved only on "save": every surface said so, and a stale one
+        # would tell the user Claude waits when it doesn't.
+        from workbench import story
+        creative = " ".join((ROOT / "skill/workbench/reference/creative.md").read_text().split())
+        skill = " ".join((ROOT / "skill/workbench/SKILL.md").read_text().split())
+        view = (ROOT / "workbench/chat_static/src/studio.ts").read_text()
+        remembering = " ".join(section((ROOT / "skill/workbench/reference/creative.md").read_text(),
+                                       "## Remembering").split())
+        for said in ("goes to How you work**, no yes asked", "Added to How you work: +", "Changed in How you work:",
+                     "goes to its recipe the same way", "read it again and merge, never overwrite",
+                     "Never drop or reword a line they wrote unless their later words contradict it",
+                     "merging your own lines first", "Change it any time in Studio."):
+            self.assertIn(said, remembering)
+        # what stays asked (the task's rule, 2026-12-02: money, consent and the consult unchanged):
+        # an unasked page must never loosen an ask, set the paid limit from a remark in passing,
+        # or turn one job's "it's fine" about a face into standing consent; and with no author on
+        # a line, the driver treats the page's lines as the user's
+        for said in ("Never loosen an ask on your own.", "written only on their explicit yes to that line",
+                     "It holds no money limit.", "The paid limit stays asked.",
+                     "Make $3 a request your standing limit? (Studio › paid limit)",
+                     "treat every line already on the page as theirs, except one you added in this conversation"):
+            self.assertIn(said, remembering)
+        self.assertIn("Want me to remember that for every job?", creative)
+        self.assertIn("and add it only on a yes", creative)
+        self.assertIn("never a line that loosens an ask", skill)
+        # `wb settings` is read by the driver: its page row says the same as its asks line
+        cli = (ROOT / "workbench/cli.py").read_text()
+        self.assertNotIn("writes it, on the user's ask", cli)
+        self.assertIn("keep it up to date as you learn the user, each change said in a line", cli)
+        self.assertIn("The exception is what you learn about the user: Studio's How you work, your notes and a "
+                      "project's recipe you keep up to date on your own, each change said in one line", skill)
+        self.assertIn("a setting that costs money or posts stays asked", skill)
+        self.assertIn("Never change a setting unasked", skill)  # the rule for every other setting stands
+        self.assertIn("It keeps How you work up to date as it learns you, and tells you each change.",
+                      story.text("asks.never"))
+        self.assertIn("adds what it learns about how you work and tells you each change; edit anything", view)
+        # the old words, nowhere the user or the driver reads them (Settings' own rule, "changes one
+        # only when you ask and say yes", stands: the Settings tab holds no Studio row)
+        old = re.compile(r"only you change it|changes it only when you ask|edits How you work unless you ask|"
+                         r"help write it|save it only when|Remember this\?|Want a draft\?|"
+                         r"How you work draft|show me the result before saving", re.I)
+        for name, text in (("creative.md", creative), ("SKILL.md", skill), ("studio.ts", view),
+                           ("story.py", (ROOT / "workbench/story.py").read_text()),
+                           ("ARCHITECTURE.md", " ".join(ARCH.split()))):
+            with self.subTest(file=name):
+                self.assertIsNone(old.search(text))
+
     def test_every_web_chat_api_path_is_in_the_api_reference(self):
         # #1042: docs/chat-api.md is the page another agent is handed; a path the server answers
         # that it doesn't name is one nobody can find

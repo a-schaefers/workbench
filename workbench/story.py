@@ -129,7 +129,11 @@ TEXTS: dict[str, str] = {
     "asks.gpu": "Keeping the graphics card busy over 10 minutes",
     "asks.change": "Overwriting, deleting or publishing anything",
     "asks.person": "Using a real person's face or voice",
-    "asks.never": "It never touches your originals, installs a tool, or edits How you work unless you ask.",
+    # How you work is the driver's to keep as it learns the user, each change said in a line (the
+    # owner, 2026-12-02: "i'd prefer this stuff is automatically updated by claude/orchestrators";
+    # "unless you ask" was "just too damn rigid"): only the originals and installs still wait for a yes
+    "asks.never": "It never touches your originals or installs a tool unless you ask. It keeps How you work "
+                  "up to date as it learns you, and tells you each change.",
     "asks.tail": "Asks before: paid over $N (or a service you didn't name) · graphics card over 10 min · "
                  "overwrite, delete, publish · a real person's face or voice",
     "asks.tail.off": "Asks before: any paid call · graphics card over 10 min · overwrite, delete, publish · "

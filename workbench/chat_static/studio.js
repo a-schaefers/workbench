@@ -3,9 +3,10 @@
 // The Studio view (the UX panel's spec, 2026-12-02; studio.py has the three truths and their owners):
 // what the driver makes pictures, sound, video and 3D with, said where the user can see it (the owner:
 // "it is described in the dashboard, no secret magic"). Its rows are the settings table's `studio`
-// group (GET /api/settings?group=studio, settings.studio_rows): How you work and the paid limit are the
-// user's and go through the one write path (POST /api/settings, `wb studio page --set-file`, `wb studio
-// limit`), logged in Recent changes; What the driver can use and How it will choose are found.json as
+// group (GET /api/settings?group=studio, settings.studio_rows): How you work (the user's to edit, the
+// driver's to keep up to date as it learns them: the owner, 2026-12-02) and the paid limit go through
+// the one write path (POST /api/settings, `wb studio page --set-file`, `wb studio limit`), logged in
+// Recent changes, the driver's own writes too; What the driver can use and How it will choose are found.json as
 // `wb studio` wrote it from the driver's own shell, never probed by the server; the driver's notes are
 // its own, each with a Drop (the click is the yes). Settings skips the group and points here.
 //
@@ -27,14 +28,15 @@
     const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe']); // the lane's two: enough for cuts, not for drawing
     // who changed How you work, as settings-changes.jsonl's `by` says it, in the page's second person
     const BY = { web: 'you', terminal: 'you in the terminal', claude: 'Claude', opencode: 'OpenCode', agent: 'an agent' };
-    // the Ask links' requests: each one a [web chat] prompt the user sends, and none asks for a change
+    // the Ask links' requests: each one a [web chat] prompt the user sends; the write and the merge ask
+    // for a change, which the driver makes and says in a line, as it keeps How you work (2026-12-02)
     const ASK = {
         look: 'Look again at what you can use for pictures, sound and video (wb studio), and tell me in one line what changed.',
         add: 'From what I make, what would you add for pictures, sound or video? Pros, cons and cost; change nothing yet.',
-        write: 'Help me write Studio › How you work: ask me a few questions, show me the draft, and save it only when I say save.',
+        write: 'Bring Studio › How you work up to date with what you know of how I work: ask me only what you can\'t tell, then save it and tell me what you wrote.',
         choose: 'I want to change how you pick tools for media work: ',
         notes: (who) => `About ${who}'s notes in Studio: `,
-        merge: 'Merge this draft into Studio › How you work and show me the result before saving:',
+        merge: 'Merge this draft into Studio › How you work, keeping both unless my draft says otherwise, then save it and tell me what changed:',
     };
     const PLACEHOLDER = 'For example:\nI make pixel-art sprites and music for a small 2D game.\nAseprite for sprites, Tiled for maps. ' +
         'Palette: art/main.gpl, sprites 32x32.\nKeep my originals; new versions go next to them.\nNo AI copies of real people\'s voices.';
@@ -471,8 +473,10 @@
         const lines = p ? Number(p.lines) || 0 : 0;
         pageCard.title.textContent = 'How you work';
         pageCard.sum.textContent = !ver ? 'not written' : `${typeof lim === 'number' ? `asks over ${money(lim)}` : 'asks for any paid call'} · ${plural(lines, 'line')}`;
-        hint.textContent = `In your words: what you make, the apps you like, what you'll pay for and when to ask first, and anything never to do. ${w} reads this before media work; only you change it, or ${w} when you ask.`;
-        writeAsk.textContent = `Ask ${w} to help write it`;
+        // yours and the driver's: it adds what it learns and says each change (the owner, 2026-12-02:
+        // "the workbench is automatically molded to him"; the user alone changing it was too rigid)
+        hint.textContent = `In your words: what you make, the apps you like, what you'll pay for and when to ask first, and anything never to do. ${w} reads this before media work. Yours and ${w}'s: ${w} adds what it learns about how you work and tells you each change; edit anything.`;
+        writeAsk.textContent = ver ? `Ask ${w} to bring it up to date` : `Ask ${w} to write it`;
         // the inline box: the draft, else the page (its caret kept when the text is the same)
         const want = draft ? draft.text : text;
         if (ta.value !== want) {
