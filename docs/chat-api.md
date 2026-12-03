@@ -84,6 +84,7 @@ runs the new scripts.
       (`change notifications` for `/api/push`, `mark the user away` for `/api/active`, `mark
       what the user has seen` for `/api/seen`, `read the user's notifications` for
       `/api/latest`, `read screenshots` for `/api/shot`, `read audio takes` for `/api/audio`,
+      `read shortlist images` for `/api/image`,
       `read tasks` for `/api/task`, `transcribe the user's voice clips` for
       `/api/transcribe/<id>`). An endpoint added later is the user's alone unless this list
       names it.
@@ -228,7 +229,7 @@ An agent's token reads only its own conversation:
   attached to a row in its view; any other id is 404, as if there were none. A `PUT` under an id
   someone else stored is `409 {"error": "that upload id is another sender's"}`, and a send can
   attach only its own uploads.
-- **403:** every path outside the allow-list (*Base URL and auth*): `/api/latest`, `/api/shot`, `/api/audio`, `/api/task`, the admin endpoints (`/api/settings`, `/api/stats`,
+- **403:** every path outside the allow-list (*Base URL and auth*): `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/task`, the admin endpoints (`/api/settings`, `/api/stats`,
   `/api/top`), and the user's `POST`s (`/api/transcribe/<id>` among them).
 - **`/api/health`** and the `listener` are as for the user.
 
@@ -378,7 +379,9 @@ long`):
   {"error": "that cid is another sender's"}`.
 - `files`: optional, up to 10 upload ids (uploaded first; the same content twice is kept once).
 - `about`: optional, the user's only, what it answers: `{task, n}` (a pair of `wb shot`
-  screenshots), `{audio: <batch>, n}` (a take of a `wb chat listen` shortlist) or `{task}` alone
+  screenshots), `{audio: <batch>, n}` (a take of a `wb chat listen` shortlist), `{images: <batch>,
+  n}` (an image of one: the page's Keep), `{images: <batch>}` (the whole image shortlist: Reply about
+  these; stored with `count` and every `paths`) or `{task}` alone
   (a task, from the page's task sheet: any task wb has, but a bench replay; the driver gets `(about
   task <task>)` and decides whether to steer it). An agent's send with `about` is `400 {"error":
   "agent messages can't carry about"}`.
@@ -386,7 +389,7 @@ long`):
 Header: `Idempotency-Key`, optional (*Retry safety*).
 
 Response: `{"message": {...}, "listener": {...}|null, "state": {...}}`. Errors: 400 `a message is
-1 to 8000 characters`, `bad cid`, `bad json`, `no such screenshots`, `no such take`, `no such task`, `no upload
+1 to 8000 characters`, `bad cid`, `bad json`, `no such screenshots`, `no such take`, `no such image`, `no such task`, `no upload
 <id>: it must be uploaded before the message` (for an agent, also another's upload), `files is a
 list of up to 10 upload ids`, `agent messages can't carry about`, and `bad_idempotency_key`; 409
 for another sender's `cid`; 413 `too much for one message: …`; 422 `idempotency_key_reused`; 429
@@ -423,6 +426,11 @@ else 404 `no such screenshot`.
 
 ### `GET /api/audio?batch=<batch>&n=<n>` (user only)
 One take of a `wb chat listen` shortlist, as its audio type (at most 64 MiB). 404 `no such take`.
+
+### `GET /api/image?batch=<batch>&n=<n>` (user only)
+One image of a `wb chat listen` shortlist of images, as the type its bytes are (`image/png`,
+`image/jpeg`, `image/gif` or `image/webp`; at most 8 MiB). 404 `no such image` (a take's batch
+too).
 
 ### `GET /api/task?name=<task>&part=summary|diff|log` (user only)
 One open task, as `wb status`, `wb report`, `wb diff` and `wb log` show it: the page's task sheet.
@@ -484,16 +492,16 @@ sent for it (to every device, or with `endpoint` to that one) → `{}`.
 ### `GET /api/settings` (user only)
 The web app's Settings: `{"rows": [...], "changes": [...], "ts": <seconds>}`. Each row is `{key, group, label, kind,
 …}`: `group` one of `significant`, `trivial`, `writing` (a card per role, #1553), a role of the user's own by its
-name (its card after those, titled by its role row's `card`, #1625), `shared`, `gpu`, `api`, `setup`,
-`workflows`, `terminal`, `experimental` (in that order); `more: true`, a row shown under its card's More (a role's model
+name (its card after those, titled by its role row's `card`, #1625), `shared`, `gpu`, `api`, `setup`, `studio`
+(the Studio view's, below), `workflows`, `terminal`, `experimental` (in that order); `more: true`, a row shown under its card's More (a role's model
 for the side it isn't on, and thinking); `hidden: true`, a row the page doesn't show while it can do nothing; `fixed: true`, a
 choice shown as its `says` alone; `ask`, a row with a problem or a request the page offers to hand to the driver
 (true, or a string: the request); `brief`, what a folded card's summary says of it; `kind` one
 of `choice` (`value`, `choices: [{value, label, says, needs?, group?}]` (`needs`: the row whose value that choice needs
 first, a role's API its `api-<role>`; `group`: an API model's provider, or `In use` for the role's own and the
 others' in use, the page's `<optgroup>`s: an API row lists every catalog model, #1617), `says`, `other`: any id is taken),
-`number` (`value`: a number or null for off, `unit`: `usd`, `says`), `info`
-(`text`), `action` (`text`, `choices` as buttons), `form` (`add-role`, #1625: `text`, `fields: [{name, label,
+`number` (`value`: a number or null for off, `unit`: `usd` a day, or `usd-request`, the paid limit's dollars a
+request, `says`), `info` (`text`; `view`, a view it points to: `studio-pointer`'s `studio`), `action` (`text`, `choices` as buttons), `form` (`add-role`, #1625: `text`, `fields: [{name, label,
 kind: text|select, pattern?, max?, hint?, optional?, choices?}]`, `choices` its one button; its value is the fields
 as one JSON string, `{name, label, like, about?}`) or `note` (`text`, standing where its group's
 rows would be). A row may carry `help` (*POST /api/settings*), and `changed: {ts, by}`, its newest
@@ -504,6 +512,18 @@ shows (#1392). The `workflows` group holds deepmode (`workflows`), which side th
 or `own`, #1652; once `own`, the role has a card of its own, `role-<name>`), a `run-<run>` action per run not
 closed (its `text` the run's flow, phase, stage counts and spend; its choices `stop`, while it runs, and
 `summary`) and the flows there are (`flows`, info).
+
+`GET /api/settings?group=studio` is the Studio view's rows alone, read in-process (any other `group` is 400):
+`studio.page` (`kind: page`: `value` How you work's text, `version` (sha256 of its bytes, 12 hex; `""` for no page),
+`lines`, `max` (8,000 bytes), `ts` (the file's mtime), `edited: {ts, by}|null` (its newest recorded change));
+`studio.limit` (`number`, `unit: usd-request`, null for Off: ask before any paid call); `studio.found` (`kind:
+found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds); `studio.learned` (`kind:
+learned`: `notes: [{id, ts, text}]`, newest first) and, with any, `studio.drop` (an action, a `Drop` choice per
+note, its value the note's id); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
+`ts`; `stale`: the page changed after them); `studio.asks` (info: `asks: {head, items, never}`, what always asks
+with the live limit, `intro`, `precedence`, `who`: the driver they name, the state's `driver` when one is known).
+`found`, `learned` and `choose` take no value. `studio.limit` takes dollars (`2`, `0.50`, `0,50`) or null; a
+thousands comma (`1,000`) is a 400.
 
 ### `POST /api/settings` (user only)
 `{key, value}` (`value`: a string, a number, or null for a number row's off), JSON only (else 415
@@ -520,6 +540,13 @@ closed (its `text` the run's flow, phase, stage counts and spend; its choices `s
   a value neither string, number nor null; nothing runs for any).
 - 409 `{"ok": false, "error": <wb's line>, "page"?: <the refusal in the page's words>, "rows": [...]}` when wb
   refused (`page`: by the row's label, with no `wb:` and no command, where the server has the words).
+
+How you work's value is one JSON string, `{"text": <the page>, "base": <the version it was edited from>}`
+(`wb studio page --set-file … --base …`; an empty text empties the page). A Save from a base that is no longer
+the page's version is refused, nothing written: 409 with `"clash": {"text", "version", "edited"}`, the page as it
+is now; saving over it is the same POST with that `version` as the base. A `studio.` key's `rows` are the studio
+rows alone. Its recorded change says line counts (`from`/`to` `"6 lines"`, `"not written"` for no page, `said` `How you work saved: +3 −1
+lines`), never the text, and the state's `settings` carries that `said`.
 
 A change that went through is recorded (`settings-changes.jsonl` in the state directory: `{ts,
 key, label, from, to, said, help?, by: "web"}`), so the driver in the terminal hears of it; a
@@ -577,7 +604,9 @@ A **message** (`messages`, `replies`, `message`):
   user's are among them; from another session than the listening one, of either driver, none:
   it is the user's), `driver?: {tool, model?}` (which driver wrote it: *The driver*),
   `to?: ["user" | agent names]` (whose those messages are, or `"user"` for a question to the
-  user, `wb chat reply --to user`; absent means the user's), `shots?`, `audio?`, `auto?: true`
+  user, `wb chat reply --to user`; absent means the user's), `shots?`, `audio?` (a shortlist of
+  takes: `{batch, clips: [{n, name, line}]}`), `images?` (a shortlist of images: `{batch, clips:
+  [{n, name, line, w, h}]}`, `w` and `h` measured from the bytes), `auto?: true`
   (the turn's own answer, which the mod posted when a turn that had the message ended with no
   reply to it: at most 4,000 characters, the whole in the terminal), `claude_pid?`
   (the Claude Code process that wrote it, on every row Claude Code writes: a reply, a screenshot, a listen),

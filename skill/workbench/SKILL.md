@@ -269,7 +269,7 @@ Every role has a *used for* (the built-ins' above, until the user rewrites one) 
 `--skill` (wb refuses it), as its skills are the user's choice. A role `wb route` lists as `generator: image
 …`, `audio …` or `video …` makes files, not code: `wb start <task> --role <r> --spec <brief>` (no `--test`, `--skill` or
 `--model`; `--candidates N`) runs its engine in the background. At its review, art-direct the candidates the
-notice names (look at each image or each video's frame strip; read each clip's check line), then `wb accept <task> --pick <file> --as
+notice names (`wb studio check` each, read each clip's check line; open an image or a frame strip only if you can see pictures), then `wb accept <task> --pick <file> --as
 <repo path> -m "…"` commits the one you keep; none fits: `wb discard`, and a new start with a better brief.
 `wb image|audio|video --role <r>` stays for a quick try in the foreground.
 
@@ -445,13 +445,11 @@ in ~30 minutes as three, every hidden check passing.)
 
 **Skills for the agents** are yours to write, hand out (`wb start … --skill <name>`, 0–2 that fit
 the task; never to a role with the user's own skills) and keep honest. `reference/skills.md` has how: read it before you write, patch, import
-or retire one, or triage lessons. **Images** (a sprite, an icon): a local engine draws them, you
-art-direct (`wb image --list`); read `reference/images.md` first. **Audio** (a voice line, a sound,
-music): the same with `wb audio --list`, but you can't hear: read `reference/audio.md` first. **Video**
-(a clip, a trailer): `wb video --list`; look at each clip's frames strip, then ask the user to watch the
-ones you'd keep: read `reference/video.md` first. **Any media work** (editing what the project has, a
-tool the user names such as Higgsfield or PhotoCraft, ffmpeg or ArtCraft's offline apps or a paid
-generator, whether you or an agent runs it): read `reference/creative.md` first.
+or retire one, or triage lessons. **Any media work** (a picture, a sound, music, a clip, a 3D or game
+asset; made or edited, local or paid, a tool the user names or not): read `reference/creative.md`
+first, before any media skill a vendor installed. It says which tool, who runs it, what always asks
+first and what to tell the user, and sends you on to `reference/images.md`, `reference/audio.md` or
+`reference/video.md` for `wb image|audio|video`.
 
 ## 3. Dispatch
 ```

@@ -46,6 +46,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from datetime import datetime
@@ -56,13 +57,18 @@ from . import chat, cli, context, driver, ocplugin, progress, routes, runs, savi
 # display order. A card per role first (#1553, 2026-11-26): its
 # GPU or API, then its GPU model, API model and thinking under More (`more`), where one role's
 # settings were spread over three cards, its API model 2,000 px below its GPU|API choice
-GROUPS = (*routes.ROLES, "shared", "gpu", "api", "setup", "workflows", "terminal", "experimental")
-KINDS = ("choice", "number", "info", "action", "note", "form")  # form: Add a role's fields, #1625
+# `studio`: the Studio view's rows (studio.py; the UX panel's spec, 2026-12-02), which the web
+# app's Settings skips and its own view draws: a group here so they share the one write path, the
+# rev and settings-changes.jsonl
+GROUPS = (*routes.ROLES, "shared", "gpu", "api", "setup", "studio", "workflows", "terminal", "experimental")
+# form: Add a role's fields, #1625; page, found, learned, choose: the studio's (studio_rows)
+KINDS = ("choice", "number", "info", "action", "note", "form", "page", "found", "learned", "choose")
 ACTOR = "WB_ACTOR"  # env var; "web" stamps a role change by="web" (cli._route_apply)
 ROWS_CACHE_S = 10  # the pane's ROLES_CACHE_MS
 READ_TIMEOUT_S = 15  # wb route --json, wb models --json (the pane's 15 s)
 WRITE_TIMEOUT_S = 60
 WB = Path(__file__).resolve().parent.parent / "bin" / "wb"  # the clone's launcher; tests swap it
+CLASH = 3  # `wb studio page --set-file`'s exit when the page changed since --base: HTTP 409 with it now
 IN_USE = "In use"  # an API row's first group: the role's own model, the other roles', those used (#1617)
 
 OLDER_WB = "wb is older than the mod: wb update"
@@ -188,7 +194,9 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
           "splash": "Opening animation", "probe": "Agent code navigation",
-          "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post"}
+          "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
+          # the studio's two settings (studio.py): the user's page and the paid limit
+          "studio.page": "How you work", "studio.limit": "Ask before paid media over"}
 ROLE_LABELS = {"role": "{}", "gpu": "{} GPU model", "api": "{} API model", "think": "{} thinking",
                "review": "{} self-review thinking"}
 # a role's Used for, Skills and skill upload rows (#1652): read and written apart from ROLE_LABELS'
@@ -236,18 +244,24 @@ def child_env(by: str = "web") -> dict[str, str]:
     return env
 
 
-def _run(argv: list[str], timeout: float, by: str = "web") -> tuple[bool, str, str]:
-    """wb ARGV as a child of child_env(by): (ok, stdout, stderr); a timeout or a launch failure is
-    not ok, its reason in stderr."""
+def _call(argv: list[str], timeout: float, by: str = "web") -> tuple[int | None, str, str]:
+    """wb ARGV as a child of child_env(by): (exit code, stdout, stderr); a timeout or a launch
+    failure is None, its reason in stderr."""
     try:
         p = subprocess.run([sys.executable, "-X", "utf8", str(WB), *argv], env=child_env(by),
                            capture_output=True, text=True, errors="replace", timeout=timeout,
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        return False, "", f"wb {argv[0]} took longer than {timeout:g} s"
+        return None, "", f"wb {argv[0]} took longer than {timeout:g} s"
     except OSError as e:
-        return False, "", f"wb couldn't run: {e}"
-    return p.returncode == 0, p.stdout, p.stderr
+        return None, "", f"wb couldn't run: {e}"
+    return p.returncode, p.stdout, p.stderr
+
+
+def _run(argv: list[str], timeout: float, by: str = "web") -> tuple[bool, str, str]:
+    """_call's (ok, stdout, stderr)."""
+    code, out, err = _call(argv, timeout, by)
+    return code == 0, out, err
 
 
 def _last(text: str) -> str:
@@ -834,6 +848,10 @@ def _build() -> dict:
             out += [_remove_row(name, label) for name, label, row in roles if row.get("custom")]
 
     out += setup_rows()
+    # pictures, sound and video have a view of their own (Studio), whose rows these are; Agents and
+    # roles points there, the page's link (`view`) opening it (the UX panel's spec, 2026-12-02)
+    out.append({**_info(STUDIO_POINTER, "shared", "Studio", STUDIO_POINTER_TEXT), "view": "studio"})
+    out += studio_rows()
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
@@ -855,11 +873,17 @@ def setup_rows() -> list[dict]:
              ("setup-skills", "Skills", said["skills"],
               f"and what Claude hands a task from {said['library'] or 'the skill library'}"),
              ("setup-plugins", "Plugins", said["plugins"], "allowed: yours"),
-             ("setup-runs", "Also running", said["runs"], ""),
-             ("setup-kept", "Kept from agents", said["kept"], "")]
+             ("setup-runs", "Also running", said["runs"], "")]
     out = [_info(key, "setup", label, f"{label}: {', '.join(got)}" + (f"; {tail}." if tail else ".")
                  if got else f"{label}: {tail.removeprefix('and ')}.")
            for key, label, got, tail in lines if got or key in ("setup-instructions", "setup-skills")]
+    if said["kept"]:
+        from . import story
+        from . import studio
+        found = studio.read_found()
+        who = story.DRIVERS[_driver_key(found.get("who") if isinstance(found, dict) else None)]["who"]  # Studio's driver: the line points there
+        out.append(_info("setup-kept", "setup", "Kept from agents",
+                         f"Kept from agents: {kept_words(said['kept'])}. {who} itself can still use them: see Studio."))
     out.append({**_info("setup-size", "setup", "Size", f"About {said['tokens'] / 1000:.1f}K tokens, with "
                         "OpenCode's own prompt and tools, before a task's project files and spec."),
                 "brief": f"about {said['tokens'] / 1000:.1f}K tokens"})
@@ -876,6 +900,137 @@ def setup_rows() -> list[dict]:
     return out
 
 
+# The Studio view's rows (the UX panel's spec, 2026-12-02; studio.py has the three truths): How
+# you work (`page`: the text, its version and line count; a Save writes it through `wb studio page
+# --set-file <tmp> --base <version>`, refused over a newer page, HTTP 409 with the page as it is
+# now), the paid limit (a `number` in dollars a request, through `wb studio limit`), what the driver
+# can use (`found`: found.json as `wb studio` wrote it from the driver's own shell, never probed
+# here), its notes (`learned`; each one's Drop the `studio.drop` action's choice: the click is the
+# yes, `wb studio learn --drop <id>`), How it will choose (`choose`, and whether the page changed
+# after it was written) and what always asks (`studio.asks`, story.py's words with the live limit).
+# Read from small files in-process, never a child: GET /api/settings?group=studio is this alone
+STUDIO_FOUND, STUDIO_NOTES, STUDIO_CHOOSE = "studio.found", "studio.learned", "studio.choose"
+STUDIO_DROP, STUDIO_ASKS, STUDIO_POINTER = "studio.drop", "studio.asks", "studio-pointer"
+STUDIO_UNIT = "usd-request"  # the paid limit's unit: dollars a request ($ … a request), never a day
+STUDIO_POINTER_TEXT = "Pictures, sound and video: see Studio."
+STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write: the page's are its own
+
+
+def _driver_key(looked: str | None = None) -> str:
+    """story.DRIVERS' name for the driver the studio rows name: the page's own (chat.driver_state:
+    the live listener, else the thread's newest driver); when that is no one in particular, the
+    driver that last looked (``looked``, found.json's `who`), else the OpenCode path's OpenCode,
+    else Claude Code, the name studio.ts falls back to
+    (the asks row's `who`). The install alone named OpenCode in the asks and the limit while the
+    page's cards said Claude, with both drivers here and Claude Code listening (the PR B review,
+    2026-12-02)."""
+    try:
+        got = chat.driver_state()["driver"]
+    except (OSError, ValueError, KeyError, TypeError):
+        got = "any"
+    if got != "any":
+        return got
+    # nobody listening: the driver that last looked (found.json's `who`) wrote what the cards show,
+    # so its name heads them; the install alone titled them OpenCode under "Written by Claude"
+    # (2026-12-02, the integrated branch's own look)
+    return {"Claude": "claude-code", "OpenCode": "opencode"}.get(looked or "") or (
+        "opencode" if _opencode_path() else "claude-code")
+
+
+def _newest_change(key: str) -> dict | None:
+    """``key``'s newest settings-changes.jsonl row, whatever its age (`changed` stops at a week):
+    {ts, by}, None for none in the tail."""
+    for r in reversed(store.read_jsonl_tail(chat.changes_path(), CHANGES_TAIL)):
+        if isinstance(r, dict) and r.get("key") == key and isinstance(r.get("ts"), (int, float)):
+            return {"ts": r["ts"], "by": str(r.get("by") or "")}
+    return None
+
+
+def _limit_says(v: float | None, who: str) -> str:
+    from . import studio
+    if v is None:
+        return f"Off: {who} asks before any paid call."
+    return f"{who} pays without asking up to {studio.money(v)} a request, on a service you named."
+
+
+def studio_rows(driver: str | None = None) -> list[dict]:
+    """The `studio` group's rows, read now (none cached: small files), ``driver`` story.DRIVERS'
+    name for the words (default: _driver_key). A file that can't be read is a `note` row, and the
+    rest are still drawn."""
+    from . import story, studio
+    out: list[dict] = []
+    try:
+        text, version = studio.page()
+        try:
+            mtime = studio.page_path().stat().st_mtime
+        except OSError:
+            mtime = None
+        lim = studio.limit()
+        found = studio.read_found()
+        notes = list(reversed(studio.notes()))  # newest first, as the view and `wb studio learned` list them
+    except OSError as e:
+        return [_note("studio-why", "studio", f"Studio can't be read: {e}")]
+    driver = driver or _driver_key(found.get("who") if isinstance(found, dict) else None)
+    who = story.DRIVERS.get(driver, story.DRIVERS["any"])["who"]
+    lines = studio.line_count(text)
+    edited = _newest_change(STUDIO_PAGE)
+    out.append({"key": STUDIO_PAGE, "group": "studio", "label": label_of(STUDIO_PAGE), "kind": "page",
+                "value": text, "version": version, "lines": lines, "max": studio.PAGE_MAX, "ts": mtime,
+                "edited": edited, "brief": studio.lines_word(lines) if version else "not written"})
+    out.append(_number(STUDIO_LIMIT, "studio", label_of(STUDIO_LIMIT), lim, STUDIO_UNIT, _limit_says(lim, who)))
+    now = store.now()
+    out.append({"key": STUDIO_FOUND, "group": "studio", "label": f"What {who} can use", "kind": "found",
+                "value": None, "found": found,
+                "age": max(0.0, now - float(found["ts"])) if found and isinstance(found.get("ts"), (int, float)) else None})
+    out.append({"key": STUDIO_NOTES, "group": "studio", "label": f"{who}'s notes", "kind": "learned",
+                "value": None, "notes": notes})
+    if notes:
+        out.append({"key": STUDIO_DROP, "group": "studio", "label": f"Drop one of {who}'s notes", "kind": "action",
+                    "text": f"Drop one of {who}'s notes (wb studio learn --drop <id>).",
+                    "choices": [{"value": n["id"], "label": "Drop", "says": n["text"]} for n in notes]})
+    choose_ts = (found or {}).get("choose_ts")
+    changed_at = max([t for t in (mtime, (edited or {}).get("ts")) if isinstance(t, (int, float))], default=None)
+    out.append({"key": STUDIO_CHOOSE, "group": "studio", "label": f"How {who} will choose", "kind": "choose",
+                "value": None, "choose": [x for x in (found or {}).get("choose") or [] if isinstance(x, str)],
+                "ts": choose_ts if isinstance(choose_ts, (int, float)) else None,
+                # the page changed after the lines were written: the view says so beside their age
+                "stale": bool(version and isinstance(choose_ts, (int, float)) and changed_at is not None
+                              and changed_at > choose_ts + 1)})
+    block = studio.asks_block(driver, lim, read=False)
+    view = studio.view_texts(driver)
+    out.append({**_info(STUDIO_ASKS, "studio", "What always asks",
+                        f"{block['head']} {'; '.join(block['items'])}. {block['never']}"),
+                "asks": block, "intro": view["intro"], "precedence": view["precedence"], "who": who})
+    return out
+
+
+def annotate(rows: list[dict]) -> list[dict]:
+    """``rows`` with `changed` {ts, by} on each changed within CHANGED_FOR (#1355)."""
+    last = changed()
+    for r in rows:
+        if r.get("key") in last:
+            r["changed"] = last[r["key"]]
+    return rows
+
+
+KEPT_NAMES = 4  # the servers kept from agents named on the line, then "+N"
+
+
+def kept_words(kept: list[str]) -> str:
+    """What is kept from agents, short (the UX panel's spec, 2026-12-02: the run of server names
+    shown here and in Studio with opposite meanings): the skills a count, the connected servers a
+    count with the first KEPT_NAMES names, the rest as context.setup_said says them."""
+    skills = next((k.split(" ", 1)[0] for k in kept if re.match(r"\d+ skills? kept out by name", k)), None)
+    servers = [k.removeprefix("MCP server ") for k in kept if k.startswith("MCP server ")]
+    rest = [k for k in kept if not k.startswith("MCP server ") and not re.match(r"\d+ skills? kept out by name", k)]
+    parts = [f"{skills} skill{'' if skills == '1' else 's'}"] if skills else []
+    if servers:
+        more = f" +{len(servers) - KEPT_NAMES}" if len(servers) > KEPT_NAMES else ""
+        parts.append(f"{len(servers)} MCP server{'' if len(servers) == 1 else 's'} "
+                     f"({', '.join(servers[:KEPT_NAMES])}{more})")
+    return ", ".join(parts + rest)
+
+
 def _fresh(fresh: bool) -> dict:
     global _cache
     with _READ:
@@ -888,12 +1043,7 @@ def _fresh(fresh: bool) -> dict:
 def rows(fresh: bool = False) -> list[dict]:
     """Every admin row, in GROUPS' order; kept ROWS_CACHE_S, `fresh` reads again. A row changed
     within CHANGED_FOR carries `changed` {ts, by}: its newest change (#1355)."""
-    out = copy.deepcopy(_fresh(fresh)["rows"])
-    last = changed()
-    for r in out:
-        if r.get("key") in last:
-            r["changed"] = last[r["key"]]
-    return out
+    return annotate(copy.deepcopy(_fresh(fresh)["rows"]))
 
 
 def reads(fresh: bool = False) -> dict:
@@ -929,8 +1079,10 @@ def _argv(row: dict, value) -> list[str]:
     """The wb call for ``value`` on ``row`` (the pane's), after the value is checked: ValueError
     when it isn't one the row takes."""
     key, kind = row["key"], row["kind"]
-    if kind in ("info", "note"):
+    if kind in ("info", "note", *STUDIO_READ_ONLY):
         raise ValueError(f"{key} is read-only")
+    if kind == "page":  # How you work's Save: {text, base} as one JSON string (studio_rows)
+        return _page_argv(value)
     if kind == "form":  # Add a role (#1625), a role's Used for and skill upload (#1652): fields as one JSON string
         try:
             got = json.loads(value) if isinstance(value, str) else None
@@ -952,10 +1104,17 @@ def _argv(row: dict, value) -> list[str]:
                 or routes.used_for_why(name, got.get("about")):
             raise ValueError(why)
         return ["route", "add", name, "--label", got["label"].strip(), "--used-for", got["about"].strip()]
+    if kind == "number" and key == STUDIO_LIMIT:
+        # wb studio limit's own rule: _number_value read "1,000" as a decimal comma, $1, past
+        # parse_limit's thousands-comma refusal (the PR B review, 2026-12-02)
+        from . import studio
+        if isinstance(value, bool) or not (value is None or isinstance(value, (str, int, float))):
+            raise ValueError("dollars (2, 0.50), or off")
+        v = None if value is None else studio.parse_limit(str(value))
+        return ["studio", "limit", "off" if v is None else f"{v:.2f}".rstrip("0").rstrip(".")]
     if kind == "number":
         v = _number_value(value)
-        amount = "off" if v is None else f"{v:g}"
-        return ["route", "cap", amount]
+        return ["route", "cap", "off" if v is None else f"{v:g}"]
     if isinstance(value, int) and not isinstance(value, bool):
         value = str(value)  # a choice posted as a number
     if not isinstance(value, str) or not value.strip():
@@ -982,6 +1141,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["upstream", "send" if value == "send" else "drop"]
     if key == "driver":
         return ["route", "driver", value]
+    if key == STUDIO_DROP:  # a note's Drop, by its id: never a number, which a note added meanwhile moves
+        return ["studio", "learn", "--drop", value]
     if head == "run":
         return ["run", "stop" if value == "stop" else "report", rest]
     if head == "mine":  # Customize (#1463 P6): mine-card-<name>, mine-flow-<name>
@@ -1012,13 +1173,46 @@ def _argv(row: dict, value) -> list[str]:
     raise KeyError(key)  # a row this table makes but writes nothing for: never shipped
 
 
+def _page_argv(value) -> list[str]:
+    """How you work's write for the page's Save, ``value`` {"text", "base"} as one JSON string:
+    the text written to a file under $WB_HOME/studio/ (apply() removes it after the call), then
+    `wb studio page --set-file <it> --base <base>`, with --allow-empty for an emptied page (the
+    user's Save of an empty box is their ask). ValueError for any other shape or a page past
+    studio.PAGE_MAX."""
+    from . import studio
+    try:
+        got = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        got = None
+    if not isinstance(got, dict) or not isinstance(got.get("text"), str) or not isinstance(got.get("base"), str):
+        raise ValueError(f"{STUDIO_PAGE} takes {{text, base}} as one JSON object")
+    text, base = got["text"], got["base"].strip()
+    if not re.fullmatch(r"[0-9a-f]{0,64}", base):
+        raise ValueError("base is the version the page was read at ('' for not written)")
+    data = text.encode("utf-8", errors="replace")
+    if len(data) > studio.PAGE_MAX:
+        raise ValueError(f"How you work holds {studio.PAGE_MAX:,} bytes at most, not {len(data):,}")
+    studio.state_dir().mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="page-", suffix=".md", dir=studio.state_dir())
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return ["studio", "page", "--set-file", tmp, "--base", base, *([] if text.strip() else ["--allow-empty"])]
+
+
+def _page_file(argv: list[str]) -> Path | None:
+    """The file _page_argv wrote for ``argv``, None for any other call."""
+    return Path(argv[3]) if argv[:3] == ["studio", "page", "--set-file"] else None
+
+
 def _said(argv: list[str], ok: bool, out: str, err: str) -> str:
     said = _last(out) if ok else (_last(err) or _last(out))
     return said or ("done" if ok else "wb refused, and said nothing")
 
 
 def _row(key: str) -> dict:
-    row = next((x for x in _fresh(False)["rows"] if x["key"] == key), None)
+    # a studio row read now, as studio_rows is cheap: never the whole table's children for a Save
+    rows = studio_rows() if key.startswith("studio.") else _fresh(False)["rows"]
+    row = next((x for x in rows if x["key"] == key), None)
     if row is None:
         raise KeyError(key)
     return row
@@ -1052,10 +1246,17 @@ def apply(key: str, value, by: str = "web") -> dict:
     argv = _argv(_row(key), value)
     with _WRITE:
         try:
-            ok, out, err = _run(argv, WRITE_TIMEOUT_S, by)
+            code, out, err = _call(argv, WRITE_TIMEOUT_S, by)
         finally:
             drop()
+            if (tmp := _page_file(argv)) is not None:
+                tmp.unlink(missing_ok=True)
+    ok = code == 0
     result = {"ok": ok, "said": _said(argv, ok, out, err)}
+    if key == STUDIO_PAGE and code == CLASH:  # changed since the Save's base: the page as it is now
+        from . import studio
+        text, version = studio.page()
+        result["clash"] = {"text": text, "version": version, "edited": _newest_change(STUDIO_PAGE)}
     if line := page_line(key, result["said"], ok):
         result["page"] = line
     if ok and argv[0] in ("card", "flow") and argv[1] == "diff":  # Customize's Diff, drawn under the row
@@ -1105,6 +1306,8 @@ def dry_run(key: str, value) -> tuple[int, str, str]:
     ValueError as apply's."""
     argv = _argv(_row(key), value)
     if argv[0] != "route":
+        if (tmp := _page_file(argv)) is not None:
+            tmp.unlink(missing_ok=True)  # How you work's text, written for a call that won't run
         return 0, json.dumps({"change": "", "gate": False}), ""
     ok, out, err = _run(["route", "--dry-run", "--json", *argv[1:]], WRITE_TIMEOUT_S, "claude")
     return (0 if ok else 3), out, err
@@ -1135,9 +1338,13 @@ def record(before: dict, key: str, value, done: dict, by: str) -> dict | None:
     # `from`, drawn "Optimize: started", never "off → start" (the web app's review, 2026-11-26)
     was = None if before.get("kind") == "action" else before.get("value")
     entry = {"ts": store.now(), "key": key, "label": before.get("label") or key, "from": was,
-             "to": value, "said": done["said"], **({"help": done["help"]} if done.get("help") else {}), "by": by}
+             "to": value, "said": done["said"], **({"help": done["help"]} if done.get("help") else {}),
+             **({"version": done["version"]} if done.get("version") else {}), "by": by}
     store.append_jsonl(chat.changes_path(), entry)
-    store.write_json(chat.chat_dir() / REV, {k: entry[k] for k in ("ts", "key", "label", "to", "by")})
+    stamp = {k: entry[k] for k in ("ts", "key", "label", "to", "by")}
+    if key == STUDIO_PAGE:  # its line counts too: an open page's toast says them (the UX panel's spec)
+        stamp["said"] = entry["said"]
+    store.write_json(chat.chat_dir() / REV, stamp)
     return entry
 
 
@@ -1152,7 +1359,9 @@ ROUTE_FLAGS = {"--gpu": "gpu", "--api": "api", "--thinking": "think", "--thinkin
 DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "skills", "--skill-from": "skillup",
                   "--generator": "gen"}
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
-          "image", "audio", "video", "chat", "skill", "upstream")  # the commands key_for reads: cli.main imports this module only for them
+          "image", "audio", "video", "chat", "skill", "upstream", "studio")  # the commands key_for reads: cli.main imports this module only for them
+# the studio's settings (studio.py): How you work, written whole with its flags, and the paid limit
+STUDIO_PAGE, STUDIO_LIMIT = "studio.page", "studio.limit"
 
 
 def key_for(argv: list[str]) -> tuple[str, str] | None:
@@ -1163,6 +1372,18 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         if x.startswith("--") and "=" in x:
             a[i:i + 1] = x.split("=", 1)
             break
+    # How you work's write is its flags (`wb studio page --set-file F --base V`): its value is the
+    # page, which the log never holds (logged() says its line counts and version instead). Every
+    # `--x=y` split and studio's own `--json` dropped: `wb studio --json limit 5` and `--base=`
+    # wrote unlogged (the integrated review, 2026-12-02)
+    if a[:1] == ["studio"]:
+        s = [p for x in argv for p in (str(x).split("=", 1) if str(x).startswith("--") and "=" in str(x) else [str(x)])]
+        s = [x for i, x in enumerate(s) if not (x == "--json" and i == 1)]
+        if s[:2] == ["studio", "page"] and "--set-file" in s:
+            return STUDIO_PAGE, "edit"
+        if len(s) == 3 and s[:2] == ["studio", "limit"] and not s[2].startswith("-"):
+            return STUDIO_LIMIT, s[2]
+        return None
     if a[:2] == ["route", "add"] and len(a) > 2 and "--dry-run" not in a and "--json" not in a:
         return "add-role", a[2]  # Add a role's form (#1625): its flags are its fields
     # a role's Used for, Skills and upload (#1652): `wb route <role> --used-for|--skills|--skill-from X`
@@ -1228,6 +1449,9 @@ def current(key: str):
     each write); None for none, an action, or a file that can't be read."""
     head, _, rest = key.partition("-")
     try:
+        if key in (STUDIO_PAGE, STUDIO_LIMIT):
+            from . import studio
+            return studio.page_facts() if key == STUDIO_PAGE else studio.limit()
         if key == "add-role":  # the user's own roles as they stand (#1625): an add moves it
             # the user's own (a deep workflow's with a model of its own isn't one, #1652)
             return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
@@ -1296,13 +1520,30 @@ def actor() -> str:
 def logged(key: str, value: str, before, said: str, by: str | None = None) -> dict | None:
     """Log a write that went through (cli.main's): record() with the row's value ``before`` and
     after it, wb's last line ``said`` and the note HELP gives for it; None for a no-op."""
-    kind = "action" if key == "optimize" else "number" if key == "cap" else "choice"
+    if key == STUDIO_PAGE:
+        return _page_logged(before, said, by)
+    kind = "action" if key == "optimize" else "number" if key in ("cap", STUDIO_LIMIT) else "choice"
     after = current(key)
     to = value if kind == "action" or after is None else after
     said = said or "done"
     done = {"said": said, **({"help": h} if key in HELP and (h := HELP[key](value, said)) else {})}
     return record({"key": key, "label": label_of(key), "kind": kind, "value": before}, key, to, done,
                   by or actor())
+
+
+def _page_logged(before: dict | None, said: str, by: str | None) -> dict | None:
+    """How you work's write, logged in words: `from` and `to` its line counts ("6 lines", or "not
+    written": a None there was told to the driver as "from off", change_said's word for an unset
+    value, the PR A review, 2026-12-02), `said` wb's "+3 −1 lines", `version` the new one to
+    check against; never the text. None when the version didn't move (the same text saved again)."""
+    from . import studio
+    after = current(STUDIO_PAGE)
+    if (before or {}).get("version") == (after or {}).get("version"):
+        return None
+    words = lambda f: studio.lines_word(f["lines"]) if f else "not written"  # noqa: E731
+    done = {"said": said or "done", **({"version": after["version"]} if after else {})}
+    return record({"key": STUDIO_PAGE, "label": label_of(STUDIO_PAGE), "kind": "page", "value": words(before)},
+                  STUDIO_PAGE, words(after), done, by or actor())
 
 
 # Who changed a setting, as the page shows it (#1355, "A Settings change made while Claude is
@@ -1323,6 +1564,8 @@ def changes(n: int = CHANGES_SHOWN) -> list[dict]:
         if not isinstance(r, dict) or not isinstance(r.get("ts"), (int, float)) or not isinstance(r.get("key"), str):
             continue
         out.append({k: r.get(k) for k in ("ts", "key", "label", "from", "to", "by")})
+        if r["key"] == STUDIO_PAGE and isinstance(r.get("said"), str):
+            out[-1]["said"] = r["said"]  # "How you work saved: +3 −1 lines": Recent changes says the counts
         if len(out) >= n:
             break
     return out

@@ -420,7 +420,10 @@ class Base(unittest.TestCase):
                           WB_CHAT_CONFIG=str(tmp / "chat.json"),
                           # the video engines (#1652, 2026-11-28): the test's own, so a user's
                           # videos.json never adds a row or a generator choice to a test's
-                          WB_VIDEOS=str(tmp / "videos.json"))
+                          WB_VIDEOS=str(tmp / "videos.json"),
+                          # the studio's page and paid limit: the test's own, so wb scout's Studio
+                          # section never reads the user's How you work
+                          WB_STUDIO=str(tmp / "studio"))
         (tmp / "opencode.json").write_text(json.dumps(OPENCODE_CONFIG))
         # the suite's own cgroup is no service's: CI's runner is one (a .service), so after #1407
         # every runner, chat and bench driver went through systemd-run's scope there, and tests
@@ -19077,6 +19080,53 @@ class Images(Base):
             self.assertIn("fake: ", run_wb("image", word))
         self.assertFalse((store.home() / "images").exists())
 
+    def test_an_image_engine_without_notes_is_listed_as_a_licence_never_noted_as_audio_and_video_are(self):
+        # 2026-12-02: ARCHITECTURE.md said every media engine without `notes` reads "licence: not
+        # noted", and scout's licence step leans on it, but the image listing printed nothing there
+        # while audio's and video's did: an image model's licence can bar commercial use or regions
+        tmp = Path(self.tmp.name)
+        self.engines({"bare": {"command": f"{sys.executable} {tmp / 'never.py'} {{out}}"},
+                      "kept": {"command": f"{sys.executable} {tmp / 'never.py'} {{out}}",
+                                "notes": "licence: Apache-2.0"}})
+        listed = run_wb("image", "--list")
+        bare = listed[listed.index("bare: "):listed.index("kept: ")]
+        self.assertIn("licence: not noted (check it, then put it in notes)", bare)
+        self.assertIn("licence: Apache-2.0", listed[listed.index("kept: "):])
+        self.assertEqual(listed.count("not noted"), 1)
+        section = run_wb("scout")
+        self.assertIn("licence: not noted (check it, then put it in notes)",
+                      section[section.index("image engines"):section.index("audio engines")])
+
+    def test_only_a_driver_that_sees_pictures_is_told_to_look_at_what_was_made(self):
+        # Studio's review (2026-12-02): the media skill says a text-only driver never opens a
+        # picture (its session breaks on one), but wb image, audio and video, and a generator
+        # task's review, told every driver to look at each image, spectrogram or frames strip
+        from workbench import studio
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_image.py"
+        fake.write_text("import sys\nopen(sys.argv[1], 'wb').write(" + repr(image_png(8, 8)) + ")\n")
+        self.engines({"fake": {"command": f"{sys.executable} {fake} {{out}}"}})
+        for sees in (True, False, None):
+            with self.subTest(sees=sees), mock.patch.object(studio, "sees_images", lambda: sees):
+                out = run_wb("image", "a fox", "--n", "1", "--out", str(tmp / f"o-{sees}"))
+                said = out[out.index("1 image(s) in"):]
+                if sees:
+                    self.assertIn("look at each before choosing", said)
+                    for kind in ("audio", "video"):
+                        self.assertIn("look at each", cli.look_hint(kind))
+                else:
+                    self.assertNotIn("look at", said)
+                    self.assertIn("check each with wb studio check before choosing (open one only if you "
+                                  "can see pictures)", said)
+                    for kind in ("audio", "video"):
+                        self.assertNotIn("look at", cli.look_hint(kind))
+                        self.assertIn("only if you can see pictures", cli.look_hint(kind))
+        # whoever reviews a generator task is unknown to its runner: it always says the safe way
+        self.assertEqual(set(runner.GENERATOR_LOOK), {"image", "audio", "video"})
+        for kind, how in runner.GENERATOR_LOOK.items():
+            self.assertNotIn("look at", how, kind)
+            self.assertIn("only if you can see pictures", how, kind)
+
     def test_a_prompt_that_names_a_placeholder_reaches_the_engine_verbatim(self):
         # "{seed}" and "{out}" in the prompt became the seed and the out path (the 2026-11-16 audit)
         from workbench import images
@@ -31719,6 +31769,7 @@ class WebChat(Base):
         for path, kind in (("/", "text/html"), ("/app.js", "text/javascript"), ("/app.css", "text/css"),
                            ("/stats.js", "text/javascript"), ("/stats.css", "text/css"),
                            ("/settings.js", "text/javascript"), ("/settings.css", "text/css"),
+                           ("/studio.js", "text/javascript"), ("/studio.css", "text/css"),
                            ("/icon.svg", "image/svg+xml"), ("/manifest.webmanifest", "application/manifest+json")):
             import http.client
             c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

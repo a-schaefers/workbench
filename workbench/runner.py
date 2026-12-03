@@ -6913,6 +6913,16 @@ def _leased(task: store.Task, m: models.Model, say):
 # lands in the repo as a commit, as a task's work does.
 GENERATED = "candidates"
 BRIEF = "brief.md"  # the spec, which the engine takes as its prompt
+# The review's next step per kind. Whoever reviews is unknown here, and a text-only driver's session
+# breaks on an opened image, so a picture is opened only by one that can see it, as the media skill
+# says (cli.LOOK, Studio's review, 2026-12-02); every other check reads as text.
+GENERATOR_LOOK = {
+    "image": "check each image with wb studio check (open it only if you can see pictures) before choosing",
+    "video": "read each clip's measured length and open its frame strip (the .png beside it) only if you "
+             "can see pictures; for motion and timing, ask the user to watch",
+    "audio": "you can't hear them: read each check line (open a spectrogram only if you can see pictures); "
+             "for music or a voice's character, ask the user to listen",
+}
 
 
 def generate(task: store.Task) -> None:
@@ -6955,11 +6965,7 @@ def generate(task: store.Task) -> None:
                     f"{task.name} drops the task", cause="model")
         return
     lines = [m for m in said if any(m.startswith(str(p)) for p in made)] or [str(p) for p in made]
-    how = {"image": "look at each image before choosing",
-           "video": "look at each clip's frame strip (the .png beside it) and read its measured length; "
-                    "for motion and timing, ask the user to watch"}.get(
-        kind, "you can't hear them: read each check line and look at each spectrogram; for music or a "
-              "voice's character, ask the user to listen")
+    how = GENERATOR_LOOK.get(kind, GENERATOR_LOOK["audio"])
     text = (f"task {task.name}: the {role} role's {kind} engine {engine} made {len(made)} candidate(s) "
             f"from the brief:\n" + "\n".join(lines) + f"\n{how}, then wb accept {task.name} --pick <file> "
             f"[--as <repo path>] -m \"<subject>\" commits the one chosen (default assets/<file>); none "

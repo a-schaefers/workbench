@@ -1,0 +1,133 @@
+/* The Studio view (the UX panel's spec, 2026-12-02): after app.css and settings.css, whose .card, .seg,
+   .plain, .small, .set-fold, .set-ask, .set-num and .set-refused these build on. Every colour a page token */
+#studio-body { min-width: 0; }
+#studio-body [hidden], .sd-sheet[hidden], .sd-sheet [hidden] { display: none !important; }
+.view-in .sd-title { margin: 2px 2px 4px; font: 600 22px/1.25 var(--serif); letter-spacing: .01em; }
+.view-in .sd-intro { margin: 0 2px 12px; font-size: 15px; line-height: 1.45; color: var(--dim); max-width: 46em; }
+/* what always asks: one quiet block over the cards, a rule in the accent at its edge */
+.sd-asks { margin: 0 0 14px; padding: 10px 14px; border-left: 3px solid var(--accent); border-radius: 4px 12px 12px 4px;
+  background: var(--panel); font-size: 14px; line-height: 1.45; }
+.view-in .sd-asks p { margin: 0; }
+.sd-asks-head { font-weight: 600; }
+.sd-asks-list { margin: 4px 0 6px; padding-left: 1.2em; }
+.sd-asks-list li { margin: 1px 0; }
+.view-in .sd-foot { margin: 14px 2px 0; max-width: 46em; }
+
+/* the cards: one column in the phone's order, two from 1100 px (How you work and the notes left) */
+.sd-cols { display: grid; gap: 12px; align-items: start; }
+.sd-col { display: grid; gap: 12px; align-items: start; min-width: 0; }
+@media (min-width: 1100px) { .sd-cols.sd-two { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } }
+#studio-body details.sd-card { display: block; }
+.sd-card > summary .sd-what { display: inline; }
+@media (max-width: 600px) { .sd-card > summary .sd-what { display: none; } }  /* the summary truncates: the answer first */
+.sd-body { min-width: 0; }
+.view-in .sd-body > p, .view-in .sd-body p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.view-in .sd-body .set-ask { margin-bottom: 2px; }
+.view-in .sd-dim, .view-in .sd-src { color: var(--dim); }
+
+/* How you work: the box inline wider than a phone; on one, its first lines and Edit (a sheet) */
+.sd-text { display: block; width: 100%; min-height: calc(8 * 1.45em + 22px); max-height: 60vh; margin: 2px 0 8px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--fg); font: 15px/1.45 var(--sans);
+  resize: vertical; overflow-y: auto; box-sizing: border-box; }
+.sd-text::placeholder, .sd-sheet-text::placeholder { color: var(--dim); opacity: 1; }
+.sd-text:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
+.sd-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 6px; }
+.sd-bar .sd-save:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+.view-in .sd-bar .plain:disabled { opacity: .55; cursor: default; }
+.view-in .sd-unsaved { color: var(--dim); }
+.view-in .sd-size { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+.sd-offer:not(:empty), .sd-ask-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px;
+  padding: 8px 10px; border-radius: 12px; background: var(--accent-soft); }
+.view-in .sd-offer p, .view-in .sd-ask-inline p { flex-basis: 100%; margin: 0; color: var(--fg); }
+.sd-preview { margin: 4px 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg);
+  font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sd-preview.sd-more { -webkit-mask-image: linear-gradient(to bottom, #000 55%, transparent); mask-image: linear-gradient(to bottom, #000 55%, transparent); }
+.view-in .sd-edit { min-width: 96px; margin-right: 12px; }
+.view-in .sd-changed { margin: 6px 0 0; }
+.sd-rule { margin: 10px 0; border: 0; border-top: 1px solid var(--line); }
+.sd-limit .set-label { margin-bottom: 6px; }
+@media (min-width: 601px) { .sd-preview, .view-in .sd-edit { display: none; } }
+@media (max-width: 600px) { .sd-inline, .sd-confirm { display: none; } }
+
+/* a Save that clashed: the switch between yours and the page as it is now (#1563's inline pattern) */
+.sd-clash-box { margin: 0 0 10px; }
+.view-in .sd-clash-box p.set-refused { margin: 0 0 6px; }
+.seg.sd-seg { margin: 4px 0 8px; }
+.seg.sd-seg button:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
+.seg.sd-seg button[aria-checked="true"]:focus-visible { outline-color: var(--accent-fg); }
+.sd-saved { margin: 2px 0 8px; padding: 10px 12px; max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--bg); font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sd-add { color: var(--ok-text); }
+.sd-del { color: var(--dim); text-decoration: line-through; }
+.sd-mark { font-family: var(--mono); text-decoration: none; display: inline-block; }
+
+/* What the driver can use: a group per kind of thing made, the name then its dim tags */
+.view-in .sd-counts { color: var(--fg); }
+.sd-legend { margin: 0 0 6px; }
+.sd-legend > summary, .sd-more > summary { min-height: 32px; display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; }
+.sd-legend > summary::-webkit-details-marker, .sd-more > summary::-webkit-details-marker, .sd-group > summary::-webkit-details-marker { display: none; }
+.sd-legend > summary::before, .sd-more > summary::before { content: '\25B8'; color: var(--dim); transition: transform .15s ease-out; }
+.sd-legend[open] > summary::before, .sd-more[open] > summary::before { transform: rotate(90deg); }
+.sd-legend-list { margin: 0 0 6px; padding-left: 1.2em; }
+.sd-group { margin-top: 8px; border-top: 1px solid var(--line); }
+.sd-group > summary { display: flex; align-items: baseline; gap: 8px; min-height: 40px; padding-top: 8px; cursor: pointer; list-style: none; }
+.sd-gname { font: 600 12px/1.3 var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+.sd-gcount { font: 600 12px/1.3 var(--sans); color: var(--dim); font-variant-numeric: tabular-nums; }
+.sd-gnames { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sd-group[open] > summary .sd-gnames { display: none; }
+.sd-group > summary::after { content: '\25B8'; margin-left: auto; color: var(--dim); transition: transform .15s ease-out; }
+.sd-group[open] > summary::after { transform: rotate(90deg); }
+.sd-group > summary:focus-visible, .sd-legend > summary:focus-visible, .sd-more > summary:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; border-radius: 6px; }
+.sd-items { list-style: none; margin: 0; padding: 0; }
+.sd-item { padding: 5px 0; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.sd-item + .sd-item { border-top: 1px solid var(--line); }
+.sd-name { font-weight: 600; }
+.sd-tags { display: block; color: var(--dim); }
+.view-in .sd-new { color: var(--accent-text); font-weight: 600; }
+@media (min-width: 601px) {
+  .sd-item { display: grid; grid-template-columns: minmax(7em, 12em) minmax(0, 1fr); gap: 12px; align-items: baseline; }
+  .sd-tags { display: inline; }
+}
+.view-in .sd-recipes { margin-top: 10px; }
+
+/* the driver's notes: newest first, a direct Drop each */
+.sd-notes { list-style: none; margin: 0 0 6px; padding: 0; }
+.sd-note { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 6px 0; }
+.sd-note + .sd-note { border-top: 1px solid var(--line); }
+.sd-note .sd-day { grid-column: 1; font-variant-numeric: tabular-nums; }
+.view-in .sd-note p.sd-note-text { grid-column: 1; margin: 0; font-size: 14px; }
+.view-in .sd-drop { grid-column: 2; grid-row: 1 / span 2; min-height: 40px; padding: 0 12px; font-size: 13.5px; }
+.view-in .sd-drop:disabled { opacity: .55; cursor: default; }
+
+/* How Claude will choose: each line, its source dim at its end */
+.sd-choose { margin: 0 0 6px; padding-left: 1.2em; font-size: 14.5px; line-height: 1.45; }
+.sd-choose li { margin: 3px 0; overflow-wrap: anywhere; }
+
+/* the phone's editor: a sheet over everything, its bar fixed at the top, the box filling the rest of
+   what the keyboard leaves (the body is the visual viewport while it is up: app.ts's fit) */
+.sd-sheet { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; background: var(--bg);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.sd-sheet-bar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; min-height: 44px; padding: 0 4px;
+  border-bottom: 1px solid var(--line); background: var(--panel); flex: none; }
+.sd-sheet-title { font: 600 16px/1.2 var(--serif); }
+.sd-sheet-btn { min-height: 44px; min-width: 64px; padding: 0 12px; border: 0; background: none; color: var(--fg); font: inherit; font-size: 16px; cursor: pointer; justify-self: start; }
+.sd-sheet-save { justify-self: end; color: var(--accent-text); font-weight: 600; }
+.sd-sheet-save:disabled { color: var(--dim); font-weight: 400; cursor: default; }
+.sd-sheet-btn:focus-visible { outline: 2px solid var(--fg); outline-offset: -4px; border-radius: 10px; }
+.sd-sheet-top { flex: none; padding: 0 16px; }
+.sd-sheet-top:not(:empty) { padding-top: 10px; max-height: 45%; overflow-y: auto; }
+.view-in .sd-sheet-top p, .sd-sheet-top p { margin: 0 0 6px; font-size: 13.5px; }
+.sd-sheet-top .plain { min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--fg); font: inherit; font-size: 14.5px; }
+.sd-sheet-top .set-ask { display: inline-flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; color: var(--fg);
+  font: 600 13.5px/1.3 var(--sans); text-decoration: underline; text-underline-offset: 2px; }
+.sd-sheet-top .set-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sd-sheet-top .small { color: var(--dim); }
+.sd-sheet-top .set-refused { color: var(--fg); }
+.sd-sheet-top .set-refused::before { content: '\26A0\FE0E  '; color: var(--warn); }
+.sd-sheet-text { flex: 1; min-height: 0; width: 100%; margin: 0; padding: 12px 16px; border: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.5 var(--sans); resize: none; box-sizing: border-box; }
+.sd-sheet-text:focus { outline: none; }
+.sd-sheet-saved { flex: 1; min-height: 0; max-height: none; margin: 8px 16px; }
+.sd-sheet-foot { flex: none; margin: 0; padding: 6px 16px calc(6px + env(safe-area-inset-bottom)); color: var(--dim); font-size: 13px;
+  border-top: 1px solid var(--line); background: var(--panel); }
+body.sd-sheet-on #tabbar { visibility: hidden; }

@@ -25,7 +25,8 @@ def expected(key: str, value) -> list[str]:
              "progress": ["progress", value], "splash": ["splash", value],
              "probe": ["experiment", "probe", value], "optimize": ["optimize", "start"],
              "cap": ["route", "cap", value], "driver": ["route", "driver", value],
-             "upstream": ["upstream", "mode", value], "outbox": ["upstream", value]}  # Posting to GitHub
+             "upstream": ["upstream", "mode", value], "outbox": ["upstream", value],  # Posting to GitHub
+             "studio.limit": ["studio", "limit", value]}  # Studio's paid limit
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if key in fixed:
@@ -404,8 +405,16 @@ class Settings(Rows):
         self.assertTrue(by["setup-instructions"]["text"].startswith("Instructions: the handbook "))
         self.assertIn("team 0.", by["setup-skills"]["text"])
         self.assertIn("and what Claude hands a task from the skill library (0)", by["setup-skills"]["text"])
-        self.assertEqual(by["setup-kept"]["text"],
-                         "Kept from agents: 1 skill kept out by name (Claude's, ~/.agents and workbench's own).")
+        # short, and saying the driver itself still has them (the UX panel's spec, 2026-12-02: Studio lists them)
+        self.assertRegex(by["setup-kept"]["text"],
+                         r"^Kept from agents: 1 skill\. (Claude|OpenCode) itself can still use them: see Studio\.$")
+        # the driver Studio names, never only the installed plugin's (the PR B review, 2026-12-02)
+        from workbench import chat
+        for listening, who in (("claude-code", "Claude"), ("opencode", "OpenCode")):
+            with self.subTest(listening=listening), mock.patch.object(settings, "_opencode_path", return_value=True), \
+                    mock.patch.object(chat, "driver_state", return_value={"driver": listening}):
+                kept = {r["key"]: r for r in settings.setup_rows()}["setup-kept"]["text"]
+                self.assertIn(f". {who} itself can still use them", kept)
         self.assertRegex(by["setup-size"]["text"], r"^About \d+\.\dK tokens, with OpenCode's own")
         self.assertNotIn("setup-plugins", by)  # none: no row
         with self.assertRaises(ValueError):
@@ -895,10 +904,12 @@ class OneWriter(Rows):
         return [json.loads(ln) for ln in p.read_text().splitlines()] if p.exists() else []
 
     def test_every_rows_own_command_line_reads_back_as_its_key_and_value(self):
-        rows = [r for r in settings.rows() if r["kind"] not in ("info", "note")]
+        rows = [r for r in settings.rows() if r["kind"] not in ("info", "note", *settings.STUDIO_READ_ONLY)]
         self.assertGreater(len(rows), 15)
         for r in rows:
-            if r["kind"] == "form":  # its value is its fields as JSON: ..._agents_and_roles_adds_one_1625
+            if r["kind"] in ("form", "page"):  # its value is its fields as JSON: ..._agents_and_roles_adds_one_1625
+                continue
+            if r["key"] == settings.STUDIO_DROP:  # a note dropped: no setting, never logged (StudioRows)
                 continue
             values = ["6"] if r["kind"] == "number" else [c["value"] for c in r["choices"]]
             for v in values:
@@ -965,6 +976,191 @@ class OneWriter(Rows):
         with redirect_stderr(err), self.assertRaises(SystemExit):
             tw.run_wb("coding", "sometimes")
         self.assertEqual(self.changes(), [])
+
+
+class StudioRows(Rows):
+    """The Studio view's rows (settings.studio_rows, the UX panel's spec, 2026-12-02): How you work
+    and the paid limit written through `wb studio` by the one write path, logged like every setting;
+    what was found, the notes and How it will choose read as `wb studio` wrote them."""
+
+    def setUp(self):
+        super().setUp()
+        from workbench import studio
+        self.studio = studio
+        studio.studio_dir().mkdir(parents=True, exist_ok=True)
+
+    def by(self) -> dict:
+        return {r["key"]: r for r in settings.annotate(settings.studio_rows())}
+
+    def changes(self) -> list[dict]:
+        from workbench import chat
+        p = chat.changes_path()
+        return [json.loads(ln) for ln in p.read_text().splitlines()] if p.exists() else []
+
+    def test_the_studio_group_has_the_page_the_limit_what_was_found_the_notes_and_what_always_asks(self):
+        st = self.studio
+        st.write_page("I make sprites.\nKeep my originals.\n", "")
+        st.set_limit(2.0)
+        note, _ = st.learn("The paint app's connection drops layers past 50: flatten first.")
+        store.write_json(st.found_path(), {"v": 1, "ts": store.now() - 60, "who": "Claude", "where": "terminal", "cwd": "/p",
+                                           "sees_images": True, "counts": {"apps": 1}, "items": [], "howtos_other": 0,
+                                           "recipes": [], "choose": ["Sprites → the paint app (your page)"],
+                                           "choose_ts": store.now() - 3600})
+        by = self.by()
+        page = by[settings.STUDIO_PAGE]
+        self.assertEqual((page["group"], page["kind"], page["value"], page["lines"], page["version"]),
+                         ("studio", "page", "I make sprites.\nKeep my originals.\n", 2, st.page()[1]))
+        limit = by[settings.STUDIO_LIMIT]
+        self.assertEqual((limit["kind"], limit["value"], limit["unit"]), ("number", 2.0, "usd-request"))
+        self.assertRegex(limit["says"], r"^(Claude|OpenCode) pays without asking up to \$2 a request, on a service you named\.$")
+        self.assertEqual(by[settings.STUDIO_FOUND]["found"]["who"], "Claude")
+        self.assertAlmostEqual(by[settings.STUDIO_FOUND]["age"], 60, delta=5)
+        self.assertEqual(by[settings.STUDIO_NOTES]["notes"][0]["id"], note["id"])
+        self.assertEqual([c["value"] for c in by[settings.STUDIO_DROP]["choices"]], [note["id"]])
+        choose = by[settings.STUDIO_CHOOSE]
+        self.assertEqual(choose["choose"], ["Sprites → the paint app (your page)"])
+        self.assertTrue(choose["stale"])  # the page was written after the lines were
+        asks = by[settings.STUDIO_ASKS]
+        self.assertIn("$2 for one request", asks["asks"]["items"][0])   # story.py's words, the live limit in them
+        self.assertTrue(asks["intro"].startswith("Pictures, sound, video and 3D"))
+        # every row of the table carries the group, after What your agents get, with Agents and roles' pointer
+        rows = settings.rows(fresh=True)
+        self.assertEqual({r["key"] for r in rows if r["group"] == "studio"}, set(by))
+        point = next(r for r in rows if r["key"] == settings.STUDIO_POINTER)
+        self.assertEqual((point["group"], point["view"], point["text"]), ("shared", "studio", "Pictures, sound and video: see Studio."))
+        # `wb settings` says each in words: never the page's text
+        lines = "\n".join(cli.settings_lines(rows))
+        self.assertIn("studio.page: How you work: 2 lines, version", lines)
+        self.assertIn("studio.limit: Ask before paid media over: $2 a request.", lines)
+        self.assertNotIn("Keep my originals", lines)
+
+    def test_a_page_save_writes_through_wb_studio_page_as_the_web_and_logs_its_line_counts(self):
+        from workbench import chat
+        got = settings.apply(settings.STUDIO_PAGE, json.dumps({"text": "I make sprites.\nAnd music.\n", "base": ""}))
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(self.studio.page()[0], "I make sprites.\nAnd music.\n")
+        [row] = self.changes()
+        self.assertEqual({k: row[k] for k in ("key", "from", "to", "by")},
+                         {"key": "studio.page", "from": "not written", "to": "2 lines", "by": "web"})
+        self.assertEqual(row["said"], "How you work saved: +2 −0 lines")
+        self.assertEqual(settings.changes()[0]["said"], "How you work saved: +2 −0 lines")   # Recent changes' counts
+        self.assertEqual(chat.settings_rev()["said"], "How you work saved: +2 −0 lines")    # an open page's toast
+        self.assertEqual(self.by()[settings.STUDIO_PAGE]["edited"]["by"], "web")
+        self.assertEqual(list(self.studio.state_dir().glob("page-*")), [])   # the text's file gone after the call
+        # an emptied box is the user's ask to empty the page (--allow-empty), never refused as empty
+        ver = self.studio.page()[1]
+        self.assertTrue(settings.apply(settings.STUDIO_PAGE, json.dumps({"text": "", "base": ver}))["ok"])
+        self.assertEqual(self.studio.page()[0], "")
+
+    def test_a_save_over_a_page_that_changed_since_its_base_is_a_409_with_the_page_as_it_is_now(self):
+        from workbench import chat
+        self.studio.write_page("Claude's version.\n", "")             # written after the page read it as empty
+        ver = self.studio.page()[1]
+        got = settings.apply(settings.STUDIO_PAGE, json.dumps({"text": "Mine.\n", "base": ""}))
+        self.assertFalse(got["ok"])
+        self.assertEqual((got["clash"]["text"], got["clash"]["version"]), ("Claude's version.\n", ver))
+        self.assertEqual(self.studio.page()[0], "Claude's version.\n")  # nothing erased
+        self.assertEqual(self.changes(), [])                             # nothing logged
+        self.assertEqual(list(self.studio.state_dir().glob("page-*")), [])
+        status, body = chat.admin_set(settings.STUDIO_PAGE, json.dumps({"text": "Mine.\n", "base": ""}))
+        self.assertEqual((status, body["clash"]["version"]), (409, ver))
+        self.assertEqual({r["group"] for r in body["rows"]}, {"studio"})  # the studio's rows alone
+        # the user's "Save yours over it": the version now as the base
+        status, body = chat.admin_set(settings.STUDIO_PAGE, json.dumps({"text": "Mine.\n", "base": ver}))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.studio.page()[0], "Mine.\n")
+
+    def test_the_limit_and_a_notes_drop_run_their_wb_studio_commands_and_only_the_limit_is_logged(self):
+        limit = self.by()[settings.STUDIO_LIMIT]
+        self.assertEqual(settings._argv(limit, "2"), ["studio", "limit", "2"])
+        self.assertEqual(settings._argv(limit, None), ["studio", "limit", "off"])
+        self.assertEqual(settings._argv(limit, 2.5), ["studio", "limit", "2.5"])
+        self.assertEqual(settings._argv(limit, "99999.99"), ["studio", "limit", "99999.99"])
+        self.assertEqual(settings.key_for(settings._argv(limit, "2")), (settings.STUDIO_LIMIT, "2"))
+        self.assertTrue(settings.apply(settings.STUDIO_LIMIT, "2.5")["ok"])
+        self.assertEqual(self.studio.limit(), 2.5)
+        self.assertEqual([(c["key"], c["from"], c["to"], c["by"]) for c in self.changes()],
+                         [("studio.limit", None, 2.5, "web")])
+        keep, _ = self.studio.learn("The 3D app's connection needs the app open.")
+        gone, _ = self.studio.learn("The paint app's connection drops layers past 50.")
+        self.assertEqual(settings._argv(self.by()[settings.STUDIO_DROP], gone["id"]), ["studio", "learn", "--drop", gone["id"]])
+        self.assertTrue(settings.apply(settings.STUDIO_DROP, gone["id"])["ok"])
+        self.assertEqual([n["id"] for n in self.studio.notes()], [keep["id"]])
+        with self.assertRaises(ValueError):                              # only a note there is: never a number
+            settings.apply(settings.STUDIO_DROP, "1")
+        self.assertEqual(len(self.changes()), 1)                         # a Drop is no setting
+
+    def test_the_read_only_rows_and_a_page_value_of_any_other_shape_run_nothing(self):
+        by = self.by()
+        for key in (settings.STUDIO_FOUND, settings.STUDIO_NOTES, settings.STUDIO_CHOOSE, settings.STUDIO_ASKS):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                settings._argv(by[key], "x")
+        page = by[settings.STUDIO_PAGE]
+        for bad in ("just text", json.dumps({"text": "x"}), json.dumps({"text": "x", "base": "--allow-empty"}),
+                    json.dumps({"text": "x" * (self.studio.PAGE_MAX + 1), "base": ""})):
+            with self.subTest(bad=bad[:40]), self.assertRaises(ValueError):
+                settings._argv(page, bad)
+        self.assertEqual(list(self.studio.state_dir().glob("page-*")) if self.studio.state_dir().exists() else [], [])
+
+    def test_a_thousands_comma_in_the_limit_is_refused_as_wb_studio_limit_refuses_it_never_read_as_1(self):
+        # the PR B review (2026-12-02): the number rows' decimal comma made "1,000" $1 from the web
+        limit = self.by()[settings.STUDIO_LIMIT]
+        for bad in ("1,000", "12,345", True, "0.001"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                settings._argv(limit, bad)
+        self.assertEqual(settings._argv(limit, "0,50"), ["studio", "limit", "0.5"])  # a decimal comma still is one
+        with self.assertRaises(ValueError):
+            settings.apply(settings.STUDIO_LIMIT, "1,000")
+        self.assertIsNone(self.studio.limit())                           # nothing set
+        self.assertEqual(self.changes(), [])
+
+    def test_the_studio_rows_name_the_driver_the_page_names_never_only_the_installed_plugin(self):
+        # the PR B review (2026-12-02): with the OpenCode plugin installed and Claude Code
+        # listening, the asks and the limit said OpenCode while the page's cards said Claude
+        from workbench import chat
+        self.studio.set_limit(2.0)
+        for listening, who in (("claude-code", "Claude"), ("opencode", "OpenCode")):
+            state = {"driver": listening, "who": who, "state": "idle"}
+            with self.subTest(listening=listening), mock.patch.object(settings, "_opencode_path", return_value=True), \
+                    mock.patch.object(chat, "driver_state", return_value=state):
+                by = self.by()
+                self.assertEqual(by[settings.STUDIO_LIMIT]["says"],
+                                 f"{who} pays without asking up to $2 a request, on a service you named.")
+                self.assertEqual((by[settings.STUDIO_FOUND]["label"], by[settings.STUDIO_ASKS]["who"]),
+                                 (f"What {who} can use", who))
+                self.assertTrue(by[settings.STUDIO_ASKS]["asks"]["head"].startswith(who + " "))
+        # no driver known (nothing listening, none in the thread): the install's guess, the page's too
+        for plugin, who in ((True, "OpenCode"), (False, "Claude")):
+            state = {"driver": "any", "who": "Claude or OpenCode", "state": "off"}
+            with self.subTest(plugin=plugin), mock.patch.object(settings, "_opencode_path", return_value=plugin), \
+                    mock.patch.object(chat, "driver_state", return_value=state):
+                self.assertEqual(self.by()[settings.STUDIO_ASKS]["who"], who)
+        # ...unless a driver looked: its name heads what it wrote, whatever is installed (the
+        # integrated branch titled them OpenCode under "Written by Claude", 2026-12-02)
+        doc = {"v": 1, "ts": 1.0, "who": "Claude", "items": [], "counts": {}}
+        studio_found = Path(os.environ["WB_HOME"]) / "studio" / "found.json"
+        studio_found.parent.mkdir(parents=True, exist_ok=True)
+        studio_found.write_text(json.dumps(doc))
+        state = {"driver": "any", "who": "Claude or OpenCode", "state": "off"}
+        with mock.patch.object(settings, "_opencode_path", return_value=True), \
+                mock.patch.object(chat, "driver_state", return_value=state):
+            self.assertEqual(self.by()[settings.STUDIO_FOUND]["label"], "What Claude can use")
+
+    def test_a_studio_write_with_json_first_or_equals_flags_is_still_logged_as_its_row(self):
+        # `wb studio --json limit 5` and `--base=` wrote unlogged (the integrated review, 2026-12-02)
+        for argv, want in ((["studio", "--json", "limit", "5"], ("studio.limit", "5")),
+                           (["studio", "limit", "5"], ("studio.limit", "5")),
+                           (["studio", "page", "--base=", "--set-file=F"], ("studio.page", "edit")),
+                           (["studio", "--json", "page", "--set-file", "F", "--base", "abc"], ("studio.page", "edit")),
+                           (["studio", "limit"], None), (["studio", "page"], None), (["studio", "learn", "x"], None)):
+            with self.subTest(argv=argv):
+                self.assertEqual(settings.key_for(argv), want)
+
+    def test_kept_from_agents_counts_the_skills_and_names_the_first_servers(self):
+        kept = ["19 skills kept out by name (Claude's, ~/.agents and workbench's own)",
+                *(f"MCP server {n}" for n in ("aseprite", "blender", "krita", "ldtk", "tiled", "sfxr")), "plugin x.ts"]
+        self.assertEqual(settings.kept_words(kept), "19 skills, 6 MCP servers (aseprite, blender, krita, ldtk +2), plugin x.ts")
+        self.assertEqual(settings.kept_words(["1 skill kept out by name (x)", "MCP server one"]), "1 skill, 1 MCP server (one)")
 
 
 class SettingsOffers(tw.Base):

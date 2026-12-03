@@ -312,6 +312,50 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertIn("**ArtCraft apps, Aseprite** | you | not in the agents' lane", creative)
         self.assertIn("**Only you call one, never an agent**", creative)
 
+    def test_the_media_skill_names_no_model_never_ranks_by_cost_and_tells_the_truth_about_agents(self):
+        # The studio's skill text (2026-12-02): creative.md named models and said "the cheapest
+        # tool", and both it and ARCHITECTURE.md said agents get no MCP servers, while context.py
+        # hands an agent each credential-free server commands.json `mcp` names (#1202). Spend is
+        # stated, never ranked (#1618); models come from the user's config, never the skill.
+        from workbench import context, studio
+        ref = ROOT / "skill/workbench/reference"
+        creative = " ".join((ref / "creative.md").read_text().split())
+        techniques = " ".join((ref / "techniques.md").read_text().split())
+        families = r"\b(qwen|llama|gemma|mistral|deepseek|gpt|grok|gemini|haiku|sonnet|opus|flux|sdxl|" \
+                   r"stable[ -]?(diffusion|audio)|hunyuan|ltx|wan\d|kokoro|whisper|musicgen|veo|sora|kling|" \
+                   r"midjourney|dall-?e|imagen|seedance)\w*"
+        for name, text in (("creative.md", creative), ("techniques.md", techniques)):
+            with self.subTest(file=name):
+                self.assertIsNone(re.search(families, text, re.I))
+                # the words the user must never hear are named once, in the rule that bans them
+                plain = text.replace('never "saved", "cheaper" or "cheapest"', "")
+                self.assertNotIn("cheapest", plain.lower(), f"{name} ranks tools by cost")
+        self.assertIn("the simplest tool that does it", creative)
+        self.assertIn("`reference/techniques.md`", creative)
+        skill = " ".join((ROOT / "skill/workbench/SKILL.md").read_text().split())
+        self.assertIn("read `reference/creative.md` first, before any media skill a vendor installed", skill)
+        # what agents get: the user's own servers, never one holding a credential
+        for text in (creative, " ".join(ARCH.split())):
+            self.assertNotRegex(text, r"agents (have|get) no MCP servers")
+        self.assertIn("only the user's own MCP servers that commands.json `mcp` names, never one holding a credential",
+                      creative)
+        self.assertTrue(callable(context.mcp_refusal) and callable(context.mcp_servers))
+        # the result's required line, the consult's opening, and How Claude will choose's tags as
+        # studio.py takes them
+        self.assertIn("Couldn't check:", creative)
+        self.assertIn("Your call:", creative)
+        said = re.search(r"each ending with its source: (.*?) \(\"", creative).group(1)
+        tags = re.findall(r"`(\([^`]+\))`", said)
+        self.assertEqual(len(tags), 6)
+        for tag in tags:
+            self.assertRegex("Sprites → the pixel app " + tag.replace("<id>", "a1b2c3"), studio.CHOOSE_TAG)
+        # the review of this text: plain wb studio prints neither the old choose lines nor when the
+        # page changed, so a rule "rewrite when they went stale" left them stale; and a page never
+        # written has no version, where --base "not written" is a clash the driver re-read forever
+        self.assertIn("After every look it saved", creative)
+        self.assertIn("write How Claude will choose afresh", creative)
+        self.assertIn("`--base ''` when it says \"not written\"", creative)
+
     def test_every_web_chat_api_path_is_in_the_api_reference(self):
         # #1042: docs/chat-api.md is the page another agent is handed; a path the server answers
         # that it doesn't name is one nobody can find

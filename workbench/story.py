@@ -56,7 +56,7 @@ DRIVERS: dict[str, dict[str, str]] = {
 # #1507), `refusal.*` (what a host tells
 # its driver instead of a dialog nobody watches: the mod's AWAY_QUESTION, AWAY_PLAN and
 # CONSENT_WAITING, the plugin's AWAY_QUESTION, through the generated mod/hooks/story.ts), and
-# `skill.*` (the driver's own procedure: SKILL.md's and reference/driving.md's blocks, which the
+# `skill.*` (the driver's own procedure: SKILL.md's, reference/driving.md's and creative.md's blocks, which the
 # OpenCode plugin's skill.ts swaps for OpenCode's text from the same module), and `tasks.pickup`
 # (the open-tasks context block's last line, both hosts' word for word: it named `wb watch`, which
 # follows a task until it closes, so a driver on one at review waited out its shell's timeout,
@@ -64,7 +64,12 @@ DRIVERS: dict[str, dict[str, str]] = {
 # fresh install's /workbench sends after the procedure, both hosts' word for word: the mod's
 # FIRSTRUN_NOTE, #1190, and the OpenCode plugin's, which sent nothing, #1574, 2026-11-26; with a
 # request too, which it keeps for after First run, #1606, 2026-11-27; SKILL.md's *First task*
-# reads its `[workbench-firstrun]` tag by name).
+# reads its `[workbench-firstrun]` tag by name). `studio.*` and `asks.*`: the studio's (`wb studio`,
+# studio.py): the Studio view's opening line and precedence footer, and what the driver always asks
+# before, said once for the view (studio.asks_block), `wb studio`'s last line (`asks.tail`, Off's
+# `asks.tail.off`) and the skill (`skill.asks`, below the table). `$N` is the user's paid limit, filled live
+# (studio._fill_limit): a story field would need a value every renderer has (the UX panel's
+# spec, 2026-12-02).
 TEXTS: dict[str, str] = {
     "purpose": "Message {who} from anywhere: most work can run from here. A prompt {who} raises waits in "
                "its terminal (`ssh` + `tmux`); run {who} with permissions granted to skip those. "
@@ -114,6 +119,21 @@ TEXTS: dict[str, str] = {
                   "more so when they run you with permissions granted (`{grant}`). The settings live in the web "
                   "app's Settings (the link on the pane's modeline), the source of truth: what they say is what "
                   "wb runs by, and you never undo a change the user made there.",
+    "studio.intro": "Pictures, sound, video and 3D, made by {who} with the tools on this computer and the "
+                    "services you choose.",
+    "studio.precedence": "When these disagree: what you say in the chat wins, then the project's recipe, then "
+                         "How you work, then {who}'s notes.",
+    "asks.head": "{Who} asks you first before:",
+    "asks.paid": "Paying over $N for one request, or paying a service you didn't name",
+    "asks.paid.off": "Any paid call",
+    "asks.gpu": "Keeping the graphics card busy over 10 minutes",
+    "asks.change": "Overwriting, deleting or publishing anything",
+    "asks.person": "Using a real person's face or voice",
+    "asks.never": "It never touches your originals, installs a tool, or edits How you work unless you ask.",
+    "asks.tail": "Asks before: paid over $N (or a service you didn't name) · graphics card over 10 min · "
+                 "overwrite, delete, publish · a real person's face or voice",
+    "asks.tail.off": "Asks before: any paid call · graphics card over 10 min · overwrite, delete, publish · "
+                     "a real person's face or voice",
     "skill.prompts": "Your prompts ({prompts}) are answered only in the terminal, never in the chat: the terminal "
                      "is where work gets done, the chat is for a message in a pinch. While one waits, the chat "
                      "shows one line at the top within seconds, \"{Who} is waiting for you in the terminal\" and "
@@ -122,17 +142,26 @@ TEXTS: dict[str, str] = {
                      "at the terminal; it clears when the prompt is answered.",
 }
 
+# What always asks, as the skill's reference/creative.md quotes it to the driver (the consult's
+# triggers, the UX panel's spec, 2026-12-02): made of the `asks.*` sentences themselves, so the
+# skill, the Studio view and `wb studio`'s last line can't say different things. A `skill.*` key, so
+# the OpenCode plugin's skill.ts puts OpenCode's in its place; `$N` stays as written (the skill says
+# what it stands for).
+TEXTS["skill.asks"] = "\n".join(["> " + TEXTS["asks.head"],
+                                 *(f"> - {TEXTS[k]}" for k in ("asks.paid", "asks.gpu", "asks.change", "asks.person")),
+                                 ">", "> " + TEXTS["asks.never"]])
+
 # The drivers a key is said for, when not all: the grant names a command only those two have.
 # A refusal and a skill block are a host's own (OpenCode has no plan dialog to refuse).
 HOSTS = ("claude-code", "opencode")
 ONLY: dict[str, tuple[str, ...]] = {"next.grant": HOSTS, "refusal.question": HOSTS, "refusal.plan": ("claude-code",),
                                     "refusal.consent": HOSTS, "skill.rule": HOSTS, "skill.prompts": HOSTS,
-                                    "tasks.pickup": HOSTS, "firstrun.note": HOSTS}
+                                    "tasks.pickup": HOSTS, "firstrun.note": HOSTS, "skill.asks": HOSTS}
 
 # What the hosts' generated mod/hooks/story.ts carries, filled for each host a key is said for:
 # the mod (register.tsx) and the OpenCode plugin (chat.ts, skill.ts) import it.
 HOST: tuple[str, ...] = ("refusal.question", "refusal.plan", "refusal.consent", "skill.rule", "skill.prompts",
-                         "tasks.pickup", "firstrun.note")
+                         "tasks.pickup", "firstrun.note", "skill.asks")
 
 # What the web app's generated story.ts carries: the keys its page reads (`data-story`, app.ts).
 PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "rule.settings", "receipt.blocked", "lane")
@@ -143,6 +172,7 @@ PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "rule.settings", "receipt.b
 DOCS: dict[str, tuple[tuple[str, str], ...]] = {
     "skill/workbench/SKILL.md": (("skill.rule", "claude-code"),),
     "skill/workbench/reference/driving.md": (("skill.prompts", "claude-code"),),
+    "skill/workbench/reference/creative.md": (("skill.asks", "claude-code"),),
 }
 
 FIELD = re.compile(r"\{([A-Za-z_]+)\}")

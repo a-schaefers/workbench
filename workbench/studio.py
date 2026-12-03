@@ -1,0 +1,1428 @@
+"""The studio (`wb studio`): what the driver makes pictures, sound, video and 3D with, three kinds
+of truth with three owners, so the driver's choice of tool is traced, never secret (the owner,
+2026-12-02: "There should be a way to ask AI to do things and it does things, in the best interest
+with and for the user, and it is described in the dashboard, no secret magic").
+
+1. **What the driver can use** is found, never stored by hand: `wb studio`, run in the driver's own
+   shell (the environment that really runs the tools), looks generically and writes a dated
+   snapshot, `$WB_HOME/studio/found.json`. The web server never looks: its PATH is a setup-time
+   copy and it holds no keys, so a look from there would show false facts.
+2. **How you work** is the user's page (`$WB_STUDIO/how-you-work.md`), plain text they own, and
+   their paid limit (`$WB_STUDIO/studio.json`): both Settings writes, logged in
+   settings-changes.jsonl as every other (settings.key_for, cli._setting_write). A write names the
+   version it read (`--base`), and one made over a newer page is refused (exit 3), so a phone draft
+   and the driver never erase each other.
+3. **The driver's notes** (`$WB_HOME/studio/notes.json`): short tool facts that change a future
+   choice, at most NOTES_MAX, each with a short id so a Drop from the phone can't remove the wrong
+   line. Not settings; not logged.
+
+Discovery names no tool, service or model (the stack changes weekly: the owner's grew nine
+connected servers and five apps in one morning): the OS's own catalogue of apps (freedesktop
+desktop entries, macOS bundles' Info.plist), the commands the agents' lane already names (ffmpeg,
+ffprobe, magick) and those the user's page names in `backticks`, the drivers' connected (MCP)
+servers and how-tos (skills) by name only, and wb's own engines. A probe that fails is skipped:
+the look never stops on one.
+
+`wb studio check` measures what a model that can't see or hear can read: an image's size, alpha
+and colours (PNG decoded here with zlib: the standard library only), a sound's length, rate,
+loudness and peaks, a video's length, size, rate and audio.
+
+Imports at the top are the store and the story only: context imports this module (its private
+paths), and the rest come in where they are used.
+"""
+from __future__ import annotations
+
+import configparser
+import difflib
+import hashlib
+import ipaddress
+import json
+import math
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+import zlib
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import store, story
+
+PAGE = "how-you-work.md"
+CONFIG = "studio.json"
+PAGE_MAX = 8000          # bytes of the user's page: a page, not a document (and Claude reads it whole)
+NOTES_MAX = 30           # the driver's notes kept; the 31st drops the oldest
+NOTE_CHARS = 200
+NOTES_SHOWN = 20         # `wb studio` prints the newest these many; `wb studio learned` all
+CHOOSE_MAX = 5           # How Claude will choose: at most these many lines
+CHOOSE_CHARS = 80
+RECIPES_KEPT = 10        # the project recipes earlier looks saw, newest first
+LIMIT_MAX = 100_000      # a paid limit past this is a typo, not a limit
+GROUPS = ("pictures", "3d", "sound", "video", "other")
+GROUP_NAMES = {"pictures": "Pictures", "3d": "3D", "sound": "Sound and music", "video": "Video", "other": "Other"}
+GROUP_SHOWN = 8          # names on one group's line of the report, then "+N more"
+# Each line of How Claude will choose ends with where it comes from, so the generated section is
+# auditable (the UX panel's trust lens, 2026-12-02): the page, the limit, what was found, a note,
+# the project's recipe, or wb's default. A note by its id only: a number in `wb studio learned`
+# moves with every note added or dropped, so a saved `(note 2)` soon named another note (the
+# PR A review, 2026-12-02)
+CHOOSE_TAG = re.compile(r"\((?:your page|your limit|found|note [0-9a-f]{6}|recipe|default)\)$")
+# A word in backticks on the page that looks like a command; a name with a dot is said missing
+# only when it is found (`main.gpl` is a file, not a tool the user lacks)
+NAMED = re.compile(r"`([A-Za-z][A-Za-z0-9._+-]{1,39})`")
+# The three commands the agents' lane already names (context.ALLOWED_COMMANDS): the only tool
+# names in this module
+COMMANDS = {"ffmpeg": "video", "ffprobe": "video", "magick": "pictures"}
+# Name tokens that say nothing of which tool a server or how-to drives
+STOP = frozenset({"ai", "mcp", "server", "app", "studio", "tool", "pro", "lite", "cli", "skill"})
+# freedesktop main and additional categories, in the order they decide (a 3D app is often in
+# Graphics too; an audio editor in AudioVideo too)
+CATEGORIES = (("3d", {"3DGraphics"}),
+              ("pictures", {"2DGraphics", "RasterGraphics", "VectorGraphics", "Photography", "Graphics"}),
+              ("sound", {"Audio", "Music"}),
+              ("video", {"Video", "AudioVideo"}))
+# The categories of an app that makes things, beside its media group: Graphics or AudioVideo alone
+# also cover the players, viewers, rippers and volume mixers every desktop ships, which listed 30
+# of 57 "apps" on the owner's machine (Elisa, Dragon Player, Okular, KMix...) as tools to make
+# media with (2026-12-02). Viewer or Player rule an app out unless it edits too (Kwave, Mixxx).
+MAKES = frozenset({"2DGraphics", "3DGraphics", "RasterGraphics", "VectorGraphics", "Photography", "Publishing",
+                   "AudioVideoEditing", "Sequencer", "Recorder"})
+EDITS = frozenset({"AudioVideoEditing", "Sequencer"})
+JUST_SHOWS = frozenset({"Viewer", "Player", "TV", "Tuner", "DiscBurning"})
+MAC_CATEGORIES = {"public.app-category.graphics-design": "pictures", "public.app-category.photography": "pictures",
+                  "public.app-category.video": "video", "public.app-category.music": "sound"}
+# how the driver reaches a tool, most direct first: rows it drives come first in a group
+HOW_RANK = {"connected": 0, "command": 1, "howto": 2, "generator": 3, "app": 4}
+LAN_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".ts.net")
+
+
+class Clash(Exception):
+    """The page changed since the version the writer read: (base, now)."""
+
+
+# --- where things live -----------------------------------------------------------------------
+
+def studio_dir() -> Path:
+    """The user's studio folder: $WB_STUDIO, else ~/.config/workbench/studio (beside the other
+    config, which no agent's lane reads: context.private_paths)."""
+    v = os.environ.get("WB_STUDIO")
+    return Path(os.path.abspath(os.path.expanduser(v))) if v else Path.home() / ".config" / "workbench" / "studio"
+
+
+def page_path() -> Path:
+    return studio_dir() / PAGE
+
+
+def config_path() -> Path:
+    return studio_dir() / CONFIG
+
+
+def state_dir() -> Path:
+    return store.home() / "studio"
+
+
+def found_path() -> Path:
+    return state_dir() / "found.json"
+
+
+def notes_path() -> Path:
+    return state_dir() / "notes.json"
+
+
+def _lock():
+    return store.locked(store.home() / "locks" / "studio.lock")
+
+
+def driver_name() -> str:
+    """The driver as the page and the report name it: OpenCode from an OpenCode driver's shell,
+    else Claude (the web app's names follow driver.who)."""
+    return "OpenCode" if store.caller_kind() == "opencode" else "Claude"
+
+
+def who() -> str:
+    """found.json's `who`: Claude, OpenCode, or you (a terminal of the user's own)."""
+    return {"claude": "Claude", "opencode": "OpenCode"}.get(store.caller_kind(), "you")
+
+
+def may_write_found() -> bool:
+    """Whether this `wb studio` may write found.json: never from an agent's shell (not the
+    driver's environment) or the web server's children (WB_ACTOR=web: its PATH is a copy and it
+    holds no keys, so what it found would be false facts)."""
+    kind = store.caller_kind()
+    return kind != "agent" and not (kind == "terminal" and os.environ.get("WB_ACTOR") == "web")
+
+
+# --- the user's page and limit ------------------------------------------------------------------
+
+def version_of(data: bytes | None) -> str:
+    """A page's version: the first 12 hex digits of its sha256, "" for no page at all."""
+    return "" if data is None else hashlib.sha256(data).hexdigest()[:12]
+
+
+def page_bytes() -> bytes | None:
+    try:
+        return page_path().read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def page() -> tuple[str, str]:
+    """(text, version) of the user's page: ("", "") when it was never written."""
+    data = page_bytes()
+    return ("" if data is None else data.decode("utf-8", errors="replace")), version_of(data)
+
+
+def line_count(text: str) -> int:
+    return len(text.splitlines())
+
+
+def lines_word(n: int) -> str:
+    return f"{n} line" if n == 1 else f"{n} lines"
+
+
+def page_facts() -> dict | None:
+    """{version, lines} of the page, None when it was never written (the settings log's before
+    and after)."""
+    data = page_bytes()
+    if data is None:
+        return None
+    return {"version": version_of(data), "lines": line_count(data.decode("utf-8", errors="replace"))}
+
+
+def changed_lines(old: str, new: str) -> tuple[int, int]:
+    """(added, dropped) lines from ``old`` to ``new``: what Recent changes says, never the text."""
+    added = dropped = 0
+    for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old.splitlines(), new.splitlines(),
+                                                      autojunk=False).get_opcodes():
+        if op != "equal":
+            dropped += i2 - i1
+            added += j2 - j1
+    return added, dropped
+
+
+def write_page(text: str, base: str, allow_empty: bool = False) -> tuple[str, str, int, int]:
+    """Write the user's page if it is still at version ``base`` ("" for never written): (old
+    version, new version, lines added, lines dropped). Clash(base, now) when it moved on;
+    ValueError for empty text (unless ``allow_empty``) or more than PAGE_MAX bytes. Under the
+    studio lock, so two writers can't both pass the check."""
+    data = text.encode("utf-8")
+    if not text.strip() and not allow_empty:
+        raise ValueError("the text is empty: --allow-empty empties How you work")
+    if len(data) > PAGE_MAX:
+        raise ValueError(f"{len(data):,} bytes: How you work holds {PAGE_MAX:,} at most")
+    with _lock():
+        old = page_bytes()
+        now = version_of(old)
+        if now != base:
+            raise Clash(base, now)
+        new = version_of(data)
+        if new != now:
+            store.replace_bytes(page_path(), data)
+        added, dropped = changed_lines((old or b"").decode("utf-8", errors="replace"), text)
+    return now, new, added, dropped
+
+
+def limit() -> float | None:
+    """The paid limit: ask before a paid request over this many dollars; None (Off, the default)
+    asks before any paid call. A file that can't be read is Off: the safe side."""
+    doc = store.read_json(config_path(), {}) or {}
+    v = doc.get("ask_paid_over_usd") if isinstance(doc, dict) else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        return None
+    return float(v)
+
+
+def parse_limit(value: str) -> float | None:
+    """`wb studio limit`'s value: dollars (`2`, `$2`, `0.50`, `0,50`) or off, rounded to cents.
+    ValueError otherwise: a comma grouping thousands (`1,000` read as a decimal comma set $1, the
+    PR A review, 2026-12-02) and anything under a cent, which the limit would show as $0.00."""
+    s = value.strip().lower().lstrip("$")
+    if s in ("off", "none", ""):
+        return None
+    if "," in s:
+        if not re.fullmatch(r"\d+,\d{1,2}", s):
+            raise ValueError(f"{value!r}: dollars without a thousands comma (1000, 0.50), or off")
+        s = s.replace(",", ".")
+    try:
+        v = round(float(s), 2)
+    except ValueError:
+        raise ValueError(f"{value!r}: dollars (2, 0.50) or off") from None
+    if not (math.isfinite(v) and 0.01 <= v <= LIMIT_MAX):
+        raise ValueError(f"{value!r}: at least $0.01 and at most ${LIMIT_MAX:,}, or off")
+    return v
+
+
+def set_limit(v: float | None) -> None:
+    with _lock():
+        doc = store.read_json(config_path(), {}) or {}
+        doc = doc if isinstance(doc, dict) else {}
+        store.write_json(config_path(), {**doc, "ask_paid_over_usd": v})
+
+
+def money(v: float) -> str:
+    return f"${int(v)}" if float(v).is_integer() else f"${v:.2f}"
+
+
+def limit_said(v: float | None) -> str:
+    return f"{money(v)} a request" if v is not None else "off (asks before any paid call)"
+
+
+def limit_word(v: float | None) -> str:
+    return money(v) if v is not None else "off"
+
+
+# --- what always asks (story.py: one source for the view, the skill and this tail) -------------
+
+def _fill_limit(text: str, v: float | None) -> str:
+    return text.replace("$N", money(v)) if v is not None else text
+
+
+def asks_tail(v: float | None = None, read: bool = True) -> str:
+    """`wb studio`'s last line: what Claude always asks before, the live limit in it."""
+    v = limit() if read and v is None else v
+    return _fill_limit(story.text("asks.tail"), v) if v is not None else story.text("asks.tail.off")
+
+
+def asks_block(driver: str = "any", v: float | None = None, read: bool = True) -> dict:
+    """The always-asks block for a driver (story.DRIVERS' names) with the live limit: {head,
+    items, never}. The web view's (settings' studio group payload)."""
+    v = limit() if read and v is None else v
+    paid = _fill_limit(story.text("asks.paid", driver), v) if v is not None else story.text("asks.paid.off", driver)
+    return {"head": story.text("asks.head", driver),
+            "items": [paid, story.text("asks.gpu", driver), story.text("asks.change", driver),
+                      story.text("asks.person", driver)],
+            "never": story.text("asks.never", driver)}
+
+
+def view_texts(driver: str = "any") -> dict:
+    """The Studio view's fixed sentences: its opening line and the precedence footer."""
+    return {"intro": story.text("studio.intro", driver), "precedence": story.text("studio.precedence", driver)}
+
+
+# --- the driver's notes ---------------------------------------------------------------------------
+
+def notes() -> list[dict]:
+    """The notes, oldest first: [{id, ts, text}]."""
+    doc = store.read_json(notes_path(), {}) or {}
+    rows = doc.get("notes") if isinstance(doc, dict) else None
+    return [r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("id"), str)
+            and isinstance(r.get("text"), str) and isinstance(r.get("ts"), (int, float))]
+
+
+def _write_notes(rows: list[dict]) -> None:
+    store.write_json(notes_path(), {"v": 1, "notes": rows})
+
+
+def learn(text: str) -> tuple[dict, bool]:
+    """Add a note: (the note, whether it is new). One already there word for word is kept as it
+    was. ValueError for an empty one or one over NOTE_CHARS. The 31st drops the oldest."""
+    text = " ".join(text.split())
+    if not text:
+        raise ValueError('wb studio learn "<a tool fact that changes a future choice>"')
+    if len(text) > NOTE_CHARS:
+        raise ValueError(f"{len(text)} characters (at most {NOTE_CHARS}): one fact, in a sentence")
+    with _lock():
+        rows = notes()
+        for r in rows:
+            if r["text"] == text:
+                return r, False
+        ts = store.now()
+        ids = {r["id"] for r in rows}
+        n = 0
+        while (nid := hashlib.sha256(f"{text}{ts}{n or ''}".encode()).hexdigest()[:6]) in ids:
+            n += 1  # two notes can't share an id: a Drop names one
+        note = {"id": nid, "ts": ts, "text": text}
+        rows = (rows + [note])[-NOTES_MAX:]
+        _write_notes(rows)
+    return note, True
+
+
+def drop(which: str) -> dict:
+    """Drop a note by its id, or by its number in `wb studio learned` (1 the newest). ValueError
+    for neither."""
+    with _lock():
+        rows = notes()
+        newest = list(reversed(rows))
+        hit = next((r for r in rows if r["id"] == which.lower()), None)
+        if hit is None and which.isdigit() and 1 <= int(which) <= len(newest):
+            hit = newest[int(which) - 1]
+        if hit is None:
+            raise ValueError(f"no note {which!r}: wb studio learned lists them" if rows else "no notes yet")
+        _write_notes([r for r in rows if r is not hit])
+    return hit
+
+
+def day(ts: float) -> str:
+    lt = time.localtime(ts)
+    return f"{time.strftime('%b', lt)} {lt.tm_mday}"
+
+
+def note_lines(rows: list[dict], n: int | None = None) -> list[str]:
+    """`<id> <Mon D> <text>`, newest first, the newest ``n``."""
+    newest = list(reversed(rows))[:n]
+    return [f"{r['id']} {day(r['ts'])} {r['text']}" for r in newest]
+
+
+# --- How Claude will choose ----------------------------------------------------------------------
+
+def check_choose(lines: list[str]) -> list[str]:
+    """The lines as given, stripped; ValueError naming the first that breaks a rule."""
+    out = [" ".join(x.split()) for x in lines]
+    if len(out) > CHOOSE_MAX:
+        raise ValueError(f"{len(out)} lines: How Claude will choose holds {CHOOSE_MAX} at most")
+    for x in out:
+        if len(x) > CHOOSE_CHARS:
+            raise ValueError(f"{x!r}: {len(x)} characters, at most {CHOOSE_CHARS}")
+        if not CHOOSE_TAG.search(x):
+            raise ValueError(f"{x!r}: end it with where it comes from: (your page), (your limit), (found), "
+                             "(note <id>), (recipe) or (default)")
+    return out
+
+
+def choose(lines: list[str]) -> dict:
+    """Replace found.json's How Claude will choose. RuntimeError with no found.json yet."""
+    out = check_choose(lines)
+    with _lock():
+        doc = read_found()
+        if doc is None:
+            raise RuntimeError("nothing found yet: run wb studio first, then wb studio choose")
+        doc.update(choose=out, choose_ts=store.now())
+        store.write_json(found_path(), doc)
+    return doc
+
+
+def read_found() -> dict | None:
+    doc = store.read_json(found_path(), None)
+    return doc if isinstance(doc, dict) and doc.get("v") == 1 else None
+
+
+# --- discovery -------------------------------------------------------------------------------------
+
+def tokens(name: str) -> frozenset[str]:
+    """A name's tokens for pairing: lowercase, split on anything not a letter or digit, without
+    the words that say nothing of which tool (STOP)."""
+    return frozenset(t for t in re.split(r"[^a-z0-9]+", name.lower()) if t and t not in STOP)
+
+
+def pairs(a: frozenset, b: frozenset) -> bool:
+    """Whether two names are one tool's: one's tokens all among the other's (`krita-mcp` and
+    Krita; `godot` and Godot Engine), never a guess on a part of a word."""
+    return bool(a) and bool(b) and (a <= b or b <= a)
+
+
+def _page_names(page_text: str, name: str, extra: tuple[str, ...] = ()) -> bool:
+    """Whether the page names an app: its name, or its desktop id's last part, as a whole word."""
+    low = page_text.lower()
+    for n in (name, *extra):
+        n = n.strip().lower()
+        if len(n) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(n)}(?![a-z0-9])", low):
+            return True
+    return False
+
+
+def _desktop_group(cats: set[str]) -> str | None:
+    """A desktop entry's group by its Categories: AudioVideo with Audio is sound, alone video."""
+    for group, names in CATEGORIES:
+        if cats & names:
+            return group
+    return None
+
+
+def desktop_dirs() -> list[Path]:
+    """Where desktop entries are, most important first (the XDG base directories, Flatpak's
+    exports among them, which a Flatpak install adds to XDG_DATA_DIRS only in a new session)."""
+    home = Path.home()
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
+    system = (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    dirs = [data_home, *(Path(d) for d in system if d),
+            data_home / "flatpak" / "exports" / "share", Path("/var/lib/flatpak/exports/share")]
+    return list(dict.fromkeys(d / "applications" for d in dirs))
+
+
+def desktop_apps(dirs: list[Path], page_text: str = "") -> list[dict]:
+    """Apps from desktop entries: [{name, group}], one each by name, shown ones only (NoDisplay,
+    Hidden skipped). A desktop id found first wins, as the XDG spec says."""
+    seen_ids: set[str] = set()
+    out: dict[str, dict] = {}
+    for d in dirs:
+        try:
+            files = [p for p in d.rglob("*.desktop") if len(p.relative_to(d).parts) <= 2]
+        except OSError:
+            continue
+        for f in sorted(files):
+            fid = "-".join(f.relative_to(d).parts)
+            if fid in seen_ids:
+                continue
+            seen_ids.add(fid)
+            entry = _desktop_entry(f)
+            if not entry or entry.get("type", "Application") != "Application":
+                continue
+            if entry.get("nodisplay", "").lower() == "true" or entry.get("hidden", "").lower() == "true":
+                continue
+            name = entry.get("name", "").strip()
+            if not name or name.lower() in out:
+                continue
+            cats = {c for c in entry.get("categories", "").split(";") if c}
+            group = _desktop_group(cats)
+            last = f.stem.rsplit(".", 1)[-1]
+            named = _page_names(page_text, name, (last,))
+            if group is None:
+                if not named:
+                    continue
+                group = "other"
+            makes = named or bool(cats & EDITS) or (bool(cats & MAKES) and not cats & JUST_SHOWS)
+            out[name.lower()] = {"name": name, "group": group, "makes": makes}
+    return list(out.values())
+
+
+def _desktop_entry(f: Path) -> dict | None:
+    """The [Desktop Entry] group's unlocalized keys, lowercased: a hand-made file that doesn't
+    parse is skipped."""
+    try:
+        text = f.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    out, inside = {}, False
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            if inside:
+                break
+            inside = line == "[Desktop Entry]"
+            continue
+        if inside and "=" in line and not line.startswith("#"):
+            k, _, v = line.partition("=")
+            k = k.strip()
+            if "[" not in k:
+                out.setdefault(k.lower(), v.strip())
+    return out if inside or out else None
+
+
+def mac_roots() -> list[Path]:
+    return [Path("/Applications"), Path.home() / "Applications"]
+
+
+def mac_apps(roots: list[Path], page_text: str = "") -> list[dict]:
+    """Apps from macOS bundles: *.app one level down and one more (a vendor's folder), grouped by
+    Info.plist's LSApplicationCategoryType; uncategorized ones only when the page names them."""
+    out: dict[str, dict] = {}
+    for root in roots:
+        try:
+            bundles = [*root.glob("*.app"), *root.glob("*/*.app")]
+        except OSError:
+            continue
+        for b in sorted(bundles):
+            try:
+                with open(b / "Contents" / "Info.plist", "rb") as fh:
+                    info = plistlib.load(fh)
+            except (OSError, plistlib.InvalidFileException, ValueError):
+                continue
+            if not isinstance(info, dict):
+                continue
+            name = str(info.get("CFBundleDisplayName") or info.get("CFBundleName") or b.stem).strip()
+            if not name or name in out:
+                continue
+            group = MAC_CATEGORIES.get(str(info.get("LSApplicationCategoryType") or ""))
+            if group is None:
+                if not _page_names(page_text, name, (b.stem,)):
+                    continue
+                group = "other"
+            out[name] = {"name": name, "group": group}
+    return list(out.values())
+
+
+def apps(page_text: str = "") -> list[dict]:
+    try:
+        if sys.platform == "darwin":
+            return mac_apps(mac_roots(), page_text)
+        return desktop_apps(desktop_dirs(), page_text)
+    except (OSError, ValueError):
+        return []
+
+
+def named_commands(page_text: str) -> list[str]:
+    """The words the page names in backticks that look like commands, in order, once each."""
+    return list(dict.fromkeys(m.group(1) for m in NAMED.finditer(page_text)))
+
+
+def _remote(entry: dict) -> tuple[bool, str]:
+    """(online, host) of a connected server's entry: a url one whose host is off this machine and
+    its network. A local (stdio) server, or one on localhost or the LAN, isn't online."""
+    url = entry.get("url") or entry.get("serverUrl") or ""
+    if not isinstance(url, str) or not url:
+        return False, ""
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False, ""
+    if not host or host == "localhost" or host.endswith(LAN_SUFFIXES) or ("." not in host and ":" not in host):
+        return False, ""
+    try:
+        if not ipaddress.ip_address(host).is_global:
+            return False, ""
+    except ValueError:
+        pass
+    return True, host
+
+
+def _ancestors(cwd: Path) -> list[Path]:
+    return [cwd, *cwd.parents]
+
+
+def claude_config() -> Path:
+    """Claude Code's own config, where its user and project servers are."""
+    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(cfg_dir) / ".claude.json" if cfg_dir else Path.home() / ".claude.json"
+
+
+def claude_servers(cwd: Path) -> dict[str, dict]:
+    """Claude Code's connected servers for this directory, by name: the user's (.claude.json's
+    mcpServers), this project's (its projects[<dir or an ancestor>]) and the project's .mcp.json
+    found walking up. Names and where they connect only: never a command, env or header."""
+    out: dict[str, dict] = {}
+    doc = _json_file(claude_config())
+    blocks = [doc.get("mcpServers")]
+    projects = doc.get("projects") if isinstance(doc.get("projects"), dict) else {}
+    for d in _ancestors(cwd):
+        row = projects.get(str(d))
+        if isinstance(row, dict):
+            blocks.append(row.get("mcpServers"))
+            break
+    for d in _ancestors(cwd):
+        if (d / ".mcp.json").is_file():
+            blocks.append(_json_file(d / ".mcp.json").get("mcpServers"))
+            break
+        if (d / ".git").exists() or d == Path.home():
+            break
+    for block in blocks:
+        for name, entry in (block or {}).items() if isinstance(block, dict) else ():
+            out[str(name)] = entry if isinstance(entry, dict) else {}
+    return out
+
+
+def opencode_servers() -> dict[str, dict]:
+    """OpenCode's connected servers by name, as wb reads them for agents (context.
+    users_mcp_servers: 2.x's mcp.servers over 1.x's mcp), but one turned off (`"enabled": false`);
+    a config that doesn't parse gives none (wb doctor says so)."""
+    from . import context
+    try:
+        found = context.users_mcp_servers()
+    except (RuntimeError, OSError):
+        return {}
+    return {str(n): e for n, e in found.items() if isinstance(e, dict) and e.get("enabled") is not False}
+
+
+def drivers_here() -> set[str]:
+    """The drivers this machine has, as `only_in` names them: Claude Code with its config file,
+    OpenCode with a config file or `opencode` on PATH, and whichever is looking."""
+    from . import models
+    have = {"Claude Code"} if who() == "Claude" else {"OpenCode"} if who() == "OpenCode" else set()
+    try:
+        if claude_config().is_file():
+            have.add("Claude Code")
+    except OSError:
+        pass
+    try:
+        if shutil.which("opencode") or any(p.is_file() for p in models.opencode_config_files()):
+            have.add("OpenCode")
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return have
+
+
+def _json_file(f: Path) -> dict:
+    try:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def howto_names(cwd: Path) -> list[str]:
+    """How-to (skill) names: Claude Code's (its skills directory), OpenCode's (context.
+    opencode_skills) and this project's (context.PROJECT_SKILL_DIRS, walking up to the repo's
+    root). Names only."""
+    from . import context
+    names: list[str] = []
+    try:
+        names += sorted(p.parent.name for p in (context.claude_home() / "skills").glob("*/SKILL.md"))
+    except OSError:
+        pass
+    try:
+        names += sorted(context.opencode_skills())
+    except (OSError, RuntimeError):
+        pass
+    for d in _ancestors(cwd):
+        for sub in context.PROJECT_SKILL_DIRS:
+            try:
+                names += sorted(p.parent.name for p in (d / sub).glob("*/SKILL.md"))
+            except OSError:
+                pass
+        if (d / ".git").exists() or d == Path.home():
+            break
+    return list(dict.fromkeys(names))
+
+
+def engines() -> list[dict]:
+    """wb's own generators: each engine of wb image|audio|video as an item, and a generator role's
+    engine that no config lists any more (missing)."""
+    from . import audio, images, media, routes, videos
+    out: dict[str, dict] = {}
+    for kind, mod, group in (("image", images, "pictures"), ("audio", audio, "sound"), ("video", videos, "video")):
+        try:
+            have = mod.engines()
+        except (RuntimeError, OSError, ValueError):
+            continue
+        for name, e in have.items():
+            host = media.online(e) if isinstance(e, dict) else ""
+            item = {"name": name, "group": group, "how": ["generator"], "kind": kind}
+            if host:
+                item["online"] = True
+                if host != "a service online":
+                    item["files_to"] = host
+            if isinstance(e, dict) and isinstance(e.get("paid"), bool):
+                item["paid"] = e["paid"]
+            out.setdefault(name, item)
+    try:
+        roles = routes.all_roles()
+        doc = routes.read()
+    except (routes.RoutesError, OSError):
+        roles, doc = [], {}
+    for role in roles:
+        g = routes.generator_of(role, doc)
+        if g and g[1] not in out:
+            out[g[1]] = {"name": g[1], "group": {"image": "pictures", "audio": "sound"}.get(g[0], "video"),
+                         "how": ["generator"], "missing": True}
+    return list(out.values())
+
+
+def sees_images() -> bool | None:
+    """Whether the driver running this can look at a picture: Claude Code's can; an OpenCode
+    driver's by its model (models.takes_images); None when nothing says (a terminal, a model wb
+    doesn't know). A text-only driver that opens an image breaks its session."""
+    kind = store.caller_kind()
+    if kind == "claude":
+        return True
+    if kind != "opencode":
+        return None
+    from . import driver, models
+    try:
+        row = driver.session_row(store.opencode_session())
+        mid = row.get("model") or ""
+        # the cached catalog only, and a local Ollama asked for 1 s at most: driver._model's
+        # uncached read could start OpenCode for up to CATALOG_TIMEOUT, and takes_images' default
+        # waits 5 s, past the look's 2 s (the PR A review, 2026-12-02)
+        m = models.lookup(mid, cached=True) if mid else None
+        return models.takes_images(m, timeout=1) if m is not None else None
+    except Exception:  # a probe never stops the look
+        return None
+
+
+def find_recipe(cwd: Path) -> Path | None:
+    """The project's recipe, `.workbench/recipe.md`, found walking up from ``cwd``."""
+    for d in _ancestors(cwd):
+        f = d / ".workbench" / "recipe.md"
+        if f.is_file():
+            return f
+    return None
+
+
+def _item(name: str, group: str, how: list[str], **more) -> dict:
+    return {"name": name, "group": group, "how": list(how), **more}
+
+
+def _join(item: dict, how: str, extra: dict) -> None:
+    if how not in item["how"]:
+        item["how"].append(how)
+    for k, v in extra.items():
+        item.setdefault(k, v)
+
+
+def discover(cwd: Path | None = None, page_text: str | None = None, before: dict | None = None) -> dict:
+    """Look: found.json's document (without `choose`, which the caller carries over)."""
+    cwd = Path(os.getcwd() if cwd is None else cwd)
+    text = page()[0] if page_text is None else page_text
+    items: list[dict] = []
+    by_tokens: list[tuple[frozenset, dict]] = []
+
+    def pair(name: str) -> dict | None:
+        t = tokens(name)
+        exact = next((it for tk, it in by_tokens if tk == t and t), None)
+        return exact or next((it for tk, it in by_tokens if pairs(t, tk)), None)
+
+    def add(it: dict) -> dict:
+        items.append(it)
+        by_tokens.append((tokens(it["name"]), it))
+        return it
+
+    found_apps = apps(text)
+    for a in found_apps:
+        it = add(_item(a["name"], a["group"], ["app"]))
+        if not a.get("makes", True):
+            it["_shows_only"] = True  # dropped below unless a connection, how-to or command joins it
+    commands = 0
+    for name, group in COMMANDS.items():
+        if shutil.which(name):
+            commands += 1
+            add(_item(name, group, ["command"]))
+    for name in named_commands(text):
+        if name in COMMANDS:
+            continue
+        exe = shutil.which(name)
+        hit = pair(name)
+        if exe:
+            commands += 1
+            if hit:
+                _join(hit, "command", {})
+            elif not any(it["name"] == name for it in items):
+                add(_item(name, "other", ["command"]))
+        elif "." not in name and not hit:
+            add(_item(name, "other", [], missing=True))
+    for e in engines():
+        hit = next((it for it in items if it["name"] == e["name"]), None)
+        if hit:
+            _join(hit, "generator", {k: v for k, v in e.items() if k not in ("name", "group", "how", "kind")})
+        else:
+            add({k: v for k, v in e.items() if k != "kind"})
+    claude = claude_servers(cwd)
+    opencode = opencode_servers()
+    # A name one driver lacks is `only_in` the other whenever both drivers are here, servers or
+    # none: gated on both having servers, every Claude Code server was listed as OpenCode's to use
+    # when OpenCode had none of its own (the PR A review, 2026-12-02). One driver alone marks none.
+    both = drivers_here() >= {"Claude Code", "OpenCode"}
+    for name in dict.fromkeys([*claude, *opencode]):
+        entry = claude.get(name) or opencode.get(name) or {}
+        online, host = _remote(entry)
+        extra: dict = {}
+        if online:
+            extra.update(online=True, files_to=host)
+        if both and (name in claude) != (name in opencode):
+            extra["only_in"] = "Claude Code" if name in claude else "OpenCode"
+        hit = pair(name)
+        if hit:
+            if "connected" in hit["how"] and hit.get("only_in") != extra.get("only_in"):
+                hit.pop("only_in", None)  # one driver's server and the other's, each for this tool: both have it
+                extra.pop("only_in", None)
+            _join(hit, "connected", extra)
+        else:
+            add(_item(name, "other", ["connected"], **extra))
+    howtos = howto_names(cwd)
+    other_howtos = 0
+    for name in howtos:
+        hit = pair(name)
+        if hit:
+            _join(hit, "howto", {})
+        else:
+            other_howtos += 1
+    items = [it for it in items if not (it.pop("_shows_only", False) and it["how"] == ["app"])]
+    prev = {it.get("name") for it in (before or {}).get("items") or [] if isinstance(it, dict)}
+    for it in items:
+        it["new"] = bool(before) and it["name"] not in prev
+    for it in items:  # the most direct way first: `connected · app`, as the view draws it
+        it["how"].sort(key=lambda h: HOW_RANK.get(h, 9))
+    items.sort(key=lambda it: (GROUPS.index(it["group"]), min((HOW_RANK.get(h, 9) for h in it["how"]), default=9),
+                               it["name"].casefold()))
+    now = store.now()
+    recipes = [r for r in (before or {}).get("recipes") or [] if isinstance(r, dict) and isinstance(r.get("path"), str)]
+    if (rec := find_recipe(cwd)) is not None:
+        recipes = [{"path": str(rec), "seen": now}] + [r for r in recipes if r["path"] != str(rec)]
+    recipes = sorted(recipes, key=lambda r: -float(r.get("seen") or 0))[:RECIPES_KEPT]
+    return {"v": 1, "ts": now, "who": who(), "where": "terminal", "cwd": str(cwd), "sees_images": sees_images(),
+            "counts": {"apps": sum("app" in it["how"] for it in items), "connected": len(dict.fromkeys([*claude, *opencode])),
+                       "commands": commands, "generators": sum("generator" in it["how"] and not it.get("missing")
+                                                               for it in items),
+                       "howtos": len(howtos)},
+            "items": items, "howtos_other": other_howtos, "recipes": recipes}
+
+
+def look(cwd: Path | None = None) -> tuple[dict, bool]:
+    """Discover and, where this shell may (may_write_found), write found.json, keeping the last
+    look's How Claude will choose: (the document, whether it was written)."""
+    text = page()[0]
+    before = read_found()
+    doc = discover(cwd, text, before)
+    doc.update(choose=(before or {}).get("choose") or [], choose_ts=(before or {}).get("choose_ts"))
+    if not may_write_found():
+        return doc, False
+    with _lock():
+        # How Claude will choose read again under the lock: a `wb studio choose` written while
+        # this looked (about half a second, unlocked) was lost to the copy read before it
+        now = read_found() or {}
+        doc.update(choose=now.get("choose") or [], choose_ts=now.get("choose_ts"))
+        store.write_json(found_path(), doc)
+    return doc, True
+
+
+# --- the report ------------------------------------------------------------------------------------
+
+def _tags(it: dict) -> str:
+    bits = [{"howto": "how-to"}.get(h, h) for h in it["how"]]
+    if it.get("missing"):
+        bits.append("named in How you work, not found here")
+    if it.get("online"):
+        bits.append(f"online, files go to {it['files_to']}" if it.get("files_to") else "online")
+    if it.get("paid"):
+        bits.append("paid")
+    if it.get("only_in"):
+        bits.append(f"only in {it['only_in']}")
+    if it.get("new"):
+        bits.append("new")
+    return ", ".join(bits)
+
+
+def report(doc: dict, written: bool) -> list[str]:
+    """What was found, in at most about 15 lines."""
+    c = doc["counts"]
+    name = driver_name()
+    out = [f"What {name} can use (found now{'' if written else ', not saved: not the driver shell'}):",
+           f"  {c['apps']} apps · {c['connected']} connected · {c['commands']} commands · "
+           f"{c['generators']} generators · {c['howtos']} how-tos"]
+    for g in GROUPS:
+        rows = [it for it in doc["items"] if it["group"] == g]
+        if not rows:
+            continue
+        shown = [f"{it['name']} ({_tags(it)})" if _tags(it) else it["name"] for it in rows[:GROUP_SHOWN]]
+        more = f", +{len(rows) - GROUP_SHOWN} more" if len(rows) > GROUP_SHOWN else ""
+        out.append(f"  {GROUP_NAMES[g]} ({len(rows)}): {', '.join(shown)}{more}")
+    if doc.get("howtos_other"):
+        out.append(f"  Other how-tos: {doc['howtos_other']} (pair with no tool here)")
+    sees = doc.get("sees_images")
+    out.append("  Sees pictures: " + ("yes" if sees else "no: check them by measuring (wb studio check)"
+                                      if sees is False else "unknown"))
+    return out
+
+
+def page_lines(text: str, version: str) -> list[str]:
+    if not version:
+        return ["How you work: not written"]
+    return [f"How you work (version {version}, {lines_word(line_count(text))}):", *text.splitlines()]
+
+
+def cmd_studio(a) -> None:
+    """wb studio [page|limit|choose|learn|learned|check]: the studio's facts, the user's page and
+    limit, the driver's notes and How Claude will choose, and the checks a text-only model reads."""
+    from .cli import die, read_text
+    sub = getattr(a, "studio_cmd", None)
+    if sub is None:
+        doc, written = look()
+        text, ver = page()
+        rows = notes()
+        rec = find_recipe(Path(os.getcwd()))
+        if a.json:
+            print(json.dumps({"found": doc, "written": written,
+                              "page": {"version": ver, "lines": line_count(text), "text": text},
+                              "notes": list(reversed(rows)), "recipe": str(rec) if rec else None,
+                              "asks": asks_tail()}, ensure_ascii=False))
+            return
+        out = report(doc, written) + page_lines(text, ver)
+        out.append(f"{driver_name()}'s notes ({len(rows)}):")
+        out += note_lines(rows, NOTES_SHOWN)
+        if rec:
+            out.append(f"Recipe: {rec}")
+        out.append(asks_tail())
+        print("\n".join(out))
+        return
+    if sub == "page":
+        if a.set_file is None:
+            if a.base is not None or a.allow_empty:
+                die("--base and --allow-empty go with --set-file", 2)
+            text, ver = page()
+            print("\n".join(page_lines(text, ver)))
+            return
+        if a.base is None:
+            die("--set-file needs --base <version> (wb studio page prints it; '' for not written)", 2)
+        base = "" if a.base.strip().lower() in ("", "none") else a.base.strip()
+        text = read_text(a.set_file, "How you work")
+        try:
+            old, new, added, dropped = write_page(text, base, a.allow_empty)
+        except Clash as e:
+            was, now = e.args
+            die(f"How you work changed since version {was or 'not written'} (now {now or 'not written'}): "
+                "read it again (wb studio page)", 3)
+        except ValueError as e:
+            die(str(e))
+        if new == old:
+            print(f"How you work unchanged (version {new})")
+            return
+        print(f"version {new}")
+        print(f"How you work saved: +{added} −{dropped} lines")
+        return
+    if sub == "limit":
+        if a.value is None:
+            print(f"Ask before paid media over: {limit_said(limit())}")
+            return
+        try:
+            v = parse_limit(a.value)
+        except ValueError as e:
+            die(str(e), 2)
+        was = limit()
+        set_limit(v)
+        print(f"Ask before paid media over: {limit_said(v)}" + ("" if was == v else f", was {limit_word(was)}"))
+        return
+    if sub == "choose":
+        if not may_write_found():
+            die("How Claude will choose is the driver's to write, from its own shell")
+        try:
+            doc = choose(a.lines)
+        except ValueError as e:
+            die(str(e), 2)
+        except RuntimeError as e:
+            die(str(e))
+        print(f"How {driver_name()} will choose: {len(doc['choose'])} line(s) written")
+        return
+    if sub == "learn":
+        if (a.text is None) == (a.drop is None):
+            die('wb studio learn "<a tool fact>", or wb studio learn --drop <id|N>', 2)
+        try:
+            if a.drop is not None:
+                gone = drop(a.drop)
+                print(f"Dropped {gone['id']}: {gone['text']}")
+                return
+            note, fresh = learn(a.text)
+        except ValueError as e:
+            die(str(e), 2)
+        print(f"{'Noted' if fresh else 'Already noted'}: {note['id']} {note['text']}")
+        return
+    if sub == "learned":
+        rows = notes()
+        print(f"{driver_name()}'s notes ({len(rows)}):")
+        if rows:
+            print("\n".join(note_lines(rows)))
+        return
+    if sub == "check":
+        pal = None
+        if a.palette:
+            try:
+                pal = read_palette(Path(a.palette))
+            except (OSError, ValueError) as e:
+                die(f"{a.palette}: {e}")
+        bad = False
+        for f in a.files:
+            line, ok = check_line(Path(f), pal)
+            bad |= not ok
+            print(line)
+        if bad:
+            sys.exit(1)
+        return
+    die(f"no wb studio {sub}", 2)
+
+
+# --- wb studio check -------------------------------------------------------------------------------
+
+PIXELS_MAX = 4_000_000  # colours counted here up to 4 megapixels (pure Python), more through magick
+AUDIO_EXT = {".wav", ".wave", ".mp3", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".aif", ".aiff", ".wma"}
+ADAM7 = ((0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2))
+CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+
+
+def _unfilter(raw: bytes, pos: int, rowbytes: int, rows: int, bpp: int) -> tuple[list[bytearray], int]:
+    """PNG's five row filters undone: (the rows, where the next pass starts)."""
+    prev = bytearray(rowbytes)
+    out = []
+    for _ in range(rows):
+        if pos + 1 + rowbytes > len(raw):
+            raise ValueError("a PNG whose image data is cut short")
+        ft = raw[pos]
+        line = bytearray(raw[pos + 1:pos + 1 + rowbytes])
+        pos += 1 + rowbytes
+        if ft == 1:
+            for i in range(bpp, rowbytes):
+                line[i] = (line[i] + line[i - bpp]) & 255
+        elif ft == 2:
+            line = bytearray((x + y) & 255 for x, y in zip(line, prev))
+        elif ft == 3:
+            for i in range(rowbytes):
+                line[i] = (line[i] + (((line[i - bpp] if i >= bpp else 0) + prev[i]) >> 1)) & 255
+        elif ft == 4:
+            for i in range(rowbytes):
+                a = line[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        elif ft != 0:
+            raise ValueError(f"a PNG row with filter {ft}")
+        out.append(line)
+        prev = line
+    return out, pos
+
+
+def _samples(line: bytearray, n: int, depth: int) -> list[int]:
+    """A row's ``n`` samples at ``depth`` bits."""
+    if depth == 8:
+        return list(line[:n])
+    if depth == 16:
+        return [(line[2 * i] << 8) | line[2 * i + 1] for i in range(n)]
+    per, mask = 8 // depth, (1 << depth) - 1
+    return [(line[i // per] >> (8 - depth * (i % per + 1))) & mask for i in range(n)]
+
+
+def decode_png(data: bytes):
+    """A PNG's pixels: (width, height, depth, iterator of (r, g, b, a) at 8 bits, alpha:
+    whether it has any), every colour type and depth, palette and tRNS, interlaced or not.
+    ValueError for one that isn't whole."""
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("not a PNG")
+    at, ihdr, plte, trns, idat = 8, None, b"", None, []
+    while at + 8 <= len(data):
+        n, typ = int.from_bytes(data[at:at + 4], "big"), data[at + 4:at + 8]
+        body = data[at + 8:at + 8 + n]
+        if len(body) < n:
+            raise ValueError("a PNG cut off inside a chunk")
+        if typ == b"IHDR":
+            ihdr = body
+        elif typ == b"PLTE":
+            plte = body
+        elif typ == b"tRNS":
+            trns = body
+        elif typ == b"IDAT":
+            idat.append(body)
+        elif typ == b"IEND":
+            break
+        at += 12 + n
+    if ihdr is None or len(ihdr) < 13:
+        raise ValueError("a PNG with no IHDR")
+    w, h = int.from_bytes(ihdr[0:4], "big"), int.from_bytes(ihdr[4:8], "big")
+    depth, ctype, interlace = ihdr[8], ihdr[9], ihdr[12]
+    if ctype not in CHANNELS or depth not in (1, 2, 4, 8, 16) or not (w and h):
+        raise ValueError(f"a PNG of colour type {ctype} at {depth} bits")
+    ch = CHANNELS[ctype]
+    bits = ch * depth
+    bpp = max(1, bits // 8)
+    top = (1 << depth) - 1
+    passes = ADAM7 if interlace else ((0, 0, 1, 1),)
+    pal = [tuple(plte[i:i + 3]) for i in range(0, len(plte) - 2, 3)]
+    pal_a = list(trns or b"") if ctype == 3 else []
+    key = None
+    if trns and ctype == 0 and len(trns) >= 2:
+        key = (int.from_bytes(trns[0:2], "big"),)
+    elif trns and ctype == 2 and len(trns) >= 6:
+        key = tuple(int.from_bytes(trns[i:i + 2], "big") for i in (0, 2, 4))
+    alpha = ctype in (4, 6) or trns is not None
+
+    def to8(v: int) -> int:
+        return v >> 8 if depth == 16 else v if depth == 8 else v * 255 // top
+
+    def pixels():
+        # inflated only when read: a picture over PIXELS_MAX is said too big before its pixels
+        # are inflated (an 8K RGBA one is 256 MB raw, the PR A review, 2026-12-02)
+        raw = zlib.decompress(b"".join(idat))
+        pos = 0
+        for xs, ys, xi, yi in passes:
+            pw, ph = (w - xs + xi - 1) // xi, (h - ys + yi - 1) // yi
+            if not pw or not ph:
+                continue
+            rows, pos = _unfilter(raw, pos, (pw * bits + 7) // 8, ph, bpp)
+            for line in rows:
+                s = _samples(line, pw * ch, depth)
+                for i in range(0, len(s), ch):
+                    px = s[i:i + ch]
+                    if ctype == 3:
+                        idx = px[0]
+                        if idx >= len(pal):
+                            raise ValueError("a palette index past the PLTE")
+                        r, g, b = pal[idx]
+                        yield r, g, b, pal_a[idx] if idx < len(pal_a) else 255
+                    elif ctype == 0:
+                        v = to8(px[0])
+                        yield v, v, v, 0 if key == (px[0],) else 255
+                    elif ctype == 4:
+                        v = to8(px[0])
+                        yield v, v, v, to8(px[1])
+                    elif ctype == 2:
+                        yield to8(px[0]), to8(px[1]), to8(px[2]), 0 if key == tuple(px) else 255
+                    else:
+                        yield to8(px[0]), to8(px[1]), to8(px[2]), to8(px[3])
+    return w, h, depth, pixels(), alpha
+
+
+def image_facts(data: bytes, palette: set | None = None) -> dict:
+    """What a PNG holds: {w, h, alpha, clear, partly, colours, off?, off_pixels?}: clear and
+    partly as shares of the pixels, colours counted without the clear ones, and with a palette the
+    colours (and pixels) outside it, alpha aside."""
+    w, h, depth, px, alpha = decode_png(data)
+    out = {"w": w, "h": h, "alpha": alpha}
+    if w * h > PIXELS_MAX:
+        return {**out, "too_big": True}
+    total = clear = partly = off_px = 0
+    colours: set = set()
+    off: set = set()
+    for r, g, b, a in px:
+        total += 1
+        if a == 0:
+            clear += 1
+            continue
+        if a < 255:
+            partly += 1
+        colours.add((r, g, b, a))
+        if palette is not None and (r, g, b) not in palette:
+            off.add((r, g, b))
+            off_px += 1
+    out.update(clear=clear / total if total else 0.0, partly=partly / total if total else 0.0, colours=len(colours))
+    if palette is not None:
+        out.update(off=len(off), off_pixels=off_px)
+    return out
+
+
+def read_palette(f: Path) -> set:
+    """A palette's colours as (r, g, b): a PNG's own, or a text file's (GIMP .gpl, JASC .pal,
+    one `#rrggbb` or `r g b` a line). ValueError for one with none."""
+    data = f.read_bytes()
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        w, h, _, px, _ = decode_png(data)
+        if w * h > PIXELS_MAX:
+            raise ValueError(f"a {w}x{h} picture: a palette over {PIXELS_MAX // 1_000_000} megapixels isn't read")
+        cols = {(r, g, b) for r, g, b, a in px if a}
+    else:
+        cols = set()
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if m := re.fullmatch(r"#?([0-9a-fA-F]{6})(?:\s.*)?", line):
+                v = int(m.group(1), 16)
+                cols.add((v >> 16, (v >> 8) & 255, v & 255))
+            elif m := re.match(r"(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})(?:\s|$)", line):
+                rgb = tuple(int(x) for x in m.groups())
+                if all(x <= 255 for x in rgb):
+                    cols.add(rgb)
+    if not cols:
+        raise ValueError("no colours in it (a PNG, a .gpl, or one #rrggbb a line)")
+    return cols
+
+
+def _many(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _pct(x: float) -> str:
+    return "0%" if x == 0 else "<1%" if x < 0.01 else f"{x:.0%}"
+
+
+def _header_size(f: Path, data: bytes, fmt: str) -> tuple[int, int] | None:
+    """A picture's size from its header (images.kind, a GIF's own), None when it doesn't say."""
+    from . import images
+    try:
+        k = images.kind(f)
+        if k:
+            return k[1], k[2]
+    except ValueError:
+        pass
+    if fmt == "gif" and len(data) >= 10:
+        return int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+    return None
+
+
+def _image_line(f: Path, data: bytes, palette: set | None) -> str:
+    """An image's line: decoded here when a PNG, through magick (to a PNG) otherwise, else only
+    its size from the header."""
+    from . import images
+    fmt = "png"
+    own = data.startswith(b"\x89PNG\r\n\x1a\n")
+    png = data if own else None
+    if png is None:
+        fmt = "gif" if data[:6] in (b"GIF87a", b"GIF89a") else (images.kind(f) or ("image",))[0]
+        size = _header_size(f, data, fmt)
+        if size and size[0] * size[1] > PIXELS_MAX:  # not converted whole only to go uncounted
+            return (f"{f}: image ({fmt}) {size[0]}x{size[1]} · colours not counted: "
+                    f"over {PIXELS_MAX // 1_000_000} megapixels")
+        if shutil.which("magick"):
+            with tempfile.TemporaryDirectory(prefix=".wb-check-") as tmp:
+                out = Path(tmp) / "first.png"
+                try:
+                    r = subprocess.run(["magick", f"{f}[0]", f"png32:{out}"], capture_output=True,
+                                       stdin=subprocess.DEVNULL, timeout=120)
+                    png = out.read_bytes() if r.returncode == 0 and out.is_file() else None
+                except (OSError, subprocess.TimeoutExpired):
+                    png = None
+    if png is None:
+        size = _header_size(f, data, fmt)
+        return (f"{f}: image ({fmt}) {f'{size[0]}x{size[1]}' if size else 'size unknown'} · "
+                "colours and alpha: need ImageMagick (magick)")
+    facts = image_facts(png, palette)
+    bits = [f"image ({fmt}) {facts['w']}x{facts['h']}"]
+    if facts.get("too_big"):
+        return f"{f}: {bits[0]} · colours not counted: over {PIXELS_MAX // 1_000_000} megapixels"
+    if not own:
+        # png32 always writes an alpha channel, so a JPEG was said "alpha yes: 0% clear" (the PR A
+        # review, 2026-12-02): another format's alpha is whether any pixel is clear or partly
+        facts["alpha"] = bool(facts["clear"] or facts["partly"])
+    bits.append(f"alpha yes: {_pct(facts['clear'])} clear, {_pct(facts['partly'])} partly" if facts["alpha"]
+                else "alpha no")
+    bits.append(_many(facts["colours"], "colour") + (" besides clear" if facts["alpha"] else ""))
+    if palette is not None:
+        bits.append("palette exact" if not facts["off"] else
+                    f"{_many(facts['off'], 'colour')} off the palette ({_many(facts['off_pixels'], 'pixel')})")
+    return f"{f}: " + " · ".join(bits)
+
+
+def _ffprobe_audio(f: Path) -> dict:
+    """{rate, channels, duration} of the first audio stream through ffprobe, {} without it."""
+    exe = shutil.which("ffprobe")
+    if not exe:
+        return {}
+    try:
+        r = subprocess.run([exe, "-v", "error", "-select_streams", "a:0", "-show_entries",
+                            "stream=sample_rate,channels:format=duration", "-of", "json", str(f)],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        doc = json.loads(r.stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+    s = (doc.get("streams") or [{}])[0] if isinstance(doc, dict) else {}
+    out = {}
+    try:
+        out["rate"] = int(s.get("sample_rate"))
+        out["channels"] = int(s.get("channels"))
+    except (TypeError, ValueError):
+        pass
+    try:
+        out["duration"] = float((doc.get("format") or {}).get("duration"))
+    except (TypeError, ValueError):
+        pass
+    return out
+
+
+def true_peak(f: Path) -> tuple[float | None, float | None]:
+    """(integrated LUFS, true peak dBTP) from ffmpeg's ebur128 with peak=true; (None, None)
+    without ffmpeg or a clip it can't read."""
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        return None, None
+    try:
+        r = subprocess.run([exe, "-hide_banner", "-nostdin", "-nostats", "-i", str(f), "-filter_complex",
+                            "ebur128=peak=true", "-f", "null", "-"], capture_output=True, text=True,
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=300)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None
+    tail = r.stderr[r.stderr.rfind("Summary:"):] if "Summary:" in r.stderr else r.stderr
+    lufs = re.findall(r"\bI:\s*(-?[\d.]+|-inf) LUFS", tail)
+    peak = re.findall(r"True peak:\s*\n\s*Peak:\s*(-?[\d.]+|-inf) dBFS", tail)
+    num = lambda v: None if not v or v[-1] == "-inf" else float(v[-1])  # noqa: E731
+    return num(lufs), num(peak)
+
+
+def _audio_line(f: Path) -> tuple[str, bool]:
+    """A sound's line, and whether it was read: one nothing here could read exits 1, as a broken
+    picture does (the PR A review, 2026-12-02: it said unreadable and exited 0)."""
+    from . import audio
+    facts = {}
+    try:
+        with wave.open(str(f)) as w:
+            facts = {"rate": w.getframerate(), "channels": w.getnchannels(),
+                     "duration": w.getnframes() / w.getframerate() if w.getframerate() else 0.0}
+    except (wave.Error, EOFError, OSError):
+        facts = _ffprobe_audio(f)
+    found = audio.inspect(f, "", draw=False)
+    bits = []
+    dur = facts.get("duration", found.get("duration"))
+    bits.append(f"sound {dur:.1f} s" if isinstance(dur, (int, float)) else "sound")
+    if facts.get("rate"):
+        bits.append(f"{facts['rate']} Hz")
+    if facts.get("channels"):
+        bits.append(f"{facts['channels']} channel{'s' if facts['channels'] != 1 else ''}")
+    lufs, tp = true_peak(f)
+    if lufs is None and tp is None and not shutil.which("ffmpeg"):
+        bits.append("loudness and true peak: need ffmpeg")
+    else:
+        bits.append(f"{lufs:g} LUFS" if lufs is not None else "loudness unknown")
+        if tp is not None:
+            bits.append(f"true peak {tp:g} dBTP")
+    if "peak_db" in found:
+        bits.append(f"peak {found['peak_db']:g} dBFS")
+        bits.append(f"clipped {_pct(found['clipped'])}")
+        if found.get("silent"):
+            bits.append("SILENT")
+    elif not facts:
+        return f"{f}: sound, unreadable here ({found.get('unreadable') or 'no ffmpeg to read it'})", False
+    return f"{f}: " + " · ".join(bits), True
+
+
+def _has_audio(f: Path) -> bool | None:
+    exe = shutil.which("ffprobe")
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type",
+                            "-of", "csv=p=0", str(f)], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return "audio" in r.stdout
+
+
+def _video_line(f: Path, fmt: str) -> tuple[str, bool]:
+    """A video's line, and whether it was read (nothing measured, without ffprobe, is not)."""
+    from . import videos
+    found = videos.probe(f)
+    if found is None:
+        return f"{f}: video ({fmt}) · length, size and rate: need ffprobe", False
+    if "unreadable" in found:
+        return f"{f}: video ({fmt}), unreadable: {found['unreadable']}", False
+    bits = [f"video ({fmt})" + (f" {found['duration']:.1f} s" if found.get("duration") is not None else ""),
+            f"{found['width']}x{found['height']}"]
+    if found.get("fps"):
+        bits.append(f"{found['fps']:g} fps")
+    au = _has_audio(f)
+    if au is not None:
+        bits.append("audio yes" if au else "audio no")
+    return f"{f}: " + " · ".join(bits), True
+
+
+def check_line(f: Path, palette: set | None = None) -> tuple[str, bool]:
+    """One file's line for `wb studio check`, and whether it could be read."""
+    from . import audio, videos
+    if not f.exists():
+        return f"{f}: not found", False
+    if f.is_dir():
+        return f"{f}: a directory, not a file", False
+    try:
+        with open(f, "rb") as fh:
+            head = fh.read(64)
+        is_image = head.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")) or \
+            (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+        if is_image:
+            return _image_line(f, f.read_bytes(), palette), True
+        if head[4:8] == b"ftyp" and head[8:12] in (b"M4A ", b"M4B "):
+            return _audio_line(f)
+        if f.suffix.lower() in AUDIO_EXT or (head[:4] == b"RIFF" and head[8:12] == b"WAVE") or \
+                head.startswith((b"fLaC", b"OggS", b"ID3", b"FORM")):
+            return _audio_line(f)
+        if fmt := videos.kind(f):
+            return _video_line(f, fmt)
+        if audio._sounds(f):
+            return _audio_line(f)
+    except (OSError, ValueError, zlib.error) as e:
+        return f"{f}: unreadable ({e})", False
+    return f"{f}: not a picture, sound or video wb reads", False
+
+
+# --- wb scout's Studio section ---------------------------------------------------------------------
+
+def scout_lines() -> list[str]:
+    """wb scout's Studio section, only when there is something to judge: a look written or the
+    user's page. The step names the rules the weekly check keeps: three suggestions at most,
+    nothing changed without a yes, a declined one never again, never a looser money limit."""
+    doc = read_found()
+    text, ver = page()
+    if doc is None and not ver:
+        return []
+    out = ["", "studio (pictures, sound and video: wb studio)"]
+    if doc is not None:
+        c = doc.get("counts") or {}
+        age = max(0.0, store.now() - float(doc.get("ts") or 0)) / 86400
+        out.append(f"  found by {doc.get('who') or 'you'} {age:.0f} days ago: {c.get('apps', 0)} apps · "
+                   f"{c.get('connected', 0)} connected · {c.get('commands', 0)} commands · "
+                   f"{c.get('generators', 0)} generators · {c.get('howtos', 0)} how-tos")
+    out.append(f"  How you work: {lines_word(line_count(text)) if ver else 'not written'}"
+               f" · paid limit: {limit_said(limit())}")
+    declined = [r["text"] for r in notes() if r["text"].lower().startswith("declined:")]
+    if declined:
+        out.append(f"  declined before (never suggest again): {'; '.join(declined)[:300]}")
+    out.append("  step: run wb studio, research better tools for what How you work says the user makes, and "
+               "offer at most 3 suggestions (retire or try), each backed by their own use; change nothing "
+               "without their yes, never re-suggest a declined one, never suggest a looser money limit")
+    return out

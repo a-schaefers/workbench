@@ -5180,9 +5180,9 @@ def declared_input(m: Model) -> list[str] | None:
     return None
 
 
-def takes_images(m: Model) -> bool | None:
+def takes_images(m: Model, timeout: float = 5) -> bool | None:
     """Whether ``m`` takes image input: its entry's declaration (declared_input), else for a GPU
-    model on Ollama what /api/show says now (5 s at most). None when nothing says. An entry with
+    model on Ollama what /api/show says now (``timeout`` s at most). None when nothing says. An entry with
     no declaration is not "no": OpenCode then reads it as text and image (Capabilities.default,
     2.3.2) and sends the image, and a text-only server fails the request, every later one in
     the session too, since the image stays in its history (#1199, read in 2.3.2's source 2026-11-24)."""
@@ -5191,7 +5191,7 @@ def takes_images(m: Model) -> bool | None:
     if m.kind != "gpu" or m.engine != "ollama":
         return None
     try:
-        return "vision" in (ollama_show(m.root, m.name, timeout=5).get("capabilities") or [])
+        return "vision" in (ollama_show(m.root, m.name, timeout=timeout).get("capabilities") or [])
     except Exception:  # not answering: unknown, as for any server that doesn't say
         return None
 

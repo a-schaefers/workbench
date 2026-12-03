@@ -100,7 +100,7 @@
   const nodes = new Map<string, HTMLElement>()                       // key → row element
   const flows = new Map<string, { text: string; shown: number; el: HTMLElement }>()                       // message id → {text, shown, el}
   let unread = 0
-  let curView: string | null = null                            // the view shown (#1284): 'chat', 'stats' or 'settings'
+  let curView: string | null = null                            // the view shown (#1284): 'chat', 'stats', 'studio' or 'settings'
 
   const now = () => Date.now() / 1000 + skew
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
@@ -698,6 +698,7 @@
       anchor = el
     }
     drawWorking(list, anchor)
+    drawKept(list)
     drawPresence()
     sweepSoon()
     toEnd()
@@ -742,7 +743,7 @@
   // ---- Claude's shortlist of wb audio's takes (#397): Claude can't hear, so the user picks by
   // ear. Each take is fetched with the token and played from a blob; Keep sends the pick at once.
   function makeListen(l: Listen) {
-    const box = document.createElement('div'); box.className = 'takes'
+    const box = document.createElement('div'); box.className = 'takes'; box.dataset.batch = l.batch
     for (const c of l.clips || []) {
       const take = document.createElement('figure'); take.className = 'take'
       const cap = document.createElement('figcaption')
@@ -757,23 +758,113 @@
         .then(b => { player.src = URL.createObjectURL(b) })
         .catch(() => player.replaceWith(span('missing', 'This take is no longer kept.')))
       if (c.line) take.append(span('take-line', c.line))
-      const keep = document.createElement('button'); keep.type = 'button'; keep.className = 'keep'; keep.textContent = 'Keep this one'
-      keep.onclick = () => pick({ audio: l.batch, n: c.n, name: c.name })
-      take.append(keep)
+      take.append(keepButton('Keep this one', c.n, { audio: l.batch, n: c.n, name: c.name }))
       box.append(take)
     }
     return box
   }
-  // a task alone (`{task}`): from the task sheet (#1201)
-  const aboutBody = (a: About) => a.audio ? { audio: a.audio, n: a.n } : a.n == null ? { task: a.task } : { task: a.task, n: a.n }
-  const aboutTag = (a: About) => a.audio ? `Kept take ${a.n} · ${a.name}` : a.n == null ? `About ${a.task}` : `About ${a.task}, step ${a.step}`
+  // A shortlist's Keep: what it says comes from the thread (drawKept), so a take or image already
+  // kept reads "Kept" and the rest "Keep this instead". It said "Keep this one" on every take after
+  // a pick, the kept one too, and a reload lost which (Studio, images on the phone, 2026-12-02)
+  function keepButton(first: string, n: number, a: About) {
+    const keep = btn('keep', first, () => pick(a))
+    keep.dataset.n = String(n); keep.dataset.first = first
+    return keep
+  }
+  // the take or image kept from each shortlist: the user's newest Keep in the thread, a message
+  // still in the outbox included (it shows at once), one refused not
+  function drawKept(list: Msg[]) {
+    const kept = new Map<string, number>()
+    for (const m of list) {
+      const a = m.about, batch = a && (a.audio || a.images)
+      if (batch && a.n != null && m.from === 'user' && m.role !== 'agent' && !m.error) kept.set(batch, a.n)
+    }
+    for (const box of document.querySelectorAll<HTMLElement>('#thread [data-batch]')) {
+      const k = kept.get(box.dataset.batch!)
+      for (const b of box.querySelectorAll<HTMLButtonElement>('button.keep')) {
+        const mine = k != null && k === Number(b.dataset.n)
+        const text = k == null ? b.dataset.first! : mine ? 'Kept' : 'Keep this instead'
+        if (b.textContent !== text) b.textContent = text
+        b.disabled = mine; b.setAttribute('aria-pressed', String(mine))
+        b.closest('figure')?.classList.toggle('kept', mine)
+      }
+    }
+  }
+
+  // ---- Claude's shortlist of images (Studio, 2026-12-02): a look is the user's to pick, and a
+  // text-only driver can't see at all. A grid of tiles, each numbered as Claude's message numbers
+  // them, its alpha over a checkerboard; one of 256 px or less scaled by a whole number with its
+  // pixels kept square, so pixel art reads as drawn, never blurred or unevenly doubled ----
+  const PIXEL_ART = 256
+  function fitPick(img: HTMLImageElement, frame: HTMLElement) {
+    const w = img.naturalWidth, h = img.naturalHeight
+    if (!w || !h || !frame.clientWidth) return
+    const k = Math.max(w, h) <= PIXEL_ART ? Math.floor(Math.min(frame.clientWidth / w, frame.clientHeight / h)) : 0
+    img.classList.toggle('pixelated', k >= 1)
+    // the grid gives pixel art a tile it fits at 1x (--pix, in makePicks), so k is 0 here only on a
+    // screen narrower than the sprite itself: then it fits as a big one does, smoothed
+    img.style.width = k >= 1 ? w * k + 'px' : ''
+    img.style.height = k >= 1 ? h * k + 'px' : ''
+  }
+  // a tile resized (a turned phone, a wider window): its whole-number scale again
+  const picksSized = typeof ResizeObserver === 'function' ? new ResizeObserver(es => {
+    for (const e of es) { const img = e.target.querySelector('img'); if (img) fitPick(img, e.target as HTMLElement) }
+  }) : null
+  function makePicks(l: Listen) {
+    const clips = l.clips || []
+    const box = document.createElement('div'); box.className = 'picks'; box.dataset.batch = l.batch
+    box.style.setProperty('--cols', String(Math.min(4, clips.length) || 1))
+    box.style.setProperty('--cols-phone', String(Math.min(2, clips.length) || 1))
+    // a tile at least as wide as the shortlist's biggest pixel art (and its 2 px border), so fewer
+    // across rather than a fraction: a 200 px sprite in a phone's 170 px tile was shrunk and
+    // blurred (the PR D review, 2026-12-02)
+    const pix = Math.max(0, ...clips.map(c => Math.max(c.w || 0, c.h || 0)).filter(x => x <= PIXEL_ART))
+    if (pix) box.style.setProperty('--pix', pix + 2 + 'px')
+    const grid = mk('div', 'pick-grid')
+    for (const c of clips) {
+      const tile = mk('figure', 'pick')
+      const frame = mk('div', 'pick-frame')
+      const img = mk('img', 'pick-img')
+      img.alt = `Image ${c.n}, ${c.name}`
+      img.onload = () => fitPick(img, frame)
+      const badge = mk('span', 'pick-n', String(c.n)); badge.setAttribute('aria-hidden', 'true')
+      frame.append(img, badge)
+      picksSized?.observe(frame)
+      fetch(`/api/image?batch=${encodeURIComponent(l.batch)}&n=${c.n}`,
+            { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+        .then(r => r.ok ? r.blob() : Promise.reject(r.status))
+        .then(b => { img.src = URL.createObjectURL(b) })
+        .catch(() => img.replaceWith(span('missing', 'This image is no longer kept.')))
+      const cap = mk('figcaption')
+      cap.append(mk('b', '', String(c.n)), span('', ' · ' + c.name))
+      tile.append(frame, cap)
+      if (c.line) tile.append(span('pick-line', c.line))
+      tile.append(keepButton('Keep', c.n, { images: l.batch, n: c.n, name: c.name }))
+      grid.append(tile)
+    }
+    const of = mk('div', 'shots-of')
+    of.append(btn('', 'Reply about these', () => { setAbout({ images: l.batch, count: clips.length }); input.focus() }))
+    box.append(grid, of)
+    return box
+  }
+  // a task alone (`{task}`): from the task sheet (#1201); a whole image shortlist (`{images}`): its
+  // Reply about these
+  const aboutBody = (a: About) => a.audio ? { audio: a.audio, n: a.n } : a.images ? (a.n == null ? { images: a.images } : { images: a.images, n: a.n })
+    : a.n == null ? { task: a.task } : { task: a.task, n: a.n }
+  const imagesOf = (a: About) => { const k = a.count ?? (a.paths || []).length; return `${k} image${k === 1 ? '' : 's'}` }
+  const aboutTag = (a: About) => a.audio ? `Kept take ${a.n} · ${a.name}`
+    : a.images ? (a.n == null ? `About ${imagesOf(a)}` : `Kept image ${a.n} · ${a.name}`)
+    : a.n == null ? `About ${a.task}` : `About ${a.task}, step ${a.step}`
+  // a Keep: sent as its own message, never through the box (pick)
+  const isKeep = (a?: About | null) => !!a && (!!a.audio || (!!a.images && a.n != null))
 
   // what the next message is about: a pair of screenshots, so the reply reaches its task and step
   let about: About | null = load(K.about, null)
   function setAbout(a: About | null) {
     about = a; save(K.about, a)
     $('about').hidden = !a
-    $('about-text').textContent = !a ? '' : a.audio ? aboutTag(a) : a.n == null ? `Replying about ${a.task}` : `Replying about ${a.task}, step ${a.step}`
+    $('about-text').textContent = !a ? '' : isKeep(a) ? aboutTag(a) : a.images ? `Replying about these ${imagesOf(a)}`
+      : a.n == null ? `Replying about ${a.task}` : `Replying about ${a.task}, step ${a.step}`
   }
   $('about-x').onclick = () => setAbout(null)
   setAbout(about)
@@ -796,6 +887,7 @@
     if ((m.from !== 'user' && m.role !== 'agent') || m.text) row.append(b)
     if (m.shots) row.append(makeShots(m.shots))
     if (m.audio) row.append(makeListen(m.audio))
+    if (m.images) row.append(makePicks(m.images))
     row.append(document.createElement('div'))
     ;(row.lastChild as HTMLElement).className = 'meta'
     return row
@@ -1085,7 +1177,13 @@
   // As merecatholicity.com's DM composer does it (2026-11-19, the owner: the swipe didn't put the
   // keyboard away, a tap outside didn't either, and once the composer stayed halfway up the app).
   const vv = window.visualViewport
-  const typing = () => document.activeElement === input
+  // Typing in any text field, the composer's or a view's (a Settings box, Studio's How you work): the
+  // keyboard up hid the nav only for the composer, so a Settings field's caret sat under the keyboard
+  // behind the tab bar (the UX panel's spec, 2026-12-02: "Used for" too)
+  const TEXT_INPUTS = new Set(['text', 'search', 'number', 'email', 'url', 'tel', 'password', ''])
+  const isTextField = (e: Element | null): e is HTMLElement => !!e && (e === input || e.tagName === 'TEXTAREA'
+    || e.tagName === 'INPUT' && TEXT_INPUTS.has((e as HTMLInputElement).type)) && !!e.closest('.view, .sd-sheet')
+  const typing = () => isTextField(document.activeElement)
   let kbOpen = false
   // The page's height with no keyboard: the tallest seen at this width. Android's Chrome, under the
   // page's interactive-widget=resizes-content, shrinks innerHeight with the keyboard as well as the
@@ -1119,29 +1217,33 @@
     vv.addEventListener('resize', fit)
     vv.addEventListener('scroll', fit)
     addEventListener('scroll', fit, { passive: true })
-    input.addEventListener('focus', settle)
-    input.addEventListener('blur', settle)
+    document.addEventListener('focusin', e => { if (isTextField(e.target as Element)) settle() })
+    document.addEventListener('focusout', e => { if (isTextField(e.target as Element)) settle() })
     addEventListener('orientationchange', settle)
   }
   // with the keyboard up: a downward swipe outside the composer puts it away, and so does a tap
   // that lands on nothing that takes one. Measured on the screen: iOS pans the page with the
   // finger, so clientY barely moved and the swipe never counted
   const TAPPABLE = 'button, a, input, textarea, select, label, summary, [contenteditable], [role=button], .composer'
+  const unfocus = () => { const a = document.activeElement; if (isTextField(a)) a.blur() }
   let touch0: { y: number; x: number; at: number; target: EventTarget | null; moved?: boolean } | null = null
   document.addEventListener('touchstart', e => {
     const t = e.touches[0]
-    touch0 = typing() && e.touches.length === 1 && !(e.target as Element).closest('.composer')
+    // never inside Studio's editor sheet: a swipe down there scrolls the text being written
+    touch0 = typing() && e.touches.length === 1 && !(e.target as Element).closest('.composer, .sd-sheet')
       ? { y: t.screenY, x: t.screenX, at: Date.now(), target: e.target } : null
   }, { passive: true })
   document.addEventListener('touchmove', e => {
     const t = e.touches[0]
     if (!touch0 || !t) return
-    if (t.screenY - touch0.y > 48) { input.blur(); touch0 = null }
+    // the swipe puts away only the composer's keyboard: a view's number box saves on blur, so a
+    // scroll while typing $15 saved $1 (the integrated review, 2026-12-02)
+    if (t.screenY - touch0.y > 48) { if (document.activeElement === input) input.blur(); touch0 = null }
     else if (Math.abs(t.screenY - touch0.y) > 10 || Math.abs(t.screenX - touch0.x) > 10) touch0.moved = true
   }, { passive: true })
   document.addEventListener('touchend', () => {
     const t = touch0; touch0 = null
-    if (t && !t.moved && Date.now() - t.at < 500 && typing() && !(t.target as Element).closest?.(TAPPABLE)) input.blur()
+    if (t && !t.moved && Date.now() - t.at < 500 && typing() && !(t.target as Element).closest?.(TAPPABLE)) unfocus()
   }, { passive: true })
 
   // ---- attachments (#623): picked, uploaded once by the id each got when picked, sent by id ----
@@ -1634,10 +1736,10 @@
     input.value = ''; save(K.draft, ''); grow(); sendBtn.disabled = true
     render(); toEnd(true); flush(true)
   }
-  // a take kept from the shortlist: sent as its own message, the box left as it was
+  // a take or image kept from the shortlist: sent as its own message, the box left as it was
   function pick(a: About) {
     if (!token || held) return
-    const o = { cid: newId(), text: `Keep take ${a.n}: ${a.name}`, ts: now(), about: a }
+    const o = { cid: newId(), text: a.images ? `Keep ${a.n}: ${a.name}` : `Keep take ${a.n}: ${a.name}`, ts: now(), about: a }
     if (!save(OUT + o.cid, o)) { held = o; banner('Sending…'); flush(true); return }
     outbox = outItems()
     render(); toEnd(true); flush(true)
@@ -1655,7 +1757,7 @@
   }
   function sentHeld() {
     if (input.value.trim() === held!.text) { input.value = ''; save(K.draft, ''); grow(); sendBtn.disabled = true }
-    if (!(held!.about && held!.about.audio)) { setAbout(null); clearTray(held!.files || []) }  // a kept take left the box as it was
+    if (!isKeep(held!.about)) { setAbout(null); clearTray(held!.files || []) }  // a kept take or image left the box as it was
     held = null; banner('')
   }
   function clearTray(sent: WbFile[]) {  // sent: their bytes stay until the message lands; refused ones go now
@@ -1917,12 +2019,12 @@
   for (const ev of ['pointerdown', 'keydown'])
     addEventListener(ev, reportActive, { capture: true, passive: true })
 
-  // ---- the shell (#1284): Chat, Stats and Settings, one shown, picked by the address's hash ----
+  // ---- the shell (#1284): Chat, Stats, Studio and Settings, one shown, picked by the address's hash ----
   // The owner (2026-11-24): the bottom bar of merecatholicity.com on a phone; a left rail from
-  // 601px. The hash is the route, so Back walks the views; anything but #stats or #settings is
+  // 601px. The hash is the route, so Back walks the views; anything but #stats, #studio or #settings is
   // the chat, and the key's own fragment was taken and dropped above, before any of this.
-  const VIEWS = ['chat', 'stats', 'settings']
-  const ROOTS: Record<string, string> = { stats: 'stats-body', settings: 'settings-rows' }
+  const VIEWS = ['chat', 'stats', 'studio', 'settings']  // Studio: pictures, sound and video (studio.ts)
+  const ROOTS: Record<string, string> = { stats: 'stats-body', studio: 'studio-body', settings: 'settings-rows' }
   const tabs = [...document.querySelectorAll<HTMLElement>('#tabbar .tab')]
   const chatTab = tabs.find(b => b.dataset.view === 'chat')!, tabBadge = chatTab.querySelector<HTMLElement>('.tab-badge')!
   const mods = new Map<string | null, { mod: WbView; shown: boolean }>()                         // name → {mod, shown}: stats.js, settings.js (WB.view)
@@ -1956,7 +2058,7 @@
   // The tab's title names the view, after the unread count (#1339, 2026-11-26): a screen reader
   // user couldn't tell which view they were in; each view has its hidden <h1> too, and the nav's
   // current tab is aria-current="page"
-  const VIEW_TITLES: Record<string, string> = { chat: 'Chat', stats: 'Stats', settings: 'Settings' }
+  const VIEW_TITLES: Record<string, string> = { chat: 'Chat', stats: 'Stats', studio: 'Studio', settings: 'Settings' }
   function drawTitle() { document.title = `${unread ? `(${unread}) ` : ''}${VIEW_TITLES[curView || 'chat']} · Workbench` }
   let chatTop = 0
   function setView(name: string) {

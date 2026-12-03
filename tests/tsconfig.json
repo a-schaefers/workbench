@@ -22,6 +22,7 @@
     "e2e_page.d.ts",
     "e2e_chat.mts",
     "e2e_stats.mts",
-    "e2e_settings.mts"
+    "e2e_settings.mts",
+    "e2e_studio.mts"
   ]
 }

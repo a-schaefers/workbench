@@ -54,11 +54,20 @@ MAX_TEXT = 8000
 MAX_BODY = 32 * 1024
 SHOT_MAX = 16 << 20  # a screenshot served whole up to this
 AUDIO_MAX = 64 << 20    # a take copied for the page up to this (5 minutes of 48 kHz stereo WAV)
-LISTEN_MAX = 8          # takes in one shortlist
+# an image copied for the page up to this: a shortlist of 8 is fetched over a phone's data whole,
+# so a bigger render goes as a preview (Studio, images on the phone, 2026-12-02)
+IMAGE_MAX = 8 << 20
+LISTEN_MAX = 8          # takes or images in one shortlist
 LISTEN_KEPT = 20        # shortlists kept (chat/audio/<batch>/): an older one's player says it's gone
+CHECK_MAX = 120         # characters of one item's check line (`--check`, or the sidecar's `check`)
 # what a browser's <audio> plays, by the clip's suffix
 AUDIO_TYPES = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/ogg",
                ".flac": "audio/flac", ".m4a": "audio/mp4"}
+# what every phone's <img> shows, by the suffix; the bytes decide the type (images.sniff): a JPEG
+# named .png is copied and served as the JPEG it is, and an HTML page named .png is refused
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+IMAGE_TYPES = {"png": ("image/png", ".png"), "jpeg": ("image/jpeg", ".jpg"), "gif": ("image/gif", ".gif"),
+               "webp": ("image/webp", ".webp")}
 BATCH_RE = re.compile(r"^[0-9]{13}-[0-9a-f]{6}$")
 MAX_STREAMS = 16        # open /api/stream connections (each holds a thread)
 PING_EVERY = 15         # seconds between keep-alive comments on a stream
@@ -150,6 +159,7 @@ AGENT_MAY = {("GET", "/api/health"), ("GET", "/api/wait"), ("GET", "/api/state")
 AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user away",
               "/api/seen": "mark what the user has seen", "/api/latest": "read the user's notifications",
               "/api/shot": "read screenshots", "/api/audio": "read audio takes",
+              "/api/image": "read shortlist images",
               "/api/transcribe/": "transcribe the user's voice clips",  # #1203
               "/api/task": "read tasks"}  # a task's diff and report are the user's work (#1201)
 
@@ -301,6 +311,12 @@ def shots(task: str, n) -> dict | None:
                for s in ("base", "candidate")}}
 
 
+def query_n(s: str) -> int:
+    """A query's `n` as a number, 0 for none: `str.isdigit` passes "²", which `int` refuses, and the
+    ValueError dropped the connection unanswered where a 404 belonged (the PR D review, 2026-12-02)."""
+    return int(s) if s.isascii() and s.isdigit() else 0
+
+
 def shot_png(task: str, n: int, side: str) -> bytes | None:
     """One side's screenshot, never through a link: it is wb shot's own copy."""
     if side not in ("base", "candidate") or not (s := shots(task, n)) or not s[side]["image"]:
@@ -335,84 +351,151 @@ def _batch_dir(batch) -> Path | None:
 
 
 def _manifest(batch) -> dict | None:
-    """chat/audio/<batch>/audio.json: {batch, ts, clips: [{n, name, path, file, type, line,
-    engine?, seed?, voice?}]}; None when there is no such shortlist."""
+    """chat/audio/<batch>/audio.json: {batch, ts, kind?, clips: [{n, name, path, file, type, line,
+    w?, h?, engine?, seed?, voice?}]}; None when there is no such shortlist. `kind` is "images"
+    for a shortlist of images; without it (every batch before images came) the takes are audio."""
     d = _batch_dir(batch)
     m = store.read_json(d / "audio.json", None) if d else None
     return m if isinstance(m, dict) and isinstance(m.get("clips"), list) else None
 
 
+def _kind(m: dict) -> str:
+    """A shortlist's kind, "audio" or "images", as `about` and the message name it."""
+    return "images" if m.get("kind") == "images" else "audio"
+
+
 def audio_batch(batch) -> dict | None:
-    """What the page shows of a shortlist: {batch, clips: [{n, name, line}]}."""
+    """What the page shows of a shortlist of takes: {batch, clips: [{n, name, line}]}."""
     m = _manifest(batch)
-    return m and {"batch": m["batch"],
-                  "clips": [{k: c.get(k) for k in ("n", "name", "line")} for c in m["clips"]]}
+    return {"batch": m["batch"], "clips": [{k: c.get(k) for k in ("n", "name", "line")} for c in m["clips"]]} \
+        if m and _kind(m) == "audio" else None
 
 
-def audio_take(batch, n) -> tuple[bytes, str] | None:
-    """One take of a shortlist and its media type, never through a link: it is wb's own copy."""
+def image_batch(batch) -> dict | None:
+    """What the page shows of a shortlist of images: {batch, clips: [{n, name, line, w, h}]}, the
+    size measured from the bytes so the page lays out each tile, and scales a small one by a
+    whole number, before the image arrives."""
     m = _manifest(batch)
-    c = next((c for c in m["clips"] if c.get("n") == n), None) if m and isinstance(n, int) else None
-    if not c or c.get("type") not in AUDIO_TYPES.values():
+    return {"batch": m["batch"], "clips": [{k: c.get(k) for k in ("n", "name", "line", "w", "h")} for c in m["clips"]]} \
+        if m and _kind(m) == "images" else None
+
+
+def _take(batch, n, kind: str, types, most: int) -> tuple[bytes, str] | None:
+    """One item of a shortlist of ``kind`` and its media type, never through a link: wb's own copy."""
+    m = _manifest(batch)
+    c = next((c for c in m["clips"] if c.get("n") == n), None) if m and _kind(m) == kind and isinstance(n, int) else None
+    if not c or c.get("type") not in types:
         return None
     try:
-        return _plain(chat_dir() / "audio" / m["batch"] / c["file"], AUDIO_MAX), c["type"]
+        return _plain(chat_dir() / "audio" / m["batch"] / c["file"], most), c["type"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def listen(clips: list, text: str = "") -> dict:
-    """Claude's shortlist of `wb audio` takes for the user's ears (#397): Claude can't hear, so a
-    voice's character and a song's feel are the user's to pick. Each clip is copied into
-    chat/audio/<batch>/ (so the page plays wb's own copy, whatever happens to the original) with
-    its check line from the `.json` sidecar beside it, and sent as a message the page shows with
-    a player and a Keep button. A link, a missing clip or one the page can't play is refused,
-    and nothing is sent. Returns the message."""
-    from . import audio
+def audio_take(batch, n) -> tuple[bytes, str] | None:
+    """One take of a shortlist and its media type, never through a link: it is wb's own copy."""
+    return _take(batch, n, "audio", AUDIO_TYPES.values(), AUDIO_MAX)
+
+
+def image_take(batch, n) -> tuple[bytes, str] | None:
+    """One image of a shortlist and its media type (GET /api/image), as audio_take."""
+    return _take(batch, n, "images", [t for t, _ in IMAGE_TYPES.values()], IMAGE_MAX)
+
+
+def _check_line(text) -> str:
+    """One line of at most CHECK_MAX characters: a check is a glance under a tile, not a report."""
+    return " ".join(text.split())[:CHECK_MAX] if isinstance(text, str) else ""
+
+
+def listen(clips: list, text: str = "", checks: list | None = None) -> dict:
+    """Claude's shortlist for the user's ears or eyes: takes of `wb audio` (#397: Claude can't
+    hear, so a voice's character and a song's feel are the user's to pick) or images (PNG, JPEG,
+    GIF, WebP: a look is the user's to pick, and a text-only driver can't see at all). Each file
+    is copied into chat/audio/<batch>/ (so the page shows wb's own copy, whatever happens to the
+    original) with its check line, and sent as a message the page shows with a player or a tile
+    and a Keep button. The n-th of ``checks`` (`--check`) is the n-th file's line, else its `.json`
+    sidecar's `check`, else for a take `audio.summary` of the sidecar and for an image its size. A
+    link, a missing file, one the page can't play or show, one too big, or takes and images
+    mixed, is refused, and nothing is sent. Returns the message."""
+    from . import audio, images
+    checks = [_check_line(c) for c in checks or []]
     if not 1 <= len(clips) <= LISTEN_MAX:
-        raise ValueError(f"a shortlist is 1 to at most {LISTEN_MAX} takes")
-    taken = []
-    for c in map(Path, clips):
+        raise ValueError(f"a shortlist is 1 to at most {LISTEN_MAX} takes or images (more images: "
+                         "send a labelled montage, at most 4 across, and shortlist from it)")
+    if len(checks) > len(clips):
+        raise ValueError(f"{len(checks)} --check lines for {len(clips)} file(s): one per file, in order")
+    taken, kinds = [], set()
+    for i, c in enumerate(map(Path, clips)):
         c = c if c.is_absolute() else Path.cwd() / c
-        kind = AUDIO_TYPES.get(c.suffix.lower())
-        if not kind:
-            raise ValueError(f"{c}: not a clip the page can play ({', '.join(AUDIO_TYPES)})")
+        is_image = c.suffix.lower() in IMAGE_SUFFIXES
+        audio_type = AUDIO_TYPES.get(c.suffix.lower())
+        if not (audio_type or is_image):
+            raise ValueError(f"{c}: not a clip or image the page can play or show "
+                             f"({', '.join([*AUDIO_TYPES, *IMAGE_SUFFIXES])})")
+        kinds.add("images" if is_image else "audio")
+        if len(kinds) > 1:
+            raise ValueError("a shortlist is all takes or all images: send them as two")
         if c.is_symlink():
-            raise ValueError(f"{c} is a link: name the clip itself")
+            raise ValueError(f"{c} is a link: name the {'image' if is_image else 'clip'} itself")
         try:
-            data = _plain(c, AUDIO_MAX)
+            data = _plain(c, IMAGE_MAX if is_image else AUDIO_MAX)
         except FileNotFoundError:
-            raise ValueError(f"no such clip {c}") from None
-        except (OSError, ValueError) as e:
-            raise ValueError(f"{c}: {e.strerror if isinstance(e, OSError) else e}") from None
+            raise ValueError(f"no such {'image' if is_image else 'clip'} {c}") from None
+        except OSError as e:
+            raise ValueError(f"{c}: {e.strerror}") from None
+        except ValueError as e:
+            hint = ": send a smaller preview of it (the phone fetches each whole)" if is_image else ""
+            raise ValueError(f"{c}: {e}{hint}") from None
         try:
             side = json.loads(_plain(c.with_suffix(".json"), 1 << 20))
         except (OSError, ValueError):
             side = {}
         side = side if isinstance(side, dict) else {}
-        try:
-            line = audio.summary(side, side.get("seconds")) if {"duration", "unreadable"} & set(side) else ""
-        except (KeyError, TypeError, ValueError):
-            line = ""
-        taken.append((c, kind, data, line, {k: side[k] for k in ("engine", "seed", "voice") if side.get(k) not in (None, "")}))
+        line = checks[i] if i < len(checks) and checks[i] else _check_line(side.get("check"))
+        made = {k: side[k] for k in ("engine", "seed", "voice") if side.get(k) not in (None, "")}
+        if is_image:
+            try:
+                got = images.sniff(data)
+            except ValueError as e:
+                raise ValueError(f"{c}: {e}") from None
+            if not got and data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
+                got = ("gif", int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little"))
+            if not got or not (got[1] and got[2]):
+                raise ValueError(f"{c}: not a PNG, JPEG, GIF or WebP image (its first bytes say otherwise)")
+            fmt, w, h = got
+            mime, suffix = IMAGE_TYPES[fmt]
+            made |= {"w": w, "h": h}
+            line = line or f"{w}×{h}"
+        else:
+            mime, suffix = audio_type, c.suffix.lower()
+            try:
+                line = line or (audio.summary(side, side.get("seconds")) if {"duration", "unreadable"} & set(side) else "")
+            except (KeyError, TypeError, ValueError):
+                line = ""
+        taken.append((c, mime, suffix, data, line, made))
     root = chat_dir() / "audio"
     root.mkdir(exist_ok=True)
     batch = f"{int(time.time() * 1000)}-{secrets.token_hex(3)}"
     d = root / batch
     d.mkdir()
     rows = []
+    kind = kinds.pop()
     try:
-        for n, (c, kind, data, line, made) in enumerate(taken, 1):
-            (d / f"{n}{c.suffix.lower()}").write_bytes(data)
-            rows.append({"n": n, "name": c.name, "path": str(c), "file": f"{n}{c.suffix.lower()}",
-                         "type": kind, "line": line, **made})
-        store.write_json(d / "audio.json", {"batch": batch, "ts": store.now(), "clips": rows})
+        for n, (c, mime, suffix, data, line, made) in enumerate(taken, 1):
+            (d / f"{n}{suffix}").write_bytes(data)
+            rows.append({"n": n, "name": c.name, "path": str(c), "file": f"{n}{suffix}",
+                         "type": mime, "line": line, **made})
+        store.write_json(d / "audio.json", {"batch": batch, "ts": store.now(),
+                                            **({"kind": kind} if kind == "images" else {}), "clips": rows})
     except OSError:
         shutil.rmtree(d, ignore_errors=True)
         raise
     for old in sorted(p.name for p in root.iterdir() if BATCH_RE.match(p.name))[:-LISTEN_KEPT]:
         shutil.rmtree(root / old, ignore_errors=True)
     n = len(rows)
+    if kind == "images":
+        return send(text or f"{n} image(s) to look at: tap Keep on the one you want.",
+                    "claude", images=image_batch(batch))
     return send(text or f"{n} take(s) to listen to. I can't hear them: tap Keep on the one you want.",
                 "claude", audio=audio_batch(batch))
 
@@ -835,7 +918,7 @@ def wait_state(after: str, caller: str) -> dict | None:
 # Round one let an agent token read the whole state and stream: the user's own messages, Claude's
 # replies to the user, the settings. An agent reads only its own messages and Claude's rows whose
 # `to` names it (`in_view`), the listener, the upload limits and the clock; files only of its own
-# uploads (`by`) or attached to rows in its view; never a screenshot, an audio take, a task's sheet
+# uploads (`by`) or attached to rows in its view; never a screenshot, a shortlist's take or image, a task's sheet
 # or a push's summary (outside AGENT_MAY, 403).
 
 
@@ -2678,7 +2761,7 @@ API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#11
 # "/" takes an id after it. A path off this list is 404, once the token and AGENT_MAY have passed
 # it (an agent's token on any path outside AGENT_MAY is 403, as it was)
 ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api/upload/", "/api/file/",
-                  "/api/latest", "/api/shot", "/api/audio", "/api/task", "/api/settings", "/api/stats",
+                  "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
                   "/api/top"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/")}
@@ -2722,7 +2805,8 @@ def settings_rev() -> dict | None:
 
 def admin_set(key, value) -> tuple[int, dict]:
     """POST /api/settings: (status, body). 200 {ok, said, rows, changes, help?, detail?, page?}; 400 for no such row
-    or a value it doesn't take (its reason, nothing runs); 409 {ok: false, error, page?, rows} when wb refused. A
+    or a value it doesn't take (its reason, nothing runs); 409 {ok: false, error, page?, clash?, rows} when wb
+    refused (`clash`: How you work moved on since the Save's base); a `studio.` key's `rows` its group's alone. A
     change that went through is {ts, key, label, from, to, said, help?, by: "web"} in CHANGES, which
     the row's wb child logs (cli.main, settings.logged: one writer for every caller, #1355)."""
     from . import settings as admin
@@ -2736,9 +2820,13 @@ def admin_set(key, value) -> tuple[int, dict]:
         return 400, {"error": "no such setting"}
     except ValueError as e:  # its reason: a number box was told "not one of its choices" (the web app's review, 2026-11-26)
         return 400, {"error": str(e) or "not one of its choices"}
-    rows = admin.rows()
+    # a studio row's answer is its group's rows alone (the Studio view's), read in-process: the
+    # whole table runs two wb children, and a Save waited on them
+    rows = admin.annotate(admin.studio_rows()) if key.startswith("studio.") else admin.rows()
     if not done["ok"]:  # `page`: the refusal in the page's words (settings.page_line, #1558)
-        return 409, {"ok": False, "error": done["said"], "rows": rows, **({"page": done["page"]} if done.get("page") else {})}
+        # `clash`: How you work changed since the Save's base, {text, version, edited} as it is now
+        return 409, {"ok": False, "error": done["said"], "rows": rows, **({"page": done["page"]} if done.get("page") else {}),
+                     **({"clash": done["clash"]} if done.get("clash") else {})}
     helps = {"help": done["help"]} if done.get("help") else {}
     detail = {"detail": done["detail"]} if done.get("detail") else {}  # a run's Summary (#1278's S12)
     page = {"page": done["page"]} if done.get("page") else {}  # a note the page adds to its own words
@@ -3096,7 +3184,7 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(urlsplit(self.path).query)
         one = lambda k: (q.get(k) or [""])[0]  # noqa: E731
         part, n = one("part") or "summary", one("n")
-        if part not in TASK_PARTS or (n and not (n.isdigit() and 0 < int(n) <= TASK_LOG_MAX)):
+        if part not in TASK_PARTS or (n and not 0 < query_n(n) <= TASK_LOG_MAX):
             return self._json(400, {"error": f"task is ?name=<task>&part=summary|diff|log"
                                              f"&full=1&path=<file>&n=<1 to {TASK_LOG_MAX}>"})
         if (t := open_task(one("name"))) is None:
@@ -3137,10 +3225,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/shot":  # one side of wb shot's pair (#99), behind the token like the rest
             q = parse_qs(urlsplit(self.path).query)
             n = (q.get("n") or [""])[0]
-            body = shot_png((q.get("task") or [""])[0], int(n) if n.isdigit() else 0,
+            body = shot_png((q.get("task") or [""])[0], query_n(n),
                             (q.get("side") or [""])[0])
             if body is None:  # 410: dropped with its archived task, the message still names it (#821)
-                pair = shots((q.get("task") or [""])[0], int(n) if n.isdigit() else 0)
+                pair = shots((q.get("task") or [""])[0], query_n(n))
                 side = (pair or {}).get((q.get("side") or [""])[0])
                 gone = isinstance(side, dict) and side.get("pruned")
                 return self._json(410 if gone else 404, {"error": "expired" if gone else "no such screenshot"})
@@ -3148,8 +3236,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/audio":  # one take of Claude's shortlist (#397), behind the token too
             q = parse_qs(urlsplit(self.path).query)
             n = (q.get("n") or [""])[0]
-            got = audio_take((q.get("batch") or [""])[0], int(n) if n.isdigit() else 0)
+            got = audio_take((q.get("batch") or [""])[0], query_n(n))
             return self._json(404, {"error": "no such take"}) if got is None else self._send(200, *got)
+        if path == "/api/image":  # one image of Claude's shortlist (images on the phone), the same way
+            q = parse_qs(urlsplit(self.path).query)
+            n = (q.get("n") or [""])[0]
+            got = image_take((q.get("batch") or [""])[0], query_n(n))
+            return self._json(404, {"error": "no such image"}) if got is None else self._send(200, *got)
         if path == "/api/task":  # the task sheet: one open task's summary, diff or log (#1201)
             return self._task()
         if path.startswith(("/api/upload/", "/api/file/")):  # an attachment (#623)
@@ -3169,6 +3262,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._stream()
         if path == "/api/settings":  # the web app's Settings view: settings.py's rows (#1280)
             from . import settings as admin
+            group = (parse_qs(urlsplit(self.path).query).get("group") or [""])[0]
+            if group == "studio":  # the Studio view's rows alone: small files read in-process, no wb child
+                return self._json(200, {"rows": admin.annotate(admin.studio_rows()), "changes": admin.changes(),
+                                        "ts": store.now()})
+            if group:
+                return self._json(400, {"error": "group is studio, or none for every row"})
             # read afresh: the cache knows only this server's writes, so a change made at the
             # terminal within ROWS_CACHE_S was drawn as it had been (#1392, 2026-11-25)
             return self._json(200, {"rows": admin.rows(fresh=True), "changes": admin.changes(), "ts": store.now()})
@@ -3518,12 +3617,20 @@ class Handler(BaseHTTPRequestHandler):
         if cid is not None and not (isinstance(cid, str) and 0 < len(cid) <= 64):
             return self._json(400, {"error": "bad cid"})
         about = body.get("about")
-        if isinstance(about, dict) and "audio" in about:  # the take the user keeps, from its batch
-            m, n = _manifest(about.get("audio")), about.get("n")
-            take = next((c for c in m["clips"] if c.get("n") == n), None) if m and type(n) is int else None
-            if not take:
-                return self._json(400, {"error": "no such take"})
-            about = {"audio": m["batch"], "n": n, "name": take.get("name"), "path": take.get("path")}
+        if isinstance(about, dict) and ("audio" in about or "images" in about):
+            # the take or image the user keeps, from its batch: name and path the batch's, never the
+            # page's; `{images}` without `n` is "Reply about these", the whole shortlist
+            key = "audio" if "audio" in about else "images"
+            m, n = _manifest(about.get(key)), about.get("n")
+            m = m if m and _kind(m) == key else None
+            if m and key == "images" and n is None:
+                about = {"images": m["batch"], "count": len(m["clips"]),
+                         "paths": [c.get("path") for c in m["clips"]]}
+            else:
+                take = next((c for c in m["clips"] if c.get("n") == n), None) if m and type(n) is int else None
+                if not take:
+                    return self._json(400, {"error": "no such take" if key == "audio" else "no such image"})
+                about = {key: m["batch"], "n": n, "name": take.get("name"), "path": take.get("path")}
         elif isinstance(about, dict) and set(about) == {"task"}:  # from the task sheet (#1201)
             t = store.Task(about["task"]) if isinstance(about["task"], str) and store.NAME_RE.match(about["task"]) else None
             if not t or not t.exists or t.spec.get("bench"):

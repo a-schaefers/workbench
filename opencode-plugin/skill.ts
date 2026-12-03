@@ -273,6 +273,10 @@ export const HOST_LINES: readonly Rule[] = [
       + '  same form; a pull request still goes through `workbench_patch_send`.',
     files: ['reference/patching.md'] },
 
+  // reference/creative.md: the Studio view's cards bear the driver's name (driver.who), so on
+  // OpenCode they read "OpenCode's notes", "What OpenCode can use", "How OpenCode will choose"
+  { from: /\bClaude(?='s\s+notes|\s+can\s+use|\s+will\s+choose)/g, to: 'OpenCode', files: ['reference/creative.md'] },
+
   // what recurs
   // (after every line above, which match Claude Code's words) the web chat's replies: chat.ts's tool (#1319)
   { from: /`wb chat reply\s+--to\s+<id>\s+--text\s+"…"`/g, to: '`workbench_chat_reply`, `to` its id', files: '*' },

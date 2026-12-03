@@ -143,7 +143,12 @@ def kind(path: Path) -> tuple[str, int, int] | None:
     missing: a bare PNG signature, a JPEG cut before its end marker or a WebP shorter than its
     RIFF size passed the magic bytes, was published, and its sidecar gave the size asked for,
     not one measured (#946). Trailing bytes after a whole image pass, as decoders take them."""
-    data = Path(path).read_bytes()
+    return sniff(Path(path).read_bytes())
+
+
+def sniff(data: bytes) -> tuple[str, int, int] | None:
+    """kind() of bytes already read: `wb chat listen` reads an image once, capped, and copies
+    those bytes, so the check is of what the page shows."""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return ("png", *_png(data))
     if data.startswith(b"\xff\xd8\xff"):

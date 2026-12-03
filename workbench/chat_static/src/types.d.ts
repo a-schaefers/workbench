@@ -35,6 +35,9 @@ type TaskPart = import('../../../mod/types/wire.js').TaskPart
 type SettingChoice = import('../../../mod/types/wire.js').SettingChoice
 type SettingRow = import('../../../mod/types/wire.js').SettingRow
 type SettingChange = import('../../../mod/types/wire.js').SettingChange
+type StudioFound = import('../../../mod/types/wire.js').StudioFound
+type StudioItem = import('../../../mod/types/wire.js').StudioItem
+type StudioNote = import('../../../mod/types/wire.js').StudioNote
 
 // ---- the views' API (app.ts's window.WB, frozen) ----
 // a POST under app.ts's deadline (`post`): the reply read whole, its JSON on asking

@@ -222,3 +222,11 @@ test('when a config source\'s workbench wins (applied after plugins), the transf
   // (and the third, none listed): nothing more
   expect(done).toEqual(['transform', 'dispose', 'transform'])
 })
+
+test("the media part names OpenCode on Studio's cards and in what always asks, as the view does (driver.who)", () => {
+  const creative = (OPENCODE['workbench-creative'] ?? '').replace(/\s+/g, ' ')
+  const says = ["Studio › OpenCode's notes", "Studio's What OpenCode can use", 'How OpenCode will choose',
+    '> OpenCode asks you first before: > - Paying over $N for one request']
+  expect(says.filter((s) => !creative.includes(s))).toEqual([])
+  expect(creative.includes('<!-- story:skill.asks:claude-code -->')).toBe(false)
+})

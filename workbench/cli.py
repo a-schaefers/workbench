@@ -30,7 +30,8 @@ from urllib.parse import urlparse
 
 from . import (__version__, ask_mcp, audio, bench, cards, chat, context, driver, gitops, hardware, images, lane,
                lessons, media, models, ocplugin, optimize, patches, progress, results, router, routes, runs,
-               savings, scan, skills, stats, store, story, transcript, tuning, upstream, verify, videos, webpush)
+               savings, scan, skills, stats, store, story, studio, transcript, tuning, upstream, verify, videos,
+               webpush)
 from .watch import Watcher, wait_exit
 from . import runner
 from . import keyhole
@@ -4227,7 +4228,7 @@ def cmd_splash(a):
 # through the same writer the web app uses (the owner, 2026-11-24: "claude is an interactive
 # assistant to the web panel, in case a user gets confused about the options"; "We trust Claude")
 SETTINGS_GROUPS = {**routes.LABELS, "shared": "Shared", "web": "Web app", "gpu": "GPU", "api": "API", "terminal": "Terminal",
-                   "experimental": "Experimental"}
+                   "experimental": "Experimental", "studio": "Studio"}
 SETTINGS_SET = "wb settings set <key> <value> changes one, on the user's clear ask and yes"
 
 
@@ -4258,8 +4259,31 @@ def settings_lines(rows: list[dict]) -> list[str]:
             continue
         if kind == "number":
             v = r["value"]
-            now = "off" if v is None else routes.money(v) if r.get("unit") == "usd" else f"{v:g} per kWh"
+            now = "off" if v is None else routes.money(v) if r.get("unit") == "usd" else \
+                f"{routes.money(v)} a request" if r.get("unit") == settings.STUDIO_UNIT else f"{v:g} per kWh"
             out.append(f"  {r['key']}: {r['label']}: {now}. {r['says']} Takes a number, or off.")
+            continue
+        # the studio's (the Studio view's rows): what each says in words, never the page's text or
+        # the whole look, which `wb studio` prints
+        if kind == "page":
+            now = f"{r['lines']} lines, version {r['version']}" if r.get("version") else "not written"
+            out.append(f"  {r['key']}: {r['label']}: {now} (wb studio page prints it; --set-file F --base V "
+                       "writes it, on the user's ask)")
+            continue
+        if kind == "found":
+            doc = r.get("found") or {}
+            c = doc.get("counts") or {}
+            now = (f"{c.get('apps', 0)} apps · {c.get('connected', 0)} connected · {c.get('commands', 0)} commands, "
+                   f"found by {doc.get('who') or '?'} {ago(doc['ts'])} ago" if isinstance(doc.get("ts"), (int, float))
+                   else "not looked yet")
+            out.append(f"  {r['key']} (read-only): {r['label']}: {now} (wb studio looks again)")
+            continue
+        if kind == "learned":
+            out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('notes') or [])} (wb studio learned)")
+            continue
+        if kind == "choose":
+            out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('choose') or [])} lines"
+                       + (", before the last change to How you work" if r.get("stale") else ""))
             continue
         choices = r.get("choices") or []
         if kind == "action":
@@ -7224,6 +7248,8 @@ def cmd_scout(a):
     print(f"  OpenCode's default: {cfg.get('model') or '(none)'}")
     for line in scout_api_lines():  # the roles and API models, when any (#1024)
         print(line)
+    for line in studio.scout_lines():  # pictures, sound and video tools, when a look or the page is there
+        print(line)
     print("\nreal results (wb stats)")
     print(results.table())
     print("\nnext: compare with what is newest and best for this hardware, recommend to the user, "
@@ -7739,7 +7765,12 @@ def image_lines() -> list[str]:
                    + (" · a server: it holds its GPU memory while it runs"
                       + ("" if e.get("unload") else " (no unload URL)")  # #749, as audio's
                       if e.get("url") and not e.get("command") and media.on_gpu(e) else "")
-                   + (f"\n    {e['notes']}" if e.get("notes") else ""))
+                   # a licence never written down is said, as audio's and video's are: an image
+                   # model's licence can bar commercial use or whole regions, and scout's licence
+                   # step (LICENCE_CHECK) reads these lines (ARCHITECTURE.md said so of every engine
+                   # while images printed nothing, 2026-12-02)
+                   + (f"\n    {e['notes']}" if e.get("notes") else
+                      "\n    licence: not noted (check it, then put it in notes)"))
     return out
 
 
@@ -7804,6 +7835,26 @@ def _online_said(host: str) -> None:
               "service reported, and ask the user before making more")
 
 
+# What wb image|audio|video tells the driver to do with what it made: (to one that sees pictures,
+# to any other). A text-only driver's session breaks on an opened image, so the media skill says to
+# open one only when `wb studio` says "Sees pictures: yes"; this line used to tell every driver to
+# look, and a driver acts on the output it just got (Studio's review, 2026-12-02). Unknown (a
+# terminal, a model wb can't place) gets the second: a person at a terminal sees both ways.
+LOOK = {
+    "image": ("look at each before choosing",
+              "check each with wb studio check before choosing (open one only if you can see pictures)"),
+    "audio": ("you can't hear them, so read each check line and look at each spectrogram",
+              "you can't hear them, so read each check line (open a spectrogram only if you can see "
+              "pictures)"),
+    "video": ("look at each frames strip and read its checks",
+              "read each clip's checks (open its frames strip only if you can see pictures)"),
+}
+
+
+def look_hint(kind: str) -> str:
+    return LOOK[kind][0 if studio.sees_images() is True else 1]
+
+
 def _media_entry(mod, name: str | None, *kind) -> tuple[str | None, dict | None]:
     """The engine wb image|audio|video will run (its name and entry), or (name, None) when it can't
     be told: generate then says why, as before."""
@@ -7848,8 +7899,8 @@ def cmd_image(a):
                                    refs=a.ref or [], say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         die(str(e).strip("'\""))
-    print(f"{len(made)} image(s) in {out}: look at each before choosing; the .json beside each "
-          "holds its prompt and seed")
+    print(f"{len(made)} image(s) in {out}: {look_hint('image')}; the .json beside each holds its "
+          "prompt and seed")
     _online_said(host)
 
 
@@ -7879,8 +7930,8 @@ def cmd_audio(a):
                                   check=not a.no_check, say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         die(str(e).strip("'\""))
-    print(f"{len(made)} clip(s) in {out}: you can't hear them, so read each check line and look at "
-          "each spectrogram; for music or a voice's character, ask the user to listen")
+    print(f"{len(made)} clip(s) in {out}: {look_hint('audio')}; for music or a voice's character, "
+          "ask the user to listen")
     _online_said(host)
 
 
@@ -7910,8 +7961,8 @@ def cmd_video(a):
                                    name=a.engine, say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         die(str(e).strip("'\""))
-    print(f"{len(made)} clip(s) in {out}: look at each frames strip and read its checks, then ask the "
-          "user to watch the ones you'd keep; the .json beside each holds its prompt and seed")
+    print(f"{len(made)} clip(s) in {out}: {look_hint('video')}, then ask the user to watch the ones "
+          "you'd keep; the .json beside each holds its prompt and seed")
     _online_said(host)
 
 
@@ -8680,14 +8731,15 @@ def cmd_chat(a):
         chat_token(a.id, a.verdict)
     elif a.action == "ended":  # the mod: a turn of Claude's ended, having taken these messages (#1042)
         chat.turn_ended([i for i in (a.id, a.verdict, *a.more) if i], a.by)
-    elif a.action == "listen":  # the takes the user picks from by ear (#397)
+    elif a.action == "listen":  # the takes the user picks from by ear (#397), or images by eye
         clips = [c for c in (a.id, a.verdict, *a.more) if c]
         try:
-            m = chat.listen(clips, (a.text or "").strip())
+            m = chat.listen(clips, (a.text or "").strip(), a.check)
         except (ValueError, OSError) as e:
             die(f"wb chat listen: {e}")
-        print(f"sent {len(m['audio']['clips'])} take(s) to the web chat: the user's pick comes back "
-              "as a chat message")
+        what = "image(s)" if m.get("images") else "take(s)"
+        print(f"sent {len((m.get('images') or m['audio'])['clips'])} {what} to the web chat: the user's "
+              "pick comes back as a chat message")
     elif a.action == "ack":
         chat.ack(a.id, a.by or "claude", a.how)
         if a.away:  # the OpenCode plugin's: the user's message reached the session (#1319)
@@ -10484,7 +10536,8 @@ class _SettingWrite:
 def _setting_write(raw: list[str]) -> _SettingWrite | None:
     """The log of a Settings row's own command line (settings.key_for), or None for any other."""
     if not raw or raw[0] not in ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment",
-                                 "optimize", "model", "image", "audio", "video", "chat", "skill", "upstream"):  # settings.LOGGED: no import for the rest
+                                 "optimize", "model", "image", "audio", "video", "chat", "skill", "upstream",
+                                 "studio"):  # settings.LOGGED: no import for the rest
         return None
     from . import settings  # it imports this module
     hit = settings.key_for(raw)
@@ -10700,6 +10753,29 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("action", nargs="?", choices=["add", "drop"])
     s.add_argument("args", nargs="*", help="the note (add), or its numbers (drop)")
     s.set_defaults(f=cmd_notes)
+    s = sub.add_parser("studio", help="what the driver makes pictures, sound, video and 3D with: look and "
+                       "report (found.json), How you work, the paid limit, its notes, How it will choose, checks")
+    s.add_argument("--json", action="store_true", help="the look, the page, the notes and the asks line as JSON")
+    ss = s.add_subparsers(dest="studio_cmd")
+    x = ss.add_parser("page", help="print How you work and its version, or write it over that version")
+    x.add_argument("--set-file", metavar="F", help="write F's text (UTF-8, 8,000 bytes at most; - for stdin)")
+    x.add_argument("--base", metavar="VERSION", help="with --set-file: the version read ('' for not written); "
+                   "another one now is refused, exit 3")
+    x.add_argument("--allow-empty", action="store_true", help="with --set-file: let empty text empty the page")
+    x = ss.add_parser("limit", help="print or set the paid limit: ask before a paid request over USD")
+    x.add_argument("value", nargs="?", metavar="USD|off")
+    x = ss.add_parser("choose", help="replace How the driver will choose: up to 5 lines of 80 characters, "
+                      "each ending with its source tag")
+    x.add_argument("lines", nargs="+", metavar="LINE")
+    x = ss.add_parser("learn", help="add a note (a tool fact that changes a future choice), or drop one")
+    x.add_argument("text", nargs="?")
+    x.add_argument("--drop", metavar="ID|N", help="drop the note with this id, or number N in wb studio learned")
+    ss.add_parser("learned", help="the driver's notes, newest first")
+    x = ss.add_parser("check", help="what a model that can't see or hear can read of pictures, sounds and videos")
+    x.add_argument("files", nargs="+", metavar="FILE")
+    x.add_argument("--palette", metavar="FILE", help="count the colours outside this palette (a PNG, a .gpl, "
+                   "or one #rrggbb a line)")
+    s.set_defaults(f=studio.cmd_studio)
     s = sub.add_parser("image", help="generate images with a local image model, for Claude to "
                        "look at and choose from")
     s.add_argument("prompt", nargs="?")
@@ -11202,8 +11278,8 @@ def parser() -> argparse.ArgumentParser:
                    help="seconds between ticks, 0.2 to 3600 (default: stats.json every, else 2)")
     s.set_defaults(f=cmd_top)
     s = sub.add_parser("chat", help="the web chat: turn it on or off (on starts a server; kept as "
-                       "left), serve it, its link, reply to the user there, takes for the user "
-                       "to pick by ear (listen), "
+                       "left), serve it, its link, reply to the user there, takes or images for "
+                       "the user to pick by ear or eye (listen), "
                        "the thread (log), receipts (ack, claim), what waits (pending), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|list|revoke), a turn's end (ended: the mod's), and the "
@@ -11212,11 +11288,15 @@ def parser() -> argparse.ArgumentParser:
                                       "claim", "pending", "notice", "token", "ended", "listener",
                                       "away", "back"], nargs="?",
                    default="log")
-    s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the clips (wb "
-                   "audio's takes, up to 8); token: add, list or revoke; ended: the messages the "
+    s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
+                   "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
+                   "list or revoke; ended: the messages the "
                    f"turn took; on: the port to keep (default {chat.PORT})")
     s.add_argument("verdict", nargs="?", help="token: the agent's name")
     s.add_argument("more", nargs="*", help=argparse.SUPPRESS)  # listen's further clips
+    s.add_argument("--check", action="append", metavar="LINE", help="listen: the next file's check "
+                   "line (again for each file, in order; at most "
+                   f"{chat.CHECK_MAX} characters), shown under its take or image")
     s.add_argument("--tool", help="notice: the tool asking")
     s.add_argument("--kind", default="permission", help="notice: permission, plan, question or "
                    "elicitation")
