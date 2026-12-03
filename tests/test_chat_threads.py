@@ -1,0 +1,292 @@
+"""The web chat's threads, recorded (#1702, 2026-12-03; the plan: #1694): chat/threads.jsonl, the
+roster of orchestrator conversations (`wb chat thread`, `chat.threads`), liveness as "can take a
+message now", the `thread` stamp on the rows a conversation writes, `repo` and `thread` on the
+open tasks, the per-thread offset index past the 4 MiB tail, and the GPU-only guarantee: with at
+most one thread that can take a message, every API reply reads byte for byte as before threads.
+The hosts' side: mod/hooks/register.test.tsx (the mod's registration), opencode-plugin/test/
+chat.test.ts and driver.test.ts (the plugin's, and the beat's `shown`)."""
+import contextlib
+import http.client
+import io
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
+
+from workbench import chat, driver, models, store  # noqa: E402
+from tests.test_workbench import Base, run_wb  # noqa: E402
+
+ME = os.getpid()
+
+
+def fails(*argv) -> str:
+    """run_wb for a call that exits non-zero: what it said on stderr."""
+    err = io.StringIO()
+    with redirect_stderr(err), contextlib.suppress(SystemExit):
+        run_wb(*argv)
+    return err.getvalue()
+
+
+class Threads(Base):
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")  # not the user's
+        chat.chat_dir()
+
+    def proc(self) -> int:
+        """A live process of the test's own, ended with it: another Claude Code, or a `wb events`."""
+        p = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p.pid
+
+    def claude(self, session, pid=ME, events=None, **kw):
+        return chat.thread_register("claude", session, pid, events=events, **kw)
+
+    def rows(self):
+        return [(r["kind"], r["thread"], r["session"]) for r in store.thread_rows()]
+
+    def beat(self, sessions: dict, pid=ME):
+        store.write_json(store.beat_path(pid), {"tool": "opencode", "pid": pid, "ts": time.time(), "sessions": sessions})
+
+    # ---- Claude Code: the process lineage ----
+
+    def test_clear_in_the_same_process_is_an_alias_of_its_thread(self):
+        ev = self.proc()
+        self.assertEqual(self.claude("s1", events=ev), ("claude:s1", "open"))
+        self.assertEqual(self.claude("s1", events=ev), ("claude:s1", "same"))   # every poll: nothing written
+        self.assertEqual(self.claude("s2", events=ev), ("claude:s1", "alias"))  # /clear: a new id, one thread
+        self.assertEqual(self.rows(), [("open", "claude:s1", "s1"), ("alias", "claude:s1", "s2")])
+        t, = chat.threads()
+        self.assertEqual((t["session"], t["sessions"], t["pid"], t["start"]), ("s2", ["s1", "s2"], ME, models._started(ME)))
+        self.assertEqual(store.claude_sessions(ME, start=models._started(ME)), ["s1", "s2"])  # the ledger has both
+
+    def test_a_resume_in_a_new_process_attaches_and_a_fork_or_a_fresh_claude_opens_its_own(self):
+        ev = self.proc()
+        self.claude("s1", events=ev)
+        later = self.proc()                                                    # `claude --resume s1`
+        self.assertEqual(self.claude("s1", pid=later, events=ev), ("claude:s1", "attach"))
+        self.assertEqual(chat.threads()[0]["pid"], later)
+        self.assertEqual(self.claude("s9", pid=later, events=ev), ("claude:s1", "alias"))  # and /clear there
+        fork = self.proc()                                                     # --fork-session: a new id
+        self.assertEqual(self.claude("f1", pid=fork, events=ev), ("claude:f1", "open"))
+        self.assertEqual([t["thread"] for t in chat.threads()], ["claude:s1", "claude:f1"])
+
+    def test_a_claude_thread_is_live_with_its_process_in_workbench_mode_and_its_events_child(self):
+        ev = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(ev.wait)
+        self.claude("s1", events=ev.pid)
+        self.assertTrue(chat.threads()[0]["live"])
+        self.assertEqual(chat.thread_mark("standby", "claude", "s1", ME), "claude:s1")  # the mode off
+        self.assertEqual(chat.thread_mark("standby", "claude", "s1", ME), "")           # once
+        self.assertFalse(chat.threads()[0]["live"])
+        self.assertEqual(self.claude("s1", events=ev.pid), ("claude:s1", "attach"))     # on again
+        self.assertTrue(chat.threads()[0]["live"])
+        ev.kill()
+        ev.wait()
+        self.assertFalse(chat.threads()[0]["live"])                                     # its `wb events` gone
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        t = {**chat.threads()[0], "events": ME, "events_start": models._started(ME)}
+        self.assertTrue(chat._thread_live(t, None))
+        self.assertFalse(chat._thread_live({**t, "pid": gone.pid}, None))                # its Claude Code gone
+        self.assertFalse(chat._thread_live({**t, "events": None}, None))                 # no child named
+
+    # ---- OpenCode: one root session ----
+
+    def test_an_opencode_subagent_session_folds_to_its_root_and_a_new_session_follows_the_old(self):
+        self.beat({"ses_root": {}, "ses_child": {"parent": "ses_root"}})
+        self.assertEqual(chat.thread_register("opencode", "ses_child", ME), ("opencode:ses_root", "open"))
+        self.assertEqual(chat.thread_register("opencode", "ses_root", ME), ("opencode:ses_root", "same"))
+        self.assertEqual(chat.thread_register("opencode", "ses_new", ME, follows="ses_root"), ("opencode:ses_new", "open"))
+        new = next(t for t in chat.threads() if t["thread"] == "opencode:ses_new")
+        self.assertEqual(new["follows"], "opencode:ses_root")                   # /new: linked to the old
+        self.assertEqual(chat.thread_mark("standby", "opencode", "ses_child", ME), "opencode:ses_root")
+
+    def test_an_opencode_thread_is_live_while_a_tui_shows_it_now_or_it_listens(self):
+        chat.thread_register("opencode", "ses_a", ME)
+        self.beat({"ses_a": {}})
+        self.assertFalse(chat.threads()[0]["live"])                             # shown once, not now
+        self.beat({"ses_a": {"shown": True}})
+        self.assertTrue(chat.threads()[0]["live"])
+        self.beat({"ses_a": {}})
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "session": "ses_a", "tool": "opencode", "pid": ME, "start": models._started(ME),
+            "machine": store.machine(), "cwd": "/p", "busy": False})
+        self.assertTrue(chat.threads()[0]["live"])                              # the listener
+        chat.thread_mark("standby", "opencode", "ses_a", ME)                    # left the Workbench agent
+        self.assertFalse(chat.threads()[0]["live"])
+
+    def test_the_beat_keeps_a_sessions_shown_mark_and_nothing_else_of_it(self):
+        driver.write_beat({"pid": ME, "ts": time.time(), "sessions": {"ses_a": {"shown": True}, "ses_b": {"shown": 1}}})
+        self.assertEqual(store.beat_of(ME)["sessions"], {"ses_a": {"shown": True}, "ses_b": {}})
+
+    # ---- wb chat thread ----
+
+    def test_wb_chat_thread_says_what_it_wrote_and_refuses_an_agent_or_a_pid_not_its_own(self):
+        ev = self.proc()
+        out = run_wb("chat", "thread", "--session", "s1", "--pid", str(ME), "--events", str(ev), "--cwd", self.tmp.name)
+        self.assertEqual(out, "claude:s1 open\n")
+        self.assertEqual(run_wb("chat", "thread", "--session", "s1", "--pid", str(ME), "--events", str(ev)), "claude:s1 same\n")
+        self.assertEqual(run_wb("chat", "thread", "--standby", "--session", "s1", "--pid", str(ME)), "claude:s1 standby\n")
+        self.assertEqual(run_wb("chat", "thread", "--standby", "--session", "s1", "--pid", str(ME)), "none\n")
+        self.assertIn("isn't a process this wb runs under", fails("chat", "thread", "--session", "s2", "--pid", str(ev)))
+        with mock.patch.dict(os.environ, {"WB_TASK": "t1"}):
+            self.assertIn("an agent has no conversation", fails("chat", "thread", "--session", "s3", "--pid", str(ME)))
+        with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_x"}):  # the plugin: as its session
+            self.assertEqual(run_wb("chat", "thread", "--pid", str(ME)), "opencode:ses_x open\n")
+        listed = [json.loads(x) for x in run_wb("chat", "thread", "list").splitlines()]
+        self.assertEqual([(t["thread"], t["state"], t["live"]) for t in listed],
+                         [("claude:s1", "standby", False), ("opencode:ses_x", "on", False)])
+
+    # ---- the stamps ----
+
+    def test_rows_carry_the_thread_of_the_conversation_that_wrote_them(self):
+        ev = self.proc()
+        self.claude("s1", events=ev)
+        m = chat.send("status?", "user")
+        self.assertNotIn("thread", m)                                           # the user's: no thread sent yet
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s1", "CLAUDE_PID": str(ME)}):
+            run_wb("chat", "reply", "--text", "on it", "--to", m["id"])
+            run_wb("chat", "ack", m["id"], "--by", "k")
+        rows = store.read_jsonl(chat.chat_dir() / "messages.jsonl")[0]
+        self.assertEqual(rows[-1]["thread"], "claude:s1")
+        self.assertEqual(store.read_jsonl(chat.chat_dir() / "receipts.jsonl")[0][-1]["thread"], "claude:s1")
+        # the mod's own calls carry no session variables: it names its thread
+        run_wb("chat", "ended", m["id"], "--by", "k", "--thread", "claude:s1")
+        self.assertEqual(store.read_jsonl(chat.chat_dir() / "turns.jsonl")[0][-1]["thread"], "claude:s1")
+        store.write_json(chat.chat_dir() / "page.json", {"at": store.now()})    # a page in use: notices go
+        nid = run_wb("chat", "notice", "--tool", "Bash", "--thread", "claude:s1").strip()
+        self.assertEqual(chat.message(nid)["thread"], "claude:s1")
+        # a task's notice: its session's thread
+        t = store.Task("t1")
+        t.dir.mkdir(parents=True)
+        store.write_json(t.dir / "task.json", {"name": "t1", "session": "s1"})
+        self.assertEqual(store.Task("t1").notify("review", "done")["thread"], "claude:s1")
+        store.write_json(t.dir / "task.json", {"name": "t1", "session": "never-registered"})
+        self.assertNotIn("thread", store.Task("t1").notify("review", "done"))
+
+    def test_open_tasks_and_the_task_sheet_name_repo_and_thread_only_with_two_live_threads(self):
+        t = store.Task("t1")
+        t.dir.mkdir(parents=True)
+        store.write_json(t.dir / "task.json", {"name": "t1", "session": "s2", "repo": "/r", "model": "m"})
+        store.write_json(t.dir / "status.json", {"phase": "running"})
+        self.claude("s1", events=self.proc())
+        self.assertNotIn("repo", chat.open_tasks()[0])                          # one thread: as before
+        self.claude("s2", pid=self.proc(), events=ME)
+        self.assertTrue(chat.threads_shown())
+        got = chat.open_tasks()[0]
+        self.assertEqual((got["repo"], got["thread"]), ("/r", "claude:s2"))
+        sheet = chat.task_summary(store.Task("t1"))
+        self.assertEqual((sheet["repo"], sheet["thread"]), ("/r", "claude:s2"))
+
+    # ---- history that doesn't fall out ----
+
+    def test_the_index_finds_a_quiet_threads_rows_and_an_old_to_id_past_the_tail(self):
+        old = chat.send("the quiet one's question", "user")
+        chat.send("quiet reply", "claude", thread="claude:quiet")
+        for n in range(40):                                                     # a busy thread since
+            chat.send(f"busy {n} " + "x" * 200, "claude", thread="claude:busy")
+        with mock.patch.object(chat, "THREAD_BYTES", 4096):
+            self.assertNotIn(old["id"], [r["id"] for r in chat.thread(stamps=True)])  # out of the tail
+            self.assertEqual([r["text"] for r in chat.thread_rows("claude:quiet")], ["quiet reply"])
+            self.assertEqual(len(chat.thread_rows("claude:busy", limit=5)), 5)
+            row = chat.reply("answered late", [old["id"]])
+            self.assertEqual(row["re"], [old["id"]])
+        idx = store.read_json(chat.chat_dir() / chat.OFFSETS)                  # beside open.json
+        self.assertEqual((idx["ids"][old["id"]], list(idx["threads"])), (0, ["claude:quiet", "claude:busy"]))
+        chat.send("one more", "claude", thread="claude:quiet")                  # caught up on the next ask
+        self.assertEqual([r["text"] for r in chat.thread_rows("claude:quiet")], ["quiet reply", "one more"])
+
+
+class GpuOnly(Base):
+    """The GPU-only guarantee (#1694): one thread (or none) that can take a message, and every API
+    reply reads byte for byte as before threads; the hosts' legacy routing is pinned on their
+    side (register.test.tsx: listener.json, answersTo, HANDOFF_MS, ELSEWHERE_NOTE)."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")
+        fqdn = mock.patch("socket.getfqdn", lambda name="": name or socket.gethostname())
+        fqdn.start()
+        self.addCleanup(fqdn.stop)
+        servers, _ = chat.make_servers(0)
+        self.srv = servers[0]
+        self.port = self.srv.server_address[1]
+        self.tok = chat.token()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.srv.RequestHandlerClass.hub.close()
+        super().tearDown()
+
+    def call(self, method, path, body=None) -> bytes:
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request(method, path, json.dumps(body) if body is not None else None,
+                  {"Host": f"localhost:{self.port}", "Authorization": f"Bearer {self.tok}",
+                   "Content-Type": "application/json"})
+        r = c.getresponse()
+        out = r.read()
+        c.close()
+        return out
+
+    def proc(self) -> int:
+        p = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p.pid
+
+    def scenario(self, stamped: bool) -> dict:
+        """One exchange in a home of its own: the user's question, the receipt, Claude's reply and
+        the turn's end, with one thread registered and every row stamped (``stamped``), or as a wb
+        before threads wrote them. Then /api/state, /api/wait, /api/latest and /api/send's reply,
+        as bytes, at a fixed clock, the ids' time part blanked."""
+        home = Path(self.tmp.name) / ("stamped" if stamped else "legacy")
+        os.environ["WB_HOME"] = str(home)
+        n = iter(range(1, 1000))
+        tid = "claude:s1" if stamped else None
+        with mock.patch.object(store, "now", lambda: 1_800_000_000.0), \
+                mock.patch.object(chat.secrets, "token_hex", lambda k: f"{next(n):06x}"):
+            asked = chat.send("status?", "user")
+            if stamped:
+                self.assertEqual(chat.thread_register("claude", "s1", ME, events=self.proc())[1], "open")
+            chat.ack(asked["id"], "k", thread=tid)
+            chat.reply("on it", [asked["id"]], thread=tid)
+            chat.turn_ended([asked["id"]], "k", thread=tid)
+            out = {"state": self.call("GET", "/api/state"),
+                   "wait": self.call("GET", f"/api/wait?after={asked['id']}&timeout=0"),
+                   "latest": self.call("GET", "/api/latest"),
+                   "send": self.call("POST", "/api/send", {"text": "and now?", "cid": "c1"})}
+        return {k: re.sub(rb'"[0-9]{13}-', b'"T-', v) for k, v in out.items()}
+
+    def test_with_one_thread_that_can_take_a_message_every_api_reply_reads_as_before_threads(self):
+        legacy = self.scenario(stamped=False)
+        one = self.scenario(stamped=True)
+        stamped = [r for f in ("messages.jsonl", "receipts.jsonl", "turns.jsonl")
+                   for r in store.read_jsonl(chat.chat_dir() / f)[0] if r.get("thread") == "claude:s1"]
+        self.assertEqual(len(stamped), 3)                                       # on disk: the reply, receipt, turn end
+        self.assertEqual(len(chat.live_threads()), 1)
+        for k in ("state", "wait", "latest", "send"):
+            self.assertEqual(one[k], legacy[k], k)
+        self.assertNotIn(b'"thread"', b"".join(one.values()))
+        # a second conversation that can take a message: the stamps are served
+        chat.thread_register("claude", "s2", self.proc(), events=ME)
+        self.assertIn(b'"thread": "claude:s1"', self.call("GET", "/api/state"))
+
+
+if __name__ == "__main__":
+    unittest.main()

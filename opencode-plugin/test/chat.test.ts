@@ -119,7 +119,8 @@ test('a prompt typed in a root session takes the chat; a child\'s, a marked one 
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: '[web chat] hi' }, metadata: {} })
   expect(w.lane.listening).toBe('')
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
-  expect(w.said()).toEqual(['chat url --json', 'chat back', 'chat listener ses_root --pid 4242'])
+  // and its conversation is the chat's thread (#1702)
+  expect(w.said()).toEqual(['chat url --json', 'chat back', 'chat listener ses_root --pid 4242', 'chat thread --pid 4242'])
   expect(w.calls.at(-1)?.session).toBe('ses_root')
   expect([w.lane.listening, w.lane.holding]).toEqual(['ses_root', true])
 })
@@ -143,7 +144,7 @@ test('a prompt in a session no TUI shows, a script\'s opencode run, neither take
   expect(w.said()).toEqual([])
   w.lane.shown('ses_new')
   await typing
-  expect(w.said()).toEqual(['chat back', 'chat listener ses_new --pid 4242'])
+  expect(w.said()).toEqual(['chat back', 'chat listener ses_new --pid 4242', 'chat thread --pid 4242 --follows ses_root'])
   expect(w.lane.listening).toBe('ses_new')
 })
 
@@ -184,7 +185,8 @@ test('a prompt typed in a Build-agent session neither takes nor moves the chat, 
   w.calls.length = 0
   await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_two', agent: 'build' } })
   await w.lane.poll()
-  expect(w.said()).toEqual(['chat listener --drop --pid 4242'])       // /workbench-quit, or a prompt sent after Tab
+  // /workbench-quit, or a prompt sent after Tab: its thread stands by (#1702) and the claim goes
+  expect(w.said()).toEqual(['chat thread --standby --pid 4242', 'chat listener --drop --pid 4242'])
   w.files['listener.json'] = '{}'
   w.calls.length = 0
   await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_two', agent: 'workbench' } })
@@ -250,7 +252,7 @@ test('a prompt typed in a session the TUI left a while ago waits for its say bef
   expect(w.said()).toEqual([])                                         // waiting for the TUI's say
   w.lane.shown('ses_two')
   await typing
-  expect(w.said()).toEqual(['chat url --json', 'chat back', 'chat listener ses_two --pid 4242'])
+  expect(w.said()).toEqual(['chat url --json', 'chat back', 'chat listener ses_two --pid 4242', 'chat thread --pid 4242'])
 })
 
 test('a server waking from a sleep keeps the claim a window for the TUIs\' first beat (#1696)', async () => {
@@ -576,4 +578,23 @@ test('setup adds the tool and the hooks, and starts no poll or feed until a sess
     await stop?.()
   }
   expect((globalThis as Record<string, unknown>).__workbenchChatLane).toBeUndefined()
+})
+
+test('a Workbench-agent root session registers its thread once, stands by when it leaves the agent and comes back (#1702)', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'more' } })
+  const threads = () => w.calls.filter(c => c.args[1] === 'thread').map(c => [c.args.slice(2).join(' '), c.session])
+  expect(threads()).toEqual([['--pid 4242', 'ses_root']])                  // once, as the session: never per prompt
+  await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_root', agent: 'build' } })
+  w.sessions.ses_root.agent = 'build'
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'in Build' } })
+  expect(threads().slice(1)).toEqual([['--standby --pid 4242', 'ses_root']])
+  w.sessions.ses_root.agent = 'workbench'
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'back' } })
+  expect(threads().slice(2)).toEqual([['--pid 4242', 'ses_root']])         // attached again
+  w.answers['chat thread'] = { ok: false, out: "wb chat: invalid choice: 'thread'" }  // an older wb
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'hi' } })
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'again' } })
+  expect(threads().slice(3)).toEqual([['--pid 4242 --follows ses_root', 'ses_two']])  // /new follows; failed: not again
 })

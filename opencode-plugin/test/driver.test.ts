@@ -44,6 +44,12 @@ test('a subagent session\'s row in the beat names its parent, a lead\'s none', (
   expect(beat.sessions).toEqual({ kid: { parent: 'lead' }, lead: {}, odd: {} })
 })
 
+// #1702 (2026-12-03): wb reads an OpenCode thread as able to take a message while a TUI shows its session now
+test('a session a TUI on this server shows now is `shown` in the beat, any other not', () => {
+  const beat = beatOf(1, undefined, 0, [{ id: 'seen' }, { id: 'kid', parentID: 'seen' }, { id: 'away' }], new Map(), ['seen', 'gone'])
+  expect(beat.sessions).toEqual({ seen: { shown: true }, kid: { parent: 'seen' }, away: {} })
+})
+
 test('a beat holds every session listed, its last primary request over its selection', () => {
   const used = new Map<string, Used>([['s2', { model: 'ollama/big', used: 99 }]])
   const beat = beatOf(42, '/db', 7, [

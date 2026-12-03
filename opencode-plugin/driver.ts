@@ -17,6 +17,7 @@ import { spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import type { Registration, RpcDefinition, RpcHandlers } from './host.d.ts'
 import { findWb, wbEnv, type Options } from './wb.ts'
+import { showingHere } from './chat.ts'
 
 export const BEAT_MS = 30_000       // store.HEARTBEAT_FRESH (120 s) is four beats
 export const FIRST_BEAT_MS = 1_000  // the first soon after setup: a session's wb start can record it
@@ -59,7 +60,7 @@ export interface DriverHost {
   }
 }
 
-export interface Row { model?: string; variant?: string; dir?: string; used?: number; parent?: string }
+export interface Row { model?: string; variant?: string; dir?: string; used?: number; parent?: string; shown?: true }
 export interface Beat { readonly pid: number; readonly store?: string; readonly ts: number; readonly sessions: Record<string, Row> }
 export interface Used { model: string; variant?: string; used: number }
 
@@ -140,9 +141,10 @@ export async function listAll(list: NonNullable<DriverHost['session']>['list'],
 }
 
 // The beat for one listing begun at ``ts`` (seconds): each session's selection, directory and
-// parent, its last primary request's model and time over it
+// parent, its last primary request's model and time over it, and `shown` for one a TUI on this
+// server shows now (``shown``, chat.ts showingHere: its thread can take a message, #1702)
 export function beatOf(pid: number, store: string | undefined, ts: number, rows: readonly SessionInfo[],
-                       used: ReadonlyMap<string, Used>): Beat {
+                       used: ReadonlyMap<string, Used>, shown: readonly string[] = []): Beat {
   const sessions: Record<string, Row> = {}
   for (const info of rows) {
     if (!info || typeof info.id !== 'string') continue
@@ -156,6 +158,7 @@ export function beatOf(pid: number, store: string | undefined, ts: number, rows:
     // a subagent's session names its lead: wb takes its calls for the lead's (store.opencode_root,
     // #1477, 2026-11-26), as the wakes go to the root (notices.ts `root`)
     if (typeof info.parentID === 'string' && info.parentID) row.parent = info.parentID
+    if (shown.includes(info.id)) row.shown = true
     const u = used.get(info.id)
     if (u) {
       row.model = u.model
@@ -360,5 +363,5 @@ export async function beatOnce(host: DriverHost, run: Run, used: ReadonlyMap<str
   const { rows, whole } = await listAll(host.session?.list, began)
   if (!whole && rows.length === 0) return undefined
   const store = whole ? storePath(process.env, host.app?.channel) : undefined
-  return run(['driver', 'beat'], JSON.stringify(beatOf(pid, store, ts, rows, used)))
+  return run(['driver', 'beat'], JSON.stringify(beatOf(pid, store, ts, rows, used, showingHere())))
 }

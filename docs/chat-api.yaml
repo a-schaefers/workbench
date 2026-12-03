@@ -1056,6 +1056,9 @@ components:
         opencode_session:
           type: string
           description: on a row an OpenCode session wrote, that session's id (never session or claude_*)
+        thread:
+          type: string
+          description: the orchestrator conversation a driver's row or notice came from (claude:<session id> or opencode:<root session id>), served only while two or more can take a message (2.6.3, #1702)
       additionalProperties: true
     SettingRow:
       type: object

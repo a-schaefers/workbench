@@ -351,8 +351,10 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
 - `uploads`: `{file, message, files}`: bytes per file, bytes per message, files per message.
 - `build`: the page files' stamp (a page whose stamp differs reloads).
 - `tasks`: the open tasks, for the strip over the thread: `[{name, phase, model, label, via: "gpu"|"api",
-  provider_name}]` (none accepted, discarded or parked by `wb stop --all`); `label` is the model's
-  name (a GPU model's label, an API model's name in OpenCode's catalog, `""` for none).
+  provider_name, repo?, thread?}]` (none accepted, discarded or parked by `wb stop --all`); `label` is the model's
+  name (a GPU model's label, an API model's name in OpenCode's catalog, `""` for none); `repo` (the
+  task's repository) and `thread` (the conversation that started it, `""` for none) only while two or
+  more conversations can take a message (*Rows: messages*, `thread`).
 - `runs`: the deep workflows not closed (`wb run`), for the runs strip: `[{run, flow, phase, why,
   stages: {<stage>: {done, running, null, filtered, not_run}}, spent_usd, budget_usd,
   budget_min, gpu_min}]`, by their start. `phase` is `running`, `checkpoint`, `paused`, `stopped`,
@@ -484,7 +486,7 @@ open task"}`. Every answer is `{task, part, …, now}`:
 - `summary` (the default): `phase`, `round`, `step` (above 1 after `wb next`), `last`,
   `created_at` and `updated_at` (seconds; age and idle are `now` minus them), `model`, `label`
   (the model's name: a GPU model's label, an API model's name in OpenCode's catalog, `""` for
-  none), `via`, `provider_name`, `report` (the round's summary.md, or what stands instead, cut at 64 KB with
+  none), `via`, `provider_name`, `repo?` and `thread?` (as `tasks` has them), `report` (the round's summary.md, or what stands instead, cut at 64 KB with
   `report_cut: true`) and `verify` (the regression check's lines, `[]` for none). Read from the
   report: `agent_summary` (the agent's final words, null with no report), `changed` (the paths of
   the files it changed, `[]` for none, null with no report), `tests` (`tests: PASS (…)` or
@@ -663,6 +665,11 @@ A **message** (`messages`, `replies`, `message`):
   (that session's id, for the plugin's check that a turn still owes the user an answer), never
   `session` or `claude_*`. A notice from OpenCode says `OpenCode is waiting for you in the
   terminal.` and carries `driver: {tool: "opencode"}`.
+- `thread?` (workbench 2.6.3): the orchestrator conversation a driver's row, a notice or a receipt
+  (`received.thread`) came from: `claude:<session id>` (a Claude Code process's conversation, its
+  first session's id) or `opencode:<root session id>`. Served only while two or more conversations
+  can take a message; with one or none, every answer reads as before (the GPU-only guarantee).
+  A row without it is the default conversation's. Nothing a client sends names a thread yet.
 
 ## The stream's events
 
@@ -691,4 +698,6 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   (workbench 2.2) `driver` on `/api/health`, the listener and each reply (*The driver*);
   `/api/phone-qr.svg` came in 2.2 and went with #1616 (the web app listens on localhost only);
   (workbench 2.3) the user's state's `savings`, with its score, became `spend` (#1618: what the tasks
-  spent, never a saving); only the user's token ever saw it.
+  spent, never a saving); only the user's token ever saw it; (workbench 2.6.3) `thread` on rows and
+  receipts, `repo` and `thread` on `tasks` and the task sheet, only with two or more live
+  conversations.

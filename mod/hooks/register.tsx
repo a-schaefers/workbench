@@ -845,7 +845,7 @@ async function askToSend($: any, question: string): Promise<string> {
 // no leaves, as its toast says it.
 const CONSENT_WAITING: string = SAY['refusal.consent']  // the story's (#1355)
 async function consent($: any, question: string, yes: string, no: string, outcome: string): Promise<boolean> {
-  if (await away($, await read($, chat))) await runWb($, ['chat', 'reply', `--text=${CONSENT_WAITING}`, '--to=user'], 15_000)
+  if (await away($, await read($, chat))) await runWb($, ['chat', 'reply', `--text=${CONSENT_WAITING}`, '--to=user', ...threadArgs()], 15_000)
   // the page's state line says this one waits too (#1355); it is never a notice row (due never:
   // the reply above says it while away), and its answer, whatever it is, ends it
   const d: TermDialog = { tool: 'workbench', agent: '', input: {}, at: await $.clock.now(), due: Infinity, kind: 'consent',
@@ -1799,6 +1799,8 @@ const mem = {
   hasActive: false, // a task is running: the clock redraws
   lastPoll: 0,
   listenerBody: '', // what this session last wrote to chat/listener.json
+  thread: '', // this process's conversation as the web chat's thread (`wb chat thread`, #1702): '' none yet, or an older wb
+  threadKey: '', // what it last registered ("<session id>|<events pid>"), '' while not in workbench mode
   waitSaid: null as Waiting | null, // the wait the claim last said (listen): a change wakes the poll (#1355)
   tick: 0, // the apprentice's frame count
   // the opening animation while it plays (#963): its plan once the pane drew it, the frame on
@@ -1900,6 +1902,35 @@ async function noteSession($: any): Promise<void> {
   await update($, sessions, ids => (ids.includes(id) ? ids : [...ids, id]))
   if (mem.delegated && (await read($, chat)).delegating) await keepMode($, true) // a /clear's id resumes in the mode too (#689)
 }
+
+// The web chat's thread (#1702, 2026-12-03): this process's conversation, registered with
+// `wb chat thread` while workbench mode is on with the chat on: once, and again only for a new
+// session id in this process (/clear: an alias of the same thread; a resume in a new process: an
+// attach) or a new `wb events` child, whose life with Claude Code's is what makes the thread
+// able to take a message. The mode going off writes its standby. The listener key is no thread
+// id: the row carries this session's real id. An older wb (no `thread` action) leaves
+// mem.thread empty, and the rows go out unstamped, as before. Never per poll: wb's calls are few.
+const THREAD_SAID = /^((?:claude|opencode):[\w-]+) (?:open|alias|attach|same)$/
+async function keepThread($: any) {
+  if (!mem.eventsPid || !mem.claudePid) return // no child yet, or between two: nothing to say
+  const st = await read($, chat)
+  const id = st.delegating && webOn(st) ? await $.session.id().catch(() => '') : ''
+  const key = id ? `${id}|${mem.eventsPid}` : ''
+  if (key === mem.threadKey) return
+  const was = mem.threadKey
+  mem.threadKey = key
+  if (!key) {
+    if (mem.thread) await runWb($, ['chat', 'thread', '--standby', '--session', was.split('|')[0], '--pid', String(mem.claudePid)], 15_000)
+    return
+  }
+  const r = await runWb($, ['chat', 'thread', '--session', id, '--pid', String(mem.claudePid), '--events', String(mem.eventsPid),
+    ...(mem.cwd ? ['--cwd', mem.cwd] : [])], 15_000)
+  const said = r.ok ? THREAD_SAID.exec(r.out.split('\n').pop()?.trim() ?? '') : null
+  mem.thread = said ? said[1] : ''
+}
+// `--thread <id>` for the rows this mod writes (receipts, turn ends, notices, its own replies),
+// once wb has named the thread: none from an older wb, which wouldn't know the flag
+const threadArgs = (): string[] => mem.thread ? ['--thread', mem.thread] : []
 
 // A toast shown once per load: something is wrong that the person should hear about once.
 const warnOnce = ($: any, key: string, text: string) => {
@@ -2363,6 +2394,7 @@ async function poll($: any) {
   mem.lastPoll = await $.clock.now()
   try {
     await noteSession($)
+    await keepThread($)
     const now = await $.clock.now()
     const list = await scan($, mem.root, now)
     const drawn = JSON.stringify(list)
@@ -2499,7 +2531,7 @@ async function termNotices($: any, now: number) {
   if (!d) return
   d.sending = true
   try {
-    const { ok, out } = await runWb($, ['chat', 'notice', `--tool=${d.tool}`, `--kind=${d.kind}`, `--text=${d.text}`], 15_000)
+    const { ok, out } = await runWb($, ['chat', 'notice', `--tool=${d.tool}`, `--kind=${d.kind}`, `--text=${d.text}`, ...threadArgs()], 15_000)
     const id = (out.split('\n').pop() || '').trim()
     if (!ok) warnOnce($, 'chat-notice', `the web chat wasn't told of a dialog here (${brief(out)})`)
     d.id = ok && /^\d+-[0-9a-f]+$/.test(id) ? id : 'none' // 'none': wb skipped it, or failed: not again
@@ -2512,7 +2544,7 @@ async function termNotices($: any, now: number) {
 // The line's dialog settled here: no push owed for it, and the page's line clears
 async function noticeDone($: any, d: TermDialog) {
   if (!d.id || d.id === 'none') return
-  const { ok, out } = await runWb($, ['chat', 'notice', '--done', d.id], 15_000)
+  const { ok, out } = await runWb($, ['chat', 'notice', '--done', d.id, ...threadArgs()], 15_000)
   if (!ok) warnOnce($, 'chat-notice-done', `the web chat wasn't told a dialog here was answered (${brief(out)})`)
 }
 
@@ -2777,8 +2809,8 @@ export function answersTo(thread: Row[], m: Row): Row | null {
 }
 // how long the listener leaves a message to the live session it answers before taking it itself
 // (that session out of workbench mode, or its chat off): ten of its polls and more
-const HANDOFF_MS = 30_000
-const ELSEWHERE_NOTE = '(This follows another Claude Code session\'s message in the chat, one that session ' +
+export const HANDOFF_MS = 30_000
+export const ELSEWHERE_NOTE = '(This follows another Claude Code session\'s message in the chat, one that session ' +
   'didn\'t take: if it is about that session\'s task (`wb status` lists it as open elsewhere), leave the task ' +
   'to it and tell the user with `wb chat reply` to answer it at that session\'s terminal.) '
 
@@ -2909,7 +2941,7 @@ async function listen($: any, now: number) {
       // Refused, it is queued: it enters this turn at a step or opens a later one, maybe after a
       // wake's, so an agent's is `into` once read too: acked `now`, the next wake turn's report to
       // the away user went to the agent alone, pushed to no phone (#1212, 2026-11-24).
-      if (r.isDelivered) await runWb($, ['chat', 'ack', id, '--by', st.key, '--how', agentOf(m) ? 'into' : 'now'])
+      if (r.isDelivered) await runWb($, ['chat', 'ack', id, '--by', st.key, '--how', agentOf(m) ? 'into' : 'now', ...threadArgs()])
       else void sendWeb($, id, text, 'queued', st.key, agentOf(m) ? 'into' : 'now')
       mem.chatOwed.set(id, { at: now, grace: r.isDelivered ? 0 : 1, answer: '', agent: agentOf(m) }) // queued: maybe the next turn's
     } else {
@@ -2966,7 +2998,7 @@ async function sendWeb($: any, id: string, text: string, how: string, by: string
     mem.chatRetry.set(id, (await $.clock.now()) + REWAKE_MS)
     return
   }
-  const { ok, out } = await runWb($, ['chat', 'ack', id, '--by', by, '--how', how])
+  const { ok, out } = await runWb($, ['chat', 'ack', id, '--by', by, '--how', how, ...threadArgs()])
   if (!ok) warnOnce($, 'chat-ack', `wb chat ack failed: ${brief(out)}`)
   else if (how === 'queued') mem.chatQueued.set(id, { by, how: read })
 }
@@ -3020,7 +3052,7 @@ async function owedAtTurnEnd($: any, answer: string) {
     due.set(key, { text: o.answer, ids: [...due.get(key)?.ids ?? [], id] })
   }
   for (const { text, ids } of due.values()) {
-    const { ok, out, aborted } = await runWb($, ['chat', 'reply', '--turn-answer', `--text=${text}`, ...ids.map(id => `--to=${id}`)], 15_000)
+    const { ok, out, aborted } = await runWb($, ['chat', 'reply', '--turn-answer', `--text=${text}`, ...ids.map(id => `--to=${id}`), ...threadArgs()], 15_000)
     if (ok) for (const id of ids) mem.chatOwed.delete(id)
     else if (!aborted) warnOnce($, 'chat-owed', `the turn's answer didn't reach the web chat (${brief(out)}); trying again when the next turn ends`)
   }
@@ -3050,7 +3082,7 @@ async function chatTurnEnd($: any, after: Promise<unknown> = Promise.resolve()) 
   await after // the turn's answer is posted first (#1352); the start's size was taken above
   const grew = was >= 0 && ((await $.fs.stat(`${mem.root}/chat/messages.jsonl`).catch(() => undefined))?.size ?? 0) > was
   if (!ids.length && !grew) return
-  const { ok, out } = await runWb($, ['chat', 'ended', ...ids, '--by', (await read($, chat)).key], 15_000)
+  const { ok, out } = await runWb($, ['chat', 'ended', ...ids, '--by', (await read($, chat)).key, ...threadArgs()], 15_000)
   if (!ok) warnOnce($, 'chat-ended', `wb chat ended failed: ${brief(out)}`)
 }
 
@@ -3061,7 +3093,7 @@ async function chatTurnEnd($: any, after: Promise<unknown> = Promise.resolve()) 
 async function readQueued($: any) {
   for (const [id, { by, how }] of [...mem.chatQueued]) {
     mem.chatQueued.delete(id)
-    await runWb($, ['chat', 'ack', id, '--by', by, '--how', how])
+    await runWb($, ['chat', 'ack', id, '--by', by, '--how', how, ...threadArgs()])
   }
 }
 

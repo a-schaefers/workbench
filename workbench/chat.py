@@ -546,6 +546,8 @@ def send(text: str, frm: str, cid: str | None = None, **extra) -> dict:
             extra.setdefault("claude_pid", int(pid))
         if frm == "claude" and (by := writer_driver()):
             extra.setdefault("driver", by)  # which driver wrote it, for the agent it answers (#1366)
+        if frm in NEWS:  # the conversation it is news from (#1702): a host's --thread, else the writer's
+            extra.update(stamp(extra.pop("thread", None)))
         row = {"id": f"{int(time.time() * 1000)}-{secrets.token_hex(3)}", "ts": store.now(),
                "from": frm, "text": text, **({"cid": cid} if cid else {}),
                **{k: v for k, v in extra.items() if v}}
@@ -612,13 +614,13 @@ def claim(msg_id: str, by: str) -> bool:
     return True
 
 
-def ack(msg_id: str, by: str, how: str = "now") -> None:
+def ack(msg_id: str, by: str, how: str = "now", thread: str | None = None) -> None:
     """Claude has the message: read at once ("now", opening its turn or the user's into a running
     one), an agent's read into a turn it may not have opened ("into": delivered into a running
     one, #1175, or queued or submitted behind another prompt, #1212), or queued until its current
-    step ends."""
+    step ends. ``thread``: the receiving conversation's (#1702; else the writer's, `stamp`)."""
     store.append_jsonl(chat_dir() / "receipts.jsonl",
-                       {"id": msg_id, "ts": store.now(), "by": by, "how": how})
+                       {"id": msg_id, "ts": store.now(), "by": by, "how": how, **stamp(thread)})
     _open_update(lambda w: w["messages"].pop(msg_id, None))
 
 
@@ -709,11 +711,14 @@ def _expired_receipt(msg_id: str) -> bool:
 THREAD_BYTES = 4 << 20  # the last 200 messages fit with room to spare (a reply is a few KB)
 
 
-def thread(limit: int = 200, keep=None) -> list[dict]:
+def thread(limit: int = 200, keep=None, stamps: bool | None = None) -> list[dict]:
     """The latest messages, each of the user's with its receipt (or None: not read yet), and
     `expired` once unread past MESSAGE_EXPIRE: no session will be given it (#536). A notice whose
     dialog settled in the terminal is left out: the page's waiting line clears (#1350). ``keep``:
-    only the rows it passes (an agent's view, #1042)."""
+    only the rows it passes (an agent's view, #1042). ``stamps``: rows and receipts keep their
+    `thread` (default: while two or more threads can take a message, `threads_shown`; else they
+    read as before threads, #1702)."""
+    stamps = threads_shown() if stamps is None else stamps
     # bounded reads: the whole history was parsed on every poll (the 2026-11-19 audit: 56 ms at
     # 20,000 rows); a receipt comes after its message, so the newest ones cover the thread
     rows = [r for r in store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
@@ -728,8 +733,77 @@ def thread(limit: int = 200, keep=None) -> list[dict]:
             r = {**r, "received": None if gone else got, **({"expired": True} if gone else {})}
         elif r["from"] == "notice" and r["id"] in receipts:  # its dialog settled in the terminal
             continue
-        out.append(r)
+        out.append(r if stamps else unstamped(r))
     return out
+
+
+# A per-thread byte-offset index (#1702, 2026-12-03): chat/offsets.json, beside open.json,
+# `{key: [dev, inode], at: bytes read, threads: {<thread>: [offsets of its rows]}, ids: {<id>:
+# offset of that message to the driver}}`. With several threads the 4 MiB tail is the busiest
+# threads' history: a quiet one's rows and an old `--to` id fell out of it. A cache of
+# messages.jsonl, which is only appended to: caught up when asked (`_offsets`), written whole
+# (store.write_json), rebuilt for another file or a shorter one, and never locked: two readers
+# write the same facts, and one that wrote less is caught up by the next.
+OFFSETS = "offsets.json"
+
+
+def _offsets() -> dict:
+    """The index, caught up with messages.jsonl's whole lines."""
+    p = chat_dir() / "messages.jsonl"
+    try:
+        st = p.stat()
+    except FileNotFoundError:
+        return {"threads": {}, "ids": {}}
+    key = [st.st_dev, st.st_ino]
+    idx = store.read_json(chat_dir() / OFFSETS, None)
+    if not (isinstance(idx, dict) and idx.get("key") == key and isinstance(idx.get("at"), int)
+            and 0 <= idx["at"] <= st.st_size and isinstance(idx.get("threads"), dict)
+            and isinstance(idx.get("ids"), dict)):
+        idx = {"key": key, "at": 0, "threads": {}, "ids": {}}
+    if idx["at"] == st.st_size:
+        return idx
+    with open(p, "rb") as f:
+        f.seek(idx["at"])
+        data = f.read(st.st_size - idx["at"])
+    end = data.rfind(b"\n") + 1  # a row still being written waits for its newline
+    at = idx["at"]
+    for line in data[:end].splitlines(keepends=True):
+        rows = store._rows(line)
+        r = rows[0] if rows else None
+        if isinstance(r, dict):
+            if isinstance(t := r.get("thread"), str) and store.THREAD_RE.fullmatch(t):
+                idx["threads"].setdefault(t, []).append(at)
+            if _inbound(r) and isinstance(r.get("id"), str):
+                idx["ids"][r["id"]] = at
+        at += len(line)
+    if end:
+        idx["at"] += end
+        store.write_json(chat_dir() / OFFSETS, idx)
+    return idx
+
+
+def _row_at(offset) -> dict | None:
+    """messages.jsonl's row starting at byte ``offset``."""
+    try:
+        with open(chat_dir() / "messages.jsonl", "rb") as f:
+            f.seek(int(offset))
+            rows = store._rows(f.readline())
+    except (OSError, ValueError, TypeError):
+        return None
+    return rows[0] if rows and isinstance(rows[0], dict) else None
+
+
+def thread_rows(tid: str, limit: int = 200) -> list[dict]:
+    """Thread ``tid``'s newest ``limit`` rows (those stamped with it), however far back."""
+    offs = _offsets()["threads"].get(tid) or []
+    return [r for o in offs[-limit:] if (r := _row_at(o)) and r.get("thread") == tid]
+
+
+def inbound_at(msg_id: str) -> dict | None:
+    """The message to the driver ``msg_id`` (the user's or an agent's), however far back."""
+    o = _offsets()["ids"].get(msg_id)
+    r = _row_at(o) if o is not None else None
+    return r if r and r.get("id") == msg_id else None
 
 
 # Work still waiting is kept apart from what the page shows: `wb chat pending` lost an unread
@@ -775,11 +849,12 @@ def _turns() -> list[dict]:
     return [r for r in store.read_jsonl_tail(chat_dir() / "turns.jsonl", THREAD_BYTES) if isinstance(r, dict)]
 
 
-def turn_ended(ids, by: str | None = None) -> dict:
-    """The mod: a turn of Claude's main loop ended, having taken the messages ``ids`` (maybe none)."""
+def turn_ended(ids, by: str | None = None, thread: str | None = None) -> dict:
+    """The mod: a turn of Claude's main loop ended, having taken the messages ``ids`` (maybe none).
+    ``thread``: that conversation's (#1702; else the writer's, `stamp`)."""
     ids = [i for i in dict.fromkeys(ids) if isinstance(i, str) and 0 < len(i) <= 64]
     return store.append_jsonl(chat_dir() / "turns.jsonl",
-                              {"ids": ids, "ended": store.now(), **({"by": by} if by else {})})
+                              {"ids": ids, "ended": store.now(), **({"by": by} if by else {}), **stamp(thread)})
 
 
 def taken() -> list[str]:
@@ -898,6 +973,9 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
         # "user": the user's thread, whatever this turn took: a consent question asked during an
         # agent's request went `to` that agent alone, pushed to no phone (#1042 review)
         ids = [i for i in dict.fromkeys(to) if i != "user"]
+        # one past the 4 MiB tail (a quiet thread's, while others were busy) is found by the
+        # index (#1702, 2026-12-03)
+        rows.update({i: r for i in ids if i not in rows and (r := inbound_at(i))})
         if missing := [i for i in ids if i not in rows]:
             raise ValueError(f"no message {missing[0][:64]} in the thread")
     else:
@@ -944,6 +1022,7 @@ def wait_state(after: str, caller: str) -> dict | None:
     if at is None or (caller != "user" and not in_view(rows[at], caller)):  # another's is no message to it
         return None
     replies = [r for r in rows[at + 1:] if isinstance(r, dict) and addressed(r, caller)]
+    replies = replies if not replies or threads_shown() else [unstamped(r) for r in replies]  # #1702
     if not replies and _inbound(rows[at]) and _expired(rows[at], store.now()) and expired(after):
         # never passed on: a wait on it held to its timeout, again and again, and the agent's
         # client waited out its whole deadline for an answer that could not come (#1138)
@@ -1005,23 +1084,27 @@ _no_key: set[str] = set()
 
 
 def snapshot() -> dict:
-    rows, lst = thread(), listener()
+    shown = threads_shown()  # the threads' stamps, only with two that can take a message (#1702)
+    rows, lst = thread(stamps=shown), listener()
     return {"api": API_VERSION, "messages": rows, "listener": listener_view(lst), "driver": driver_state(lst, rows),
             "push": {"key": _push_key_or_none(), "test": (store.read_json(chat_dir() / "push-test.json", None)
                                                  or {}).get("ts")},
             "spend": week_spend(), "uploads": upload_limits(), "build": build(), "expire": MESSAGE_EXPIRE,
-            "tasks": open_tasks(), "runs": open_runs(), "commands": flow_commands(), "dictate": dictate_ready(),
+            "tasks": open_tasks(shown), "runs": open_runs(), "commands": flow_commands(), "dictate": dictate_ready(),
             "settings": settings_rev(), "theme": theme(),  # #1719: an open page follows a change
             "now": store.now()}
 
 
-def open_tasks() -> list[dict]:
+def open_tasks(stamps: bool | None = None) -> list[dict]:
     """The open tasks for the page's strip over the thread (#1016): while away, the chat is all
     the user sees, and it named no model (robustness minor 8). From task.json and status.json:
-    `{name, phase, model, label, via, provider_name, updated_at}` (`updated_at`, its status's last
+    `{name, phase, model, label, via, provider_name, updated_at, repo?, thread?}` (`updated_at`, its status's last
     write: the page's mark to fetch an open task's Log again, #1559); a bench replay is no one's task, and a parked one
     (`wb stop --all`) is left out as `wb status` leaves it: the quit's tasks filled the strip for
-    good (#1097, 2026-11-23)."""
+    good (#1097, 2026-11-23). ``stamps`` (default `threads_shown`): with `repo` (task.json's) and
+    `thread` (its session's, store.thread_of; "" for none), #1702."""
+    stamps = threads_shown() if stamps is None else stamps
+    rows = store.thread_rows() if stamps else []
     out = []
     for t in store.all_tasks():
         sp, phase = t.spec, t.status.get("phase")
@@ -1029,7 +1112,9 @@ def open_tasks() -> list[dict]:
             continue
         out.append({"name": t.name, "phase": phase or "queued", "model": sp.get("model") or "",
                     "label": model_label(sp), "via": sp.get("via") or "gpu",
-                    "provider_name": sp.get("provider_name") or "", "updated_at": t.status.get("updated_at")})
+                    "provider_name": sp.get("provider_name") or "", "updated_at": t.status.get("updated_at"),
+                    **({"repo": str(sp.get("repo") or ""), "thread": store.thread_of(sp.get("session"), rows)}
+                       if stamps else {})})
     return out
 
 
@@ -1220,7 +1305,10 @@ def task_summary(t: store.Task) -> dict:
             "updated_at": st.get("updated_at"), "model": sp.get("model") or "", "label": model_label(sp),
             "via": sp.get("via") or "gpu",
             "provider_name": sp.get("provider_name") or "", "report": report[:TASK_REPORT_CHARS],
-            "report_cut": len(report) > TASK_REPORT_CHARS, "verify": checks, **lead}
+            "report_cut": len(report) > TASK_REPORT_CHARS, "verify": checks, **lead,
+            # whose conversation and repository, only while the chat has two (#1702)
+            **({"repo": str(sp.get("repo") or ""), "thread": store.thread_of(sp.get("session"))}
+               if threads_shown() else {})}
 
 
 def task_diff(t: store.Task, full: bool = False, path: str | None = None) -> dict | None:
@@ -1295,6 +1383,7 @@ def latest() -> dict:
     answered = {r.get("id") for r in store.read_jsonl_tail(chat_dir() / "receipts.jsonl", LATEST_BYTES)
                 if r.get("how") == "answered"}
     last = next((r for r in reversed(rows) if r.get("from") in NEWS and _for_user(r) and r.get("id") not in answered), None)
+    last = last if not last or threads_shown() else unstamped(last)  # #1702
     return {"now": store.now(), "messages": [last] if last else [], "listener": listener_view(listener()),
             "push": {"test": (store.read_json(chat_dir() / "push-test.json", None) or {}).get("ts")}}
 
@@ -1574,7 +1663,7 @@ def page_used() -> float:
         return 0.0
 
 
-def notice(tool: str, what: str, kind: str = "permission", driver: str = "") -> dict | None:
+def notice(tool: str, what: str, kind: str = "permission", driver: str = "", thread: str | None = None) -> dict | None:
     """Tell the phone that a dialog waits in the terminal (#959, #1350): a `notice` row in the
     thread, one line with no buttons (only the terminal can answer it), pushed as Claude's
     messages are, until notice_done clears it. Every kind, away or not. None, and nothing
@@ -1587,11 +1676,11 @@ def notice(tool: str, what: str, kind: str = "permission", driver: str = "") -> 
         return None
     line = story.text("note.waiting", story.driver_of(driver)) if driver in DRIVER_NAMES else WAITING
     return send(line + (WAITING_GRANT if kind == "permission" else ""), "notice",
-                tool=tool[:200], kind=kind, what=what[:ASK_TEXT],
+                tool=tool[:200], kind=kind, what=what[:ASK_TEXT], thread=thread,
                 **({"driver": {"tool": driver}} if driver in DRIVER_NAMES else {}))
 
 
-def notice_done(msg_id: str) -> bool:
+def notice_done(msg_id: str, thread: str | None = None) -> bool:
     """The notice's dialog settled in the terminal (#959): no push is owed for it (one not yet due
     is never sent), and the thread leaves it out (a receipt `{id, ts, by: "terminal", how:
     "answered"}`): the waiting line clears (#1350). Unsettled, every prompt approved at the
@@ -1602,7 +1691,7 @@ def notice_done(msg_id: str) -> bool:
         return False
     mark_seen([msg_id], "terminal")
     store.append_jsonl(chat_dir() / "receipts.jsonl",
-                       {"id": msg_id, "ts": store.now(), "by": "terminal", "how": "answered"})
+                       {"id": msg_id, "ts": store.now(), "by": "terminal", "how": "answered", **stamp(thread)})
     return True
 
 
@@ -2106,6 +2195,206 @@ def owed(ids, session: str) -> list[str]:
                 for r in rows):
             out.append(i)
     return out
+
+
+# ---- threads (#1702, 2026-12-03): the roster of orchestrator conversations ----
+# The chat was one conversation per machine with one listener; with several sessions, two drivers
+# and outside callers, nothing named the conversation a row belongs to (#1694, the threads plan).
+# A thread is one orchestrator conversation: chat/threads.jsonl, append-only through
+# store.append_jsonl (no lock of its own), rows `{kind: open|alias|attach|standby|close, thread,
+# driver, session, pid, start, machine, cwd, repo, events?, events_start?, follows?, title?,
+# headless?, by?, ts}`; a thread's record is their fold (`threads`).
+# - Claude Code: the process lineage. Thread `claude:<first session id>` (the first the process's
+#   ledger, claude-sessions/<CLAUDE_PID>, holds); /clear's new id in that process is an `alias`
+#   (the same thread), `claude --resume <id>` in a new process an `attach`; a fresh `claude` or a
+#   `--fork-session` (a new id in a new process) opens one. The mod registers (`wb chat thread`)
+#   when workbench mode is on and its process has a new session id, or its `wb events` child a new
+#   pid, and writes `standby` when the mode goes off. The mod's random listener key is no thread id.
+# - OpenCode: one root `ses_` id (a subagent's session is its root's, store.opencode_root), thread
+#   `opencode:<root>`; /new is a new thread whose `follows` names the old one. Only a Workbench-agent
+#   session registers (the plugin's `typed`), and `standby` when it leaves the agent.
+# A row written without a thread (before 2.6.3, or by no registered session) is the default
+# conversation's.
+THREADS = "threads.jsonl"
+THREAD_FIELDS = ("session", "pid", "start", "events", "events_start", "machine", "cwd", "repo", "follows",
+                 "title", "headless", "by")
+
+
+def _repo(cwd: str) -> str:
+    """The repository holding ``cwd`` (the nearest directory up with a `.git`), else ""."""
+    try:
+        d = Path(cwd).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    for p in (d, *d.parents):
+        if (p / ".git").exists():
+            return str(p)
+    return ""
+
+
+def threads(live: bool = True) -> list[dict]:
+    """Every thread, oldest first, as its rows fold: `{thread, driver, session (the newest),
+    sessions, pid, start, machine, cwd, repo, events?, events_start?, follows?, title?, headless?,
+    by?, state: on|standby|closed, opened, ts}`, and with ``live`` whether it can take a message
+    now (`live`, _thread_live)."""
+    recs: dict[str, dict] = {}
+    for r in store.thread_rows():
+        t = recs.get(r["thread"])
+        if t is None:
+            t = recs[r["thread"]] = {"thread": r["thread"], "driver": r["thread"].partition(":")[0],
+                                     "sessions": [r["thread"].partition(":")[2]], "opened": r.get("ts")}
+        if r["session"] not in t["sessions"]:
+            t["sessions"].append(r["session"])
+        t.update({k: r[k] for k in THREAD_FIELDS if k in r})
+        t["state"] = {"standby": "standby", "close": "closed"}.get(r["kind"], "on")
+        t["ts"] = r.get("ts")
+    out = list(recs.values())
+    if live and out:
+        # the listener only for an OpenCode thread's sake: with no thread at all (every user
+        # before 2.6.3, a session not in workbench mode) nothing more is read
+        lst = listener() if any(t["driver"] == "opencode" and t["state"] == "on" for t in out) else None
+        for t in out:
+            t["live"] = _thread_live(t, lst)
+    return out
+
+
+def _thread_live(t: dict, lst: dict | None) -> bool:
+    """Whether thread ``t`` can take a message now (#1702). Claude Code: its process runs (pid and
+    start), in workbench mode (no `standby` since), with its `wb events` child running. OpenCode:
+    its server runs and either holds the listener's claim for the thread's session, or its fresh
+    beat says a TUI shows the session now (`shown`, the shown-now window of #1696: a session a TUI
+    showed once, and no longer, never counts). A thread of another machine's can't be judged from
+    here: not live, so a shared state directory never turns two machines' one thread each into two."""
+    if t.get("state") != "on" or t.get("machine") not in (None, store.machine()):
+        return False
+    if not _alive(t.get("pid"), t.get("start")):
+        return False
+    if t["driver"] == "claude":
+        return bool(t.get("events")) and _alive(t["events"], t.get("events_start"))
+    sid = t.get("session")
+    if lst and lst.get("tool") == "opencode" and lst.get("pid") == t.get("pid") and lst.get("session") in t["sessions"]:
+        return True
+    row = (store.beat_of(t.get("pid")) or {}).get("sessions", {}).get(sid)
+    return isinstance(row, dict) and row.get("shown") is True
+
+
+def live_threads() -> list[dict]:
+    """The threads that can take a message now."""
+    return [t for t in threads() if t["live"]]
+
+
+def threads_shown() -> bool:
+    """Whether the API serves the threads' stamps: while two or more threads can take a message.
+    With at most one (one session, the GPU-only user's case) every reply reads byte for byte as it
+    did before threads, `thread` and the tasks' `repo` left out (the GPU-only guarantee, #1694)."""
+    return len(live_threads()) >= 2
+
+
+def unstamped(row: dict) -> dict:
+    """``row`` as before threads: no `thread`, nor on its receipt (`received`)."""
+    if not isinstance(row, dict):
+        return row
+    out = {k: v for k, v in row.items() if k != "thread"}
+    if isinstance(out.get("received"), dict) and "thread" in out["received"]:
+        out["received"] = unstamped(out["received"])
+    return out
+
+
+def _thread_row(kind: str, tid: str, fields: dict) -> dict:
+    return store.append_jsonl(chat_dir() / THREADS, {"kind": kind, "thread": tid,
+                                                    **{k: v for k, v in fields.items() if v not in (None, "", False)},
+                                                    "ts": store.now()})
+
+
+def thread_register(driver: str, session: str, pid: int, events: int | None = None, cwd: str | None = None,
+                    follows: str | None = None, title: str | None = None, headless: bool = False,
+                    by: str | None = None) -> tuple[str, str]:
+    """Register the conversation a host runs (`wb chat thread`): (its thread, what was written:
+    `open`, `alias`, `attach`, or `same` for nothing new). ``pid``: the Claude Code process, or
+    the OpenCode server; ``events``: Claude Code's `wb events` child; ``follows``: the session an
+    OpenCode /new left (the thread it was). ValueError for a malformed session or pid."""
+    if driver not in ("claude", "opencode"):
+        raise ValueError("the driver is claude or opencode")
+    if driver == "opencode":
+        session = store.opencode_root(session) if store.SESSION_RE.fullmatch(session or "") else session
+    if not store.SESSION_RE.fullmatch(session or "") or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        raise ValueError("a session id and a pid")
+    start = _started(pid)
+    cwd = cwd or os.getcwd()
+    fields = {"driver": driver, "session": session, "pid": pid, "start": start, "machine": store.machine(),
+              "cwd": cwd, "repo": _repo(cwd), "title": (title or "")[:200], "headless": headless, "by": by}
+    if driver == "claude" and events:
+        fields.update(events=events, events_start=_started(events))
+    rows = store.thread_rows()
+    recs = {t["thread"]: t for t in threads(live=False)}
+    if driver == "claude":
+        store.note_claude_session(session, str(pid))
+        mine = store.claude_sessions(pid, start=start)
+    else:
+        mine = [session]
+    tid = store.thread_of(session, rows)
+    t = recs.get(tid)
+    same = t is not None and t.get("pid") == pid and t.get("start") == start and t.get("machine") == store.machine()
+    if t is None:
+        # an earlier session of this process's (its ledger) is a thread this process runs: /clear
+        for s in mine:
+            o = recs.get(store.thread_of(s, rows))
+            if s != session and o and o["driver"] == driver and o.get("pid") == pid and o.get("start") == start:
+                return o["thread"], _thread_row("alias", o["thread"], fields)["kind"]
+        tid = f"{driver}:{(mine or [session])[0]}"
+        if f := store.thread_of(follows, rows) if follows else "":
+            fields["follows"] = f
+        # the ledger's first id already a thread (resumed here before the mode was on): it goes on
+        return tid, _thread_row("attach" if tid in recs else "open", tid, fields)["kind"]
+    if not same or t.get("state") != "on" or (driver == "claude" and t.get("events") != fields.get("events")):
+        return tid, _thread_row("attach", tid, fields)["kind"]  # another process, back in the mode, a new child
+    if t.get("session") != session:
+        return tid, _thread_row("alias", tid, fields)["kind"]
+    return tid, "same"
+
+
+def thread_mark(kind: str, driver: str, session: str, pid: int | None = None) -> str:
+    """A `standby` (workbench mode off) or `close` row for the thread session ``session`` is in,
+    when that thread is on and, given ``pid``, run by it: its id, else ""."""
+    if kind not in ("standby", "close"):
+        raise ValueError(kind)
+    if driver == "opencode" and store.SESSION_RE.fullmatch(session or ""):
+        session = store.opencode_root(session)
+    tid = store.thread_of(session)
+    t = next((x for x in threads(live=False) if x["thread"] == tid), None)
+    if not t or t.get("state") == "closed" or (kind == "standby" and t.get("state") != "on") \
+            or (pid is not None and t.get("pid") != pid):
+        return ""
+    _thread_row(kind, tid, {k: t.get(k) for k in THREAD_FIELDS if k != "follows"} | {"driver": t["driver"]})
+    return tid
+
+
+def writer_thread() -> str:
+    """The thread of the conversation writing a row from this process (#1702): Claude Code's Bash
+    by its CLAUDE_CODE_SESSION_ID (else any id its process's ledger holds), an OpenCode session's
+    by its root; "" for anyone else, or a conversation never registered."""
+    kind = store.caller_kind()
+    if kind == "opencode":
+        return store.thread_of(store.opencode_session())
+    if kind != "claude":
+        return ""
+    rows = store.thread_rows()
+    if tid := store.thread_of(os.environ.get("CLAUDE_CODE_SESSION_ID", ""), rows):
+        return tid
+    pid = os.environ.get("CLAUDE_PID", "")
+    if not pid.isdigit() or not rows:
+        return ""
+    for s in reversed(store.claude_sessions(int(pid), start=_started(int(pid)))):
+        if tid := store.thread_of(s, rows):
+            return tid
+    return ""
+
+
+def stamp(explicit: str | None = None) -> dict:
+    """`{thread}` for a row this process writes: ``explicit`` (a host's `--thread`), else the
+    writer's (writer_thread); {} for none."""
+    tid = explicit if explicit and store.THREAD_RE.fullmatch(explicit) else writer_thread()
+    return {"thread": tid} if tid else {}
 
 
 # The drivers a listener or a reply names (`driver.tool`, as task.json's `driver` and

@@ -8817,14 +8817,14 @@ def cmd_chat(a):
                 print("not owed: the session replied")
                 return
         try:  # what it answers (`re`, `to`): --to, else the messages this turn took (#1042)
-            chat.reply(text, to, **auto, **_chat_writer())
+            chat.reply(text, to, **auto, **_chat_writer(), **({"thread": a.thread} if a.thread else {}))
         except ValueError as e:
             die(f"wb chat reply: {e}")
         print("sent to the web chat" + (f": {' '.join(to)}" if a.if_owed else ""))
     elif a.action == "token":  # other agents' tokens (#1042)
         chat_token(a.id, a.verdict)
     elif a.action == "ended":  # the mod: a turn of Claude's ended, having taken these messages (#1042)
-        chat.turn_ended([i for i in (a.id, a.verdict, *a.more) if i], a.by)
+        chat.turn_ended([i for i in (a.id, a.verdict, *a.more) if i], a.by, a.thread)
     elif a.action == "listen":  # the takes the user picks from by ear (#397), or images by eye
         clips = [c for c in (a.id, a.verdict, *a.more) if c]
         try:
@@ -8835,7 +8835,7 @@ def cmd_chat(a):
         print(f"sent {len((m.get('images') or m['audio'])['clips'])} {what} to the web chat: the user's "
               "pick comes back as a chat message")
     elif a.action == "ack":
-        chat.ack(a.id, a.by or "claude", a.how)
+        chat.ack(a.id, a.by or "claude", a.how, a.thread)
         if a.away:  # the OpenCode plugin's: the user's message reached the session (#1319)
             chat.went_away(a.by or "opencode")
     elif a.action == "listener":  # the OpenCode plugin's claim on the chat (#1319)
@@ -8857,6 +8857,8 @@ def cmd_chat(a):
             die(f"standing by: {story.who(chat.listener_driver(claim or {})['tool'], 'another session')} listens in "
                 f"{(claim or {}).get('cwd', '?')}")
         print("listening")
+    elif a.action == "thread":  # the hosts' registration of their conversation (#1702)
+        chat_thread(a)
     elif a.action == "away":  # the OpenCode plugin's: is the user away from the terminal (#1319)
         print("away" if chat.away(store.opencode_session() or a.by or "") else "here")
     elif a.action == "back":  # and back at it: they typed, or answered a dialog there
@@ -8873,7 +8875,7 @@ def cmd_chat(a):
             print(json.dumps(r))
     elif a.action == "notice":  # the mod: a dialog waits in the terminal (#959, #1350)
         if a.done:  # and settled there: no push for it, and the page's line clears
-            if not chat.notice_done(a.done):
+            if not chat.notice_done(a.done, a.thread):
                 die(f"wb chat notice --done: no notice {a.done} in the thread")
             print("answered", a.done)
             return
@@ -8881,7 +8883,7 @@ def cmd_chat(a):
             die("wb chat notice needs --tool, and --kind permission|plan|question|elicitation")
         # whose dialog: an OpenCode session's says so (#1319, labels from the driver)
         row = chat.notice(a.tool, a.text or "", a.kind,
-                          "opencode" if store.caller_kind() == "opencode" else "")
+                          "opencode" if store.caller_kind() == "opencode" else "", a.thread)
         print(row["id"] if row else "skipped: no chat page in use in a day, and no device with push on")
     else:  # log
         for r in chat.thread()[-a.n:]:
@@ -8890,6 +8892,39 @@ def cmd_chat(a):
             files = "".join(f" [attached: {f.get('path')}]" for f in r.get("files") or [] if isinstance(f, dict))
             print(f"{time.strftime('%H:%M', time.localtime(r['ts']))} {who}: {r['text']}{files}")
         print(chat.driver_state()["line"])  # the page's state line, word for word (#1355)
+
+
+def chat_thread(a) -> None:
+    """`wb chat thread`: a host registers the conversation it runs (#1702, 2026-12-03), and says
+    `<thread> open|alias|attach|same` (or `<thread> standby|close`, `none` for no thread to mark):
+    the Claude Code mod with `--session`, `--pid` (its Claude Code) and `--events` (its `wb events`
+    child), the OpenCode plugin as its session (OPENCODE_SESSION_ID) with `--pid` its server and
+    `--follows` the session a /new left. `wb chat thread list`: the roster, one JSON line each.
+    Never an agent's (WB_TASK), and `--pid` must be a process this wb runs under, as a beat's
+    (driver.write_beat): no caller registers another's conversation."""
+    if a.id == "list":
+        for t in chat.threads():
+            print(json.dumps(t))
+        return
+    if store.caller_kind() == "agent":
+        die("wb chat thread: an agent has no conversation of the chat's")
+    oc = store.opencode_session()
+    driver = "opencode" if oc and not a.session else "claude"
+    session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    pid = a.pid or (int(os.environ["CLAUDE_PID"]) if os.environ.get("CLAUDE_PID", "").isdigit() else 0)
+    if a.standby or a.close:
+        tid = chat.thread_mark("close" if a.close else "standby", driver, session, pid or None)
+        print(f"{tid} {'close' if a.close else 'standby'}" if tid else "none")
+        return
+    if not pid or pid not in store._lineage():
+        die(f"wb chat thread: --pid {pid or '?'} isn't a process this wb runs under")
+    try:
+        tid, what = chat.thread_register(driver, session, pid, events=a.events, cwd=a.cwd, follows=a.follows,
+                                         title=a.title, headless=a.headless,
+                                         by="schedule" if os.environ.get("WB_SCHEDULE") else None)
+    except ValueError as e:
+        die(f"wb chat thread: {e}")
+    print(f"{tid} {what}")
 
 
 def _row_writer(r: dict) -> str:
@@ -11478,11 +11513,12 @@ def parser() -> argparse.ArgumentParser:
                        "the user to pick by ear or eye (listen), "
                        "the thread (log), receipts (ack, claim), what waits (pending), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
-                       "(token add|list|revoke), a turn's end (ended: the mod's), and the "
-                       "OpenCode plugin's claim on it (listener), away and back, and its theme (theme)")
+                       "(token add|list|revoke), a turn's end (ended: the mod's), the "
+                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme), and the hosts' "
+                       "conversations (thread; thread list)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
-                                      "away", "back", "theme"], nargs="?",
+                                      "away", "back", "theme", "thread"], nargs="?",
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
@@ -11517,6 +11553,16 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--waiting", help=argparse.SUPPRESS)  # listener: the dialog up in its terminal, JSON (#1355)
     s.add_argument("--away", action="store_true", help=argparse.SUPPRESS)  # ack: the user is away now
     s.add_argument("--if-owed", action="store_true", help=argparse.SUPPRESS)  # reply: owed ones only
+    # the hosts' (#1702): their conversation's registration (thread), and its id on the rows they write
+    s.add_argument("--thread", help=argparse.SUPPRESS)  # reply, ack, ended, notice: the writer's thread
+    s.add_argument("--session", help=argparse.SUPPRESS)  # thread: the Claude Code session
+    s.add_argument("--events", type=int, help=argparse.SUPPRESS)  # thread: the mod's `wb events` child
+    s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory
+    s.add_argument("--follows", help=argparse.SUPPRESS)  # thread: the session an OpenCode /new left
+    s.add_argument("--title", help=argparse.SUPPRESS)  # thread: its title
+    s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)  # thread: no person at it
+    s.add_argument("--standby", action="store_true", help=argparse.SUPPRESS)  # thread: workbench mode off
+    s.add_argument("--close", action="store_true", help=argparse.SUPPRESS)  # thread: the conversation ended
     s.add_argument("--turn-answer", action="store_true", help="reply: the mod's: a turn's own answer, "
                    "posted for a web message the turn didn't reply to (an `auto` row, cut to "
                    f"{chat.TURN_ANSWER_MAX:,} characters)")

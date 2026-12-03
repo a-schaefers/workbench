@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { absolutePath, agentOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingSaid, splashTarget, taskOfPath, tasksNamed, usd, wrapWords } from './register.js'
+import { ELSEWHERE_NOTE, HANDOFF_MS, absolutePath, agentOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingSaid, splashTarget, taskOfPath, tasksNamed, usd, wrapWords } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -7413,4 +7413,60 @@ test('#1295: a flow with a command is a slash command of the session; running it
   expect(asked[0].startsWith("[workbench] The user ran /tests-for src/*.py it's: flow tests as a slash command")).toBe(true)
   expect(asked[0]).toContain("--flow tests --args 'src/*.py it'\\''s'")
   expect(ran.filter(a => a[0] === 'run' && a[1] === 'start')).toEqual([])  // Claude starts it, by its skill
+})
+
+test('#1702: workbench mode registers this process\'s thread once per session id, stamps its rows, stands by on quit, and delivers as before', async ($, on) => {
+  // the GPU-only guarantee (#1694): the legacy routing is pinned (listener.json's claim, the
+  // prompt's words, answersTo's handoff), whatever the thread adds
+  expect([HANDOFF_MS, ELSEWHERE_NOTE]).toEqual([30_000, '(This follows another Claude Code session\'s message in the chat, one that ' +
+    'session didn\'t take: if it is about that session\'s task (`wb status` lists it as open elsewhere), leave the task to it and ' +
+    'tell the user with `wb chat reply` to answer it at that session\'s terminal.) '])
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  on('process.spawn', async function* () {     // `wb events`: its parent is this Claude Code, pid 9000
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+    return { code: 0, signal: null }
+  })
+  chatOn(files)
+  on('ui.toast', () => ({ value: undefined }))
+  let sid = 'sess-1'
+  on('session.id', () => ({ value: sid }))
+  const calls: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    calls.push(e.argv.slice(1))
+    const a = e.argv.slice(1)
+    if (a[0] === 'chat' && a[1] === 'thread') {
+      return { value: { exitCode: 0, stdout: a.includes('--standby') ? 'claude:sess-1 standby\n' : `claude:sess-1 ${a[3] === 'sess-1' ? 'open' : 'alias'}\n`, stderr: '' } }
+    }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  on('tool.call', () => ({ result: { stdout: '' }, text: '' }))  // the engine's Bash
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  const threads = () => calls.filter(a => a[0] === 'chat' && a[1] === 'thread')
+  expect(threads()).toEqual([])                                   // not in workbench mode: nothing
+  await $.turn.start({ text: '', turnId: 't0' })
+  await $.tool.call({ tool: 'Bash', command: 'wb start t --spec s.md' })
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(3000)
+  await clock.advance(3000)
+  expect(threads()).toEqual([['chat', 'thread', '--session', 'sess-1', '--pid', '9000', '--events', '4242', '--cwd', '/home/u/project']])
+  // a web message: delivered in the legacy words, the claim in its legacy shape, the receipt stamped
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_000, from: 'user', text: 'Status' }) + '\n'
+  files['/wb/chat/open.json'] = JSON.stringify({ messages: { m1: { id: 'm1', ts: 1_800_000_000, from: 'user', text: 'Status' } } })
+  await clock.advance(31_000)                                     // the safety poll: no watcher event in a test
+  expect(asked).toEqual(['[web chat] Status'])
+  expect(Object.keys(JSON.parse(files['/wb/chat/listener.json']))).toEqual(['session', 'cwd', 'pid', 'parent', 'busy'])
+  expect(calls.find(a => a[1] === 'ack')?.slice(-2)).toEqual(['--thread', 'claude:sess-1'])
+  // /clear: a new id in this process, said once; the quit stands it by
+  sid = 'sess-2'
+  await clock.advance(31_000)
+  await clock.advance(31_000)
+  expect(threads().slice(1)).toEqual([['chat', 'thread', '--session', 'sess-2', '--pid', '9000', '--events', '4242', '--cwd', '/home/u/project']])
+  await $.command.run({ command: 'workbench-quit', args: '' })
+  await clock.advance(3000)
+  expect(threads().slice(2)).toEqual([['chat', 'thread', '--standby', '--session', 'sess-2', '--pid', '9000']])
 })

@@ -214,6 +214,9 @@ export class ChatLane {
   shownWaitMs = SHOWN_WAIT_MS
   polledAt: number | undefined  // the last poll's time, and the first after a sleep (wokeAt): a
   wokeAt = -Infinity            // suspended machine's TUIs beat again only after it wakes
+  // the root sessions this server registered as the chat's threads (`wb chat thread`, #1702): on,
+  // standby (left the Workbench agent), or failed (an older wb: not asked again)
+  readonly threads = new Map<string, 'on' | 'standby' | 'failed'>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -360,9 +363,24 @@ export class ChatLane {
       if (root === this.listening) this.mode = false // left the mode: the poll lets the claim go
       return
     }
+    const prev = this.listening
     const moved = root !== this.listening || !this.mode
     this.mode = true
     if (moved || !this.holding) await this.hold(root) // off: held once it's on
+    await this.thread(root, prev)
+  }
+
+  // The chat's thread for a Workbench-agent root session the user typed in (#1702, 2026-12-03):
+  // registered once (`wb chat thread`, as the session, with this server's pid), again only once it
+  // came back from standby; a new one the listener moved to from another follows it (/new: a new
+  // thread linked to the old). With the chat on only, as the claim: wb's calls are the driver's
+  // tokens' cost too, so never one per poll.
+  async thread(root: string, prev: string) {
+    const was = this.threads.get(root)
+    if (!this.on || was === 'on' || was === 'failed') return
+    const follows = !was && prev && prev !== root ? ['--follows', prev] : []
+    const { ok } = await this.deps.run(['chat', 'thread', '--pid', String(this.deps.pid), ...follows], { session: root })
+    this.threads.set(root, ok ? 'on' : 'failed')
   }
 
   // The session's agent switched (`session.agent.selected`): the listening one leaving Workbench
@@ -371,6 +389,11 @@ export class ChatLane {
   // sent (tui prompt/index.tsx `prepareAgent`), so a Tab alone releases nothing
   selected(sid: string, agent: string) {
     if (sid && sid === this.listening) this.mode = agent === AGENT
+    // a registered thread left the agent: it can't take a message (#1702); back, typed() registers it again
+    if (sid && agent !== AGENT && this.threads.get(sid) === 'on') {
+      this.threads.set(sid, 'standby')
+      void this.deps.run(['chat', 'thread', '--standby', '--pid', String(this.deps.pid)], { session: sid })
+    }
   }
 
   // The poll: messages that wait, delivered into the listening session; dialogs' lines due.
@@ -684,6 +707,14 @@ export function whenShownHere(sid: string, ms?: number): Promise<boolean> {
 export function shownHere(sid: string): boolean {
   const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
   return s ? s.lane.shownAt.has(sid) : true
+}
+
+// The sessions a TUI on this server shows now (`showing`, #1696's window), for the beat (driver.ts
+// beatOnce: a session's `shown`): wb reads an OpenCode thread as able to take a message by it
+// (chat._thread_live, #1702); none with no chat lane here
+export function showingHere(): string[] {
+  const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
+  return s ? [...s.lane.shownAt.keys()].filter(sid => s.lane.showing(sid)) : []
 }
 
 // The TUI part's half (tui.ts): the session its route shows, said to the server part when it
