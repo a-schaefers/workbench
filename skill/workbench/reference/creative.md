@@ -79,7 +79,7 @@ By the shape of the work, not the tool:
 | **Many edits outside git** (a folder of photos or recordings) | you | run the loop yourself; never `git init` a media folder unasked |
 | **An app with a connection** (an MCP server) | you | drive it; if its connection needs the app open, ask the user to open it (or do it another way, a script render) |
 | **ArtCraft apps, Aseprite** | you | not in the agents' lane: a Flatpak can't write its runtime files there, and Aseprite loads the user's extensions (paid ones too). Use its lite command (`<app>-lite …`) or the app's CLI |
-| **Many checked edits through a connection** | an agent, only when commands.json `mcp` gives it that server | wb hands an agent only a server holding no credential; otherwise you |
+| **Many checked edits through a connection** | an agent, only when commands.json `mcp` gives it that server | wb hands an agent only a server holding no credential, and you name none whose tools run code in an app (nearly every live bridge: `reference/landscape.md`); otherwise you |
 | **Judging** motion, timing, sound, taste | the user | you shortlist and say why |
 
 **Never overwrite the user's originals.** New versions go next to them (`<name>-v2`); outside git,

@@ -6693,10 +6693,11 @@ connection needs the app open). `reference/landscape.md` (the owner, 2026-12-02:
 … where mcp / skills should be obtained and which ones are the best and keeping them up to date") is the
 driver's map of the popular creative and game apps, dated and checked live: where MCP servers and skills
 come from and how to vet one (maintainer, activity, what it can run, open ports, context cost: a CLI or a
-short skill before a many-tool server for a small model), how each driver installs them, how they stay
-current by install kind, local generation (ComfyUI), capture and shipping; `reference/artapps.md`
-(painting, pixel, vector, sprites, 3D, voxels, free assets) and `reference/gameapps.md` (engines, level
-editors, skeletal animation, sound and music, dialogue) hold the per-app tables. creative.md's rung 2 and
+short skill before a many-tool server for a small model; which CLIs an agent's lane runs), how each
+driver installs them, how they stay current by install kind, and local generation (ComfyUI), with a job
+index at the top; `reference/artapps.md` (painting, pixel, vector, sprites, normal maps, 3D, glTF,
+voxels, free assets) and `reference/gameapps.md` (engines, level editors, skeletal animation, sound,
+chiptune and music, dialogue, capture, shipping) hold the per-app tables. creative.md's rung 2 and
 skills.md's *From outside* point to it. All of these are documentation: no code reads them, and they
 name no model (`tests/test_docs.py`); no tool, service or model is named in code.
 
