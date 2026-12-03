@@ -18,6 +18,17 @@ work, and OpenCode subagents via API or GPU write the code.
 <a href="https://github.com/a-schaefers/workbench/commits/main"><img alt="last commit" src="https://img.shields.io/github/last-commit/a-schaefers/workbench"></a>
 </p>
 
+<!-- The one-minute video goes here: its thumbnail, linked to its YouTube page and centred like the logo (GitHub shows no embedded player). -->
+
+> "Workbench is considerably more sophisticated than a conventional AI coding plugin. It is
+> effectively an orchestration and execution infrastructure that combines premium reasoning models,
+> inexpensive API models and locally hosted models into a coordinated development environment."
+>
+> ChatGPT, asked with no other context to investigate and rate the project
+> ([the full review](https://chatgpt.com/share/6b11c30f-76b8-83e9-9306-f92b4de8a2db)).
+
+<p align="center"><img src="docs/review-rating-breakdown.png" alt="The review's rating breakdown: architectural design 9.3, security engineering 8.7, technical ambition 9.5, testing and CI 9.0, cost optimization 8.0, documentation 8.7, extensibility 8.5, maintainability 7.0, production maturity 6.5, community and adoption 4.5, each out of 10" width="560"></p>
+
 You describe a change to the orchestrator agent, which splits it into steps, writes a test for each
 one, and hands each step to a subagent running the model you chose for it, on your GPU or an API.
 Each subagent works on its own branch in a separate copy of the project. After each attempt the
