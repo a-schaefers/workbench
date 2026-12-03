@@ -1082,7 +1082,13 @@ class ToolUpdates(Base):
         patcher = mock.patch.dict(os.environ, {"PATH": str(bindir)})
         patcher.start()
         self.addCleanup(patcher.stop)
-        os.environ.pop("HOMEBREW_PREFIX", None)  # a runner's own brew never answers for the fakes
+        for k in [k for k in os.environ if k.startswith("HOMEBREW_")]:
+            # a runner's own brew never answers for the fakes, and its HOMEBREW_NO_AUTO_UPDATE=1
+            # landed in calls.log as one more word of pacman's argv (CI's shard 1, 2026-12-03)
+            patcher = mock.patch.dict(os.environ)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            os.environ.pop(k)
         return bindir, log
 
     def exe(self, rel: str, data: bytes = b"#!/bin/sh\n") -> Path:
@@ -1124,7 +1130,8 @@ class ToolUpdates(Base):
                       rows["LDtk"]["line"])
         calls = log.read_text().splitlines()
         self.assertEqual(sorted(c.split()[0] for c in calls), ["checkupdates", "pacman", "pacman", "yay"], calls)
-        self.assertEqual(len(calls[0].split()), 2 + 7)                # pacman -Qo and all seven files at once
+        qo = next(c for c in calls if c.startswith("pacman -Qo"))
+        self.assertEqual(len([w for w in qo.split() if w.startswith("/")]), 7)  # all seven files in one call
         self.assertNotIn("-Sy", log.read_text())
         doc = toolupdates.read_cache()
         self.assertEqual(doc["counts"]["user"], 2)
