@@ -276,7 +276,8 @@ is a list of such steps, with what stays the driver's marked apart.
 - `CLAUDE.md` or `.claude/CLAUDE.md` (`cli.PROJECT_MEMORY`) committed at the base
   (`--no-claude-md`); a gitignored one, either name (`cli._local_claude_md`; a gitignored
   `.claude/` with the only one was refused, #1298), passes with `note: <file> is gitignored: the
-  agent gets your checkout's copy`, the agent getting the checkout's copy
+  agent gets your checkout's copy`, the agent getting the checkout's copy; with neither the refusal names AGENTS.md
+  first (an OpenCode driver wrote a CLAUDE.md when only that was named, the live trial of 2026-12-03)
   (`context.instruction_files`); a committed `AGENTS.md` that isn't a link (`cli._agents_md_at`,
   OpenCode's and Codex's convention, #1394) passes with `note: AGENTS.md and no CLAUDE.md: the
   agent gets it; for Claude Code, wb init <repo> moves it to CLAUDE.md and links it back`.

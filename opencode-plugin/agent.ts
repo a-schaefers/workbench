@@ -26,8 +26,11 @@ import { statSync } from 'node:fs'
 
 export const AGENT = 'workbench'
 export const NAME = 'Workbench'
+// Media too (the live trial, 2026-12-03): the agent list said only "coding", and the studio's
+// pictures, sound and video are half of what a user asks this agent for
 export const DESCRIPTION = 'Hands each coding request to OpenCode agents through wb, on the GPU or an API model: '
-  + 'you write the spec, review the diff and accept or send it back.'
+  + 'you write the spec, review the diff and accept or send it back; makes pictures, sound and video '
+  + 'with the tools the studio finds.'
 
 // workbench's code: the package's own (a clone, or the Git install in OpenCode's package cache),
 // else the clone the options' wb runs from (wb setup --opencode's entry loads a copy of

@@ -29599,12 +29599,15 @@ class Projects(Base):
         self.assertIn("note: .claude/CLAUDE.md is gitignored", self.start("t-dot", "ok"))
         wait_phase("t-dot", {"review"})
 
-    def test_start_wants_a_claude_md(self):
+    def test_start_wants_an_agents_md_or_a_claude_md_and_its_refusal_names_both(self):
+        # the live trial of 2026-12-03: an OpenCode driver, told only of CLAUDE.md, wrote one
         (self.repo / "CLAUDE.md").unlink()
         subprocess.run(["git", "-C", str(self.repo), "commit", "-qam", "no docs"], check=True)
         os.environ["FAKE_SCENARIO"] = "ok"
-        with self.assertRaises(SystemExit):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(err):
             run_wb("start", "t-blind", "--spec", str(self.spec), "--repo", str(self.repo))
+        self.assertIn("has no AGENTS.md or CLAUDE.md", err.getvalue())
         self.assertFalse(store.Task("t-blind").exists)
         run_wb("start", "t-ok", "--spec", str(self.spec), "--repo", str(self.repo), "--no-claude-md")
         self.assertTrue(store.Task("t-ok").exists)
