@@ -6672,11 +6672,23 @@ connection needs the app open). Both are documentation: no code reads them, and 
   repo sends them nothing (references, frames) until the user lifts it. An engine of `wb
   image|audio|video` on a paid service keeps the same rules by itself (*Images*: online engines). A
   vendor's media skill is followed for its tool's how-to; its routing and cost claims yield.
-- **Remembering**: a tool fact goes to the driver's notes (`wb studio learn`), announced; a preference
-  to How you work or the recipe only on the user's yes (`wb studio page --set-file … --base …`, a
-  clash re-read, never overwritten); How you work offered once after a first finished job, saved on
-  "save", a refusal kept as a `declined:` note. A job across sessions keeps `.workbench/job.md`, kept
-  out of git through `.git/info/exclude`.
+- **Remembering**: the driver keeps what it learns about the user itself, each change said in one line
+  (the owner, 2026-12-02: "i'd prefer this stuff is automatically updated by claude/orchestrators",
+  the rule that it changes How you work only when asked "just too damn rigid … the workbench is
+  automatically molded to him"). A tool fact goes to its notes (`wb studio learn`); what it learns of
+  how the user works (a stated preference, the same override twice, 2 or 3 Keeps of one kind, the apps,
+  palette, sizes and folders a job shows) is added to How you work, no yes asked, with `wb studio page
+  --set-file … --base …` and a line (`Added to How you work: + …`, `Changed in How you work: …`); a
+  project-only one to the recipe the same way. Never erasing the user: always `--base` (exit 3 re-read
+  and merged, never overwritten), a line the user wrote dropped or reworded only when their later words
+  contradict it (and said so), lines merged rather than piled up, the driver's own merged first to stay
+  under `PAGE_MAX`. The first page is the driver's, after the first media job that taught it something,
+  announced with "Change it any time in Studio". A recipe is written on its own after the third similar
+  job (tested on 3 items, announced) and committed only on "commit". Still asked: money (the limit,
+  set only to a number the user named, never raised by the driver; API roles; the day cap), anything sent
+  off the machine or posted, and the consult's triggers. `declined:` notes are for declined offers (a pull
+  request, an install). A job across sessions keeps `.workbench/job.md`, kept out of git through
+  `.git/info/exclude`.
 
 The ArtCraft apps have two community skill collections, named there to be used together:
 `a-schaefers/artcraft-skills-lite` (one `<app>-lite` command for each of the 17 Flatpak apps, media,
@@ -6762,7 +6774,8 @@ ladder (`story.py` `studio.precedence`).
     (`RECIPES_KEPT`). **`choose`**, How Claude will choose, is kept from the last look until `wb studio
     choose` replaces it (read again under the lock before the write, so a choose written mid-look stays).
 - **How you work** (`$WB_STUDIO/how-you-work.md`) and **the paid limit** (`$WB_STUDIO/studio.json`) are the
-  user's: the web app's Studio view writes them (*The Studio view (studio.ts)*), through the Settings table's rows, logged in settings-changes.jsonl through the one log writer (`settings.key_for`:
+  user's settings (How you work kept up to date by the driver too, as it learns them: *Media work*,
+  Remembering): the web app's Studio view writes them (*The Studio view (studio.ts)*), through the Settings table's rows, logged in settings-changes.jsonl through the one log writer (`settings.key_for`:
   `studio.page` for `wb studio page --set-file …`, `studio.limit` for `wb studio limit <value>`; `current`
   reads `studio.page_facts` and `studio.limit`), `by` whoever ran it. The page is UTF-8, at most `PAGE_MAX`
   8,000 bytes, its version `sha256(bytes)[:12]` (`studio.version_of`, `""` for no file). A write names the
@@ -6771,10 +6784,11 @@ ladder (`story.py` `studio.precedence`).
   line counts, never the text (`settings._page_logged`: `from`/`to` `"6 lines"` or `"not written"`, `said` `How you work saved:
   +3 −1 lines`, `version`; none when the version didn't move). The limit, `ask_paid_over_usd`, is dollars a
   request (rounded to cents, at least $0.01; a thousands comma refused, a decimal one taken) or null (Off, the default: ask before any paid call); a write has no dialog, as every Settings
-  row's but a role's and the cap's (`settings.dry_run`). The driver changes either only on the user's
-  clear ask (the skill).
+  row's but a role's and the cap's (`settings.dry_run`). The driver writes How you work on its own,
+  logged `by` `claude` or `opencode` and toasted on the web app as any change it didn't make (`Claude
+  changed How you work (+1 −0 lines).`); the limit only to a number the user named (the skill).
 - **The driver's notes** (`$WB_HOME/studio/notes.json`): tool facts that change a future choice, plus
-  `declined: <offer>, <date>` lines so an offer isn't made twice. At most `NOTES_MAX` 30 (the 31st drops the
+  `declined: <offer>, <date>` lines (a pull request, an install) so an offer isn't made twice. At most `NOTES_MAX` 30 (the 31st drops the
   oldest), `NOTE_CHARS` 200 each, one already there word for word kept as it was, each with an id
   (`sha256(text + ts)[:6]`, never two alike) so a Drop from the phone can't remove the wrong line. Not
   settings, not logged.
@@ -8500,7 +8514,8 @@ OpenCode driver, #1309, `agent` under `WB_TASK`, #1310, else `terminal`), so the
 web app and the other session see it; the mod tells Claude only of `by: "web"` rows. Exit 2 for no
 such key or a value off the row's choices (nothing runs), 3 when wb refused (its line). No confirm
 card, pending ask or token gate: the user's yes is given in the conversation, and the skill says
-when Claude may run it. What stays gated is what `wb route` gates: the child keeps `CLAUDECODE`, so
+when Claude may run it (on the user's ask and yes, but How you work, which it keeps up to date on its
+own as it learns them, each change said: *Media work*, Remembering). What stays gated is what `wb route` gates: the child keeps `CLAUDECODE`, so
 a row that moves a role to API (or sets the cap, an API model, thinking on API) exits 3 without
 route-ok.json, and the mod's `routeRefusal` reads `wb settings set` as it reads `wb route`
 (`routeCalls`' `--settings` call; the dry run `wb settings set <key> <value> --dry-run --json`,
@@ -8714,10 +8729,12 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   the page as it is with its lines added and dropped since the draft's base marked (`lineDiff`); then *Save
   yours over it* (the Save again with the new version as its base), *Use the saved one* (the draft
   forgotten) and Ask "<who> to merge them" (`ASK.merge` and the draft). The plain Save is off meanwhile.
-- **Ask** links fill the Chat box with a request the user sends (`WB.ask`; `ASK`): none asks for a
-  change but the merge, which still shows the result before saving.
+- **Ask** links fill the Chat box with a request the user sends (`WB.ask`; `ASK`): the write (`Ask <who> to
+  write it`, `to bring it up to date` once written) and the merge ask for a change, which the driver saves and
+  says in a line, as it keeps How you work. The card's hint says whose the page is: `Yours and <who>'s: <who>
+  adds what it learns about how you work and tells you each change; edit anything.`
 
-`tests/e2e_studio.mts` checks it once per device: the layout, a Save, typing kept while a Save is out, and a clash (*The tests*).
+`tests/e2e_studio.mts` checks it once per device: the layout and who keeps How you work, a Save, typing kept while a Save is out, a clash, and Claude's own write toasted (*The tests*).
 
 ## Stopping everything
 
@@ -12039,7 +12056,8 @@ remote one's host, none online on localhost or the LAN, never a command or heade
 drivers are here, none with one; the page's named commands, a missing one; how-tos joined or counted; `new`; `choose`
 and the recipes kept across looks, a choose written mid-look kept; an OpenCode driver's eyes from the cached catalog
 only; found.json never from an agent's shell or the web's child; macOS bundles by Info.plist; the page's exit 3, its log rows in line counts
-by who wrote it (a first one "from not written"), its empty and size refusals; the limit's rows, refusals (a thousands
+by who wrote it (a first one "from not written"; a driver's unasked write `by` `claude` or `opencode`, its rev
+stamped with the counts the web app's toast says), its empty and size refusals; the limit's rows, refusals (a thousands
 comma, under a cent) and the asks line; notes' cap, ids and drops; `choose`'s tags (a note by id only); PNGs built here
 through every filter, palette and `tRNS`, 16-bit gray and Adam7, with a palette; another format's alpha from its pixels
 through a fake `magick`, one over 4 megapixels never converted or inflated; a WAV with no ffmpeg, an unreadable one
@@ -12288,7 +12306,9 @@ on a phone and the rail on the desktop (and with an iPhone's sideways insets, ap
 then each view's own, `e2e_stats.mts`, `e2e_settings.mts` and `e2e_studio.mts` (`check(page, ctx)`, `E2eCtx`, once
 per device; Studio's: the cards' places, a Save of How you work through the server, what is typed while a Save's
 answer is held back (the page's own `fetch` wrapped: a route sees no service worker's request) kept as a draft and
-saved next, a clash made with `wb studio page` under `CLAUDECODE` and won with Save yours over it, and Settings' pointer
+saved next, a clash made with `wb studio page` under `CLAUDECODE` and won with Save yours over it, the asks and the
+card's hint saying Claude keeps How you work and tells each change, Claude's own write toasted `Claude changed How you
+work (+1 −0 lines).` with `Changed by Claude` on the card, and Settings' pointer
 and Recent changes' `off → $N a request` for the paid limit's first set; the home's `WB_STUDIO` its own).
 The four are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
 their types stripped; `tests/tsconfig.json` checks them strict, against `@types/node`, lib dom (the code
@@ -12565,7 +12585,9 @@ doc needs its own `!/` line).
   draw it without deciding anything, and *Files and formats*; **a group or a how** (`GROUPS`,
   `HOW_RANK`) → the view's names for them. **What always asks** (`story.py` `asks.*`) → `wb studio`'s
   last line, the view (`studio.asks_block`) and the skill's copy (`skill.asks`, reference/creative.md's
-  story block); **the consult triggers** there → creative.md's consult rule. **The page's and the limit's commands**
+  story block); **the consult triggers** there → creative.md's consult rule; **who keeps How you work**
+  (the driver, unasked, each change said: `asks.never`) → creative.md's *Remembering*, SKILL.md's
+  exception under *Settings are the user's*, studio.ts's hint and Ask requests, and `tests/test_docs.py`'s pins. **The page's and the limit's commands**
   (`wb studio page --set-file … --base …`, `wb studio limit`) → `settings.key_for`, `current` and
   `_page_logged` (the log's line counts), `cli._setting_write`'s first words, and the Settings rows that
   write through them; **exit 3, the clash** → `settings.CLASH`, the web app's 409 and its `clash`, and the skill's

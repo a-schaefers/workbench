@@ -330,9 +330,11 @@ settings`. Change one only when they have clearly asked for that change and said
 settings set <key> <value>` applies it as the web app does and prints wb's line, and for a
 setting that needs more to work, a note: offer what it says, installing nothing without their
 yes. One yes covers the change asked for and nothing more. Never change a setting unasked, and
-after a no don't ask again. A role moved to API still goes through the mod's dialog, as `wb
-route` does: a "not changed" is their no. The same holds from the web chat: answer there and
-run the same command. A `[workbench]` turn saying they turned a setting on in the web app that
+after a no don't ask again. The exception is what you learn about the user: Studio's How you
+work, your notes and a project's recipe you keep up to date on your own, each change said in one
+line (`reference/creative.md`, *Remembering*); a setting that costs money or posts stays asked.
+A role moved to API still goes through the mod's dialog, as `wb route` does: a "not changed" is
+their no. The same holds from the web chat: answer there and run the same command. A `[workbench]` turn saying they turned a setting on in the web app that
 needs more to work is the same note: offer what it says, installing nothing without their yes.
 **API models and privacy.** An API model sends the repo, its spec, the CLAUDE.md files and the
 user's `~/.config/workbench/AGENTS.md` to its provider (never their `~/.claude` files), and
