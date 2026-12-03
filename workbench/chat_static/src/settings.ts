@@ -154,9 +154,11 @@
   const pageCounts = (said?: string) => (/[+]\d+ [−-]\d+ lines?/.exec(said || '') || [''])[0]
   const changeWords = (c: SettingChange) => {
     const row = rows ? rows.find(x => x.key === c.key) : undefined
-    if (c.key === PAGE_KEY) { const n = pageCounts(c.said); return `${c.label || 'How you work'}: ${c.from == null ? 'written' : 'edited'}${n ? `, ${n}` : ''}` }
-    // an action pressed (Optimize) has no value it changed from: 'Optimize: started'
-    if (c.from === null || c.from === undefined) return `${c.label || c.key}: started`
+    // a first write's `from` is "not written" (None in a row logged before the PR A review)
+    if (c.key === PAGE_KEY) { const n = pageCounts(c.said); return `${c.label || 'How you work'}: ${c.from == null || c.from === 'not written' ? 'written' : 'edited'}${n ? `, ${n}` : ''}` }
+    // an action pressed (Optimize) has no value it changed from: 'Optimize: started'; a number
+    // first set (the paid limit, the day cap) was off: 'off → $2 a request' (the PR B review)
+    if ((c.from === null || c.from === undefined) && !(row && row.kind === 'number')) return `${c.label || c.key}: started`
     return `${c.label || c.key}: ${valueLabel(row, c.from)} → ${valueLabel(row, c.to)}`
   }
   async function pump() {

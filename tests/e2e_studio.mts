@@ -70,6 +70,42 @@ export async function check(page: any, ctx: E2eCtx) {
     if (draft) throw new Error('a draft kept after its Save: ' + draft)
   })
 
+  await check('what is typed while a Save is out stays, a draft over the version it saved, and the next Save writes it', async () => {
+    // the PR B review (2026-12-02): the Save's answer put the saved text back over what came after the press
+    await startEdit()
+    const first = `Palettes are 16 colours (${who}).`, later = ` Loops are 8 bars (${who}).`
+    await type('\n' + first)
+    // the Save's answer held back a second and a half in the page's own fetch (a page route sees no
+    // request a service worker makes), so the typing lands while it is out on every device
+    await page.evaluate(() => {
+      const w = window as any, real = w.fetch
+      w.__wbAnswered = false
+      w.fetch = async (url: RequestInfo | URL, init: RequestInit = {}) => {
+        const res = await real(url, init)
+        if (new URL(String(url), location.href).pathname === '/api/settings' && (init.method || 'GET').toUpperCase() === 'POST') {
+          w.fetch = real
+          await new Promise(r => setTimeout(r, 1500))
+          w.__wbAnswered = true
+        }
+        return res
+      }
+    })
+    await page.click(saveBtn)
+    await page.locator(box).evaluate((t: HTMLTextAreaElement) => { t.focus(); t.setSelectionRange(t.value.length, t.value.length) })
+    await page.keyboard.type(later)
+    await until(() => page.evaluate(() => (window as any).__wbAnswered))
+    await until(async () => (await page.locator(saveBtn).textContent()) !== 'Saving…')    // the page has read the answer
+    if (!saved()[0].includes(first)) throw new Error('the first Save didn\'t write: ' + JSON.stringify(saved()[0].slice(-80)))
+    const kept = await page.locator(box).inputValue()
+    if (!kept.includes(later)) throw new Error('lost what came after the press: ' + JSON.stringify(kept.slice(-80)))
+    const draft = await page.evaluate(() => { try { return localStorage.getItem('wb-studio-draft') } catch { return null } })
+    if (!draft || !draft.includes(later)) throw new Error('no draft kept of it: ' + draft)
+    if (saved()[0].includes(later)) throw new Error('the later typing was saved by the first Save')
+    await page.click(saveBtn)
+    await until(async () => saved()[0].includes(first + later))
+    if (!desktop) await until(async () => !(await page.locator('.sd-sheet').isVisible()))
+  })
+
   await check('a Save over a page Claude changed meanwhile keeps both: the switch shows the saved one, and Save yours over it wins', async () => {
     await startEdit()
     const mine = `My line (${who}).`
@@ -88,8 +124,16 @@ export async function check(page: any, ctx: E2eCtx) {
     if (saved()[0].includes(theirs)) throw new Error('Save yours over it kept Claude\'s line: yours was written from before it')
   })
 
-  await check('Settings points to Studio and draws none of its rows', async () => {
+  await check('Settings points to Studio and draws none of its rows; Recent changes says the paid limit first set as off → $N, never started', async () => {
+    // the PR B review (2026-12-02): a number row first set is from null, read as an action pressed
+    py('from workbench import studio; studio.set_limit(None)')         // off, unlogged: the first set is from null
+    const usd = String(2 + Date.now() % 90)                             // this run's own entry: the devices share one log
+    execFileSync(join(ROOT, 'bin', 'wb'), ['studio', 'limit', usd], { env, encoding: 'utf8' })
     await goTo('settings')
+    const said = `Ask before paid media over: off → $${usd} a request`
+    await until(async () => ((await page.locator('#settings-rows .set-changes').textContent().catch(() => '')) || '').includes(said), 30000)
+      .catch(async () => { throw new Error('Recent changes: ' + await page.locator('#settings-rows .set-changes').textContent().catch(() => 'none')) })
+    execFileSync(join(ROOT, 'bin', 'wb'), ['studio', 'limit', 'off'], { env, encoding: 'utf8' })
     await until(async () => await page.locator('#settings-rows .set-row[data-key="studio-pointer"]').count() > 0, 30000)
     if (await page.locator('#settings-rows .set-row[data-key="studio.page"]').count()) throw new Error('How you work drawn in Settings')
     await page.locator('#settings-rows .set-row[data-key="studio-pointer"] .set-ask').click()

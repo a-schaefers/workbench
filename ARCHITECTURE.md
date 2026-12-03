@@ -8226,7 +8226,9 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   the value it had (#1355), or a key in `NOT_RECORDED` (`run-`: a run's Stop or Summary changes no
   setting; its Stop is a notice, and `key_for` names no run command). An `action` row (Optimize's Measure now)
   is logged with `from` null, as pressed, and Recent changes draws it `Optimize: started` (it was logged
-  `Optimize: off → start` from a value that never was, the web app's review, 2026-11-26). Its one caller is `logged` (*One log writer*, below).
+  `Optimize: off → start` from a value that never was, the web app's review, 2026-11-26). A `number` row first set
+  (the paid limit, the day cap) is from null too, but was off: Recent changes draws it `off → $2 a request`
+  (`started` was the PR B review's false word, 2026-12-02). Its one caller is `logged` (*One log writer*, below).
 - **One log writer** (#1355): `cli.main` runs a Settings row's own command line inside
   `cli._SettingWrite`, whoever runs it (the web app's child, `wb settings set`'s child, an OpenCode
   driver's shell, the user's terminal): `key_for(argv) -> (key, value) | None`, `_argv`'s inverse
@@ -8353,12 +8355,15 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `PAGE_MAX` bytes, written to a temp file `page-*.md` in `studio.state_dir()`, removed after the call →
   `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.limit` (`number`, unit
   `usd-request`, its `says` `Off: <Who> asks before any paid call.` or `<Who> pays without asking up to $N a request,
-  on a service you named.`) → `wb studio limit <v>|off`; `studio.found` (`found`: found.json as `wb studio` wrote it,
+  on a service you named.`) → `wb studio limit <v>|off`, the value checked by `studio.parse_limit` (a thousands comma
+  refused, never the number rows' decimal comma: `1,000` was $1); `studio.found` (`found`: found.json as `wb studio` wrote it,
   `age`); `studio.learned` (`learned`: `notes`, newest first) and, with any, `studio.drop` (an action, a `Drop`
   choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting); `studio.choose` (`choose`: the
   lines, `ts`, `stale` when the page changed after them); `studio.asks` (info: `asks`, `studio.asks_block`'s, `intro`,
   `precedence`, `who`). `found`, `learned` and `choose` run nothing (`STUDIO_READ_ONLY`). A file that can't be read is
-  one `studio-why` note.
+  one `studio-why` note. `<Who>` (and `setup-kept`'s) is the page's driver, `_driver_key`: `chat.driver_state`'s (the
+  live listener, else the thread's newest driver), and with none known the OpenCode path's OpenCode, else Claude; the
+  plugin's install alone had the asks say OpenCode beside cards saying Claude (the PR B review, 2026-12-02).
 - *workflows* (#1278's S12): `workflows` → `wb workflows on|off`; `deep-side` → `wb workflows side
   roles|gpu|api` (`DEEP_SIDES`, #1627); `follow-<name>` per deep workflow's role (#1652, `settings._follow_rows`,
   from wb route --json's `workflow`), "<Label>'s model": **Follows \<role\>** or **Its own model** → `wb route <name>
@@ -8483,9 +8488,10 @@ alone, and a generic renderer: a new setting touches only Python.
   state line*): the view shown reads its rows again with no reload (a draft being typed kept, as any
   redraw keeps it), and any view toasts `<label> set to <value> by <who>` (the value by its choice label;
   How you work's by its line counts, `Claude changed How you work (+3 −1 lines).`, `How you work changed by <who>
-  (…)`, and in Recent changes `How you work: edited, +3 −1 lines`, never the text), unless it is this page's
+  (…)`, and in Recent changes `How you work: edited, +3 −1 lines`, `written` for a first one, whose `from` is
+  `not written`, never the text), unless it is this page's
   own write (`by: "web"` while a POST waits or within 5 s of one, or the Studio view's, which says so with a
-  `wb-settings-wrote` window event while its POST waits). The first state only sets the
+  `wb-settings-wrote` event on `document` while its POST waits). The first state only sets the
   mark. Last writer wins: no lock.
 - **Groups** are `.card`s (`.set-card[data-group]`, an `h3` each) in a `.cards` box (from 1100 px two CSS
   columns, `columns: 2`, each card `break-inside: avoid`, the device cards' too: a grid row as tall as its
@@ -8586,11 +8592,12 @@ the `studio` rows (*The admin table*, the studio rows), drawn by `studio.ts` and
 look or a note changes no setting, so moves no rev), on the window's `focus`, and when the state's
 `settings` stamp moves; a failed read keeps the last rows, or says `Studio couldn't load: <why>` with
 Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), each dispatching
-`wb-settings-wrote` (true while it waits) so Settings doesn't toast it as another's change.
+`wb-settings-wrote` on `document` (true while it waits) so Settings doesn't toast it as another's change.
 
 - **The page**: the `h1` "Studio", `intro`, then what always asks (`aside.sd-asks`: `asks.head`, its items,
   `asks.never`), the cards, and `precedence` under them. The driver is named as the state's `driver.who`
-  names it, else the asks row's `who`.
+  names it, else (no one driver: `Claude or OpenCode`) the asks row's `who`; the rows' own sentences (the asks,
+  the limit's `says`) come from the same fact (`settings._driver_key`), and a new `driver.who` reads them again.
 - **Cards** (`details.card.set-fold.sd-card[data-card]`, each `<summary>` its name and one line of its
   state): *How <who> will choose* (`choose`: hidden with no lines; `Written by <who> in the terminal · <age>`,
   `· before your last change to How you work` when `stale`; each line with its source dim; Ask "Change how it
@@ -8611,7 +8618,8 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   the title and Save in a 44 px bar, the box filling what the keyboard leaves, `Draft kept on this phone`
   under it; the tab bar hidden, `body.sd-sheet-on`; closed on hide and past 600 px). A Save posts `{text,
   base}`, `base` the version the edit began from. Every keystroke keeps the draft in localStorage
-  `wb-studio-draft` (`{text, base, baseText, ts}`), forgotten on a Save or Cancel; a draft found at load is
+  `wb-studio-draft` (`{text, base, baseText, ts}`), forgotten on a Save or Cancel (what was typed while a Save
+  was out stays a draft over the version it saved, and the sheet stays open); a draft found at load is
   offered once (`Unsaved draft from <when>`: Keep editing, Throw it away). `Changed by <who> · <age>` from
   the row's `edited`. The limit is a number row (`$` … `a request`, Off).
 - **A clash** (409 with `clash`): the draft is kept, and the card (or the sheet) says `<who> changed How you work
@@ -8622,7 +8630,7 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
 - **Ask** links fill the Chat box with a request the user sends (`WB.ask`; `ASK`): none asks for a
   change but the merge, which still shows the result before saving.
 
-`tests/e2e_studio.mts` checks it once per device: the layout, a Save, and a clash (*The tests*).
+`tests/e2e_studio.mts` checks it once per device: the layout, a Save, typing kept while a Save is out, and a clash (*The tests*).
 
 ## Stopping everything
 
@@ -11972,8 +11980,9 @@ wb's refusal passed back, turning probe on without `probe` returning the note th
 group read-only (#1295); `StudioRows`, the studio rows: their fields and `wb settings` lines (never the page's text),
 a page Save through `wb studio page` logged by the web with its line counts and its temp file gone, a Save over a newer
 page refused with the page as it is now and nothing logged, then written from the new base, the limit and a note's Drop
-by their `wb studio` calls (the Drop unlogged), the read-only rows and a malformed page value running nothing, and
-`kept_words`; and `ClaudeSets`,
+by their `wb studio` calls (the Drop unlogged), the read-only rows and a malformed page value running nothing, a
+thousands comma in the limit refused (never $1), the driver named as the page names it (never only by the installed
+plugin), and `kept_words`; and `ClaudeSets`,
 #1287's `wb settings`: every row listed with its choices, `wb settings set coding ask` applied and recorded `by: "claude"`,
 `role-significant api` under `CLAUDECODE` exiting 3 until the dialog's approval from its dry run, then written `by:
 "dialog"`, a row `wb route` doesn't gate dry-running to no dialog, probe's `help` printed, exit 2 for an unknown key or
@@ -12186,8 +12195,10 @@ on a phone and the rail on the desktop (and with an iPhone's sideways insets, ap
 `env()`, each tab 44 px or wider, #1413), the hash and Back, the Chat tab's badge, the bar hidden with the keyboard
 (a visual viewport made short by hand; on the Pixel the whole page too, #1414), the cards' styles kept out of the chat (the intro's `<code>`), `window.WB`, and the gear's old checks from Settings and Stats (`goTo`);
 then each view's own, `e2e_stats.mts`, `e2e_settings.mts` and `e2e_studio.mts` (`check(page, ctx)`, `E2eCtx`, once
-per device; Studio's: the cards' places, a Save of How you work through the server, a clash made with `wb studio page`
-under `CLAUDECODE` and won with Save yours over it, and Settings' pointer; the home's `WB_STUDIO` its own).
+per device; Studio's: the cards' places, a Save of How you work through the server, what is typed while a Save's
+answer is held back (the page's own `fetch` wrapped: a route sees no service worker's request) kept as a draft and
+saved next, a clash made with `wb studio page` under `CLAUDECODE` and won with Save yours over it, and Settings' pointer
+and Recent changes' `off → $N a request` for the paid limit's first set; the home's `WB_STUDIO` its own).
 The four are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
 their types stripped; `tests/tsconfig.json` checks them strict, against `@types/node`, lib dom (the code
 `page.evaluate` runs) and `tests/e2e_page.d.ts` (what a check leaves on the page's `window` and `document`,

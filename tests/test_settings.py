@@ -407,6 +407,13 @@ class Settings(Rows):
         # short, and saying the driver itself still has them (the UX panel's spec, 2026-12-02: Studio lists them)
         self.assertRegex(by["setup-kept"]["text"],
                          r"^Kept from agents: 1 skill\. (Claude|OpenCode) itself can still use them: see Studio\.$")
+        # the driver Studio names, never only the installed plugin's (the PR B review, 2026-12-02)
+        from workbench import chat
+        for listening, who in (("claude-code", "Claude"), ("opencode", "OpenCode")):
+            with self.subTest(listening=listening), mock.patch.object(settings, "_opencode_path", return_value=True), \
+                    mock.patch.object(chat, "driver_state", return_value={"driver": listening}):
+                kept = {r["key"]: r for r in settings.setup_rows()}["setup-kept"]["text"]
+                self.assertIn(f". {who} itself can still use them", kept)
         self.assertRegex(by["setup-size"]["text"], r"^About \d+\.\dK tokens, with OpenCode's own")
         self.assertNotIn("setup-plugins", by)  # none: no row
         with self.assertRaises(ValueError):
@@ -1033,7 +1040,7 @@ class StudioRows(Rows):
         self.assertEqual(self.studio.page()[0], "I make sprites.\nAnd music.\n")
         [row] = self.changes()
         self.assertEqual({k: row[k] for k in ("key", "from", "to", "by")},
-                         {"key": "studio.page", "from": None, "to": "2 lines", "by": "web"})
+                         {"key": "studio.page", "from": "not written", "to": "2 lines", "by": "web"})
         self.assertEqual(row["said"], "How you work saved: +2 −0 lines")
         self.assertEqual(settings.changes()[0]["said"], "How you work saved: +2 −0 lines")   # Recent changes' counts
         self.assertEqual(chat.settings_rev()["said"], "How you work saved: +2 −0 lines")    # an open page's toast
@@ -1066,6 +1073,8 @@ class StudioRows(Rows):
         limit = self.by()[settings.STUDIO_LIMIT]
         self.assertEqual(settings._argv(limit, "2"), ["studio", "limit", "2"])
         self.assertEqual(settings._argv(limit, None), ["studio", "limit", "off"])
+        self.assertEqual(settings._argv(limit, 2.5), ["studio", "limit", "2.5"])
+        self.assertEqual(settings._argv(limit, "99999.99"), ["studio", "limit", "99999.99"])
         self.assertEqual(settings.key_for(settings._argv(limit, "2")), (settings.STUDIO_LIMIT, "2"))
         self.assertTrue(settings.apply(settings.STUDIO_LIMIT, "2.5")["ok"])
         self.assertEqual(self.studio.limit(), 2.5)
@@ -1091,6 +1100,40 @@ class StudioRows(Rows):
             with self.subTest(bad=bad[:40]), self.assertRaises(ValueError):
                 settings._argv(page, bad)
         self.assertEqual(list(self.studio.state_dir().glob("page-*")) if self.studio.state_dir().exists() else [], [])
+
+    def test_a_thousands_comma_in_the_limit_is_refused_as_wb_studio_limit_refuses_it_never_read_as_1(self):
+        # the PR B review (2026-12-02): the number rows' decimal comma made "1,000" $1 from the web
+        limit = self.by()[settings.STUDIO_LIMIT]
+        for bad in ("1,000", "12,345", True, "0.001"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                settings._argv(limit, bad)
+        self.assertEqual(settings._argv(limit, "0,50"), ["studio", "limit", "0.5"])  # a decimal comma still is one
+        with self.assertRaises(ValueError):
+            settings.apply(settings.STUDIO_LIMIT, "1,000")
+        self.assertIsNone(self.studio.limit())                           # nothing set
+        self.assertEqual(self.changes(), [])
+
+    def test_the_studio_rows_name_the_driver_the_page_names_never_only_the_installed_plugin(self):
+        # the PR B review (2026-12-02): with the OpenCode plugin installed and Claude Code
+        # listening, the asks and the limit said OpenCode while the page's cards said Claude
+        from workbench import chat
+        self.studio.set_limit(2.0)
+        for listening, who in (("claude-code", "Claude"), ("opencode", "OpenCode")):
+            state = {"driver": listening, "who": who, "state": "idle"}
+            with self.subTest(listening=listening), mock.patch.object(settings, "_opencode_path", return_value=True), \
+                    mock.patch.object(chat, "driver_state", return_value=state):
+                by = self.by()
+                self.assertEqual(by[settings.STUDIO_LIMIT]["says"],
+                                 f"{who} pays without asking up to $2 a request, on a service you named.")
+                self.assertEqual((by[settings.STUDIO_FOUND]["label"], by[settings.STUDIO_ASKS]["who"]),
+                                 (f"What {who} can use", who))
+                self.assertTrue(by[settings.STUDIO_ASKS]["asks"]["head"].startswith(who + " "))
+        # no driver known (nothing listening, none in the thread): the install's guess, the page's too
+        for plugin, who in ((True, "OpenCode"), (False, "Claude")):
+            state = {"driver": "any", "who": "Claude or OpenCode", "state": "off"}
+            with self.subTest(plugin=plugin), mock.patch.object(settings, "_opencode_path", return_value=plugin), \
+                    mock.patch.object(chat, "driver_state", return_value=state):
+                self.assertEqual(self.by()[settings.STUDIO_ASKS]["who"], who)
 
     def test_kept_from_agents_counts_the_skills_and_names_the_first_servers(self):
         kept = ["19 skills kept out by name (Claude's, ~/.agents and workbench's own)",

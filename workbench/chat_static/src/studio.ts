@@ -167,8 +167,12 @@
     const r = await write(PAGE, JSON.stringify({ text, base }))
     saving = false
     if (r.ok) {
+      // what was typed while the save was out stays a draft on the saved version: forget() and the
+      // fill put the saved text back over it (the PR B review, 2026-12-02)
+      const later = draft && draft.text !== text && draft.text !== pageText() ? draft.text : null
       forget()
-      closeSheet()
+      if (later === null) closeSheet()
+      else { draft = { text: later, base: version(), baseText: pageText(), ts: Date.now() }; store.set(DRAFT_KEY, draft) }
       WB.toast('How you work saved.')
     } else if (r.body.clash && typeof r.body.clash.version === 'string') {
       // changed since this draft's base: the switch between yours and the page as it is now, inline
@@ -712,7 +716,9 @@
     const ts = s.settings ? s.settings.ts : 0
     const moved = rev !== null && ts !== rev
     rev = ts
-    if (shown && moved) load()            // a change made anywhere: How you work or the limit moved
+    // a change made anywhere (How you work or the limit moved), or another driver: the rows' own
+    // sentences (the asks, the limit's) name the driver too, so they are read again with it
+    if (shown && (moved || (w !== was && rows))) load()
     else if (w !== was && rows) update()
   })
   WB.view('studio', {

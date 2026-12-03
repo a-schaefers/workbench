@@ -851,7 +851,7 @@ def _build() -> dict:
     # pictures, sound and video have a view of their own (Studio), whose rows these are; Agents and
     # roles points there, the page's link (`view`) opening it (the UX panel's spec, 2026-12-02)
     out.append({**_info(STUDIO_POINTER, "shared", "Studio", STUDIO_POINTER_TEXT), "view": "studio"})
-    out += studio_rows("opencode" if who == "OpenCode" else "claude-code")
+    out += studio_rows()
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
@@ -878,7 +878,8 @@ def setup_rows() -> list[dict]:
                  if got else f"{label}: {tail.removeprefix('and ')}.")
            for key, label, got, tail in lines if got or key in ("setup-instructions", "setup-skills")]
     if said["kept"]:
-        who = "OpenCode" if _opencode_path() else "Claude"
+        from . import story
+        who = story.DRIVERS[_driver_key()]["who"]  # Studio's driver: the line points there
         out.append(_info("setup-kept", "setup", "Kept from agents",
                          f"Kept from agents: {kept_words(said['kept'])}. {who} itself can still use them: see Studio."))
     out.append({**_info("setup-size", "setup", "Size", f"About {said['tokens'] / 1000:.1f}K tokens, with "
@@ -914,9 +915,17 @@ STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write
 
 
 def _driver_key() -> str:
-    """story.DRIVERS' name for the driver the rows name (`who` in _build): the OpenCode path's
-    OpenCode, else Claude Code."""
-    return "opencode" if _opencode_path() else "claude-code"
+    """story.DRIVERS' name for the driver the studio rows name: the page's own (chat.driver_state:
+    the live listener, else the thread's newest driver), and only when that is no one in
+    particular the OpenCode path's OpenCode, else Claude Code, the name studio.ts falls back to
+    (the asks row's `who`). The install alone named OpenCode in the asks and the limit while the
+    page's cards said Claude, with both drivers here and Claude Code listening (the PR B review,
+    2026-12-02)."""
+    try:
+        got = chat.driver_state()["driver"]
+    except (OSError, ValueError, KeyError, TypeError):
+        got = "any"
+    return got if got != "any" else "opencode" if _opencode_path() else "claude-code"
 
 
 def _newest_change(key: str) -> dict | None:
@@ -1086,10 +1095,17 @@ def _argv(row: dict, value) -> list[str]:
                 or routes.used_for_why(name, got.get("about")):
             raise ValueError(why)
         return ["route", "add", name, "--label", got["label"].strip(), "--used-for", got["about"].strip()]
+    if kind == "number" and key == STUDIO_LIMIT:
+        # wb studio limit's own rule: _number_value read "1,000" as a decimal comma, $1, past
+        # parse_limit's thousands-comma refusal (the PR B review, 2026-12-02)
+        from . import studio
+        if isinstance(value, bool) or not (value is None or isinstance(value, (str, int, float))):
+            raise ValueError("dollars (2, 0.50), or off")
+        v = None if value is None else studio.parse_limit(str(value))
+        return ["studio", "limit", "off" if v is None else f"{v:.2f}".rstrip("0").rstrip(".")]
     if kind == "number":
         v = _number_value(value)
-        amount = "off" if v is None else f"{v:g}"
-        return ["studio", "limit", amount] if key == STUDIO_LIMIT else ["route", "cap", amount]
+        return ["route", "cap", "off" if v is None else f"{v:g}"]
     if isinstance(value, int) and not isinstance(value, bool):
         value = str(value)  # a choice posted as a number
     if not isinstance(value, str) or not value.strip():
