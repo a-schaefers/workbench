@@ -31722,6 +31722,7 @@ class WebChat(Base):
         for path, kind in (("/", "text/html"), ("/app.js", "text/javascript"), ("/app.css", "text/css"),
                            ("/stats.js", "text/javascript"), ("/stats.css", "text/css"),
                            ("/settings.js", "text/javascript"), ("/settings.css", "text/css"),
+                           ("/studio.js", "text/javascript"), ("/studio.css", "text/css"),
                            ("/icon.svg", "image/svg+xml"), ("/manifest.webmanifest", "application/manifest+json")):
             import http.client
             c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

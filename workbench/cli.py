@@ -4228,7 +4228,7 @@ def cmd_splash(a):
 # through the same writer the web app uses (the owner, 2026-11-24: "claude is an interactive
 # assistant to the web panel, in case a user gets confused about the options"; "We trust Claude")
 SETTINGS_GROUPS = {**routes.LABELS, "shared": "Shared", "web": "Web app", "gpu": "GPU", "api": "API", "terminal": "Terminal",
-                   "experimental": "Experimental"}
+                   "experimental": "Experimental", "studio": "Studio"}
 SETTINGS_SET = "wb settings set <key> <value> changes one, on the user's clear ask and yes"
 
 
@@ -4259,8 +4259,31 @@ def settings_lines(rows: list[dict]) -> list[str]:
             continue
         if kind == "number":
             v = r["value"]
-            now = "off" if v is None else routes.money(v) if r.get("unit") == "usd" else f"{v:g} per kWh"
+            now = "off" if v is None else routes.money(v) if r.get("unit") == "usd" else \
+                f"{routes.money(v)} a request" if r.get("unit") == settings.STUDIO_UNIT else f"{v:g} per kWh"
             out.append(f"  {r['key']}: {r['label']}: {now}. {r['says']} Takes a number, or off.")
+            continue
+        # the studio's (the Studio view's rows): what each says in words, never the page's text or
+        # the whole look, which `wb studio` prints
+        if kind == "page":
+            now = f"{r['lines']} lines, version {r['version']}" if r.get("version") else "not written"
+            out.append(f"  {r['key']}: {r['label']}: {now} (wb studio page prints it; --set-file F --base V "
+                       "writes it, on the user's ask)")
+            continue
+        if kind == "found":
+            doc = r.get("found") or {}
+            c = doc.get("counts") or {}
+            now = (f"{c.get('apps', 0)} apps · {c.get('connected', 0)} connected · {c.get('commands', 0)} commands, "
+                   f"found by {doc.get('who') or '?'} {ago(doc['ts'])} ago" if isinstance(doc.get("ts"), (int, float))
+                   else "not looked yet")
+            out.append(f"  {r['key']} (read-only): {r['label']}: {now} (wb studio looks again)")
+            continue
+        if kind == "learned":
+            out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('notes') or [])} (wb studio learned)")
+            continue
+        if kind == "choose":
+            out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('choose') or [])} lines"
+                       + (", before the last change to How you work" if r.get("stale") else ""))
             continue
         choices = r.get("choices") or []
         if kind == "action":

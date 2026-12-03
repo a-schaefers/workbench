@@ -117,6 +117,28 @@ class ChatAdmin(Base):
         self.assertEqual(self.call("/api/settings", {"key": "coding", "value": True}, token=self.user)[0], 400)
         self.assertEqual(len(store.read_jsonl(chat.changes_path())[0]), 1)
 
+    def test_the_studio_views_get_has_its_rows_alone_and_a_clashing_save_is_409_with_the_page_now(self):
+        # the Studio view reads and writes its own group (the UX panel's spec, 2026-12-02): no full
+        # table built for it, and a Save over a page Claude changed meanwhile keeps both texts
+        from workbench import studio
+        code, got = self.call("/api/settings?group=studio", token=self.user)
+        self.assertEqual(code, 200, got)
+        self.assertEqual({r["group"] for r in got["rows"]}, {"studio"})
+        self.assertEqual(self.row(got["rows"], "studio.page")["version"], "")
+        self.assertEqual(self.call("/api/settings?group=coding", token=self.user)[0], 400)
+        studio.studio_dir().mkdir(parents=True, exist_ok=True)
+        studio.write_page("Claude's.\n", "")
+        code, r = self.call("/api/settings", {"key": "studio.page", "value": json.dumps({"text": "Mine.\n", "base": ""})},
+                            token=self.user)
+        self.assertEqual(code, 409, r)
+        self.assertEqual((r["clash"]["text"], r["clash"]["version"]), ("Claude's.\n", studio.page()[1]))
+        code, r = self.call("/api/settings", {"key": "studio.page",
+                                              "value": json.dumps({"text": "Mine.\n", "base": studio.page()[1]})},
+                            token=self.user)
+        self.assertEqual(code, 200, r)
+        self.assertEqual(self.row(r["rows"], "studio.page")["value"], "Mine.\n")
+        self.assertEqual(studio.page()[0], "Mine.\n")
+
     def test_a_change_made_at_the_terminal_shows_on_the_next_read_not_the_cached_rows_1392(self):
         # #1392: Settings beside the terminal drew the rows cached before `wb coding ask` ran there,
         # and a click to put the shown value back sent nothing

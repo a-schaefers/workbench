@@ -19,7 +19,10 @@
   const SEG_MAX = 4                     // a segmented control up to this many choices, a <select> past it
   const OTHER = '\u0000other'           // the select's "Other model…" (never a model id: a NUL)
   const FILTER_AT = 12                  // a select of more choices gets a filter box above it (#1617)
-  const UNITS: Record<string, string[]> = { usd: ['$', '/day'] }
+  const UNITS: Record<string, string[]> = { usd: ['$', '/day'], 'usd-request': ['$', 'a request'] }
+  // groups another view draws: Studio's rows (studio.ts), one table and one write path with these
+  const ELSEWHERE = new Set(['studio'])
+  const PAGE_KEY = 'studio.page'        // How you work: its change said in line counts, never the text
   // the pane's toast, when a choice needs the driver's help: named as the state names it (#1355:
   // OpenCode's user read that Claude would offer), else the story's `any`
   let who = STORY_DRIVERS['any']!.who  // the story's `any`: both named, never "your driver" (#1339)
@@ -49,6 +52,8 @@
   let drawing = false                   // a redraw takes the focused input away: its blur sends nothing
   let changes: SettingChange[] = []     // the newest changes, newest first (GET /api/settings's `changes`)
   let lastWrite = 0                     // when this page's last write was answered (ms): its own change isn't news
+  let elsewhere = false                 // another view's write (Studio's) waits: its change isn't news either
+  document.addEventListener('wb-settings-wrote', e => { elsewhere = !!(e as CustomEvent).detail; lastWrite = Date.now() })
   // an action's answer to draw under its row (a run's Summary: its report, #1278's S12), by key;
   // agent-written results among it, so text alone, never markup
   const details = new Map<string, string>()
@@ -131,6 +136,7 @@
   const valueLabel = (row: SettingRow | undefined, v: unknown) => {
     if (v == null || v === '' || v === 'off' && row && row.kind === 'number') return 'off'
     if (row && row.kind === 'number' && row.unit === 'usd') return `$${v}/day`
+    if (row && row.kind === 'number' && row.unit === 'usd-request') return `$${v} a request`
     const c = row && Array.isArray(row.choices) && row.choices.find(x => x.value === v)
     return c ? plainLabel(c.label) : String(v)
   }
@@ -144,8 +150,11 @@
   }
   // a change in Recent changes: its values as its row's choices name them, not the raw values
   // (the web app's review, 2026-11-26), the raw value for a row not drawn
+  // How you work's edit by its counts (`said`, "How you work saved: +3 −1 lines"), never its text
+  const pageCounts = (said?: string) => (/[+]\d+ [−-]\d+ lines?/.exec(said || '') || [''])[0]
   const changeWords = (c: SettingChange) => {
     const row = rows ? rows.find(x => x.key === c.key) : undefined
+    if (c.key === PAGE_KEY) { const n = pageCounts(c.said); return `${c.label || 'How you work'}: ${c.from == null ? 'written' : 'edited'}${n ? `, ${n}` : ''}` }
     // an action pressed (Optimize) has no value it changed from: 'Optimize: started'
     if (c.from === null || c.from === undefined) return `${c.label || c.key}: started`
     return `${c.label || c.key}: ${valueLabel(row, c.from)} → ${valueLabel(row, c.to)}`
@@ -439,7 +448,16 @@
     box.dataset.key = row.key
     box.dataset.kind = row.kind
     const ask = (line: string) => { const a = askLink(row, title, line); if (a) box.append(a); return box }
-    if (row.kind === 'info') { box.append(para('small set-info', row.text || row.label)); return ask(row.text || row.label) }
+    if (row.kind === 'info') {
+      box.append(para('small set-info', row.text || row.label))
+      if (row.view) {                    // a pointer to another view (Agents and roles' "see Studio")
+        const go = el('button', 'set-ask', `Open ${row.label}`)
+        go.type = 'button'
+        go.addEventListener('click', () => { location.hash = row.view! })
+        box.append(go)
+      }
+      return ask(row.text || row.label)
+    }
     // a line in its place, the group's other rows drawn too: with the routes unreadable the shared
     // group's note sits beside Claude coding and the rest, still the owner's to change (#1286's review)
     if (row.kind === 'note') { box.append(para('small set-note', row.text || row.label)); return ask(row.text || row.label) }
@@ -511,7 +529,7 @@
       }
     } else {
       const known = GROUPS.map(g => g[0]), all = rows
-      const extra = [...new Set(all.map(r => r.group))].filter(g => !known.includes(g))
+      const extra = [...new Set(all.map(r => r.group))].filter(g => !known.includes(g) && !ELSEWHERE.has(g))
       // a role of the user's own (#1625): its card after the built-ins', titled by its label
       const titled = (g: string) => all.find(r => r.group === g && r.card)?.card
       const own = extra.filter(g => titled(g)).map(g => [g, titled(g) as string])
@@ -585,10 +603,14 @@
     if (ts === rev) return
     rev = ts
     if (showing) load()
-    const mine = r && r.by === 'web' && (busy || Date.now() - lastWrite < 5000)
+    const mine = r && r.by === 'web' && (busy || elsewhere || Date.now() - lastWrite < 5000)
     if (r && !mine) {
       const row = rows ? rows.find(x => x.key === r.key) : undefined
-      WB.toast(row && row.kind === 'action' ? `${row.label}: ${valueLabel(row, r.to)}, by ${byWord(r.by)}`
+      const n = pageCounts(r.said), counts = n ? ` (${n})` : ''
+      // How you work by its line counts: "Claude changed How you work (+3 −1 lines)." (the UX panel's spec)
+      WB.toast(r.key === PAGE_KEY ? (BY[r.by] && r.by !== 'web' && r.by !== 'terminal'
+        ? `${BY[r.by]} changed ${r.label || 'How you work'}${counts}.` : `${r.label || 'How you work'} changed by ${byWord(r.by)}${counts}.`)
+        : row && row.kind === 'action' ? `${row.label}: ${valueLabel(row, r.to)}, by ${byWord(r.by)}`
         : `${r.label || r.key} set to ${valueLabel(row, r.to)} by ${byWord(r.by)}`)
     }
   })

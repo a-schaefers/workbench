@@ -153,7 +153,7 @@ export type DriverState = {
   line: string; next: string; grant?: { line: string; command: string }
 }
 /** chat/settings-rev.json (settings.record, #1355): the newest Settings change */
-export type SettingsRev = { ts: number; key: string; label: string; to?: unknown; by: string }
+export type SettingsRev = { ts: number; key: string; label: string; to?: unknown; by: string; said?: string }
 export type ChatState = {
   messages: ChatMsg[]; push: { key?: string; test?: number }; listener: Listener | null; spend?: Spend | null
   expire?: number; uploads?: Limits | null; tasks?: OpenTask[]; runs?: OpenRun[]; dictate?: boolean
@@ -198,6 +198,16 @@ export type SettingRow = {
   key: string; group: string; kind: string; label: string; value?: string | number | null; text?: string
   says?: string; choices?: SettingChoice[]; other?: boolean; unit?: string; more?: boolean; hidden?: boolean; fixed?: boolean
   ask?: boolean | string; help?: string
+  /** an `info` row that points at another of the web app's views (`studio`): the page links there */
+  view?: string
+  /** the `studio` group's (settings.studio_rows, the Studio view): `page` How you work (`value` its text,
+   * `version` sha256[:12] or "" for not written, `lines`, `max` bytes, `ts` the file's mtime, `edited` its newest
+   * logged change); `found` (`found` found.json or null, `age` seconds); `learned` (`notes`, newest first);
+   * `choose` (`choose` its lines, `ts`, `stale`: the page changed after they were written); `studio.asks` (`asks`,
+   * `intro`, `precedence`, `who`: story.py's words with the live limit) */
+  version?: string; lines?: number; choose?: string[]; max?: number; ts?: number | null; edited?: { ts: number; by: string } | null
+  found?: StudioFound | null; age?: number | null; notes?: StudioNote[]; stale?: boolean
+  asks?: { head: string; items: string[]; never: string }; intro?: string; precedence?: string; who?: string
   /** a role of the user's own's row (#1625): its card's title, the role's label */
   card?: string
   /** kind `form` (Add a role, #1625; a role's Used for and skill upload, #1652): its fields, posted together as one JSON string */
@@ -207,8 +217,19 @@ export type SettingRow = {
   /** its newest change within a week (settings.changed, #1355): when, and who (web, claude, opencode, terminal, agent) */
   changed?: { ts: number; by: string }
 }
-/** one of settings.changes() (GET /api/settings's `changes`, newest first) */
-export type SettingChange = { ts: number; key: string; label: string; from?: unknown; to?: unknown; by: string }
+/** one of settings.changes() (GET /api/settings's `changes`, newest first); `said` How you work's alone
+ * ("How you work saved: +3 −1 lines") */
+export type SettingChange = { ts: number; key: string; label: string; from?: unknown; to?: unknown; by: string; said?: string }
+/** $WB_HOME/studio/found.json (studio.discover): what the driver can use, as `wb studio` found it in its own shell */
+export type StudioItem = { name: string; group: 'pictures' | '3d' | 'sound' | 'video' | 'other'
+  how: ('connected' | 'command' | 'howto' | 'generator' | 'app')[]; online?: boolean; paid?: boolean; files_to?: string
+  only_in?: string; missing?: boolean; new?: boolean }
+export type StudioFound = { v: 1; ts: number; who: string; where: string; cwd: string; sees_images: boolean | null
+  counts: { apps: number; connected: number; commands: number; generators: number; howtos: number }
+  items: StudioItem[]; howtos_other: number; recipes: { path: string; seen: number }[]
+  choose: string[]; choose_ts: number | null }
+/** one of $WB_HOME/studio/notes.json's notes (studio.learn) */
+export type StudioNote = { id: string; ts: number; text: string }
 /** `wb settings offers --json` (settings.offers): the web's changes due a word, with help (offers)
  * or without (notes) */
 export type SettingsOffers = {

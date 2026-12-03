@@ -484,16 +484,16 @@ sent for it (to every device, or with `endpoint` to that one) → `{}`.
 ### `GET /api/settings` (user only)
 The web app's Settings: `{"rows": [...], "changes": [...], "ts": <seconds>}`. Each row is `{key, group, label, kind,
 …}`: `group` one of `significant`, `trivial`, `writing` (a card per role, #1553), a role of the user's own by its
-name (its card after those, titled by its role row's `card`, #1625), `shared`, `gpu`, `api`, `setup`,
-`workflows`, `terminal`, `experimental` (in that order); `more: true`, a row shown under its card's More (a role's model
+name (its card after those, titled by its role row's `card`, #1625), `shared`, `gpu`, `api`, `setup`, `studio`
+(the Studio view's, below), `workflows`, `terminal`, `experimental` (in that order); `more: true`, a row shown under its card's More (a role's model
 for the side it isn't on, and thinking); `hidden: true`, a row the page doesn't show while it can do nothing; `fixed: true`, a
 choice shown as its `says` alone; `ask`, a row with a problem or a request the page offers to hand to the driver
 (true, or a string: the request); `brief`, what a folded card's summary says of it; `kind` one
 of `choice` (`value`, `choices: [{value, label, says, needs?, group?}]` (`needs`: the row whose value that choice needs
 first, a role's API its `api-<role>`; `group`: an API model's provider, or `In use` for the role's own and the
 others' in use, the page's `<optgroup>`s: an API row lists every catalog model, #1617), `says`, `other`: any id is taken),
-`number` (`value`: a number or null for off, `unit`: `usd`, `says`), `info`
-(`text`), `action` (`text`, `choices` as buttons), `form` (`add-role`, #1625: `text`, `fields: [{name, label,
+`number` (`value`: a number or null for off, `unit`: `usd` a day, or `usd-request`, the paid limit's dollars a
+request, `says`), `info` (`text`; `view`, a view it points to: `studio-pointer`'s `studio`), `action` (`text`, `choices` as buttons), `form` (`add-role`, #1625: `text`, `fields: [{name, label,
 kind: text|select, pattern?, max?, hint?, optional?, choices?}]`, `choices` its one button; its value is the fields
 as one JSON string, `{name, label, like, about?}`) or `note` (`text`, standing where its group's
 rows would be). A row may carry `help` (*POST /api/settings*), and `changed: {ts, by}`, its newest
@@ -504,6 +504,16 @@ shows (#1392). The `workflows` group holds deepmode (`workflows`), which side th
 or `own`, #1652; once `own`, the role has a card of its own, `role-<name>`), a `run-<run>` action per run not
 closed (its `text` the run's flow, phase, stage counts and spend; its choices `stop`, while it runs, and
 `summary`) and the flows there are (`flows`, info).
+
+`GET /api/settings?group=studio` is the Studio view's rows alone, read in-process (any other `group` is 400):
+`studio.page` (`kind: page`: `value` How you work's text, `version` (sha256 of its bytes, 12 hex; `""` for no page),
+`lines`, `max` (8,000 bytes), `ts` (the file's mtime), `edited: {ts, by}|null` (its newest recorded change));
+`studio.limit` (`number`, `unit: usd-request`, null for Off: ask before any paid call); `studio.found` (`kind:
+found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds); `studio.learned` (`kind:
+learned`: `notes: [{id, ts, text}]`, newest first) and, with any, `studio.drop` (an action, a `Drop` choice per
+note, its value the note's id); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
+`ts`; `stale`: the page changed after them); `studio.asks` (info: `asks: {head, items, never}`, what always asks
+with the live limit, `intro`, `precedence`, `who`). `found`, `learned` and `choose` take no value.
 
 ### `POST /api/settings` (user only)
 `{key, value}` (`value`: a string, a number, or null for a number row's off), JSON only (else 415
@@ -520,6 +530,13 @@ closed (its `text` the run's flow, phase, stage counts and spend; its choices `s
   a value neither string, number nor null; nothing runs for any).
 - 409 `{"ok": false, "error": <wb's line>, "page"?: <the refusal in the page's words>, "rows": [...]}` when wb
   refused (`page`: by the row's label, with no `wb:` and no command, where the server has the words).
+
+How you work's value is one JSON string, `{"text": <the page>, "base": <the version it was edited from>}`
+(`wb studio page --set-file … --base …`; an empty text empties the page). A Save from a base that is no longer
+the page's version is refused, nothing written: 409 with `"clash": {"text", "version", "edited"}`, the page as it
+is now; saving over it is the same POST with that `version` as the base. A `studio.` key's `rows` are the studio
+rows alone. Its recorded change says line counts (`from`/`to` `"6 lines"`, `said` `How you work saved: +3 −1
+lines`), never the text, and the state's `settings` carries that `said`.
 
 A change that went through is recorded (`settings-changes.jsonl` in the state directory: `{ts,
 key, label, from, to, said, help?, by: "web"}`), so the driver in the terminal hears of it; a

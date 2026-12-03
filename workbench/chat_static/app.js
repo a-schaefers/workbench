@@ -128,7 +128,7 @@
     const nodes = new Map(); // key → row element
     const flows = new Map(); // message id → {text, shown, el}
     let unread = 0;
-    let curView = null; // the view shown (#1284): 'chat', 'stats' or 'settings'
+    let curView = null; // the view shown (#1284): 'chat', 'stats', 'studio' or 'settings'
     const now = () => Date.now() / 1000 + skew;
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     // ---- sticky follow (stays at the newest line unless the reader scrolls up) ----
@@ -1441,7 +1441,13 @@
     // As merecatholicity.com's DM composer does it (2026-11-19, the owner: the swipe didn't put the
     // keyboard away, a tap outside didn't either, and once the composer stayed halfway up the app).
     const vv = window.visualViewport;
-    const typing = () => document.activeElement === input;
+    // Typing in any text field, the composer's or a view's (a Settings box, Studio's How you work): the
+    // keyboard up hid the nav only for the composer, so a Settings field's caret sat under the keyboard
+    // behind the tab bar (the UX panel's spec, 2026-12-02: "Used for" too)
+    const TEXT_INPUTS = new Set(['text', 'search', 'number', 'email', 'url', 'tel', 'password', '']);
+    const isTextField = (e) => !!e && (e === input || e.tagName === 'TEXTAREA'
+        || e.tagName === 'INPUT' && TEXT_INPUTS.has(e.type)) && !!e.closest('.view, .sd-sheet');
+    const typing = () => isTextField(document.activeElement);
     let kbOpen = false;
     // The page's height with no keyboard: the tallest seen at this width. Android's Chrome, under the
     // page's interactive-widget=resizes-content, shrinks innerHeight with the keyboard as well as the
@@ -1484,18 +1490,23 @@
         vv.addEventListener('resize', fit);
         vv.addEventListener('scroll', fit);
         addEventListener('scroll', fit, { passive: true });
-        input.addEventListener('focus', settle);
-        input.addEventListener('blur', settle);
+        document.addEventListener('focusin', e => { if (isTextField(e.target))
+            settle(); });
+        document.addEventListener('focusout', e => { if (isTextField(e.target))
+            settle(); });
         addEventListener('orientationchange', settle);
     }
     // with the keyboard up: a downward swipe outside the composer puts it away, and so does a tap
     // that lands on nothing that takes one. Measured on the screen: iOS pans the page with the
     // finger, so clientY barely moved and the swipe never counted
     const TAPPABLE = 'button, a, input, textarea, select, label, summary, [contenteditable], [role=button], .composer';
+    const unfocus = () => { const a = document.activeElement; if (isTextField(a))
+        a.blur(); };
     let touch0 = null;
     document.addEventListener('touchstart', e => {
         const t = e.touches[0];
-        touch0 = typing() && e.touches.length === 1 && !e.target.closest('.composer')
+        // never inside Studio's editor sheet: a swipe down there scrolls the text being written
+        touch0 = typing() && e.touches.length === 1 && !e.target.closest('.composer, .sd-sheet')
             ? { y: t.screenY, x: t.screenX, at: Date.now(), target: e.target } : null;
     }, { passive: true });
     document.addEventListener('touchmove', e => {
@@ -1503,7 +1514,7 @@
         if (!touch0 || !t)
             return;
         if (t.screenY - touch0.y > 48) {
-            input.blur();
+            unfocus();
             touch0 = null;
         }
         else if (Math.abs(t.screenY - touch0.y) > 10 || Math.abs(t.screenX - touch0.x) > 10)
@@ -1513,7 +1524,7 @@
         const t = touch0;
         touch0 = null;
         if (t && !t.moved && Date.now() - t.at < 500 && typing() && !t.target.closest?.(TAPPABLE))
-            input.blur();
+            unfocus();
     }, { passive: true });
     // ---- attachments (#623): picked, uploaded once by the id each got when picked, sent by id ----
     // The owner (2026-11-20, from the phone): simple, and never a file uploaded twice by a refresh.
@@ -2651,12 +2662,12 @@
     addEventListener('pageshow', reportActive);
     for (const ev of ['pointerdown', 'keydown'])
         addEventListener(ev, reportActive, { capture: true, passive: true });
-    // ---- the shell (#1284): Chat, Stats and Settings, one shown, picked by the address's hash ----
+    // ---- the shell (#1284): Chat, Stats, Studio and Settings, one shown, picked by the address's hash ----
     // The owner (2026-11-24): the bottom bar of merecatholicity.com on a phone; a left rail from
-    // 601px. The hash is the route, so Back walks the views; anything but #stats or #settings is
+    // 601px. The hash is the route, so Back walks the views; anything but #stats, #studio or #settings is
     // the chat, and the key's own fragment was taken and dropped above, before any of this.
-    const VIEWS = ['chat', 'stats', 'settings'];
-    const ROOTS = { stats: 'stats-body', settings: 'settings-rows' };
+    const VIEWS = ['chat', 'stats', 'studio', 'settings']; // Studio: pictures, sound and video (studio.ts)
+    const ROOTS = { stats: 'stats-body', studio: 'studio-body', settings: 'settings-rows' };
     const tabs = [...document.querySelectorAll('#tabbar .tab')];
     const chatTab = tabs.find(b => b.dataset.view === 'chat'), tabBadge = chatTab.querySelector('.tab-badge');
     const mods = new Map(); // name → {mod, shown}: stats.js, settings.js (WB.view)
@@ -2713,7 +2724,7 @@
     // The tab's title names the view, after the unread count (#1339, 2026-11-26): a screen reader
     // user couldn't tell which view they were in; each view has its hidden <h1> too, and the nav's
     // current tab is aria-current="page"
-    const VIEW_TITLES = { chat: 'Chat', stats: 'Stats', settings: 'Settings' };
+    const VIEW_TITLES = { chat: 'Chat', stats: 'Stats', studio: 'Studio', settings: 'Settings' };
     function drawTitle() { document.title = `${unread ? `(${unread}) ` : ''}${VIEW_TITLES[curView || 'chat']} · Workbench`; }
     let chatTop = 0;
     function setView(name) {

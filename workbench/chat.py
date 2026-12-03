@@ -2722,7 +2722,8 @@ def settings_rev() -> dict | None:
 
 def admin_set(key, value) -> tuple[int, dict]:
     """POST /api/settings: (status, body). 200 {ok, said, rows, changes, help?, detail?, page?}; 400 for no such row
-    or a value it doesn't take (its reason, nothing runs); 409 {ok: false, error, page?, rows} when wb refused. A
+    or a value it doesn't take (its reason, nothing runs); 409 {ok: false, error, page?, clash?, rows} when wb
+    refused (`clash`: How you work moved on since the Save's base); a `studio.` key's `rows` its group's alone. A
     change that went through is {ts, key, label, from, to, said, help?, by: "web"} in CHANGES, which
     the row's wb child logs (cli.main, settings.logged: one writer for every caller, #1355)."""
     from . import settings as admin
@@ -2736,9 +2737,13 @@ def admin_set(key, value) -> tuple[int, dict]:
         return 400, {"error": "no such setting"}
     except ValueError as e:  # its reason: a number box was told "not one of its choices" (the web app's review, 2026-11-26)
         return 400, {"error": str(e) or "not one of its choices"}
-    rows = admin.rows()
+    # a studio row's answer is its group's rows alone (the Studio view's), read in-process: the
+    # whole table runs two wb children, and a Save waited on them
+    rows = admin.annotate(admin.studio_rows()) if key.startswith("studio.") else admin.rows()
     if not done["ok"]:  # `page`: the refusal in the page's words (settings.page_line, #1558)
-        return 409, {"ok": False, "error": done["said"], "rows": rows, **({"page": done["page"]} if done.get("page") else {})}
+        # `clash`: How you work changed since the Save's base, {text, version, edited} as it is now
+        return 409, {"ok": False, "error": done["said"], "rows": rows, **({"page": done["page"]} if done.get("page") else {}),
+                     **({"clash": done["clash"]} if done.get("clash") else {})}
     helps = {"help": done["help"]} if done.get("help") else {}
     detail = {"detail": done["detail"]} if done.get("detail") else {}  # a run's Summary (#1278's S12)
     page = {"page": done["page"]} if done.get("page") else {}  # a note the page adds to its own words
@@ -3169,6 +3174,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._stream()
         if path == "/api/settings":  # the web app's Settings view: settings.py's rows (#1280)
             from . import settings as admin
+            group = (parse_qs(urlsplit(self.path).query).get("group") or [""])[0]
+            if group == "studio":  # the Studio view's rows alone: small files read in-process, no wb child
+                return self._json(200, {"rows": admin.annotate(admin.studio_rows()), "changes": admin.changes(),
+                                        "ts": store.now()})
+            if group:
+                return self._json(400, {"error": "group is studio, or none for every row"})
             # read afresh: the cache knows only this server's writes, so a change made at the
             # terminal within ROWS_CACHE_S was drawn as it had been (#1392, 2026-11-25)
             return self._json(200, {"rows": admin.rows(fresh=True), "changes": admin.changes(), "ts": store.now()})

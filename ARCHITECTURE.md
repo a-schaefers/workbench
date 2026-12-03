@@ -6695,7 +6695,7 @@ ladder (`story.py` `studio.precedence`).
     (`RECIPES_KEPT`). **`choose`**, How Claude will choose, is kept from the last look until `wb studio
     choose` replaces it (read again under the lock before the write, so a choose written mid-look stays).
 - **How you work** (`$WB_STUDIO/how-you-work.md`) and **the paid limit** (`$WB_STUDIO/studio.json`) are the
-  user's: Settings writes, logged in settings-changes.jsonl through the one log writer (`settings.key_for`:
+  user's: the web app's Studio view writes them (*The Studio view (studio.ts)*), through the Settings table's rows, logged in settings-changes.jsonl through the one log writer (`settings.key_for`:
   `studio.page` for `wb studio page --set-file …`, `studio.limit` for `wb studio limit <value>`; `current`
   reads `studio.page_facts` and `studio.limit`), `by` whoever ran it. The page is UTF-8, at most `PAGE_MAX`
   8,000 bytes, its version `sha256(bytes)[:12]` (`studio.version_of`, `""` for no file). A write names the
@@ -7903,7 +7903,7 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
 **The page** (`chat_static/`; no inline script, for the CSP). The token comes from the fragment (or
 `?token=`) into `localStorage` `wb-chat-token` and leaves the address bar before anything else reads the hash (other keys: `wb-chat-thread`, the
   last 50 for a reload; `wb-chat-seen`, 500 ids not replayed; `wb-chat-draft`, `wb-chat-about`, `wb-chat-hint`, `wb-chat-dictate`;
-  Settings' `wb-settings-open`, its folded cards' state); over https the manifest
+  Settings' `wb-settings-open`, its folded cards' state; Studio's `wb-studio-open` and `wb-studio-draft`, *The Studio view*); over https the manifest
 link carries `?k=<token>`, since an iPhone app has its own storage. The stream is a `fetch` with the
 bearer header (EventSource can't send one): each connection starts with a whole state, patches
 merge by id (`merge`), and a POST reply or `/api/state` older than the newest state's `now`
@@ -7961,14 +7961,14 @@ so after a reload or an outage too); the words join the box's end; a refusal sho
 the line at the top says while one waits) and `rule.settings`; *While away*, `#away-when`, the away rule alone; `drawSpend` shows no currency sign, as `wb spend`, #845, and no API dollars, #1339 (History's This week has them); no score or saving, #1618) are in `app.ts`. Over plain HTTP
 off localhost the page isn't a secure context: own ids, `copyText` (#745), no install or push.
 
-**The shell** (#1284; the owner, 2026-11-24: merecatholicity.com's three buttons at the foot). Three
-views, `<section id="view-chat">` (the strip `#tasks`, `#hint`, `main#scroll`, `#jump`, `#about`, `#tray`,
-`#composer`), `#view-stats` and `#view-settings`; `body[data-view]` shows one. The hash is the route:
-`#chat`, `#stats`, `#settings`, anything else (none too) the chat; `hashchange` switches (`setView`;
+**The shell** (#1284; the owner, 2026-11-24: merecatholicity.com's three buttons at the foot; Studio the
+fourth, 2026-12-02). Four views (`VIEWS`), `<section id="view-chat">` (the strip `#tasks`, `#hint`, `main#scroll`,
+`#jump`, `#about`, `#tray`, `#composer`), `#view-stats`, `#view-studio` and `#view-settings`; `body[data-view]`
+shows one. The hash is the route: `#chat`, `#stats`, `#studio`, `#settings`, anything else (none too) the chat; `hashchange` switches (`setView`;
 a tab's press sets the hash, `go`), so Back walks them and a reload keeps its view. `<nav
-id="tabbar" aria-label="Primary">` holds three `button.tab[data-view]`, each a 24 px stroke icon
+id="tabbar" aria-label="Primary">` holds four `button.tab[data-view]` (Studio's a palette), each a 24 px stroke icon
 over an 11 px `.tab-lbl`; the current one has `aria-current="page"`, colour and a 1 px lift, and the
-page's title names the view (`drawTitle`: `Chat · Workbench`, `Stats · Workbench`, `Settings · Workbench`,
+page's title names the view (`drawTitle`, `VIEW_TITLES`: `Chat · Workbench`, `Stats · Workbench`, `Studio · Workbench`, `Settings · Workbench`,
 after the unread count, `(1) Chat · Workbench`), each view with a hidden `<h1>` of its name (#1339: a screen
 reader user couldn't tell which view they were in). On a
 phone (≤600 px) it is the body's last flex child, under the composer, `56px` plus the safe area
@@ -7977,7 +7977,8 @@ tall (the composer drops its own safe-area pad, `#jump` sits 56 px higher), hidd
 from 601 px the grid's rail column goes to 0 px, #1339) (`fit`: the visual viewport 120 px short of
 the layout one, as on iOS, or, while typing on a touch screen, of the tallest the page has been at
 this width, `full`, since Android's Chrome shrinks both under `interactive-widget=resizes-content`,
-#1414), `user-select:
+#1414; typing is the focus in a text field, `isTextField`: the composer's box, or any text box or textarea
+in a view or Studio's sheet, whose focus and blur re-fit, so How you work's box sits over the keyboard too), `user-select:
 none` under `hover: none`. From 601 px the body is a grid: a 76 px left rail (and the left safe-area
 inset beside it, which the header, the thread, the composer and the views then don't pad for: inside
 76 px an iPhone held sideways had 16 px tabs and labels cut to 'C.', #1413), the header, banner and
@@ -7998,13 +7999,13 @@ the ids are as they were, and `drawShown` draws the cards of the view shown (`dr
 The manifest has no shortcuts to the views: the keyed one is built in `chat.py`, and a shortcut without the key
 would open an iPhone app keyless.
 
-**The views' API** (`window.WB`, frozen, set by `app.ts` before `stats.ts` and `settings.ts` run:
-`defer`, after it; `stats.css`, `settings.css` after `app.css`): `token()` (`''` without a key),
+**The views' API** (`window.WB`, frozen, set by `app.ts` before `stats.ts`, `studio.ts` and `settings.ts` run:
+`defer`, after it; `stats.css`, `settings.css`, `studio.css` after `app.css`): `token()` (`''` without a key),
 `api(path, init?)` (`fetch` with the bearer header and `cache: 'no-store'`; a plain-object body is
 sent as JSON, and a JSON or string body gets `Content-Type: application/json`), `post(path, body)`
 (`app.ts`'s `post`: JSON, the key, given up after `POST_MS` of silence; a `{ok, status, headers,
 json()}`, #1391), `view(name, {mount(root),
-show(), hide()})` (`stats` gets `#stats-body`, `settings` `#settings-rows`; mounted once, at once,
+show(), hide()})` (`stats` gets `#stats-body`, `studio` `#studio-body`, `settings` `#settings-rows`; mounted once, at once,
 shown and hidden on each switch and on `visibilitychange`, and the view shown is shown again,
 `reshowView`, when the network comes back (`online`) or the stream does after a failure, #1412; a
 second registration is ignored),
@@ -8015,7 +8016,7 @@ a refusal, `WB.toast(text, {error: true})`, `.toast.error`, `max(12 s, 90 ms a c
 #1624: the owner couldn't read the cap's), `roving(event, items)` (a group's arrow keys: the focus to the next or previous item, round, Home and End to
 the ends, nothing picked; the task sheet's tabs show the one it lands on), `ask(text)` (the Chat view, shown at once rather than at `hashchange`, a focus
 given to a hidden box going nowhere, with its box filled with `text` and focused, sent by the user, never by the
-call: Settings' Ask link), `on('state' | 'view', fn)` (each snapshot applied; each switch, its name),
+call: Settings' and Studio's Ask links), `on('state' | 'view', fn)` (each snapshot applied; each switch, its name),
 `current()`. Beside it, a window event: `wb:open-task` with `detail: {task}` (#1339; `types.d.ts`'s
 `WindowEventMap`) shows the Chat view with the task sheet open on that task (`openTask`, as a tap on the
 strip and its row; focus on `#ts-back`), which Stats' Running rows dispatch. Each view's files are its own,
@@ -8197,11 +8198,12 @@ still helps with one when the user asks (the owner, 2026-11-24). Every row the p
 entry in `workbench/settings.py`, under the pane's old key and making its old `wb` call, so a new
 setting touches only Python. The chat server draws from it (#1280); nothing in it serves HTTP.
 
-- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `shared`, `gpu`, `api`, `setup`, `workflows`, `terminal`, `experimental`: display order), `KINDS`.
+- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `terminal`, `experimental`: display order; `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`).
+- `studio_rows(driver=None)`: the `studio` group alone, read in-process from its small files, never a child and never cached (`GET /api/settings?group=studio` is this; *The Studio view*); `annotate(rows)` puts each key's `changed` on them, as `rows()` does.
 - `rows(fresh=False) -> list[dict]`: every row, kept `ROWS_CACHE_S` 10 s (`fresh` reads again);
   `reads(fresh=False)`, the same cache's `{routes, models}` (`wb route --json`, `wb models --json`,
   or None); `drop()` forgets it.
-- `apply(key, value, by="web") -> {ok, said, help?, detail?, page?}` (`page`: wb's line in the page's words,
+- `apply(key, value, by="web") -> {ok, said, help?, detail?, page?, clash?}` (`clash`: How you work's Save over a page that moved on, wb's exit `CLASH` 3, `{text, version, edited}` the page as it is now; `page`: wb's line in the page's words,
   `page_line(key, said, ok)`, by the row's label and `routes.LABELS` with no `wb:` and no command (cut at the
   first `` `…` `` or `wb …` it suggests): on a refusal always (a role put on API with no model: `Pick <Label>'s
   API model first: tap API, or under More.`, where it was told `wb route trivial <provider/model>`, a gated
@@ -8245,11 +8247,11 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   with no stamp, and no open page heard of it. `cli._setting_write` imports this module only for
   the commands `LOGGED` names.
 - `changes(n)`, `changed()`, `rev()`: the newest changes (`{ts, key, label, from, to, by}`, newest
-  first, never `said`), each key's newest within `CHANGED_FOR` (7 days; `rows()` puts it on its row as
+  first, never `said` but How you work's, its line counts, which Recent changes and the toast say), each key's newest within `CHANGED_FOR` (7 days; `rows()` puts it on its row as
   `changed`), and the stamp (*The Settings view (settings.ts)*, who changed what).
 
-**A row** is JSON-safe: `key`, `group`, `label`, `kind` (`choice`, `number`, `info`, `action`, `note`, or `form`:
-Add a role's, its `fields` posted as one JSON string, #1625), `card` (a role of the user's own's row: its card's
+**A row** is JSON-safe: `key`, `group`, `label`, `kind` (`choice`, `number`, `info`, `action`, `note`, `form`:
+Add a role's, its `fields` posted as one JSON string, #1625; or the Studio's `page`, `found`, `learned`, `choose`, *The studio rows* below), `card` (a role of the user's own's row: its card's
 title, the role's label), `more` (true: drawn under its card's More, a role's
 model for the side it isn't on, and thinking, #1553; the side it runs on has its model on the card, #1626), `hidden` (true: the page doesn't draw it while it can do nothing; `wb
 settings` lists it still), `fixed` (true: a choice the page draws as its `says` alone), `ask` (a row with a
@@ -8259,7 +8261,7 @@ one-line summary says of it, `""` nothing: `api-connected` its providers and `to
 `api-none`, `gpu-none`, `optimize` `N models, <state>`, a run, `flows`, `setup-size`; the `size-<id>` rows
 `""`; without it, a choice's `<label>: <its choice>`) and by kind: `choice` (`value`, `choices`
 `[{value, label, says}]`, `says` for the current value, `other`); `number` (`value` a float or null
-for off, `unit` `usd`; `off`, `""` and null clear it); `info` (`text`); `action`
+for off, `unit` `usd`, a day, or `usd-request`, the paid limit's; `off`, `""` and null clear it); `info` (`text`); `action`
 (`text` and its `choices`, buttons); `note` (`text`: one line for its group, drawn in its place
 beside the group's other rows: `NO_PROVIDER`, `CATALOG_FAILED`, `OLDER_WB`, `NO_GPU` (`gpu-none`: "No GPU model yet:
 pick an API model for a role above (its More), or ask <Claude|OpenCode> to set up a local one.", its `ask`
@@ -8341,7 +8343,22 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `setup-runs` (formatter, lsp, MCP servers), `setup-kept` (what is dropped or denied), each only
   when it has something but the first two, then `setup-size` (the prompt's tokens); a read that
   fails is one `setup-why` note. Then `ocskill-<name>`, a `choice` per global OpenCode skill (#1463 P4),
-  `on` (the default) or `off` → `wb skill opencode <name> on|off`.
+  `on` (the default) or `off` → `wb skill opencode <name> on|off`. `setup-kept` is short (`kept_words`: the skills a
+  count, the MCP servers a count and the first `KEPT_NAMES` 4 names, `+N`) and ends `<Who> itself can still use them:
+  see Studio.`: the same server names listed in Studio as what the driver uses read as a contradiction (the UX
+  panel, 2026-12-02). *shared* ends with `studio-pointer`, an info row (`STUDIO_POINTER_TEXT`, `view: "studio"`).
+- *studio*, **the studio rows** (`studio_rows`, drawn by the Studio view alone): `studio.page` (`page`: `value` the
+  text, `version`, `lines`, `max` `studio.PAGE_MAX`, `ts` the file's mtime, `edited` its newest log row `{ts, by}` at
+  any age; a value is JSON `{text, base}`, `base` the version it was edited from, 0-64 hex, the text at most
+  `PAGE_MAX` bytes, written to a temp file `page-*.md` in `studio.state_dir()`, removed after the call →
+  `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.limit` (`number`, unit
+  `usd-request`, its `says` `Off: <Who> asks before any paid call.` or `<Who> pays without asking up to $N a request,
+  on a service you named.`) → `wb studio limit <v>|off`; `studio.found` (`found`: found.json as `wb studio` wrote it,
+  `age`); `studio.learned` (`learned`: `notes`, newest first) and, with any, `studio.drop` (an action, a `Drop`
+  choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting); `studio.choose` (`choose`: the
+  lines, `ts`, `stale` when the page changed after them); `studio.asks` (info: `asks`, `studio.asks_block`'s, `intro`,
+  `precedence`, `who`). `found`, `learned` and `choose` run nothing (`STUDIO_READ_ONLY`). A file that can't be read is
+  one `studio-why` note.
 - *workflows* (#1278's S12): `workflows` → `wb workflows on|off`; `deep-side` → `wb workflows side
   roles|gpu|api` (`DEEP_SIDES`, #1627); `follow-<name>` per deep workflow's role (#1652, `settings._follow_rows`,
   from wb route --json's `workflow`), "<Label>'s model": **Follows \<role\>** or **Its own model** → `wb route <name>
@@ -8380,7 +8397,9 @@ gated as Claude's. `tests/test_settings.py` covers it.
 panel, in case a user gets confused about the options", then "We trust Claude"). `wb settings`
 lists every row (`cli.settings_lines`: by group, `key: label: value`, each choice with its line and
 `*` on the current one, an API model's by its label alone, of an API row only those in use (`In use`, the
-driver's GPU ones, and the row's own value wherever it is) and a count of the rest, which `wb models` lists: every model four times was 444 lines, #1617;
+driver's GPU ones, and the row's own value wherever it is) and a count of the rest, which `wb models` lists: every model four times was 444 lines, #1617; the studio rows in words, How you work its
+lines and version and how to write it, never its text, what was found its counts and age, the notes and How it will
+choose their counts;
 `--json`, the rows). `wb settings set
 <key> <value>` (`cli.cmd_settings`) runs `settings.apply(key, value, by="claude")`, the one writer
 the web app uses too, and prints wb's line and the row's `help` when it came back; its child logs
@@ -8401,15 +8420,18 @@ deny by default), and its lane writes none of `$WB_HOME`'s settings files.
 
 The chat server's side of the web app's Stats and Settings views, the user's token alone (outside
 `AGENT_MAY`; docs/chat-api.md has the shapes):
-- `GET /api/settings`: `{rows: settings.rows(fresh=True), ts}` (read afresh: the cache knows only
-  this server's writes, and a change made at the terminal was drawn as it had been, #1392). `POST /api/settings` `{key, value}` (a
+- `GET /api/settings`: `{rows: settings.rows(fresh=True), changes, ts}` (read afresh: the cache knows only
+  this server's writes, and a change made at the terminal was drawn as it had been, #1392); `?group=studio`, the
+  studio rows alone (`settings.studio_rows`, no child), any other group 400. `POST /api/settings` `{key, value}` (a
   string, a number or null; JSON only, 415 otherwise) → `chat.admin_set` → `settings.apply`: 200
   `{ok: true, said, rows, changes, help?}`; 400 `no such setting` (a `KeyError`), a `ValueError`'s reason
   (`'<v>' isn't one of <key>'s choices`, the cap's `a positive number, or off`: the box was told "not one of
   its choices", the web app's review, 2026-11-26), or `not one of its choices` (a value neither string,
   number nor null); 409 `{ok: false, error: <wb's line>,
-  page?: <the refusal in the page's words, settings.page_line>, rows}` when wb refused; a 200 carries
-  `page` too when there is a note. `rows` are read again after the write (apply dropped the cache).
+  page?: <the refusal in the page's words, settings.page_line>, clash?, rows}` when wb refused (`clash`: How
+  you work moved on since the Save's base, the page as it is now); a 200 carries
+  `page` too when there is a note. `rows` are read again after the write (apply dropped the cache); a
+  `studio.` key's are the studio rows alone.
 - **The record.** A change that went through is `{ts, key, label, from (the row's value
   before), to (its value after), said, help?, by: "web"}` in `$WB_HOME/settings-changes.jsonl`
   (`chat.CHANGES`, `chat.changes_path`, `store.append_jsonl`), which the row's wb child logs
@@ -8459,9 +8481,11 @@ alone, and a generic renderer: a new setting touches only Python.
   not drawn: the list said a raw value where the rows said its label (the web app's review, 2026-11-26). A
   change made anywhere moves the chat state's `settings` (chat/settings-rev.json, *The driver's
   state line*): the view shown reads its rows again with no reload (a draft being typed kept, as any
-  redraw keeps it), and any view toasts `<label> set to <value> by <who>` (the value by its choice label),
-  unless it is this page's
-  own write (`by: "web"` while a POST waits or within 5 s of one). The first state only sets the
+  redraw keeps it), and any view toasts `<label> set to <value> by <who>` (the value by its choice label;
+  How you work's by its line counts, `Claude changed How you work (+3 −1 lines).`, `How you work changed by <who>
+  (…)`, and in Recent changes `How you work: edited, +3 −1 lines`, never the text), unless it is this page's
+  own write (`by: "web"` while a POST waits or within 5 s of one, or the Studio view's, which says so with a
+  `wb-settings-wrote` window event while its POST waits). The first state only sets the
   mark. Last writer wins: no lock.
 - **Groups** are `.card`s (`.set-card[data-group]`, an `h3` each) in a `.cards` box (from 1100 px two CSS
   columns, `columns: 2`, each card `break-inside: avoid`, the device cards' too: a grid row as tall as its
@@ -8471,7 +8495,8 @@ alone, and a generic renderer: a new setting touches only Python.
   its own (a row whose label is its card's name is drawn without it) and its `more` rows under a closed
   `details.set-more` "More"; then `shared` "Agents and roles", `gpu` "GPU", `api` "API", `setup` "What your agents get",
   `workflows` "Deep workflows", `terminal` "Terminal", `experimental` "Experimental"; a group the table adds later follows, under
-  its key. **Folded** (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications and
+  its key, but a group another view draws (`ELSEWHERE`: `studio`, *The Studio view*) has no card. An `info` row with a
+  `view` (`studio-pointer`) has an `Open <its label>` link to that view's hash. **Folded** (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications and
   Spend today 4,000 to 5,000 px down): `gpu`, `api`, `setup`, `workflows`, `terminal`, `experimental` and
   Recent changes (`FOLD`) are `details.set-fold` cards, their `<summary>` the name and, closed, one line of
   their state (`.set-sum`: up to three of the rows' `brief`s, else a choice's `<label>: <its choice>`;
@@ -8508,7 +8533,7 @@ alone, and a generic renderer: a new setting touches only Python.
     and focuses that row instead. The focus ring (choices, selects, text boxes; the nav's tabs too)
     is the text's colour, `--fg`, and on a lit choice `--accent-fg`: the accent was unseen on the lit
     choice's own fill and under 3:1 on the panel (#1410).
-  - `number`: a text input (`inputmode=decimal`) with its unit (`usd` `$` … `/day`) and an Off
+  - `number`: a text input (`inputmode=decimal`) with its unit (`usd` `$` … `/day`; `usd-request` `$` … `a request`) and an Off
     button (`.set-off`, pressed while the value is null). Enter sends the value, blur a changed
     one; an empty box sends nothing, since Off is the button's.
   - `action`: its `text`, then a button per choice, disabled while its click waits; an answer's `detail`
@@ -8552,6 +8577,52 @@ alone, and a generic renderer: a new setting touches only Python.
   by the redraw itself sends nothing (`drawing`).
 
 `tests/e2e_settings.mts` checks it once per device (*The tests*).
+
+### The Studio view (studio.ts)
+
+The fourth tab (the UX panel's spec, 2026-12-02; *The studio* has what each truth is and who owns it):
+the `studio` rows (*The admin table*, the studio rows), drawn by `studio.ts` and `studio.css` on
+`window.WB` alone. `show` reads `GET /api/settings?group=studio`, again every `POLL_MS` 30 s while shown (a
+look or a note changes no setting, so moves no rev), on the window's `focus`, and when the state's
+`settings` stamp moves; a failed read keeps the last rows, or says `Studio couldn't load: <why>` with
+Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), each dispatching
+`wb-settings-wrote` (true while it waits) so Settings doesn't toast it as another's change.
+
+- **The page**: the `h1` "Studio", `intro`, then what always asks (`aside.sd-asks`: `asks.head`, its items,
+  `asks.never`), the cards, and `precedence` under them. The driver is named as the state's `driver.who`
+  names it, else the asks row's `who`.
+- **Cards** (`details.card.set-fold.sd-card[data-card]`, each `<summary>` its name and one line of its
+  state): *How <who> will choose* (`choose`: hidden with no lines; `Written by <who> in the terminal · <age>`,
+  `· before your last change to How you work` when `stale`; each line with its source dim; Ask "Change how it
+  chooses"), *How you work* (`page`, with the limit under a rule), *What <who> can use* (`found`: who found it
+  and when, each age refreshed in place; Look again and Ask; the counts; a legend; one `details.sd-group`
+  per kind made, the first `GROUP_SHOWN` 5 rows then `and N more in <group>`, each row the name and its dim
+  tags, `new` in the accent text; the other how-tos and Recipes lines; an empty state per case: not looked
+  yet, nothing found, only ffmpeg), *<who>'s notes* (`learned`: the newest `NOTES_SHOWN` 5, each with its
+  number, day and a Drop sent at once by its id, then `and N more`; Ask about them). From 1100 px two
+  columns (`.sd-two`, How you work and the notes left, How it will choose and what it can use right), else
+  one in the phone's order: How it will choose, How you work, What it can use, the notes. Open from 601 px
+  and closed on a phone until the user folds one: localStorage `wb-studio-open` (`{<card>: bool}`, the
+  user's toggles alone, read inside try/catch). A card is filled again only when what it shows changed,
+  so a click isn't lost to a poll.
+- **How you work**: from 601 px the box itself (`.sd-text`, grown with its text up to 60vh) with Save,
+  Cancel, `Unsaved` and its size against `max`; on a phone its first `PREVIEW_LINES` 5 lines faded and
+  Edit (`Write it` when empty), which opens a sheet over everything (`.sd-sheet`, `role="dialog"`: Cancel,
+  the title and Save in a 44 px bar, the box filling what the keyboard leaves, `Draft kept on this phone`
+  under it; the tab bar hidden, `body.sd-sheet-on`; closed on hide and past 600 px). A Save posts `{text,
+  base}`, `base` the version the edit began from. Every keystroke keeps the draft in localStorage
+  `wb-studio-draft` (`{text, base, baseText, ts}`), forgotten on a Save or Cancel; a draft found at load is
+  offered once (`Unsaved draft from <when>`: Keep editing, Throw it away). `Changed by <who> · <age>` from
+  the row's `edited`. The limit is a number row (`$` … `a request`, Off).
+- **A clash** (409 with `clash`): the draft is kept, and the card (or the sheet) says `<who> changed How you work
+  <when>, while you were editing.` over a switch (`.seg.sd-seg`): Yours (not saved), the box, and Saved now,
+  the page as it is with its lines added and dropped since the draft's base marked (`lineDiff`); then *Save
+  yours over it* (the Save again with the new version as its base), *Use the saved one* (the draft
+  forgotten) and Ask "<who> to merge them" (`ASK.merge` and the draft). The plain Save is off meanwhile.
+- **Ask** links fill the Chat box with a request the user sends (`WB.ask`; `ASK`): none asks for a
+  change but the merge, which still shows the result before saving.
+
+`tests/e2e_studio.mts` checks it once per device: the layout, a Save, and a clash (*The tests*).
 
 ## Stopping everything
 
@@ -11123,7 +11194,8 @@ $WB_HOME (~/.local/state/workbench)
                                  audio/<batch>/ (wb chat listen: <n>.<ext>, audio.json; newest 20) uploads/<id>/ (<name> 0600, .meta.json, .transcript.txt) uploads.lock
                                  turns.jsonl ({ids, ended, by}: the mod's turn ends, wb chat ended; #1042)
                                  idempotency.json idempotency.lock (POST /api/send's Idempotency-Key: caller and key's sha256 → {ts, req, id}; #1138)
-                                 settings-rev.json ({ts, key, label, to, by}: the newest Settings change, settings.record's stamp, the state's `settings`; #1355)
+                                 settings-rev.json ({ts, key, label, to, by, said?}: the newest Settings change, settings.record's stamp, the state's `settings`; #1355;
+                                 `said` How you work's line counts, for the page's toast)
   rules/<task>/                  outside the lane: opencode.json (the config layer), HANDBOOK.md, AGENTS.md (the user's ~/.config/workbench/AGENTS.md, copied: #1061),
                                  project-rules/<path> (a rule a link takes outside the repo: context.project_rules),
                                  imports/<n>/<name> (an import from outside the repo: context.import_files),
@@ -11855,7 +11927,7 @@ round-tripping a `coding` change and its settings-changes.jsonl row, probe turne
 415 without the JSON type, /api/stats' feed, an agent token 403 on the four and on every path and method outside
 `AGENT_MAY`, /api/top's `top` event and its child gone within `TOP_LINGER_S`+5 s of the viewer hanging up; a refusal's
 409 with `settings.apply` stood in for, and a change's `help` passed to the page with no row of the POST's own: its
-child logs it, #1355);
+child logs it, #1355; `?group=studio`'s rows alone and How you work's clash, 409 with the page as it is now);
 `test_story.py` (*The story*: `gen_story.py --check` clean, a one-byte edit to either `story.ts` or a
 skill block failing it, the hosts' refusals byte for byte as each said them and imported from `mod/hooks/story.ts`, the
 skill blocks Claude Code's with OpenCode's in the module,
@@ -11897,7 +11969,11 @@ a click under `CLAUDECODE` still written ungated while Claude's own `WB_ACTOR=we
 unknown key and `ValueError` for a value off the choices, an API row taking a free id and leaving it to `wb route`,
 an API row listing every catalog model, in use first then a group per provider, and `wb settings` only the ones in use (#1617),
 wb's refusal passed back, turning probe on without `probe` returning the note that asks Claude's help, the `setup`
-group read-only (#1295); and `ClaudeSets`,
+group read-only (#1295); `StudioRows`, the studio rows: their fields and `wb settings` lines (never the page's text),
+a page Save through `wb studio page` logged by the web with its line counts and its temp file gone, a Save over a newer
+page refused with the page as it is now and nothing logged, then written from the new base, the limit and a note's Drop
+by their `wb studio` calls (the Drop unlogged), the read-only rows and a malformed page value running nothing, and
+`kept_words`; and `ClaudeSets`,
 #1287's `wb settings`: every row listed with its choices, `wb settings set coding ask` applied and recorded `by: "claude"`,
 `role-significant api` under `CLAUDECODE` exiting 3 until the dialog's approval from its dry run, then written `by:
 "dialog"`, a row `wb route` doesn't gate dry-running to no dialog, probe's `help` printed, exit 2 for an unknown key or
@@ -12109,8 +12185,10 @@ and Chromium (`$CHROMIUM`, `/usr/bin/chromium`, else Playwright's) as a Pixel 7,
 on a phone and the rail on the desktop (and with an iPhone's sideways insets, app.css with them written in for
 `env()`, each tab 44 px or wider, #1413), the hash and Back, the Chat tab's badge, the bar hidden with the keyboard
 (a visual viewport made short by hand; on the Pixel the whole page too, #1414), the cards' styles kept out of the chat (the intro's `<code>`), `window.WB`, and the gear's old checks from Settings and Stats (`goTo`);
-then each view's own, `e2e_stats.mts` and `e2e_settings.mts` (`check(page, ctx)`, `E2eCtx`, once per device).
-The three are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
+then each view's own, `e2e_stats.mts`, `e2e_settings.mts` and `e2e_studio.mts` (`check(page, ctx)`, `E2eCtx`, once
+per device; Studio's: the cards' places, a Save of How you work through the server, a clash made with `wb studio page`
+under `CLAUDECODE` and won with Save yours over it, and Settings' pointer; the home's `WB_STUDIO` its own).
+The four are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
 their types stripped; `tests/tsconfig.json` checks them strict, against `@types/node`, lib dom (the code
 `page.evaluate` runs) and `tests/e2e_page.d.ts` (what a check leaves on the page's `window` and `document`,
 and the page's own `types.d.ts`); Playwright stays `any`, loaded from `$PLAYWRIGHT` at run time. `e2e_stats.mts` (#1285): a fixture
@@ -12388,7 +12466,11 @@ doc needs its own `!/` line).
   **the consult triggers** there → the skill's consult rule. **The page's and the limit's commands**
   (`wb studio page --set-file … --base …`, `wb studio limit`) → `settings.key_for`, `current` and
   `_page_logged` (the log's line counts), `cli._setting_write`'s first words, and the Settings rows that
-  write through them; **exit 3, the clash** → the web app's 409 and the skill's re-read. **`CHOOSE_TAG`'s
+  write through them; **exit 3, the clash** → `settings.CLASH`, the web app's 409 and its `clash`, and the skill's
+  re-read. **The studio rows** (`settings.studio_rows`: their keys, kinds and fields) → wire.d.ts's `SettingRow`,
+  `StudioFound`, `StudioNote`, `studio.ts`, `cli.settings_lines`' studio kinds, docs/chat-api.md and chat-api.yaml;
+  **a view** (`app.ts`'s `VIEWS`, `ROOTS`, `VIEW_TITLES`) → index.html's tab, section and script, and `e2e_chat.mts`'s
+  tab and route checks. **`CHOOSE_TAG`'s
   tags** → the skill's `--choose` lines and the view's source marks. **The weekly prompt's Studio
   clause** → both copies, the mod's and the plugin's `SCOUT_NOTE`, word for word.
 - **The README's bold opening line and the sentence after it** → the GitHub repository's About description, word for word, the Markdown (bold, backticks) aside (the owner, 2026-11-24, on #1357: keep the two in sync while iterating). `tests/test_docs.py` pins the README side; the About side is set by hand (`gh repo edit --description`).

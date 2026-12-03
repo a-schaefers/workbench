@@ -14,6 +14,7 @@ import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as statsView from './e2e_stats.mts'
 import * as settingsView from './e2e_settings.mts'
+import * as studioView from './e2e_studio.mts'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 // untyped: Playwright isn't a dependency, and its types come with it
@@ -28,7 +29,7 @@ const env = { ...process.env, WB_HOME: join(home, 'state'), WB_CHAT_TOKEN: join(
   // a GPU listener's turn (#1203): the lease here, never a shared GPU's, and no model of the
   // user's unloaded for it (WB_FAKE_MODELS: free_gpu does nothing; no config of theirs read)
   WB_GPU_DIR: join(home, 'state'), WB_FAKE_MODELS: '1',
-  WB_MODELS: join(home, 'wb-models.json') }  // not the user's
+  WB_MODELS: join(home, 'wb-models.json'), WB_STUDIO: join(home, 'studio') }  // not the user's
 // a system Chromium when there is one (CHROMIUM names another), else Playwright's own
 const CHROMIUM = process.env.CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : '')
 const PORT = Number(process.env.WB_E2E_PORT || 13371)
@@ -232,7 +233,8 @@ async function run(engine: string, device?: string) {
       if (said[0] !== 'copied') throw new Error('the button said ' + said[0])
       const got = await p.evaluate(() => window.copied)
       if (got.length !== 1 || !got[0].includes('`make test` passes')) throw new Error('copied ' + JSON.stringify(got))
-      if (await p.locator('textarea:not(#input)').count()) throw new Error('the copy textarea was left behind')
+      // the copy's own, put on the body: Studio's How you work boxes are textareas too (2026-12-02)
+      if (await p.locator('body > textarea').count()) throw new Error('the copy textarea was left behind')
     } finally { await p.close() }
   })
   await check('a message sent while the server is down lands exactly once when it is back', async () => {
@@ -1683,10 +1685,10 @@ async function run(engine: string, device?: string) {
   }
 
   // The shell (#1284): the nav, the views by the hash, the Chat tab's badge, the nav and the
-  // keyboard, window.WB; then each view's own checks (e2e_stats.mts, e2e_settings.mts)
+  // keyboard, window.WB; then each view's own checks (e2e_stats.mts, e2e_settings.mts, e2e_studio.mts)
   async function shell() {
-    await check(desktop ? 'a left rail of Chat, Stats and Settings, the chat a centred column; no gear'
-                        : 'three tabs at the foot, Chat, Stats and Settings, under the composer; no gear', async () => {
+    await check(desktop ? 'a left rail of Chat, Stats, Studio and Settings, the chat a centred column; no gear'
+                        : 'four tabs at the foot, Chat, Stats, Studio and Settings, under the composer; no gear', async () => {
       await goTo('chat')
       if (await page.locator('#gear').count()) throw new Error('the gear is still there')
       const g = await page.evaluate(() => {
@@ -1696,8 +1698,8 @@ async function run(engine: string, device?: string) {
             icon: !!b.querySelector('svg'), w: b.getBoundingClientRect().width, current: b.getAttribute('aria-current') })) }
       })
       const say = () => JSON.stringify(g)
-      if (g.tabs.map((t: any) => `${t.view}:${t.label}:${t.icon}`).join() !== 'chat:Chat:true,stats:Stats:true,settings:Settings:true') throw new Error(say())
-      if (g.tabs.map((t: any) => t.current).join() !== 'page,,') throw new Error('the current tab: ' + say())
+      if (g.tabs.map((t: any) => `${t.view}:${t.label}:${t.icon}`).join() !== 'chat:Chat:true,stats:Stats:true,studio:Studio:true,settings:Settings:true') throw new Error(say())
+      if (g.tabs.map((t: any) => t.current).join() !== 'page,,,') throw new Error('the current tab: ' + say())
       const near = (a: number, b: number) => Math.abs(a - b) <= 2
       if (desktop) {
         if (!near(g.nav.left, 0) || !near(g.nav.width, 76) || !near(g.nav.top, 0) || !near(g.nav.height, g.h)) throw new Error('the rail: ' + say())
@@ -1706,7 +1708,7 @@ async function run(engine: string, device?: string) {
       } else {
         if (!near(g.nav.left, 0) || !near(g.nav.width, g.w) || !near(g.nav.bottom, g.h) || g.nav.height < 56) throw new Error('the bar: ' + say())
         if (!near(g.composer.bottom, g.nav.top)) throw new Error('the composer is not on the bar: ' + say())
-        if (g.tabs.some((t: any) => !near(t.w, g.w / 3))) throw new Error('unequal tabs: ' + say())
+        if (g.tabs.some((t: any) => !near(t.w, g.w / 4))) throw new Error('unequal tabs: ' + say())
       }
     })
     if (desktop) await check('an iPhone held sideways, its notch on the left: the rail takes the inset beside its 76 px, each tab wide enough for its label, and the views pad for it no more (#1413)', async () => {
@@ -1816,11 +1818,11 @@ async function run(engine: string, device?: string) {
     })
     await check('the hash picks the view, Back walks back through them, anything else is the chat, and a notification\'s click opens it', async () => {
       const at = () => page.evaluate(() => ({ view: document.body.dataset.view, hash: location.hash,
-        shown: ['chat', 'stats', 'settings'].filter(v => getComputedStyle(document.getElementById('view-' + v)!).display !== 'none'),
+        shown: ['chat', 'stats', 'studio', 'settings'].filter(v => getComputedStyle(document.getElementById('view-' + v)!).display !== 'none'),
         current: [...document.querySelectorAll<HTMLElement>('#tabbar .tab[aria-current="page"]')].map(b => b.dataset.view),
         title: document.title, h1: [...document.querySelectorAll('h1')].filter(h => h.closest('.view')!.id === 'view-' + document.body.dataset.view).map(h => h.textContent) }))
       // #1339: the tab's title and the view's (hidden) heading name the view too
-      const NAMES: Record<string, string> = { chat: 'Chat', stats: 'Stats', settings: 'Settings' }
+      const NAMES: Record<string, string> = { chat: 'Chat', stats: 'Stats', studio: 'Studio', settings: 'Settings' }
       const is = async (v: string) => until(async () => { const a = await at(); return a.view === v && a.shown.join() === v && a.current.join() === v
         && a.title === `${NAMES[v]} · Workbench` && a.h1.join() === NAMES[v] })
         .catch(async () => { throw new Error(JSON.stringify(await at())) })
@@ -1924,6 +1926,7 @@ async function run(engine: string, device?: string) {
     const sh = { engine, device, desktop, base, token, home, env, wb, until, check, sleep, goTo, context: ctx, browser }
     await statsView.check(page, sh)
     await settingsView.check(page, sh)
+    await studioView.check(page, sh)
     await goTo('chat')
   }
 }

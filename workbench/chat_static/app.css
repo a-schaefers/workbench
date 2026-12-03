@@ -53,11 +53,11 @@ svg { width: 100%; height: 100%; display: block; }
 .presence.away .dot { background: var(--warn); }
 @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgb(217 119 87 / .55); } 50% { box-shadow: 0 0 0 5px rgb(217 119 87 / 0); } }
 
-/* the shell (#1284): Chat, Stats and Settings, one shown (body[data-view], from the hash). On a
+/* the shell (#1284): Chat, Stats, Studio and Settings, one shown (body[data-view], from the hash). On a
    phone the nav is the body's last flex child, under the composer; from 601px it is a left rail */
 .view { display: none; min-height: 0; min-width: 0; }
 body[data-view="chat"] #view-chat { display: flex; flex-direction: column; flex: 1; }
-body[data-view="stats"] #view-stats, body[data-view="settings"] #view-settings {
+body[data-view="stats"] #view-stats, body[data-view="studio"] #view-studio, body[data-view="settings"] #view-settings {
   display: block; flex: 1; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .view-in { max-width: 1040px; margin: 0 auto;
   padding: 16px max(16px, env(safe-area-inset-right)) 24px max(16px, env(safe-area-inset-left)); }

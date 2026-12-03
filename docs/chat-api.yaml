@@ -457,6 +457,14 @@ paths:
       tags: [user]
       x-user-only: true
       summary: The web app's Settings, as rows.
+      parameters:
+        - name: group
+          in: query
+          required: false
+          description: studio, the Studio view's rows alone (read in-process); no other group is taken (400)
+          schema:
+            type: string
+            enum: [studio]
       responses:
         "200":
           description: the rows, read afresh
@@ -470,8 +478,15 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/SettingRow"
+                  changes:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
                   ts:
                     type: number
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -798,7 +813,10 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Conflict:
-      description: another sender's cid or upload id, something else where an upload goes, wb refusing a setting, or the GPU busy with a task (conflict)
+      description: >-
+        another sender's cid or upload id, something else where an upload goes, wb refusing a setting
+        (with the rows, and for How you work's Save over a newer page its clash), or the GPU busy with a
+        task (conflict)
       content:
         application/json:
           schema:
@@ -890,6 +908,8 @@ components:
         final:
           type: boolean
           description: true when trying again can't help
+        clash:
+          $ref: "#/components/schemas/StudioClash"
     Health:
       type: object
       required: [api, listening]
@@ -1015,7 +1035,7 @@ components:
         group:
           type: string
           description: a built-in role's card, a role of the user's own by its name (#1625), or one of the rest
-          examples: [significant, trivial, writing, shared, gpu, api, setup, workflows, terminal, experimental]
+          examples: [significant, trivial, writing, shared, gpu, api, setup, studio, workflows, terminal, experimental]
         card:
           type: string
           description: a role of the user's own's row, its card's title (#1625)
@@ -1029,13 +1049,36 @@ components:
           type: string
         kind:
           type: string
-          enum: [choice, number, info, action, note, form]
+          enum: [choice, number, info, action, note, form, page, found, learned, choose]
+          description: >-
+            page, found, learned and choose are the Studio view's (group studio): How you work (value the
+            text, version, lines, max, ts, edited; set with {text, base} as one JSON string), found.json
+            (found, age), the driver's notes (notes), How it will choose (choose, ts, stale)
+        unit:
+          type: string
+          description: a number row's, usd (a day) or usd-request (the paid limit, dollars a request)
+        view:
+          type: string
+          description: an info row pointing to another view (studio-pointer, studio)
         more:
           type: boolean
           description: drawn under its card's More (a role's GPU and API model and thinking, #1553)
         help:
           type: string
       additionalProperties: true
+    StudioClash:
+      type: object
+      description: How you work as it is now, after a Save from an older base was refused
+      required: [text, version]
+      properties:
+        text:
+          type: string
+        version:
+          type: string
+          description: sha256 of the page's bytes, its first 12 hex; empty for no page
+        edited:
+          type: [object, "null"]
+          description: its newest recorded change, {ts, by}
     OpenRun:
       type: object
       required: [run]
@@ -1127,7 +1170,7 @@ components:
             who, where?, waiting?, line, next, grant?}
         settings:
           type: [object, "null"]
-          description: the newest Settings change, {ts, key, label, to, by}
+          description: the newest Settings change, {ts, key, label, to, by, said?} (said, How you work's line counts)
         expire:
           type: number
           description: seconds a message waits before it is never passed on (21600)
