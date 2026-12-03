@@ -86,6 +86,14 @@ CATEGORIES = (("3d", {"3DGraphics"}),
               ("pictures", {"2DGraphics", "RasterGraphics", "VectorGraphics", "Photography", "Graphics"}),
               ("sound", {"Audio", "Music"}),
               ("video", {"Video", "AudioVideo"}))
+# The categories of an app that makes things, beside its media group: Graphics or AudioVideo alone
+# also cover the players, viewers, rippers and volume mixers every desktop ships, which listed 30
+# of 57 "apps" on the owner's machine (Elisa, Dragon Player, Okular, KMix...) as tools to make
+# media with (2026-12-02). Viewer or Player rule an app out unless it edits too (Kwave, Mixxx).
+MAKES = frozenset({"2DGraphics", "3DGraphics", "RasterGraphics", "VectorGraphics", "Photography", "Publishing",
+                   "AudioVideoEditing", "Sequencer", "Recorder"})
+EDITS = frozenset({"AudioVideoEditing", "Sequencer"})
+JUST_SHOWS = frozenset({"Viewer", "Player", "TV", "Tuner", "DiscBurning"})
 MAC_CATEGORIES = {"public.app-category.graphics-design": "pictures", "public.app-category.photography": "pictures",
                   "public.app-category.video": "video", "public.app-category.music": "sound"}
 # how the driver reaches a tool, most direct first: rows it drives come first in a group
@@ -459,13 +467,16 @@ def desktop_apps(dirs: list[Path], page_text: str = "") -> list[dict]:
             name = entry.get("name", "").strip()
             if not name or name.lower() in out:
                 continue
-            group = _desktop_group({c for c in entry.get("categories", "").split(";") if c})
+            cats = {c for c in entry.get("categories", "").split(";") if c}
+            group = _desktop_group(cats)
+            last = f.stem.rsplit(".", 1)[-1]
+            named = _page_names(page_text, name, (last,))
             if group is None:
-                last = f.stem.rsplit(".", 1)[-1]
-                if not _page_names(page_text, name, (last,)):
+                if not named:
                     continue
                 group = "other"
-            out[name.lower()] = {"name": name, "group": group}
+            makes = named or bool(cats & EDITS) or (bool(cats & MAKES) and not cats & JUST_SHOWS)
+            out[name.lower()] = {"name": name, "group": group, "makes": makes}
     return list(out.values())
 
 
@@ -751,7 +762,9 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
 
     found_apps = apps(text)
     for a in found_apps:
-        add(_item(a["name"], a["group"], ["app"]))
+        it = add(_item(a["name"], a["group"], ["app"]))
+        if not a.get("makes", True):
+            it["_shows_only"] = True  # dropped below unless a connection, how-to or command joins it
     commands = 0
     for name, group in COMMANDS.items():
         if shutil.which(name):
@@ -806,6 +819,7 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
             _join(hit, "howto", {})
         else:
             other_howtos += 1
+    items = [it for it in items if not (it.pop("_shows_only", False) and it["how"] == ["app"])]
     prev = {it.get("name") for it in (before or {}).get("items") or [] if isinstance(it, dict)}
     for it in items:
         it["new"] = bool(before) and it["name"] not in prev
@@ -819,7 +833,7 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
         recipes = [{"path": str(rec), "seen": now}] + [r for r in recipes if r["path"] != str(rec)]
     recipes = sorted(recipes, key=lambda r: -float(r.get("seen") or 0))[:RECIPES_KEPT]
     return {"v": 1, "ts": now, "who": who(), "where": "terminal", "cwd": str(cwd), "sees_images": sees_images(),
-            "counts": {"apps": len(found_apps), "connected": len(dict.fromkeys([*claude, *opencode])),
+            "counts": {"apps": sum("app" in it["how"] for it in items), "connected": len(dict.fromkeys([*claude, *opencode])),
                        "commands": commands, "generators": sum("generator" in it["how"] and not it.get("missing")
                                                                for it in items),
                        "howtos": len(howtos)},

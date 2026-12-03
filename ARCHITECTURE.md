@@ -6709,7 +6709,12 @@ ladder (`story.py` `studio.precedence`).
     wins), `Type=Application` only, `NoDisplay`/`Hidden` skipped, the unlocalized `Name`, grouped by
     `Categories` (`CATEGORIES`, in order: `3DGraphics` 3d; `2DGraphics`, `RasterGraphics`,
     `VectorGraphics`, `Photography`, `Graphics` pictures; `Audio`, `Music` sound; `Video`, `AudioVideo`
-    video). macOS: `*.app` in `/Applications` and `~/Applications` and one folder down, `Info.plist`
+    video). Only an app that makes things is listed (`MAKES`: `2DGraphics`, `3DGraphics`, `RasterGraphics`,
+    `VectorGraphics`, `Photography`, `Publishing`, `AudioVideoEditing`, `Sequencer`, `Recorder`; ruled out
+    by `JUST_SHOWS`, `Viewer`, `Player`, `TV`, `Tuner`, `DiscBurning`, unless it also edits, `EDITS`:
+    `AudioVideoEditing`, `Sequencer`), or one How you work names, or one a connection, how-to or command
+    joins: `Graphics` or `AudioVideo` alone also cover every desktop's players, viewers and volume mixers,
+    30 of the owner's 57 (2026-12-02). macOS: `*.app` in `/Applications` and `~/Applications` and one folder down, `Info.plist`
     through plistlib, `LSApplicationCategoryType` (`MAC_CATEGORIES`: graphics-design and photography
     pictures, video, music sound), `CFBundleDisplayName` or `CFBundleName`. An app in none of them joins
     (group `other`) only when How you work names it, its name or its desktop id's (bundle's) last part as

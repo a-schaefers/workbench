@@ -137,6 +137,24 @@ class Studio(tw.Base):
                           self.data / "flatpak" / "exports" / "share" / "applications"])
         self.assertIn(Path("/var/lib/flatpak/exports/share/applications"), studio.desktop_dirs())
 
+    def test_players_and_viewers_are_not_tools_to_make_with_unless_they_edit_or_something_drives_them(self):
+        # 30 of the owner's 57 "apps" were players, viewers and volume mixers (2026-12-02)
+        for fid, name, cats in (("org.kde.elisa", "Elisa", "Qt;KDE;Audio;AudioVideo"),
+                                ("org.kde.dragonplayer", "Dragon Player", "AudioVideo;Video;Player;"),
+                                ("org.kde.gwenview", "Gwenview", "Graphics;Viewer;Photography;"),
+                                ("org.kde.kwave", "Kwave", "AudioVideo;Audio;Player;Recorder;AudioVideoEditing;"),
+                                ("com.obsproject.Studio", "OBS Studio", "AudioVideo;Recorder;"),
+                                ("org.kde.okular", "Okular", "Graphics;Viewer;")):
+            self.desktop(fid, name, cats)
+        names = {it["name"] for it in self.look()["items"]}
+        self.assertFalse(names & {"Elisa", "Dragon Player", "Gwenview", "Okular"}, names)
+        self.assertLessEqual({"Kwave", "OBS Studio", "Krita"}, names)
+        # How you work naming one, or a connection to it, keeps it
+        self.assertIn("Gwenview", {it["name"] for it in self.look("I sort shots in Gwenview.")["items"]})
+        (self.claude / ".claude.json").write_text(json.dumps({"mcpServers": {"okular": {"command": "okular-mcp"}}}))
+        rows = [it for it in self.look()["items"] if it["name"] == "Okular"]
+        self.assertEqual([r["how"] for r in rows], [["connected", "app"]])
+
     def test_a_connected_server_joins_its_apps_row_only_on_its_name_and_a_remote_one_says_where_files_go(self):
         (self.claude / ".claude.json").write_text(json.dumps({
             "mcpServers": {"krita-mcp": {"command": "krita-bridge", "env": {"TOKEN": "sekrit-token"}},

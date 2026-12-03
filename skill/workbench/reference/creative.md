@@ -152,8 +152,9 @@ Reply 1, 2, 3, or "go" for my pick.
   so a bare "2" is never ambiguous; "the second" and "go with the 3D one" count too.
 - **Taste is shown, never described**: 2 to 4 cheap samples whose numbers are the options ("Your
   call: which look for the knight? 4 quick samples, same pose. I'd keep 2: cleanest outline at 32
-  px."). With the web chat on, sound takes go to their phone with `wb chat listen`
-  (`reference/audio.md`).
+  px."). With the web chat on, the samples go to their phone with `wb chat listen`, pictures with
+  a `--check` line each and sound takes alike, and they tap Keep (`reference/images.md`,
+  `reference/audio.md`).
 - **Stuck** (a check failed twice): the failure, then the ways out ("1 I remap them to the
   palette, free, may look flat. 2 You touch up hero-3 and hero-7. 3 Leave them out.").
 - **A real person's face or voice**: "Before I make this: is the person in the photo OK with an
