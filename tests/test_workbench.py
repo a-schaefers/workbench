@@ -28636,6 +28636,26 @@ class LocalPatches(Base):
         self.assertFalse(ok.exists())                           # one yes, one send
         self.assertEqual(self.g(self.fork, "rev-parse", "pr/fix-thing"), self.g(wt, "rev-parse", "HEAD"))
 
+    def test_from_another_drivers_shell_patch_send_names_no_host_and_sends_nothing_even_with_a_yes_file(self):
+        # the any-driver audit (2026-12-03): a driver that is neither Claude Code nor OpenCode
+        # (a generic AI_AGENT mark) has no dialog to approve a send, so the refusal names none, and
+        # the mod's one-shot yes file is Claude Code's: it never sends for another driver
+        wt, body = self.prepared()
+        self.to_fork()
+        os.environ["AI_AGENT"] = "some-harness"
+        from workbench import upstream
+        upstream.path().write_text(json.dumps({"mode": "ask"}))
+        store.write_json(store.home() / "send-ok.json", {
+            "slug": "fix-thing", "title": "Fix it", "body_file": str(body), "body": body.read_text(),
+            "draft": False, "anyway": False, "at": time.time()})
+        out = self.send(body)
+        self.assertIn("no dialog asks for it here, so nothing was sent: the user runs it in a terminal of their own: "
+                      f'wb patch send fix-thing --title "Fix it" --body-file {body}', out)
+        for host in ("Claude Code", "OpenCode", "the mod", "plugin"):
+            self.assertNotIn(host, out)
+        self.assertEqual(self.gh_argv(), [])
+        self.assertFalse(self.sent())
+
     def test_from_an_opencode_driver_patch_send_sends_only_what_the_plugins_dialog_approved(self):
         # #1309 (#1296 row 11): only CLAUDECODE was gated, so an OpenCode driver's shell ran the
         # fork, push and pull request with no one asked

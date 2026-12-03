@@ -1506,6 +1506,10 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
                              "and the user approved none for this send, so nothing was sent (the plugin's "
                              "workbench_patch_send tool asks them; is the plugin installed and loaded?). Or the "
                              f"user runs it {PANE_OR_TERMINAL}: {again}")
+        if store.caller_kind() == "other":  # a driver wb has no dialog in (2026-12-03, the any-driver audit)
+            raise PatchError("from a model's shell wb patch send goes only on the user's yes, and no dialog "
+                             "asks for it here, so nothing was sent: the user runs it in a terminal of their "
+                             f"own: {again}")
         raise PatchError("in Claude Code wb patch send goes only through the workbench mod's dialog, and "
                          "the user approved none for this send, so nothing was sent (is the mod installed "
                          "and loaded? wb doctor says). Or the user runs it in a terminal of their own, "
