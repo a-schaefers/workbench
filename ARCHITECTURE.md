@@ -6833,7 +6833,8 @@ ladder (`story.py` `studio.precedence`).
     (`studio.drivers_here`: Claude Code by its config file, OpenCode by a config file or `opencode` on
     PATH, and whichever looks), a name only one driver's config has carries `only_in`, even when the other
     has no servers at all; one driver alone marks none.
-  - **How-tos** (skills), names only (`studio.howto_names`): Claude Code's `skills/*/SKILL.md` under
+  - **How-tos** (skills), names only (`studio.howto_names`, the names of `studio.howto_dirs`, which also says
+    each one's folder and the folder it was listed in, for `wb upstream outdated`): Claude Code's `skills/*/SKILL.md` under
     `context.claude_home()`, OpenCode's (`context.opencode_skills`), the project's
     (`context.PROJECT_SKILL_DIRS`, walking up to the repo's root). One that pairs with no tool is only
     counted (`howtos_other`): listing every installed skill was cut.
@@ -6894,6 +6895,14 @@ ladder (`story.py` `studio.precedence`).
   `ebur128=peak=true`), peak and clipping (`audio.inspect`). A video: `videos.probe` (length, size, rate)
   and whether it has an audio stream. A file missing, unread (broken, or a sound or video no tool here
   reads: no ffprobe for a video) or of none of these exits 1 after the rest.
+- **Keeping tools up to date** (*Keeping tools up to date*, under *Posting to GitHub*): `wb studio` prints one
+  line from tool-updates.json alone, never the network, at most once a day (`toolupdates.studio_line`, `said_day`
+  marked from the driver's shell only): `Tools: N updates (wb upstream outdated)` when the last check, under a
+  day old, found updates or upstream changes to read, `Tools: not checked today (wb upstream outdated)` when there
+  is none that fresh, nothing otherwise. The user's choice, studio.json's `tool_updates` (`wb studio updates
+  auto|ask|off`, the Settings row `tool-updates`, *Keep tools up to date*: automatically (default), tell me
+  first, off), is the third Settings write here, logged as the others (`settings.key_for`, `current` reads
+  `studio.updates_mode`); its row sits in Agents and roles (`shared`), as the Studio view draws only its own.
 - **The weekly check**: `wb scout` has a Studio section (`studio.scout_lines`) only when found.json or the
   page is there: the last look's counts and age, the page's lines and the limit, the `declined:` notes, and
   the step (research better tools for what How you work says the user makes; at most 3 suggestions, retire
@@ -8523,7 +8532,9 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   only|ask|decide`; `cap` (number, usd) → `wb route cap <v>|off`, its note today's spend once a role is
   on API or any is spent (`_spent_today`: `API tasks stop for the day at $5 of spend: ≈$0.12 so far today.`, #1339;
   no `api-spend` row of its own since);
-  `progress` → `wb progress on|off` (On names an `--after` threshold). No *web* group: its one row,
+  `progress` → `wb progress on|off` (On names an `--after` threshold); `tool-updates`, *Keep tools up to date*
+  (`settings._updates_stops`, each `says` naming the driver: Automatically (default), Tell me first, Off) → `wb studio
+  updates auto|ask|off`, studio.json's (*Keeping tools up to date*). No *web* group: its one row,
   the web app's reach, went with #1616 (the web app listens on localhost alone). No `record`, `live`,
   `every` or `price` row: #1322 took Stats recording, Live view, Live refresh and the electricity
   price from the pane's Settings (recording is always on; `wb stats set` and `wb spend --price`
@@ -11263,9 +11274,10 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb skill hand\|take <task> <n…>` | | From the task's next run. |
 | `wb lessons` / `wb lessons close <id…> -m "…"` | `--task`, `--all` | Open lessons, recurring first (12 unless `--all`). |
 | `wb notes` / `add "…"` / `drop N…` | | `notes.md`: at most 20 `- ` lines of 300 characters. |
-| `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asks}`) | *The studio*: looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` and the page (or `How you work: not written`), `Claude's notes (N):` and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, and `studio.asks_tail()`. |
+| `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asks}`) | *The studio*: looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` and the page (or `How you work: not written`), `Claude's notes (N):` and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day), and `studio.asks_tail()`. |
 | `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`), or `How you work unchanged`. A Settings write (`studio.page`). |
 | `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; `0,50` too; rounded to cents, at least $0.01 and at most `LIMIT_MAX` $100,000; a thousands comma, `1,000`, refused; else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |
+| `wb studio updates [auto\|ask\|off]` | | Prints or sets how the driver keeps the tools it uses up to date (studio.json's `tool_updates`, `studio.updates_mode`; missing or odd is `auto`): `Keep tools up to date: tell me first, was automatically`; another value exit 2. A Settings write (`tool-updates`), no dialog. *Keeping tools up to date*. |
 | `wb studio choose "<line>"…` | | Replaces found.json's `choose` and `choose_ts`: at most 5 lines of 80 characters, each ending with `(your page)`, `(your limit)`, `(found)`, `(note <id>)` (an id only: a number in `learned` moves), `(recipe)` or `(default)`, else exit 2; no found.json yet, exit 1. |
 | `wb studio learn "<text>"` / `wb studio learn --drop <id\|N>` / `wb studio learned` | | The driver's notes (`studio.learn`, `drop`: by id, or N in `learned`'s order, 1 the newest; refusals exit 2); `learned` prints them all, newest first. Not settings. |
 | `wb studio check FILE…` | `--palette FILE` | One line a file (`studio.check_line`): an image's size, alpha, colours and colours off the palette; a sound's length, rate, channels, LUFS, true peak, peak, clipping; a video's length, size, fps, audio. Exit 1 when one is missing or unread (a sound or video nothing here reads too). |
@@ -11310,6 +11322,12 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb upstream track DIR` | | *Pull requests to other repos*. The user, Claude or an OpenCode driver; never an agent (`an agent posts nothing upstream: …`). DIR inside a git checkout, else refused; records its top level by its real path (a link is the same clone) and the owner/name its `upstream` remote names, else `origin`'s (`patches.github_remote`), in `upstream-repos.json` (one there but unreadable is refused, `… is unreadable …, so it was left as it is`, never written over). A remote off GitHub is refused with the way without it, `git -C <dir> format-patch -1 <commit> -o ~/Downloads`. Reads git's config only: never a branch switched or a file of the clone written. Prints `tracked <repo> in <dir>[ (again)]: …`. |
 | `wb upstream untrack DIR` | | The user's own terminal only (`caller_kind() == "terminal"`; else `not untracked: only the user untracks a clone, …`, `upstream.ONLY_USER_UNTRACK`); a clone gone from disk by its path. `untracked <repo> in <dir>`; one not tracked refused. |
 | `wb upstream drift PATH…` | | *Upstream drift*. Each PATH a skill's folder (every file under it but dot-directories, `node_modules`, `__pycache__`; at most `DRIFT_FILES` 2,000), a SKILL.md or any file. Each distinct declared source (`upstream.declared`) checked once, whatever the number of files: `<file>[ (+N more)]: <repo> <path>: up to date since <sha7>`, `N[+] commit(s) since <sha7> (newest <date>: <subject>); diff: gh api repos/<repo>/compare/<sha12>...<head12> (or git diff <sha12> <head12> -- <path> in a clone)`, or `not checked (<why>)` (`not on GitHub`, `offline: …`, `GitHub's rate limit`, `GitHub: not found`, `out of time: 5 s for every check`); each `app:` line as `<file>: app <name version> (compare with the installed app's own version)`; a PATH declaring nothing, `<path>: declares no upstream: line`. Exit 0 whatever the network did; only no PATH or a missing one is an error. |
+| `wb upstream outdated` | `--json` (`{mode, at, items: [{name, what, kind, key, drivers?, also?, state, to?, installed?, why?, says?, line}], counts}`), `--fresh` (every index asked again, past the day's cache) | *Keeping tools up to date*. The driver's shell only (`studio.may_write_found`; else `the driver's own shell runs this: …`, exit 1). What `wb studio` finds (both drivers' servers, `studio.howto_dirs`), the tracked clones, the library's `Source:` seeds and the Flatpak apps the last look found, each its install kind (`toolupdates.inventory`, `classify`); each index asked once (`BUDGET` 20 s for all, `CALL_SECS` 8 s a call), its answer cached a day in tool-updates.json. Prints `Tools (keep up to date: <mode>): N updates[, N upstream changed (to read), N waiting, N held, N not checked]`, then a line each: `<name> (<what>, <kind>, <drivers>): <installed> → <to>[ (<newer> waits until <date>)]` (`unpinned → <to>, pin it`; a checkout's `<sha7> → <sha7> (N commits; M newer wait until <date>)[ (local: N held, N landed)]`), `…, waiting: …`, `held: <why> (<version>)`, a derived skill's or seed's `<repo> <path>: N since <sha7> (re-apply by hand …)`, `not checked (<why>)`; then `up to date: …`, `hosted, nothing to update here: …`, `no upstream known (copies): …` (8 names, `+N more`). Exit 0 whatever the network did. |
+| `wb upstream record <name>` | `--from VERSION`, `--to VERSION`, `--how COMMAND` (all needed; one line) | The driver's shell only. Appends `{id, name, from, to, how, at, by}` to tool-updates.jsonl (`toolupdates.record`), ends a hold on `<name>` and drops its cached index answer (a library skill's record `--to <sha>` moves its seed, `_followed`): `recorded <id>: <name> <from> → <to> (undo: wb upstream revert <id>)`. |
+| `wb upstream revert [<id>]` | `--run`, `--why TEXT` | No id: the 10 newest ledger rows, `<id>  <date> <name> <from> → <to>[ (undone)]`. An id: `undo <id> (<name> <to> → <from>: <how>)`, printed only. `--run` (the driver's shell only): runs `how` through the shell from the home directory (10 minutes at most), then appends `{id, name, from, to, reverts, at, by}` and holds `<to>` (`--why`, else `undone`): `undone <id> as <new id>: …`; a failure exit 1 with its last 3 lines scrubbed; one undone already refused. |
+| `wb upstream hold <name> <version>` | `--why TEXT` (needed) | The driver's shell only. tool-updates.json's `held.<name>` (`toolupdates.hold`): outdated says `held: <why> (<version>)` while that release is the one offered; a newer one is read afresh. `held <name> <version>: <why>`. |
+| `wb upstream pin <name>` | `--from WORD`, `--to WORD` | The driver's shell only. In OpenCode's server `<name>` (2.x `mcp.servers`, else 1.x `mcp`), the one `command` word equal to `--from` made `--to`, through `models.own_config` (its refusals: comments, two layered files; none or two such words refused, nothing written): `pinned <name> (OpenCode): <from> → <to> in <file>; its undo: wb upstream pin <name> --from <to> --to <from>`. Claude Code's entries change by `claude mcp` (the skill). |
+| `wb upstream health <name>` | | The driver's shell only. Each connected server of that name, both drivers' (`toolupdates._mcp_probe`: started as its config says, `command`/`args` or OpenCode's `command` list, with its `env`/`environment`, `${VAR}`, `${VAR:-default}` and `{env:VAR}` expanded and never printed; `initialize` then `tools/list`, newline-delimited JSON-RPC, `HEALTH_SECS` 10 s; its process group killed after): `healthy: <name> (MCP server, <driver>): N tools in T s` or `unhealthy: … initialize: no answer in 10 s` (`it exited (N) before answering`, `it answered an error: …`); a hosted one `nothing here to check`. Else the skill (`skills.parse` of its SKILL.md: a `name` and a `description`), else the command on PATH (`--version`, then `--help`, exit 0 within 10 s). Exit 1 when one is unhealthy; no such name, exit 1. |
 | `wb upstream send [id…]` | | Posts the outbox (all, or those ids; an unknown id refused): `gh issue create -R <repo> --title <t> --body-file <outbox/id.md>`, `gh issue comment <n> -R <repo> --body-file …`, a `pr` through `cli._send_queued_pr`: one with a `dir` by `patches.open_pr` from that clone (refused when the branch's tip is no longer the row's `sha`, `<branch> moved since it was queued (<old> -> <new>)`, the remote no longer names the repo, or `patches.branch_refusal` names the branch; recorded in the clone's `sent`, or `sent, but not recorded on the clone: …` when its record can't be written: the row goes either way, never sent twice), else `patches.send(…, approved=True)`; `sent <id>: <url>` each, a failure `not sent <line>` kept with its error. The user at a terminal (or Settings' child) always; a model's call in `auto`, or on the daily yes for exactly those ids (`upstream-ok.json`, `upstream.may_send`); else refused, saying why. The `outbox` row's Send all. |
 | `wb upstream drop [id…]` | | Deletes posts unsent (all, or those ids): `dropped <ids>`. The `outbox` row's Drop all. |
 | `wb upstream ask` | `--json` (`{mode, repo, items: [{…, line}]}`) | The hosts' daily question: the posts to ask about now, once a day (`upstream.ask`: only in `daily`, only while one waits; the day marked asked first, under a lock). |
@@ -11441,6 +11459,15 @@ $WB_HOME (~/.local/state/workbench)
                                  drift's answers, good for upstream.DRIFT_SECS (a day), dropped after 30 days; a failed check is never kept;
                                  `files`, the declaring files, let wb upstream count a changed source without the network
   upstream-asked.json            {day (local ISO date), at}: the day the hosts' daily question was asked (upstream.ask, under upstream-asked.lock)
+  tool-updates.json              {checks: {<index key>: {releases: [[version, released at]] (stable, newest first, 30) | fetched | updates
+                                 (flatpak: {<app id>: version}) | commits, more, head, date, subject (a seed), at}}, held: {<name>: {version,
+                                 why, at}}, names: {<name>: <index key>}, at, counts: {update, waiting, held, read, skip, ok}, said_day}: wb
+                                 upstream outdated's index answers, good for toolupdates.CACHE_SECS (a day), dropped after 30 days, a failed
+                                 one never kept (keys npm:<pkg>, pypi:<pkg>, crates:<pkg>, git:<dir>, seed:<repo>@<sha> <path>, flatpak); the
+                                 driver's holds (wb upstream hold, a revert --run); `at` and `counts` the last run's, which wb studio's Tools
+                                 line reads, `said_day` the day it was said. Written under locks/tool-updates.lock (*Keeping tools up to date*)
+  tool-updates.jsonl             the driver's tool updates, one row each: {id (6 hex), name, from, to, how (the one command line that undoes it),
+                                 at, by} (wb upstream record), and an undo's {id, name, from, to, reverts: <id>, at, by} (wb upstream revert --run)
   upstream-repos.json            {repos: {<real path>: {repo (owner/name), at, by, sent}}}: the clones the user tracks (wb upstream track); both
                                  hosts' gates read it (shell.ts trackedWhere: *The tracked clones' gate*) and deny any other writer, a removal or a
                                  move away (UPSTREAM_OWN)
@@ -11558,8 +11585,9 @@ $WB_HOME (~/.local/state/workbench)
   savings.json ($WB_SAVINGS)     {"kwh_price": N} (wb spend --price; off removes it; other keys kept)
   AGENTS.md ($WB_AGENTS_MD)      the user's own file for agents, every project's (*What the agent knows*, #1061); wb only reads it
   studio/ ($WB_STUDIO)           the studio's (*The studio*): how-you-work.md (How you work, UTF-8, ≤8,000 bytes, its version
-                                 sha256[:12]; written by wb studio page --set-file over --base), studio.json {"ask_paid_over_usd": null|N}
-                                 (the paid limit, wb studio limit; null: Off). Both Settings writes, logged; kept from agents (context.private_paths)
+                                 sha256[:12]; written by wb studio page --set-file over --base), studio.json {"ask_paid_over_usd": null|N,
+                                 "tool_updates": "auto"|"ask"|"off"} (the paid limit, wb studio limit, null: Off; Keep tools up to date, wb
+                                 studio updates, missing: auto). Settings writes, logged; kept from agents (context.private_paths)
   flows/*.json ($WB_FLOWS)       the user's deep-workflow flows, before the shipped agent/flows/ (*Deep workflows*, #1278); wb writes one only at wb flow
                                  import or copy (a copy's `from`: the shipped file's git blob sha, #1295), and reset moves it to <name>.json.bak (.bak.2, … when taken, #1520)
   roles/*.md ($WB_ROLES)         the user's role cards, before the shipped agent/roles/; roles/schemas/*.json, before agent/schemas/ (#1278); wb card
@@ -12204,6 +12232,59 @@ mod's `upstreamFileRefusal` and `upstreamWriteRefusal`, matching `upstream(?:-ok
 (a missing record tracks nothing), so no model untracks a clone, and with it the gate, by editing, removing or moving
 it. A line a host can't read (OpenCode's scan of an interpreter's code) stays the residual it is for upstream.json.
 
+#### Keeping tools up to date
+
+The owner, 2026-12-02: "keeping them up to date automatically as part our basic systems including upstream PRs".
+`workbench/toolupdates.py`; the decisions (the lead engineer's contract, 2026-12-03): the driver updates the tools it uses
+on its own and says so in one line, and holds, never asks, on a red flag; the one question is Settings' `ask`. wb only
+detects, records and checks: it runs no installer and edits no driver's config. Only the driver's shell runs any of it
+(`studio.may_write_found`: never an agent's, never the web server's children), and nothing polls: `wb studio`'s daily
+line and the weekly check are the two times it runs.
+- **What is checked** (`toolupdates.inventory`) is what `wb studio` already finds, read through its own finders, never a
+  second parser: both drivers' connected servers (`studio.claude_servers`, `studio.opencode_servers`; their `command`
+  and `args`, or a `url`: never `env` or `headers` but by `health`), the skills (`studio.howto_dirs`), plus the clones
+  `wb upstream track` recorded, the library's skills imported from outside (the newest `Source: <url>@<commit>` of each
+  in `$WB_SKILLS`'s log, skills.add's trailer or one in a `wb skill patch` message, its subject too; a later `wb upstream
+  record <skill> --to <sha>` moves it, so a seed followed is said changed no longer: a seed), and the Flatpak apps among the last look's apps (`flatpak list --app`, by name).
+- **Its install kind** comes from what is on disk (`toolupdates.classify`): `npx`/`bunx`/`pnpm dlx`/`npm exec` →
+  `npm` (`pkg@x.y.z` pinned, else it floats); `uvx`/`uv tool run`/`pipx run` (`--from`, `--spec`) → `pypi`
+  (`pkg==x`, `pkg@x`); the command's own file in a git checkout, its link before it resolves (a venv's python), or an
+  interpreter's script or project folder (`INTERPRETERS`: node, python, bun, deno, uv, ruby, java; another command's
+  path arguments are its data) → `git` (the checkout; never the home directory's own repo, never the user's project);
+  a command in a Python tool's venv (uv tool, pipx: its `pyvenv.cfg`, the package's dist-info) → `pypi` with that
+  version; a binary in cargo's bin (`.crates2.json`, a registry source) → `crates`; a container, a path or URL to npx
+  or uvx, anything else → `other`, not checked, with why; a `url` server → hosted. A skill linked or cloned into a
+  checkout is that checkout's (`git`, its skills in `also`), unless the checkout holds the skills folder itself (the
+  user's dotfiles); a copy whose installer's `.installed-by-*` marker names a checkout is that one's; a skill with
+  `upstream:` lines is `derived`; the rest are copies with no upstream known. One package two drivers run is one item.
+- **The indexes**, each asked once a run, eight at a time on daemon threads (`_run_all`: one still asking at the
+  budget is left behind and never holds the exit), `BUDGET` 20 s for all (`CALL_SECS` 8 s a request): npm's
+  registry document (`registry.npmjs.org/<pkg>`: every version's date), PyPI's JSON (`pypi.org/pypi/<pkg>/json`,
+  yanked files skipped), crates.io (`/api/v1/crates/<pkg>`, yanked skipped); `git fetch --no-tags` of the checkout's
+  remote (no hooks, no prompt: `patches._git`, `_net_env`; its remote-tracking refs move, never a branch or a file);
+  `flatpak remote-ls --updates --app`; a derived skill through `wb upstream drift` (one call for all, its own cache and
+  5 s), a seed through drift's `_ask_github` for its path. urllib with no credentials (`_get_json`, 8 MB at most, the
+  whole answer within its time, not each read); a
+  failure is `not checked (<why>)` and never cached. Answers are kept a day (`CACHE_SECS`); what is installed is read
+  fresh each run, so an update shows at once.
+- **What it offers**: the newest stable release at least `AGE_DAYS` 7 days old past the installed one (`_pick`;
+  prereleases skipped; a date the index doesn't give counts as old), the newer ones said `waits until <date>`; none
+  that old is `waiting`. A checkout is offered the newest commit of its upstream branch that old (`git rev-list -1
+  --before`), with `git cherry`'s count of its own commits and how many upstream landed. A derived skill or seed whose
+  upstream changed is `read`: the driver reads the change and re-applies what matters by hand (a library skill is a
+  rewrite of its seed: never re-imported). An unpinned package is offered a pin. A hold (`wb upstream hold`, or a
+  revert) is said while the release offered is the one held (`_same_release`: the same version; a checkout's sha
+  however short either is written); a newer one is read afresh.
+- **The ledger** (`tool-updates.jsonl`): the driver records each change with the one command line that undoes it
+  (`wb upstream record`); `wb upstream revert <id>` prints it, `--run` runs it from the home directory and holds the
+  version undone. `wb upstream health <name>` is the check after each update (a stdio server's `initialize` and
+  `tools/list`; a skill's SKILL.md; a command's `--version`): on exit 1 the driver reverts at once.
+- **The driver's side** is the skill's (`reference/patching.md`, *Other repos*, *Keeping them up to date*;
+  `reference/models.md`'s weekly check): Claude Code's server entries change through `claude mcp` commands, OpenCode's
+  through `wb upstream pin` (one command word, `models.own_config`), never a raw rewrite of either; a running server's update takes
+  effect next session; a clone with local commits is rebased in a scratch worktree (held on a conflict), and a fix
+  still on `local` is offered upstream again through the outbox (`wb upstream post pr`, the user's posting mode).
+
 ### Sending a patch without GitHub
 
 `wb patch zip [<commit>…]` (#1291; the owner, 2026-11-24: "a lot of people dont have a github account and dont want to
@@ -12325,6 +12406,18 @@ comma, under a cent) and the asks line; notes' cap, ids and drops; `choose`'s ta
 through every filter, palette and `tRNS`, 16-bit gray and Adam7, with a palette; another format's alpha from its pixels
 through a fake `magick`, one over 4 megapixels never converted or inflated; a WAV with no ffmpeg, an unreadable one
 exiting 1; scout's Studio section; the weekly prompt's clause in both hosts);
+`test_upstream.py`'s `ToolUpdates` (*Keeping tools up to date*, offline: a fake index opener, local git remotes, `fake_mcp.py`:
+the install kind from a command's shape; npm's newest release a week old with a younger one waiting, prereleases
+skipped; one ask a day and one item for a package both drivers run; PyPI's yanked skipped and an unpinned one offered a
+pin; an unreachable index not checked and never cached; a checkout fetched with none of its hooks run, offered the
+commit a week old, its files untouched; a skill linked into a clone its clone's, a dotfiles skills folder a copy; a
+hold said until a newer release, and one on 10.11.12 never 10.11.13's; a library skill followed upstream (`Source:` in
+a one-line message, or a record) said changed no longer; an index still asking at the budget never holding the exit,
+and an answer dribbled past its time not waited for; the ledger's record, printed undo and one `--run` holding what it
+undid; an agent's and the web's children refused, `revert --run` and `pin` too, nothing run or written; health over a server started with its config's environment, none of it printed, a
+mute one failing in time, a skill and a command; studio's line once a day from the cache; the Settings row logged, its words naming the driver from its state; an
+OpenCode server's pin through `own_config`, one word only, a refusal writing nothing; a derived skill's changed
+upstream to read);
 `test_chat_driver.py` (*The driver's state line*: none named by the last driver that wrote, idle and working where it runs,
 waiting beating working and naming the claim's prompt until settled, another session's open notice never the listener's wait (#1481), the claim's own `waiting`
 for each kind with the grant only for a permission and never for `any`, odd facts ignored, the snapshot's `driver` and
@@ -13037,6 +13130,17 @@ doc needs its own `!/` line).
   flags (cli.py). **Ask mode's outbox dialog** (the mod's `askOutbox`, `OUTBOX_LINE`; upstream.ts's `Upstream.outbox`)
   ↔ the outbox `pr` row's fields (`kind`, `dir`, `repo`, `branch`, `title`; `upstream.add`) and `upstream.line`'s
   wording ↔ `upstream.may_send` (`upstream-ok.json`'s ids, one row's).
+- **Keeping tools up to date** (`toolupdates.py`): **what it checks** reads `wb studio`'s finders
+  (`studio.claude_servers`, `studio.opencode_servers`, `studio.howto_dirs`, found.json's apps), `upstream.tracked`,
+  `upstream.declared`/`_drift_checks`/`_ask_github`, `skills.add`'s `Source:` trailer and the ledger's rows naming a
+  commit (`_followed`): change one, `inventory` and `_seeds` with it. **Its words** (`report`'s lines, `studio_line`'s `Tools: …`) ↔ reference/patching.md's and
+  models.md's steps, which read them. **`tool-updates.json`'s `counts` and `said_day`** ↔ `studio_line`. **The
+  ledger's `how` and `revert --run`** ↔ the skill's record step (one command line that undoes it). **studio.json's
+  `tool_updates`** (`studio.UPDATES`) ↔ `wb studio updates`, `settings._updates_stops`, `key_for`/`current`/`_argv`
+  (`tool-updates`; its words name the driver by `_driver_key`, as the Studio rows do), `tests/test_settings.py`'s
+  `expected`, and the skill's three modes. **The caller rule**
+  (`studio.may_write_found`) ↔ outdated, record, hold, health, pin and `revert --run`. **`pin`'s config shapes** ↔
+  `context.users_mcp_servers` (2.x `mcp.servers` over 1.x `mcp`).
 - **A prompt's opening words** → `transcript` labels, `round_asks`, `lessons`, the fake OpenCode, the tests quoting them.
 - **Where a round's own prompt is** (`instructions.md` once `_start_fresh` makes prompt.md the handoff) → `store.round_prompt` (`current_task_prompt`, `round_asks`, `lessons`,
   `bench._step_prompt`).

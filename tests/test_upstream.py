@@ -5,17 +5,23 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import cli, patches, settings, store, upstream  # noqa: E402
+from workbench import cli, patches, settings, store, toolupdates, upstream  # noqa: E402
 from tests.test_workbench import FAKE_GH, Base, run_wb  # noqa: E402
+
+
+REAL_GET_JSON = toolupdates._get_json  # ToolUpdates fakes it in setUp; one test reads its own timing
 
 
 def ok(stdout="https://github.com/x/y/issues/9\n"):
@@ -615,6 +621,390 @@ class UpstreamDrift(Base):
         for f in ("SKILL.md", "scripts/cut.py", "references/gotchas.md"):  # the sha bumped: followed
             (self.skill / f).write_text((self.skill / f).read_text().replace(SHA, "f" * 40))
         self.assertNotIn("upstream source changed", run_wb("upstream"))
+
+
+def npm_doc(**ages) -> dict:
+    """An npm registry document: each version (1_2_0=…) released that many days ago."""
+    now = time.time()
+    times = {v.replace("_", "."): datetime.fromtimestamp(now - d * 86400, timezone.utc).isoformat().replace(
+        "+00:00", "Z") for v, d in ages.items()}
+    return {"dist-tags": {"latest": max(times, key=toolupdates.vkey)}, "versions": {v: {} for v in times},
+            "time": times}
+
+
+class ToolUpdates(Base):
+    """Keeping the tools the driver uses up to date (the owner, 2026-12-02: "keeping them up to date
+    automatically as part our basic systems including upstream PRs"): `wb upstream outdated` from
+    what `wb studio` finds, the ledger and its undo, the health check, studio's daily line and the
+    Settings row. No network: the indexes are a fake opener, the remotes local repos."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.tmp.name)
+        self.claude = tmp / "claude-config"
+        (self.claude / "skills").mkdir(parents=True)
+        self.project = tmp / "game"
+        (self.project / ".git").mkdir(parents=True)
+        os.environ.update(CLAUDE_CONFIG_DIR=str(self.claude), XDG_CONFIG_HOME=str(tmp / "xdg-config"))
+        self.servers = {}
+        self.asked = []
+        self.index = {}
+
+        def get(url, timeout):
+            self.asked.append(url)
+            if url not in self.index:
+                raise toolupdates.ToolError("not found there")
+            got = self.index[url]
+            if isinstance(got, Exception):
+                raise got
+            return got
+        net = mock.patch.object(toolupdates, "_get_json", side_effect=get)
+        net.start()
+        self.addCleanup(net.stop)
+
+    def serve(self, **servers):
+        self.servers.update(servers)
+        (self.claude / ".claude.json").write_text(json.dumps({"mcpServers": self.servers}))
+
+    def outdated(self, fresh=False) -> dict:
+        doc = toolupdates.outdated(self.project, fresh=fresh)
+        return {r["name"]: r for r in doc["items"]}
+
+    def g(self, d, *a, days=None):
+        env = dict(os.environ)
+        if days is not None:
+            stamp = f"{int(time.time() - days * 86400)} +0000"
+            env.update(GIT_AUTHOR_DATE=stamp, GIT_COMMITTER_DATE=stamp)
+        return subprocess.run(["git", "-C", str(d), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True,
+                              capture_output=True, text=True, env=env).stdout.strip()
+
+    def test_the_install_kind_is_read_from_the_commands_shape(self):
+        k = toolupdates.classify
+        self.assertEqual(k(["npx", "-y", "@acme/paint-mcp@1.2.3", "--port", "0"]),
+                         {"kind": "npm", "pkg": "@acme/paint-mcp", "installed": "1.2.3"})
+        self.assertEqual(k(["/usr/bin/env", "FOO=1", "bunx", "paint-mcp@latest"]),
+                         {"kind": "npm", "pkg": "paint-mcp", "installed": None})       # floats
+        self.assertEqual(k(["pnpm", "dlx", "paint-mcp"])["kind"], "npm")
+        self.assertEqual(k(["uvx", "--from", "sound-mcp[cli]==0.4.1", "sound-mcp"]),
+                         {"kind": "pypi", "pkg": "sound-mcp", "installed": "0.4.1"})
+        self.assertEqual(k(["pipx", "run", "sound-mcp"]), {"kind": "pypi", "pkg": "sound-mcp", "installed": None})
+        self.assertIn("a container image", k(["docker", "run", "-i", "acme/paint"])["why"])
+        self.assertEqual(k(["npx", "-y", "github:acme/paint"])["kind"], "other")
+        self.assertIn("isn't on PATH", k(["no-such-tool-here"])["why"])
+
+    def test_an_npx_server_is_offered_the_newest_release_a_week_old_and_a_younger_one_waits(self):
+        self.serve(paint={"command": "npx", "args": ["-y", "paint-mcp@1.0.0"]})
+        self.index[toolupdates.NPM + "paint-mcp"] = npm_doc(**{"1_0_0": 60, "1_1_0": 20, "1_2_0": 2, "2_0_0-rc_1": 1})
+        row = self.outdated()["paint"]
+        self.assertEqual((row["state"], row["to"]), ("update", "1.1.0"))
+        self.assertIn("paint (MCP server, npm, Claude Code): 1.0.0 → 1.1.0 (1.2.0 waits until ", row["line"])
+        self.index[toolupdates.NPM + "paint-mcp"] = npm_doc(**{"1_0_0": 60, "1_2_0": 2})
+        row = self.outdated(fresh=True)["paint"]
+        self.assertEqual(row["state"], "waiting")
+        self.assertIn("1.0.0, waiting: 1.2.0 waits until ", row["line"])
+
+    def test_the_indexes_are_asked_once_a_day_and_a_package_both_drivers_run_once(self):
+        self.serve(paint={"command": "npx", "args": ["-y", "paint-mcp@1.0.0"]})
+        Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps({"mcp": {"servers": {
+            "paint": {"type": "local", "command": ["npx", "-y", "paint-mcp@1.0.0"]}}}}))
+        self.index[toolupdates.NPM + "paint-mcp"] = npm_doc(**{"1_0_0": 60, "1_1_0": 20})
+        row = self.outdated()["paint"]
+        self.assertEqual(row["drivers"], ["Claude Code", "OpenCode"])
+        self.assertEqual(len(self.asked), 1)
+        self.outdated()
+        self.assertEqual(len(self.asked), 1)                           # the day's cache
+        doc = json.loads(toolupdates.cache_path().read_text())
+        doc["checks"]["npm:paint-mcp"]["at"] -= toolupdates.CACHE_SECS + 1
+        toolupdates.cache_path().write_text(json.dumps(doc))
+        self.outdated()
+        self.assertEqual(len(self.asked), 2)                           # a day later: asked again
+
+    def test_an_unpinned_uvx_server_is_offered_a_pin_from_pypi(self):
+        Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps({"mcp": {"servers": {
+            "sound": {"type": "local", "command": ["uvx", "sound-mcp"]}}}}))
+        day = lambda d: datetime.fromtimestamp(time.time() - d * 86400, timezone.utc).isoformat()  # noqa: E731
+        self.index[toolupdates.PYPI + "sound-mcp/json"] = {"releases": {
+            "1.0": [{"upload_time_iso_8601": day(90)}], "2.0": [{"upload_time_iso_8601": day(30)}],
+            "2.1": [{"upload_time_iso_8601": day(10), "yanked": True}], "3.0b1": [{"upload_time_iso_8601": day(9)}]}}
+        row = self.outdated()["sound"]
+        self.assertEqual((row["state"], row["to"]), ("update", "2.0"))
+        self.assertIn("sound (MCP server, pypi, OpenCode): unpinned → 2.0, pin it", row["line"])
+
+    def test_an_index_that_cant_be_reached_is_not_checked_and_never_cached(self):
+        self.serve(paint={"command": "npx", "args": ["-y", "paint-mcp@1.0.0"]})
+        self.index[toolupdates.NPM + "paint-mcp"] = toolupdates.ToolError("offline: no route to host")
+        row = self.outdated()["paint"]
+        self.assertEqual(row["line"], "paint (MCP server, npm, Claude Code): not checked (offline: no route to host)")
+        self.assertNotIn("npm:paint-mcp", json.loads(toolupdates.cache_path().read_text())["checks"])
+        self.outdated()
+        self.assertEqual(len(self.asked), 2)                           # asked again next time
+
+    def test_a_server_run_from_a_checkout_is_fetched_without_hooks_and_offered_commits_a_week_old(self):
+        tmp = Path(self.tmp.name)
+        remote, work, server = tmp / "remote.git", tmp / "work", tmp / "server"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], check=True)
+        subprocess.run(["git", "clone", "-q", str(remote), str(work)], check=True, capture_output=True)
+        (work / "index.js").write_text("1\n")
+        self.g(work, "add", ".")
+        self.g(work, "commit", "-qm", "first", days=40)
+        self.g(work, "push", "-q", "origin", "HEAD:main")
+        subprocess.run(["git", "clone", "-q", str(remote), str(server)], check=True, capture_output=True)
+        for n, days in ((2, 20), (3, 2)):
+            (work / "index.js").write_text(f"{n}\n")
+            self.g(work, "commit", "-qam", f"change {n}", days=days)
+        aged = self.g(work, "rev-parse", "HEAD~1")
+        self.g(work, "push", "-q", "origin", "HEAD:main")
+        ran = tmp / "hook-ran"
+        hook = server / ".git" / "hooks" / "reference-transaction"
+        hook.write_text(f"#!/bin/sh\ntouch {ran}\n")
+        hook.chmod(0o755)
+        self.serve(sprites={"command": "node", "args": [str(server / "index.js")]})
+        row = self.outdated()["sprites"]
+        self.assertFalse(ran.exists())                                 # no hook of theirs ran
+        self.assertEqual((row["kind"], row["state"], row["to"]), ("git", "update", aged[:7]))
+        self.assertIn("→ " + aged[:7] + " (1 commit; 1 newer wait until ", row["line"])
+        self.assertEqual((server / "index.js").read_text(), "1\n")     # their files and branch as they were
+
+    def test_a_skill_linked_into_a_clone_is_the_clones_and_a_skills_folder_in_dotfiles_is_a_copy(self):
+        tmp = Path(self.tmp.name)
+        clone = tmp / "skills-clone"
+        (clone / "cut").mkdir(parents=True)
+        (clone / "cut" / "SKILL.md").write_text("---\nname: cut\ndescription: Cut.\n---\n")
+        subprocess.run(["git", "init", "-q", str(clone)], check=True)
+        (self.claude / "skills" / "cut").symlink_to(clone / "cut")
+        (self.claude / "skills" / "mine").mkdir()
+        (self.claude / "skills" / "mine" / "SKILL.md").write_text("---\nname: mine\ndescription: Mine.\n---\n")
+        subprocess.run(["git", "init", "-q", str(self.claude)], check=True)   # the user's dotfiles repo
+        items = {it["key"]: it for it in toolupdates.inventory(self.project)}
+        self.assertEqual(items[f"git:{clone}"]["also"], ["cut"])
+        self.assertEqual(items["copy:mine"]["kind"], "copy")
+        self.assertNotIn(f"git:{self.claude}", items)
+
+    def test_a_hold_is_said_beside_its_release_until_a_newer_one_comes(self):
+        self.serve(paint={"command": "npx", "args": ["-y", "paint-mcp@1.0.0"]})
+        self.index[toolupdates.NPM + "paint-mcp"] = npm_doc(**{"1_0_0": 60, "1_1_0": 20})
+        self.assertIn("held paint 1.1.0: opens a port on 0.0.0.0",
+                      run_wb("upstream", "hold", "paint", "1.1.0", "--why", "opens a port on 0.0.0.0"))
+        row = self.outdated()["paint"]
+        self.assertEqual(row["line"], "paint (MCP server, npm, Claude Code): held: opens a port on 0.0.0.0 (1.1.0)")
+        self.index[toolupdates.NPM + "paint-mcp"] = npm_doc(**{"1_0_0": 60, "1_1_0": 20, "1_1_1": 8})
+        row = self.outdated(fresh=True)["paint"]
+        self.assertEqual((row["state"], row["to"]), ("update", "1.1.1"))
+
+    def test_a_hold_on_one_release_never_holds_a_later_one_however_alike_its_version(self):
+        # `to[:7]` matched 10.11.12's hold to 10.11.13 and 2025.1.3's to 2025.1.10 (the review of
+        # 2026-12-03); a checkout's sha still matches however short either is written
+        self.serve(paint={"command": "npx", "args": ["-y", "paint-mcp@10.11.11"]})
+        self.index[toolupdates.NPM + "paint-mcp"] = npm_doc(**{"10_11_11": 60, "10_11_12": 20})
+        run_wb("upstream", "hold", "paint", "10.11.12", "--why", "phones home")
+        self.assertEqual(self.outdated()["paint"]["state"], "held")
+        self.index[toolupdates.NPM + "paint-mcp"] = npm_doc(**{"10_11_11": 60, "10_11_12": 20, "10_11_13": 8})
+        row = self.outdated(fresh=True)["paint"]
+        self.assertEqual((row["state"], row["to"]), ("update", "10.11.13"))
+        same = toolupdates._same_release
+        self.assertFalse(same("npm", "2025.1.10", "2025.1.3"))
+        self.assertFalse(same("npm", "abcdef12", "abcdef1"))           # a version, however hex
+        self.assertTrue(same("git", "abcdef1", "abcdef1234567890"))
+        self.assertFalse(same("git", "abcdef2", "abcdef1234567890"))
+
+    def test_a_library_skill_followed_upstream_is_said_changed_no_longer(self):
+        # the seed's sha never moved: `wb skill patch` writes no trailer, so a seed once changed
+        # upstream was said changed every day after (the review of 2026-12-03)
+        lib = Path(os.environ["WB_SKILLS"])
+        (lib / "cut").mkdir(parents=True)
+        self.g(lib, "init", "-q")
+        (lib / "cut" / "SKILL.md").write_text("---\nname: cut\ndescription: Cut.\n---\n")
+        self.g(lib, "add", "-A")
+        self.g(lib, "commit", "-qm", "cut: imported\n\nSource: https://github.com/acme/skills/tree/main/cut@aaaaaaa1, MIT",
+               days=30)
+        asked = []
+
+        def gh(repo, sha, path, deadline):
+            asked.append(sha)
+            return {"commits": 0 if sha in ("bbbbbbb2", "ccccccc3") else 2, "more": False, "head": "ccccccc3",
+                    "date": "2026-11-20", "subject": "faster cuts"}
+        with mock.patch.object(upstream, "_ask_github", side_effect=gh):
+            row = self.outdated()["cut"]
+            self.assertEqual((row["state"], row["sha"]), ("read", "aaaaaaa1"))
+            # followed by hand, `Source:` in a one-line message's subject
+            (lib / "cut" / "SKILL.md").write_text("---\nname: cut\ndescription: Cut faster.\n---\n")
+            self.g(lib, "commit", "-qam", "cut: followed upstream, Source: https://github.com/acme/skills/tree/main/cut@bbbbbbb2",
+                   days=2)
+            row = self.outdated()["cut"]
+            self.assertEqual((row["state"], row["sha"]), ("ok", "bbbbbbb2"))
+            # or nothing worth re-applying: the driver's record moves it all the same
+            with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+                run_wb("upstream", "record", "cut", "--from", "bbbbbbb2", "--to", "ccccccc3", "--how", "true")
+            row = self.outdated()["cut"]
+            self.assertEqual((row["state"], row["sha"]), ("ok", "ccccccc3"))
+        self.assertEqual(asked, ["aaaaaaa1", "bbbbbbb2", "ccccccc3"])
+
+    def test_an_index_still_asking_at_the_budget_never_holds_the_exit(self):
+        # a pool's threads are joined at exit: a dribbling index kept `wb upstream outdated` 12 s
+        # past a 2 s budget (the review of 2026-12-03)
+        root = str(Path(__file__).resolve().parent.parent)
+        code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from workbench import toolupdates as t; "
+                "got = t._run_all([('slow', time.sleep, (30,)), ('quick', lambda: {'v': 1}, ())], 1.0); "
+                "print(sorted(got))")
+        t0 = time.monotonic()
+        r = subprocess.run([sys.executable, "-c", code, root], capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "['quick']"), r.stderr)
+        self.assertLess(time.monotonic() - t0, 15)
+
+    def test_an_answer_dribbled_past_its_time_is_not_waited_for(self):
+        class Slow:  # a byte each 0.2 s for 5 s: each read is in time, the whole answer isn't
+            left = 25
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self, n):
+                time.sleep(0.2)
+                self.left -= 1
+                return b" " if self.left > 0 else b""
+        with mock.patch.object(toolupdates.urllib.request, "urlopen", return_value=Slow()):
+            t0 = time.monotonic()
+            with self.assertRaisesRegex(toolupdates.ToolError, "no whole answer in 1 s"):
+                REAL_GET_JSON("https://index.invalid/x", 1.0)
+        self.assertLess(time.monotonic() - t0, 3)
+
+    def test_the_ledger_records_an_update_and_its_undo_runs_from_the_drivers_shell_once(self):
+        mark = Path(self.tmp.name) / "undone"
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            out = run_wb("upstream", "record", "paint", "--from", "1.0.0", "--to", "1.1.0", "--how", f"touch {mark}")
+        uid = re.search(r"recorded ([0-9a-f]{6}): paint 1\.0\.0 → 1\.1\.0", out).group(1)
+        self.assertIn(f"{uid}  ", run_wb("upstream", "revert"))
+        self.assertIn(f"undo {uid} (paint 1.1.0 → 1.0.0: touch {mark})", run_wb("upstream", "revert", uid))
+        self.assertFalse(mark.exists())                                # printed, not run
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            out = run_wb("upstream", "revert", uid, "--run", "--why", "its health check failed")
+        self.assertTrue(mark.exists())
+        self.assertIn(f"undone {uid}", out)
+        held = json.loads(toolupdates.cache_path().read_text())["held"]["paint"]
+        self.assertEqual((held["version"], held["why"]), ("1.1.0", "its health check failed"))
+        self.assertIn("undone already", refused("upstream", "revert", uid, "--run"))
+        rows = [json.loads(x) for x in toolupdates.ledger_path().read_text().splitlines()]
+        self.assertEqual([(r["name"], r["from"], r["to"], r.get("reverts")) for r in rows],
+                         [("paint", "1.0.0", "1.1.0", None), ("paint", "1.1.0", "1.0.0", uid)])
+
+    def test_an_agent_and_the_web_servers_children_neither_check_record_pin_nor_undo(self):
+        # the two that change the machine (the review of 2026-12-03): revert --run runs the
+        # ledger's undo through a shell, pin writes OpenCode's config
+        mark = Path(self.tmp.name) / "undone"
+        row = store.append_jsonl(toolupdates.ledger_path(), {"id": "abc123", "name": "paint", "from": "1.0.0",
+                                                            "to": "1.1.0", "how": f"touch {mark}", "at": store.now()})
+        cfg = Path(os.environ["WB_OPENCODE_CONFIG"])
+        doc = json.loads(cfg.read_text())
+        doc["mcp"] = {"servers": {"paint": {"type": "local", "command": ["npx", "-y", "paint-mcp@1.0.0"]}}}
+        cfg.write_text(json.dumps(doc))
+        before = cfg.read_text()
+        for env in ({"WB_TASK": "t1"}, {"WB_ACTOR": "web"}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                for argv in (("upstream", "outdated"), ("upstream", "health", "paint"),
+                             ("upstream", "record", "paint", "--from", "1", "--to", "2", "--how", "true"),
+                             ("upstream", "hold", "paint", "2", "--why", "x"),
+                             ("upstream", "revert", row["id"], "--run"),
+                             ("upstream", "pin", "paint", "--from", "paint-mcp@1.0.0", "--to", "paint-mcp@1.1.0")):
+                    self.assertIn("the driver's own shell runs this", refused(*argv))
+        self.assertEqual(self.asked, [])
+        self.assertFalse(mark.exists())
+        self.assertEqual(cfg.read_text(), before)
+        self.assertEqual(len(toolupdates.ledger()), 1)
+        self.assertFalse(toolupdates.cache_path().exists())
+
+    def test_health_starts_a_server_as_its_config_does_and_prints_no_environment_value(self):
+        fake = str(Path(__file__).resolve().parent / "fake_mcp.py")
+        # the server starts only with its config's environment, ${VAR} expanded as Claude Code does
+        needs = (f"import os, runpy, sys; sys.argv = [{fake!r}, 'lookup', 'search']; "
+                 f"os.environ.get('NEEDED') == 'here' or sys.exit(3); runpy.run_path({fake!r}, run_name='__main__')")
+        os.environ["TOOL_TEST_NEEDED"] = "here"
+        self.serve(lookup={"command": sys.executable, "args": ["-c", needs],
+                           "env": {"NEEDED": "${TOOL_TEST_NEEDED}", "WB_TEST_SECRET_TOKEN": "s3cr3t-value"}},
+                   mute={"command": sys.executable, "args": ["-c", "import time; time.sleep(30)"]})
+        out = run_wb("upstream", "health", "lookup")
+        self.assertRegex(out, r"healthy: lookup \(MCP server, Claude Code\): 2 tools in \d")
+        self.assertNotIn("s3cr3t", out)
+        with mock.patch.object(toolupdates, "HEALTH_SECS", 1.0):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(err), self.assertRaises(SystemExit) as e:
+                cli.main(["upstream", "health", "mute"])
+        self.assertEqual(e.exception.code, 1)
+        self.assertIn("unhealthy: mute (MCP server, Claude Code): initialize: no answer in 1 s", err.getvalue())
+
+    def test_health_parses_a_skill_and_asks_a_command_its_version(self):
+        (self.claude / "skills" / "cut").mkdir()
+        (self.claude / "skills" / "cut" / "SKILL.md").write_text("---\nname: cut\ndescription: Cut videos.\n---\n")
+        (self.claude / "skills" / "broken").mkdir()
+        (self.claude / "skills" / "broken" / "SKILL.md").write_text("no front matter\n")
+        bindir = Path(self.tmp.name) / "bin"
+        bindir.mkdir()
+        (bindir / "sprite-cli").write_text("#!/bin/sh\necho sprite-cli 4.2\n")
+        (bindir / "sprite-cli").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}"}):
+            self.assertEqual(toolupdates.health("cut", self.project), (["healthy: cut (skill): SKILL.md parses"], True))
+            self.assertFalse(toolupdates.health("broken", self.project)[1])
+            self.assertEqual(toolupdates.health("sprite-cli", self.project),
+                             (["healthy: sprite-cli (command): answers --version: sprite-cli 4.2"], True))
+
+    def test_wb_studio_says_the_tools_line_from_the_cache_at_most_once_a_day(self):
+        self.assertEqual(toolupdates.studio_line(), "Tools: not checked today (wb upstream outdated)")
+        self.assertIsNone(toolupdates.studio_line())                   # once a day
+        doc = toolupdates.read_cache()
+        doc.update(at=store.now(), counts={"update": 2, "read": 1}, said_day="2000-01-01")
+        toolupdates.cache_path().write_text(json.dumps(doc))
+        self.assertEqual(toolupdates.studio_line(mark=False), "Tools: 3 updates (wb upstream outdated)")
+        doc["counts"] = {"update": 0, "read": 0}
+        toolupdates.cache_path().write_text(json.dumps(doc))
+        self.assertIsNone(toolupdates.studio_line())                   # nothing due: nothing said
+        self.assertEqual(self.asked, [])                               # never the network
+
+    def test_keep_tools_up_to_date_is_a_settings_row_written_through_wb_studio_and_logged(self):
+        row = next(r for r in settings.rows(fresh=True) if r["key"] == "tool-updates")
+        self.assertEqual((row["label"], row["value"], [c["value"] for c in row["choices"]]),
+                         ("Keep tools up to date", "auto", ["auto", "ask", "off"]))
+        self.assertIn("Keep tools up to date: tell me first, was automatically", run_wb("studio", "updates", "ask"))
+        self.assertEqual(json.loads((Path(os.environ["WB_STUDIO"]) / "studio.json").read_text())["tool_updates"], "ask")
+        rows, _ = store.read_jsonl(store.home() / "settings-changes.jsonl")
+        self.assertEqual({k: rows[-1][k] for k in ("key", "label", "from", "to")},
+                         {"key": "tool-updates", "label": "Keep tools up to date", "from": "auto", "to": "ask"})
+        doc = toolupdates.outdated(self.project)
+        self.assertEqual(doc["mode"], "ask")
+        # its words name the driver from the driver's state, never the install's guess (the review
+        # of 2026-12-03: "Claude updates…" under OpenCode)
+        for drv, who in (("opencode", "OpenCode"), ("claude-code", "Claude")):
+            with mock.patch.object(settings.chat, "driver_state", return_value={"driver": drv}):
+                row = next(r for r in settings.rows(fresh=True) if r["key"] == "tool-updates")
+            self.assertTrue(row["choices"][0]["says"].startswith(f"{who} updates the tools it uses"), row["choices"][0])
+        self.assertTrue(toolupdates.report(doc)[0].startswith("Tools (keep up to date: tell me first): 0 updates"))
+
+    def test_an_opencode_servers_pin_moves_through_wbs_own_config_writer_and_only_one_word(self):
+        cfg = Path(os.environ["WB_OPENCODE_CONFIG"])
+        doc = json.loads(cfg.read_text())
+        doc["mcp"] = {"servers": {"paint": {"type": "local", "command": ["npx", "-y", "paint-mcp@1.0.0"],
+                                            "environment": {"TOKEN": "{env:PAINT_TOKEN}"}}}}
+        cfg.write_text(json.dumps(doc))
+        out = run_wb("upstream", "pin", "paint", "--from", "paint-mcp@1.0.0", "--to", "paint-mcp@1.1.0")
+        self.assertIn("its undo: wb upstream pin paint --from paint-mcp@1.1.0 --to paint-mcp@1.0.0", out)
+        got = json.loads(cfg.read_text())
+        self.assertEqual(got["mcp"]["servers"]["paint"]["command"], ["npx", "-y", "paint-mcp@1.1.0"])
+        self.assertEqual(got["provider"], doc["provider"])            # the rest of the file as it was
+        self.assertEqual(got["mcp"]["servers"]["paint"]["environment"], {"TOKEN": "{env:PAINT_TOKEN}"})
+        self.assertIn("words 'paint-mcp@9.9.9', not one", refused("upstream", "pin", "paint", "--from", "paint-mcp@9.9.9",
+                                                                  "--to", "x"))
+        self.assertEqual(json.loads(cfg.read_text()), got)              # a refusal writes nothing
+
+    def test_a_derived_skill_whose_upstream_changed_is_one_to_read_and_reapply_by_hand(self):
+        skill = self.claude / "skills" / "cut-lite"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text(UpstreamDrift.SKILL)
+        api = mock.patch.object(upstream, "_api", return_value=(NEWER, None))
+        with api:
+            row = self.outdated()["cut-lite"]
+        self.assertEqual(row["state"], "read")
+        self.assertIn("owner/skills cut/: 2 since aaaaaaa (re-apply by hand: wb upstream drift", row["line"])
 
 
 if __name__ == "__main__":

@@ -9,8 +9,9 @@ with and for the user, and it is described in the dashboard, no secret magic").
    copy and it holds no keys, so a look from there would show false facts.
 2. **How you work** is the user's page (`$WB_STUDIO/how-you-work.md`), plain text they edit and the
    driver keeps up to date as it learns them, each change said (the owner, 2026-12-02: "the
-   workbench is automatically molded to him"), and their paid limit (`$WB_STUDIO/studio.json`),
-   which the driver sets only to a number they named: both Settings writes, logged in
+   workbench is automatically molded to him"), their paid limit (`$WB_STUDIO/studio.json`),
+   which the driver sets only to a number they named, and how the tools are kept up to date
+   (`tool_updates` there, `wb studio updates`): Settings writes, logged in
    settings-changes.jsonl as every other (settings.key_for, cli._setting_write). A write names the
    version it read (`--base`), and one made over a newer page is refused (exit 3), so a phone draft
    and the driver never erase each other.
@@ -284,6 +285,30 @@ def limit_said(v: float | None) -> str:
 
 def limit_word(v: float | None) -> str:
     return money(v) if v is not None else "off"
+
+
+# --- keeping the tools up to date (the owner, 2026-12-02: "keeping them up to date automatically
+# as part our basic systems including upstream PRs"): automatic by default, each update said in one
+# line; `ask` makes the due ones one batch question; `off` only reports (toolupdates.py)
+UPDATES = ("auto", "ask", "off")
+UPDATES_DEFAULT = "auto"
+UPDATES_WORDS = {"auto": "automatically", "ask": "tell me first", "off": "off"}
+
+
+def updates_mode() -> str:
+    """studio.json's `tool_updates`: auto (also for a file missing, unreadable or odd), ask or off."""
+    doc = store.read_json(config_path(), {}) or {}
+    v = doc.get("tool_updates") if isinstance(doc, dict) else None
+    return v if v in UPDATES else UPDATES_DEFAULT
+
+
+def set_updates_mode(v: str) -> None:
+    if v not in UPDATES:
+        raise ValueError(f"{v!r}: {'|'.join(UPDATES)}")
+    with _lock():
+        doc = store.read_json(config_path(), {}) or {}
+        doc = doc if isinstance(doc, dict) else {}
+        store.write_json(config_path(), {**doc, "tool_updates": v})
 
 
 # --- what always asks (story.py: one source for the view, the skill and this tail) -------------
@@ -657,25 +682,38 @@ def howto_names(cwd: Path) -> list[str]:
     """How-to (skill) names: Claude Code's (its skills directory), OpenCode's (context.
     opencode_skills) and this project's (context.PROJECT_SKILL_DIRS, walking up to the repo's
     root). Names only."""
+    return list(howto_dirs(cwd))
+
+
+def howto_dirs(cwd: Path) -> dict[str, tuple[Path, Path]]:
+    """howto_names' skills with where each is: {name: (its folder as listed, the folder it was
+    listed in)}, the first place a name is found winning. `wb upstream outdated` reads it: the
+    tools to keep up to date are the ones this look finds, never a second finder."""
     from . import context
-    names: list[str] = []
+    found: list[tuple[str, Path, Path]] = []
+    root = context.claude_home() / "skills"
     try:
-        names += sorted(p.parent.name for p in (context.claude_home() / "skills").glob("*/SKILL.md"))
+        found += [(p.parent.name, p.parent, root) for p in sorted(root.glob("*/SKILL.md"), key=lambda p: p.parent.name)]
     except OSError:
         pass
     try:
-        names += sorted(context.opencode_skills())
+        oc = context.opencode_skills()
+        found += [(n, Path(oc[n]), Path(oc[n]).parent) for n in sorted(oc)]
     except (OSError, RuntimeError):
         pass
     for d in _ancestors(cwd):
         for sub in context.PROJECT_SKILL_DIRS:
             try:
-                names += sorted(p.parent.name for p in (d / sub).glob("*/SKILL.md"))
+                found += [(p.parent.name, p.parent, d / sub)
+                          for p in sorted((d / sub).glob("*/SKILL.md"), key=lambda p: p.parent.name)]
             except OSError:
                 pass
         if (d / ".git").exists() or d == Path.home():
             break
-    return list(dict.fromkeys(names))
+    out: dict[str, tuple[Path, Path]] = {}
+    for name, where, listed_in in found:
+        out.setdefault(name, (where, listed_in))
+    return out
 
 
 def engines() -> list[dict]:
@@ -914,8 +952,9 @@ def page_lines(text: str, version: str) -> list[str]:
 
 
 def cmd_studio(a) -> None:
-    """wb studio [page|limit|choose|learn|learned|check]: the studio's facts, the user's page and
-    limit, the driver's notes and How Claude will choose, and the checks a text-only model reads."""
+    """wb studio [page|limit|updates|choose|learn|learned|check]: the studio's facts, the user's page,
+    limit and how tools are kept up to date, the driver's notes and How Claude will choose, and the
+    checks a text-only model reads."""
     from .cli import die, read_text
     sub = getattr(a, "studio_cmd", None)
     if sub is None:
@@ -934,8 +973,22 @@ def cmd_studio(a) -> None:
         out += note_lines(rows, NOTES_SHOWN)
         if rec:
             out.append(f"Recipe: {rec}")
+        from . import toolupdates  # the cache alone: no network here (`wb upstream outdated` asks)
+        if tools := toolupdates.studio_line(mark=written):
+            out.append(tools)
         out.append(asks_tail())
         print("\n".join(out))
+        return
+    if sub == "updates":
+        if a.value is None:
+            print(f"Keep tools up to date: {UPDATES_WORDS[updates_mode()]}")
+            return
+        if a.value not in UPDATES:
+            die(f"wb studio updates {'|'.join(UPDATES)}", 2)
+        was = updates_mode()
+        set_updates_mode(a.value)
+        print(f"Keep tools up to date: {UPDATES_WORDS[a.value]}"
+              + ("" if was == a.value else f", was {UPDATES_WORDS[was]}"))
         return
     if sub == "page":
         if a.set_file is None:

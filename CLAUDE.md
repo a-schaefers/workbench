@@ -101,6 +101,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   object, checked outside the lane (ARCHITECTURE.md, *Deep workflows*).
 - `upstream.py`: Posting to GitHub (`auto`, `daily` default, `never`; upstream.json beside routes.json) and the outbox, never a dialog mid-work;
   tracked clones of other repos and their `post pr` (`patches.open_pr`), `drift` (a derived skill's `upstream:` lines).
+  `toolupdates.py`: `wb upstream outdated|record|revert|hold|health|pin`, the tools the driver uses kept up to date.
 - `skills.py`: the agents' skill library; `scan.py`, its scan (from Hermes Agent's: keep its MIT
   notice).
 - `spend.py`, `savings.py`: a task's cost to Claude, and `wb spend`'s sums: what was spent, never a saving (#1618; API dollars apart, `api_totals`). `meter.py`: an API
@@ -111,8 +112,8 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   inotify and pidfd waits. `chat.py` + `chat_static/` (its scripts built from `src/*.ts` by `scripts/web.py`), `webpush.py`: the web chat; `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
   its admin rows and their wb calls (*The admin table (settings.py)*). `try/`:
   `wb try`'s sample. `schedule.py`: `wb schedule` (a backlog on a timer, its driver headless: `claude -p` or `opencode run`; or a flow's run).
-  `studio.py`: `wb studio`, what the driver can use for media (found.json, found in its shell only), How you work and the
-  paid limit (`$WB_STUDIO`, Settings writes, logged), its notes, `wb studio check` (ARCHITECTURE.md, *The studio*).
+  `studio.py`: `wb studio`, what the driver can use for media (found.json, found in its shell only), How you work, the
+  paid limit and how tools are kept up to date (`$WB_STUDIO`, Settings writes, logged), its notes, `wb studio check` (ARCHITECTURE.md, *The studio*).
 - `agent/HANDBOOK.md`: in every agent prompt, so keep it short (prefill time). `agent/WRITING.md`:
   the writing role's, in its place in every writing prompt: keep it short too (under 3,000 bytes).
 - `skill/workbench/`: the `/workbench` procedure; `skill/agents/ask-workbench/`: other agents' skill for the chat's API, either driver (`ask_workbench.py`; `mcp_server.py`, the same over MCP, loopback only; `claude-workbench/`, its old path, forwards). `mod/`: the plugin (`hooks/register.tsx`, with

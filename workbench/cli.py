@@ -9890,6 +9890,48 @@ def _send_queued_pr(row: dict, body: str) -> str:
     return "sent"
 
 
+def _tool_updates(a):
+    """wb upstream outdated|record|revert|hold|health|pin: keeping the tools the driver uses up to date
+    (toolupdates.py; the owner, 2026-12-02)."""
+    from . import toolupdates as tu
+    try:
+        if a.action == "outdated":
+            doc = tu.outdated(fresh=a.fresh)
+            print(json.dumps(doc, ensure_ascii=False) if a.json else "\n".join(tu.report(doc)))
+        elif a.action == "record":
+            if len(a.args) != 1:
+                die('wb upstream record <name> --from X --to Y --how "<the command that undoes it>"', 2)
+            row = tu.record(a.args[0], a.from_ or "", a.to or "", a.how or "")
+            print(f"recorded {row['id']}: {row['name']} {row['from']} → {row['to']} (undo: wb upstream revert {row['id']})")
+        elif a.action == "pin":
+            if len(a.args) != 1:
+                die("wb upstream pin <name> --from <word now> --to <new word>", 2)
+            print(tu.pin(a.args[0], a.from_ or "", a.to or ""))
+        elif a.action == "hold":
+            if len(a.args) != 2:
+                die('wb upstream hold <name> <version> --why "<the red flag>"', 2)
+            print(tu.hold(a.args[0], a.args[1], a.why or ""))
+        elif a.action == "revert":
+            if not a.args:
+                print("\n".join(tu.recent()))
+                return
+            if len(a.args) != 1:
+                die("wb upstream revert <id> [--run]", 2)
+            lines, code = tu.revert(a.args[0], run=a.run, why=a.why)
+            print("\n".join(lines))
+            if code:
+                sys.exit(code)
+        else:
+            if len(a.args) != 1:
+                die("wb upstream health <name>", 2)
+            lines, ok = tu.health(a.args[0])
+            print("\n".join(lines))
+            if not ok:
+                sys.exit(1)
+    except tu.ToolError as e:
+        die(str(e))
+
+
 def cmd_upstream(a):
     """wb upstream: Posting to GitHub, the user's mode (auto, daily, never) and the outbox of
     posts waiting for them (upstream.py; the owner, 2026-11-27); the clones of other repos it
@@ -9903,6 +9945,8 @@ def cmd_upstream(a):
             print(upstream.track(a.args[0]) if a.action == "track" else upstream.untrack(a.args[0]))
         elif a.action == "drift":
             print("\n".join(upstream.drift(a.args)))
+        elif a.action in ("outdated", "record", "revert", "hold", "health", "pin"):
+            _tool_updates(a)
         elif a.action == "mode":
             if not a.args:
                 print(upstream.mode_line())
@@ -10813,7 +10857,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("args", nargs="*", help="the note (add), or its numbers (drop)")
     s.set_defaults(f=cmd_notes)
     s = sub.add_parser("studio", help="what the driver makes pictures, sound, video and 3D with: look and "
-                       "report (found.json), How you work, the paid limit, its notes, How it will choose, checks")
+                       "report (found.json), How you work, the paid limit, tool updates, its notes, How it will choose, checks")
     s.add_argument("--json", action="store_true", help="the look, the page, the notes and the asks line as JSON")
     ss = s.add_subparsers(dest="studio_cmd")
     x = ss.add_parser("page", help="print How you work and its version, or write it over that version")
@@ -10823,6 +10867,9 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--allow-empty", action="store_true", help="with --set-file: let empty text empty the page")
     x = ss.add_parser("limit", help="print or set the paid limit: ask before a paid request over USD")
     x.add_argument("value", nargs="?", metavar="USD|off")
+    x = ss.add_parser("updates", help="print or set how the driver keeps the tools it uses up to date: "
+                      "auto (default: updates them and says so), ask (one question first), off (reports only)")
+    x.add_argument("value", nargs="?", metavar="auto|ask|off")
     x = ss.add_parser("choose", help="replace How the driver will choose: up to 5 lines of 80 characters, "
                       "each ending with its source tag")
     x.add_argument("lines", nargs="+", metavar="LINE")
@@ -11562,12 +11609,15 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--name", help="the zip's slug (default: the newest commit's short sha)")
     s.set_defaults(f=cmd_patch)
     s = sub.add_parser("upstream", help="Posting to GitHub: its mode (auto, daily, never), the outbox of "
-                       "posts waiting for the user, the clones of other repos it tracks, upstream drift",
+                       "posts waiting for the user, the clones of other repos it tracks, upstream drift, and keeping the "
+                       "tools the driver uses up to date (outdated, record, revert, hold, health, pin)",
                        allow_abbrev=False)
-    s.add_argument("action", nargs="?", choices=["mode", "post", "send", "drop", "ask", "track", "untrack", "drift"])
+    s.add_argument("action", nargs="?", choices=["mode", "post", "send", "drop", "ask", "track", "untrack", "drift",
+                                                 "outdated", "record", "revert", "hold", "health", "pin"])
     s.add_argument("args", nargs="*", help="mode: auto|daily|never; post: issue, comment <number>, or pr; "
                    "send, drop: outbox ids (default: all); track, untrack: a clone's directory; drift: "
-                   "skill folders or files")
+                   "skill folders or files; record, health, pin: a tool's name; hold: a tool's name and the "
+                   "version held; revert: an update's id (none: the recent ones)")
     s.add_argument("--title", help="post issue, post pr: its title")
     s.add_argument("--body-file", help="post: its body")
     s.add_argument("--repo", help="post: owner/name (default: patches.json's upstream, else workbench's); "
@@ -11575,7 +11625,14 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--dir", help="post pr: the clone the branch is in (tracked first if it isn't)")
     s.add_argument("--branch", help="post pr: the branch to send, its tip as it is now")
     s.add_argument("--draft", action="store_true", help="post pr: open it as a draft")
-    s.add_argument("--json", action="store_true", help="ask: as JSON, for the hosts")
+    s.add_argument("--json", action="store_true", help="ask, outdated: as JSON")
+    s.add_argument("--fresh", action="store_true", help="outdated: ask every index again, past the day's cache")
+    s.add_argument("--from", dest="from_", metavar="VERSION", help="record: the version or commit before; pin: the "
+                   "word of the OpenCode server's command now")
+    s.add_argument("--to", metavar="VERSION", help="record: the version or commit now; pin: the word it becomes")
+    s.add_argument("--how", metavar="COMMAND", help="record: the one command line that undoes it")
+    s.add_argument("--run", action="store_true", help="revert: run the undo (the driver's shell), not just print it")
+    s.add_argument("--why", help="hold: the red flag, in a few words; revert --run: why it was undone")
     s.set_defaults(f=cmd_upstream)
     sub.add_parser("doctor", help="check the setup").set_defaults(f=cmd_doctor)
     return ap

@@ -1,0 +1,1188 @@
+"""Keeping the tools the driver uses up to date (the owner, 2026-12-02: "keeping them up to date
+automatically as part our basic systems including upstream PRs"): the connected (MCP) servers
+and skills `wb studio` finds for both drivers, the clones `wb upstream track` records, the skills
+derived from another's (their `upstream:` lines) and the library's imported seeds (`Source:`).
+
+- `wb upstream outdated` works out each one's install kind from what is on disk (a command's
+  shape: npx, uvx, a binary in a Python venv or cargo's bin, a path in a git checkout; a skill
+  linked into a checkout or one naming its upstream), asks that kind's index once (git fetch
+  without hooks or a prompt; npm's registry, PyPI's JSON, crates.io, `flatpak remote-ls
+  --updates`, GitHub for a derived skill's or seed's path), 20 s for all of it, and keeps the
+  answers a day in $WB_HOME/tool-updates.json. What is installed is read fresh each run, so an
+  update the driver made shows at once without asking the index again. A release younger than
+  AGE_DAYS waits (most malicious releases are pulled within days): the newest one older than that
+  is the one offered.
+- The driver applies them (the skill's reference/patching.md, *Other repos*): wb runs no
+  installer and edits no driver's config. It records each change with `wb upstream record`, into
+  the ledger $WB_HOME/tool-updates.jsonl with the command that undoes it; `wb upstream revert <id>`
+  prints that command, or with --run runs it and holds the version undone. `wb upstream hold`
+  is the driver's judgment that a release has a red flag, said beside it until a newer one comes.
+- `wb upstream health <name>`: a stdio MCP server answers initialize and tools/list in 10 s,
+  started as its driver's config starts it (its environment's values never printed); a skill's
+  SKILL.md parses; a command answers --version.
+- `wb studio` prints one line from the cache, at most once a day, never asking the network.
+
+Only the driver's shell runs these (studio.may_write_found's rule): never an agent's (its lane is
+not the driver's environment) nor the web server's children (its PATH is a copy and it holds no
+keys). No tool, repo or model is named here: everything is read at run time; the standard library
+only; nothing is sent anywhere but the indexes' own reads."""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from . import store
+
+CACHE = "tool-updates.json"
+LEDGER = "tool-updates.jsonl"
+CACHE_SECS = 24 * 3600   # an index's answer is good for a day
+BUDGET = 20.0            # seconds for every index of one `wb upstream outdated`
+CALL_SECS = 8.0          # one request's own limit, inside the budget
+AGE_DAYS = 7             # a release younger than this waits
+HEALTH_SECS = 10.0
+RELEASES_KEPT = 30       # an index's newest releases kept in the cache
+READ_MAX = 8_000_000     # bytes of one index answer (npm's whole document holds every release's date)
+SHOWN = 8                # names on the up-to-date and no-source lines, then "+N more"
+NPM = "https://registry.npmjs.org/"
+PYPI = "https://pypi.org/pypi/"
+CRATES = "https://crates.io/api/v1/crates/"
+INTERPRETERS = {"node", "nodejs", "python", "bun", "deno", "uv", "ruby", "java"}
+NOT_DRIVER = ("the driver's own shell runs this: an agent's lane and the web server's children aren't "
+              "the environment its tools run in")
+
+
+class ToolError(RuntimeError):
+    """A refusal or a failure, one line."""
+
+
+def cache_path() -> Path:
+    return store.home() / CACHE
+
+
+def ledger_path() -> Path:
+    return store.home() / LEDGER
+
+
+def _lock():
+    return store.locked(store.home() / "locks" / "tool-updates.lock")
+
+
+def _guard() -> None:
+    from . import studio
+    if not studio.may_write_found():
+        raise ToolError(NOT_DRIVER)
+
+
+def read_cache() -> dict:
+    doc = store.read_json(cache_path(), None)
+    if not isinstance(doc, dict):
+        return {"checks": {}, "held": {}, "names": {}}
+    for k in ("checks", "held", "names"):
+        if not isinstance(doc.get(k), dict):
+            doc[k] = {}
+    return doc
+
+
+def _update_cache(fn) -> dict:
+    """tool-updates.json changed by ``fn(doc)`` under its lock, written atomically."""
+    with _lock():
+        doc = read_cache()
+        fn(doc)
+        store.write_json(cache_path(), doc)
+    return doc
+
+
+def _shown(p) -> str:
+    p, home = str(p), str(Path.home())
+    return "~" + p[len(home):] if p == home or p.startswith(home + os.sep) else p
+
+
+def _many(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
+# --- what is installed, and its kind ---------------------------------------------------------------
+
+_VAR = re.compile(r"\$\{([A-Za-z_]\w*)(?::-([^}]*))?\}|\{env:([A-Za-z_]\w*)\}")
+
+
+def _expand(s: str) -> str:
+    """Claude Code's ${VAR} and ${VAR:-default}, OpenCode's {env:VAR}, from this environment."""
+    return _VAR.sub(lambda m: os.environ.get(m.group(1) or m.group(3), m.group(2) or ""), s)
+
+
+def argv_of(entry: dict) -> list[str]:
+    """A server entry's command line: Claude Code's `command` and `args`, OpenCode's `command` list."""
+    cmd = entry.get("command")
+    if isinstance(cmd, list):
+        argv = [str(x) for x in cmd if isinstance(x, (str, int, float))]
+    elif isinstance(cmd, str) and cmd.strip():
+        args = entry.get("args") if isinstance(entry.get("args"), list) else []
+        try:
+            argv = shlex.split(cmd) if not args and " " in cmd.strip() else [cmd]
+        except ValueError:
+            argv = [cmd]
+        argv += [str(x) for x in args if isinstance(x, (str, int, float))]
+    else:
+        argv = []
+    return [_expand(x) for x in argv]
+
+
+def env_of(entry: dict) -> dict[str, str]:
+    """A server entry's own environment (Claude Code's `env`, OpenCode's `environment`), expanded:
+    passed to the server it starts, never printed."""
+    env = entry.get("env") if isinstance(entry.get("env"), dict) else entry.get("environment")
+    return {str(k): _expand(str(v)) for k, v in (env or {}).items()} if isinstance(env, dict) else {}
+
+
+def _git_top(p: Path) -> Path | None:
+    from . import patches
+    d = p if p.is_dir() else p.parent
+    if not d.is_dir():
+        return None
+    top = patches._out(d, "rev-parse", "--show-toplevel", check=False)
+    return Path(os.path.realpath(top)) if top else None
+
+
+def _under(p: Path, top: Path) -> bool:
+    return p == top or top in p.parents
+
+
+def _npm_spec(spec: str) -> tuple[str, str | None]:
+    """(package, exact version or None for one that floats) of `name`, `@scope/name@1.2.3`."""
+    at = spec.rfind("@")
+    name, ver = (spec[:at], spec[at + 1:]) if at > 0 else (spec, "")
+    return name, ver if re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?", ver) else None
+
+
+def _py_spec(spec: str) -> tuple[str, str | None]:
+    """(package, exact version or None) of `name`, `name==1.2`, `name@1.2`, `name[extra]==1.2`."""
+    m = re.fullmatch(r"([A-Za-z0-9][\w.-]*)(?:\[[^\]]*\])?\s*(?:(?:==|@)\s*([\w.!+-]+))?", spec.strip())
+    if not m:
+        return "", None
+    return m.group(1), m.group(2) if m.group(2) and re.match(r"\d", m.group(2)) else None
+
+
+def _after_flags(args: list[str], takes: set[str], named: set[str]) -> tuple[str | None, dict]:
+    """The first argument that isn't a flag, and the values of the flags in ``named``."""
+    vals: dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        x = args[i]
+        if x == "--":
+            return (args[i + 1] if i + 1 < len(args) else None), vals
+        if x.startswith("-"):
+            flag, eq, v = x.partition("=")
+            if eq:
+                vals[flag] = v
+            elif flag in takes and i + 1 < len(args):
+                vals[flag] = args[i + 1]
+                i += 1
+            i += 1
+            continue
+        return x, vals
+    return None, vals
+
+
+def _venv_tool(exe: Path) -> dict | None:
+    """A command run from a Python tool's own venv (uv tool, pipx): the venv's folder is the
+    package's name, its dist-info the installed version."""
+    for d in list(exe.parents)[:3]:
+        if (d / "pyvenv.cfg").is_file():
+            name = d.name
+            norm = re.sub(r"[-_.]+", "_", name).lower()
+            for info in d.glob("lib/python*/site-packages/*.dist-info"):
+                stem = info.name[:-len(".dist-info")]
+                pkg, _, ver = stem.rpartition("-")
+                if re.sub(r"[-_.]+", "_", pkg).lower() == norm:
+                    return {"kind": "pypi", "pkg": name, "installed": ver}
+            return {"kind": "pypi", "pkg": name, "installed": None}
+    return None
+
+
+def _cargo_tool(exe: Path) -> dict | None:
+    """A binary in cargo's bin: its package and version from cargo's own record (.crates2.json)."""
+    home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+    if exe.parent != home / "bin":
+        return None
+    doc = store.read_json(home / ".crates2.json", {}) or {}
+    for key, rec in (doc.get("installs") or {}).items() if isinstance(doc, dict) else ():
+        if isinstance(rec, dict) and exe.name in (rec.get("bins") or []):
+            m = re.fullmatch(r"(\S+) (\S+) \((\S+)\)", key)
+            if m and m.group(3).startswith("registry+"):
+                return {"kind": "crates", "pkg": m.group(1), "installed": m.group(2)}
+            return {"kind": "other", "why": "built from a git source by cargo: the driver reads its repo"}
+    return {"kind": "other", "why": "in cargo's bin without cargo's record of it"}
+
+
+def classify(argv: list[str], own: Path | None = None) -> dict:
+    """A server's install kind from its command line: {kind, …} with kind one of npm, pypi, crates,
+    git (a checkout: `dir`) and other (`why` it isn't checked). ``own``: the user's project, whose
+    own code is no tool to update."""
+    a = list(argv)
+    while a and os.path.basename(a[0]) == "env":
+        a = a[1:]
+        while a and (re.match(r"[A-Za-z_]\w*=", a[0]) or a[0].startswith("-")):
+            a = a[1:]
+    if not a:
+        return {"kind": "other", "why": "no command"}
+    exe, rest = os.path.basename(a[0]), a[1:]
+    if exe in ("pnpm", "yarn") and rest[:1] == ["dlx"] or exe == "npm" and rest[:1] in (["exec"], ["x"]):
+        exe, rest = "npx", rest[1:]
+    if exe in ("npx", "bunx"):
+        first, vals = _after_flags(rest, {"-p", "--package", "-c", "--call", "--registry", "--cache"},
+                                   {"-p", "--package"})
+        spec = vals.get("--package") or vals.get("-p") or first
+        if not spec or re.match(r"[./~]|[\w+-]+:", spec):
+            return {"kind": "other", "why": "npx of a path or URL: the driver reads where it points"}
+        pkg, ver = _npm_spec(spec)
+        return {"kind": "npm", "pkg": pkg, "installed": ver}
+    if exe == "uv" and rest[:2] == ["tool", "run"]:
+        exe, rest = "uvx", rest[2:]
+    if exe == "pipx" and rest[:1] == ["run"]:
+        exe, rest = "uvx", rest[1:]
+    if exe == "uvx":
+        first, vals = _after_flags(rest, {"--from", "--with", "--python", "-p", "--index", "--index-url", "--spec",
+                                          "--extra-index-url", "-w"}, {"--from", "--spec"})
+        spec = vals.get("--from") or vals.get("--spec") or first
+        if not spec or re.match(r"[./~]|[\w+-]+:", spec):
+            return {"kind": "other", "why": "uvx from a path or URL: the driver reads where it points"}
+        pkg, ver = _py_spec(spec)
+        return {"kind": "pypi", "pkg": pkg, "installed": ver} if pkg else {"kind": "other", "why": f"can't read {spec}"}
+    if exe in ("docker", "podman"):
+        return {"kind": "other", "why": "a container image: its registry's digest, the driver's pull"}
+    # the command itself in a checkout (a venv's python there: its link, before it resolves to the
+    # system's), or an interpreter's script or project folder in one (node <checkout>/dist/index.js,
+    # uv --directory <checkout> run …): a checkout is updated by git. Another command's path
+    # arguments are its data (a folder it serves), never the tool
+    found = shutil.which(os.path.expanduser(a[0]))
+    exes = list(dict.fromkeys(Path(f) for f in ((os.path.abspath(found), os.path.realpath(found)) if found else ())))
+    cands = list(exes)
+    if exe.rstrip("0123456789.") in INTERPRETERS:
+        for x in rest:
+            v = x.partition("=")[2] if x.startswith("--") and "=" in x else x
+            if "/" in v or v.startswith("~"):
+                cands.append(Path(os.path.realpath(os.path.expanduser(v))))
+    home = Path(os.path.realpath(Path.home()))
+    for p in cands:
+        if not p.exists():
+            continue
+        top = _git_top(p)
+        if top and top not in (home, Path("/")):
+            if own and _under(p, own):
+                return {"kind": "other", "why": "this project's own code"}
+            return {"kind": "git", "dir": str(top)}
+    for p in exes:
+        if got := _venv_tool(p) or _cargo_tool(p):
+            return got
+    if found:
+        return {"kind": "other", "why": f"installed by the system or by hand ({_shown(exes[-1])})"}
+    return {"kind": "other", "why": f"{a[0]} isn't on PATH here"}
+
+
+def _servers(cwd: Path) -> list[tuple[str, str, dict]]:
+    """(driver, name, entry) of every connected server `wb studio` finds."""
+    from . import studio
+    out = [("Claude Code", n, e) for n, e in studio.claude_servers(cwd).items()]
+    out += [("OpenCode", n, e) for n, e in studio.opencode_servers().items()]
+    return out
+
+
+def _followed() -> dict[str, tuple[str, float]]:
+    """Each name's newest ledger row that names a commit (`wb upstream record <skill> --from <old
+    sha> --to <new sha>`, or its revert): the commit a seed was followed to, and when."""
+    out: dict[str, tuple[str, float]] = {}
+    for r in ledger():
+        to, at = str(r.get("to") or ""), r.get("at")
+        if re.fullmatch(r"[0-9a-f]{7,40}", to) and isinstance(at, (int, float)):
+            if r.get("name") not in out or at >= out[r["name"]][1]:
+                out[str(r.get("name"))] = (to, float(at))
+    return out
+
+
+def _seeds() -> list[dict]:
+    """The library's skills imported from outside: the newest `Source: <url>@<commit>` of each,
+    skills.add's trailer or one the driver wrote in a `wb skill patch` message (its subject too: a
+    one-line `-m`), or a later `wb upstream record` of the skill to a newer commit. Without those a
+    seed once changed upstream was said changed every day after it was followed (the review of
+    2026-12-03)."""
+    from . import patches, skills
+    lib = Path(os.path.expanduser(str(skills.library())))
+    if not (lib / ".git").exists():
+        return []
+    log = patches._out(lib, "log", "--format=%s%x00%b%x00%ct%x1e", check=False)
+    followed = _followed()
+    out: dict[str, dict] = {}
+    for rec in log.split("\x1e"):
+        subject, _, rest = rec.strip().partition("\x00")
+        body, _, ct = rest.rpartition("\x00")
+        m = re.search(r"(?:^|\s)Source:\s*(\S+?)@([0-9a-f]{7,40})\b", f"{subject}\n{body}", re.M)
+        name = subject.partition(":")[0].strip()
+        if not m or not name or name in out:
+            continue
+        sha = m.group(2)
+        f = followed.get(name)
+        if f and ct.strip().isdigit() and f[1] > int(ct):
+            sha = f[0]
+        url = m.group(1).removeprefix("https://").removeprefix("http://").removesuffix(".git")
+        g = re.fullmatch(r"github\.com/([\w-]+/[\w.-]+?)(?:/(?:tree|blob)/[^/]+(?:/(.*))?)?/?", url) or \
+            re.fullmatch(r"([\w-]+/[\w.-]+)", url)
+        path = (g.group(2) if g and g.re.groups >= 2 else None) or ""
+        out[name] = {"name": name, "repo": g.group(1) if g else None, "sha": sha, "path": path,
+                     "url": m.group(1)}
+    return list(out.values())
+
+
+def inventory(cwd: Path | None = None) -> list[dict]:
+    """Everything to keep up to date, one item per thing to check: {name, what, kind, key, …}."""
+    from . import studio, upstream
+    cwd = Path(os.getcwd() if cwd is None else cwd)
+    own = _git_top(cwd)
+    if own == Path(os.path.realpath(Path.home())):
+        own = None
+    items: dict[str, dict] = {}
+
+    def add(key: str, it: dict, also: str | None = None) -> None:
+        if key in items:
+            if also and also not in items[key]["also"]:
+                items[key]["also"].append(also)
+            return
+        items[key] = {**it, "key": key, "also": [also] if also else []}
+
+    for drv, name, entry in _servers(cwd):
+        if not isinstance(entry, dict):
+            continue
+        url = entry.get("url") or entry.get("serverUrl")
+        if isinstance(url, str) and url:
+            add(f"remote:{name}:{drv}", {"name": name, "what": "MCP server", "kind": "remote", "drivers": [drv],
+                                          "why": "hosted: nothing installed here"})
+            continue
+        c = classify(argv_of(entry), own)
+        if c["kind"] in ("npm", "pypi", "crates"):
+            key = f"{c['kind']}:{c['pkg']}@{c.get('installed') or ''}"
+        else:
+            key = f"git:{c['dir']}" if c["kind"] == "git" else f"other:{name}:{drv}"
+        if key in items and drv not in items[key]["drivers"]:
+            items[key]["drivers"].append(drv)
+        add(key, {"name": name, "what": "MCP server", "drivers": [drv], **c})
+    for name, (where, listed_in) in studio.howto_dirs(cwd).items():
+        real = Path(os.path.realpath(where))
+        top = _git_top(real)
+        root = Path(os.path.realpath(listed_in))
+        # a clone linked or put into the skills folder is the tool's; a skills folder that is
+        # itself in a repo (the user's dotfiles) is theirs, not an upstream to follow
+        if not top or _under(root, top) or own and _under(real, own):
+            top = None
+            for marker in where.glob(".installed-by-*"):  # an installer's copy naming its clone
+                try:
+                    text = marker.read_text(encoding="utf-8", errors="replace")[:4000]
+                except OSError:
+                    continue
+                for tok in re.findall(r"[~/][^\s\"']+", text):
+                    p = Path(os.path.realpath(os.path.expanduser(tok)))
+                    if p.is_dir() and (t := _git_top(p)) and not _under(root, t):
+                        top = t
+                        break
+        try:
+            srcs = upstream.declared(upstream._head(where / "SKILL.md"))[0]
+        except OSError:
+            srcs = []
+        if srcs:
+            add(f"derived:{real}", {"name": name, "what": "skill", "kind": "derived", "dir": str(real),
+                                    "sources": [list(s) for s in srcs]})
+        if top:
+            add(f"git:{top}", {"name": top.name, "what": "clone", "kind": "git", "dir": str(top), "drivers": []},
+                also=name)
+        elif not srcs:
+            add(f"copy:{name}", {"name": name, "what": "skill", "kind": "copy"})
+    for d, rec in upstream.tracked().items():
+        if os.path.isdir(d):
+            add(f"git:{d}", {"name": Path(d).name, "what": "clone", "kind": "git", "dir": d, "drivers": [],
+                             "repo": rec.get("repo")})
+    for s in _seeds():
+        if s["repo"]:
+            add(f"seed:{s['repo']}@{s['sha']} {s['path']}", {**s, "what": "library skill", "kind": "seed"})
+        else:
+            add(f"other:seed:{s['name']}", {"name": s["name"], "what": "library skill", "kind": "other",
+                                             "why": f"its source isn't on GitHub ({s['url']})"})
+    for app in _flatpak_apps():
+        add(f"flatpak:{app['id']}", {"name": app["name"], "what": "app", "kind": "flatpak", **app})
+    return list(items.values())
+
+
+def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=max(0.5, timeout),
+                              stdin=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _flatpak_apps() -> list[dict]:
+    """The Flatpak apps `wb studio` found (found.json's apps, by name): {id, name, installed}."""
+    from . import studio
+    found = studio.read_found() or {}
+    names = {str(it.get("name")).casefold() for it in found.get("items") or []
+             if isinstance(it, dict) and "app" in (it.get("how") or [])}
+    if not names or not shutil.which("flatpak"):
+        return []
+    r = _run(["flatpak", "list", "--app", "--columns=application,name,version"], 5)
+    out = []
+    for line in (r.stdout if r and not r.returncode else "").splitlines():
+        app_id, _, rest = line.partition("\t")
+        name, _, ver = rest.partition("\t")
+        if name.strip().casefold() in names:
+            out.append({"id": app_id.strip(), "name": name.strip(), "installed": ver.strip() or None})
+    return out
+
+
+# --- asking the indexes --------------------------------------------------------------------------------
+
+def _get_json(url: str, timeout: float) -> object:
+    """One index's JSON answer (GET, no credentials, READ_MAX bytes at most). Raises ToolError."""
+    from .patches import scrub
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "workbench (tool updates)"})
+    end = time.monotonic() + max(0.5, timeout)
+    try:
+        with urllib.request.urlopen(req, timeout=max(0.5, timeout)) as resp:
+            # urlopen's timeout is each read's: an answer dribbled in reads on past it, so the
+            # whole answer is held to ``timeout`` here
+            parts, n = [], 0
+            while n <= READ_MAX:
+                if time.monotonic() > end:
+                    raise ToolError(f"no whole answer in {timeout:.0f} s")
+                chunk = resp.read(min(65536, READ_MAX + 1 - n))
+                if not chunk:
+                    break
+                parts.append(chunk)
+                n += len(chunk)
+            data = b"".join(parts)
+    except urllib.error.HTTPError as e:
+        raise ToolError("not found there" if e.code == 404 else "rate-limited" if e.code == 429 else
+                        f"HTTP {e.code}") from None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise ToolError(f"offline: {scrub(str(getattr(e, 'reason', None) or e))[:100]}") from None
+    if len(data) > READ_MAX:
+        raise ToolError("its answer is too large to read")
+    try:
+        return json.loads(data)
+    except ValueError:
+        raise ToolError("it answered something else") from None
+
+
+def _ts(s) -> float | None:
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def vkey(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", re.split(r"[-+]", str(v), maxsplit=1)[0])[:4])
+
+
+def _prerelease(v: str, kind: str) -> bool:
+    if kind == "pypi":
+        return bool(re.search(r"(a|b|rc|c|dev|alpha|beta|pre|preview)\d*", v.lower()))
+    return "-" in v
+
+
+def _releases(rows: list[tuple[str, float | None]], kind: str) -> list[list]:
+    """Stable releases, newest version first, RELEASES_KEPT of them: [[version, released at]]."""
+    ok = [[v, t] for v, t in rows if v and not _prerelease(v, kind) and vkey(v)]
+    return sorted(ok, key=lambda r: vkey(r[0]), reverse=True)[:RELEASES_KEPT]
+
+
+def ask_npm(pkg: str, timeout: float) -> dict:
+    doc = _get_json(NPM + urllib.parse.quote(pkg, safe="@"), timeout)
+    if not isinstance(doc, dict):
+        raise ToolError("it answered something else")
+    times = doc.get("time") if isinstance(doc.get("time"), dict) else {}
+    latest = (doc.get("dist-tags") or {}).get("latest")
+    rows = [(v, _ts(times.get(v))) for v in (doc.get("versions") or {})] if isinstance(doc.get("versions"), dict) else []
+    rel = [r for r in _releases(rows, "npm") if not latest or vkey(r[0]) <= vkey(latest)]
+    return {"releases": rel}
+
+
+def ask_pypi(pkg: str, timeout: float) -> dict:
+    doc = _get_json(PYPI + urllib.parse.quote(pkg) + "/json", timeout)
+    if not isinstance(doc, dict) or not isinstance(doc.get("releases"), dict):
+        raise ToolError("it answered something else")
+    rows = []
+    for v, files in doc["releases"].items():
+        files = [f for f in files or [] if isinstance(f, dict) and not f.get("yanked")]
+        if files:
+            rows.append((v, min((t for f in files if (t := _ts(f.get("upload_time_iso_8601"))) is not None),
+                                default=None)))
+    return {"releases": _releases(rows, "pypi")}
+
+
+def ask_crates(pkg: str, timeout: float) -> dict:
+    doc = _get_json(CRATES + urllib.parse.quote(pkg), timeout)
+    if not isinstance(doc, dict) or not isinstance(doc.get("versions"), list):
+        raise ToolError("it answered something else")
+    rows = [(str(v.get("num")), _ts(v.get("created_at"))) for v in doc["versions"]
+            if isinstance(v, dict) and not v.get("yanked")]
+    return {"releases": _releases(rows, "crates")}
+
+
+def ask_git(d: str, timeout: float) -> dict:
+    """A fetch of the checkout's remote: its remote-tracking refs move, never its branches or files
+    (no hooks, no prompt)."""
+    from . import gitops, patches
+    remote = _remote(d)
+    if not remote:
+        raise ToolError("it has no remote")
+    try:
+        r = patches._git(d, "fetch", "--no-tags", "--quiet", remote, check=False, env=patches._net_env(d),
+                         timeout=max(1.0, timeout))
+    except gitops.GitError:
+        raise ToolError(f"no answer from {remote} in {timeout:.0f} s") from None
+    if r.returncode:
+        err = (r.stderr or r.stdout).decode("utf-8", "replace").strip().splitlines()
+        raise ToolError(f"git fetch: {patches.scrub(err[-1] if err else 'failed')[:120]}")
+    return {"fetched": True}
+
+
+def ask_seed(it: dict, deadline: float) -> dict:
+    from . import upstream
+    res = upstream._ask_github(it["repo"], it["sha"], it.get("path") or "", deadline)
+    if isinstance(res, str):
+        raise ToolError(res)
+    return {k: res.get(k) for k in ("commits", "more", "head", "date", "subject")}
+
+
+def ask_flatpak(timeout: float) -> dict:
+    r = _run(["flatpak", "remote-ls", "--updates", "--app", "--columns=application,version"], timeout)
+    if r is None or r.returncode:
+        raise ToolError("flatpak remote-ls didn't answer")
+    ups = {}
+    for line in r.stdout.splitlines():
+        app_id, _, ver = line.partition("\t")
+        if app_id.strip():
+            ups[app_id.strip()] = ver.strip() or "a newer build"
+    return {"updates": ups}
+
+
+def _remote(d: str) -> str | None:
+    from . import patches
+    b = patches._out(d, "symbolic-ref", "-q", "--short", "HEAD", check=False)
+    r = b and patches._out(d, "config", f"branch.{b}.remote", check=False)
+    if r and r != ".":
+        return r
+    names = patches._out(d, "remote", check=False).split()
+    return "upstream" if "upstream" in names else "origin" if "origin" in names else (names[0] if names else None)
+
+
+def _check_key(it: dict) -> str | None:
+    """The cache's key for the index answer an item needs, None for one that asks none."""
+    k = it["kind"]
+    if k in ("npm", "pypi", "crates"):
+        return f"{k}:{it['pkg']}"
+    if k in ("git", "seed"):
+        return it["key"]
+    if k == "flatpak":
+        return "flatpak"
+    if k == "derived":
+        return it["key"]  # asked through drift, whose own cache holds the answers
+    return None
+
+
+def _ask(it: dict, deadline: float) -> dict:
+    left = min(CALL_SECS, deadline - time.monotonic())
+    if left < 0.3:
+        raise ToolError(f"out of time: {BUDGET:g} s for every check")
+    k = it["kind"]
+    if k == "npm":
+        return ask_npm(it["pkg"], left)
+    if k == "pypi":
+        return ask_pypi(it["pkg"], left)
+    if k == "crates":
+        return ask_crates(it["pkg"], left)
+    if k == "git":
+        return ask_git(it["dir"], left)
+    if k == "seed":
+        return ask_seed(it, deadline)
+    if k == "flatpak":
+        return ask_flatpak(left)
+    raise ToolError("nothing to ask")
+
+
+# --- what each item's line says ----------------------------------------------------------------------
+
+def _day(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _pick(installed: str | None, releases: list[list], now: float) -> dict:
+    """The release to take: the newest stable one AGE_DAYS old, past ``installed``."""
+    if not releases:
+        return {"state": "skip", "why": "the index lists no stable release"}
+    newest = releases[0]
+    if installed and vkey(newest[0]) <= vkey(installed):
+        return {"state": "ok"}
+    cutoff = now - AGE_DAYS * 86400
+    target = next((r for r in releases if (r[1] is None or r[1] <= cutoff)
+                   and (not installed or vkey(r[0]) > vkey(installed))), None)
+    young = f"{newest[0]} waits until {_day(newest[1] + AGE_DAYS * 86400)}" if newest[1] else ""
+    if target is None:
+        return {"state": "waiting", "to": newest[0], "says": young}
+    return {"state": "update", "to": target[0], "says": young if target is not newest else ""}
+
+
+def _git_line(it: dict, now: float) -> dict:
+    from . import patches
+    d = it["dir"]
+    head = patches._out(d, "rev-parse", "-q", "--verify", "HEAD^{commit}", check=False)
+    if not head:
+        return {"state": "skip", "why": "no commit checked out"}
+    up = patches._upstream(d, "HEAD")
+    remote = _remote(d)
+    if not up and remote:
+        for ref in (f"refs/remotes/{remote}/HEAD", f"refs/remotes/{remote}/main", f"refs/remotes/{remote}/master"):
+            if up := patches._out(d, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}", check=False):
+                break
+    if not up:
+        return {"state": "skip", "why": "no upstream branch to compare with"}
+    behind = int(patches._out(d, "rev-list", "--count", f"{head}..{up}", check=False) or 0)
+    cherry = patches._out(d, "cherry", up, head, check=False).splitlines()
+    held = len(cherry)
+    landed = sum(1 for c in cherry if c.startswith("-"))
+    mine = f" (local: {held} held, {landed} landed)" if held else ""
+    if not behind:
+        return {"state": "ok", "installed": head[:7], "tail": mine}
+    cutoff = datetime.fromtimestamp(now - AGE_DAYS * 86400, timezone.utc).strftime("%Y-%m-%d %H:%M:%S +0000")
+    target = patches._out(d, "rev-list", "-1", f"--before={cutoff}", up, check=False)
+    take = int(patches._out(d, "rev-list", "--count", f"{head}..{target}", check=False) or 0) if target else 0
+    tip_at = patches._out(d, "log", "-1", "--format=%ct", up, check=False)
+    wait_until = _day(int(tip_at) + AGE_DAYS * 86400) if tip_at.isdigit() else "?"
+    if not take:
+        return {"state": "waiting", "installed": head[:7], "to": up[:7], "tail": mine,
+                "says": f"{_many(behind, 'commit')}, newest waits until {wait_until}"}
+    more = behind - take
+    return {"state": "update", "installed": head[:7], "to": target[:7], "tail": mine,
+            "says": f"{_many(take, 'commit')}" + (f"; {more} newer wait until {wait_until}" if more else "")}
+
+
+def _derived_line(it: dict) -> dict:
+    from . import upstream
+    checks = upstream._drift_checks()
+    changed, unchecked = [], []
+    for repo, sha, path in (tuple(s) for s in it["sources"]):
+        gh = upstream._github(repo)
+        hit = checks.get(f"{gh}@{sha} {path}") if gh else None
+        if not isinstance(hit, dict) or not isinstance(hit.get("commits"), int):
+            unchecked.append(f"{repo} {path}")
+        elif hit["commits"]:
+            changed.append(f"{gh} {path}: {hit['commits']}{'+' if hit.get('more') else ''} since {sha[:7]}")
+    if changed:
+        return {"state": "read", "says": "; ".join(changed) + f" (re-apply by hand: wb upstream drift {_shown(it['dir'])})"}
+    if unchecked:
+        return {"state": "skip", "why": f"its upstream wasn't reached ({', '.join(unchecked[:2])})"}
+    return {"state": "ok"}
+
+
+def _seed_line(it: dict, ans: dict) -> dict:
+    n = ans.get("commits")
+    if not isinstance(n, int):
+        return {"state": "skip", "why": "GitHub answered something else"}
+    if not n:
+        return {"state": "ok"}
+    where = f"{it['repo']} {it.get('path') or '/'}"
+    return {"state": "read", "says": f"{where}: {n}{'+' if ans.get('more') else ''} commits since {it['sha'][:7]} "
+                                     f"(newest {ans.get('date')}: {ans.get('subject')}); re-apply what matters by hand "
+                                     f"(wb skill patch)"}
+
+
+def judge(it: dict, ans: dict | None, why: str | None, now: float) -> dict:
+    """An item's state: ok, update, waiting, read (an upstream changed: the driver re-applies by
+    hand), skip (not checked) or none (nothing to check), with what its line says."""
+    k = it["kind"]
+    if k == "copy":
+        return {"state": "none"}
+    if k == "remote":
+        return {"state": "hosted"}
+    if k == "other":
+        return {"state": "skip", "why": it.get("why") or "not checked"}
+    if k == "git":  # a fetch that failed: the last one's refs still say what they knew
+        got = _git_line(it, now)
+        if why and got["state"] in ("ok", "skip"):
+            return {"state": "skip", "why": why}
+        return got
+    if k == "derived":
+        return _derived_line(it)
+    if why:
+        return {"state": "skip", "why": why}
+    if ans is None:
+        return {"state": "skip", "why": "not asked"}
+    if k == "seed":
+        return _seed_line(it, ans)
+    if k == "flatpak":
+        to = (ans.get("updates") or {}).get(it["id"])
+        return {"state": "update", "to": to} if to else {"state": "ok"}
+    return _pick(it.get("installed"), ans.get("releases") or [], now)
+
+
+def _label(it: dict) -> str:
+    bits = [it["what"]] + ([it["kind"]] if it["kind"] not in ("other", "copy", "remote") else [])
+    if it.get("drivers"):
+        bits.append(" and ".join(it["drivers"]))
+    return f"{it['name']} ({', '.join(bits)})"
+
+
+def line(it: dict, st: dict) -> str:
+    s = st["state"]
+    head = _label(it)
+    if it.get("also"):
+        head += f" [skills: {', '.join(it['also'][:SHOWN])}]"
+    if s == "skip":
+        return f"{head}: not checked ({st.get('why')})"
+    if s == "held":
+        return f"{head}: held: {st['why']} ({st.get('to')})"
+    if s == "read":
+        return f"{head}: {st['says']}"
+    installed = st.get("installed") or it.get("installed")
+    frm = installed or "unpinned"
+    tail = st.get("tail", "")
+    if s == "waiting":
+        return f"{head}: {frm}{tail}, waiting: {st.get('says') or st.get('to')}"
+    says = f" ({st['says']})" if st.get("says") else ""
+    pin = ", pin it" if not installed and it["kind"] in ("npm", "pypi", "crates") else ""
+    return f"{head}: {frm} → {st.get('to')}{tail}{says}{pin}"
+
+
+def _same_release(kind: str, to: str, version: str) -> bool:
+    """The release offered is the one held: the same version, or for a checkout the same commit
+    however short either sha is written. Only a checkout's shas match by prefix: a hold on 10.11.12
+    isn't 10.11.13's (the review of 2026-12-03: `to[:7]` held every later patch release)."""
+    if to == version:
+        return True
+    a, b = to.casefold(), version.casefold()
+    sha = re.compile(r"[0-9a-f]{7,40}")
+    return kind == "git" and bool(sha.fullmatch(a) and sha.fullmatch(b)) and (a.startswith(b) or b.startswith(a))
+
+
+def _held(it: dict, st: dict, held: dict) -> dict:
+    """A hold of the driver's (`wb upstream hold`, or a revert) applies while the release offered
+    is the one held: a newer one is read afresh."""
+    h = held.get(it["name"])
+    to = str(st.get("to") or "")
+    if st["state"] in ("update", "waiting") and isinstance(h, dict) and h.get("version") and to \
+            and _same_release(it["kind"], to, str(h["version"])):
+        return {"state": "held", "why": h.get("why") or "held", "to": to}
+    return st
+
+
+def _run_all(jobs: list[tuple], within: float, workers: int = 8) -> dict:
+    """{key: fn(*args), or the exception it raised} of each job done ``within`` seconds, on daemon
+    threads: one still asking at the deadline is left behind and never holds the exit (a pool's
+    threads are joined at exit, so an index that dribbled its answer kept `wb upstream outdated`
+    past its budget: the review of 2026-12-03)."""
+    todo: queue.Queue = queue.Queue()
+    for job in jobs:
+        todo.put(job)
+    got: dict = {}
+    done = threading.Condition()
+
+    def work():
+        while True:
+            try:
+                key, fn, args = todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                res = fn(*args)
+            except Exception as e:  # noqa: BLE001: handed back as that job's answer
+                res = e
+            with done:
+                got[key] = res
+                done.notify_all()
+
+    for _ in range(min(workers, len(jobs))):
+        threading.Thread(target=work, daemon=True).start()
+    end = time.monotonic() + within
+    with done:
+        while len(got) < len(jobs) and (left := end - time.monotonic()) > 0:
+            done.wait(left)
+        return dict(got)
+
+
+def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
+    """`wb upstream outdated`: {mode, at, items: [{…, state, line}], counts}."""
+    from . import studio
+    _guard()
+    items = inventory(cwd)
+    cache = read_cache()
+    now = store.now()
+    deadline = time.monotonic() + BUDGET
+    todo = {}
+    for it in items:
+        key = _check_key(it)
+        if key is None:
+            continue
+        hit = cache["checks"].get(key)
+        if it["kind"] == "derived":
+            if fresh or any(_drift_stale(s, now) for s in it["sources"]):
+                todo.setdefault(key, it)
+        elif fresh or not isinstance(hit, dict) or now - float(hit.get("at") or 0) > CACHE_SECS:
+            todo.setdefault(key, it)
+    answers: dict[str, dict] = {}
+    whys: dict[str, str] = {}
+    if todo:
+        # the derived skills in one drift call: its cache file is written whole, so two at once
+        # would each drop the other's answers
+        derived = [it for it in todo.values() if it["kind"] == "derived"]
+        jobs = [(key, _ask, (it, deadline)) for key, it in todo.items() if it["kind"] != "derived"]
+        if derived:
+            jobs.append(("drift", _ask_drift, ([it["dir"] for it in derived],)))
+        got = _run_all(jobs, max(0.0, deadline - time.monotonic()) + 1)
+        for key, _, _ in jobs:
+            if key not in got:
+                whys[key] = f"out of time: {BUDGET:g} s for every check"
+                continue
+            res = got[key]
+            if isinstance(res, ToolError):
+                whys[key] = str(res)
+            elif isinstance(res, Exception):  # one index's failure is that item's "not checked"
+                whys[key] = f"failed: {str(res)[:100]}"
+            else:
+                answers[key] = {**res, "at": now}
+        answers.pop("drift", None)
+        whys.pop("drift", None)  # a derived skill's line reads drift's own cache: unreached is said there
+    rows, names = [], {}
+    held = cache["held"]
+    for it in items:
+        key = _check_key(it)
+        ans = answers.get(key) if key else None
+        if key and ans is None and key not in whys:
+            ans = cache["checks"].get(key)
+        try:
+            st = judge(it, ans, whys.get(key) if key else None, now)
+        except Exception as e:  # noqa: BLE001: a checkout that git can't read is that item's alone
+            st = {"state": "skip", "why": f"failed: {str(e)[:100]}"}
+        st = _held(it, st, held)
+        names[it["name"]] = key
+        rows.append({**{k: v for k, v in it.items() if not k.startswith("_")}, **st, "line": line(it, st)})
+    counts = {s: sum(1 for r in rows if r["state"] == s) for s in ("update", "waiting", "held", "read", "skip", "ok")}
+
+    def keep(doc):
+        doc["checks"].update(answers)
+        doc["checks"] = {k: v for k, v in doc["checks"].items()
+                         if isinstance(v, dict) and now - float(v.get("at") or 0) < 30 * 86400}
+        doc["names"] = names
+        doc["at"] = now
+        doc["counts"] = counts
+    _update_cache(keep)
+    return {"mode": studio.updates_mode(), "at": now, "items": rows, "counts": counts}
+
+
+def _drift_stale(src, now: float) -> bool:
+    from . import upstream
+    repo, sha, path = src
+    gh = upstream._github(repo)
+    hit = upstream._drift_checks().get(f"{gh}@{sha} {path}") if gh else None
+    return bool(gh) and (not isinstance(hit, dict) or now - float(hit.get("at") or 0) > CACHE_SECS)
+
+
+def _ask_drift(dirs: list[str]) -> dict:
+    from . import upstream
+    upstream.drift(dirs)  # its own cache and budget: each derived skill's line reads them back
+    return {}
+
+
+def report(doc: dict) -> list[str]:
+    """outdated's lines: a head, one line per item with something to do or say, and the rest in two."""
+    from . import studio
+    c = doc["counts"]
+    parts = [_many(c["update"], "update")] + [f"{c[k]} {said}" for k, said in (
+        ("read", "upstream changed (to read)"), ("waiting", "waiting"), ("held", "held"), ("skip", "not checked")) if c[k]]
+    out = [f"Tools (keep up to date: {studio.UPDATES_WORDS[doc['mode']]}): {', '.join(parts)}"]
+    order = {"update": 0, "read": 1, "held": 2, "waiting": 3, "skip": 4}
+    for r in sorted((r for r in doc["items"] if r["state"] in order), key=lambda r: order[r["state"]]):
+        out.append(f"  {r['line']}")
+
+    def names(state):
+        got = [r["name"] for r in doc["items"] if r["state"] == state]
+        return ", ".join(got[:SHOWN]) + (f", +{len(got) - SHOWN} more" if len(got) > SHOWN else "")
+    if c["ok"]:
+        out.append(f"  up to date: {names('ok')}")
+    if any(r["state"] == "hosted" for r in doc["items"]):
+        out.append(f"  hosted, nothing to update here: {names('hosted')}")
+    if any(r["state"] == "none" for r in doc["items"]):
+        out.append(f"  no upstream known (copies): {names('none')}")
+    return out
+
+
+# --- wb studio's line -------------------------------------------------------------------------------
+
+def studio_line(mark: bool = True) -> str | None:
+    """`wb studio`'s Tools line from the cache alone, at most once a day: the updates the last
+    `wb upstream outdated` found, or that it hasn't run today. ``mark``: this shell may note that
+    it was said (the driver's)."""
+    try:
+        doc = read_cache()
+    except OSError:
+        return None
+    today = date.today().isoformat()
+    if doc.get("said_day") == today:
+        return None
+    at = doc.get("at")
+    counts = doc.get("counts") if isinstance(doc.get("counts"), dict) else {}
+    if not isinstance(at, (int, float)) or store.now() - at > CACHE_SECS:
+        said = "Tools: not checked today (wb upstream outdated)"
+    else:
+        n = int(counts.get("update") or 0) + int(counts.get("read") or 0)
+        if not n:
+            return None
+        said = f"Tools: {_many(n, 'update')} (wb upstream outdated)"
+    if mark:
+        try:
+            _update_cache(lambda d: d.__setitem__("said_day", today))
+        except OSError:
+            pass
+    return said
+
+
+# --- the ledger: what the driver changed, and its undo ----------------------------------------------
+
+def ledger() -> list[dict]:
+    rows, _ = store.read_jsonl(ledger_path())
+    return [r for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)]
+
+
+def record(name: str, frm: str, to: str, how: str) -> dict:
+    """The driver's update of ``name`` from ``frm`` to ``to``, ``how`` the command that undoes it.
+    A hold on the tool ends (the driver took it), and its cached index answer is dropped so the
+    next outdated reads it afresh."""
+    _guard()
+    for k, v in (("name", name), ("--from", frm), ("--to", to), ("--how", how)):
+        if not (v or "").strip():
+            raise ToolError(f"{k} is empty: wb upstream record <name> --from X --to Y --how \"<undo command>\"")
+    if "\n" in how:
+        raise ToolError("--how is one command line")
+    row = store.append_jsonl(ledger_path(), {"id": secrets.token_hex(3), "name": name.strip(), "from": frm.strip(),
+                                            "to": to.strip(), "how": how.strip(), "at": store.now(),
+                                            "by": store.caller_kind()})
+
+    def forget(doc):
+        doc["held"].pop(name, None)
+        key = doc["names"].get(name)
+        if isinstance(key, str):
+            doc["checks"].pop(key, None)
+    _update_cache(forget)
+    return row
+
+
+def hold(name: str, version: str, why: str) -> str:
+    """The driver's judgment that ``version`` of ``name`` isn't taken: said beside it until a newer one."""
+    _guard()
+    if not (name.strip() and version.strip() and (why or "").strip()):
+        raise ToolError('wb upstream hold <name> <version> --why "<the red flag, in a few words>"')
+    _update_cache(lambda d: d["held"].__setitem__(name.strip(), {"version": version.strip(), "why": " ".join(why.split())[:160],
+                                                                  "at": store.now()}))
+    return f"held {name} {version}: {' '.join(why.split())[:160]}"
+
+
+def recent(n: int = 10) -> list[str]:
+    rows = ledger()
+    undone = {r.get("reverts") for r in rows if r.get("reverts")}
+    out = []
+    for r in rows[-n:][::-1]:
+        if r.get("reverts"):
+            out.append(f"{r['id']}  {_day(r['at'])} undid {r['reverts']}: {r.get('name')} back to {r.get('to')}")
+        else:
+            gone = " (undone)" if r["id"] in undone else ""
+            out.append(f"{r['id']}  {_day(r['at'])} {r.get('name')} {r.get('from')} → {r.get('to')}{gone}")
+    return out or ["no updates recorded"]
+
+
+def revert(item_id: str, run: bool = False, why: str | None = None) -> tuple[list[str], int]:
+    """`wb upstream revert <id>`: the undo command it recorded; with ``run``, run it (the driver's
+    shell only) and hold the version undone."""
+    from .patches import scrub
+    rows = ledger()
+    row = next((r for r in rows if r["id"] == item_id and not r.get("reverts")), None)
+    if row is None:
+        raise ToolError(f"no update {item_id} in the ledger (wb upstream revert lists them)")
+    undone = next((r for r in rows if r.get("reverts") == item_id), None)
+    said = f"{row['name']} {row['to']} → {row['from']}: {row['how']}"
+    if not run:
+        return [f"undo {item_id} ({said})" + (f"; already undone by {undone['id']}" if undone else "")], 0
+    _guard()
+    if undone:
+        raise ToolError(f"{item_id} was undone already ({undone['id']})")
+    try:
+        r = subprocess.run(row["how"], shell=True, capture_output=True, text=True, timeout=600,
+                           stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(Path.home()))
+    except subprocess.TimeoutExpired:
+        return [f"not undone: {row['how']} took over 10 minutes"], 1
+    tail = [scrub(x)[:200] for x in (r.stdout + r.stderr).strip().splitlines()[-3:]]
+    if r.returncode:
+        return [f"not undone: exit {r.returncode} from {row['how']}", *tail], 1
+    back = store.append_jsonl(ledger_path(), {"id": secrets.token_hex(3), "name": row["name"], "from": row["to"],
+                                             "to": row["from"], "reverts": item_id, "at": store.now(),
+                                             "by": store.caller_kind()})
+    hold(row["name"], row["to"], why or "undone")
+    return [f"undone {item_id} as {back['id']}: {row['name']} back to {row['from']}, {row['to']} held", *tail], 0
+
+
+# --- an OpenCode server's pin ------------------------------------------------------------------------
+
+def pin(name: str, old: str, new: str) -> str:
+    """`wb upstream pin <name> --from OLD --to NEW`: the one word OLD of OpenCode's server ``name``'s
+    `command` list made NEW (`pkg@1.0.0` → `pkg@1.1.0`), through models.own_config, the one writer
+    of OpenCode's config: never a raw rewrite (Claude Code's entries change by `claude mcp`)."""
+    from . import models
+    _guard()
+    if not (name.strip() and old.strip() and new.strip()):
+        raise ToolError("wb upstream pin <name> --from <the word in its command now> --to <the new word>")
+    change = f'in OpenCode\'s MCP server "{name}", the command word "{old}" made "{new}"'
+    try:
+        with models.own_config(change) as (target, own):
+            mcp = own.get("mcp") if isinstance(own.get("mcp"), dict) else {}
+            servers = mcp.get("servers") if isinstance(mcp.get("servers"), dict) else {}
+            entry = servers.get(name) if isinstance(servers.get(name), dict) else \
+                mcp.get(name) if name != "servers" and isinstance(mcp.get(name), dict) else None
+            cmd = entry.get("command") if isinstance(entry, dict) else None
+            if not isinstance(cmd, list):
+                raise ToolError(f"{_shown(target)} has no OpenCode server {name} with a command list: {change} by hand")
+            hits = [i for i, x in enumerate(cmd) if x == old]
+            if len(hits) != 1:
+                raise ToolError(f"{name}'s command has {len(hits)} words {old!r}, not one: {change} by hand")
+            cmd[hits[0]] = new
+    except RuntimeError as e:
+        if isinstance(e, ToolError):
+            raise
+        raise ToolError(str(e)) from None
+    return (f"pinned {name} (OpenCode): {old} → {new} in {_shown(target)}; its undo: "
+            f"wb upstream pin {name} --from {new} --to {old}")
+
+
+# --- health -------------------------------------------------------------------------------------------
+
+def _mcp_probe(argv: list[str], env: dict[str, str], timeout: float | None = None) -> tuple[bool, str]:
+    """A stdio MCP server's initialize and tools/list, newline-delimited JSON-RPC, within ``timeout``
+    (HEALTH_SECS)."""
+    timeout = HEALTH_SECS if timeout is None else timeout
+    t0 = time.monotonic()
+    deadline = t0 + timeout
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             env={**os.environ, **env}, start_new_session=True)
+    except OSError as e:
+        return False, f"didn't start: {e.strerror or e}"
+    lines: queue.Queue = queue.Queue()
+
+    def pump():
+        try:
+            for raw in p.stdout:
+                lines.put(raw)
+        except (OSError, ValueError):
+            pass
+        lines.put(None)
+    threading.Thread(target=pump, daemon=True).start()
+
+    def send(msg):
+        p.stdin.write((json.dumps(msg) + "\n").encode())
+        p.stdin.flush()
+
+    def answer(i):
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None, f"no answer in {timeout:g} s"
+            try:
+                raw = lines.get(timeout=left)
+            except queue.Empty:
+                return None, f"no answer in {timeout:g} s"
+            if raw is None:
+                return None, f"it exited ({p.poll()}) before answering"
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue  # a log line on stdout: skipped, as the drivers do
+            if isinstance(msg, dict) and msg.get("id") == i:
+                if "error" in msg:
+                    return None, f"it answered an error: {str((msg['error'] or {}).get('message'))[:100]}"
+                return msg.get("result") or {}, None
+    try:
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "workbench", "version": "1"}}})
+        init, why = answer(1)
+        if why:
+            return False, f"initialize: {why}"
+        send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        got, why = answer(2)
+        if why:
+            return False, f"tools/list: {why}"
+        tools = got.get("tools") if isinstance(got, dict) else None
+        if not isinstance(tools, list):
+            return False, "tools/list: no list of tools"
+        return True, f"{_many(len(tools), 'tool')} in {time.monotonic() - t0:.1f} s"
+    except (BrokenPipeError, OSError):
+        return False, f"it exited ({p.poll()}) before answering"
+    finally:
+        try:
+            os.killpg(p.pid, 9)
+        except OSError:
+            pass
+        try:
+            p.wait(2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def health(name: str, cwd: Path | None = None) -> tuple[list[str], bool]:
+    """`wb upstream health <name>`: each connected server of that name (both drivers'), else the
+    skill, else the command."""
+    from . import skills, studio
+    _guard()
+    cwd = Path(os.getcwd() if cwd is None else cwd)
+    out, ok = [], True
+    for drv, n, entry in _servers(cwd):
+        if n != name or not isinstance(entry, dict):
+            continue
+        if entry.get("url") or entry.get("serverUrl"):
+            out.append(f"{name} (MCP server, {drv}): hosted, nothing here to check")
+            continue
+        argv = argv_of(entry)
+        if not argv:
+            good, said = False, "its entry has no command"
+        else:
+            good, said = _mcp_probe(argv, env_of(entry))
+        ok &= good
+        out.append(f"{'healthy' if good else 'unhealthy'}: {name} (MCP server, {drv}): {said}")
+    if out:
+        return out, ok
+    if hit := studio.howto_dirs(cwd).get(name):
+        md = hit[0] / "SKILL.md"
+        try:
+            meta = skills.parse(md)
+        except (OSError, UnicodeDecodeError) as e:
+            return [f"unhealthy: {name} (skill): SKILL.md can't be read ({type(e).__name__})"], False
+        missing = [k for k in ("name", "description") if not str(meta.get(k) or "").strip()]
+        if missing:
+            return [f"unhealthy: {name} (skill): SKILL.md has no {' or '.join(missing)} in its front matter"], False
+        return [f"healthy: {name} (skill): SKILL.md parses"], True
+    if exe := shutil.which(name):
+        for flag in ("--version", "--help"):
+            r = _run([exe, flag], HEALTH_SECS)
+            if r is not None and not r.returncode:
+                first = next((x.strip() for x in (r.stdout or r.stderr).splitlines() if x.strip()), "")
+                return [f"healthy: {name} (command): answers {flag}" + (f": {first[:80]}" if first else "")], True
+        return [f"unhealthy: {name} (command): no answer to --version or --help in {HEALTH_SECS:g} s"], False
+    raise ToolError(f"{name}: no connected server, skill or command by that name here")
