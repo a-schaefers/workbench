@@ -36,10 +36,10 @@ step's test runs; if it fails, the subagent sees the error and tries again witho
 orchestrator agent. When the test passes, the orchestrator agent reviews the change and reports to
 you. Each step is sized to the model that writes it ([why](ARCHITECTURE.md#why-its-built-this-way)).
 
-## What's new in 2.6.1
+## What's new in 2.6
 
-[2.6.1](https://github.com/a-schaefers/workbench/releases/tag/v2.6.1), released December 3, 2026,
-takes Workbench well beyond code.
+[2.6](https://github.com/a-schaefers/workbench/releases/tag/v2.6), released December 3, 2026, takes
+Workbench well beyond code.
 
 | Work | What the orchestrator agent does |
 |---|---|
