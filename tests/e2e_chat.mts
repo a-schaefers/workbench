@@ -1041,6 +1041,23 @@ async function run(engine: string, device?: string) {
     if (about.count !== 3 || JSON.stringify(about.paths) !== JSON.stringify(art) || 'n' in about) throw new Error(JSON.stringify(about))
     await until(async () => (await page.$$eval('.about-tag', (t: Element[]) => t.at(-1)?.textContent)) === 'About 3 images')
   })
+  await check("a sprite wider than a phone's half takes a whole row at 1x, still pixelated, never shrunk and blurred (the PR D review)", async () => {
+    const d = join(home, 'art'); mkdirSync(d, { recursive: true })
+    const art = [['boss.png', png(200, 200, [120, 60, 160, 255])], ['coin.png', png(16, 16, [230, 190, 40, 255])]]
+      .map(([name, data]) => { const p = join(d, name as string); writeFileSync(p, data as Buffer); return p })
+    wb('chat', 'listen', ...art, '--text', 'The boss and its coin.')
+    const last = (fn: (p: Element[]) => any) => page.$$eval('.picks', fn)
+    await until(async () => (await last((p: Element[]) => [...p.at(-1)!.querySelectorAll('img.pick-img')].filter((i: any) => i.complete && i.naturalWidth > 0).length)) === 2)
+    const imgs = await last((p: Element[]) => [...p.at(-1)!.querySelectorAll('img')].map((i: any) => {
+      const r = i.getBoundingClientRect(), f = i.parentElement.getBoundingClientRect()
+      return { w: r.width, h: r.height, px: i.classList.contains('pixelated'), fits: r.width <= f.width + 0.5 && r.height <= f.height + 0.5 }
+    }))
+    if (!(imgs[0].px && imgs[0].w === 200 && imgs[0].h === 200 && imgs[0].fits)) throw new Error('200 px: ' + JSON.stringify(imgs[0]))
+    if (!(imgs[1].px && imgs[1].w % 16 === 0 && imgs[1].fits)) throw new Error('16 px: ' + JSON.stringify(imgs[1]))
+    const boxes = await last((p: Element[]) => [...p.at(-1)!.querySelectorAll('.pick')].map(x => x.getBoundingClientRect().toJSON()))
+    if (Math.abs(boxes[1].top - boxes[0].top) < 1) throw new Error('2 across: the sprite\'s tile is ' + Math.round(boxes[0].width) + ' px')
+    if (!(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))) throw new Error('the page scrolls sideways')
+  })
   // the phone keyboard (2026-11-19): no browser here can raise one, so the touches are made by hand
   const touches = (moves: number[], on = 'main') => page.evaluate(([moves, on]: [number[], string]) => {
     const el = document.querySelector(on)!, r = el.getBoundingClientRect()

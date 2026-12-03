@@ -311,6 +311,12 @@ def shots(task: str, n) -> dict | None:
                for s in ("base", "candidate")}}
 
 
+def query_n(s: str) -> int:
+    """A query's `n` as a number, 0 for none: `str.isdigit` passes "²", which `int` refuses, and the
+    ValueError dropped the connection unanswered where a 404 belonged (the PR D review, 2026-12-02)."""
+    return int(s) if s.isascii() and s.isdigit() else 0
+
+
 def shot_png(task: str, n: int, side: str) -> bytes | None:
     """One side's screenshot, never through a link: it is wb shot's own copy."""
     if side not in ("base", "candidate") or not (s := shots(task, n)) or not s[side]["image"]:
@@ -3178,7 +3184,7 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(urlsplit(self.path).query)
         one = lambda k: (q.get(k) or [""])[0]  # noqa: E731
         part, n = one("part") or "summary", one("n")
-        if part not in TASK_PARTS or (n and not (n.isdigit() and 0 < int(n) <= TASK_LOG_MAX)):
+        if part not in TASK_PARTS or (n and not 0 < query_n(n) <= TASK_LOG_MAX):
             return self._json(400, {"error": f"task is ?name=<task>&part=summary|diff|log"
                                              f"&full=1&path=<file>&n=<1 to {TASK_LOG_MAX}>"})
         if (t := open_task(one("name"))) is None:
@@ -3219,10 +3225,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/shot":  # one side of wb shot's pair (#99), behind the token like the rest
             q = parse_qs(urlsplit(self.path).query)
             n = (q.get("n") or [""])[0]
-            body = shot_png((q.get("task") or [""])[0], int(n) if n.isdigit() else 0,
+            body = shot_png((q.get("task") or [""])[0], query_n(n),
                             (q.get("side") or [""])[0])
             if body is None:  # 410: dropped with its archived task, the message still names it (#821)
-                pair = shots((q.get("task") or [""])[0], int(n) if n.isdigit() else 0)
+                pair = shots((q.get("task") or [""])[0], query_n(n))
                 side = (pair or {}).get((q.get("side") or [""])[0])
                 gone = isinstance(side, dict) and side.get("pruned")
                 return self._json(410 if gone else 404, {"error": "expired" if gone else "no such screenshot"})
@@ -3230,12 +3236,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/audio":  # one take of Claude's shortlist (#397), behind the token too
             q = parse_qs(urlsplit(self.path).query)
             n = (q.get("n") or [""])[0]
-            got = audio_take((q.get("batch") or [""])[0], int(n) if n.isdigit() else 0)
+            got = audio_take((q.get("batch") or [""])[0], query_n(n))
             return self._json(404, {"error": "no such take"}) if got is None else self._send(200, *got)
         if path == "/api/image":  # one image of Claude's shortlist (images on the phone), the same way
             q = parse_qs(urlsplit(self.path).query)
             n = (q.get("n") or [""])[0]
-            got = image_take((q.get("batch") or [""])[0], int(n) if n.isdigit() else 0)
+            got = image_take((q.get("batch") or [""])[0], query_n(n))
             return self._json(404, {"error": "no such image"}) if got is None else self._send(200, *got)
         if path == "/api/task":  # the task sheet: one open task's summary, diff or log (#1201)
             return self._task()

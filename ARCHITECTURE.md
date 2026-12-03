@@ -7244,7 +7244,9 @@ one" sends `Keep take <n>: <name>` with `about: {audio, n}`, and Claude gets `[w
 4 wider (`--cols`, `--cols-phone`, never more than the images); each tile a number badge matching
 Claude's message, the image over a checkerboard (behind its pixels alone, so only transparency shows
 it), one of 256 px or less (`PIXEL_ART`) scaled by the largest whole number its square tile holds
-with `image-rendering: pixelated` (`fitPick`, again on a resize), its check line (12 px mono) and
+with `image-rendering: pixelated` (`fitPick`, again on a resize; fewer across when a tile would be
+narrower than the shortlist's biggest such image, `--pix`, so a 200 px sprite on a phone takes a
+whole row at 1x: only a screen narrower than the sprite shrinks it, smoothed), its check line (12 px mono) and
 Keep (`Keep <n>: <name>`, `about: {images, n}`: Claude gets `(keeps image <n> of the shortlist:
 <path>)`). "Reply about these" under the grid tags the next message `about: {images}` (`Replying
 about these <k> images`; Claude gets `(about the shortlist's images: <path>, …)`). The kept state of
@@ -12008,7 +12010,7 @@ refusals; `RealOpenCode`'s `test_what_agent_setup_says_reaches_is_what_the_model
 OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 `test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, the polling watcher, the launchers);
 `test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd, #1281, #1342, #1343);
-`test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, an agent's 403, Keep and Reply about these naming the batch's paths, the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
+`test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
 `test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
 round-tripping a `coding` change and its settings-changes.jsonl row, probe turned on without `probe` carrying `help`,
@@ -12328,7 +12330,7 @@ outages, reloads and a SIGSTOP past the 40 s watchdog; settings (no away setting
 `computer unreachable` while the server is down, `listening` once it is back (#1415), the thread
 in no live region (a presence change re-adds no row's line, and a focused `copy` keeps the focus; a reply said once,
 whole, in `#say`, #1408, #1409; *send again* pressable again once its copy landed), the message box's focus ring at 3:1 on the page (#1411), text in the green, amber and accent, and secondary text, at 4.5:1 or more on what is under it in light and dark (`textContrast`, #1556, #1560), a lead-in line and its bullets as a paragraph and a list
-(#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist (a take kept reads `Kept` after a reload too), the image shortlist (numbered tiles, 2 across on a phone, pixel art at a whole-number scale, Keep, Reply about these), the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
+(#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist (a take kept reads `Kept` after a reload too), the image shortlist (numbered tiles, 2 across on a phone, pixel art at a whole-number scale, a 200 px sprite a whole row at 1x, Keep, Reply about these), the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
 shown with its name and its reply through `/api/wait`, that reply named `Claude to <agent>` and
 never counted unread (#1128), its state without the user's, a 25-task backlog's strip at most three lines on a phone, the queued counted apart
 (#1097), the task sheet's summary, diff and log of a real worktree drawn as text (a report's and a diff's markup never

@@ -137,10 +137,12 @@ class ChatImages(Base):
         self.assertEqual(self.call(q, token=tok)[1], jpeg(640, 480))
         self.assertEqual(self.call(f"/api/image?batch={batch}&n=1", token=tok)[2], "image/png")
         for bad in (f"batch={batch}&n=5", f"batch={batch}&n=0", f"batch={batch}&n=x",
-                    f"batch=../{batch}&n=1", "batch=1&n=1", f"batch={batch}&n=audio.json"):
+                    f"batch=../{batch}&n=1", "batch=1&n=1", f"batch={batch}&n=audio.json",
+                    f"batch={batch}&n=%C2%B2"):  # "²" passes isdigit, int refuses it: no reply at all (review)
             self.assertEqual(self.call("/api/image?" + bad, token=tok)[:2], (404, {"error": "no such image",
                                                                                     "code": "not_found"}), bad)
         self.assertEqual(self.call(f"/api/audio?batch={batch}&n=1", token=tok)[0], 404)  # an image is no take
+        self.assertEqual(self.call(f"/api/audio?batch={batch}&n=%C2%B2", token=tok)[0], 404)  # nor a "²"
         copy = chat.chat_dir() / "audio" / batch / "3.gif"
         copy.unlink()
         copy.symlink_to(Path(os.environ["WB_CHAT_TOKEN"]))                            # never through a link

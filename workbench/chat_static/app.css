@@ -353,10 +353,13 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow
 .take.kept, .pick.kept { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .take .keep:disabled, .pick .keep:disabled { color: var(--accent-text); border-color: var(--accent); cursor: default; }
 /* Claude's image shortlist (Studio, 2026-12-02): up to 4 across, 2 on a phone; --cols and
-   --cols-phone are the page's, never more than the images */
+   --cols-phone are the page's, never more than the images. Fewer across when a tile would be
+   narrower than --pix, the biggest pixel art's 1x (makePicks): its scale stays whole (the PR D
+   review); the 1px off each tile keeps --n of them from missing the row by a rounding */
 .picks { margin-top: 8px; width: min(100%, calc(var(--cols, 4) * 220px)); }
-.pick-grid { display: grid; grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); gap: 8px; }
-@media (max-width: 600px) { .picks { width: 100%; } .pick-grid { grid-template-columns: repeat(var(--cols-phone, 2), minmax(0, 1fr)); } }
+.pick-grid { --n: var(--cols, 4); display: grid; gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(var(--pix, 0px), (100% - (var(--n) - 1) * 8px) / var(--n) - 1px)), 1fr)); }
+@media (max-width: 600px) { .picks { width: 100%; } .pick-grid { --n: var(--cols-phone, 2); } }
 .pick { margin: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; min-width: 0; }
 .pick-frame { position: relative; aspect-ratio: 1; }
 /* centred at its own size within the square; the checkerboard behind its pixels alone, so only

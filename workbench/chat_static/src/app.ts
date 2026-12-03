@@ -801,7 +801,8 @@
     if (!w || !h || !frame.clientWidth) return
     const k = Math.max(w, h) <= PIXEL_ART ? Math.floor(Math.min(frame.clientWidth / w, frame.clientHeight / h)) : 0
     img.classList.toggle('pixelated', k >= 1)
-    // a small one wider than its tile (a 256 px sprite in a phone's 170 px tile) fits it as a big one does
+    // the grid gives pixel art a tile it fits at 1x (--pix, in makePicks), so k is 0 here only on a
+    // screen narrower than the sprite itself: then it fits as a big one does, smoothed
     img.style.width = k >= 1 ? w * k + 'px' : ''
     img.style.height = k >= 1 ? h * k + 'px' : ''
   }
@@ -814,6 +815,11 @@
     const box = document.createElement('div'); box.className = 'picks'; box.dataset.batch = l.batch
     box.style.setProperty('--cols', String(Math.min(4, clips.length) || 1))
     box.style.setProperty('--cols-phone', String(Math.min(2, clips.length) || 1))
+    // a tile at least as wide as the shortlist's biggest pixel art (and its 2 px border), so fewer
+    // across rather than a fraction: a 200 px sprite in a phone's 170 px tile was shrunk and
+    // blurred (the PR D review, 2026-12-02)
+    const pix = Math.max(0, ...clips.map(c => Math.max(c.w || 0, c.h || 0)).filter(x => x <= PIXEL_ART))
+    if (pix) box.style.setProperty('--pix', pix + 2 + 'px')
     const grid = mk('div', 'pick-grid')
     for (const c of clips) {
       const tile = mk('figure', 'pick')
