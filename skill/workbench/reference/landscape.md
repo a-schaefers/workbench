@@ -25,6 +25,7 @@ Find the job, read that row, and read the vetting section below only before you 
 | branching dialogue | `reference/gameapps.md` | Dialogue and writing |
 | a trailer, a devlog, a bug clip | `reference/gameapps.md` | Capture |
 | itch.io, Steam, Git LFS, GPU frame debugging | `reference/gameapps.md` | Shipping and GPU debugging |
+| cut, join, captions, reframe, loudness, platform exports | this file | Video and audio edits: ffmpeg |
 | ComfyUI, other local generators, upscaling | this file | Local generation |
 
 Each table row puts the pick first. "Open" says whether the user must have the app running (yes:
@@ -55,6 +56,21 @@ definitions (tool search); OpenCode's Code Mode (on by default) puts a server's 
 Tools that return pictures (screenshots, renders, canvas grabs) break a session that can't see
 pictures (`wb studio`'s "Sees pictures:"). Prefer tools that answer in numbers (state as JSON, a
 pixel's colour) and `wb studio check`.
+
+## Video and audio edits: ffmpeg
+
+Plain `ffmpeg`/`ffprobe` is the default: one command, checked with `wb studio check` (size,
+duration, loudness, true peak). An agent's lane runs both.
+
+For multi-step edits (captions from speech, reframing for a phone, silence removal, loudness to a
+platform's target, HDR to SDR, a delivery check), **github.com/kajisho5/ffmpeg-skill** (MIT,
+widely used, active): 41 Python scripts (standard library only) over local FFmpeg 6.1+, a
+machine-readable contract (`npx ffmpeg-skill contract --json`) and an MCP server; no network, no
+key, no telemetry. Install: `npx ffmpeg-skill setup` (Claude Code's `~/.claude/skills`, which
+OpenCode reads too). Its copies don't update themselves: `npx ffmpeg-skill` again refreshes one.
+Its SKILL.md is about 15 KB: worth loading for an edit with several steps, not for a one-line
+trim or convert. You run its scripts; an agent gets plain ffmpeg. Speech captions need a local
+speech engine, installed separately (offer it; its first run downloads a model).
 
 ## Local generation: ComfyUI and other engines
 
