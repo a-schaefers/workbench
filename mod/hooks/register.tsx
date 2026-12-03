@@ -912,22 +912,22 @@ async function trackedTargets($: any, g: Gate): Promise<TrackedTarget[]> {
 // upstream post pr`), never with the local patch, ask asks naming that repo. `wb patch send` is
 // Workbench's pass's alone.
 async function trackedRefusal($: any, command: string, g: Gate): Promise<string> {
-  const targets = await trackedTargets($, g)
-  if (!targets.length) return ''
+  const tracked = await trackedTargets($, g)
+  if (!tracked.length) return ''
   const places = outwardPlaces(command, g.cwd, g.home, mem.root)
   if (!places.length) return '' // nothing outward in the line
   const mode = await upstreamMode($)
   if (mode === 'auto') return '' // before any git or gh call
   const reals = new Map<string, string>() // read ahead: trackedAims is pure
-  for (const p of new Set([...places, ...targets.flatMap(t => t.dirs)])) reals.set(p, await realPath($, p))
+  for (const p of new Set([...places, ...tracked.flatMap(t => t.dirs)])) reals.set(p, await realPath($, p))
   const real = (p: string) => reals.get(p) ?? p
   // a place in no tracked clone: its remotes, for a worktree or another clone of a tracked repo
   const remotes = new Map<string, string>()
   for (const p of new Set(places)) {
-    if (!targets.some(t => t.dirs.some(d => [p, real(p)].some(x => inside(x, d) || inside(x, real(d))))))
+    if (!tracked.some(t => t.dirs.some(d => [p, real(p)].some(x => inside(x, d) || inside(x, real(d))))))
       remotes.set(p, await remotesOf($, p))
   }
-  const hits = trackedAims(command, g.cwd, g.home, mem.root, targets, real, p => remotes.get(p) ?? '')
+  const hits = trackedAims(command, g.cwd, g.home, mem.root, tracked, real, p => remotes.get(p) ?? '')
   if (!hits.length) return ''
   for (const { target, aim } of hits) {
     if (await canPush($, target.repo)) continue
