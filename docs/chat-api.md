@@ -226,7 +226,7 @@ curl -s "${auth[@]}" "$WORKBENCH_URL/api/wait?after=1795436900301-a1b2c3&timeout
 An agent's token reads only its own conversation:
 - **`/api/state` and `/api/stream`** carry `{api, messages, listener, uploads, expire, now}`, and
   `messages` holds only its own messages and the driver's rows whose `to` names it. No
-  `push`, `spend`, `build`, `tasks`, `runs`, `commands`, `dictate`, `driver` or `settings`: those are the user's. `/api/send`'s `state` is the same view.
+  `push`, `spend`, `build`, `tasks`, `runs`, `commands`, `dictate`, `driver`, `settings` or `theme`: those are the user's. `/api/send`'s `state` is the same view.
 - **`/api/wait`** on an id that is neither its own message nor a reply to it is `404 {"error":
   "no such message"}`.
 - **Files:** `GET /api/upload/<id>` and `/api/file/<id>` answer only for a file it uploaded or one
@@ -342,6 +342,8 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   Nothing answers a prompt here: only the terminal does.
 - `settings`: the newest Settings change, `{ts, key, label, to, by}` (`by`: `web`, `claude`,
   `opencode`, `terminal`, `agent`), or null: a page with Settings open reads them again when it moves.
+- `theme`: the web app's theme for every device, `opencode-dark` (the default), `claude-light` or
+  `claude-dark` (Settings' Theme row, `wb chat theme`): an open page wears it when it moves.
 - `expire`: seconds a message waits before it is never passed on (21600).
 - `now`: the server's time (seconds).
 
@@ -585,7 +587,9 @@ One `wb top` runs per server, whoever watches; it stops 15 s after the last view
 
 ### The page itself (no token)
 `GET /` (or `/index.html`) and the page's files (`/app.js`, `/app.css`, `/sw.js`, icons,
-`/manifest.webmanifest`); anything else is 404.
+`/manifest.webmanifest`); anything else is 404. The page comes in the user's theme (`<html
+data-theme>`, the `theme-color` meta its background), and the manifest's `theme_color` and
+`background_color` are that background too.
 
 Any other `/api/` path wants the token too (401 without it, 403 `agent_forbidden` for an
 agent's) and is then `404 {"error": "not found", "code": "not_found"}`; any other method is `501

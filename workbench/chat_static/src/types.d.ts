@@ -56,6 +56,7 @@ interface WbApi {
   on(event: 'state' | 'view', fn: (arg: any) => void): void
   current(): string
   driver(): string | null
+  theme(name: unknown): void
 }
 declare var WB: WbApi
 

@@ -171,7 +171,7 @@ export async function check(page: any, ctx: E2eCtx) {
         more: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card[data-group="significant"] details.set-more:not([open]) .set-row')].map(r => r.dataset.key) }))
       if (got.groups.slice(0, 4).join() !== 'significant:Complex coding,trivial:Trivial coding,writing:English writing,shared:Agents and roles'
         || !got.coding || !got.above || !got.role || got.more.some((k: string) => !/^(gpu|api|think|review|skillup)-significant$/.test(k))) throw new Error(JSON.stringify(got))
-      const order = ['significant', 'trivial', 'writing', 'shared', 'gpu', 'api', 'setup', 'workflows', 'terminal', 'experimental']  // settings.GROUPS (the roles: #1553)
+      const order = ['significant', 'trivial', 'writing', 'shared', 'gpu', 'api', 'setup', 'workflows', 'web', 'terminal', 'experimental']  // settings.GROUPS (the roles: #1553; web: #1719)
       const idx = got.groups.map((g: string) => order.indexOf(g.split(':')[0]))
       if (idx.some((v: number, i: number) => v < 0 || (i && v <= idx[i - 1]))) throw new Error('the groups out of order: ' + got.groups.join())
     })
@@ -190,6 +190,37 @@ export async function check(page: any, ctx: E2eCtx) {
       if (!ctx.wb('coding').startsWith('Orchestrator coding: Ask me first.')) throw new Error('wb coding disagrees: ' + ctx.wb('coding'))
       await row('coding').locator('[role="radio"][data-value="decide"]').click()  // as it was
       await until(() => mode() === 'decide')
+    })
+
+    await ctx.check('choosing Theme → Claude light wears it at once, before wb answers, writes chat.json, and the page is served in it; OpenCode dark again (#1719)', async () => {
+      // #1719 (the owner, 2026-12-03): one theme for every device, chosen here; the page switches
+      // with no reload, and the next load's first paint is the theme's (chat.py writes it in)
+      const file = env.WB_CHAT_CONFIG!
+      const kept = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8') || '{}').theme : undefined
+      const worn = () => page.evaluate(() => ({ theme: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor,
+        color: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content }))
+      const served = async () => /<html\b[^>]*data-theme="([^"]*)"/.exec(await (await fetch(base)).text())![1]
+      await reshow()
+      await until(async () => (await row('theme').count()) > 0).catch(async () => { throw new Error('no Theme row: ' + await view().textContent()) })
+      const lit = async () => row('theme').locator('[aria-checked="true"]').getAttribute('data-value')
+      if ((await lit()) !== 'opencode-dark' || (await worn()).theme !== 'opencode-dark') throw new Error(JSON.stringify(await worn()))
+      if ((await row('theme').locator('[role="radio"]').allTextContents()).join() !== 'OpenCode dark (default),Claude light,Claude dark')
+        throw new Error('choices: ' + (await row('theme').locator('[role="radio"]').allTextContents()).join())
+      let gate: () => void = () => {}
+      const held = new Promise<void>(go => { gate = go })
+      mock(async (method: string) => { if (method === 'POST') await held; return null })  // the answer held: worn before it
+      try {
+        await row('theme').locator('[role="radio"][data-value="claude-light"]').click()
+        const now = await worn()
+        if (now.theme !== 'claude-light' || now.bg !== 'rgb(245, 243, 236)' || now.color !== '#f5f3ec') throw new Error('not at once: ' + JSON.stringify(now))
+      } finally { gate(); unmock() }
+      await until(() => kept() === 'claude-light').catch(() => { throw new Error('chat.json: ' + kept()) })
+      await until(async () => (await lit()) === 'claude-light')
+      if ((await served()) !== 'claude-light' || (await worn()).theme !== 'claude-light') throw new Error('served ' + await served())
+      await row('theme').locator('[role="radio"][data-value="opencode-dark"]').click()  // as it was
+      await until(() => kept() === 'opencode-dark')
+      await until(async () => (await worn()).bg === 'rgb(8, 8, 8)')
+      if ((await served()) !== 'opencode-dark') throw new Error('served ' + await served())
     })
 
     await ctx.check('a refused change (409) puts the control back, toasts the refusal by the row\'s label and keeps it under the row past the toast; one request at a time, the next click waits (#1563)', async () => {

@@ -995,11 +995,30 @@
   // skipped: the stream's patches build on what the stream sent, so a row the stream had sent
   // that an older reply lacked would never come again (#755)
   let stamp = 0
+  // The theme (#1719, 2026-12-03): <html data-theme>, which the server writes into the page for the
+  // first paint, and the theme-color and color-scheme metas, read from the theme's own --bg and
+  // color-scheme so app.css stays their one source. A state's theme is taken only when it moved
+  // (another device, the terminal, this page's own POST landing): one that came while a Settings
+  // click waited put the old theme back for a moment
+  const THEMES = ['opencode-dark', 'claude-light', 'claude-dark']
+  function setTheme(name: unknown) {
+    const to = typeof name === 'string' && THEMES.includes(name) ? name : THEMES[0]
+    const root = document.documentElement
+    if (root.dataset.theme === to) return
+    root.dataset.theme = to
+    const cs = getComputedStyle(root)
+    const meta = (n: string) => document.querySelector<HTMLMetaElement>(`meta[name="${n}"]`)
+    const bg = cs.getPropertyValue('--bg').trim(), color = meta('theme-color'), scheme = meta('color-scheme')
+    if (color && bg) color.content = bg
+    if (scheme && cs.colorScheme) scheme.content = cs.colorScheme
+  }
+  let stateTheme: string | undefined
   function apply(s: Snapshot, { reply = false, quiet = false } = {}) {
     if (reply && typeof s.now === 'number' && s.now < stamp) return render()
     if (typeof s.now === 'number') { skew = s.now - Date.now() / 1000; stamp = Math.max(stamp, s.now) }
     if (s.build && build && s.build !== build && reloadOnce()) return  // updated: the new page
     if (s.build) build = s.build
+    if (s.theme && s.theme !== stateTheme) { stateTheme = s.theme; setTheme(s.theme) }
     live = true; reachable = true
     if (!quiet) save(K.thread, (s.messages || []).slice(-50))  // a patch without messages: no rewrite (#755)
     state = { messages: s.messages || [], push: s.push || {}, listener: s.listener || null, spend: s.spend || null, expire: s.expire || 0, uploads: s.uploads || null, tasks: s.tasks || [], runs: s.runs || [], commands: s.commands || [], dictate: !!s.dictate,
@@ -2176,6 +2195,8 @@
     // server's first state: the tour, loaded after that state may have come, names it at once and
     // waits for one (a key taken) when none came (tour.ts, 2026-12-02)
     driver: () => live ? driverKind() : null,
+    // Settings' Theme row: its choice shown at once, before the server's answer (#1719)
+    theme: setTheme,
   })
   setView(location.hash.slice(1))
 

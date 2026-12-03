@@ -990,7 +990,7 @@ def snapshot() -> dict:
                                                  or {}).get("ts")},
             "spend": week_spend(), "uploads": upload_limits(), "build": build(), "expire": MESSAGE_EXPIRE,
             "tasks": open_tasks(), "runs": open_runs(), "commands": flow_commands(), "dictate": dictate_ready(),
-            "settings": settings_rev(),
+            "settings": settings_rev(), "theme": theme(),  # #1719: an open page follows a change
             "now": store.now()}
 
 
@@ -2390,6 +2390,55 @@ def upload_limits() -> dict:
             "files": UPLOAD_FILES}
 
 
+# The web app's theme (#1719, the owner, 2026-12-03): OpenCode dark by default, Claude light and
+# Claude dark in Settings (settings.py's `theme` row, `wb chat theme`), one choice for every device in
+# chat.json `theme`. Each theme's page background and color-scheme, as app.css's
+# `:root[data-theme=…]` blocks have them (Couplings): the served page's theme-color meta and the
+# manifest's colours are these, so the first paint is the theme's and no flash of another
+THEMES = {"opencode-dark": {"bg": "#080808", "scheme": "dark", "label": "OpenCode dark"},
+          "claude-light": {"bg": "#f5f3ec", "scheme": "light", "label": "Claude light"},
+          "claude-dark": {"bg": "#1c1b19", "scheme": "dark", "label": "Claude dark"}}
+THEME_DEFAULT = "opencode-dark"
+
+
+def theme() -> str:
+    """chat.json `theme`, THEME_DEFAULT when missing or not one of THEMES. Read raw, as
+    upload_limits is: it is in every snapshot and every page load, and a broken chat.json must not
+    fail them."""
+    conf = store.read_json(config_path(), {})
+    got = conf.get("theme") if isinstance(conf, dict) else None
+    return got if isinstance(got, str) and got in THEMES else THEME_DEFAULT
+
+
+def set_theme(name: str) -> None:
+    """Keep ``name`` (one of THEMES) as chat.json `theme`, the file's other keys as they were.
+    ConfigError for a chat.json that isn't a JSON object: written over, its `hosts` would be lost."""
+    if name not in THEMES:
+        raise ValueError(f"{name}: one of {', '.join(THEMES)}")
+    path = config_path()
+    conf = store.read_json(path, {}) if path.exists() else {}
+    if not isinstance(conf, dict):
+        raise ConfigError(f"{path} isn't a JSON object: fix it, then set the theme")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store.write_json(path, {**conf, "theme": name})
+
+
+_HTML_THEME = re.compile(rb'(<html\b[^>]*?\sdata-theme=")[^"]*(")')
+_META_THEME_COLOR = re.compile(rb'(<meta name="theme-color" content=")[^"]*(">)')
+_META_SCHEME = re.compile(rb'(<meta name="color-scheme" content=")[^"]*(">)')
+
+
+def themed(page: bytes, name: str | None = None) -> bytes:
+    """index.html as served: ``name``'s theme (default: theme()) in `<html data-theme>`, its
+    background in the theme-color meta and its scheme in the color-scheme meta, so the browser's
+    first paint and its bars are the theme's (#1719)."""
+    name = name if name in THEMES else theme()
+    t = THEMES[name]
+    page = _HTML_THEME.sub(rb"\g<1>" + name.encode() + rb"\g<2>", page, count=1)
+    page = _META_THEME_COLOR.sub(rb"\g<1>" + t["bg"].encode() + rb"\g<2>", page, count=1)
+    return _META_SCHEME.sub(rb"\g<1>" + t["scheme"].encode() + rb"\g<2>", page, count=1)
+
+
 def upload_name(name: str) -> str:
     """The name a file is saved under. One that is a path (a `/` or `\\`), or `.`/`..`, is refused:
     no browser sends one. Otherwise unprintable characters become `_`, leading dots go (the
@@ -3249,6 +3298,8 @@ class Handler(BaseHTTPRequestHandler):
             m = json.loads((STATIC / "manifest.webmanifest").read_text())
             if self.secret and k and hmac.compare_digest(k.encode(), self.secret.encode()):
                 m["start_url"] = f"/?token={k}"
+            bg = THEMES[theme()]["bg"]  # the installed app's bars and splash in the theme (#1719)
+            m["theme_color"] = m["background_color"] = bg
             return self._send(200, json.dumps(m).encode(), TYPES[".webmanifest"])
         if path == "/api/shot":  # one side of wb shot's pair (#99), behind the token like the rest
             q = parse_qs(urlsplit(self.path).query)
@@ -3308,7 +3359,8 @@ class Handler(BaseHTTPRequestHandler):
         f = STATIC / name
         if "/" in name or f.suffix not in TYPES or not f.is_file():
             return self._json(404, {"error": "not found"})
-        self._send(200, f.read_bytes(), TYPES[f.suffix])
+        body = f.read_bytes()
+        self._send(200, themed(body) if name == "index.html" else body, TYPES[f.suffix])
 
     def _stream(self):
         """Server-sent events: the whole state on connect (`state`), then only what changed

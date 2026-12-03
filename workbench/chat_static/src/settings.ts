@@ -14,7 +14,7 @@
   // the rest of the role under More; then the rows for every role, and the power groups
   const GROUPS = [['significant', 'Complex coding'], ['trivial', 'Trivial coding'], ['writing', 'English writing'],
     ['shared', 'Agents and roles'], ['gpu', 'GPU'], ['api', 'API'],
-    ['setup', 'What your agents get'], ['workflows', 'Deep workflows'], ['terminal', 'Terminal'],
+    ['setup', 'What your agents get'], ['workflows', 'Deep workflows'], ['web', 'Web app'], ['terminal', 'Terminal'],
     ['experimental', 'Experimental']]
   const SEG_MAX = 4                     // a segmented control up to this many choices, a <select> past it
   const OTHER = '\u0000other'           // the select's "Other model…" (never a model id: a NUL)
@@ -23,6 +23,7 @@
   // groups another view draws: Studio's rows (studio.ts), one table and one write path with these
   const ELSEWHERE = new Set(['studio'])
   const PAGE_KEY = 'studio.page'        // How you work: its change said in line counts, never the text
+  const THEME_KEY = 'theme'             // the web app's theme (#1719): the page wears a choice at once
   // the pane's toast, when a choice needs the driver's help: named as the state names it (#1355:
   // OpenCode's user read that Claude would offer), else the story's `any`
   let who = STORY_DRIVERS['any']!.who  // the story's `any`: both named, never "your driver" (#1339)
@@ -124,6 +125,7 @@
     const waiting = queue.findIndex((q, i) => q.key === key && (i > 0 || !busy))
     if (waiting >= 0) { queue[waiting].value = value; queue[waiting].then = then }  // the same row clicked again while it waits: its newest
     else queue.push({ key, value, then })
+    if (key === THEME_KEY) WB.theme(value)  // worn at once, before wb's answer (#1719, 2026-12-03)
     draw()
     pump()
   }
@@ -190,6 +192,9 @@
     lastWrite = Date.now()
     queue.shift()
     busy = false
+    // the theme the answer's rows hold: the new one, or after a refusal the one kept (#1719)
+    const theme = key === THEME_KEY && rows ? rows.find(x => x.key === THEME_KEY) : undefined
+    if (theme && !pending(THEME_KEY)) WB.theme(theme.value)  // a later click still queued is worn already
     if (went && then) send(then.key, then.value)  // its toast is the next answer's
     else WB.toast(said, { error: !went })       // a refusal stays to be read (#1624)
     draw()                              // from the answer's rows: a refusal reverts the control

@@ -1202,6 +1202,10 @@ components:
         settings:
           type: [object, "null"]
           description: the newest Settings change, {ts, key, label, to, by, said?} (said, How you work's line counts)
+        theme:
+          type: string
+          enum: [opencode-dark, claude-light, claude-dark]
+          description: the web app's theme for every device (Settings' Theme row, wb chat theme); opencode-dark by default
         expire:
           type: number
           description: seconds a message waits before it is never passed on (21600)
