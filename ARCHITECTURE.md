@@ -6863,7 +6863,9 @@ ladder (`story.py` `studio.precedence`).
   - **Pairing**: a server, how-to or named command joins an item's row when one name's tokens are all among
     the other's (`studio.tokens`: lowercase, split on anything not a letter or digit, without `STOP`: ai,
     mcp, server, app, studio, tool, pro, lite, cli, skill), an exact match first: `krita-mcp` joins Krita,
-    `godot` Godot Engine, `sound-design` nothing (its own row in `other`). A guessed pairing would be a
+    `godot` Godot Engine, `sound-design` nothing (its own row in `other`). A name made only of kind words
+    (`KIND_WORDS`: sfx, sound, image, video, 3d, sprite …) pairs only exactly: the owner's `sfx` server once read as
+    the moss-sfx generator, connected (the live trial, 2026-12-03). A guessed pairing would be a
     false fact, so never on a part of a word. Each item's `how` is sorted most direct first (`HOW_RANK`:
     connected, command, howto, generator, app), and so are a group's rows.
   - **`sees_images`**: Claude Code's driver true; an OpenCode driver's by its heartbeat's model

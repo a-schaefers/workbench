@@ -188,6 +188,17 @@ class Studio(tw.Base):
         for secret in ("sekrit", "krita-bridge", "Bearer"):
             self.assertNotIn(secret, said)                           # names only, never a command or header
 
+    def test_a_name_made_only_of_kind_words_pairs_only_exactly_never_with_a_generator_that_contains_it(self):
+        # the live trial of 2026-12-03: the owner's `sfx` server (a jsfxr wrapper) read as wb's
+        # moss-sfx generator, connected; a tool's own word still pairs (krita-mcp, Krita)
+        t = studio.tokens
+        self.assertFalse(studio.pairs(t("sfx"), t("moss-sfx")))
+        self.assertFalse(studio.pairs(t("image"), t("z-image-turbo")))
+        self.assertTrue(studio.pairs(t("sfx"), t("SFX")))
+        self.assertTrue(studio.pairs(t("krita-mcp"), t("Krita")))
+        self.assertTrue(studio.pairs(t("godot"), t("Godot Engine")))
+        self.assertTrue(studio.pairs(t("moss-sfx"), t("moss-sfx-mcp")))
+
     def test_commands_the_page_names_pair_with_their_app_and_a_missing_one_is_said_missing(self):
         self.exe("ffmpeg")
         self.exe("krita")
