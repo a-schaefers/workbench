@@ -42715,7 +42715,7 @@ class Routes(Base):
                 ("t-old", spec, self.repo, "task 't-old' exists"),
                 ("BAD_NAME", spec, self.repo, "a task name is lowercase letters"),
                 ("t-nospec", missing, self.repo, "nope.md"),
-                ("t-bare", spec, bare, "has no CLAUDE.md")):
+                ("t-bare", spec, bare, "has no AGENTS.md or CLAUDE.md")):
             argv = [name, "--spec", spec_at, "--repo", str(repo), "--model", m.id]
             code, out, err = self.route("--dry-run", "--json", "--start", *argv)
             self.assertEqual((code, out), (1, ""), name)
