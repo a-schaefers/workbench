@@ -41,10 +41,6 @@ you. Each step is sized to the model that writes it ([why](ARCHITECTURE.md#why-i
 [2.6.1](https://github.com/a-schaefers/workbench/releases/tag/v2.6.1), released December 3, 2026,
 takes Workbench well beyond code.
 
-<table>
-<tr>
-<td valign="top" width="44%">
-
 | Work | What the orchestrator agent does |
 |---|---|
 | [Images](ARCHITECTURE.md#images) | Makes them with local generators, or paid ones within a limit you set |
@@ -54,9 +50,6 @@ takes Workbench well beyond code.
 | Your preferences | Learns how you work |
 | Your tools | Keeps the apps and tools it uses up to date |
 | Other projects | Prepares fixes for bugs it finds in those tools, to send upstream |
-
-</td>
-<td valign="top">
 
 **The Studio goes far beyond ffmpeg and ImageMagick.** It has deep support for the ArtCraft suite:
 PhotoCraft, VectorCraft, FilmCraft, LightCraft, TextureCraft, MaterialCraft, and SoundCraft. Blender
@@ -68,10 +61,6 @@ your flow.
 It is also fully in tune with generative multimedia API providers such as VidLab and Higgsfield, and
 others. These give you **more than 130 models from over twenty makers**, including Seedance, Kling,
 Veo, and Wan for video, Nano Banana Pro and GPT Image for stills, and ElevenLabs for voice.
-
-</td>
-</tr>
-</table>
 
 All of this Studio support begged a question, and we developed a solution. **Should we use local
 tools, API tools, or both? How does it know what you want?** Once a machine has a real creative
