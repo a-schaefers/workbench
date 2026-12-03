@@ -1,7 +1,7 @@
 {
   "v": 1,
   "name": "backlog",
-  "description": "Backlog triage, then the work: blind judges sort the issues (fix, close, ask, later), the orchestrator agent picks the ones to fix, a fixer per pick with its test and a reviewer, then reviews each",
+  "description": "Backlog triage, then the work: blind judges sort the issues (fix, close, ask, later), the orchestrator agent picks the ones to fix, a fixer per pick with its test and a reviewer, then the orchestrator agent reviews each",
   "params": {
     "issues": "list"
   },

@@ -1729,7 +1729,7 @@ def _take(run: Run, stage: dict, it: Item) -> None:
                                             f"{len(fixes)} refix(es)")
             elif isinstance(asks, list) and asks and src_item and len(fixes) < int(refix.get("max", 1)):
                 code = store.Task(src_item.task)
-                text = ("A reviewer read your change and asks for these before the orchestrator agent "
+                text = ("A review agent read your change and asks for these before the orchestrator agent "
                         "reviews it:\n"
                         + "\n".join(f"{i + 1}. {a}" for i, a in enumerate(asks))
                         + "\nApply each, and answer each in your summary: done, or declined with why.")
