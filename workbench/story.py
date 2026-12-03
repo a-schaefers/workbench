@@ -238,3 +238,14 @@ def driver_of(tool: str | None) -> str:
     """The story's driver for a listener's or a row's `driver.tool` (`claude`, `opencode`)."""
     return {"claude": "claude-code", "opencode": "opencode"}.get(tool or "", "any")
 
+
+# wb's own lines named Claude whoever drove (the owner, 2026-12-02: "we assume its claude a lot
+# ... a workbench orchestrator may technically be anything"): a line about one driver's act or
+# turn says that driver's `who`, and ``other`` when none is known (a terminal, another harness, a
+# task started from a shell), never "Claude or OpenCode", which is `any`'s word for the page.
+def who(tool: str | None, other: str = "the driver") -> str:
+    """The name of driver ``tool`` (store.caller_kind's or store.driver_of's `claude`, `opencode`),
+    else ``other``."""
+    d = driver_of(tool)
+    return DRIVERS[d]["who"] if d != "any" else other
+

@@ -364,6 +364,8 @@ test('a passing review folds to one line, and closed tasks fold to one dim line'
   // has nothing more to say either
   expect(draw([fact({ name: 'r', phase: 'review', tests: 'pass', last: 'agent finished' })], 71)).toHaveLength(1)
   expect(draw([fact({ name: 'r', phase: 'review', tests: null, last: 'done: Claude reviews next' })], 71)).toHaveLength(1)
+  expect(draw([fact({ name: 'r', phase: 'review', tests: null, last: 'done: OpenCode reviews next' })], 71)).toHaveLength(1)
+  expect(draw([fact({ name: 'r', phase: 'review', tests: null, last: 'tests passed: ready for review' })], 71)).toHaveLength(1)
   // compact: the closed line goes too
   expect(draw(DONE, 71, true)).toHaveLength(2)
   // in a request's group, closed tasks count as done

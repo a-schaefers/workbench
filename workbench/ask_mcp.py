@@ -31,7 +31,7 @@ LISTED = ".listed"  # in ask/: written when OpenCode lists the tool (a newer Ope
 TOOL = {
     "name": "ask_reviewer",
     "description": (
-        "Ask the senior reviewer (Claude) ONE blocking question when the spec is genuinely "
+        "Ask your reviewer ONE blocking question when the spec is genuinely "
         "ambiguous or contradictory and a wrong guess would waste the whole round. Do not ask "
         "for permission, for reassurance, or about things you can find out by reading the code "
         "or running it. The question budget is small. Waits for the answer, which can take "
@@ -39,7 +39,7 @@ TOOL = {
         "shell\"): put it in `command` and say why in `question`; or a directory outside your "
         "lane (\"Permission denied\" writing it, or \"Permission denied: external_directory\"): "
         "put it in `path`; or a TCP port whose connect fails with \"Permission denied\": put it "
-        "in `port`. Claude allows it or suggests another way, and these don't use the "
+        "in `port`. Your reviewer allows it or suggests another way, and these don't use the "
         "question budget."
     ),
     "inputSchema": {

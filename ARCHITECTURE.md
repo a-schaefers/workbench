@@ -1,4 +1,4 @@
-# How Claude's Workbench works
+# How Workbench works
 
 The full account, for agents and contributors: every piece, what it does, how and why.
 [README.md](README.md) is for people (the pitch, a quickstart for each path, a map and a FAQ); [CLAUDE.md](CLAUDE.md) is the
@@ -6,16 +6,19 @@ compact reference loaded into every session that changes the code, and points he
 A change that alters what this file says (a command, a flag, a default, a guard, a file, a format)
 updates it in the same commit.
 
-"The user" is the person running Claude Code; "Claude" is the Claude Code session driving the
-work; "the agent" is the model running in OpenCode on one task: on this machine's GPU, or an API
-model through a provider the user connected. On the OpenCode path (2.2) the user runs OpenCode
-alone and "the driver" (the model with the final say, picked in OpenCode's `/models`) stands where
-Claude stands here: *Workbench in OpenCode*.
+"The user" is the person at the terminal; "the driver" (the README's orchestrator agent) is the
+session driving the work, the model with the final say: Claude Code's ("Claude", the path this
+file grew up on), OpenCode's (the model picked in its `/models`, 2.2: *Workbench in OpenCode*), or
+any other that runs `wb` (`store.caller_kind`'s `other`); "the agent" is the model running in
+OpenCode on one task: on this machine's GPU, or an API model through a provider the user
+connected. Where "Claude" still stands for the driver outside Claude Code's own parts (the mod,
+its dialogs and transcripts, `~/.claude`), read it as the driver: the owner, 2026-12-02, "opencode
+is first class and a workbench orchestrator may technically be anything".
 
 Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-this-way) ·
 [A task, start to finish](#a-task-start-to-finish) · [The runner, inside](#the-runner-inside) ·
 [What the agent knows](#what-the-agent-knows) · [Talking to a running agent](#talking-to-a-running-agent) ·
-[Context, on both sides](#context-on-both-sides) · [Waking Claude, exactly once](#waking-claude-exactly-once) ·
+[Context, on both sides](#context-on-both-sides) · [Waking the driver, exactly once](#waking-the-driver-exactly-once) ·
 [Seeing what the agent does](#seeing-what-the-agent-does) · [Models](#models-found-loaded-chosen) ·
 [Bench](#bench-real-tasks-replayed) · [The skill library](#the-skill-library) · [Images](#images) · [Audio](#audio) · [Git, commits and projects](#git-commits-and-projects) ·
 [The web chat](#the-web-chat) · [Stopping everything](#stopping-everything) · [The mod, inside](#the-mod-inside) ·
@@ -27,7 +30,8 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
 
 ```
  user ─▶ Claude Code ──── /workbench skill (plan, spec, review) · mod (pane, status line, wake-ups, web chat)
-          ▼
+      └─▶ OpenCode ─────── the Workbench agent (the same skill, rendered) · plugin (panel, wakes, forms, tools)
+          ▼                (or any other driver that runs wb in its shell)
          wb ── writes ──▶ $WB_HOME: tasks/<name>/ rules/<name>/ notify.jsonl results.jsonl chat/ ◀── wb events
           │ spawns                ▲
        runner (detached, per task)┘ status, events, reports, notices; GPU lease and the model (an API task: no lease, its key in the keyhole)
@@ -38,8 +42,8 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
        local model server (Ollama, or any OpenAI-compatible server on this machine), or an API task's keyhole ─▶ its provider
 ```
 
-- **`/workbench`** (`skill/workbench/SKILL.md`): Claude's procedure (size, spec, dispatch, review
-  in proportion to size, accept). Every line of SKILL.md rides on each of Claude's calls, so it
+- **`/workbench`** (`skill/workbench/SKILL.md`): the driver's procedure (size, spec, dispatch, review
+  in proportion to size, accept). Every line of SKILL.md rides on each of the driver's calls, so it
   holds only what every session needs (46KB on 2026-11-17, 30KB by 11-18); the rest is in
   `reference/*.md`, among them `checks.md` (the compiler, typecheck or lint ahead of a task's
   tests in `--test`: OpenCode 2 runs no language servers, 2026-11-22), `creative.md` (media work: which tool,
@@ -53,15 +57,17 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   gets the same files rendered for it, Claude Code's copy untouched (`opencode-plugin/skill.ts`,
   *The OpenCode plugin*).
 - **`wb`** (`bin/wb` → `cli.py`): one thing per command, a short plain report. Claude Code's Bash
-  also finds it as the plugin's `mod/bin/wb`, which runs the marketplace clone's (*Installing*).
+  also finds it as the plugin's `mod/bin/wb`, which runs the marketplace clone's (*Installing*);
+  the OpenCode plugin runs the wb it was installed with (*The OpenCode plugin*).
 - **The runner** (`runner.py`): detached, one per task, round after round until the task needs
-  Claude, then exits.
+  the driver, then exits.
 - **OpenCode**: the model headless in the worktree, inside the lane (`lane.py`), with a
   read-only `git` (`gitguard.py`).
 - **The mod** (`mod/`): the pane, a status line, a turn started the moment a task needs Claude.
 - **Deep workflows** (`runs.py`, `cards.py`, `schema.py`; `agent/flows/`, `agent/roles/`,
   `agent/schemas/`; *Deep workflows*): `wb run`, a flow's items as wb tasks on the user's roles,
-  started by a detached driver that wakes Claude only at checkpoints and the end.
+  started by a detached driver of its own that wakes the session's driver only at checkpoints and
+  the end.
 - **The web chat** (`chat.py`, `chat_static/`, `webpush.py`): the same session from a phone;
   `settings.py`, the admin table its Settings are drawn from (*The admin table (settings.py)*).
   Its scripts are TypeScript (`chat_static/src/`), built by `scripts/web.py` into the committed
@@ -93,7 +99,7 @@ wb-python` against a second hand-over; with none, exit 78 and one line (the chat
 
 | Process | Started by | How it finds `workbench` |
 |---|---|---|
-| `wb` | the user, Claude, the mod | `bin/wb` puts its real path's repo root on `sys.path` (symlinks work); the plugin's `mod/bin/wb` (`sh`) execs a clone's `bin/wb` (#1190) |
+| `wb` | the user, the driver, the mod, the OpenCode plugin | `bin/wb` puts its real path's repo root on `sys.path` (symlinks work); the plugin's `mod/bin/wb` (`sh`) execs a clone's `bin/wb` (#1190) |
 | the runner | `cli.spawn_runner` | `python -X utf8 -m workbench.runner <task>`, cwd and `PYTHONPATH` the repo root (the caller's in `WB_USER_PYTHONPATH`: `context.detached_env`), own session and, where logind kills at logout or started from a service, own systemd scope (`cli.detach`, `cli.runner_scope`, #351, #1407), output to `runner.log` |
 | a run's driver | `runs.spawn` (`wb run start`, `resume`, `feed`) | `python -X utf8 -m workbench.runs drive <run>`, cwd and `PYTHONPATH` the repo root (`context.detached_env`, the session's `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID` kept: its items are the session's), its own session (`cli.detach`); each item a `wb start` subprocess, `python -X utf8 -P -m workbench.cli` (`runs._wb`: cwd where the run was started, `PYTHONPATH` the package root, `context.detached_env`; `-P` keeps the cwd off `sys.path`, as a repo's own top-level `workbench/` ran in its place, as the user, outside the lane, the review of #1278) |
 | the ask server | OpenCode, the layer's `mcp.servers.workbench` | `[sys.executable, <root>/bin/wb-ask-mcp]` |
@@ -104,20 +110,21 @@ wb-python` against a second hand-over; with none, exit 78 and one line (the chat
 
 ## Why it's built this way
 
-- **Claude's tokens are scarce; the agent's are free on the GPU and cheap on API.** The agent types; Claude specs and
-  reviews; reports are short, logs stay in files.
+- **The driver's tokens are scarce** (its context and its bill, local or API); **the agent's are
+  free on the GPU and cheap on API.** The agent types; the driver specs and reviews; reports are
+  short, logs stay in files.
 - **Small local models lose the thread** (repeat, plan for minutes, fill their window, compact
   lossily): tasks sized to the learned slice, guards, handovers to a fresh session, OpenCode's
   compaction only a backstop.
-- **The summary is a claim, not evidence.** Claude reads every diff; tests gate every round;
-  nothing leaves the worktree until Claude commits it.
+- **The summary is a claim, not evidence.** The driver reads every diff; tests gate every round;
+  nothing leaves the worktree until the driver commits it.
 - **A teammate with limits, not a prisoner.** Everyday tools run unasked; the rest is asked for
   and granted (`wb allow`). Git writes, credentials, Claude's files and writes outside the lane
   are enforced by the kernel where it can (Landlock on Linux, Seatbelt on macOS), and the tests run
   under the same limits.
 - **Learned, not configured**: model per size, slice, speed, handover point, corrected by
   `results.jsonl` on this machine.
-- **Files, not services**: a task survives Claude restarting, a crash, a closed terminal.
+- **Files, not services**: a task survives the driver restarting, a crash, a closed terminal.
 - **One ordinary GPU taught** (the router's defaults): a model all on the GPU beats a bigger one
   spilling into RAM; at equal memory a larger model at ~4 bits beats a smaller at 8; thinking off
   works best (hence the think budget); a weekly check, nothing downloaded without the user's yes.
@@ -160,7 +167,7 @@ task (1–5 cents at $0.30/kWh) against ~25 cents of Claude tokens saved.
  review ─▶ wb accept ─▶ accepted                               ├─▶ wb feedback ─▶ queued (a review round, none after an `infra` stop, an `env_skip` or a smaller step)
         ├─ wb next ─▶ queued (the next step, same agent)       ├─▶ wb resume ─▶ queued (a fresh session)
         ├─ wb feedback ─▶ queued                               └─▶ wb discard ─▶ discarded
-        └─ wb discard ─▶ discarded            wb takeover (any open task) ─▶ review, Claude finishes it
+        └─ wb discard ─▶ discarded            wb takeover (any open task) ─▶ review, the driver finishes it
 ```
 
 **Phases** (`store.py`): `ACTIVE` = queued, running, testing, asking; `NEEDS_CLAUDE` = review,
@@ -255,9 +262,9 @@ and `wb doctor` (BAD under `DISK_SPARE`) name history past 100 MB (`cli.history_
 `store.free_bytes`: on macOS APFS purgeable space counts (`store._important_free`, #852); on WSL at
 most the Windows drive's free space (`store.host_drive`: a full C: shows as EIO, #897).
 
-**1. Claude writes a spec** (the skill): one concern within the model's slice, files named, code
+**1. The driver writes a spec** (the skill): one concern within the model's slice, files named, code
 to imitate, exact names for interfaces, an acceptance command. Bigger work, or an approved plan,
-is a list of such steps, with what stays Claude's marked apart.
+is a list of such steps, with what stays the driver's marked apart.
 
 **2. `wb start` sets it up** and returns at once (`cli.cmd_start`). Before making anything:
 - the name: `store.NAME_RE` (`^[a-z0-9][a-z0-9-]{0,47}\Z`; `$` passed a trailing newline), never
@@ -444,7 +451,7 @@ worktree, `OPENCODE_CONFIG` the layer. Later rounds continue the session until a
 that starts a session (round 1, a handover, a resume), and on a continued session only the round's
 own (a feedback's or a next step's): resent, the session would carry and bill it twice. OpenCode's
 client reads each `-f` file in the lane and sends it as a `data:` URI; the prompt ends with
-`runner.ATTACHED` (`Attached: <names>, the image(s) Claude gave you … read it in <task>/images/`),
+`runner.ATTACHED` (`Attached: <names>, the image(s) your reviewer gave you … read it in <task>/images/`),
 and `external_rules` lets the agent's `read` open them there again. Which models take one:
 `models.takes_images`, *Every `wb` command* (`wb start`). Every request carries each image of the
 session as base64 (4/3 of its bytes; the read tool's copy too), and OpenCode 2.3.2's `boundImages`
@@ -508,7 +515,7 @@ with the fix (`wb allow --path` of `lane_grant`'s grant, `shlex.quote`d, #670). 
 `_steer_round`, `_early_notes`, `_full_round`'s fold, `wb resume`'s carry; cleared by the plain
 `wb feedback` after it and by `wb next`): the acceptance command may test the whole task, which
 waits, so the report leads `auto-fix skipped: ` with `runner.STEP_SKIP`, status `last`
-`a smaller step (wb steer --step): Claude reviews next`, and no self-review runs after one either
+`a smaller step (wb steer --step): Claude reviews next` (`runner.next_by`: the task's driver by name, `ready for review` with none known), and no self-review runs after one either
 (each auto-fix round told an agent that did the part "the bug is in this change", #1300). A run
 stopped at `TEST_OUTPUT_CAP` (exit `output limit`) gets none either, `OUTPUT_CAPPED` and
 `QUIET_IT`: a passing but verbose suite printing past 20 MB went through both auto-fix rounds as
@@ -600,10 +607,11 @@ On by default because a feedback round costs a whole wake (2026-11-18); a model 
 learns it off. On an API task it is off (*API self-review*), unless the role's `thinking_review`
 runs it on the thinking variant (*Thinking for the self-review only*).
 
-**7. Claude is woken** with `runner.summary_text` (*The round report*) and a notice; the runner
-exits.
+**7. The driver is woken** with `runner.summary_text` (*The round report*) and a notice; the runner
+exits. Claude Code's mod delivers it (*Waking the driver, exactly once*), the OpenCode plugin as a
+`session.synthetic` (*Notices on OpenCode*); another driver waits with `wb wait`.
 
-**8. Claude reviews** the whole diff (`wb diff`), then:
+**8. The driver reviews** the whole diff (`wb diff`), then:
 
 | Command | What happens |
 |---|---|
@@ -618,7 +626,7 @@ Each closed task leaves a `results.jsonl` row the router, slices, tuning and ski
 from. `wb start --trial` (or `wb trial <task>…`) marks a check of workbench itself: kept, but left
 out by `store.results()` and the lessons.
 
-**What a task cost Claude** (`spend.py`), read at accept or discard from the session's
+**What a task cost the driver** (`spend.py`), read at accept or discard from the session's
 transcripts (task.json `session`; a Claude Code driver's only: an OpenCode-driven task's row has no
 `claude`, its driver's tokens unmeasured since the owner closed #1318, and `driver: "opencode"`
 says so, 2026-12-02): `${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/<session>.jsonl`,
@@ -687,7 +695,7 @@ has OpenCode-driven tasks (`unmeasured_note`, `UNMEASURED`; `wb backlog`'s the s
 on `wb accept` or `wb discard` (#1322: a line on every close cost Claude tokens and changed
 nothing it did). `--json` is the totals with `period`, `price` and `api`. The web app's Stats
 view has a **Spend this week** card (`chat.week_spend`, the state's `spend`; `drawSpend`): `Claude
-used 56K tokens on the week's tasks. The GPU used 600 Wh, cost 0.18.`, Claude's tokens every
+Code used 56K tokens on the week's tasks. The GPU used 600 Wh, cost 0.18.`, Claude's tokens every
 task's, GPU and API, said only with a figure, and `OpenCode's own tokens aren't measured.` when
 `opencode` counts any (with nothing else: `No orchestrator tokens or GPU energy recorded this week.`);
 the API dollars are History's This week's, said once (#1339).
@@ -1145,7 +1153,7 @@ server) holds an inhibitor tied to its pid (`detach(…, awake=<why>)`, `cli.kee
   first task.
 - Elsewhere: nothing; `wb doctor` says so.
 
-**Claude's review of a batch** (#1105): those inhibitors end with their processes, so once a
+**The driver's review of a batch** (#1105): those inhibitors end with their processes, so once a
 `--backlog` batch's last task (or its last parallel ones) reached review none was held, and on
 Linux and WSL2, where Claude Code holds none of its own (on macOS it runs `caffeinate` while a
 turn is busy), the machine could idle-sleep mid-review, the feedback round and the morning summary
@@ -1315,7 +1323,7 @@ SIGTERM stops the process group in flight and raises `Stopped`, a `BaseException
 Exception` swallows a stop. wb's own stops mark status `stopping`
 first (`cli._stop_runner`: a `stopped` event `by: reviewer`). A SIGTERM without the mark (shutdown,
 logout, `kill`) while the phase is live logs `by: signal` and sets `stuck` with `SIGNAL_STOP` ("the
-runner was stopped by a signal (…), not by Claude"; status `signalled`, `infra` `signal`, #1260) and a `stuck` notice, so the
+runner was stopped by a signal (…), not by wb stop"; `SIGNAL_STOPS` also reads the old ", not by Claude"; status `signalled`, `infra` `signal`, #1260) and a `stuck` notice, so the
 task is resumable. A shutdown signals every runner at once (one wake a task, #544): `_signal_notice`
 waits up to `SIGNAL_SETTLE` (12 s) while another task of its session (`store.owner`) still runs,
 then under `locks/signal-stop.lock` raises one notice naming them all (`tasks`, `cause` `signal`,
@@ -1799,8 +1807,8 @@ bench add`), `## The work so far` (`git log --oneline base..HEAD`, `git diff HEA
 over `HANDOFF_DIFF_SHARE` (9%) of the window at 4 characters a token, or `HANDOFF_DIFF_MAX` (60K),
 its `--stat` and "read the changed files", read only that far, #474; the stat capped at
 `CHANGED_SHOWN`, unignored build directories named by `gitops.build_dirs`, "don't read them",
-#863), `## Claude's answers to your questions` when any ("An earlier session asked, and Claude
-answered; follow these, and don't ask them again:", `Q:`/`A:` from the `ask`/`answer` events since
+#863), `## Your reviewer's answers to your questions` when any ("An earlier session asked, and your
+reviewer answered; follow these, and don't ask them again:", `Q:`/`A:` from the `ask`/`answer` events since
 `step_round`, `runner.answered`, never `NO_ANSWER`, latest first within `ANSWERS_MAX` 4000, #659),
 for `OLD_STORE` `## Your last words in the earlier session` (its last assistant text, `LAST_WORDS_MAX`
 2000 characters, `runner.last_words`, exported by wb from the user's store), and `## Now`: "Start on the task above" on a step's first round; a `CARRY_ON`/`RESUME` round's own
@@ -1874,9 +1882,9 @@ machine's. A later runner resolves the model again and, on a catalog that lost i
 **Notes, nudges and interrupts.** `steer.jsonl` (`{ts, text, now}`) holds notes from `wb steer`,
 `wb allow` (to restart the agent under its rule) and the runner's nudges (`by: workbench`: the think
 and the explore nudge, both through `runner._runner_nudge`);
-`status.steer_taken` counts delivered ones. `_steer_round` opens with `INTERRUPT_HEAD` ("Claude,
-your reviewer, interrupted you. Stop what you were doing and do this first; it overrides anything
-earlier…") or `NOTE_HEAD` ("A note from Claude, your reviewer, before you go on…"). The nudge is a
+`status.steer_taken` counts delivered ones. `_steer_round` opens with `INTERRUPT_HEAD` ("Your
+reviewer interrupted you. Stop what you were doing and do this first; it overrides anything
+earlier…") or `NOTE_HEAD` ("A note from your reviewer before you go on…"). The nudge is a
 `now` note, once a round, ending it like an interrupt (`interrupted` `by: workbench`;
 `status.nudges`; no wake since #1322: the next round's report, marked `NUDGED`, says "nudged once"). The
 next round passing the budget again is stuck ("… even after a nudge"; else a silent command was
@@ -2113,7 +2121,12 @@ server read as ~12 tokens/s and later rounds waited an hour (#862). Never for an
 time to first token is the network's and the provider's queue, not a read (#1017).
 
 **Prompt text other code depends on.** Each prompt opens with a head that something else matches
-by prefix; rewording one silently changes those:
+by prefix; rewording one silently changes those, and its readers keep the old head too, for the
+rounds already on disk. Until 2026-12-03 the openings named Claude to every agent, whatever drove
+its task ("Claude, your reviewer, interrupted you.", "Before Claude reviews this", "Claude picked
+these skills", "Claude stopped your last session"); since then they say "your reviewer", and the
+readers take both (`runner.INTERRUPT_HEADS`, `NOTE_HEADS`, `CARRIED`, `transcript.SKILLS_HEADS`,
+`SELF_REVIEW_HEADS`):
 
 | Text | Written by | Read by |
 |---|---|---|
@@ -2121,15 +2134,15 @@ by prefix; rewording one silently changes those:
 | `Lesson:` lines in the agent's summary | the protocol asks for them | `lessons` |
 | `Review feedback from the senior reviewer` (`lessons.FEEDBACK_HEAD`) | `wb feedback` | `lessons` (feedback items), `round_asks` (stops there, but not at a round marked `resumed`, #1169), `transcript` (label) |
 | `The acceptance tests fail` | the auto-fix round | `transcript` |
-| `Before Claude reviews this` (`SELF_REVIEW`) | the self-review round | `transcript`, the fake OpenCode (`selfreads`) |
+| `Before your reviewer sees this` (`SELF_REVIEW`) | the self-review round | `transcript.SELF_REVIEW_HEADS`, the fake OpenCode (`selfreads`) |
 | `You are picking this task up in a fresh session` | `handoff_prompt` | `transcript`, the fake OpenCode (`fill`, `compact`, `compactfail`) |
 | `Step N of this task is done and committed` | `wb next` | `transcript` |
-| `INTERRUPT_HEAD`, `NOTE_HEAD` | `_steer_round` | `transcript`, the fake OpenCode (`FAKE_SELF_STALL`: `Claude, your reviewer`) |
+| `INTERRUPT_HEAD`, `NOTE_HEAD` | `_steer_round` | `transcript` (`INTERRUPT_HEADS`, `NOTE_HEADS`), `lessons.feedback` (a folded note ends a feedback), the fake OpenCode (`FAKE_SELF_STALL`) |
 | `NUDGE` (`without a tool call. Stop planning`), `REPORT_NUDGE` (the same opening, a report task's, #1489) | the think nudge | `transcript` (labelled the workbench's, not Claude's), the fake OpenCode (`FAKE_SELF_STALL`) |
 | `EXPLORE_NUDGE` (`without changing a file: make the first edit`) | the explore nudge (#1134) | `transcript` (labelled the workbench's, not Claude's) |
 | `RERUN` (`The round was cut off by the model's provider`) | `run_round`, a round run again (`_run_again`, #1235) | `transcript` (labelled the workbench's) |
-| `Claude picked these skills`, `Claude handed you more skills`, `Claude took back:` | `skills_note` | `transcript.SKILLS_HEADS` (skips the note to label what follows) |
-| `CARRY_ON`, `RESUME` (first 60 characters) | `_full_round`, `wb resume` | `round_asks` skips them (but their `notes.md`), `lessons.feedback` (none of their copied feedback), the fake OpenCode (`selfreads`, `FAKE_SELF_FILL`) |
+| `Your reviewer picked these skills`, `Your reviewer handed you more skills`, `Your reviewer took back:` | `skills_note` | `transcript.SKILLS_HEADS` (skips the note to label what follows) |
+| `CARRY_ON`, `RESUME` (first 60 characters: `runner.CARRIED`) | `_full_round`, `wb resume` | `round_asks` skips them (but their `notes.md`), the handover (carries them whole), `lessons.feedback` (none of their copied feedback), the fake OpenCode (`selfreads`, `FAKE_SELF_FILL`) |
 | `agent's summary:` | `summary_text` | `lessons` (a round with no `final.md`, from before #1186) |
 | `--title "wb: <task>"` | `run_round` | `transcript.find_session` |
 | `Outline of <file> (from probe symbols):` (`context.OUTLINE_HEAD`), `… N more: `+"`probe symbols <file>`"+` (`OUTLINE_MORE`) | `runner.add_outline`, after round 1's protocol (probe on, *Experiments*) | nothing by prefix: being after the protocol, `transcript`'s fold and `bench._spec_of` leave it out of the spec (a replay makes its own) |
@@ -3569,7 +3582,7 @@ skill add` refuses the personal names; `wb skill list` says when one shares a li
 and plugins never reach the agent: Claude applies the ones that fit and carries them into the spec
 (*The skill library*). Workbench names no plugin: which skills the user has is Claude Code's.
 
-**`ask_reviewer`**, an MCP tool for one blocking question to Claude (*Talking to a running agent*),
+**`ask_reviewer`**, an MCP tool for one blocking question to the driver (*Talking to a running agent*),
 listed as `workbench_ask_reviewer`.
 
 **Browsers and the web.** Workbench brings no browser; Claude's are its session's, the user's
@@ -3631,7 +3644,7 @@ decision 1, writing slices like significant).
 
 ## Talking to a running agent
 
-Claude is the driver, not a spectator, and the agent is a teammate it can reach at any time.
+The driver is not a spectator, and the agent is a teammate it can reach at any time.
 
 **Questions** (`workbench/ask_mcp.py`, launched as `bin/wb-ask-mcp`). A stdio JSON-RPC MCP server
 OpenCode starts with each `opencode run`, as `mcp.servers.workbench` (`type: local`, `codemode:
@@ -3685,8 +3698,8 @@ apart, a late answer overwrote `NO_ANSWER` and counted as answered).
 **Granting.** `wb allow <task> "<pattern>"… [--path DIR…] [--port N…] [--always]` adds to
 `rules/<task>/grants.json` (`context.grant`), and with `--always` to `commands.json`
 (`context.allow_always` via `store.edit_config`: locked, through a symlink, mode kept, #495;
-refuses a malformed file). It answers a pending question "Claude allowed … Run it again now and
-carry on." and, if the agent runs, queues it as a `--now` note: rules are read when OpenCode starts.
+refuses a malformed file). It answers a pending question "Your reviewer allowed … Run it again now
+and carry on." and, if the agent runs, queues it as a `--now` note: rules are read when OpenCode starts.
 
 **Notes.** `wb steer <task> --text "…"` (queued, running, testing or asking, live runner) is
 delivered when the current run ends, before the tests. `--now` wakes the runner (`_steer_bell`),
@@ -3696,8 +3709,8 @@ tests under `--unload-for-tests`; `cli._when_delivered` says which (an API task'
 stuck report; `wb resume` carries it, `wb feedback`/`wb next` drop it and say so.
 
 **Check-ins.** `--checkin MIN` raises a `checkin` notice every MIN minutes of a round with a digest
-(*The runner, inside*); Claude reports briefly, logs with `wb note` (a `captain` event), steers if
-needed. Off by default: each wake re-reads Claude's whole context (the 10-minute default cost 500K
+(*The runner, inside*); the driver reports briefly, logs with `wb note` (a `captain` event), steers if
+needed. Off by default: each wake re-reads the driver's whole context (the 10-minute default cost 500K
 of a task's 1.2M tokens, 2026-11-17). A cut-short base check raises one regardless; a nudge is a
 report line, "nudged once", and so is a session that fills up reading (#1322).
 
@@ -3759,7 +3772,7 @@ start; one with no plan is finished), `optimized` (optimize.json's `{window, fit
 results.jsonl is read once and the snapshot passed down (#565: 16 reads a feed, 3 s at 20,000 rows). `feed(only=...)` builds just those sections; plain `wb stats` uses `stats.SUMMARY`, `("periods",)`: `stats.summary` prints each period's tasks and landings, no saving, no score, no API line (`wb spend` has them) and none of the tab's other sections (#1322).
 Gone (#1322: precision nobody acted on): each period's `savings` and `score`, `spec_gaps` and `energy`
 `{wh, cost?}`, `streak`, `bests`, `milestones`, `absorbed`, `questions`, `days` and each model's
-`claude`; `wb spend` says Claude's tokens and the energy (#1618).
+`claude`; `wb spend` says a Claude Code driver's tokens and the energy (#1618).
 
 **API tasks in the feed** (#1022). `periods[*].api` is `{tasks, cost, unknown, plan, by_provider:
 {p: {tasks, cost, unknown, plan?}}}` (`stats._api_period`, from `savings.api_totals` over every
@@ -3775,8 +3788,9 @@ name, `providerWord`; `API plan usage` or `API no known cost` with no known doll
 with no known cost` beside known ones), and an API model's line (`API DeepSeek deepseek-flash: …`)
 says `paid ~$0.12/task` in place of its write speed.
 
-**Taking over.** `wb takeover <task>` stops the agent and sets `review` ("Claude took over"):
-Claude finishes in the worktree uncommitted (accept adds the trailers; a commit made by hand is
+**Taking over.** `wb takeover <task>` stops the agent and sets `review` ("Claude took over", the caller's
+name by `cli._actor`: Claude, OpenCode, else "the reviewer"; a hand-back's allowance records the command its host ran, `cli.HAND_BACK`):
+the driver finishes in the worktree uncommitted (accept adds the trailers; a commit made by hand is
 kept as is), then accepts or hands back with `wb feedback`. A report item's line says it has
 nothing to commit (`wb accept` keeps a result it wrote, `wb discard` drops it), never `(it commits)`;
 `--all` gives a compare item's attempts one line by run and item (`cli._attempts_line`: finish the
@@ -3804,7 +3818,7 @@ asks, not counted as a review round.
 
 ## Context, on both sides
 
-Local models work in a small context window, and so, in its own way, does Claude.
+Local models work in a small context window, and so, in its own way, does the driver.
 
 **The agent's.** Rounds continue one OpenCode session until the runner hands it to a fresh one
 (*The runner, inside*); OpenCode's compaction sits at least a step's growth past the handover
@@ -3823,7 +3837,7 @@ path or basename not in the step's prompt, silent when it names none; `src/io.{h
 The window is what the server serves (*Managing the set*): `wb model add` writes it with an
 eighth as output budget; `wb doctor` flags a mismatch or none.
 
-**Claude's record as a spec writer.** `--spec-gap "what it missed"` (`feedback`, `next`, `accept`,
+**The driver's record as a spec writer.** `--spec-gap "what it missed"` (`feedback`, `next`, `accept`,
 `discard`) marks a round as the spec's fault: `status.spec_gaps` `{round, text}`, counted in the
 row (`wb stats` leaves those discards out), a `spec` lesson for Claude's checklist (not an agent
 skill), counted by `wb stats` and the web app's Stats view (`wb start`'s `your specs:` line,
@@ -3867,7 +3881,7 @@ sees costs money there, so neither the record nor the explore turns it on. `--se
 Claude's word and runs it, and so does a task.json `review_model` (fixed 1: the role's
 `thinking_review`, #1059), which `--no-self-review` still turns off.
 
-**Claude's.** `wb` holds the delegation state. Whenever Claude's conversation compacts with this
+**The driver's.** `wb` holds the delegation state. Whenever a Claude Code driver's conversation compacts with this
 session's tasks open in a session that delegated, the mod tells the summary to keep goals,
 decisions and each task's next need, and drop finished tasks' diffs and reports. At a task boundary
 in workbench mode (one just closed, none waiting) it compacts early once halfway to the
@@ -3879,13 +3893,17 @@ entries OpenCode sends again after each compaction, KEEP_ON_COMPACT through the 
 and the boundary compaction at `WB_COMPACT_AT` of the way to OpenCode's own (#1315), measured past
 the session's fixed prompt (#1569).
 
-**What Claude learns about the user** (`wb notes`): cross-project preferences, `wb notes add "…"`
+**What the driver learns about the user** (`wb notes`): cross-project preferences, `wb notes add "…"`
 (at most 300 characters, 20 notes) in `$WB_HOME/notes.md` (`- ` lines, `notes.lock`), handed to
 every workbench-mode session in a `user-notes` block (#540: `NOTES_NOTE`, `The user's delegation notes
 (\`wb notes\`):` and the notes; when to add or drop one is the skill's, no longer said with them, #1322);
 `wb notes drop N…`. One repo's facts go in its CLAUDE.md.
 
-## Waking Claude, exactly once
+## Waking the driver, exactly once
+
+One file of notices, each delivered once while still true: by Claude Code's mod (the mechanics
+below, whose "Claude" is that session), by the OpenCode plugin (*Notices on OpenCode*), or to
+another driver through its own `wb wait`.
 
 A run's notices (#1278, *Deep workflows*) are rows `{ts, run, kind, text}` in the same file, no
 `task`: `store.notices()` leaves them out (its callers index `task`), `store.notices(runs=True)`
@@ -3893,7 +3911,7 @@ keeps them, `_rotate_notices` moves one once its run's `acked` passes it or the 
 open run's item (task.json `run`, `runs.item_open`: the run open and its driver alive) notifies its
 driver instead (`runs/<run>/notify.jsonl`, with its `noticed` mark, which the driver's ack covers), except
 `checkin` (`store.RUN_GLOBAL`), the user's own request. A `question` goes to the driver too, which refuses its ask
-at that pass (`runs.RUN_REFUSED`): to Claude it was a wake whose answer came too late (#1506).
+at that pass (`runs.RUN_REFUSED`): to the session's driver it was a wake whose answer came too late (#1506).
 
 Notices go to `$WB_HOME/notify.jsonl` (`Task.notify`: `{ts, task, kind, text, round?, id?, cause?,
 guard?, tasks?}`; `guard` `agents` on a `spend` stop for the Agents switch, #1213). Kinds: `review` (report and `review_diff`), `stuck`, `failed`, `question` (with `id`),
@@ -3914,7 +3932,7 @@ none), so the mod's wake is `OUTSIDE_NEXT`'s (#1247). `tasks` names a batch (res
 owner (#694). The file is out of the agent's lane (2026-11-16 audit: it could forge or wipe wakes).
 Read through `store.notices()`, whole rows only (a `NAME_RE` task, a kind, a numeric ts: one row
 without a task made every acknowledging command raise). A task's
-`acked` file is the time up to which Claude has its news; `noticed` its newest notice's ts (for
+`acked` file is the time up to which the driver has its news; `noticed` its newest notice's ts (for
 every task a batch names; #844). A `ts` is later than every earlier notice and the task's `acked`,
 under the lock (`append_jsonl(…, after=)`, `store.newest_ts`; #473: a backward clock hid notices).
 A batch's other tasks are acked up to the row's stamp as written, never below their mark
@@ -4291,7 +4309,7 @@ in the task sheet's note, #1339): while away, the chat is all the user sees.
   their yes.` (`SETTING_HELP`, `settingSaid`), with the away note (`awayToo`) while the user is away
   on the web chat (#1555: it was made in the terminal they had left). One without, no older than
   `OLDEST_WAKE_MS`, goes in as one quiet `[workbench]` row
-  (no turn); the roles, the busy row, the cap, Claude coding and Dynamic workflows (`SAID_ELSEWHERE`)
+  (no turn); the roles, the busy row, the cap, Orchestrator coding and Dynamic workflows (`SAID_ELSEWHERE`)
   are left out of it, as `unsaid` says them already (*The roles in the conversation*, *The rules
   said later*).
 - **The status line**: `⚒ wb · add-scores running r2 · fix-typo asks · 1 awaiting review · 1 stuck`, or `⚒
@@ -4314,7 +4332,7 @@ person passes `transcript.plain`: control characters but newline and tab (C1 too
 so an escape (OSC 52) never reaches the terminal; `wb log` and `wb report` do the same on a
 terminal.
 Drawn in Claude Code's grammar (results under `  ⎿  `). Prompt labels match the prompt's first
-words (`Claude → agent · spec`, `· review feedback`, `· next step`, `· INTERRUPT, high priority`,
+words (`Claude → agent · spec`, the task's driver by name, `transcript.driver_who`, else `the reviewer`; `· review feedback`, `· next step`, `· INTERRUPT, high priority`,
 `· note`; `workbench → agent · tests failed, sent back automatically`, `· fresh session: the task,
 the work so far, what's next`, `· the round again, after its provider or server stopped it`); the protocol folds to `(+ the workbench protocol; -v shows it)`.
 `ask_reviewer` calls are left out for their `ask`/`answer` events. Each model call gets `⏱ N tokens
@@ -4329,7 +4347,8 @@ task's `weights_id` from the files alone, never the server (#819), against `runn
 
 **`wb watch <task> --json`** (hidden) is the mod's feed: one pass, `{"s": style, "t": text}` per
 line: `meta`, the transcript (styles `claude`, `agent`, `think`, `tool`, `out`, `ok`, `bad`, `sys`,
-`add`, `del`, `head`, `""`), `activity` if any, `clock`, the phase line. Text is cut to
+`add`, `del`, `head`, `""`), `activity` if any, `clock`, the phase line (`transcript.phase_line`: `■ done: <driver> reviews next`, with no driver
+known `PHASE_UNNAMED`'s `■ done: ready for review`). Text is cut to
 `JSON_LINE_CHARS` 2000; `--last N` (hidden) keeps the newest N transcript lines (the engine keeps
 only a command's first 4 MiB). Earlier sessions are exported once ever into
 `tasks/<t>/.export-<sid>.json` (`transcript.finished_export`, #691). The mod runs it with `--last
@@ -5110,7 +5129,7 @@ reads, `models.key_runs`, #1189), `router.api_choice(role)` appends `; or
 put <role> on an API model you connected (the user's yes): wb route <role> <id>, wb models lists
 them` (`choose(…, role=)`, from `routes.resolve`; the size's name otherwise): the one line of choices
 `wb start` exits 3 with; none while Agents is GPU (`use`), where a role's API model wouldn't apply.
-Never a fallback: Claude asks the user.
+Never a fallback: the driver asks the user.
 **Exploring** (`choose(size, stack, task_name)`): one task in `EXPLORE_ONE_IN` 10 (`explores`, a hash
 of the name) goes to the usable model outside the band with fewest tasks while under
 `EXPLORE_TRIES` 3 (`unproven`; one that would spill only when the pick would too), #648: one bad first task buried a model. No name
@@ -5323,7 +5342,7 @@ the spend over `SCOUT_SPEND_DAYS` 7 beside the day cap (the day ledger's, `savin
 said $3.00 for a week the ledger said $5.00, #1094; then the closed rows' `; task(s) N with no
 known cost`, `savings.api_totals`, trials included, `unknown_parts`, #1106; its dollars and `~$/task` by `meter.usd`, as `wb spend --api` and the web app say them), and one line per connected provider counting its models with tool calls
 (free ones, those the catalog doesn't say, a key wb can't hold): never each id, as a provider may list
-hundreds. Only hosted.json's catalog: no network beyond it. Claude researches primary
+hundreds. Only hosted.json's catalog: no network beyond it. The driver researches primary
 sources, recommends keep / add / retire and changes nothing without the user's yes; `wb scout --done
 --notes "…"` records it (`scout.json` `done_at`); `--due` says whether one is due; `--if-due`
 offers it once a due period (the OpenCode plugin's: *Background jobs on OpenCode*).
@@ -5665,7 +5684,7 @@ said: `thinking on (it can't turn off)` for one that can't), and a free one says
 said `thinking off` and no training clause for either, #1619); `gpu` (`fallback none → GPU (the router's pick) when …`) and `none` spend nothing and
 send nothing off the machine, so they take neither. A kept API fallback is named again when its role
 goes to API (`fallback <id> (<provider>)`). `routes.fallback_of` is the one that applies: `gpu` is
-none while Agents is API. Claude only recommends one, never sets one (the skill). It applies only to
+none while Agents is API. The driver only recommends one, never sets one (the skill). It applies only to
 a task on its role's own API model (never a `--model` one, nor a busy-routed one, whose GPU is its
 own side), at wb start and in the runner (a round's stop, or a mark before a round) and nowhere else, through `routes.fallback_pick` (the API fallback in the
 catalog, on another provider, able to run, within the day cap; the GPU one found and able to run, a pin
@@ -5742,7 +5761,7 @@ the pin matched by its exact id in `discover()`, as `wb route`'s listing finds i
 longer found exits 3, never the router's other pick nor a model its id is a fragment of, #1214).
 
 **`wb route`** (`cli.cmd_route`): shows each role (`GPU (the router picks)`, `GPU <id> (pinned)`,
-`API <id> (<provider>) · thinking off` (what the model does with it: `routes.thinking_said`, *What a role's thinking does*; `thinking: review only` with `thinking_review` on, #1059, also after a GPU role's `API kept`), `API kept: <id>`, `set by you|Claude|the driver|an agent MM-DD` (`cli._by_word`): on API from
+`API <id> (<provider>) · thinking off` (what the model does with it: `routes.thinking_said`, *What a role's thinking does*; `thinking: review only` with `thinking_review` on, #1059, also after a GPU role's `API kept`), `API kept: <id>`, `set by you|Claude|OpenCode|an agent|another driver MM-DD` (`cli._by_word`): on API from
 `by`/`ts`, who sent its code there, which a GPU pin since never replaces; on the GPU the newer of
 `by`/`ts` and `gpu_by`/`gpu_ts`,
 `(not in OpenCode's catalog now)` for an API model the catalog no longer lists (`models.unlisted_why`: for a
@@ -5775,7 +5794,7 @@ The changes (each one exit 3 with one line when refused, writing nothing):
   leaves the selector; `--gpu <id|auto>` sets the GPU model (a fragment will do, as `--model`
   takes one: `models.resolve`; its exact id is what is stored; an API id refused); `--thinking on|off`;
   `--thinking-review on|off` (#1059: `self-review thinking off → on (thinking: review only (effort high): the
-  agent reviews its own change in one more round before Claude)`, gated as `--thinking` is); `--day-usd N`.
+  agent reviews its own change in one more round before review)`, gated as `--thinking` is); `--day-usd N`.
 - `wb route all gpu|api|both` sets the Agents switch (`use`), no role's own selector; `api` with no
   role holding an API model: `no role has an API model yet`; a role with none then can't start, and
   the line says so. `wb route all --thinking on|off` sets every role's thinking, `--thinking-review
@@ -5929,7 +5948,7 @@ wrote it until #1283, #1023), `terminal` (outside a model), `web` (outside a mod
 `WB_ACTOR=web`: the web app's Settings, whose server runs wb with Claude's variables, an OpenCode driver's id and the
 generic agent marks scrubbed, `chat.CLAUDE_VARS` in `settings.child_env`, #1279); `gpu_by`: `terminal`, `web`, `claude` (a change under Claude Code
 that needs no dialog), `opencode` (an OpenCode driver's), `agent` (an agent's, #1310) or `other` (another driver's,
-2026-12-02; `routes.BY`), said `set by the driver`, `set by an agent` and `set by another driver` (`cli._by_word`).
+2026-12-02; `routes.BY`), said `set by Claude`, `set by OpenCode`, `set by an agent` and `set by another driver` (`cli._by_word`).
 An agent's `WB_TASK`, `CLAUDECODE=1`, an OpenCode driver's id and a generic agent mark win over
 `WB_ACTOR`, so a model setting it changes nothing. `wb settings set`
 on a role's row (#1287) runs this same `wb route` with Claude's environment (`settings.child_env("claude")`), so it
@@ -5950,7 +5969,7 @@ last in `cmd_start`, once nothing else refuses the start: taken in `pick_model`,
 used the yes up, and the retry asked again, #1104): under a model (`store.under_model`: Claude Code, an OpenCode driver, an agent's shell) it needs `approved({start: {task, model}, change})`, the line
 `start <task> on API <id> (not a role's choice) · your code goes to <provider> · thinking off`
 (`cli.start_line`; its thinking `routes.thinking_of(m, "off")`, what the task will do, #1237), else exit 3 with the same wording. A GPU `--model` and `wb
-model sizes` are as before: router-driven, and Claude says the model in its reply. The bench driver
+model sizes` are as before: router-driven, and the driver says the model in its reply. The bench driver
 inherits `CLAUDECODE`, so a replay on an API model would meet this gate with no dialog; `wb bench
 --model` refuses API models anyway until #1026 decides that path.
 
@@ -6211,8 +6230,8 @@ so a retry registers it; a same-named model not there is the user's.
 
 ## The skill library
 
-The agents learn nothing between tasks; Claude does. When review teaches something that will come up
-again, Claude writes a skill. Code: `workbench/skills.py`, `workbench/scan.py` (security scan),
+The agents learn nothing between tasks; the driver does. When review teaches something that will come up
+again, the driver writes a skill. Code: `workbench/skills.py`, `workbench/scan.py` (security scan),
 `workbench/lessons.py`, `cli.cmd_skill*`, `cli.cmd_lessons`.
 
 **Storage.** Its own git repo, `$WB_SKILLS` (`~/.local/share/workbench/skills`; `git init -q` then
@@ -6298,7 +6317,7 @@ retired copy removed first); `restore` the reverse, refused while a live skill h
 exits 0 whatever the verdict. `import <git-url|owner/repo|path>` (`skills.fetch`) shallow-clones
 into `$WB_HOME/imports/<slug>` (`GIT_TERMINAL_PROMPT=0`, 300 s), prints the licence (`license_of`),
 hash, scan and the `wb skill add … --source "<url>@<rev12> <subdir>, <license>"` to run; a dangerous
-one is refused and its clone deleted. Nothing enters by itself: Claude rewrites what fits and adds
+one is refused and its clone deleted. Nothing enters by itself: the driver rewrites what fits and adds
 it. `hand`/`take <task> <name…>` change a task's skills from its next run (hand validates names,
 take doesn't); `wb start --skill` hands at start, `wb next --skill` replaces the set
 (`cli._skill_names` dies on an unknown name before anything is created).
@@ -6310,7 +6329,7 @@ start's hint followed once round 1 is under way, counts as offered nowhere, #134
 before it was kept records its `skills_told`). `context.layer` lists each skill's library
 directory in the config layer's `skills`, one directory each, and allows it for the file tools
 (`external_rules`). `runner.skills_note` prepends to the round's prompt argument (not prompt.md) the
-set at a session's start ("Claude picked these skills…"), then only changes, logging a `skills`
+set at a session's start ("Your reviewer picked these skills…"), then only changes, logging a `skills`
 event; a retired skill drops out silently. `skills.loaded(task)` reads the `skill` tool calls, so a
 repo's own `.claude/skills` count too. How OpenCode 2.3 lists them (RealOpenCodeSkillFiles): a `skills` entry naming a skill's directory lists that skill, a parent lists every skill under it, one naming a SKILL.md lists nothing (hence one directory each); a `disable-model-invocation` skill isn't listed; the `skill` tool takes `id` and returns the body, its base directory and its files.
 
@@ -6339,7 +6358,7 @@ knowledge doesn't spread unnoticed.
 
 ### Lessons
 
-`workbench/lessons.py` gathers what each task taught into `$WB_HOME/lessons.jsonl`, for Claude to
+`workbench/lessons.py` gathers what each task taught into `$WB_HOME/lessons.jsonl`, for the driver to
 turn into skills. `wb feedback`, `next`, `resume`, `accept` and `discard` call `harvest` and end
 with one `nudge` line only when one is seen in other tasks too: `lessons: M seen in other tasks too
 (wb lessons)` (#1322: a line for every task's lessons was a nudge nobody acted on). A `trial` task gathers nothing; `wb trial` closes its open
@@ -6354,7 +6373,7 @@ read, each item was recorded again under the handover's or resume's round, #1180
 `summary.md`'s section (#1186), which PROTOCOL asks for;
 skipped for a discarded task, whose open ones close as dropped: dead ends, not a recipe); `stopped`
 ("the guard stopped the agent: …", not a stop with `by`); `question` (each answered ask, `wb allow`
-included); `spec` ("the spec missed: …", from `status.spec_gaps`, for Claude's spec checklist);
+included); `spec` ("the spec missed: …", from `status.spec_gaps`, for the driver's spec checklist);
 `skill` (at accept/discard with agent-caused review rounds: "loaded X, yet needed N review round(s):
 does X say the right thing?").
 
@@ -6373,12 +6392,12 @@ closes it as written into a skill. The weekly check counts what's waiting.
 
 ## Images
 
-Claude makes images for a project with an image model on the user's machine, as art director: it
-writes the prompt, `wb image` makes four candidates, Claude looks at each and keeps one, rewrites, or
-reuses a seed. The keeper is committed with its `.json` sidecar (prompt, seed, size, engine) so it
+The driver makes images for a project with an image model on the user's machine, as art director: it
+writes the prompt, `wb image` makes four candidates, the driver checks each (`wb studio check`, and a
+look when `wb studio` says it sees pictures) and keeps one, rewrites, or reuses a seed. The keeper is committed with its `.json` sidecar (prompt, seed, size, engine) so it
 can be made again. A role whose model is an image engine runs the same engine as a detached task, `wb start
---role <role>`, its pick committed by `wb accept --pick` (#1652: *Roles*). Agents can't make images; they ask Claude. Setup is optional and never unasked:
-Claude proposes a tool and a model whose licence allows the user's use, with the download size. The
+--role <role>`, its pick committed by `wb accept --pick` (#1652: *Roles*). Agents can't make images; they ask the driver. Setup is optional and never unasked:
+the driver proposes a tool and a model whose licence allows the user's use, with the download size. The
 development machine (Arch, a 16 GB AMD card) runs stable-diffusion.cpp on Vulkan (`-DSD_CUDA=ON` on
 NVIDIA, `-DSD_METAL=ON` on a Mac) with Z-Image-Turbo (Apache-2.0, 8 steps, ~11 GB VRAM at Q8, about
 11 GB of downloads):
@@ -6518,11 +6537,11 @@ shipped with a model (ComfyUI's custom nodes do).
 
 ## Audio
 
-Claude makes sounds (a voice line, a sound effect, a music loop) as it makes images (*Images*), but
-**Claude can't hear**, so each candidate gets checks it can read: length against the one asked,
+The driver makes sounds (a voice line, a sound effect, a music loop) as it makes images (*Images*), but
+**the driver can't hear**, so each candidate gets checks it can read: length against the one asked,
 peak and clipping, lead, tail and gaps, loudness (LUFS, with ffmpeg), a spectrogram `.png` to look
-at, and for speech a **listener** whose transcript is scored against the script. Taste is the user's:
-Claude shortlists and the user listens, by the web chat when on (*Listening by ear*). A role whose model is an
+at when it sees pictures, and for speech a **listener** whose transcript is scored against the script. Taste is the user's:
+the driver shortlists and the user listens, by the web chat when on (*Listening by ear*). A role whose model is an
 audio engine runs it as a detached task, `wb start --role <role>`, its candidates' check lines in the review
 notice (#1652: *Roles*). The weekly
 model check re-checks the audio picks and licences (#398). Setup is optional, never unasked (the
@@ -6646,10 +6665,10 @@ effect's hit came 0.8-1.45 s in (the skill says to trim the lead); ACE-Step peak
 ## Video
 
 Video is one more generator kind (#1652, the owner, 2026-11-28), made as images are (*Images*) and
-checked as audio is (*Audio*): Claude writes the brief, `wb video` (`workbench/videos.py`) makes two
-candidates, and each gets the checks Claude can read, its length and size against the ones asked
-(ffprobe) and a strip of its frames to look at (ffmpeg). Motion, timing and taste are the user's:
-Claude shortlists from the strips and asks the user to watch. Setup is optional, never unasked (the
+checked as audio is (*Audio*): the driver writes the brief, `wb video` (`workbench/videos.py`) makes two
+candidates, and each gets the checks the driver can read, its length and size against the ones asked
+(ffprobe) and a strip of its frames to look at when it sees pictures (ffmpeg). Motion, timing and taste are the user's:
+the driver shortlists from the checks and strips and asks the user to watch. Setup is optional, never unasked (the
 skill's `reference/video.md`); no model is named in the code.
 
 `~/.config/workbench/videos.json` (`$WB_VIDEOS`) maps engine names to entries, the first the default
@@ -6685,7 +6704,7 @@ server API is a standard yet).
 says what the driver can use and what the user wants. The skill's `reference/creative.md` is the one
 flow for all media work, made or edited, local or paid, a tool the user names or not (the owner,
 2026-12-02: "a documented unified flow … when a user just wants to 'use higgsfield to do X' … it just
-works", the decisions left to Claude), read before any media skill a vendor installed (SKILL.md's
+works", the decisions left to the driver), read before any media skill a vendor installed (SKILL.md's
 trigger); `reference/techniques.md` maps a result asked for in the user's words to a technique (the
 trade's or a vendor's term once, in brackets), the kind of tool and the check that accepts it, 3D and
 game work included (Godot's text scenes, map editors that only edit a file that exists, 3D apps whose
@@ -6704,7 +6723,7 @@ name no model (`tests/test_docs.py`); no tool, service or model is named in code
 - **What it goes by**, the first winning: what the user says now, the project's recipe
   (`.workbench/recipe.md`), How you work, the driver's notes, then the ladder. `wb studio` runs silently
   at the first media request of a session and before a choice between tools, paid work or a batch;
-  after every look it saved, the driver writes How Claude will choose afresh (`wb studio choose`, each
+  after every look it saved, the driver writes How <driver> will choose afresh (`wb studio choose`, each
   line's source tag), since plain `wb studio` prints neither the old lines nor when How you work last
   changed: the driver can't tell when they went stale. Writing How you work the first time takes
   `--base ''` (`wb studio page` says `not written`, no version). **What always asks** is story.py's
@@ -6719,7 +6738,7 @@ name no model (`tests/test_docs.py`); no tool, service or model is named in code
   nothing above can (a consult).
 - **Who runs it goes by the work's shape, not the tool.** *Make* from a brief: the driver directs, the
   engine makes (`wb image|audio|video`, or a generator role's task for candidates of one brief), with no
-  agent between, since the brief is the prompt and writing it is art direction (Claude's final say). *A
+  agent between, since the brief is the prompt and writing it is art direction (the driver's final say). *A
   batch of different items from one locked recipe*: the driver loops `wb image|audio` with the voice,
   seed and reference fixed. *One edit* (a command or two): the driver, a spec costing more than the edit.
   *Many edits* in a checked loop in a git repo (a batch of clips, a slideshow): an agent, the role by
@@ -6856,7 +6875,7 @@ ladder (`story.py` `studio.precedence`).
     generator task's review, whose reader the runner can't know, says the second always (`runner.GENERATOR_LOOK`).
   - **`new`**: not in the last found.json (a first look marks none). **`recipes`**: `.workbench/recipe.md`
     found walking up from the cwd (`studio.find_recipe`), with the paths earlier looks saw, newest 10
-    (`RECIPES_KEPT`). **`choose`**, How Claude will choose, is kept from the last look until `wb studio
+    (`RECIPES_KEPT`). **`choose`**, How <driver> will choose (`studio.driver_name`), is kept from the last look until `wb studio
     choose` replaces it (read again under the lock before the write, so a choose written mid-look stays).
 - **How you work** (`$WB_STUDIO/how-you-work.md`) and **the paid limit** (`$WB_STUDIO/studio.json`) are the
   user's settings (How you work kept up to date by the driver too, as it learns them: *Media work*,
@@ -6955,7 +6974,7 @@ ladder (`story.py` `studio.precedence`).
   (`verify.smudge_gap`, git 2.40+), and a gap is a `RuntimeError` (`bench._filtered`): `bench add`
   refuses, a replay is an `error` row, never graded on other bytes.
 - **The split of roles.** The agent writes code and reads git. Everything that leaves its working
-  tree is Claude's: commits, branches, merges, pushes, PRs, CI/CD, deploys, infrastructure, and the
+  tree is the driver's: commits, branches, merges, pushes, PRs, CI/CD, deploys, infrastructure, and the
   project's `CLAUDE.md`/`AGENTS.md`; the agent asks through `ask_reviewer` or says so in its summary.
 - **Git is read-only for the agent, enforced** (`workbench/gitguard.py`). `install` writes
   `rules/<task>/bin/git` every round, a `/bin/sh` wrapper `exec '<python>' -I -c '<code>' "$@"`
@@ -7104,17 +7123,23 @@ ladder (`story.py` `studio.precedence`).
   a scratch index from HEAD, `_md_entries`, no hooks), leaving the user's edits (#931), and nothing
   ("not committed: …") for an already-staged path, an uncommitted `CLAUDE.md`, a gitignored target,
   or an operation under way (`gitops.under_way`, `UNDER_WAY`: it once consumed `MERGE_HEAD`).
-- **CLAUDE.md stays true.** It goes into every prompt, so the skill has Claude update it after an
+- **CLAUDE.md stays true.** It goes into every prompt, so the skill has the driver update it after an
   accepted task that changes what it describes. `wb accept` says only when the repo has none
   (`the repo has no CLAUDE.md: write one (wb init)`, `cli.claude_md_status` at `tip`, #269; a
   `subdir` task's package CLAUDE.md first, #783; never when an AGENTS.md is committed there or at
   the root, `cli._agents_md_at`, as `wb start` said the agent gets it, #1513); how many code commits it is behind went (#1322:
   every accept said it, and "keep it current"); `wb init` still says it.
 
-## Claude coding: when Claude writes a task's code
+## Orchestrator coding: when the driver writes a task's code
 
 The user chooses (`wb coding`, #92; the web app's Settings, #1283) in `$WB_HOME/coding.json` `{mode,
-ts}`, read fresh, default `decide`. The agent always gets the first shot.
+ts}`, read fresh, default `decide`. The agent always gets the first shot. The setting is
+`cli.CODING_LABEL`, "Orchestrator coding" ("Claude coding" before 2026-12-03); its choices name the
+driver (`{who}`: `cli.coding_said` with the caller's, `settings._named` with the page's driver, both
+named with none known), never Claude by default. Below, "Claude" is Claude Code's driver and the mod
+its gate. The OpenCode plugin holds the same rules (`codingGate`, its form `Let the driver edit
+<task>'s code now?`: *The OpenCode plugin*), and its skill calls the setting **Your coding**;
+another driver meets only wb's own gate (`wb takeover`'s, below).
 - **Let Claude decide** (`decide`): nothing added, nothing gated.
 - **Ask me first** (`ask`): Claude's first edit in a task's worktree asks the user in a dialog (`Let Claude edit
   <task>'s code now?`, `Allow`/`Don't`, through `consent`: the terminal's, the user away or not); `Allow` runs `wb coding
@@ -7137,7 +7162,7 @@ change arriving as a row (`sayRules`, #540). Shell edits aren't seen: the block 
 **Dynamic workflows (deepmode)** (#1041, named deepmode by #1278: `cli.WORKFLOWS_LABEL`; `wb deepmode` and,
 its name before, `wb workflows`, one command; on, a substantive request runs as a deep workflow, *Deep
 workflows*; `/deepmode [on|off]` in both hosts, and `deepmode on|off` typed, *The keywords* below).
-Whether Claude may split one request into several tasks that run at once:
+Whether the driver may split one request into several tasks that run at once:
 the user's choice, `wb deepmode on|off` (the web app's Settings), kept beside the coding choice in `$WB_HOME/workflows.json` `{deepmode, ts}`
 (`cli.WORKFLOWS`, `DEEPMODE_KEY`, `workflows_mode`), read fresh, default `off` (no file, unreadable JSON, an unknown mode).
 **Which side the items run on** (#1627, the owner, 2026-11-27: "enforce what type of models get used in
@@ -7370,8 +7395,8 @@ takes and images alike comes from the thread (`drawKept`, *Listening by ear*).
 ## The web chat
 
 `wb chat serve` (`workbench/chat.py`, `chat_static/`) serves a page on port 8090 (`chat.PORT`; another the user keeps with `wb chat on <port>`, #1616) that reaches the
-Claude session in workbench mode while the user is away: messages both ways, Claude Code's
-dialogs, push notifications (installable and notifying over https only). It listens on
+driver's session in workbench mode (Claude Code's or OpenCode's) while the user is away: messages
+both ways, the line that the driver waits on a prompt in the terminal, push notifications (installable and notifying over https only). It listens on
 `127.0.0.1` alone (#1616, 2026-11-27): to open it from another device, point any tunnel or proxy at
 `localhost:<port>` and add its name to chat.json's `hosts` (read again on a change, no restart); the link's token still applies. On by default (the owner, 2026-11-24, #1281, reversing 2026-11-19's off until `wb chat
 on`): `chat.ensure` brings it up, `wb setup` installs its service, `wb doctor` says whether it
@@ -7407,7 +7432,10 @@ default after 2.0 turned it on.
   command only Claude Code and OpenCode have; a `refusal.*`, `skill.*`, `tasks.pickup` or `firstrun.note` is a host's, `HOSTS`, and
   `refusal.plan` Claude Code's alone: OpenCode has no plan dialog), `PAGE` (the keys the web app
   reads), `HOST` (the keys the hosts' module carries), `DOCS` (the doc
-  blocks). `text(key, driver, **fields)`, `fill(t, fields, partial)`, `driver_of(tool)`. Keys:
+  blocks). `text(key, driver, **fields)`, `fill(t, fields, partial)`, `driver_of(tool)`, `who(tool, other)`
+  (a driver's `who` for wb's own lines: a caller's, `store.caller_kind`, or a task's, `store.driver_of`; else
+  `other`, "the driver" by default: `cli._driver_name`, `cli._actor`, `runner.reviewer`, `runner.next_by`,
+  `transcript.driver_who`; they said Claude whoever drove, 2026-12-02). Keys:
   `purpose`, `rule.terminal`, `rule.settings`, `state.*` and `next.*` (`none`, `idle`,
   `working`, `waiting`, `next.grant`), `wait.*` (`permission`, `question`, `plan`, `elicitation`,
   `consent`: what `state.waiting`'s `{what}` is), `note.waiting` and `note.grant` (the notice row's
@@ -7709,7 +7737,8 @@ client; the server needs no browser.
 - **Marked.** Its message is `{from: <name>, role: "agent"}` (`chat._inbound`: indexed in
   `open.json`, receipted, expired, listed by `pending` as the user's), reaches Claude as `[agent
   <name>] …` (the mod, *The web chat listener*), never makes the user away, shows on the page with
-  its name (`agentMeta`, `.row.agent`; no *send again*), and `wb chat log` says `agent <name>`.
+  its name (`agentMeta`, `.row.agent`; no *send again*), and `wb chat log` says `agent <name>` (a driver's row by its `driver`, `cli._row_writer`: Claude for one
+  before 2.2 with `claude_pid` or `session`, else `the driver`).
   Claude's reply to agents alone (`to` without `"user"`) is no news for the user on the page either:
   its meta says `Claude to <name>` (`forUser`, as `chat._for_user`; `.row.claude.to-agent`), and it
   never counts in the tab's unread (it read as a reply to the user, counted, #1128). The
@@ -7898,7 +7927,7 @@ client; the server needs no browser.
   dropped at the next write; its ask and settings files are left unread (#1350).
 - `claims.json`: `{<id>: {by, ts}}` under `claims.lock`: `wb chat claim` gives a message to the
   first session, again to it, or to another after `CLAIM_STALE` 120 s; else exit 1, and for an
-  expired one `<id> expired: over 6 hours unread, so not passed to Claude; the page offers to send
+  expired one `<id> expired: over 6 hours unread, so not passed to a session; the page offers to send
   it again`.
 - `away.json`: `{at, by}` (seconds), by the mod's listener on a web message (`by` its key; the
   OpenCode plugin's through `wb chat ack --away`, `by` its session, `chat.went_away`) or the
@@ -8125,11 +8154,13 @@ reloads (`reloadOnce`, once a minute). While the stream fails past its first two
 the computer`) or the page is offline, the header says `computer unreachable · messages wait` with a grey dot
 (`reachable`, set again by the next state), never the last listener's green `listening` (#1415). The page names
 the driver (#1319, `driverName`, `DRIVER_NAMES` in `app.ts`: `Claude` or `OpenCode`): a reply's meta by its row's
-`driver` (none: `Claude`), a receipt (`Read by`, `Queued for`) by its `by` (`readBy`: OpenCode's `ses_…` session
+`driver` (`writerOf`; none: `Claude` for Claude Code's row before 2.2, its `claude_pid` or `session`, else
+`The driver`), a receipt (`Read by`, `Queued for`) by its `by` (`readBy`: OpenCode's `ses_…` session
 ids, else Claude Code's), and the header (`OpenCode · listening in …`), `Not passed to`, `Waiting for a Claude
 session`/`an OpenCode session` and `… is on it` by the listener's `driver` (an
-OpenCode claim's `tool`), with none listening by the newest reply or waiting line that names one, else `Claude`;
-`sw.ts` titles a push by the row's `driver`, else `/api/latest`'s `listener`, else `Claude`. The thread follows the newest line (`follow`) until a wheel, a finger or a scroll up
+OpenCode claim's `tool`), with none listening by the newest reply or waiting line that names one, else the story's `any`
+(`Claude or OpenCode`; it was `Claude`, 2026-12-03); `sw.ts` titles a push by the row's `driver`, else
+`/api/latest`'s `listener`, else `Workbench`. The thread follows the newest line (`follow`) until a wheel, a finger or a scroll up
 releases it, and `#jump` brings it back, smoothly unless the reader prefers less motion (`reduced`: at once,
 #1339, the one motion the stylesheet's reduce block can't reach); a scroll that came with the thread's height changing is the layout's (`lastHeight`: images loading
 after a reload had read as the reader going up, and the server's thread was drawn mid-thread, #1223). A screen reader
@@ -8308,7 +8339,7 @@ reaches Claude as `[web chat] (about task <task>) …`; under it the next steps 
 (`NEXT`, `drawNext`: `Why did it fail?`, `Try it again`, `Discard it` for a failed or stuck task,
 `Review it` for one in review) each fill the box, tagged with the task, for the user to send.
 Steering stays Claude's (`wb steer`), and the page never steers, edits or accepts.
-**The app and notifications.** The manifest ("Claude's Workbench", `short_name` "Workbench") is offered over https only (`app.ts` removes its link
+**The app and notifications.** The manifest ("Workbench", `short_name` "Workbench", the description naming Claude Code or OpenCode) is offered over https only (`app.ts` removes its link
 over http: localhost counts as secure and one computer got two apps); there the Settings card says how to get
 https: an https tunnel or proxy the user trusts pointed at `localhost:<port>`, drawn as code (`paraCode`: a line's backticked part as a `<code>`, #1323; no product named, #1616), the port
 this chat runs on (`servePort`: the page's own, which over plain http is the server's; it said the default whatever the port,
@@ -8471,7 +8502,8 @@ one-line summary says of it, `""` nothing: `api-connected` its providers and `to
 for off, `unit` `usd`, a day, or `usd-request`, the paid limit's; `off`, `""` and null clear it); `info` (`text`); `action`
 (`text` and its `choices`, buttons); `note` (`text`: one line for its group, drawn in its place
 beside the group's other rows: `NO_PROVIDER`, `CATALOG_FAILED`, `OLDER_WB`, `NO_GPU` (`gpu-none`: "No GPU model yet:
-pick an API model for a role above (its More), or ask <Claude|OpenCode> to set up a local one.", its `ask`
+pick an API model for a role above (its More), or ask <who> to set up a local one.", `<who>` the page's driver
+(`settings._driver_key`: the listener's, the thread's newest, else the one host installed, else "Claude or OpenCode"), its `ask`
 `NO_GPU_ASK`, "Help me set up a local model"; a GPU role's `says` is then `<Label> runs on the GPU, which has no
 model yet: its tasks can't start.`, where a first `wb start` exited 3 and the page never said why, the web app's
 review, 2026-11-26), or wb's own reason when
@@ -8517,7 +8549,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   with a provider connected or a role's API model, as the *api* group's rows).
 - *shared*: with no API provider (no stored key, no role's API model, the catalog read), first the
   `gpu-only` note, `GPU_ONLY` ("Every role runs on your GPU. To add an API model: /connect in OpenCode, or ask
-  <Claude|OpenCode>."), which stands for every API control: the roles' GPU|API rows are `fixed`, and `agents`,
+  <who>."), which stands for every API control: the roles' GPU|API rows are `fixed`, and `agents`,
   `busy` and `cap` `hidden` (six API controls came before the line saying there was no provider, on the GPU-only
   path: the web app's review, 2026-11-26); `busy` is `hidden` too until some role has an API model (before it,
   "Use the role's API model" did nothing but set a cap), and the Claude Code `driver` line always is (the
@@ -8570,8 +8602,11 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `precedence`, `who`). `found`, `learned` and `choose` run nothing (`STUDIO_READ_ONLY`). A file that can't be read is
   one `studio-why` note. `<Who>` (and `setup-kept`'s) is the page's driver, `_driver_key`: `chat.driver_state`'s (the
   live listener, else the thread's newest driver), with none known the driver that last looked (found.json's `who`:
-  it wrote what the cards show), else the OpenCode path's OpenCode, else Claude; the plugin's install alone had the
+  it wrote what the cards show), else the one host installed (the OpenCode plugin's OpenCode, Claude Code's mod's
+  Claude), else `any` (both named; it was Claude, 2026-12-03); the plugin's install alone had the
   asks say OpenCode beside cards saying Claude, and titled the cards OpenCode under "Written by Claude" (2026-12-02).
+  The rows elsewhere that name the driver (`gpu-only`, `gpu-none`, the probe's set-up line, `setup-skills`) and the
+  choices of `coding`, `workflows`, `progress` and `review-<role>` (`{who}`, `settings._named`) name the same one.
 - *workflows* (#1278's S12): `workflows` → `wb workflows on|off`; `deep-side` → `wb workflows side
   roles|gpu|api` (`DEEP_SIDES`, #1627); `follow-<name>` per deep workflow's role (#1652, `settings._follow_rows`,
   from wb route --json's `workflow`), "<Label>'s model": **Follows \<role\>** or **Its own model** → `wb route <name>
@@ -8696,7 +8731,7 @@ alone, and a generic renderer: a new setting touches only Python.
   change made anywhere moves the chat state's `settings` (chat/settings-rev.json, *The driver's
   state line*): the view shown reads its rows again with no reload (a draft being typed kept, as any
   redraw keeps it), and any view toasts `<label> set to <value> by <who>` (the value by its choice label;
-  How you work's by its line counts, `Claude changed How you work (+3 −1 lines).`, `How you work changed by <who>
+  How you work's by its line counts, `<Driver> changed How you work (+3 −1 lines).`, `How you work changed by <who>
   (…)`, and in Recent changes `How you work: edited, +3 −1 lines`, `written` for a first one, whose `from` is
   `not written`, never the text), unless it is this page's
   own write (`by: "web"` while a POST waits or within 5 s of one, or the Studio view's, which says so with a
@@ -8724,7 +8759,7 @@ alone, and a generic renderer: a new setting touches only Python.
   strip's tap (app.ts, a `wb-settings-group` event) brings the `workflows` card into view, opened. A
   `hidden` row isn't drawn, a `fixed` one is its `says` alone (a role's, with no API provider). A
   `note` row is a muted line in its place, and the group's other rows are drawn beside it (with the
-  routes unreadable, the shared group's note sits over Claude coding and the rest); a group with no
+  routes unreadable, the shared group's note sits over Orchestrator coding and the rest); a group with no
   rows has no card.
 - **Each kind** (`.set-row[data-key][data-kind]`, its `label` over the control, the current value's
   `says` under it):
@@ -8805,7 +8840,7 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
 
 - **The page**: the `h1` "Studio", `intro`, then what always asks (`aside.sd-asks`: `asks.head`, its items,
   `asks.never`), the cards, and `precedence` under them. The driver is named as the state's `driver.who`
-  names it, else (no one driver: `Claude or OpenCode`) the asks row's `who`; the rows' own sentences (the asks,
+  names it, else (no one driver: `Claude or OpenCode`) the asks row's `who`, else the story's `any`; the rows' own sentences (the asks,
   the limit's `says`) come from the same fact (`settings._driver_key`), and a new `driver.who` reads them again.
 - **Cards** (`details.card.set-fold.sd-card[data-card]`, each `<summary>` its name and one line of its
   state): *How <who> will choose* (`choose`: hidden with no lines; `Written by <who> in the terminal · <age>`,
@@ -8900,7 +8935,7 @@ Only the user's two slash commands stop the delegation, never words in a message
   taken, the note carries the refusals, #918); none taken over, no turn, whatever the exit (exit 0
   with every task parked earlier: the output and `HAND_ONE`, ask for one by name, #1550).
 
-The scope keeps them to this session's tasks (`mine`, *Waking Claude, exactly once*): another
+The scope keeps them to this session's tasks (`mine`, *Waking the driver, exactly once*): another
 session's agents keep running, listed as left alone (the 2026-11-16 audit). If `wb` fails, the
 command says so. Typed in a terminal without a scope, both take every task. Both end workbench
 mode and close the pane (`/workbench` turns it back on).
@@ -9488,7 +9523,7 @@ one shared types module).
   tasks done. The pane's group header (`tasks.ts`: `2 running · 1 stuck`, `1/3 done`) and the
   status line (`register.tsx`'s `taskParts`: `<N> awaiting review`, `<N> stuck`) draw from it.
 - **`owns({session, ids, driver, host, gone, cwd, repo, subdir, here, home, fold})`** → `{mine,
-  claims}`: whose task it is (*Waking Claude, exactly once*), `claims` the same with its session gone (what
+  claims}`: whose task it is (*Waking the driver, exactly once*), `claims` the same with its session gone (what
   `claim` may `wb adopt`). The host gathers the facts (the mod: `mem.ids`, `mem.deadPids`, its
   directory, `mem.fold`, the task's driver as `store.driver_of` names it); paths compare by whole
   components, lower case under `fold`. Its twin is `cli._scope` (`kernel.owns_twin` patches
@@ -10886,10 +10921,10 @@ broken pipe or when its parent process changes.
 ## Deep workflows
 
 `deepcode <request>`, or a substantive request with deepmode on (*Dynamic workflows (deepmode)*), runs as a
-**flow** of the user's agents (#1278): Claude picks or writes the flow, says it in at most three lines, runs
+**flow** of the user's agents (#1278): the driver picks or writes the flow, says it in at most three lines, runs
 `wb run start` once and is woken only at checkpoints and the end. Each item is a wb task, with its lane, its
 role's model, the keyhole, the meter and the day cap; OpenCode's `subagent` tool stays denied (`context.py`).
-Claude has the final say (the owner's rule on #1278): every flow ends at a `final` stage, Claude's; what a
+The driver has the final say (the owner's rule on #1278): every flow ends at a `final` stage, the driver's; what a
 `keep` filters stays in the report; code waits at review.
 
 **The pieces.** `schema.py` (a JSON Schema subset, checked outside the lane: `check`, `valid` refusing a keyword
@@ -11120,7 +11155,7 @@ on a paid API model with no `in` or `out` to count (a card with no `est`) makes 
 cardless code stage read `estimate $0` on a paid role, and spent its budget (#1590). A stage's escalations
 to a paid API role are never in the figure, said after it as theirs (*Escalation*, #1597).
 
-**Notices** (`runs.Run.notify`; *Waking Claude, exactly once*): `run_checkpoint`, `run_done`, `run_paused`,
+**Notices** (`runs.Run.notify`; *Waking the driver, exactly once*): `run_checkpoint`, `run_done`, `run_paused`,
 `run_stopped`, `run_failed`, each text the wake whole, opening `[workbench] Run `<run>` <headline>:`
 (`runs.HEADLINE`; the opening `spend.RUN_WAKE_OPENING`), which `spend.RUN_WAKE` charges to the run's tasks (its journal's, `runs.tasks_of`, archived
 too; never by the name's prefix, which charged a user's own `<run>-x`). Each row is `{ts, run, kind, phase,
@@ -11201,7 +11236,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb rewind <task> <round>` | | Reaps first. Review/stuck/failed with no live runner, the worktree there, not mid-accept (`_accepting`). Puts the worktree's files back to the tree round N's review notice showed, within the step (status `review_trees`; another round, or one before `wb next`, is refused with the step's reviewed rounds); no commit, the index untouched (`gitops.restore_tree`, *The runner, inside*). Keeps the files before it as the current round's when no review tree holds them (`round N's files (not reviewed) are kept`), or, when no round ran since (edits by hand), as round `<N>h` (`your edits since the last review are kept: wb rewind <task> <N>h brings them back`, #1566); `<round>` takes that label too, and `<N>s`, a self-review's files set aside off its green tree (#1572, #1582). Sets `reviewed`, `rewound_to`, context `fresh`; prints `rewound <task> to round N's files (step S); undone:` and the stat, `round N's tests on these files: passed\|failed (exit X)\|timed out`, `left as they are, in no review snapshot: …` (never written over), `deleted, not in round N's files (a later .gitignore hid them): …`, `not as round N's files, left as they are: …`, and `next: wb accept` (`--force` when not in review) or `wb feedback` (a fresh session unless `--keep-context`). |
 | `wb next <task> --spec <file> -m "…"` | `--include` (bulk additions, large binaries, ignored files the agent or Claude wrote), `--no-sign`, `--test` (replaces it, after the repo's commands.json `test` again, `context.with_repo_test`, granted to the shell too), `--skill` (replaces the set), `--fresh`, `--allow PATTERN…` (adds to the grants), `--spec-gap`, `--take-claude-md` (*Claude's files*), `--image PATH…` (as `wb feedback`'s, checked before the step is committed) | Review only; an API task whose repo became local-only exits 3 (`_local_only_since`, #1021); a snap `--test` while the task's lane is on is refused before the commit, as at start (`cli._snap_test`; it names `wb allow <task> --path '*'`, #1271, but not on an API task while commands.json marks anything local_only, where that grant is refused: `privacy.local_only_place`, #1268). Commits the step (`<m>` + `Workbench-Task: <task> (step N)` + `OpenCode-Session:`; an empty step advances uncommitted, #507, but edits in a filled submodule, which git status can't see, are no empty step: `cli._to_commit` sends them to `commit_all`'s refusal, as accept does, #1307); prompt "Step N of this task is done and committed (<sha>). The next step:" + spec + the task's protocol (`cli.protocol_for`: a writing task keeps `WRITING_PROTOCOL`); advances round, steps, step_round, `reviews` reset, `step_base` the worktree's HEAD (#652), phase queued in one status write right before the spawn (#191: written earlier, an interrupt left the step under review with no runner). A retry after its commit landed (`cli._step_landed`) advances from it (#85); the step is measured from where it began (`gitops.step_base`), so one an interrupted wb next committed still counts at accept (#1302). After `wb rewind` or a self-review's set-aside, a fresh session (status `rewound_to`) and `cli.REWOUND_LINE` after the committed sentence (#1610); the step's `review_trees` and their refs go (#1198). Says `runner.fresh_reason`'s verdict. Gathers lessons. |
 | `wb answer <task> --text "…" \| --file <f>` | `--id` | `ask/<id>.answer` via `ask_mcp.write_answer`; the id into status `answered`. Refuses empty, over `ask_mcp.FILE_MAX` 256 KiB (`too_long`: never read, the agent waited out its timeout, #605), or closed, racing too (`answer_once`, #938). |
-| `wb allow <task> ["<pattern>"…]` | `--path DIR…`, `--port N…` (a TCP port the lane refuses, `context.DAEMON_PORTS`; another is refused, as nothing would change, #1197), `--always`, `--text "…"` (the whole answer checked against `FILE_MAX` before any grant, #605) | Into `rules/<task>/grants.json` (`--always`: commands.json, once `context.commands_conf` passes); answers the oldest permission request (else the question) "Claude allowed … for this task. Run it again now and carry on." (`from now on` with `--always`), sent to a live agent as a `--now` steer. `--path` through `_lane_dir` (no link; not what `lane_refusal` or `kept_out` refuses, #912, nor a file the task's API lane hides, `api_hidden_refusal`, #1093; not in the task's repo or its git dir, where a planted hook runs outside the lane; a missing path named like a file refused, #670; made if missing); `*` turns the lane off. On an API task a directory local_only marks is refused first, exit 3 (`privacy.local_only_place`, #1268). |
+| `wb allow <task> ["<pattern>"…]` | `--path DIR…`, `--port N…` (a TCP port the lane refuses, `context.DAEMON_PORTS`; another is refused, as nothing would change, #1197), `--always`, `--text "…"` (the whole answer checked against `FILE_MAX` before any grant, #605) | Into `rules/<task>/grants.json` (`--always`: commands.json, once `context.commands_conf` passes); answers the oldest permission request (else the question) "Your reviewer allowed … for this task. Run it again now and carry on." (`from now on` with `--always`), sent to a live agent as a `--now` steer. `--path` through `_lane_dir` (no link; not what `lane_refusal` or `kept_out` refuses, #912, nor a file the task's API lane hides, `api_hidden_refusal`, #1093; not in the task's repo or its git dir, where a planted hook runs outside the lane; a missing path named like a file refused, #670; made if missing); `*` turns the lane off. On an API task a directory local_only marks is refused first, exit 3 (`privacy.local_only_place`, #1268). |
 | `wb progress [on\|off]` | `--after MIN` (default the task's typical length on its model; refused with `off` or while off, #602, and unless finite and positive, #1401; `0` clears) | The opt-in to *Progress checks*. |
 | `wb steer <task> --text "…" \| --message <file>` | `--now`, `--step` (opens with `runner.STEP_NOTE`: a `smaller` intervention after a progress check, else a `hint`; delivered, status `step_note`: no auto-fix or self-review until Claude's next wb feedback or wb next, #1300) | Queued/running/testing/asking with a live runner only. steer.jsonl, delivered when the run ends, before the tests; `--now` at once. |
 | `wb note <task> --text "…"` | | A `captain` event. |
@@ -11212,7 +11247,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb run start <run> --flow <name> \| --plan <file>` | `--param K=V…`, `--args TEXT` (a flow's slash command's line as typed: `runs.parse_args`, its one param whole, else `k=v` words), `--dry-run`, `--repo DIR` (.: any directory in the repo, read from its top, and each item's `wb start --repo` is DIR, so its package is found, run.json `package_dir`, #1494), `--base REF` (HEAD), `--budget-usd USD` (the flow's, else today's cap left), `--budget-min MIN`, `--overnight` (needs `--budget-usd`), `--context TEXT`, `--context-file FILE` (kept whole in run.json; past `runs.CUTS` 4,000 characters a line says each spec's `{context}` carries the first 4,000, and the spec says the cut, #1519), `--trial`, `--no-claude-md` | *Deep workflows*: refuses a bad or taken name (`runs.taken`: a run's or a task's, archived too), a flow `runs.validate` refuses, a missing or mistyped param (a `choices` one not among them; a `files` one matching nothing committed at the base, or over `runs.FILES_MAX` 1,000), a stage on an API role with no day cap (`meter.no_cap`), and with exit 3 `stage <id>: ` and wb start's own line for a stage (or escalate) role on API whose model can't be found (`runs.role_cant_run`: no API model, or one the catalog doesn't list, a missing key named, `models.unlisted_why`; read fresh, so a cold hosted.json never says a working API role is the GPU's, #1532), before any file; writes `runs/<run>/`, spawns the driver, prints the stages' roles, the estimate (`runs.estimate`), the budget, `note: the repo has uncommitted changes; every item starts from <base> without them` when tracked files are changed (`--untracked-files=no`, wb start's own note, which the driver drops, #1570), `stop: wb run stop <run>` and that its notices wake the session as a task's (without the mod or the plugin, `wb wait <run>` in the background). `--dry-run` (#1295) stops after the cap check and the budget, before any file: a line per stage (its card or code, role and side, where its items come from, those `unless_exists` skips), each items stage's first spec cut at `runs.DRY_SPEC_CUT` 1,500 characters, and the estimate (`runs.dry_run`), then the uncommitted-changes note too (#1570); exit 0, or 1 on a refusal (3 for a role that can't run). |
 | `wb run status [<run>]` | `--all`, `--json`, `--all-sessions` (and, suppressed, `--repo DIR`, `--session ID`) | Reaps a dead driver (`runs.reap`: `stopped`, one `run_stopped`); a line per run in the caller's scope (`runs.status_line`). |
 | `wb run report <run>` | `--stage ID`, `--json` | `runs.report_of`: final, results (each done item of a stage no later one reads, with its trail: best-of's reviews, #1504), filtered, superseded, null, not_run, pending, code (each code item's task that exists: one refused at its start is `not_run` alone, and the `run_done` notice's `change(s) at review` counts none, #1531; an escalated item's tries with `item`, `tries`, `keep`, one change, *Escalation*, #1597), spend; every item accounted for. |
-| `wb run stop <run>`, `wb run resume <run>` | | Stop: phase `stopped`, the driver SIGTERM'd, each running item `wb stop`ped (journal `stopped`); from the web app (`WB_ACTOR=web`, no model's variables) its why is `runs.WEB_STOP` and a `run_stopped` notice tells the run's session. Resume (refused closed or at `review`, `runs._ended`; refused, naming `wb run feed`, while a `claude` stage's inputs are in, its checkpoint raised (its journalled `notice` row, or before that row the status raising it, `why` `runs.claude_why`: read between the two, a resume went through, CI 2026-12-02) and it isn't fed, `runs.awaiting_feed`: the resume acked the checkpoint tick raises once and left the run running with nothing due, #1546; one not yet raised, under an item's checkpoint, is resumed, so tick raises it, #1510): phase `running`, the run's notices taken, a driver spawned unless one lives; the items `wb run stop` stopped or a stop from outside their step left (a restart, a killed runner, a signal, an update, the day cap, a provider's stop) `wb resume`d, by that driver as it starts (`runs._resume_items`). |
+| `wb run stop <run>`, `wb run resume <run>` | | Stop: phase `stopped`, the driver SIGTERM'd, each running item `wb stop`ped (journal `stopped`); from the web app (`WB_ACTOR=web`, no model's variables) its why is `runs.WEB_STOP` and a `run_stopped` notice tells the run's session. Resume (refused closed or at `review`, `runs._ended`; refused, naming `wb run feed`, while a `claude` stage's inputs are in, its checkpoint raised (its journalled `notice` row, or before that row the status raising it, `why` `runs.claude_why`, "stage <id> is the orchestrator's", or before 2026-12-03 "… is Claude's", `claude_whys`: read between the two, a resume went through, CI 2026-12-02) and it isn't fed, `runs.awaiting_feed`: the resume acked the checkpoint tick raises once and left the run running with nothing due, #1546; one not yet raised, under an item's checkpoint, is resumed, so tick raises it, #1510): phase `running`, the run's notices taken, a driver spawned unless one lives; the items `wb run stop` stopped or a stop from outside their step left (a restart, a killed runner, a signal, an update, the day cap, a provider's stop) `wb resume`d, by that driver as it starts (`runs._resume_items`). |
 | `wb run amend <run>` | `--budget-usd USD`, `--budget-min MIN`, `--overnight`/`--no-overnight`, `--skip STAGE…` | run.json changed under the status lock; a skipped stage's items not started are `not_run` (`skipped`), and its items at work are stopped (`wb stop`, journalled `stopped` with `skip`, never resumed: `runs._stop_skipped`, each tick too, for one a pass started after the skip), `not_run` (`stopped mid-run`), the line saying `stopped N running item(s): <names>` (#1577), those the driver's tick stopped since the amend included: it reads the skip at once and may get there first, and the line said none was running (2.4.1). |
 | `wb run feed <run> <stage> --file <json\|->` | | A `claude` checkpoint's merge: a JSON list, `inbox/<stage>-feed`; the run goes on. Refused on a closed run or one at `review`, before the inbox is written. |
 | `wb run close <run>` | | Refused while a code item (a task not started as a report) is open (accept or discard it; an escalated item's open tries named as one change, which to accept said, #1597); stops the driver, discards report items never taken, writes `result.json`, phase `closed`. |
@@ -11227,7 +11262,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb flow import <file.md>` | `--name NAME` (the file's), `--card NAME` (a code stage without), `--out FILE` (`$WB_FLOWS/<name>.json`), `--force` | *Deep workflows*: a slash command's Markdown as a flow of yours (`runs.import_command`): one stage over `--param items`, `$ARGUMENTS` as `{item}`. Refuses a positional `$1`, a file there already without `--force`, a flow `runs.validate` refuses. A directory, a git URL or `owner/repo` that isn't a `.md` is a bundle (#1463 P7, *Sharing a flow*). |
 | `wb flow export <name>` | `--to DIR` (`./<name>`, new or empty) | *Sharing a flow* (#1463 P7): the flow, the user's own cards and schemas it names, the library skills those cards name, and `bundle.json`. |
 | `wb flow import <dir\|url>` | `--install` (the directory it printed, once read), `--force` (over the user's own) | *Sharing a flow*: fetched (`skills.fetch`: a clone into `imports/`), checked (`runs._bundle_files`), scanned (`scan.scan`), listed for Claude to read; `--install` puts flows, cards and schemas in place (`runs.install_bundle`) and names each skill's `wb skill import`. |
-| `wb coding [only\|ask\|decide]` | `allow <task> [--edit "…"] [--said "…"] [--when "…"]`, `used <task> --did "…"` | *Claude coding*: the mode and allowances; `allow` records the user's yes for one task until it goes back to the agent; `used` what Claude changed (exit 1 with none). |
+| `wb coding [only\|ask\|decide]` | `allow <task> [--edit "…"] [--said "…"] [--when "…"]`, `used <task> --did "…"` | *Orchestrator coding*: the mode and allowances; `allow` records the user's yes for one task until it goes back to the agent; `used` what the driver changed (exit 1 with none). |
 | `wb shot <task>` | `--capture CMD` (required), `--viewport WxH` (1280x800), `--files PATH…`, `--timeout N` (300), `--chat`, `--setup` | *Screenshots of the base and the candidate*. |
 | `wb takeover [<task> \| --all]` | `--repo DIR`, `--session ID`, `--all-sessions`, `--user` (the user's ask, recorded) | Stops the runner: phase `review`, status `taken_over`; a self-review off its green tree not in review (its runner live, or stopped outside: an update, a signal) and not already kept (`<n>s`, `<n>`) or handled by an earlier stop (`aside_done`) set aside, its line printed after the took-over one (`cli._stop_aside`, `runner.set_aside`, #1582); `self_review_tree` dropped, so a hand-back is held to no self-review's green tree (#1610); `hands_off_at` unless set (a file Claude then writes under an ignored path is refused at accept until `--include`, #1179). Refuses (exit 1) an unfinished checkout (the hand-back remade it and lost Claude's edits, #655). Outside "Let Claude decide" needs the user's yes, else exit 3. `--all` stops each open run's driver in the scope first (`runs.stop`, `items=False`, `stopped: wb run <run>`, #1471), then takes the rest past a refusal (#601), skipping unready checkouts (#918) and parked tasks (`store.parked`, an earlier quit's: `left parked by an earlier quit (leave them unless the user asks): …`, #1540; a named takeover clears the mark), but for those the latest quit just parked, under `PARK_FRESH_SECS` (600 s) ago with nothing in the scope made or changed since (`_just_parked`, `PARK_GROUP_SECS`, #1550). Scope (`_scope`, for stop, resume, wait, status too): from Claude Code's Bash without `--repo`/`--session`, the caller's (`cli._caller`: every id in `claude-sessions/<CLAUDE_PID>`, and its directory, #693; from an OpenCode driver its `OPENCODE_SESSION_ID`'s root and the subagents' sessions under it, `store.opencode_family`, and directory, #1309, #1477), else `--all-sessions` or a terminal: every session's; by `session` id wherever it ran, or by directory (`repo`, package, `cwd`; real paths, case-folded where the file system is; never home or `/`, but for a gone session's task started exactly there, #1403) when no `session`, no `--session` given, or its `claude_pid` is gone (#695; an OpenCode task's session `gone` by its heartbeat, claimed only by an OpenCode session, #1309); a task with neither key is everyone's. Others: `left alone (other sessions'): …`. |
 | `wb verify <task>` | `--test CMD`, `--files PATH…`, `--expect TEXT`, `--timeout N` (300), `--setup` | *Verifying a fix against the base*; refused while the agent runs. SIGTERM/SIGHUP end it cleanly (`cli._ends_cleanly`, #372), like `wb image`, `wb audio`, `wb bench add`, `wb bench self` (`media.run_group`: the child's whole process group killed, since killing only a wrapper left its worker holding the GPU, #589). |
@@ -11274,7 +11309,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb skill hand\|take <task> <n…>` | | From the task's next run. |
 | `wb lessons` / `wb lessons close <id…> -m "…"` | `--task`, `--all` | Open lessons, recurring first (12 unless `--all`). |
 | `wb notes` / `add "…"` / `drop N…` | | `notes.md`: at most 20 `- ` lines of 300 characters. |
-| `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asks}`) | *The studio*: looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` and the page (or `How you work: not written`), `Claude's notes (N):` and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day), and `studio.asks_tail()`. |
+| `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asks}`) | *The studio*: looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` and the page (or `How you work: not written`), `<Driver>'s notes (N):` (`studio.driver_name`) and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day), and `studio.asks_tail()`. |
 | `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`), or `How you work unchanged`. A Settings write (`studio.page`). |
 | `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; `0,50` too; rounded to cents, at least $0.01 and at most `LIMIT_MAX` $100,000; a thousands comma, `1,000`, refused; else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |
 | `wb studio updates [auto\|ask\|off]` | | Prints or sets how the driver keeps the tools it uses up to date (studio.json's `tool_updates`, `studio.updates_mode`; missing or odd is `auto`): `Keep tools up to date: tell me first, was automatically`; another value exit 2. A Settings write (`tool-updates`), no dialog. *Keeping tools up to date*. |
@@ -11306,8 +11341,8 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb try` | `--model <id>` (a GPU model's fragment will do; an API id never matches one), `--queue` (accepted, a no-op: the sample queues behind the GPU's holders as any start does, #1251, #1322), `--force` (passed to wb start: the sample waits for a model whose server isn't up yet, else exit 3 with wb start's can't-run refusal, whose `--force` advice wb try once rejected as an unknown argument, #1297) | A sample trial (#112): `workbench/try/project/` copied to `~/.local/share/workbench/try/<n>` (not the state dir, hidden from the lane, #164), started as `try-<n>` on `workbench/try/spec.md`, `--size trivial --trial` (so the trivial role's model, an API one when the user put it there, #1016) and `--no-sign`, set up by `wb init --no-sign` (a locked key failed it or hung it on a prompt, #1226), its test `sys.executable` (#530); Claude's hidden check `workbench/try/check.py <worktree>`; a refusal removes the copy (#161). An API `--model`: exit 3, `<id> is an API model: wb try runs on GPU models only`, before the copy (#1014). A sample on the trivial role's API model (task.json `via`/`role`, #1016) says so in wb start's model line (#1322: its own line went). |
 | `wb chat reply --turn-answer` | `--text`, `--to <id>` (again for more), `--if-owed` (the OpenCode plugin's: only the `--to` messages its session still owes, `chat.owed`; none: `not owed: the session replied`, exit 0; a post says `sent to the web chat: <ids>`; without `--turn-answer` and `--to`, exit 1) | The mod's: a turn's own answer for a web message it didn't reply to (*The web chat listener*, #1352): an `auto` row, cut to `chat.TURN_ANSWER_MAX` 4,000 characters (`chat.turn_answer`). The OpenCode plugin's the same, with `--if-owed` (*The web chat on OpenCode*). |
 | `wb init <dir>` | `--no-sign` (its commits unsigned, whatever `commit.gpgsign` says; else signed as accept's, `UNLOCK` at once for a locked key, #1226) | git, a first commit, AGENTS.md → CLAUDE.md (#931; nothing while `gitops.under_way`), no hooks run (#1254). Refuses home or above, inside another repo (but a home repo nests, #684), a repo git refuses (`gitops.NotARepo`), no git identity, likely secrets or uncovered installed directories. |
-| `wb setup` | `--done` (First run's last step, #1606: only `$WB_HOME/setup.json`, `cli.setup_done`, `{"done": <ISO time>, "version": <wb's>}` through `store.write_json`, `ok  setup done (<time>): /workbench now goes straight to work`; again, the first `done` kept, `ok  setup done already (<time>)`; nothing linked, no service, exit 0; ungated, either driver's call); from OpenCode's install nothing linked or changed, `--  wb setup links nothing to OpenCode's install at <dir>: …`, then only `first run:` and `next: wb doctor`, exit 0 (#1496, *The OpenCode plugin*); `--force` (only the web app's service unit link pointing elsewhere replaced, which without it is kept and used: wb's own links are replaced without it since #1322), `--no-service` (no service for the web app), `--opencode` (the OpenCode path's fallback, #1311: the `~/.local/bin/wb` link and the OpenCode plugin's entry, `ocplugin.install`, never the `skills/workbench` link, which OpenCode would also list from `~/.claude/skills`; taken without the flag too, `cli._setup_opencode`, from an OpenCode driver's shell (First run's plain `wb setup` from the Workbench agent) or with the plugin installed (`ocplugin.installs`) and no Claude Code here (no `claude` on PATH, none of its `projects`, `settings.json` or `plugins` in its config directory, workbench not in its plugins), said first: `--  set up for OpenCode (an OpenCode session, or its plugin and no Claude Code here), as --opencode: no Claude Code skill link` (2026-12-02: an OpenCode user got the link, /workbench listed twice, and Claude Code's First run lines); with both hosts, or neither, Claude Code's path as before. In the file `models.own_config` writes: an entry of the plugin already there keeps its source and gets the options, `ok  the OpenCode plugin <spec> in <file>: its options name <clone>/bin/wb`; one naming another copy's directory moves to this one, `… → <dir> (was <spec>)`; either way the entry's other options (the user's `wake: "off"`) stay and `env` merges key by key (#1505: the move kept only `wb` and this shell's `WB_*`); none: `{"package": "<the copy of the clone's committed opencode-plugin/>", "options": {"wb": "<clone>/bin/wb", "env": {WB_* paths}}}` appended (*The OpenCode plugin*: `ocplugin.make_copy`), `… added to <file> (made)`; a second entry of it left, `--  <file> loads the plugin twice (<spec> too): remove one by hand`; a copy in OpenCode's global `plugin/` or `plugins/` directory and no entry: none added (it would be a duplicate id), `--  <dir> loads the OpenCode plugin already (OpenCode's plugins directory), without options: it runs wb by name; left as it is`; a `"-workbench"` there kept, said; then patches.json's `source` set to the clone (`patches.note_install`, as `wb patch init`'s: a later init reuses it, #1321's finding 14); own_config's refusal `BAD …: make this change by hand: add {…} to "plugins" (or run opencode plugin add '…')`, exit 1; off PATH, `--  <home>/.local/bin isn't on PATH: OpenCode's plugin runs <clone>/bin/wb (its options), so only your own terminal lacks it.` and `path_advice(claude=False)`; *The OpenCode plugin*) | Links `~/.local/bin/wb` and `skills/workbench` (a link pointing elsewhere replaced, `ok <at> → <to> (was <old>)`, #1322; a real file or directory left, `BAD … is already there: left as it is`), removes a dead `skills/delegate` link (the mod runs `wb setup` when it finds no `skills/workbench`: only that link, or a fresh install, #1190), exit 1 when something is in the way, PATH advice with `~/.local/bin` off PATH (`--  <home>/.local/bin isn't on PATH: Claude runs wb by name (the mod finds <home>/.local/bin/wb without it, #1200).`, then `cli.path_advice`; with the mod installed, `cli.mod_listed`, for the user's own terminal only, `path_advice(claude=False)`: Claude Code runs wb from the plugin's `bin/` and the marketplace clone, #1190), the web app's systemd or launchd service (`cli.install_service`, *The web chat*; on WSL then `--  ` + `schedule.WSL_IDLE`, #1511), the optimize when due, then `first run:` (`cli.first_run`, with the API keys line `cli.api_key_lines`; `host`: on the OpenCode path or from OpenCode's install its no-local-model line names `/workbench in OpenCode (the Workbench agent)`, not Claude Code, #1496); names no model (*Installing*); while the web app is on, its last line before `next: wb doctor` is `--  ` + the story's `link.where` for this setup's driver (Claude Code's, the OpenCode path's OpenCode's: where the link is, `wb chat url`, the token its key, #1355). |
-| `wb update` | `--check` (`update available: …` or `up to date`; from OpenCode's install, `OpenCode's install at <dir>: OpenCode updates it (…)`, and without `--check` `wb update leaves OpenCode's install at <dir> to OpenCode: …`, exit 0, before anything else, *The OpenCode plugin*; on a marketplace clone with local changes also `patches.CHECK_LINE`, `local changes in the marketplace clone: wb update would refuse (Claude Code re-clones it); wb patch init keeps them`, alone when nothing is new; the mod toasts both; also `cli._mod_behind`), `--if-due` (implies `--check`, #602, #1322: `UPDATE_EVERY`, `update.json`; never with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`), `--stop` (`_stop_for_update`: `last` `UPDATE_STOP`, status `infra` `update`, #1260, a self-review mid-check set aside as `wb stop`'s, `cli._stop_aside`, #1610, one `stuck` notice per `store.owner`, #694, a run's items a batch of their own naming `wb run resume <run>`, its driver stopped first, `cli._batch_key`, #1278) | *Installing*, *Local patches*. A marketplace install first looks for local changes in its clone (`patches.marketplace_refusal`) and, with any, saves them under `rescued/` and refuses before anything else: Claude Code's update re-clones it and would wipe them (#1005); a clone does the same to Claude Code's git marketplace clone when there is one (`cli._marketplace_clone`, #1326). A clone: first `patches.track_upstream` (its line printed after the report, with `--check` too), then a branch still tracking nothing refused, `couldn't check for an update: branch B tracks no upstream: git -C P branch -u origin/main B` (`no_upstream`, #1327); `git pull --ff-only` (uncommitted tracked changes refused); on branch `local`, after the fetch, each pull request `wb patch send` opened (`patches.json` `sent`) is asked of gh, `gh pr view <n> -R <owner/repo> --json state,mergeCommit`, at most `GH_SECS` each (`patches.settle_sent`; never with `--check`, which the mod runs on a timer): merged, its merge commit (when gh names one) in the fetched upstream (else nothing yet: `PENDING`), its local commit (matched by ident) is left out of the rebase and the row marked `merged`; closed, at the end once (`closed_lines`, `closed_said`, the patch's sha as it is after the rebase) `your pull request #<n> was closed without merging: kept the local patch <subject> (wb patch check <sha> tells whether upstream fixed it another way)`; open, nothing; not asked (gh missing, offline, a timeout, any other answer) `couldn't ask GitHub about pull request #<n> (<why, scrubbed>): kept the local patch`, never a failure. These lines, and `couldn't check the pull requests wb patch send opened: …`, come after the `updated …` or `already up to date` line, never ahead of it: the mod's `/workbench-update` reloads the plugin only on output that starts `updated` (#1005, 2026-11-22); a refusal after the fetch prints them first, and a plugin step that fails after the branch moved first prints the merged and landed lines too (said then or never, #1005). Then, diverged and behind or with a merged pull request's patch to leave out, its patches rebased in a scratch worktree (`patches.rebase_patches`, `check_move`) before any task is stopped and the branch moved after (`move_branch`), the report `updated clone a..b (N commit(s))` (N: upstream's news only), then `your pull request #<n> merged: dropped the local patch <subject>` per merged one, `landed upstream, dropped from local: <subject>` per patch upstream has, then `N local patch(es) on top of upstream (local)`; a conflict refuses naming the patch, ending `(wb patch check <sha> first: if upstream fixed it another way, drop it)`, its stdout first saying each pull request closed unmerged (`closed_lines`, HEAD's shas: nothing moved; `closed_said` set, so the next run doesn't repeat it); any other branch diverged is refused; on `local` (not `--check`) it writes `patches.json`. At the end, on any clone, each merged pull request whose local commit is gone from `local` is forgotten and its `pr/<slug>` retired (`retire_sent`: `pull request #<n> merged, removed pr/<slug>, its worktree and its body file`), then each `pr/<slug>` of `wb patch upstream`'s (`patches.held`: its worktree under `upstream/`, or its body file there) that landed upstream (`_landed_pr`) goes, worktree, branch and body: `landed upstream, removed pr/<slug>, its worktree and its body file` (`retire_landed`; a worktree with changes of its own is kept, and said). Then `claude plugin marketplace update workbench` and `claude plugin update workbench@workbench`, each step at most 300 s; not on a clone OpenCode's plugin loads (`ocplugin.loaded_from`: an entry naming its `opencode-plugin/`, itself or a copy of it, or options naming its `bin/wb`) that Claude Code doesn't have (`cli._claude_has_workbench`: the mod not listed, no `workbench` in either root's `known_marketplaces.json`), which is pulled and rebased alone, claude on PATH or not, its line `updated clone a..b (N commit(s)); OpenCode loads its plugin from this clone: restart OpenCode if it doesn't pick it up` (it refused without claude, and with claude failed on a marketplace it doesn't know, #1321's findings 4 and 15). On any clone, Claude Code's marketplace clone too (#1479), last, `ocplugin.refresh`'s lines: OpenCode's entry moved to the copy of the pulled `opencode-plugin/` (#1321's finding 16). Refuses while a runner lives (`cli._running`, `_whose`); every refusing check, a patch's conflict too, runs before `--stop` stops anything (#775). The fetch (`_fetch_origin`, the upstream's remote `branch.<name>.remote`, #875) never prompts: `GIT_TERMINAL_PROMPT=0`, `SSH_ASKPASS_REQUIRE=never`, `FETCH_SECS` 60, the user's `GIT_SSH_COMMAND`/`GIT_SSH`/`core.sshCommand` kept, else `BatchMode`. |
+| `wb setup` | `--done` (First run's last step, #1606: only `$WB_HOME/setup.json`, `cli.setup_done`, `{"done": <ISO time>, "version": <wb's>}` through `store.write_json`, `ok  setup done (<time>): /workbench now goes straight to work`; again, the first `done` kept, `ok  setup done already (<time>)`; nothing linked, no service, exit 0; ungated, either driver's call); from OpenCode's install nothing linked or changed, `--  wb setup links nothing to OpenCode's install at <dir>: …`, then only `first run:` and `next: wb doctor`, exit 0 (#1496, *The OpenCode plugin*); `--force` (only the web app's service unit link pointing elsewhere replaced, which without it is kept and used: wb's own links are replaced without it since #1322), `--no-service` (no service for the web app), `--opencode` (the OpenCode path's fallback, #1311: the `~/.local/bin/wb` link and the OpenCode plugin's entry, `ocplugin.install`, never the `skills/workbench` link, which OpenCode would also list from `~/.claude/skills`; taken without the flag too, `cli._setup_opencode`, from an OpenCode driver's shell (First run's plain `wb setup` from the Workbench agent) or with the plugin installed (`ocplugin.installs`) and no Claude Code here (no `claude` on PATH, none of its `projects`, `settings.json` or `plugins` in its config directory, workbench not in its plugins), said first: `--  set up for OpenCode (an OpenCode session, or its plugin and no Claude Code here), as --opencode: no Claude Code skill link` (2026-12-02: an OpenCode user got the link, /workbench listed twice, and Claude Code's First run lines); with both hosts, or neither, Claude Code's path as before. In the file `models.own_config` writes: an entry of the plugin already there keeps its source and gets the options, `ok  the OpenCode plugin <spec> in <file>: its options name <clone>/bin/wb`; one naming another copy's directory moves to this one, `… → <dir> (was <spec>)`; either way the entry's other options (the user's `wake: "off"`) stay and `env` merges key by key (#1505: the move kept only `wb` and this shell's `WB_*`); none: `{"package": "<the copy of the clone's committed opencode-plugin/>", "options": {"wb": "<clone>/bin/wb", "env": {WB_* paths}}}` appended (*The OpenCode plugin*: `ocplugin.make_copy`), `… added to <file> (made)`; a second entry of it left, `--  <file> loads the plugin twice (<spec> too): remove one by hand`; a copy in OpenCode's global `plugin/` or `plugins/` directory and no entry: none added (it would be a duplicate id), `--  <dir> loads the OpenCode plugin already (OpenCode's plugins directory), without options: it runs wb by name; left as it is`; a `"-workbench"` there kept, said; then patches.json's `source` set to the clone (`patches.note_install`, as `wb patch init`'s: a later init reuses it, #1321's finding 14); own_config's refusal `BAD …: make this change by hand: add {…} to "plugins" (or run opencode plugin add '…')`, exit 1; off PATH, `--  <home>/.local/bin isn't on PATH: OpenCode's plugin runs <clone>/bin/wb (its options), so only your own terminal lacks it.` and `path_advice(claude=False)`; *The OpenCode plugin*) | Links `~/.local/bin/wb` and `skills/workbench` (a link pointing elsewhere replaced, `ok <at> → <to> (was <old>)`, #1322; a real file or directory left, `BAD … is already there: left as it is`), removes a dead `skills/delegate` link (the mod runs `wb setup` when it finds no `skills/workbench`: only that link, or a fresh install, #1190), exit 1 when something is in the way, PATH advice with `~/.local/bin` off PATH (`--  <home>/.local/bin isn't on PATH: Claude Code runs wb by name (the mod finds <home>/.local/bin/wb without it, #1200).`, then `cli.path_advice`; with the mod installed, `cli.mod_listed`, for the user's own terminal only, `path_advice(claude=False)`: Claude Code runs wb from the plugin's `bin/` and the marketplace clone, #1190), the web app's systemd or launchd service (`cli.install_service`, *The web chat*; on WSL then `--  ` + `schedule.WSL_IDLE`, #1511), the optimize when due, then `first run:` (`cli.first_run`, with the API keys line `cli.api_key_lines`; `host`: on the OpenCode path or from OpenCode's install its no-local-model line names `/workbench in OpenCode (the Workbench agent)`, not Claude Code, #1496); names no model (*Installing*); while the web app is on, its last line before `next: wb doctor` is `--  ` + the story's `link.where` for this setup's driver (Claude Code's, the OpenCode path's OpenCode's: where the link is, `wb chat url`, the token its key, #1355). |
+| `wb update` | `--check` (`update available: …` or `up to date`; from OpenCode's install, `OpenCode's install at <dir>: OpenCode updates it (…)`, and without `--check` `wb update leaves OpenCode's install at <dir> to OpenCode: …`, exit 0, before anything else, *The OpenCode plugin*; on a marketplace clone with local changes also `patches.CHECK_LINE`, `local changes in the marketplace clone: wb update would refuse (Claude Code re-clones it); wb patch init keeps them`, alone when nothing is new; the mod toasts both; also `cli._mod_behind`), `--if-due` (implies `--check`, #602, #1322: `UPDATE_EVERY`, `update.json`; never with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`), `--stop` (`_stop_for_update`: `last` `UPDATE_STOP`, `stopped for a workbench update (wb update --stop)`, its old ", not by Claude" form still read, `UPDATE_STOPS`; status `infra` `update`, #1260, a self-review mid-check set aside as `wb stop`'s, `cli._stop_aside`, #1610, one `stuck` notice per `store.owner`, #694, a run's items a batch of their own naming `wb run resume <run>`, its driver stopped first, `cli._batch_key`, #1278) | *Installing*, *Local patches*. A marketplace install first looks for local changes in its clone (`patches.marketplace_refusal`) and, with any, saves them under `rescued/` and refuses before anything else: Claude Code's update re-clones it and would wipe them (#1005); a clone does the same to Claude Code's git marketplace clone when there is one (`cli._marketplace_clone`, #1326). A clone: first `patches.track_upstream` (its line printed after the report, with `--check` too), then a branch still tracking nothing refused, `couldn't check for an update: branch B tracks no upstream: git -C P branch -u origin/main B` (`no_upstream`, #1327); `git pull --ff-only` (uncommitted tracked changes refused); on branch `local`, after the fetch, each pull request `wb patch send` opened (`patches.json` `sent`) is asked of gh, `gh pr view <n> -R <owner/repo> --json state,mergeCommit`, at most `GH_SECS` each (`patches.settle_sent`; never with `--check`, which the mod runs on a timer): merged, its merge commit (when gh names one) in the fetched upstream (else nothing yet: `PENDING`), its local commit (matched by ident) is left out of the rebase and the row marked `merged`; closed, at the end once (`closed_lines`, `closed_said`, the patch's sha as it is after the rebase) `your pull request #<n> was closed without merging: kept the local patch <subject> (wb patch check <sha> tells whether upstream fixed it another way)`; open, nothing; not asked (gh missing, offline, a timeout, any other answer) `couldn't ask GitHub about pull request #<n> (<why, scrubbed>): kept the local patch`, never a failure. These lines, and `couldn't check the pull requests wb patch send opened: …`, come after the `updated …` or `already up to date` line, never ahead of it: the mod's `/workbench-update` reloads the plugin only on output that starts `updated` (#1005, 2026-11-22); a refusal after the fetch prints them first, and a plugin step that fails after the branch moved first prints the merged and landed lines too (said then or never, #1005). Then, diverged and behind or with a merged pull request's patch to leave out, its patches rebased in a scratch worktree (`patches.rebase_patches`, `check_move`) before any task is stopped and the branch moved after (`move_branch`), the report `updated clone a..b (N commit(s))` (N: upstream's news only), then `your pull request #<n> merged: dropped the local patch <subject>` per merged one, `landed upstream, dropped from local: <subject>` per patch upstream has, then `N local patch(es) on top of upstream (local)`; a conflict refuses naming the patch, ending `(wb patch check <sha> first: if upstream fixed it another way, drop it)`, its stdout first saying each pull request closed unmerged (`closed_lines`, HEAD's shas: nothing moved; `closed_said` set, so the next run doesn't repeat it); any other branch diverged is refused; on `local` (not `--check`) it writes `patches.json`. At the end, on any clone, each merged pull request whose local commit is gone from `local` is forgotten and its `pr/<slug>` retired (`retire_sent`: `pull request #<n> merged, removed pr/<slug>, its worktree and its body file`), then each `pr/<slug>` of `wb patch upstream`'s (`patches.held`: its worktree under `upstream/`, or its body file there) that landed upstream (`_landed_pr`) goes, worktree, branch and body: `landed upstream, removed pr/<slug>, its worktree and its body file` (`retire_landed`; a worktree with changes of its own is kept, and said). Then `claude plugin marketplace update workbench` and `claude plugin update workbench@workbench`, each step at most 300 s; not on a clone OpenCode's plugin loads (`ocplugin.loaded_from`: an entry naming its `opencode-plugin/`, itself or a copy of it, or options naming its `bin/wb`) that Claude Code doesn't have (`cli._claude_has_workbench`: the mod not listed, no `workbench` in either root's `known_marketplaces.json`), which is pulled and rebased alone, claude on PATH or not, its line `updated clone a..b (N commit(s)); OpenCode loads its plugin from this clone: restart OpenCode if it doesn't pick it up` (it refused without claude, and with claude failed on a marketplace it doesn't know, #1321's findings 4 and 15). On any clone, Claude Code's marketplace clone too (#1479), last, `ocplugin.refresh`'s lines: OpenCode's entry moved to the copy of the pulled `opencode-plugin/` (#1321's finding 16). Refuses while a runner lives (`cli._running`, `_whose`); every refusing check, a patch's conflict too, runs before `--stop` stops anything (#775). The fetch (`_fetch_origin`, the upstream's remote `branch.<name>.remote`, #875) never prompts: `GIT_TERMINAL_PROMPT=0`, `SSH_ASKPASS_REQUIRE=never`, `FETCH_SECS` 60, the user's `GIT_SSH_COMMAND`/`GIT_SSH`/`core.sshCommand` kept, else `BatchMode`. |
 | `wb patch init` | `--dir DIR` (else patches.json's `source` when it is another clone of the marketplace clone's origin, `wb setup --opencode`'s or an earlier init's, `patches._noted_source`, as the mod's gate reads it: one was passed over and a second clone split the patches, #1321's finding 14; else `WB_SOURCE`, else `~/.local/share/workbench/source`: `patches.source_dir`) | *Local patches*. On a clone install a note (`patches.clone_note`, naming `git switch -c local --track origin/main`) and `track_upstream`'s line, exit 0. Refuses, changing nothing: `claude` not on PATH, a running task (`cli._running`), DIR inside Claude Code's marketplaces directory, a non-empty DIR that isn't a clone of the same origin (or, without `local`, has uncommitted changes), carried changes with no git identity. Saves the marketplace clone's changes (`rescued/`), clones (or fetches into the reused DIR), makes `local` at the marketplace clone's merge-base with its upstream (the code doesn't change; `origin/<branch>` when the clone lacks it), tracking `origin/<that clone's branch>`, then `git am --3way` the commits and `git apply --index` the uncommitted diff, committed as `CARRIED` (`Local changes carried over from the marketplace clone`). A failure removes a DIR it cloned, puts a reused one back on its branch without `local`, and leaves the install as it was. A DIR with `local` already is kept and nothing carried (a rerun goes on from there), given an upstream when it has none (`track_upstream`). Then, from DIR: `claude plugin marketplace add DIR`, `DIR/bin/wb setup --force`, `claude plugin update workbench@workbench`, and when OpenCode's plugin loads from the marketplace clone or runs its wb (`ocplugin.loaded_from`, read before the switch deletes it) `DIR/bin/wb setup --opencode --no-service` (#1321's finding N2; its failure: `… finish OpenCode's side by hand: DIR/bin/wb setup --opencode`), each failure saying what is done and how to finish; writes `patches.json`; `workbench runs from DIR now, branch local tracking origin/<b>; N patch(es) carried over …`, stashes and other branches named as kept only in `rescued/`, and `/reload-plugins` (with `; OpenCode loads its plugin from it too` after the OpenCode step). |
 | `wb patch list` | | A clone: `<root>: branch B, tracking U` (warned off `local`), one row per patch oldest first `<short>  <subject>  [<Scope> \| no Scope trailer]`, ending ` (no test)` for one that touches no test file (`patches.has_test`, `is_test`: under `tests/`, or a `test_*.py`, `*.test.ts`, `*.test.tsx` anywhere; `wb patch check` can't judge it), `uncommitted: …`, `upstream branch pr/<slug>  <worktree \| (no worktree)>`. A marketplace install: why it can't keep patches, its local changes, `wb patch init`. |
 | `wb patch drop <commit>` | | A clone on `local`, tracked files clean, the commit one of `@{u}..HEAD`: `rebase --onto <c>^ <c>` in a scratch worktree (a later patch that no longer applies: `without <c>, the later patch <x> doesn't apply: nothing changed`), `check_move`, `move_branch`; `wb update refreshes the mod`. |
@@ -11316,7 +11351,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb patch check <commit>` | | *Local patches*. A clone; the commit one of `local@{u}..local` (else `isn't one of local's patches`, exit 1; `no such commit`, exit 1). Its test files (`is_test`) alone, as a diff, `git apply --3way` onto the upstream `wb update` last fetched, in a scratch worktree under `patches/` (removed afterwards, a failure too); then only what the patch added: each `def test_…` its diff adds, as `python -m unittest <module>.<Class>.<method>` (the class read from the file there with `ast`), run by `patches.RUN_TESTS` (a `-c` script, `python -m unittest`'s loader and cwd, telling apart exit 1 a failure or an error, 3 a skip, an expected failure, an unexpected success or no test run, 0 a pass), and each other test file by its directory's runner (`patches._own_runs`, #1328: every `*.test.ts(x)` once ran as the mod's suite): under `mod/` `claude plugin test mod`, under `opencode-plugin/` `opencode test opencode-plugin/test` with `BUN_BE_BUN=1` (else `bun test opencode-plugin/test`), under `kernel/` (`kernel/test/` counts as tests, `is_test`) `python3 scripts/kernel.py props` (its exit 0 a pass; only with `bun` or `opencode` on PATH), with `WB_HOME` inside the scratch directory and `CHECK_SECS` 900 each (the process group killed past it, a failure). One verdict, exit 0, the first that holds: `upstream fails this patch's tests (<subject>): keep it` (any failure); `<subject>'s tests didn't all run here (<why>), so wb patch check can't tell: run them where they can (a skip is not a pass)` (`a test was skipped`, `no test class holds <names>`: an added `def test_…` `_test_ids` placed in no class, `claude isn't on PATH for the mod's tests`, `neither opencode nor bun is on PATH for the OpenCode plugin's tests`, `neither bun nor opencode is on PATH for the kernel's props` (`kernel.py props` refuses without one, which read as a failure), `no runner for <paths> (only mod/, opencode-plugin/ and kernel/ have one)`; joined by `; `), never a pass: a test skipped without Landlock or claude was called `already passes`, inviting a drop (#1005, 2026-11-22); `<subject> has no test of its own, so wb patch check can't tell: write one (upstream asks for one in a pull request too)` (no test file, or nothing it found to run); `upstream already passes this patch's tests (<subject>): it likely fixed the same thing. Drop it with the user's yes: wb patch drop <sha>`. Before any, `<subject>'s tests don't apply to upstream any more: compare by hand`. It drops nothing. No abbreviated flags. |
 | `wb patch zip [<commit>…]` | `--name SLUG` (the zip's slug, `patches.SLUG`; default the newest commit's short sha) | *Sending a patch without GitHub*. A clone with branch `local` tracking an upstream (one tracking nothing is given one first, `track_upstream`, #1327; else refused, exit 1); the commits named (each one of `local@{u}..local`, else `<c> isn't one of local's patches (wb patch list)` or `<c>: no such commit`, exit 1; kept in local's order, as `git am` applies them), else every one there (none: `no patches on local: it is upstream's`, exit 1). No fetch, no gh, no network: the upstream `wb update` last fetched. Writes `workbench-patch-<slug or short sha>-<UTC %Y%m%d>[-n].zip` (`-2`, `-3`… beside one already there) in `~/Downloads` when that directory exists, else `$WB_HOME/patches/out/` (`patches.zip_out`), through a `.part` file renamed into place: a folder of that name holding one `git format-patch --no-signature` file per commit (`DIFF_PLAIN`, `0001-…`) and `README.txt` (`ZIP_README`: the commits' subjects, the base, `merge-base local local@{u}`, `git switch -c` and `git am <this folder>/*.patch`, `UPSTREAM_CONTACT`, and that the From: lines name the authors). Prints `wrote <path>: N patch(es) on upstream's <base>`, `email it to adam.schaefers@icloud.com, or send it any way you like; nothing was sent`, and `the patch files name the commit author (<name> <email>[, …]); edit them before sending if you'd rather not`. Not an outward command: the mod's gate doesn't ask (the kernel's `gateOf` gives it no gate, neither `outward` nor `send`). No abbreviated flags. |
 | `wb upstream` | | *Posting to GitHub*: the mode and what it does, then each post the outbox holds (`upstream.line`: `<id>  issue on <repo>: <title>`, `comment on #<n>`, `pull request pr/<slug>`, ` (last try: <error>)`), or `the outbox is empty` (a tracked clone's pull request is `pull request <branch> on <repo>`); then a line per tracked clone, from local refs only (`upstream.clone_lines`: `tracked <repo> <dir> local: <n> held (<n> landed), <n> behind`, `landed` being `git cherry`'s `-` against what `local` tracks, which its rebase drops; `no branch local`; `, PR #<n> sent` from its record; `, <n> upstream source(s) changed (wb upstream drift <dir>)` from the drift cache; `gone` for a missing directory), and a `drift: <file>: …` line for a changed source in no tracked clone. No network. |
-| `wb upstream mode [auto\|daily\|never]` | | Shows the mode (`upstream.mode_line`), or sets it (`upstream.set_mode`, `Posting to GitHub: <what it does>`); under a model refused, `not changed: only the user sets how Claude posts to GitHub: …` (`ONLY_USER`). The Settings row's command (`settings.key_for`: `upstream`). |
+| `wb upstream mode [auto\|daily\|never]` | | Shows the mode (`upstream.mode_line`), or sets it (`upstream.set_mode`, `Posting to GitHub: <what it does>`); under a model refused, `not changed: only the user sets how the driver posts to GitHub: …` (`ONLY_USER`). The Settings row's command (`settings.key_for`: `upstream`). |
 | `wb upstream post issue` / `wb upstream post comment <number>` | `--title T` (an issue's), `--body-file F` (needed; at most `BODY_MAX` 60,000 characters), `--repo owner/name` (default: patches.json's `upstream`, else `ocplugin.REPO`: `upstream.default_repo`) | Puts the post in the outbox, its body copied in (`upstream.add`; an agent's refused). The user at a terminal sends it at once; a model's call in `auto` too; otherwise `queued, not posted yet: <line>. The user is asked once a day, …` (`daily`) or `kept as a draft, not posted: … Never …` (`never`), exit 0 (`upstream.queued_line`). A pull request to Workbench is `wb patch send`'s; to another repo, `wb upstream post pr`. No abbreviated flags. |
 | `wb upstream post pr` | `--dir D` and `--branch B` (both needed), `--title T`, `--body-file F`, `--draft`, `--repo owner/name` (only a check: it must be the clone's remote's) | *Posting to GitHub*, *Pull requests to other repos*. Not an agent's. Tracks D's clone first when it isn't (`upstream.track`'s line printed); refuses a clone whose remote names another repo than its record (`wb upstream track it again first`), no branch B, B with no commits over `<remote>/<base>` (`upstream.pr_fields`), or B named `local`, as the base or the remote's HEAD branch, or as a branch the remote has at another commit (`patches.branch_refusal`: `nothing was posted: origin has a main of its own, which a push there would move unreviewed; build a branch of the pull request's own, e.g. pr/<slug> …`; a push into upstream itself must never move one of its branches). The row pins `dir` (the clone's real path), `branch`, `sha` (B's tip now: the change the user approves) and `base` (`upstream._base`: the remote's HEAD branch, else what `local` or HEAD tracks there, else `main`/`master`). Then as `post issue`: the user at a terminal, or a model in `auto`, sends it at once; else queued (`daily`) or kept a draft (`never`), exit 0. |
 | `wb upstream track DIR` | | *Pull requests to other repos*. The user, Claude or an OpenCode driver; never an agent (`an agent posts nothing upstream: …`). DIR inside a git checkout, else refused; records its top level by its real path (a link is the same clone) and the owner/name its `upstream` remote names, else `origin`'s (`patches.github_remote`), in `upstream-repos.json` (one there but unreadable is refused, `… is unreadable …, so it was left as it is`, never written over). A remote off GitHub is refused with the way without it, `git -C <dir> format-patch -1 <commit> -o ~/Downloads`. Reads git's config only: never a branch switched or a file of the clone written. Prints `tracked <repo> in <dir>[ (again)]: …`. |
@@ -11529,7 +11564,7 @@ $WB_HOME (~/.local/state/workbench)
   tasks/<task>/                  readable from the lane; only worktree/, ask/ and opencode/ writable
     task.json status.json events.jsonl steer.jsonl acked noticed (newest notice's ts) context.md runner.log
     claude-sessions              "<ts> <session id>": Claude Code sessions a wb call naming the task ran in (spend.sessions)
-    coding.json                  {allowed: [{edit, said, ts, used, when?, started?, did?}]} (*Claude coding*)
+    coding.json                  {allowed: [{edit, said, ts, used, when?, started?, did?}]} (*Orchestrator coding*)
     verify/<n>/                  base.txt candidate.txt result.json
     shots/<n>/                   base.png candidate.png base.txt candidate.txt shots.json
     base-tests.txt  setup.txt    the base check's output; the setup's
@@ -11811,7 +11846,7 @@ which the handover check reads; `cost` OpenCode's `part.cost` in USD, only when 
 `autofix`, `self_review`, `reading_full`, `full`, `compacted {text}` (mid-round, and it carried on), `load` (a reload before a round), `limits {text}` (stretched),
 `left_bg {text}` (a job left in the background), `lingered {text}` (the turn over, OpenCode still open: stopped, #1160), `settled {text}` (a self-review round at any guard or the think nudge, on the tree its tests passed on: stopped as its finish, `runner.settle`, #1168, #1188, #1207, #1228, #1250, #1261; or at a guard's stop on a tree it changed: stopped, the tests run on it, #1572), `set_aside {text}` (a self-review ended off its green tree, save its own finish with the tests passing: its files kept as review tree `<n>s`, the green tree put back, the report's line; the runner's, `wb stop`'s, `wb takeover`'s or `wb accept --force`'s, `runner.set_aside`, #1572, #1582, #1596), `round_end {secs, how, guard?}` (*Stats recording*), `export` (the
 export failed: judged by `live_used`), `stopped {by: "signal"|"provider"|"spend"|"local_only"}` (`provider`: an API provider's stop, #1020; `spend`: the day's spend cap, #1019; `local_only`: an API task's repo marked local-only, `runner.LOCAL_ONLY`, #1215; `lessons.gather` skips any with `by`), `gpu {text}` (a load warning), `ask {id}`, `answer {id}`, `served {model, by, text}` (the keyhole: the served model changed; `wb watch` and `wb log` show the text), `rate_limited {provider, code, state, since, secs, text}` (a run of an API provider's waiting ended, or the round stopped: #1020), `backend {by, text}` (the keyhole: OpenRouter served a backend outside the task's `order`, `OpenRouter served <x>, not <order>`; a line in the round's report too, #1021), `fallback {moved, from?, to?, text}` (the move to the role's fallback, or why it didn't, #1196). From
-`wb`: `spec_gap`, `next_step`, `stopped` (bail out), `resumed`, `allow`, `steer {now}`, `captain`, `takeover`, `coding` (the user allowed Claude an edit), `rewound` (`wb rewind`, #1198), `error`
+`wb`: `spec_gap`, `next_step`, `stopped` (bail out), `resumed`, `allow`, `steer {now}`, `captain`, `takeover`, `coding` (the user allowed the driver an edit, `cli._actor`'s name), `rewound` (`wb rewind`, #1198), `error`
 (`reap`: the runner died without a report).
 
 **results.jsonl** (`results.record`; none for a bench replay nor a generator role's task, #1652): `ts`, `task`, `outcome` (`accepted`/`discarded`; `reported`: a report task's accept, with `report: true`,
@@ -12045,7 +12080,7 @@ bin/wb setup --opencode there)` (#1311's third review).
      be judged: `wb patch list` marks it ` (no test)` and `wb patch upstream` asks for one.
   Every drop is recoverable: `move_branch` is still the only path that moves the branch, and `BEFORE`'s reflog keeps
   the old tip.
-- **A crash** (*Every `wb` command*) points at `wb patch` and `CONTRIBUTING.md`: Claude fixes it locally, then offers it.
+- **A crash** (*Every `wb` command*) points at `wb patch` and `CONTRIBUTING.md`: the driver fixes it locally, then offers it.
 
 ### Sending a patch upstream
 
@@ -12056,8 +12091,10 @@ patch send`; it pushes nothing. `wb patch send` is the only command in wb that f
 Workbench, through gh (GitHub's CLI; its tail, `patches.open_pr`, also sends the outbox's pull requests to other repos:
 *Posting to GitHub*); in
 Claude Code the mod asks the user first (*The consent gate*) and wb itself refuses a send the mod's dialog didn't
-approve; outside it the user typing it is the yes. CONTRIBUTING.md is the contributor's side; the skill's
-`reference/patching.md`, Claude's.
+approve; in OpenCode the plugin's form does (`workbench_patch_send`, *The OpenCode plugin*), and wb refuses a send
+without its yes; another driver has no dialog, so in `ask` mode its send is refused and the user runs it in a
+terminal of their own; there the user typing it is the yes. CONTRIBUTING.md is the contributor's side; the skill's
+`reference/patching.md`, the driver's.
 
 - **gh's state** (`gh_state`): `gh auth status --hostname github.com --json hosts` (`GH_SECS` 20; never plain `gh auth
   status`, which prints a masked token, nor `--show-token` or `gh auth token`): `missing` (`install_hint`: one line for
@@ -12294,7 +12331,7 @@ bother") is the way for a user with no GitHub account, or no wish to use one: th
 or send any way they like (*Every `wb` command* has its output). It is local: no fetch, no gh, nothing sent, so no
 dialog asks (*The consent gate* counts only `wb patch send` and the gh and git forms as outward: the kernel's `gateOf`). The
 patch files' `From:` lines carry each author's name and email from git: README.txt says so, and wb prints it once, in
-one line. Claude offers it when a patch is for everybody and the user says no to GitHub (the skill's
+one line. The driver offers it when a patch is for everybody and the user says no to GitHub (the skill's
 `reference/patching.md`); `wb patch send` refusing over a missing gh or login names it (`ZIP_HINT`).
 
 ## The tests
@@ -12443,7 +12480,7 @@ every workflow its own permissions, `check` never path-filtered and required fro
 CLAUDE.md under 25,000 characters; since #1288 the README naming the web app's settings and stats and its chat, no Settings or Stats tab in the README or the skill, the terminal primary in the skill, driving.md and here, and
 docs/chat-api.md's agent allow-list holding `chat.AGENT_MAY`; `TheDriverIsNamedOnThePage`, #1355: no string in
 `chat_static/src`'s TypeScript says "Claude" where the driver is meant, the name itself, "Claude's Workbench", Claude Code
-and the Spend card's "Claude used" aside, read by `ts_strings` outside comments and patterns); `test_settings.py` (*The admin table (settings.py)*: every row's group and kind,
+(the Spend card's "Claude Code used" among them), read by `ts_strings` outside comments and patterns); `test_settings.py` (*The admin table (settings.py)*: every row's group and kind,
 each choice applied running its row's `wb` call through a fake `wb`, a role changed from the web stamped `by: "web"`,
 a click under `CLAUDECODE` still written ungated while Claude's own `WB_ACTOR=web` stays gated, `KeyError` for an
 unknown key and `ValueError` for a value off the choices, an API row taking a free id and leaving it to `wb route`,
@@ -12696,7 +12733,7 @@ view's (#1286): the groups in order, a card per role first, its role row unlabel
 closed More, then "Agents and roles" (#1553), above the device cards (the gear's old cards are
 `#settings`'s alone); the toasts in the page's words (`<label>: <choice>`, a refusal by the row's label, kept
 under the row past the toast, #1563); the toast hidden by its look, never `display: none`, up 60 ms a character
-(3.5 s at least) and held while hovered; a refusal's past 5 s, marked `error`, a tap closing it (#1624); with no API provider a role's sentence alone, a `hidden` row not drawn, and the line's Ask link filling the chat's box; Claude coding → "Ask me first" lit at once, then `coding.json` and `wb coding` say `ask`; a
+(3.5 s at least) and held while hovered; a refusal's past 5 s, marked `error`, a tap closing it (#1624); with no API provider a role's sentence alone, a `hidden` row not drawn, and the line's Ask link filling the chat's box; Orchestrator coding → "Ask me first" lit at once, then `coding.json` and `wb coding` say `ask`; a
 409 puts the control back and toasts, with a second click waiting for the first; a change made outside drawn at
 the window's `focus`, and a click on the value shown still sent (#1392); a POST that never answers given
 up after `POST_MS`, the next change sent (the wrapper rejects at the signal's abort, as a real fetch, #1391); opened with the
@@ -13371,7 +13408,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   --json`'s and `wb top --json`'s keys → the web app's `stats.ts` (`RACK_FOLD`, `STATS_SHOWN`, its `statsLines`;
   *The Stats view*), and `cli.cmd_stats`.
 - **`routes.LABELS`** → `stats.ts`' `ROLE_LABELS` (By size's names while `wb route --json` is unread, #1339).
-- **`cli.CODING`** → the mod's `CODING_RULES`, the skill's *Claude coding* bullet.
+- **`cli.CODING`** (`CODING_LABEL`, `{who}`) → `settings.CODING` (the page's words), the mod's `CODING_RULES`, the skill's *Orchestrator coding* bullet.
 - **`savings.totals`' keys** → `drawSpend` (the web app); the cost's label (no currency sign) → `wb spend`,
   `drawSpend`.
 - **API money** (#1022): `savings.of_row`'s `kind` check is what keeps `totals` and `share`

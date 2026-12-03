@@ -3941,7 +3941,7 @@ You read and report; you change nothing. The repository is read-only to you: to 
 copy what it needs under $TMPDIR and run it there. Look before you claim: open each file you cite
 again and quote the line. Your result is one JSON object matching the task's schema, sent with
 the `submit_result` tool or as the last thing in your last message. Nothing you write is trusted
-by itself: Claude, the reviewer, checks it and has the final say.
+by itself: your reviewer checks it and has the final say.
 """
 
 
@@ -3965,8 +3965,8 @@ def spec_note(task: store.Task) -> str:
     no summary: a session that only read never got the spec back, and the agent asked Claude for
     it or built from the summary (#1071, 2026-11-23). Rewritten each round, for the step's."""
     path = store.round_prompt(task, task.status.get("step_round") or 1)
-    return (f"\n## Your task\nIn full, it is Claude's spec in `{path}`. If your context holds only "
-            f"a summary of it (OpenCode compacted your session), read that file again first.\n")
+    return (f"\n## Your task\nIn full, it is your reviewer's spec in `{path}`. If your context holds "
+            f"only a summary of it (OpenCode compacted your session), read that file again first.\n")
 
 
 def instruction_files(task: store.Task) -> tuple[list[Path], list[str]]:

@@ -51,14 +51,15 @@ ID = re.compile(r"[0-9a-f]{8}")
 TITLE_MAX = 256
 BODY_MAX = 60_000  # GitHub's body limit is 65,536 characters
 # Settings' three stops, and what each one says (settings.py's row, `wb upstream`)
-STOPS = [("auto", "Automatic", "Claude posts issues, comments and pull requests to GitHub without asking: "
+# The driver's words, never Claude's alone: OpenCode posts too (the owner, 2026-12-02)
+STOPS = [("auto", "Automatic", "Your orchestrator posts issues, comments and pull requests to GitHub without asking: "
           "Workbench, and repos you've tracked (wb upstream)."),
          ("daily", "Once a day (default)", "Posts wait in the outbox; you're asked once, at your first turn of "
           "the day, and nothing waits on you meanwhile."),
          ("never", "Never", "Fixes stay local patches and posts stay drafts in the outbox: nothing is posted "
           "for you.")]
 SAID = {v: says for v, _, says in STOPS}
-ONLY_USER = ("only the user sets how Claude posts to GitHub: Settings › Posting to GitHub, or "
+ONLY_USER = ("only the user sets how the driver posts to GitHub: Settings › Posting to GitHub, or "
              "wb upstream mode auto|daily|never in their own terminal")
 ONLY_USER_UNTRACK = "only the user untracks a clone, with wb upstream untrack DIR in their own terminal"
 AGENT = "an agent posts nothing upstream: ask the reviewer (ask_reviewer)"

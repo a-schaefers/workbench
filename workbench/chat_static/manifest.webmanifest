@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Claude's Workbench",
+  "name": "Workbench",
   "short_name": "Workbench",
-  "description": "A second lane to the Claude Code session on your computer.",
+  "description": "A second lane to the Claude Code or OpenCode session on your computer.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

@@ -69,7 +69,7 @@ the two ways (mirrored networking, or 0.0.0.0 plus `wb remote`); don't propose a
 inside WSL for it.
 
 **Several GPUs, one model per card** (on a first run with several cards, or when the user asks):
-Claude sets it up on request; there is no UI for it. One server per card or card group, each
+You set it up on request; there is no UI for it. One server per card or card group, each
 started with only its cards visible (`CUDA_VISIBLE_DEVICES=0`, HIP's `HIP_VISIBLE_DEVICES` on AMD),
 on its own port; for Ollama, `OLLAMA_HOST=127.0.0.1:<port>` beside the mask. Register each model
 on its server: `wb model add <provider>/<model> --url http://127.0.0.1:<port>/v1 --context N

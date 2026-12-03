@@ -1,9 +1,9 @@
-"""The web chat: a side door to Claude for the user when they are away from the terminal.
+"""The web chat: a side door to the driver for the user when they are away from the terminal.
 
 `wb chat serve` serves a small page and a JSON API. Messages the user sends are appended to
-chat/messages.jsonl; the mod of a Claude Code session in /workbench mode picks them up, records a
-receipt (chat/receipts.jsonl) and submits each to Claude as a prompt. Claude answers with
-`wb chat reply`, which the page shows. chat/listener.json is the session currently listening
+chat/messages.jsonl; the host of a session in /workbench mode (Claude Code's mod, the OpenCode
+plugin) picks them up, records a receipt (chat/receipts.jsonl) and submits each to the driver as
+a prompt. The driver answers with `wb chat reply`, which the page shows. chat/listener.json is the session currently listening
 (the mod rewrites it every poll), so the page can say whether anyone will read a message now.
 
 What a message can do is what typing in the terminal can do, so the API wants a secret token
@@ -878,7 +878,7 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
         # agent's request went `to` that agent alone, pushed to no phone (#1042 review)
         ids = [i for i in dict.fromkeys(to) if i != "user"]
         if missing := [i for i in ids if i not in rows]:
-            raise ValueError(f"no message {missing[0][:64]} to Claude in the thread")
+            raise ValueError(f"no message {missing[0][:64]} in the thread")
     else:
         ids = [i for i in taken() if i in rows] if caller_listens() else []
         # a turn that took the user's message answers the user alone: an agent's message delivered

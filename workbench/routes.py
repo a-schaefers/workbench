@@ -984,7 +984,7 @@ def _role_part(r: str, old: dict, row: dict, cap, who: Callable[[str], str],
         # #1059: on, the self-review is one more paid round on API, which the yes is to
         said = role_thinks(row, thinks)
         clauses.append(f"self-review thinking {was} → {now_review}" + (
-            f" ({said}: the agent reviews its own change in one more round before Claude)"
+            f" ({said}: the agent reviews its own change in one more round before review)"
             if said.startswith(REVIEW_ONLY) else ""))
         gated |= on_api or sends
     if row.get("order") and old.get("order") != row["order"] and not (moved and on_api):

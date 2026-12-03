@@ -72,8 +72,9 @@ RESERVED_COMMANDS = frozenset((
     # OpenCode's TUI
     "connect", "details", "editor", "models", "new", "redo", "sessions", "share", "themes", "thinking",
     "undo", "unshare"))
-RUN_REFUSED = ("No one answers in a run (wb run): Claude reads your result at its end, and nothing outside "
-               "your task's rules can be granted. Do the task without it, and say so in your result.")
+RUN_REFUSED = ("No one answers in a run (wb run): the orchestrator agent reads your result at its end, "
+               "and nothing outside your task's rules can be granted. Do the task without it, and say "
+               "so in your result.")
 ESCALATE_MAX = 3       # a code stage's `escalate` roles, at most
 MAX_ITEMS = 200        # a stage's items, at most (`max_items`): the rest not_run, named (no silent caps)
 ATTEMPTS_MAX = 5
@@ -91,7 +92,9 @@ OPEN = ("running", "checkpoint", "paused")  # the phases a driver runs in: its i
 PHASES = (*OPEN, "stopped", "review", "closed", "failed")
 TICK_S = 30.0          # the driver's longest sleep: woken by its notices and the tasks' files first
 KINDS = ("run_checkpoint", "run_done", "run_paused", "run_stopped", "run_failed")
-HEADLINE = {"run_checkpoint": "needs Claude", "run_done": "is done", "run_paused": "is paused",
+# "needs Claude" until 2026-12-03, to an OpenCode user too (the owner, 2026-12-02: "opencode is
+# first class"): spend.RUN_WAKE matches only the notice's opening, so the headline is free
+HEADLINE = {"run_checkpoint": "is at a checkpoint", "run_done": "is done", "run_paused": "is paused",
             "run_stopped": "stopped", "run_failed": "failed"}
 # The phase each notice is raised in, on the row as `phase`: the hosts deliver one only while the
 # run is still in it (a pause since resumed, a checkpoint since fed, is acknowledged unsaid), as a
@@ -266,7 +269,7 @@ def validate(flow) -> list[str]:
             if i != len(st) - 1:
                 errs.append(f"{where}: final is the last stage")
             if any(k in s for k in ("card", "kind", "items", "split", "keep", "claude")):
-                errs.append(f"{where}: the final stage is Claude's: no card, items or keep")
+                errs.append(f"{where}: the final stage is the orchestrator's: no card, items or keep")
             if "from" in s and s["from"] not in before:
                 errs.append(f"{where}: from names an earlier stage")
             continue
@@ -274,7 +277,7 @@ def validate(flow) -> list[str]:
             if "from" not in s or s["from"] not in before:
                 errs.append(f"{where}: a claude checkpoint takes the outputs of an earlier stage (from)")
             if any(k in s for k in ("card", "kind", "items")):
-                errs.append(f"{where}: a claude checkpoint has no card or items: Claude feeds it (wb run feed)")
+                errs.append(f"{where}: a claude checkpoint has no card or items: the orchestrator feeds it (wb run feed)")
             continue
         if ("items" in s) == ("from" in s):
             errs.append(f"{where}: items or from, one of them")
@@ -395,7 +398,7 @@ def validate(flow) -> list[str]:
             errs.append(f"{where}: after a code stage comes only a report over its {{diff}} (a compare "
                         "stage's {{diffs}}), or final")
     if st and not st[-1].get("final"):
-        errs.append("the last stage is final: Claude's, who has the final say")
+        errs.append("the last stage is final: the orchestrator's, which has the final say")
     return errs
 
 
@@ -1069,7 +1072,7 @@ def state(run: Run) -> dict:
     return out
 
 
-TAKEN_OVER = "taken over by Claude (wb takeover): Claude's to finish, not the run's"
+TAKEN_OVER = "taken over (wb takeover): the orchestrator's to finish, not the run's"
 SKIP_STOPPED = "stopped mid-run (wb run amend --skip)"
 
 
@@ -1728,7 +1731,8 @@ def _take(run: Run, stage: dict, it: Item) -> None:
                                             f"{len(fixes)} refix(es)")
             elif isinstance(asks, list) and asks and src_item and len(fixes) < int(refix.get("max", 1)):
                 code = store.Task(src_item.task)
-                text = ("A reviewer read your change and asks for these before Claude reviews it:\n"
+                text = ("A review agent read your change and asks for these before the orchestrator agent "
+                        "reviews it:\n"
                         + "\n".join(f"{i + 1}. {a}" for i, a in enumerate(asks))
                         + "\nApply each, and answer each in your summary: done, or declined with why.")
                 was = code.status.get("round") or 0  # the round reviewed: the next review is after it
@@ -2102,7 +2106,7 @@ def tick(run: Run) -> bool:
                 # journalled only once raised: one that came at a checkpoint or a pause was marked
                 # said and never raised after the resume (#1510)
                 if _checkpoint(run, f"{it.task} ({s['id']} {it.key}) is {store.Task(it.task).status.get('phase')}: "
-                                    f"{it.why}; Claude decides it (wb feedback, wb resume or wb discard)", item=True):
+                                    f"{it.why}; the orchestrator decides it (wb feedback, wb resume or wb discard)", item=True):
                     run.log(kind="notice", notice="run_checkpoint", item=it.task)
     if _going(run.status):
         for s in stages(flow):
@@ -2180,7 +2184,7 @@ def _write_status(run: Run, st: dict) -> None:
 def _finish(run: Run) -> bool:
     rep = report_of(run.name)
     store.write_json(run.dir / "result.json", rep)
-    if run.set_status_if(lambda x: x.get("phase") == "running", phase="review", why="its final stage is Claude's",
+    if run.set_status_if(lambda x: x.get("phase") == "running", phase="review", why="its final stage is the orchestrator's",
                          pid=None):
         n = open_changes(rep["code"])
         tried = len({c["item"] for c in rep["code"] if c.get("tries") and c["phase"] not in store.CLOSED})
@@ -2380,7 +2384,7 @@ def report_lines(rep: dict, stage: str | None = None) -> list[str]:
                 out.append(f"  {stage}:{it.key}: {js(it.output)}")
     if rep["code"]:
         solo = [c for c in rep["code"] if not c.get("tries")]
-        out.append("code (Claude's to review, accept or discard):"
+        out.append("code (to review, accept or discard):"
                    + "".join(f"{',' if i else ''} {c['task']} {c['phase']}" for i, c in enumerate(solo)))
         for item in dict.fromkeys(c["item"] for c in rep["code"] if c.get("tries")):
             g = [c for c in rep["code"] if c.get("item") == item]
@@ -2643,7 +2647,7 @@ def _import_bundle(a) -> None:
     verdict = scan.verdict(findings)
     if a.install:
         if not Path(a.file).expanduser().is_dir():
-            _die("--install takes the directory wb flow import printed, once Claude has read it")
+            _die("--install takes the directory wb flow import printed, once the orchestrator has read it")
         try:
             put = install_bundle(root, a.force)
         except (RuntimeError, OSError, ValueError) as e:
@@ -2984,7 +2988,14 @@ def _ack_run(run: Run) -> None:
 
 def claude_why(stage: dict) -> str:
     """The status `why` of the checkpoint tick raises at a `claude` stage (awaiting_feed reads it)."""
-    return f"stage {stage['id']} is Claude's"
+    return f"stage {stage['id']} is the orchestrator's"
+
+
+def claude_whys(stage: dict) -> tuple[str, ...]:
+    """claude_why's text and its old one, "stage X is Claude's" until 2026-12-03 (the owner,
+    2026-12-02: "a workbench orchestrator may technically be anything"): a run raised before the
+    reword still reads as raised."""
+    return claude_why(stage), f"stage {stage['id']} is Claude's"
 
 
 def awaiting_feed(run: Run) -> dict | None:
@@ -3001,7 +3012,7 @@ def awaiting_feed(run: Run) -> dict | None:
     # named `wb run resume` for the merge and a resume there went through, #1546's wedge (CI,
     # 2026-12-02: check run 46973753648, suite (6), test_runs' claude checkpoint test)
     if cur.get("phase") == "checkpoint" and not cur.get("cause"):
-        raised |= {s["id"] for s in stages(run.flow) if s.get("claude") and cur.get("why") == claude_why(s)}
+        raised |= {s["id"] for s in stages(run.flow) if s.get("claude") and cur.get("why") in claude_whys(s)}
     return next((s for s in stages(run.flow) if s.get("claude") and complete.get(s.get("from"))
                  and st.get(s["id"]) is None and s["id"] in raised), None)
 
@@ -3012,7 +3023,7 @@ def cmd_resume(a) -> None:
     # at a claude stage only its feed goes on: a resume set the run running, acked the checkpoint
     # tick raises once, and left it with nothing due, every later scheduled fire skipped (#1546)
     if not _ended(run) and (s := awaiting_feed(run)):
-        _die(f"run {run.name} waits for Claude's merge at stage {s['id']}: wb run report {run.name} --stage "
+        _die(f"run {run.name} waits for the orchestrator's merge at stage {s['id']}: wb run report {run.name} --stage "
              f"{s['from']}, then wb run feed {run.name} {s['id']} --file <list.json> (a resume can't go on)")
     phase = run.status.get("phase")
     if phase == "running" and driver_alive(run):
@@ -3047,7 +3058,7 @@ def cmd_stop(a) -> None:
     # the web app's Stop (settings.py's run row): the user's, so the run's session hears of it as a
     # notice (Claude's own stop is news to no one); a run-* row is no settings change (#1278's S12)
     web = os.environ.get("WB_ACTOR") == "web" and store.caller_kind() == "terminal"
-    stopped = stop(run, WEB_STOP if web else "stopped by Claude (wb run stop)")
+    stopped = stop(run, WEB_STOP if web else "stopped (wb run stop)")
     if stopped is None:
         _die(f"run {run.name} is {run.status.get('phase')}, not running")
     if web:
@@ -3165,7 +3176,7 @@ def cmd_close(a) -> None:
             _wb(["discard", n, "--reason", f"run {run.name} closed"], run)
     if not (run.dir / "result.json").exists():
         store.write_json(run.dir / "result.json", report_of(run.name))
-    run.set_status(phase="closed", why="closed by Claude", pid=None)
+    run.set_status(phase="closed", why="closed (wb run close)", pid=None)
     _ack_run(run)
     print(f"closed {run.name}: its report stays (wb run report {run.name})")
 

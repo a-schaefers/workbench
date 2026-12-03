@@ -1,7 +1,7 @@
 {
   "v": 1,
   "name": "build",
-  "description": "One change: a builder writes it with its test, a reviewer reads the diff and sends up to 2 refixes, then Claude reviews it",
+  "description": "One change: a builder writes it with its test, a reviewer reads the diff and sends up to 2 refixes, then the orchestrator agent reviews it",
   "params": {"request": "string"},
   "stages": [
     {"id": "code", "card": "build", "items": ["the request"],

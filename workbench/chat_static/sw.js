@@ -12,12 +12,13 @@ async function key() {
 }
 const plain = (t) => String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/[`*_#>]/g, '').replace(/\s+/g, ' ').trim();
 const cut = (t, n) => t.length > n ? t.slice(0, n - 1) + '…' : t;
-// The title names the driver (#1319): a reply's own `driver`, else the listener's, else Claude
-// (Claude Code's, and every row before 2.2). OpenCode's user got pushes titled "Claude"
+// The title names the driver (#1319): a reply's own `driver`, else the listener's (Claude Code's
+// before 2.2 named none), else Workbench: with no one listening it said Claude whoever drove (the
+// owner, 2026-12-02). OpenCode's user got pushes titled "Claude"
 const NAMES = { claude: 'Claude', opencode: 'OpenCode' };
 const named = (d) => (d && NAMES[d.tool]) || '';
 const driver = (s) => named(s.listener && s.listener.driver)
-    || (s.listener && s.listener.tool === 'opencode' ? 'OpenCode' : '') || 'Claude';
+    || (s.listener ? (s.listener.tool === 'opencode' ? 'OpenCode' : 'Claude') : 'Workbench');
 async function what() {
     const token = await key();
     // Claude's last word only: the whole state was up to a megabyte (#755)
@@ -46,7 +47,7 @@ self.addEventListener('push', e => {
             n = await what();
         }
         catch {
-            n = { title: 'Claude', body: 'Something new in the chat.' };
+            n = { title: 'Workbench', body: 'Something new in the chat.' };
         }
         await self.registration.showNotification(n.title, {
             body: n.body, icon: '/icon-192.png', badge: '/badge-96.png', tag: 'wb-chat', renotify: true, data: { url: '/#chat' },

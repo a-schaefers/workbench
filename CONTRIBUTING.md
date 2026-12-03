@@ -1,7 +1,7 @@
 # Contributing
 
-For people and the agents working for them. Most fixes come from a user's Claude that hit a bug
-in workbench: it patches it locally first, then, when the fix is good for everybody, offers it
+For people and the agents working for them. Most fixes come from a user's orchestrator agent (in
+Claude Code or OpenCode) that hit a bug in workbench: it patches it locally first, then, when the fix is good for everybody, offers it
 here. Read the whole page before your first change; it is short on purpose.
 
 ## 1. For everybody, or just for you?
@@ -84,7 +84,7 @@ only once committed, through `wb update` (it copies the clone's HEAD into the pl
    `$WB_HOME/upstream/<slug>.md`. It runs the patch's own tests there and writes each command and
    its last line into that file (`Tests run by wb: …`, or `not run` and why), adds a
    `Workbench-Driver:` trailer to the branch's commit (the tool and model that prepared it: Claude
-   Code, OpenCode, an agent or a terminal), and prints the suites to run, the template's sections
+   Code, OpenCode, another orchestrator agent (`other`), an agent or a terminal), and prints the suites to run, the template's sections
    still unfilled, `no Scope trailer` when the commit has none, the one `wb patch send` line and
    gh's state.
 4. **Test it there** (section 4), and fill in every section of the body file (keep wb's lines). Read it as the
@@ -109,7 +109,7 @@ command through; nothing is remembered. While you are away on the web chat it is
 waits for you. Inside Claude Code `wb patch send` itself refuses a send the dialog didn't approve
 (the plugin not loaded, say): then you run it in a terminal of your own. Working in your own clone
 of this repository (its `origin` this repository) isn't gated: that is a developer at work, not a
-user's Claude. Claude Code's own copy of the plugin (under `~/.claude/plugins/`) is no developer's
+user's orchestrator agent. Claude Code's own copy of the plugin (under `~/.claude/plugins/`) is no developer's
 clone, and is gated.
 
 In OpenCode the workbench plugin asks in a form in the session instead: the driver sends with its
@@ -122,12 +122,16 @@ from inside OpenCode without the form's yes. The route, start and Settings chang
 your yes ask in the same form. The form is for those alone: an issue or a comment the driver files
 through gh goes on your yes in words, and while you are away on the web chat the form waits for you.
 
+Another orchestrator agent (neither Claude Code nor OpenCode) has no dialog or form to ask in:
+where a send needs your yes, its `wb patch send` sends nothing, and you run it in a terminal of
+your own.
+
 **gh setup.** `wb patch send` sends through [gh](https://cli.github.com), GitHub's CLI. `wb
 doctor`, `wb patch upstream` and a refused send say its state and the next step: the install
 line for your system (GitHub's own instructions), then `gh auth login --hostname github.com
 --git-protocol ssh` (or `https`, then `gh auth setup-git`, which edits your global git config).
 A change to `.github/workflows/` over https needs `gh auth refresh -h github.com -s workflow`.
-Claude never handles your token: you run the login yourself (`! gh auth login …` in Claude
+Your orchestrator agent never handles your token: you run the login yourself (`! gh auth login …` in Claude
 Code; in OpenCode, its terminal pane, ctrl+x t, or a terminal of your own, as OpenCode's `!` runs a
 command with no terminal to ask on). The GitHub plugin for Claude Code (or a GitHub MCP server in
 OpenCode) is optional and not needed for any of this.
@@ -159,7 +163,9 @@ the code around your change.
   ARCHITECTURE.md and fix every hit; reread the ARCHITECTURE.md section describing the behaviour
   you changed. A new command or flag goes in *Every `wb` command*, a key or file in *Files and
   formats*, a module in CLAUDE.md's *Layout*, an environment variable in its *State and config*,
-  anything Claude does differently in `skill/workbench/SKILL.md`. README.md stays simple.
+  anything the orchestrator agent does differently in `skill/workbench/SKILL.md` (a Claude Code
+  word or tool there needs its OpenCode line in `opencode-plugin/skill.ts`, whose test names a
+  stale one). README.md stays simple.
   `tests/test_docs.py` catches a missing command, flag, module or variable, not a stale sentence.
 - **Tests**: `python3 -m unittest` (the whole suite, about 20 minutes; one class:
   `python3 -m unittest tests.test_workbench.Update`); for `mod/`: `claude plugin validate mod

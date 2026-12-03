@@ -1,7 +1,7 @@
 {
   "v": 1,
   "name": "fix",
-  "description": "A fixer per finding, each with its regression test, a reviewer per fix with up to 2 refixes, then Claude reviews each",
+  "description": "A fixer per finding, each with its regression test, a reviewer per fix with up to 2 refixes, then the orchestrator agent reviews each",
   "params": {"findings": "list"},
   "stages": [
     {"id": "code", "card": "fix", "items": "{params.findings}",

@@ -1,7 +1,7 @@
 {
   "v": 1,
   "name": "audit",
-  "description": "Finders read each area for one focus, a skeptic verifies each finding against the code, only the confirmed reach Claude",
+  "description": "Finders read each area for one focus, a skeptic verifies each finding against the code, only the confirmed reach the orchestrator agent",
   "params": {"areas": "list", "focus": "string"},
   "stages": [
     {"id": "find", "card": "find", "items": "{params.areas}",

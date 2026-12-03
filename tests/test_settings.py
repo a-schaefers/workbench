@@ -57,6 +57,11 @@ class Rows(tw.Base):
             "trivial": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}))
         settings.drop()
         self.addCleanup(settings.drop)
+        # the page's driver with none listening is the one host installed (settings._driver_key):
+        # never this machine's own Claude Code mod
+        patch = mock.patch.object(settings.cli, "mod_listed", return_value=False)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def fake_wb(self) -> Path:
         """A wb that records each write's argv (one JSON line) and passes the two reads to the real
@@ -310,7 +315,7 @@ class Settings(Rows):
         with mock.patch.object(settings, "_read_json", lambda argv: ({**r, "providers": {}}, "") if argv == ["route", "--json"] else real(argv)):
             by = {x["key"]: x for x in settings.rows(fresh=True)}
         self.assertEqual((by["gpu-only"]["kind"], by["gpu-only"]["group"], by["gpu-only"]["text"]),
-                         ("note", "shared", "Every role runs on your GPU. To add an API model: /connect in OpenCode, or ask Claude."))
+                         ("note", "shared", "Every role runs on your GPU. To add an API model: /connect in OpenCode, or ask Claude or OpenCode."))
         self.assertEqual([k for k in ("agents", "busy", "cap", "driver") if by[k].get("hidden")], ["agents", "busy", "cap", "driver"])
         for name in routes.ROLES:
             self.assertTrue(by[f"role-{name}"]["fixed"], name)
@@ -334,7 +339,7 @@ class Settings(Rows):
         self.assertEqual(by["role-significant"]["says"],
                          "Complex coding runs on the GPU, which has no model yet: its tasks can't start.")
         self.assertEqual((by["gpu-none"]["text"], by["gpu-none"]["ask"]),
-                         ("No GPU model yet: pick an API model for a role above (its More), or ask Claude to set up a "
+                         ("No GPU model yet: pick an API model for a role above (its More), or ask Claude or OpenCode to set up a "
                           "local one.", "Help me set up a local model"))
         self.assertNotIn("gpu-significant", by)
         self.assertEqual({x["key"]: x for x in settings.rows(fresh=True)}["role-significant"]["says"],
@@ -362,7 +367,7 @@ class Settings(Rows):
         self.assertTrue(got["said"].startswith("wb: not in OpenCode's catalog: wb models"))   # the driver's, whole
         self.assertEqual(settings.page_line("role-trivial", "trivial: API (Agents is GPU, so this applies once Agents is "
                                                             "Both (wb route all both))", ok=True), "Set Agents to Both for this to apply.")
-        self.assertEqual(settings.page_line("coding", "Claude coding: Ask me first.", ok=True), "")
+        self.assertEqual(settings.page_line("coding", "Orchestrator coding: Ask me first.", ok=True), "")
         for key, said in (("gpu-trivial", "wb: x isn't a model trivial can use (wb models)"),
                           ("probe", "wb: probe: run `wb experiment probe` again")):
             line = settings.page_line(key, said)
@@ -405,10 +410,10 @@ class Settings(Rows):
         by = {r["key"]: r for r in rows}
         self.assertTrue(by["setup-instructions"]["text"].startswith("Instructions: the handbook "))
         self.assertIn("team 0.", by["setup-skills"]["text"])
-        self.assertIn("and what Claude hands a task from the skill library (0)", by["setup-skills"]["text"])
+        self.assertIn("and what Claude or OpenCode hands a task from the skill library (0)", by["setup-skills"]["text"])
         # short, and saying the driver itself still has them (the UX panel's spec, 2026-12-02: Studio lists them)
         self.assertRegex(by["setup-kept"]["text"],
-                         r"^Kept from agents: 1 skill\. (Claude|OpenCode) itself can still use them: see Studio\.$")
+                         r"^Kept from agents: 1 skill\. (Claude|OpenCode|Claude or OpenCode) itself can still use them: see Studio\.$")
         # the driver Studio names, never only the installed plugin's (the PR B review, 2026-12-02)
         from workbench import chat
         for listening, who in (("claude-code", "Claude"), ("opencode", "OpenCode")):
@@ -423,7 +428,7 @@ class Settings(Rows):
         (home / ".config" / "opencode" / "skills" / "team" / "SKILL.md").unlink()
         settings.drop()
         by = {r["key"]: r for r in settings.rows() if r["group"] == "setup"}
-        self.assertEqual(by["setup-skills"]["text"], "Skills: what Claude hands a task from the skill library (0).")
+        self.assertEqual(by["setup-skills"]["text"], "Skills: what Claude or OpenCode hands a task from the skill library (0).")
 
     def test_the_driver_row_reads_claude_code_fixed_without_the_opencode_plugin_and_takes_any_id_with_it(self):
         # #1316: the OpenCode path's standing driver (routes.json `driver`, wb route driver),
@@ -794,7 +799,7 @@ class ClaudeSets(Rows):
                 if rest:
                     self.assertIn(f"      or any of the {len(rest)} other API models' exact provider/model id "
                                   "(wb models lists them)", lines)
-        self.assertIn("  coding: Claude coding: decide", lines)
+        self.assertIn("  coding: Orchestrator coding: decide", lines)
         self.assertIn("  cap: API day cap: $5. API tasks stop for the day at $5 of spend. Takes a number, or off.", lines)
         self.assertEqual(lines[-1], "wb settings set <key> <value> changes one, on the user's clear ask and yes")
         self.assertEqual(json.loads(tw.run_wb("settings", "--json")), rows)
@@ -819,10 +824,11 @@ class ClaudeSets(Rows):
         with self.claude():
             out = tw.run_wb("settings", "set", "coding", "ask")
         self.assertEqual(cli.coding_mode(), "ask")
-        self.assertEqual(out, "Claude coding: Ask me first. " + cli.CODING["ask"][1] + "\n")
+        # its driver by name (under Claude Code's Bash: Claude), never Claude by default (2026-12-02)
+        self.assertEqual(out, "Orchestrator coding: Ask me first. Claude asks you in a dialog before it edits code in a task.\n")
         [row] = self.changes()
         self.assertEqual({k: row[k] for k in ("key", "label", "from", "to", "said", "by")},
-                         {"key": "coding", "label": "Claude coding", "from": "decide", "to": "ask",
+                         {"key": "coding", "label": "Orchestrator coding", "from": "decide", "to": "ask",
                           "said": out.strip(), "by": "claude"})
         self.assertNotIn("help", row)
 
@@ -948,7 +954,7 @@ class OneWriter(Rows):
         self.assertEqual(cli.coding_mode(), "ask")
         [row] = self.changes()
         self.assertEqual({k: row[k] for k in ("key", "label", "from", "to", "said", "by")},
-                         {"key": "coding", "label": "Claude coding", "from": "decide", "to": "ask",
+                         {"key": "coding", "label": "Orchestrator coding", "from": "decide", "to": "ask",
                           "said": out.strip(), "by": "terminal"})
         self.assertEqual(chat.settings_rev()["key"], "coding")  # an open page redraws
         tw.run_wb("coding", "ask")
@@ -1130,10 +1136,14 @@ class StudioRows(Rows):
                 self.assertEqual((by[settings.STUDIO_FOUND]["label"], by[settings.STUDIO_ASKS]["who"]),
                                  (f"What {who} can use", who))
                 self.assertTrue(by[settings.STUDIO_ASKS]["asks"]["head"].startswith(who + " "))
-        # no driver known (nothing listening, none in the thread): the install's guess, the page's too
-        for plugin, who in ((True, "OpenCode"), (False, "Claude")):
+        # no driver known (nothing listening, none in the thread): the one host installed, else
+        # both named, never Claude by default (the owner, 2026-12-02: "opencode is first class"),
+        # the page's too
+        for plugin, mod, who in ((True, False, "OpenCode"), (False, True, "Claude"),
+                                 (False, False, "Claude or OpenCode"), (True, True, "Claude or OpenCode")):
             state = {"driver": "any", "who": "Claude or OpenCode", "state": "off"}
-            with self.subTest(plugin=plugin), mock.patch.object(settings, "_opencode_path", return_value=plugin), \
+            with self.subTest(plugin=plugin, mod=mod), mock.patch.object(settings, "_opencode_path", return_value=plugin), \
+                    mock.patch.object(settings.cli, "mod_listed", return_value=mod), \
                     mock.patch.object(chat, "driver_state", return_value=state):
                 self.assertEqual(self.by()[settings.STUDIO_ASKS]["who"], who)
         # ...unless a driver looked: its name heads what it wrote, whatever is installed (the

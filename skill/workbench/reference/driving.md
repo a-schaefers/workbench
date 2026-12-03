@@ -55,7 +55,7 @@ agent's question, the model check) uses the browsing tools this session gives yo
 user prefers where they have said (`~/.claude/CLAUDE.md`, `wb notes`, the repo's CLAUDE.md);
 workbench brings none. A browsing preference the user tells you holds in every project, workbench
 or not: offer to add it to `~/.claude/CLAUDE.md`, which every session reads (`wb notes` reach only
-workbench mode, your memory only this project). Read the
+workbench mode, a host's memory only one project). Read the
 installed source before the web, and a JSON API before a page (Hugging Face's `/api/models`,
 GitHub's releases API): they rarely block a plain fetch. A 403, a CAPTCHA, a login wall or a page
 empty without JavaScript means not checked: try another primary source, then say what you
@@ -64,7 +64,7 @@ session has no browser tool, say so in that report: a browser tool (Claude in Ch
 app's browser, a browser MCP server) would reach it, and which is the user's choice. Put what the agent needs in the spec
 (the signature, the few lines of docs), not a URL: its web tools are denied. A browser check of
 its own work is a test: name one (Playwright, or the project's) that prints the console's and the
-page's errors as text, and make it `--test` or part of it; screenshots are for you. A bare browser
+page's errors as text, and make it `--test` or part of it; screenshots are for you, when you see images (`wb studio` says). A bare browser
 (`chromium`, `google-chrome`, a global `lighthouse`) asks first, as `curl` does, since it fetches
 any URL: allow it for the task, `--always` when the user wants it for every task.
 
@@ -172,7 +172,7 @@ run it as a backlog. Each task still gets the same review it would by day.
 - Review each wake as usual: accept, feedback, or discard. Accept without `--merge`: nothing
   reaches the user's branches unattended. Leave a hard call for the morning (`wb note`) rather
   than guessing.
-- The user stays away while a task of this session's is open, a backlog's or not. No dialog is
+- The user stays away while a task of this session's is open, a backlog's or not. No prompt is
   answered in the web chat: one still waits in the terminal, and the chat shows at once the line
   that you wait there; a question (AskUserQuestion) or a plan (ExitPlanMode) is refused instead,
   so ask in the chat (`wb chat reply`) and end your turn (*The web chat*).

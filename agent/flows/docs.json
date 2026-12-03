@@ -1,7 +1,7 @@
 {
   "v": 1,
   "name": "docs",
-  "description": "A docs sweep: a finder per doc file checks what it says against the code, a skeptic verifies each finding, only the confirmed reach Claude",
+  "description": "A docs sweep: a finder per doc file checks what it says against the code, a skeptic verifies each finding, only the confirmed reach the orchestrator agent",
   "params": {
     "docs": {
       "type": "files",

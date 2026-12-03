@@ -59,7 +59,7 @@
          an hour; the fresh session carrying on plays the rest (#1188), or with FAKE_SELF_KEEP only
          reads, the check left broken. FAKE_SELF_STALL: the self-review's first run breaks it,
          says a few words and is silent for an hour; the run after a nudge or a note (its prompt
-         the NUDGE or a steer's, "Claude, your reviewer") plays the rest (#1207).
+         the NUDGE or a steer's, "your reviewer") plays the rest (#1207).
          FAKE_SELF_API (ratelimit or down): the self-review's run plays that API scenario, its
          tree the green one. FAKE_SELF_REFILL: every session of the self-review breaks answer.txt
          or restores it, by turns, and fills 76% of a 32K window: the sixth, past HANDOVER_MAX,
@@ -757,9 +757,10 @@ if scenario == "ok" and args and args[0] == "run" and ("(workbench report protoc
     scenario = "report"  # #1278: a report task's round; its repair round continues it
 if scenario == "slow":
     scenario = "ok" if "--session" in args else "hang"
-if scenario == "selfreads" and "Before Claude reviews this" not in (args[-1] if args else "") \
+if scenario == "selfreads" and "Before your reviewer sees this" not in (args[-1] if args else "") \
         and not (os.environ.get("FAKE_SELF_STALL")  # #1207: the nudge's or the note's round
-                 and re.search(r"Claude, your reviewer|Stop planning", args[-1] if args else "")):
+                 and re.search(r"Your reviewer interrupted|A note from your reviewer|Stop planning",
+                           args[-1] if args else "")):
     scenario = "ok"  # #1168: round 1 is ok's
 if scenario == "selfreads" and os.environ.get("FAKE_SELF_API") in ("ratelimit", "down"):
     scenario = os.environ["FAKE_SELF_API"]  # #1261: the self-review's run ends on its provider's error
@@ -1193,7 +1194,7 @@ elif scenario == "selfreads" and os.environ.get("FAKE_SELF_FILL") \
                                                       "cache": {"read": 16100}})  # 76%, as fill's
     time.sleep(3600)
 elif scenario == "selfreads" and os.environ.get("FAKE_SELF_STALL") \
-        and "Before Claude reviews this" in args[-1]:  # #1207: it thinks mid-check
+        and "Before your reviewer sees this" in args[-1]:  # #1207: it thinks mid-check
     with open("answer.txt", "w") as fh:
         fh.write("41\n")
     tool("write", {"filePath": os.path.abspath("answer.txt"), "content": "41"})

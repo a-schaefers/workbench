@@ -22,12 +22,13 @@ interface Latest {
   listener?: { tool?: string; driver?: { tool: string } } | null
 }
 
-// The title names the driver (#1319): a reply's own `driver`, else the listener's, else Claude
-// (Claude Code's, and every row before 2.2). OpenCode's user got pushes titled "Claude"
+// The title names the driver (#1319): a reply's own `driver`, else the listener's (Claude Code's
+// before 2.2 named none), else Workbench: with no one listening it said Claude whoever drove (the
+// owner, 2026-12-02). OpenCode's user got pushes titled "Claude"
 const NAMES: Record<string, string> = { claude: 'Claude', opencode: 'OpenCode' }
 const named = (d?: { tool: string } | null) => (d && NAMES[d.tool]) || ''
 const driver = (s: Latest) => named(s.listener && s.listener.driver)
-  || (s.listener && s.listener.tool === 'opencode' ? 'OpenCode' : '') || 'Claude'
+  || (s.listener ? (s.listener.tool === 'opencode' ? 'OpenCode' : 'Claude') : 'Workbench')
 
 async function what(): Promise<{ title: string; body: string }> {
   const token = await key()
@@ -50,7 +51,7 @@ async function what(): Promise<{ title: string; body: string }> {
 self.addEventListener('push', e => {
   e.waitUntil((async () => {
     let n: { title: string; body: string }
-    try { n = await what() } catch { n = { title: 'Claude', body: 'Something new in the chat.' } }
+    try { n = await what() } catch { n = { title: 'Workbench', body: 'Something new in the chat.' } }
     await self.registration.showNotification(n.title, {
       body: n.body, icon: '/icon-192.png', badge: '/badge-96.png', tag: 'wb-chat', renotify: true, data: { url: '/#chat' },
     } as NotificationOptions)  // renotify: lib.dom's options lack it, the browsers that take it read it

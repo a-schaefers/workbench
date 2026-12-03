@@ -1,7 +1,7 @@
 """wb: hand a coding task to a local model, review it, accept or discard it.
 
-Every command prints a short, plain report: it is read by Claude, whose tokens are the scarce
-resource, and by a person at a terminal.
+Every command prints a short, plain report: it is read by the orchestrator agent, whose tokens
+are the scarce resource, and by a person at a terminal.
 """
 import argparse
 import contextlib
@@ -51,7 +51,7 @@ PROTOCOL = """
 ---
 How to work (workbench protocol):
 - You are in a git worktree on branch {branch}. Git is read-only for you; leave the changes
-  uncommitted. Claude commits, pushes and deploys.
+  uncommitted. Your reviewer commits, pushes and deploys.
 {test_line}{experiment_protocol}- This step's full text, this message as it was sent, is saved in `{spec}`. If your
   session is compacted and only a summary of the task is left, read that file again before
   you go on; don't ask for it.
@@ -72,7 +72,7 @@ WRITING_PROTOCOL = """
 ---
 How to work (workbench protocol):
 - You are in a git worktree on branch {branch}. Git is read-only for you; leave the changes
-  uncommitted. Claude commits, pushes and deploys.
+  uncommitted. Your reviewer commits, pushes and deploys.
 {test_line}{experiment_protocol}- This step's full text, this message as it was sent, is saved in `{spec}`. If your
   session is compacted and only a summary of the task is left, read that file again before
   you go on; don't ask for it.
@@ -82,7 +82,8 @@ question(s) for this task). Otherwise make reasonable choices and say what you a
   config or dependency changes.
 - Facts come from the brief, the repository and the sources it names. Never invent a number,
   quote, name, command or link: write [TK: what is missing] and list it in your summary.
-- Don't reflow, rewrap or reformat text you aren't changing: Claude reviews the diff line by line.
+- Don't reflow, rewrap or reformat text you aren't changing: your reviewer reads the diff line by
+  line.
 - Finish with a short summary: the files you changed, every [TK] gap, the check's result if there
   is one, and any assumptions. If you hit something the next agent would trip on too, add a line
   `Lesson: <the rule, and why>` to it.
@@ -141,7 +142,7 @@ def test_line(test: str | None) -> str:
     passed (2026-11-18, #127), and the runner runs the command after each round anyway."""
     return (f"- The acceptance command is `{test}`. Run it before you finish and make it pass. "
             "Never weaken, skip or delete tests to get there. Don't run the whole suite unless the "
-            "spec asks: it can outlast your round, and Claude runs it at review.\n") if test else ""
+            "spec asks: it can outlast your round, and your reviewer runs it at review.\n") if test else ""
 
 
 
@@ -179,13 +180,34 @@ def need(name: str) -> store.Task:
     return t
 
 
-# When Claude may write code for a delegated task (#92): the user's choice, `wb coding`. The local
-# agent gets the first shot in all three; Claude can always review and advise. Without a saved
-# choice it is "decide", which is how Claude worked before there was a choice.
-CODING = {"only": ("Only when I say", "You tell Claude when to write code."),
-          "ask": ("Ask me first", "Claude asks you in a dialog before it edits code in a task."),
-          "decide": ("Let Claude decide",
-                     "Claude uses its judgment to guide the agent or make a fix itself.")}
+# When the driver may write code for a delegated task (#92): the user's choice, `wb coding`. The
+# local agent gets the first shot in all three; the driver can always review and advise. Without a
+# saved choice it is "decide", which is how Claude worked before there was a choice. `{who}` is
+# the driver's name (coding_said): every line said Claude to an OpenCode user too (the owner,
+# 2026-12-02: "we assume its claude a lot ... opencode is first class").
+CODING_LABEL = "Orchestrator coding"
+CODING = {"only": ("Only when I say", "You tell {who} when to write code."),
+          "ask": ("Ask me first", "{Who} asks you in a dialog before it edits code in a task."),
+          "decide": ("Let {who} decide",
+                     "{Who} uses its judgment to guide the agent or make a fix itself.")}
+
+
+def _driver_name(other: str = "your orchestrator") -> str:
+    """The calling driver's name for a line it or the user reads (story.who): Claude, OpenCode,
+    else ``other`` (a terminal, or a driver wb can't name: the orchestrator may be anything, the
+    owner, 2026-12-02)."""
+    return story.who(store.caller_kind(), other)
+
+
+def _actor() -> str:
+    """Who a task's event or status says acted, from the calling driver: Claude, OpenCode, else
+    "the reviewer" (whoever reviews: a terminal's user, another driver). Each said Claude."""
+    return _driver_name("the reviewer")
+
+
+def coding_said(mode: str, who: str | None = None) -> tuple[str, str]:
+    """CODING[``mode``]'s label and sentence with ``who`` (default: the caller's, _driver_name) filled in."""
+    return tuple(story.fill(t, {"who": who or _driver_name()}) for t in CODING[mode])
 
 
 def coding_mode() -> str:
@@ -202,7 +224,7 @@ def _allow(task: store.Task, edit: str, said: str, when: str | None = None) -> N
                                  **({"when": when} if when else {})}]
     store.write_json(task.dir / "coding.json", {"allowed": rows})
     task.event({"ts": store.now(), "round": task.status.get("round"), "kind": "coding",
-                "text": f"the user allowed Claude: {edit}" + (f", if {when}" if when else "")})
+                "text": f"the user allowed {_actor()}: {edit}" + (f", if {when}" if when else "")})
 
 
 def coding_allowed(task: store.Task) -> dict | None:
@@ -1877,8 +1899,11 @@ def _start_refusals(a, dry: bool = False, generator: bool = False) -> tuple[Path
         return repo, spec_text, None, card, report
     if not shutil.which(exe := runner.opencode_bin()[0]):  # else the runner emptied the GPU, then
         # the round died as "opencode exited 1" (the 2026-11-16 audit)
+        # the host by name where the caller is one (it was "Claude Code" to any caller until
+        # 2026-12-03, the owner, 2026-12-02: "a workbench orchestrator may technically be anything")
+        host = story.DRIVERS[d]["app"] if (d := story.driver_of(store.caller_kind())) != "any" else "your orchestrator"
         die(f"{exe} isn't on PATH: install OpenCode 2.x ({runner.OPENCODE_GET}), or put it on the "
-            "PATH Claude Code runs wb with; wb doctor checks the setup")
+            f"PATH {host} runs wb with; wb doctor checks the setup")
     # before anything is written: 1.x has no `run --standalone --auto` nor the layer's config
     # shape, so every round died as "opencode exited 1" after the GPU was emptied (#654)
     if (have := runner.opencode_version()) and have < (2, 0):
@@ -2668,7 +2693,7 @@ def cmd_rewind(a):
     task.set_status(reviewed={"step": steps, "tree": want["tree"]},
                     rewound_to=int(a.round) if a.round.isdigit() else a.round, context="fresh")
     task.event({"ts": store.now(), "round": now_round, "kind": "rewound",
-                "text": f"Claude rewound the files to round {a.round}'s"})
+                "text": f"{_actor()} rewound the files to round {a.round}'s"})
     _ack_all(task)
     print(f"rewound {a.name} to round {a.round}'s files (step {steps}); undone:\n{undone}")
     tests = _tests_on(task, a.round) if task.spec.get("test_cmd") else None
@@ -3671,7 +3696,7 @@ def _park_waiting(a, ts=None) -> str:
             t.set_status(parked=ts or store.now())
             _ack_all(t, upto=store.now())  # its news too, still true: the mod would wake for it
             parked.append(t.name)
-    return f"parked as they stand (waiting on Claude): {', '.join(parked)}" if parked else ""
+    return f"parked as they stand (waiting on review): {', '.join(parked)}" if parked else ""
 
 
 @one_at_a_time
@@ -3717,19 +3742,23 @@ def cmd_stop(a):
     _say(aside)
 
 
-ALL_SESSIONS = ("every Claude Code session's tasks (from Claude Code's Bash, the default is the "
-                "calling session's: _caller)")
+ALL_SESSIONS = ("every session's tasks (from a driver's shell, the default is the calling "
+                "session's: _caller)")
+# --session's help: Claude Code's id or OpenCode's, as _caller reads it (it said Claude Code's only)
+SESSION_HELP = "only the tasks of driver session ID (Claude Code's or OpenCode's; repeatable)"
 
 
-# What `wb update --stop` leaves in status `last` (#694): resumed like a restart's
-UPDATE_STOP = "stopped for a workbench update (wb update --stop), not by Claude"
+# What `wb update --stop` leaves in status `last` (#694): resumed like a restart's. Before
+# 2026-12-03 it ended ", not by Claude", whoever drove: a task stopped then still reads as one
+UPDATE_STOP = "stopped for a workbench update (wb update --stop)"
+UPDATE_STOPS = (UPDATE_STOP, UPDATE_STOP + ", not by Claude")
 # ... and `wb stop --all`'s (the mod's /workbench-quit), which wb resume --all leaves alone
 BAIL_OUT = "bail out: stopped"
 # Their status `infra` (stopped_outside)
 UPDATE, BAILED = "update", "stopped"
 # What `wb resume --all` continues: tasks interrupted from outside, not those stopped for a
 # reason of their own (a guard, a crash, a failed load), which want Claude's look first (#544)
-INTERRUPTED = (RESTARTED, RUNNER_DIED, runner.SIGNAL_STOP, UPDATE_STOP)
+INTERRUPTED = (RESTARTED, RUNNER_DIED, *runner.SIGNAL_STOPS, *UPDATE_STOPS)
 
 
 def _interrupted(last) -> bool:
@@ -3754,7 +3783,7 @@ def stopped_outside(st: dict) -> str | None:
         return st["infra"]
     if st.get("phase") != "stuck":
         return None
-    return {runner.SIGNAL_STOP: runner.SIGNAL_INFRA, UPDATE_STOP: UPDATE,
+    return {**dict.fromkeys(runner.SIGNAL_STOPS, runner.SIGNAL_INFRA), **dict.fromkeys(UPDATE_STOPS, UPDATE),
             BAIL_OUT: BAILED}.get(st.get("last"))
 
 
@@ -3836,7 +3865,7 @@ def _resume(task: store.Task) -> None:
         handled = store.now()
         task.set_status(phase="queued", last="resumed by the reviewer", round_for="resume")
         task.event({"ts": store.now(), "round": st.get("round", 1), "kind": "resumed",
-                    "text": "Claude resumed the task: its engine makes the candidates again"})
+                    "text": f"{_actor()} resumed the task: its engine makes the candidates again"})
         spawn_runner(task)
         _ack_all(task, upto=handled)
         print(f"resumed {name}: its engine makes the candidates again")
@@ -3858,13 +3887,13 @@ def _resume(task: store.Task) -> None:
         fresh=None if first else True)
     if _first_round(st):
         # it never ran a round (queued behind the GPU, its model or the base check): round 1
-        # again, its prompt as wb start wrote it, not "Claude stopped your last session…"
+        # again, its prompt as wb start wrote it, not "Your reviewer stopped your last session…"
         handled = store.now()
         gpu = _gpu_note(task)
         task.set_status(phase="queued", last="resumed by the reviewer", round_for="resume",
                         self_review_tree=runner.carried_tree(task))  # as below (#1228)
         task.event({"ts": store.now(), "round": 1, "kind": "resumed",
-                    "text": "Claude resumed the task: it starts its first round again"})
+                    "text": f"{_actor()} resumed the task: it starts its first round again"})
         spawn_runner(task)
         _ack_all(task, upto=handled)
         print(f"resumed {name}: its first round, which it never ran")
@@ -3884,7 +3913,7 @@ def _resume(task: store.Task) -> None:
                     round_for="resume", self_review_tree=runner.carried_tree(task),
                     **runner.step_noted(notes))  # a smaller step's note carried on (#1300)
     task.event({"ts": store.now(), "round": n + 1, "kind": "resumed",
-                "text": "Claude resumed the task in a fresh session"})
+                "text": f"{_actor()} resumed the task in a fresh session"})
     _credit_turn(task)
     spawn_runner(task)
     _ack_all(task, upto=handled)  # the stuck or failed notice is handled: wb wait must not hand it out again
@@ -4022,7 +4051,7 @@ def cmd_allow(a):
     context.commands_conf()  # refused unless it parses, before any grant: rewriting it would lose it
     said = ", ".join([f"`{p}`" for p in pats] + [f"the directory {d}" for d in dirs]
                      + [f"TCP port {p}" for p in ports])
-    text = (f"Claude allowed {said}" + (" from now on" if a.always else " for this task")
+    text = (f"Your reviewer allowed {said}" + (" from now on" if a.always else " for this task")
             + ". Run it again now and carry on." + (f" {a.text.strip()}" if a.text else ""))
     # the answer as written, before any grant (#605): a guess at the words around --text let
     # many patterns past it, the grants were saved and write_answer's refusal was a traceback
@@ -4124,17 +4153,17 @@ def cmd_note(a):
 
 
 def _coding_gate(task: store.Task, user: bool) -> None:
-    """Claude coding (#92): taking a task over is writing its code, so outside "Let Claude decide"
+    """Orchestrator coding (#92): taking a task over is writing its code, so outside "decide"
     it needs the user: their yes recorded for this task (wb coding allow), or their own command
     (the hand-back, which passes --user)."""
     mode = coding_mode()
     if mode == "decide" or user or coding_allowed(task):
         return
     if mode == "ask":
-        die(f"Claude coding is {CODING['ask'][0]}: ask the user; on their yes, wb coding allow "
+        die(f"{CODING_LABEL} is {CODING['ask'][0]}: ask the user; on their yes, wb coding allow "
             f"{task.name}, then take it over. Unanswered, the work stays with the agent", 3)
-    die(f"Claude coding is {CODING['only'][0]}: report the blocker to the user and keep the work "
-        f"with the agent (wb feedback, a smaller step); they say when Claude writes code "
+    die(f"{CODING_LABEL} is {CODING['only'][0]}: report the blocker to the user and keep the work "
+        f"with the agent (wb feedback, a smaller step); they say when you write code "
         f"(then wb coding allow {task.name} --edit \"…\" --said \"<their words>\")", 3)
 
 
@@ -5330,11 +5359,11 @@ def cmd_driver(a):
 
 
 def cmd_coding(a):
-    """Show or set when Claude may write code for a delegated task, or record the user's yes
+    """Show or set when the driver may write code for a delegated task, or record the user's yes
     for one task (#92)."""
     if a.what == "used":
         if not a.task or not a.did:
-            die("wb coding used <task> --did \"<what Claude changed>\"")
+            die("wb coding used <task> --did \"<what you changed>\"")
         task = need(a.task)
         rows = _allowances(task)
         i = next((i for i, x in enumerate(rows) if not x.get("used")), None)
@@ -5343,7 +5372,7 @@ def cmd_coding(a):
         rows[i] = {**rows[i], "used": store.now(), "did": a.did}
         store.write_json(task.dir / "coding.json", {"allowed": rows})
         task.event({"ts": store.now(), "round": task.status.get("round"), "kind": "coding",
-                    "text": f"Claude used the user's allowance: {a.did}"})
+                    "text": f"{_actor()} used the user's allowance: {a.did}"})
         print(f"{a.task}: recorded. Hand the testing back to the agent: wb feedback {a.task} "
               "--message <file> (what you changed, and what it checks next)")
         return
@@ -5357,15 +5386,15 @@ def cmd_coding(a):
             die(f"{a.task} is {task.status.get('phase')}")
         a.edit = a.edit or "its code"
         _allow(task, a.edit, a.said or "", a.when)
-        print(f"{a.task}: Claude may make this edit " + (f"once, if {a.when}" if a.when else
+        print(f"{a.task}: {_actor()} may make this edit " + (f"once, if {a.when}" if a.when else
               "until it hands the task back") + f": {a.edit}")
         return
     if a.task or a.edit or a.said or a.when or a.did:
         die("a task, --edit, --said and --when go with wb coding allow; --did with wb coding used")
     if a.what:
         store.write_json(store.home() / "coding.json", {"mode": a.what, "ts": store.now()})
-    label, why = CODING[coding_mode()]
-    print(f"Claude coding: {label}. {why}")
+    label, why = coding_said(coding_mode())
+    print(f"{CODING_LABEL}: {label}. {why}")
     for t in store.all_tasks():
         if t.status.get("phase") not in store.CLOSED and (x := coding_allowed(t)):
             print(f"  {t.name}: " + (f"allowed once, if {x['when']}: " if x.get("when") else
@@ -5379,7 +5408,7 @@ def cmd_coding(a):
 # choice. Nothing runs that couldn't anyway: the GPU lease and the provider slots still decide.
 # #1278 named it deepmode: on, a substantive request runs as a deep workflow (wb run), as the word
 # `deepcode` asks for one request; the hosts read the same file and runs.DEEPCODE_RULE
-WORKFLOWS = {"off": ("Off", "Claude runs one task at a time; deepcode asks for a deep workflow once."),
+WORKFLOWS = {"off": ("Off", "One task at a time; deepcode asks for a deep workflow once."),
              "on": ("On", "substantive requests run as deep workflows (wb run) on the user's agents, each "
                           "item on its role's model; the GPUs, the provider slots and the day cap decide.")}
 WORKFLOWS_LABEL = "Dynamic workflows (deepmode)"
@@ -5488,14 +5517,14 @@ def _just_parked(scoped) -> set[str]:
 
 @one_at_a_time
 def cmd_takeover(a):
-    """Stop the agent and hand the worktree to Claude, to finish by hand or hand back."""
+    """Stop the agent and hand the worktree to the driver, to finish by hand or hand back."""
     if a.all:  # "just get it done claude"
         # each open run's driver in the scope first, as wb stop --all's (#1278): left going, it
         # read the taken-over item as done, started the next stage's agents after the user's stop,
         # could send the item back to an agent (a refix) and reported the half-done code approved
         # (#1471, the #1373 audit, 2026-11-26)
         drivers = [f"wb run {r.name}" for r in runs._runs_in_scope(a)
-                   if r.open() and runs.stop(r, "handed back to Claude (wb takeover --all)", items=False) is not None]
+                   if r.open() and runs.stop(r, f"handed back to {_actor()} (wb takeover --all)", items=False) is not None]
         if drivers:
             print("stopped: " + "; ".join(drivers))
         scoped, others = _scope(store.all_tasks(), *_caller(a))
@@ -5557,6 +5586,11 @@ def cmd_takeover(a):
     _say(aside)
 
 
+# The hand-back each host's user runs, which an allowance records as their words: OpenCode's has
+# no "-claude", and every task recorded Claude Code's (the owner, 2026-12-02)
+HAND_BACK = {"claude": "/workbench-quit-and-hand-back-claude", "opencode": "/workbench-quit-and-hand-back"}
+
+
 def _take_over(name: str, user: bool, hand_back: bool = False) -> tuple[store.Task, str]:
     """One task stopped and made Claude's (wb takeover <name>, and each of --all's), and
     _stop_aside's line ("" for none)."""
@@ -5570,12 +5604,12 @@ def _take_over(name: str, user: bool, hand_back: bool = False) -> tuple[store.Ta
         # it again from nothing, and Claude's edits went with the old worktree (#655)
         die(f"{name}: its worktree isn't ready yet: wait for it, or wb discard {name}")
     _coding_gate(task, user)
-    if user and coding_mode() != "decide":  # the user's hand-back: Claude finishes it (the mod's
-        _allow(task, "the whole task: the user handed it to Claude",  # gate reads this)
-               "/workbench-quit-and-hand-back-claude")
+    if user and coding_mode() != "decide":  # the user's hand-back: the driver finishes it (the mod's
+        _allow(task, f"the whole task: the user handed it to {_actor()}",  # gate reads this)
+               HAND_BACK.get(store.caller_kind(), "the user's hand-back"))
     aside = _stop_aside(task, "the user's hand-back" if user else "wb takeover")  # #1582
-    task.event({"ts": store.now(), "round": task.status.get("round"), "kind": "takeover",
-                "text": "Claude took over"})
+    took = f"{_actor()} took over"
+    task.event({"ts": store.now(), "round": task.status.get("round"), "kind": "takeover", "text": took})
     # the phase it had before Claude took it over, kept across another takeover: a second
     # /workbench-quit-and-hand-back-claude read every try as review, and the escalated item's
     # line had Claude discard the reviewed cheap try, maybe holding Claude's own edits by then,
@@ -5593,7 +5627,7 @@ def _take_over(name: str, user: bool, hand_back: bool = False) -> tuple[store.Ta
     chosen = {} if hand_back else {"chosen_at": store.now()}
     # and no self-review's any more: a hand-back after an infra stop carried its green tree on,
     # and Claude's edits, their tests failing, were set aside for it (#1610, 2026-11-27)
-    task.set_status(phase="review", last="Claude took over", pid=None, taken_over=True,
+    task.set_status(phase="review", last=took, pid=None, taken_over=True,
                     parked=None, prior_phase=prior, self_review_tree=None, **chosen)  # Claude's now (#698)
     _ack_all(task)
     return task, aside
@@ -7070,7 +7104,7 @@ def cmd_optimize(a):
             mins = optimize.estimate(ms) / 60
             print(f"wb optimize would load {len(ms)} model(s) at a few windows each: about "
                   f"{max(1, round(mins))} min, holding the GPU alone (a task that wants it stops it). "
-                  "Nothing wakes Claude.")
+                  "Nothing wakes your session.")
             cases = bench.cases()
             if a.bench and cases:
                 hours = sum(((c.get("original") or {}).get("minutes") or 30)
@@ -7271,9 +7305,10 @@ SCOUT_SPEND_DAYS = 7   # and the API spend
 
 
 def _by_word(by) -> str:
-    """Who a role's `by`/`gpu_by` says set it: Claude, the OpenCode driver (#1309), an agent
-    (#1310), another driver (`other`, 2026-12-02: it read "you"), else you."""
-    return {"claude": "Claude", "opencode": "the driver", "agent": "an agent",
+    """Who a role's `by`/`gpu_by` says set it: Claude, OpenCode (#1309; it read "the driver", as
+    if only OpenCode were one, 2026-12-03), an agent (#1310), another driver (`other`, 2026-12-02:
+    it read "you"), else you."""
+    return {"claude": "Claude", "opencode": "OpenCode", "agent": "an agent",
             "other": "another driver"}.get(by, "you")
 
 
@@ -8771,7 +8806,8 @@ def cmd_chat(a):
         if not ok and claim is None:  # switched off (#1480): `wb chat on` turns it on
             die("the web chat is off: `wb chat on` turns it on")
         if not ok:
-            die(f"standing by: {(claim or {}).get('tool') or 'claude'} listens in {(claim or {}).get('cwd', '?')}")
+            die(f"standing by: {story.who(chat.listener_driver(claim or {})['tool'], 'another session')} listens in "
+                f"{(claim or {}).get('cwd', '?')}")
         print("listening")
     elif a.action == "away":  # the OpenCode plugin's: is the user away from the terminal (#1319)
         print("away" if chat.away(store.opencode_session() or a.by or "") else "here")
@@ -8781,7 +8817,7 @@ def cmd_chat(a):
     elif a.action == "claim":  # the mod, before it submits a message: exit 1 if another has it
         if a.id and chat.expired(a.id):  # one threshold, wb's: the page shows it unsent (#536)
             die(f"{a.id} expired: over {chat.MESSAGE_EXPIRE // 3600} hours unread, so not passed to "
-                "Claude; the page offers to send it again")
+                "a session; the page offers to send it again")
         if not a.id or not chat.claim(a.id, a.by or "claude"):
             die(f"{a.id} is another session's to submit")
     elif a.action == "pending":
@@ -8802,12 +8838,18 @@ def cmd_chat(a):
     else:  # log
         for r in chat.thread()[-a.n:]:
             who = (f"agent {r['from']}" if r.get("role") == "agent"
-                   else {"user": "you", "notice": "notice"}.get(
-                       r["from"], chat.DRIVER_NAMES.get((r.get("driver") or {}).get("tool")
-                                                        if isinstance(r.get("driver"), dict) else None, "Claude")))
+                   else {"user": "you", "notice": "notice"}.get(r["from"], _row_writer(r)))
             files = "".join(f" [attached: {f.get('path')}]" for f in r.get("files") or [] if isinstance(f, dict))
             print(f"{time.strftime('%H:%M', time.localtime(r['ts']))} {who}: {r['text']}{files}")
         print(chat.driver_state()["line"])  # the page's state line, word for word (#1355)
+
+
+def _row_writer(r: dict) -> str:
+    """Who wrote a thread row of the driver's, by its `driver` (#1366): Claude, OpenCode; with none,
+    Claude Code's before 2.2 (its `claude_pid` or `session`), else "the driver" (a terminal's `wb
+    chat reply`, another driver's): every such row read "Claude" (the owner, 2026-12-02)."""
+    d = r.get("driver") if isinstance(r.get("driver"), dict) else {}
+    return story.who(d.get("tool"), "Claude" if r.get("claude_pid") or r.get("session") else "the driver")
 
 
 def chat_token(what: str | None, name: str | None) -> None:
@@ -9202,7 +9244,7 @@ def cmd_setup(a):
             print(f"--  {bindir} isn't on PATH: Claude Code runs wb from the plugin's bin/ and the "
                   f"marketplace clone, so only your own terminal lacks it. {path_advice(claude=False)}")
         else:
-            print(f"--  {bindir} isn't on PATH: Claude runs wb by name (the mod finds {bindir}/wb "
+            print(f"--  {bindir} isn't on PATH: Claude Code runs wb by name (the mod finds {bindir}/wb "
                   f"without it, #1200). {path_advice()}")
     if not a.no_service and (said := install_service(a.force)):
         print(said)
@@ -9433,7 +9475,7 @@ def first_run(host: str = "claude-code") -> list[str]:
                    f"{on_windows[0]['root']}/v1)")
     else:
         out.append("ok  a model server answers" if answering else NO_SERVER_OPTIONAL if stored else
-                   "--  no model server answers here: start yours, or run /workbench and Claude "
+                   "--  no model server answers here: start yours, or run /workbench and it "
                    "lays out the ones that fit this machine; any OpenAI-compatible server works "
                    "(wb model add <p>/<m> --url <baseURL>)"
                    + (f"; {models.WSL_NAT}" if models.windows_host() else ""))
@@ -9804,7 +9846,7 @@ def cmd_update(a):
     stopped = ""
     if live:
         print(_stop_for_update(live))
-        names = [t.name for t in live if t.status.get("last") == UPDATE_STOP]
+        names = [t.name for t in live if t.status.get("last") in UPDATE_STOPS]
         if names:  # a step failing after the stop says what was stopped and how to go on (#775)
             stopped = f"; the tasks were stopped for it: wb resume {' '.join(names)} continues them"
     before = gitops.git(PKG_ROOT, "rev-parse", "HEAD").strip()
@@ -10091,7 +10133,7 @@ IDLE_DAYS = 3
 
 
 def idle_line() -> str | None:
-    """The tasks waiting on Claude (review, stuck, failed, asking) untouched for IDLE_DAYS+."""
+    """The tasks waiting on review (review, stuck, failed, asking) untouched for IDLE_DAYS+."""
     cutoff = time.time() - IDLE_DAYS * 86400
     old = [t for t in store.all_tasks() if t.status.get("phase") in store.NEEDS_CLAUDE
            and not t.spec.get("bench") and (t.status.get("updated_at") or 0) < cutoff]
@@ -10099,7 +10141,7 @@ def idle_line() -> str | None:
         return None
     said = ", ".join(f"{t.name} ({t.status['phase']} {int((time.time() - (t.status.get('updated_at') or 0)) // 86400)}d"
                      + (", parked" if store.parked(t.status) else "") + ")" for t in old)
-    return (f"waiting on Claude for {IDLE_DAYS}+ days: {said}: wb resume <name> continues a stuck "
+    return (f"waiting on review for {IDLE_DAYS}+ days: {said}: wb resume <name> continues a stuck "
             "or failed one, wb report <name> shows where one stands, wb discard <name> drops one")
 
 
@@ -10252,7 +10294,7 @@ def cmd_doctor(a):
                   f"a clone's: git clone https://github.com/{ocplugin.REPO}, then bin/wb setup --opencode "
                   "there" if kind == "opencode" else "link bin/wb into a PATH directory (wb setup --opencode)"))
     else:
-        line(False, f"wb isn't on PATH: Claude runs it by name in Bash; the mod runs {mod_wb(wb_bin, on_path, linked)}; "
+        line(False, f"wb isn't on PATH: Claude Code runs it by name in Bash; the mod runs {mod_wb(wb_bin, on_path, linked)}; "
              + (path_advice() if linked else "link bin/wb into a PATH directory (wb setup)")
              + (f"; WB_BIN={wb_bin} covers only the mod's calls" if wb_bin else ""))
     elsewhere("wb", wb_bin or (None if launcher else on_path), PKG_ROOT / "bin/wb")
@@ -10685,14 +10727,14 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--candidates", type=int, metavar="N", help="a generator role (wb route <role> "
                    "--generator): how many files its engine makes (default 4 images, 3 clips; #1652)")
     s.add_argument("--checkin", type=float, metavar="MIN",
-                   help="wake Claude every MIN minutes while it runs, with a digest of progress "
-                   "(default off: each wake costs Claude its whole context)")
+                   help="wake the driver every MIN minutes while it runs, with a digest of progress "
+                   "(default off: each wake costs the driver its whole context)")
     s.add_argument("--self-review", action=argparse.BooleanOptionalAction, default=None,
                    help="once the tests pass, one more automatic round in which the agent "
-                   "reviews its own change against Claude's checks, before Claude is woken "
+                   "reviews its own change against the spec's checks, before the driver is woken "
                    "(default: learned per model, on until its record says otherwise)")
     s.add_argument("--auto-fix", type=int, default=None,
-                   help="rounds that send failing tests back without waking Claude (default 2 "
+                   help="rounds that send failing tests back without waking the driver (default 2 "
                    "on the GPU, 1 on API)")
     s.add_argument("--ask-budget", type=int, default=None,
                    help="questions the agent may ask (default 2; a --card's own, 0 for a report card)")
@@ -10807,7 +10849,7 @@ def parser() -> argparse.ArgumentParser:
                    help="the skills for the next step (repeatable; replaces the set; default: unchanged)")
     s.set_defaults(f=cmd_next)
 
-    s = sub.add_parser("skill", help="Claude's skill library for the agents: list, show, add, "
+    s = sub.add_parser("skill", help="the skill library for the agents: list, show, add, "
                        "patch, scan, import, retire, restore; hand a task a skill or take it back")
     ss = s.add_subparsers(dest="action", required=True)
     ss.add_parser("list", help="every skill, how often it was offered, loaded and helped")
@@ -10826,7 +10868,7 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--old-file"); x.add_argument("--new-file")
     x.add_argument("--message", "-m", required=True, help="why: what review taught")
     x.add_argument("--lesson", action="append", metavar="ID", help="the lessons this takes in (wb lessons)")
-    x = ss.add_parser("import", help="fetch a skill from outside for Claude to read: scanned, never added by itself")
+    x = ss.add_parser("import", help="fetch a skill from outside for the driver to read: scanned, never added by itself")
     x.add_argument("src", nargs="?", help="a git URL, owner/repo (GitHub), or a local path")
     x.add_argument("--path", help="the skill's directory inside it")
     x.add_argument("--as", dest="name", help="the name it would take here")
@@ -10851,7 +10893,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--all", action="store_true")
     s.add_argument("--message", "-m", default="", help="why it isn't a skill")
     s.set_defaults(f=cmd_lessons)
-    s = sub.add_parser("notes", help="what Claude learned about how the user wants delegation "
+    s = sub.add_parser("notes", help="what the driver learned about how the user wants delegation "
                        "run, carried into every project")
     s.add_argument("action", nargs="?", choices=["add", "drop"])
     s.add_argument("args", nargs="*", help="the note (add), or its numbers (drop)")
@@ -10882,7 +10924,7 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--palette", metavar="FILE", help="count the colours outside this palette (a PNG, a .gpl, "
                    "or one #rrggbb a line)")
     s.set_defaults(f=studio.cmd_studio)
-    s = sub.add_parser("image", help="generate images with a local image model, for Claude to "
+    s = sub.add_parser("image", help="generate images with a local image model, for the driver to "
                        "look at and choose from")
     s.add_argument("prompt", nargs="?")
     s.add_argument("--n", type=_candidates, help="candidates (seeds SEED, SEED+1, ...; default 4, an online engine's 1)")
@@ -10900,7 +10942,7 @@ def parser() -> argparse.ArgumentParser:
                    "of refusing (long: run it in the background)")
     s.set_defaults(f=cmd_image)
     s = sub.add_parser("audio", help="generate speech, sound effects or music with a local audio "
-                       "model, each candidate checked for Claude, who can't hear it")
+                       "model, each candidate checked for the driver, which can't hear it")
     s.add_argument("text", nargs="?", help="the script (speech) or the description (sfx, music)")
     s.add_argument("--kind", choices=audio.KINDS, help="this kind's default engine, else its first "
                    "(default: the first engine's kind)")
@@ -10922,7 +10964,7 @@ def parser() -> argparse.ArgumentParser:
                    "of refusing (long: run it in the background)")
     s.set_defaults(f=cmd_audio)
     s = sub.add_parser("video", help="generate video clips with a video model of the user's, each "
-                       "checked and drawn as a strip of frames for Claude to look at (#1652)")
+                       "checked and drawn as a strip of frames for the driver to look at (#1652)")
     s.add_argument("prompt", nargs="?")
     s.add_argument("--n", type=_candidates, help="candidates (seeds SEED, SEED+1, ...; default 2, an online engine's 1)")
     s.add_argument("--seconds", type=float, help="the length (default: the engine's \"seconds\", else 5)")
@@ -10942,16 +10984,16 @@ def parser() -> argparse.ArgumentParser:
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--text"); g.add_argument("--file")
     s.set_defaults(f=cmd_answer)
-    s = sub.add_parser("wait", help="block until a task needs Claude; prints its report")
+    s = sub.add_parser("wait", help="block until a task needs its driver; prints its report")
     s.add_argument("name", nargs="?"); s.add_argument("--timeout", type=int, default=0)
     s.add_argument("--repo", metavar="DIR", help="unnamed: only the tasks of a session started in DIR")
     s.add_argument("--session", action="append", metavar="ID",
-                   help="unnamed: only the tasks of Claude Code session ID (repeatable)")
+                   help="unnamed: " + SESSION_HELP)
     s.add_argument("--all-sessions", action="store_true", help=ALL_SESSIONS)
     s.add_argument("--backlog", metavar="NAME", help="unnamed: only that batch's tasks (a scheduled "
                    "run's), whichever session started them")
     s.set_defaults(f=cmd_wait)
-    s = sub.add_parser("watch", help="follow a task live: the conversation between Claude and "
+    s = sub.add_parser("watch", help="follow a task live: the conversation between its driver and "
                        "the agent, every tool call and test")
     s.add_argument("name", nargs="?", help="default: the most recently active task")
     s.add_argument("-v", "--verbose", action="store_true",
@@ -10967,7 +11009,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("name", nargs="?"); s.add_argument("--all", action="store_true")
     s.add_argument("--repo", metavar="DIR", help="only the tasks of a session started in DIR")
     s.add_argument("--session", action="append", metavar="ID",
-                   help="only the tasks of Claude Code session ID (repeatable; the mod passes its ids)")
+                   help=SESSION_HELP + "; the hosts pass theirs")
     s.add_argument("--all-sessions", action="store_true", help=ALL_SESSIONS)
     s.set_defaults(f=cmd_status)
     s = sub.add_parser("log", help="the agent's events")
@@ -11010,7 +11052,7 @@ def parser() -> argparse.ArgumentParser:
                    "active work (default: the task's typical length on its model); kept until "
                    "given again, 0 clears it")
     s.set_defaults(f=cmd_progress)
-    s = sub.add_parser("note", help="Claude's captain's-log line in the task's transcript")
+    s = sub.add_parser("note", help="the driver's captain's-log line in the task's transcript")
     s.add_argument("name"); s.add_argument("--text", required=True); s.set_defaults(f=cmd_note)
     s = sub.add_parser("verify", help="run a regression test on the base and on the candidate, "
                        "each in a scratch checkout under the task's lane: does it show the bug?")
@@ -11044,16 +11086,16 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--all", action="store_true", help="every open delegated task")
     s.add_argument("--repo", metavar="DIR", help="with --all: only those of a session started in DIR")
     s.add_argument("--session", action="append", metavar="ID",
-                   help="with --all: only those of Claude Code session ID (repeatable)")
+                   help="with --all: " + SESSION_HELP)
     s.add_argument("--all-sessions", action="store_true", help=ALL_SESSIONS)
     s.add_argument("--user", action="store_true", help="the user's own command asked for it (the "
-                   "mod's hand-back): past the Claude coding choice")
+                   "mod's hand-back): past the Orchestrator coding choice")
     s.set_defaults(f=cmd_takeover)
     s = sub.add_parser("splash", help="the pane's opening animation on a session's first "
                        "/workbench: show it, or turn it on (the default) or off")
     s.add_argument("state", nargs="?", choices=["on", "off"])
     s.set_defaults(f=cmd_splash)
-    s = sub.add_parser("coding", help="when Claude may write code for a delegated task: show, "
+    s = sub.add_parser("coding", help="when the driver may write code for a delegated task: show, "
                        "set (only, ask, decide), or allow one task's edit on the user's yes")
     s.add_argument("what", nargs="?", choices=[*CODING, "allow", "used"])
     s.add_argument("task", nargs="?", help="allow, used: the task")
@@ -11061,7 +11103,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--said", help="allow: the user's words")
     s.add_argument("--when", help="allow: a one-task exception granted ahead, for when this holds "
                    "(e.g. the next try still gets the units wrong)")
-    s.add_argument("--did", help="used: what Claude changed under the allowance")
+    s.add_argument("--did", help="used: what the driver changed under the allowance")
     s.set_defaults(f=cmd_coding)
     for word in ("deepmode", "workflows"):  # workflows: the name before #1278
         s = sub.add_parser(word, help="Dynamic workflows (deepmode): whether substantive requests run as "
@@ -11076,12 +11118,12 @@ def parser() -> argparse.ArgumentParser:
                        "workflows on starts 2.2 with deepmode off (#1507); nothing otherwise")
         s.set_defaults(f=cmd_workflows)
     s = sub.add_parser("run", help="deep workflows (#1278): a flow's items as tasks on the user's agents, "
-                       "driven in the background; Claude is woken at checkpoints and the end")
+                       "driven in the background; the orchestrator is woken at checkpoints and the end")
     rs = s.add_subparsers(dest="run_cmd", required=True)
-    x = rs.add_parser("start", help="start a run of a flow (once: its notices wake Claude)")
+    x = rs.add_parser("start", help="start a run of a flow (once: its notices wake the orchestrator)")
     x.add_argument("name", help="the run's name: lowercase, digits, hyphens, at most 24")
     x.add_argument("--flow", help="a flow's name (wb run flows)")
-    x.add_argument("--plan", metavar="FILE", help="a flow file Claude wrote or read")
+    x.add_argument("--plan", metavar="FILE", help="a flow file the driver wrote or read")
     x.add_argument("--param", action="append", metavar="K=V", help="a flow param (repeatable)")
     x.add_argument("--args", metavar="TEXT", help="a flow's slash command's line as typed: its one "
                    "param whole, else k=v words")
@@ -11138,7 +11180,7 @@ def parser() -> argparse.ArgumentParser:
         x.set_defaults(f=runs.cmd_flow_copy)
     x = fs.add_parser("import", help="a command's Markdown (its prompt, $ARGUMENTS as each item) as a flow "
                       "of yours: one task per item of --param items; or a bundle (wb flow export), scanned "
-                      "for Claude to read, then --install")
+                      "for the driver to read, then --install")
     x.add_argument("file", help="the command's .md (Claude Code's .claude/commands/, OpenCode's command/), "
                    "or a bundle's directory, git URL or owner/repo")
     x.add_argument("--install", action="store_true", help="a bundle's directory, read: its flows, cards and schemas "
@@ -11191,7 +11233,7 @@ def parser() -> argparse.ArgumentParser:
                    "selector stays as it is")
     s.add_argument("--thinking", choices=routes.THINKING, help="the role's thinking (off by default)")
     s.add_argument("--thinking-review", choices=routes.THINKING, help="on: with the role's thinking off, "
-                   "an API task reviews its own change in one more round before Claude, that round alone "
+                   "an API task reviews its own change in one more round before review, that round alone "
                    "thinking (off by default, #1059)")
     s.add_argument("--order", metavar="NAME[,NAME]", help="an OpenRouter role's backends, which every "
                    "request goes to alone (the model's Providers tab on openrouter.ai): the user's choice")
@@ -11261,10 +11303,10 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--all", action="store_true", help="every running agent")
     s.add_argument("--repo", metavar="DIR", help="with --all: only those of a session started in DIR")
     s.add_argument("--session", action="append", metavar="ID",
-                   help="with --all: only those of Claude Code session ID (repeatable)")
+                   help="with --all: " + SESSION_HELP)
     s.add_argument("--all-sessions", action="store_true", help=ALL_SESSIONS)
     s.add_argument("--park-waiting", action="store_true", help="with --all: also park the tasks "
-                   "waiting on Claude (review, stuck, failed) as they stand (/workbench-quit)")
+                   "waiting on review (review, stuck, failed) as they stand (/workbench-quit)")
     s.set_defaults(f=cmd_stop)
     s = sub.add_parser("resume", help="continue a stopped task in a fresh session (not a review round)")
     s.add_argument("name", nargs="?")
@@ -11274,7 +11316,7 @@ def parser() -> argparse.ArgumentParser:
                    "interrupted, in the order they were started")
     s.add_argument("--repo", metavar="DIR", help="with --all: only those of a session started in DIR")
     s.add_argument("--session", action="append", metavar="ID",
-                   help="with --all: only those of Claude Code session ID (repeatable)")
+                   help="with --all: " + SESSION_HELP)
     s.add_argument("--all-sessions", action="store_true", help=ALL_SESSIONS)
     s.add_argument("--backlog", metavar="NAME", help="with --all: only that backlog's")
     s.set_defaults(f=cmd_resume)
@@ -11370,7 +11412,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--pid", type=int, help="the claiming Claude Code process (default: "
                    "$CLAUDE_PID, else wb's parent)")
     s.set_defaults(f=cmd_adopt)
-    s = sub.add_parser("ack", help="the mod's: take a task's notice before waking Claude "
+    s = sub.add_parser("ack", help="the hosts': take a task's notice before waking the driver "
                        "(exit 3 when taken already)")
     s.add_argument("name"); s.add_argument("ts", type=float)
     s.add_argument("--run", action="store_true", help="name is a run: take its notice (#1278)")
@@ -11514,7 +11556,7 @@ def parser() -> argparse.ArgumentParser:
     g = x.add_mutually_exclusive_group(required=True)
     g.add_argument("--file", help="the backlog: what the driver is to run, as you would tell it")
     g.add_argument("--flow", help="a flow of yours or a shipped one (wb run flows): each fire starts "
-                   "wb run start <name>-YYMMDD --overnight itself, no Claude (#1295)")
+                   "wb run start <name>-YYMMDD --overnight itself, no orchestrator (#1295)")
     x.add_argument("--param", action="append", metavar="K=V", help="--flow: a param (repeatable)")
     x.add_argument("--budget-usd", type=float, metavar="USD", help="--flow: each run's dollars "
                    "(default: the flow's budget_usd; 0 for a GPU-only night)")

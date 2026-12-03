@@ -1,4 +1,4 @@
-"""The conversation between Claude and a task's agent, as a readable live transcript (`wb watch`).
+"""The conversation between the driver and a task's agent, as a readable live transcript (`wb watch`).
 
 Two sources, merged by time:
 - the OpenCode session (`opencode session export`): what Claude sent (the spec, review feedback,
@@ -19,9 +19,9 @@ import sys
 import time
 from dataclasses import dataclass
 
-from . import models, store
+from . import models, store, story
 from .watch import Watcher
-from .runner import INTERRUPT_HEAD, NOTE_HEAD, RERUN, api_task, opencode_bin
+from .runner import INTERRUPT_HEADS, NOTE_HEADS, RERUN, api_task, opencode_bin
 
 STYLE = {"claude": "1;38;5;208", "agent": "1;36", "think": "2;3", "tool": "33", "out": "2",
          "ok": "1;32", "bad": "1;31", "sys": "34", "add": "32", "del": "31", "head": "1"}
@@ -219,35 +219,52 @@ def _block(style: str, text: str, n: int, indent: str = "    ", tail: bool = Fal
     return [(style, indent + line) for line in _clip(text, n, tail)]
 
 
-SKILLS_HEADS = ("Claude picked these skills", "Claude handed you more skills", "Claude took back:")
+# runner.skills_note's openings, and SELF_REVIEW's, with the ones that named Claude before
+# 2026-12-03 (runner.INTERRUPT_HEADS): a task begun before still reads
+SKILLS_HEADS = ("Your reviewer picked these skills", "Your reviewer handed you more skills",
+                "Your reviewer took back:", "Claude picked these skills", "Claude handed you more skills",
+                "Claude took back:")
+SELF_REVIEW_HEADS = ("Before your reviewer sees this", "Before Claude reviews this")
 
 
-def _user_message(text: str, verbose: bool) -> tuple[str, list[tuple[str, str]]]:
+# The task's driver by name in wb watch's labels (store.driver_of: Claude, OpenCode), else
+# REVIEWER: every label said Claude whoever drove (the owner, 2026-12-02: "opencode is first
+# class and a workbench orchestrator may technically be anything").
+REVIEWER = "the reviewer"
+
+
+def driver_who(task: store.Task) -> str:
+    """The name wb watch gives ``task``'s driver: its own (story.who), "" for none known."""
+    return story.who(store.driver_of(task.spec), "")
+
+
+def _user_message(text: str, verbose: bool, who: str = "") -> tuple[str, list[tuple[str, str]]]:
+    who = who or REVIEWER
     full = text
     if text.startswith(SKILLS_HEADS) and "\n\n" in text:  # runner.skills_note goes first
         text = text.split("\n\n", 1)[1]
     if text.startswith("Review feedback from the senior reviewer"):
-        head = "Claude → agent · review feedback"
-    elif text.startswith("Before Claude reviews this"):  # runner.SELF_REVIEW
-        head = "workbench → agent · its own review first, before Claude's"
+        head = f"{who} → agent · review feedback"
+    elif text.startswith(SELF_REVIEW_HEADS):  # runner.SELF_REVIEW
+        head = f"workbench → agent · its own review first, before {who}'s"
     elif text.startswith("The acceptance tests fail"):  # runner.auto_fix_prompt
         head = "workbench → agent · tests failed, sent back automatically"
     elif text.startswith("You are picking this task up in a fresh session"):  # runner.handoff_prompt
         head = "workbench → agent · fresh session: the task, the work so far, what's next"
     elif text.startswith("Step ") and " of this task is done and committed" in text[:60]:
-        head = "Claude → agent · next step"
-    elif text.startswith(INTERRUPT_HEAD) and "without a tool call. Stop planning" in text:
+        head = f"{who} → agent · next step"
+    elif text.startswith(INTERRUPT_HEADS) and "without a tool call. Stop planning" in text:
         head = "workbench → agent · nudge: thinking too long without acting"  # runner.NUDGE
-    elif text.startswith(INTERRUPT_HEAD) and "without changing a file: make the first edit" in text:
+    elif text.startswith(INTERRUPT_HEADS) and "without changing a file: make the first edit" in text:
         head = "workbench → agent · nudge: many calls without changing a file"  # runner.EXPLORE_NUDGE
-    elif text.startswith(INTERRUPT_HEAD):
-        head = "Claude → agent · INTERRUPT, high priority"
-    elif text.startswith(NOTE_HEAD):
-        head = "Claude → agent · note"
+    elif text.startswith(INTERRUPT_HEADS):
+        head = f"{who} → agent · INTERRUPT, high priority"
+    elif text.startswith(NOTE_HEADS):
+        head = f"{who} → agent · note"
     elif text.startswith(RERUN[:40]):  # runner._run_again (#1235)
         head = "workbench → agent · the round again, after its provider or server stopped it"
     else:
-        head = "Claude → agent · spec"
+        head = f"{who} → agent · spec"
     body = text = full
     if not verbose and "\n---\nHow to work" in text:
         body = text.split("\n---\nHow to work")[0] + "\n(+ the workbench protocol; -v shows it)"
@@ -314,7 +331,7 @@ def _tool_lines(name: str, state: dict, rel, verbose: bool, done: bool):
     return lines
 
 
-def session_entries(data: dict, worktree: str, verbose: bool) -> list[Entry]:
+def session_entries(data: dict, worktree: str, verbose: bool, who: str = "") -> list[Entry]:
     def rel(path: str) -> str:  # paths in the worktree, as the agent's own tree sees them
         if worktree and path == worktree:
             return "."
@@ -324,7 +341,7 @@ def session_entries(data: dict, worktree: str, verbose: bool) -> list[Entry]:
     for m in data.get("messages", []):
         mid, mts = m.get("id", ""), (m.get("time") or {}).get("created", 0) / 1000
         if m.get("type") == "user":
-            _, lines = _user_message(m.get("text", ""), verbose)
+            _, lines = _user_message(m.get("text", ""), verbose, who)
             out.append(Entry(mts, mid, lines))
             continue
         if m.get("type") == "compaction" and m.get("status") == "completed":
@@ -413,7 +430,7 @@ def log_body(r: dict, verbose: bool = False) -> str | None:
 
 
 def task_entries(task: store.Task) -> list[Entry]:
-    out = []
+    out, who = [], driver_who(task) or REVIEWER
     rows, _ = store.read_jsonl(task.dir / "events.jsonl")
     for i, r in enumerate(rows):
         kind, ts, key = r.get("kind"), r.get("ts", 0), f"ev:{i}"
@@ -432,25 +449,25 @@ def task_entries(task: store.Task) -> list[Entry]:
             out.append(Entry(ts, key, [("sys", "■ workbench sends the failures back to the agent")]))
         elif kind == "self_review":
             out.append(Entry(ts, key, [("sys", "■ tests pass: the agent does its own review first, "
-                                               "before Claude's")]))
+                                               f"before {who}'s")]))
         elif kind == "ask":
-            out.append(Entry(ts, key, [("claude", "agent → Claude · question")]
+            out.append(Entry(ts, key, [("claude", f"agent → {who} · question")]
                              + _block("", r.get("text", ""), 40, "  ")))
         elif kind == "answer":
-            out.append(Entry(ts, key, [("claude", "Claude → agent · answer")]
+            out.append(Entry(ts, key, [("claude", f"{who} → agent · answer")]
                              + _block("", r.get("text", ""), 40, "  ")))
         elif kind == "captain":
-            out.append(Entry(ts, key, [("claude", "Claude (captain):")]
+            out.append(Entry(ts, key, [("claude", f"{who} (captain):")]
                              + _block("claude", r.get("text", ""), 40, "  ")))
         elif kind == "steer":
             what = "interrupts the agent" if r.get("now") else "queues a note for the agent's next step"
-            who = "the runner" if r.get("by") == "workbench" else "Claude"  # its think nudge
-            out.append(Entry(ts, key, [("claude", f"■ {who} {what}")]))
+            by = "the runner" if r.get("by") == "workbench" else who  # its think nudge
+            out.append(Entry(ts, key, [("claude", f"■ {by} {what}")]))
         elif kind == "skills":
-            out.append(Entry(ts, key, [("claude", "Claude → agent · skills")]
+            out.append(Entry(ts, key, [("claude", f"{who} → agent · skills")]
                              + _block("", r.get("text", ""), 12, "  ")))
         elif kind == "allow":
-            out.append(Entry(ts, key, [("claude", f"■ Claude {r.get('text', '')}")]))
+            out.append(Entry(ts, key, [("claude", f"■ {who} {r.get('text', '')}")]))
         elif kind == "interrupted":
             out.append(Entry(ts, key, [("bad", "■ the agent was interrupted")]))
         # reading_full: why a session grew into compaction, beside fresh and full; it, resumed,
@@ -467,14 +484,15 @@ def task_entries(task: store.Task) -> list[Entry]:
             out.append(Entry(ts, key, [("sys", f"■ {r.get('text', '')}")]))
         elif kind == "backend":  # OpenRouter served a backend outside the role's order (#1021)
             out.append(Entry(ts, key, [("bad", f"■ {r.get('text', '')}")]))
-        elif kind in ("resumed", "coding", "rewound"):  # the text says who: Claude, or the user's allowance
+        elif kind in ("resumed", "coding", "rewound"):  # the text says who: the driver, or the user's allowance
             out.append(Entry(ts, key, [("claude", f"■ {r.get('text', '')}")]))
         elif kind == "spec_gap":
-            out.append(Entry(ts, key, [("claude", f"■ Claude: the spec missed: {r.get('text', '')}")]))
+            out.append(Entry(ts, key, [("claude", f"■ {who}: the spec missed: {r.get('text', '')}")]))
         elif kind == "next_step":
             out.append(Entry(ts, key, [("ok", f"■ {r.get('text', '')}")]))
         elif kind == "takeover":
-            out.append(Entry(ts, key, [("claude", "■ Claude took over: finishing it by hand")]))
+            # the event says who (cli._take_over's; "Claude took over" before 2026-12-03)
+            out.append(Entry(ts, key, [("claude", f"■ {r.get('text') or 'taken over'}: finishing it by hand")]))
         elif kind == "stopped":
             out.append(Entry(ts, key, [("bad", f"■ stopped: {r.get('text', '')}")]))
         elif kind == "error":
@@ -519,7 +537,7 @@ def activity(task: store.Task, data: dict, now: float | None = None) -> str | No
     if phase == "testing":
         return f"Running the acceptance tests… `{task.spec.get('test_cmd', '')}`"
     if phase == "asking":
-        return "Waiting for Claude's answer…"
+        return f"Waiting for {driver_who(task) or REVIEWER}'s answer…"
     if phase != "running":
         return None
     msgs = data.get("messages") or []
@@ -616,13 +634,22 @@ def clock_line(task: store.Task, now: float | None = None, data: dict | None = N
 
 PHASE_LINE = {
     "queued": ("sys", "■ waiting for the GPU"),   # an API task's: API_QUEUED_LINE
-    "review": ("ok", "■ done: Claude reviews next"),
-    "stuck": ("bad", "■ stuck: waiting for Claude"),
-    "failed": ("bad", "■ failed: waiting for Claude"),
-    "asking": ("claude", "■ waiting for Claude's answer"),
-    "accepted": ("ok", "■ Claude accepted it"),
-    "discarded": ("bad", "■ Claude discarded it"),
+    "review": ("ok", "■ done: {who} reviews next"),
+    "stuck": ("bad", "■ stuck: waiting for {who}"),
+    "failed": ("bad", "■ failed: waiting for {who}"),
+    "asking": ("claude", "■ waiting for {who}'s answer"),
+    "accepted": ("ok", "■ accepted"),
+    "discarded": ("bad", "■ discarded"),
 }
+# ... for a task with no driver known (driver_who's ""): no name at all
+PHASE_UNNAMED = {"review": "■ done: ready for review", "stuck": "■ stuck: waiting for review",
+                 "failed": "■ failed: waiting for review", "asking": "■ waiting for the reviewer's answer"}
+
+
+def phase_line(phase: str, who: str) -> tuple[str, str]:
+    """PHASE_LINE[``phase``] with the task's driver ``who`` (driver_who) said, or unnamed for ""."""
+    style, text = PHASE_LINE[phase]
+    return style, text.format(who=who) if who else PHASE_UNNAMED.get(phase, text)
 
 # an API task's queued line: "waiting for the GPU" under "Waiting for an API slot" (#1112, 2026-11-23)
 API_QUEUED_LINE = ("sys", "■ waiting to start")
@@ -720,8 +747,8 @@ def follow(task: store.Task, verbose: bool = False, once: bool = False, color: b
                 if old not in done:
                     got = finished_export(task, old)
                     if got:  # else a busy store: try again next time
-                        done[old] = session_entries(got, worktree, verbose)
-        entries = task_entries(task) + session_entries(data, worktree, verbose)
+                        done[old] = session_entries(got, worktree, verbose, driver_who(task))
+        entries = task_entries(task) + session_entries(data, worktree, verbose, driver_who(task))
         for old in st.get("sessions") or []:
             entries += done.get(old, [])
         for e in sorted((e for e in entries if e.key not in seen), key=lambda e: e.ts):
@@ -748,7 +775,7 @@ def follow(task: store.Task, verbose: bool = False, once: bool = False, color: b
             print("\r\033[K" + row, end="", file=out, flush=True)
         if phase != last_phase and phase in PHASE_LINE and (last_phase is not None or once
                                                             or phase not in ("running",)):
-            line = API_QUEUED_LINE if phase == "queued" and api_task(task) else PHASE_LINE[phase]
+            line = API_QUEUED_LINE if phase == "queued" and api_task(task) else phase_line(phase, driver_who(task))
             emit(*line, **({"keep": True} if as_json else {}))
         last_phase = phase
         if once or phase in store.CLOSED:

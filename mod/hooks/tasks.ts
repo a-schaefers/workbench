@@ -248,7 +248,9 @@ const doingOf = (t: TaskFacts, who: string): string | null => {
 const doingText = (t: TaskFacts, who: string): string | null => {
   if (CLOSED.has(t.phase) || t.parked) return null
   if (phaseOf(t).stopped) return t.last ? `${t.last} · ${who} steers it next` : `${who} steers it next`
-  if (t.phase === 'review') return t.tests === 'pass' || /Claude reviews next$/.test(t.last) || !t.last ? null : t.last
+  // the standard handoff, the task's driver by name or none (runner.next_by: "OpenCode reviews
+  // next", "ready for review"), says nothing more (it was only "Claude reviews next", 2026-12-03)
+  if (t.phase === 'review') return t.tests === 'pass' || /(reviews next|ready for review)$/.test(t.last) || !t.last ? null : t.last
   if (t.phase === 'asking') {
     const asked = [...(t.recent ?? [])].reverse().find(l => l.startsWith('asks: '))
     return asked ? asked.slice(6) : t.last

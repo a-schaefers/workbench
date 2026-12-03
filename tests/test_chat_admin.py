@@ -103,7 +103,7 @@ class ChatAdmin(Base):
         self.assertEqual(cli.coding_mode(), "ask")                         # wb itself says so
         rec = store.read_jsonl(chat.changes_path())[0]
         self.assertEqual([{k: x[k] for k in ("key", "label", "from", "to", "by")} for x in rec],
-                         [{"key": "coding", "label": "Claude coding", "from": "decide", "to": "ask", "by": "web"}])
+                         [{"key": "coding", "label": cli.CODING_LABEL, "from": "decide", "to": "ask", "by": "web"}])
         self.assertEqual(rec[0]["said"], r["said"])
         # nothing runs for a row that isn't, or a value it doesn't take; neither is recorded
         self.assertEqual(self.call("/api/settings", {"key": "nope", "value": "x"}, token=self.user),

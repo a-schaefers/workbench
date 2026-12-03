@@ -35,7 +35,7 @@ from collections import deque
 from pathlib import Path
 
 from . import (ask_mcp, context, gitguard, gitops, hardware, keyhole, lane, lessons, models, progress,
-               routes, schema, skills, store, tuning)
+               routes, schema, skills, store, story, tuning)
 from . import audio, images, videos  # a generator role's task (#1652; video, 2026-11-28)
 from . import meter
 from . import privacy
@@ -1139,11 +1139,32 @@ def _end_agent(task: store.Task) -> None:
         pass
 
 
-# Claude steering a running task (`wb steer`): queued notes wait for the agent's current run to
-# end; a --now note interrupts it. Either way the same session continues with the note as its
+# Who a task's lines name (#103: who acts next): its driver (store.driver_of: Claude, OpenCode),
+# else none by name. Every one said Claude whoever drove (the owner, 2026-12-02: "opencode is
+# first class and a workbench orchestrator may technically be anything").
+def reviewer(task: store.Task) -> str:
+    """``task``'s driver by name, else "the reviewer"."""
+    return story.who(store.driver_of(task.spec), "the reviewer")
+
+
+def next_by(task: store.Task, does: str = "reviews") -> str:
+    """Status `last`'s who-acts-next at review: "Claude reviews next", or with no driver known
+    "ready for review" ("ready to pick" for ``does`` "picks"); the mod's tasks.ts reads both."""
+    who = story.who(store.driver_of(task.spec), "")
+    return f"{who} {does} next" if who else {"reviews": "ready for review", "picks": "ready to pick"}[does]
+
+
+# The driver steering a running task (`wb steer`): queued notes wait for the agent's current run
+# to end; a --now note interrupts it. Either way the same session continues with the note as its
 # next prompt. steer.jsonl holds every note; status.steer_taken counts the delivered ones.
-INTERRUPT_HEAD = "Claude, your reviewer, interrupted you."
-NOTE_HEAD = "A note from Claude, your reviewer, before you go on."
+INTERRUPT_HEAD = "Your reviewer interrupted you."
+NOTE_HEAD = "A note from your reviewer before you go on."
+# Until 2026-12-03 these openings, and RESUME's, SELF_REVIEW's and skills_note's, named Claude to
+# every agent whatever drove its task (the owner: "opencode is first class and a workbench
+# orchestrator may technically be anything"); their readers take the old ones too, so the rounds
+# of tasks begun before still parse
+INTERRUPT_HEADS = (INTERRUPT_HEAD, "Claude, your reviewer, interrupted you.")
+NOTE_HEADS = (NOTE_HEAD, "A note from Claude, your reviewer, before you go on.")
 
 
 # The runner's own steer when the agent generates past its thinking budget with nothing to show.
@@ -1873,8 +1894,8 @@ def images_dir(task: store.Task) -> Path:
 
 # After the prompt, on a round that attaches images: their names, and where the agent's read
 # tool opens them again (context.external_rules lets it there)
-ATTACHED = ("\n\nAttached: {names}, the image{s} Claude gave you (the user's mockup, screenshot or "
-            "error capture). To look again, read {it} in {dir}.")
+ATTACHED = ("\n\nAttached: {names}, the image{s} your reviewer gave you (the user's mockup, "
+            "screenshot or error capture). To look again, read {it} in {dir}.")
 
 
 def attachments(task: store.Task, n: int) -> list[Path]:
@@ -2537,7 +2558,7 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
             task.event({"ts": store.now(), "round": n, "kind": "interrupted",
                         **({"by": "workbench"} if ours else {}),
                         "text": "the runner interrupted the agent with a nudge" if ours
-                        else "Claude interrupted the agent"})
+                        else f"{reviewer(task)} interrupted the agent"})
             out["interrupted"] = True
             _stop(proc)
             break
@@ -3695,7 +3716,7 @@ def checkout(task: store.Task) -> bool:
     # Claude has had this worktree (wb takeover refuses one not checked out, but not a task taken
     # over before it did): never removed and made again under Claude's edits (#655)
     if task.status.get("taken_over") and os.path.lexists(wt):
-        return _checkout_failed(task, "the worktree was handed to Claude before its checkout "
+        return _checkout_failed(task, f"the worktree was handed to {reviewer(task)} before its checkout "
                                 "finished", f"wb discard {task.name} and start again")
     repo = Path(spec["repo"])
     task.set_status(last="checking out the base")
@@ -4986,7 +5007,9 @@ def summary_text(task: store.Task, n: int, rnd: dict, tests) -> str:
 # model and window from how tasks went), or OpenCode has compacted it
 # (a small model's own summary of a coding session drops details), the next round starts a fresh
 # session that is handed exactly what it needs: the task, the work so far and the new instructions.
-ASKED_FRESH = "Claude asked for a fresh session"
+# "Claude asked for …" until 2026-12-03, from OpenCode or a terminal too (the owner, 2026-12-02: "a
+# workbench orchestrator may technically be anything"); read only by its constant, never its text
+ASKED_FRESH = "a fresh session was asked for"
 COMPACTED = "OpenCode had to compact the last session"
 # OpenCode's compaction failed (events.compaction_failed): the session was over its window, so
 # it counts as compacted (results.step, the tuning), and the successor is told why (#969).
@@ -5174,8 +5197,8 @@ def handoff_prompt(task: store.Task, why: str, instructions: str, last: str = ""
             + (f"Earlier steps, committed:\n```\n{steps}\n```\n\n" if steps else "")
             + (f"Uncommitted changes (`git diff HEAD`):\n{work}" if diff != "" else
                "No uncommitted changes yet.")
-            + (f"\n\n## Claude's answers to your questions\n\nAn earlier session asked, and "
-               f"Claude answered; follow these, and don't ask them again:\n\n{qa}"
+            + (f"\n\n## Your reviewer's answers to your questions\n\nAn earlier session asked, and "
+               f"your reviewer answered; follow these, and don't ask them again:\n\n{qa}"
                if (qa := answered(task)) else "")
             + (f"\n\n## Your last words in the earlier session\n\n{last}" if last else "")
             + f"\n\n## Now\n\n{instructions}")
@@ -5190,15 +5213,16 @@ def skills_note(task: store.Task, n: int) -> str:
     lines = []
     if told is None:
         new, gone = now, []
-        head = "Claude picked these skills for this task. Load each with the skill tool " \
+        head = "Your reviewer picked these skills for this task. Load each with the skill tool " \
                "before the part of the work it covers, and follow it:"
     else:
         new, gone = [x for x in now if x not in told], [x for x in told if x not in now]
-        head = "Claude handed you more skills; load each before the part of the work it covers:"
+        head = ("Your reviewer handed you more skills; load each before the part of the work it "
+                "covers:")
     if new:
         lines += [head] + [f"- `{x}`: {have[x]['description']}" for x in new if x in have]
     if gone:
-        lines.append("Claude took back: " + ", ".join(f"`{x}`" for x in gone)
+        lines.append("Your reviewer took back: " + ", ".join(f"`{x}`" for x in gone)
                      + ". They no longer apply to this work; don't follow them.")
     # skills_shown, what any of its sessions was ever told, is results' skills_offered: a skill
     # handed after the last run (wb start's hint lands once round 1 is under way) reached no
@@ -5240,7 +5264,7 @@ def _start_fresh(task: store.Task, n: int, why: str) -> None:
     # made (the 2026-11-16 audit). A carry-on or a resume carries the asks already.
     if n == (task.status.get("step_round") or 1):
         now = "Start on the task above."
-    elif raw.startswith((CARRY_ON[:60], RESUME[:60])):
+    elif raw.startswith(CARRIED):
         now = raw
     else:
         asks = round_asks(task, n)  # ends with this round's own: instructions.md is written
@@ -5293,8 +5317,8 @@ def _fresh_said(task: store.Task, n: int) -> str | None:
 # shared name, and two tasks self-reviewing a cli.py at once could copy back each other's (#1085,
 # 2026-11-23); /tmp held 27 such backups, never removed
 SELF_REVIEW = (
-    "Before Claude reviews this, review your own change as a strict senior reviewer would: `git "
-    "diff`, and `git status` for new files. Check each point, and fix what fails:\n"
+    "Before your reviewer sees this, review your own change as a strict senior reviewer would: "
+    "`git diff`, and `git status` for new files. Check each point, and fix what fails:\n"
     "1. Every rule in the task (each must, only, at most, rejects, limit and error message) has a "
     "test that fails if that rule alone breaks. A rule without one: write the test. Check each "
     "rejection and limit by doing it, one at a time: copy the file aside (`cp f.c {aside}/f.c`, "
@@ -6691,7 +6715,7 @@ def _leased(task: store.Task, m: models.Model, say):
             _round_end(task, n, rnd, began)
             if rnd["interrupted"] or (pending_steer(task) and not rnd["stuck"]):
                 _steer_round(task, n, rnd["interrupted"])
-                if not _go_on(task, n, "Claude's note", lease):
+                if not _go_on(task, n, f"{reviewer(task)}'s note", lease):
                     return
                 continue
             if rnd["guard"] in HELD and getattr(lease, "recheck", "") == "held" and not rnd["answered"]:
@@ -6847,7 +6871,7 @@ def _leased(task: store.Task, m: models.Model, say):
                     tests = run_tests(task, n)  # the green tree's, put back: status tests says it
             if pending_steer(task):  # a note that came in while the tests ran
                 _steer_round(task, n, False)
-                if not _go_on(task, n, "Claude's note", lease):
+                if not _go_on(task, n, f"{reviewer(task)}'s note", lease):
                     return
                 continue
             text = summary_text(task, n, rnd, tests)
@@ -6857,7 +6881,7 @@ def _leased(task: store.Task, m: models.Model, say):
                 text = f"auto-fix skipped: {skip}\n" + text  # first: what Claude must do about it
             if pending_steer(task):  # a note that came in while the report was written
                 _steer_round(task, n, False)
-                if not _go_on(task, n, "Claude's note", lease):
+                if not _go_on(task, n, f"{reviewer(task)}'s note", lease):
                     return
                 continue
             write_report(task, n, rnd, text)
@@ -6896,9 +6920,9 @@ def _leased(task: store.Task, m: models.Model, say):
                             # a tool or path the agent's environment lacks, whose fix is Claude's
                             # wb feedback once it is given: no review round (cli.cmd_feedback)
                             env_skip=skip.split(":")[0] if THEN_FEEDBACK in skip else None,
-                            last="tests passed: Claude reviews next" if tests and tests["ok"]
-                            else f"{skip.split(':')[0]}: Claude reviews next" if skip
-                            else "Claude reviews next")
+                            last=f"tests passed: {next_by(task)}" if tests and tests["ok"]
+                            else f"{skip.split(':')[0]}: {next_by(task)}" if skip
+                            else next_by(task))
             task.notify("review", text + review_diff(task, n), round=n)
             return
 
@@ -6973,7 +6997,7 @@ def generate(task: store.Task) -> None:
     task.round_dir(1).mkdir(parents=True, exist_ok=True)
     task.round_dir(1).joinpath("summary.md").write_text(text + "\n", encoding="utf-8")  # wb report's
     task.set_status(phase="review", hands_off_at=store.now(), candidates=[p.name for p in made],
-                    last=f"{len(made)} candidate(s) made: Claude picks next")
+                    last=f"{len(made)} candidate(s) made: {next_by(task, 'picks')}")
     task.notify("review", text, round=1)
 
 
@@ -7066,7 +7090,7 @@ def report_end(task: store.Task, n: int, rnd: dict) -> bool:
         task.notify("failed", text, round=n, cause="agent")
         return False
     store.write_json(task.dir / RESULT, obj)
-    task.set_status(phase="review", hands_off_at=store.now(), last="result checked: Claude reviews next")
+    task.set_status(phase="review", hands_off_at=store.now(), last=f"result checked: {next_by(task)}")
     task.notify("review", text, round=n)
     return False
 
@@ -7076,10 +7100,13 @@ CARRY_ON = ("Your last session filled up, so you are continuing in a fresh one. 
             "the task above from where the work stands: re-read the files you are changing, then "
             "finish them and run the tests.{asked} Your last words before the switch:\n\n{last}")
 ASKED = "\n\nWhat you were asked to do, and it isn't done until it is:\n\n{}\n\n"
-# What the fresh session is told when Claude resumes a task it stopped (wb resume).
-RESUME = ("Claude stopped your last session and is resuming the task in a fresh one. Carry on "
-          "with the task above from where the work stands: re-read the files you are changing, "
+# What the fresh session is told when the driver resumes a task it stopped (wb resume).
+RESUME = ("Your reviewer stopped your last session and is resuming the task in a fresh one. Carry "
+          "on with the task above from where the work stands: re-read the files you are changing, "
           "then finish them and run the tests.{asked}")
+# The prompts that carry a step's asks already (round_asks, handover, lessons.feedback): a
+# handover's carry-on, a resume's, and a resume's from before 2026-12-03 (INTERRUPT_HEADS)
+CARRIED = (CARRY_ON[:60], RESUME[:60], "Claude stopped your last session")
 
 
 # A round whose prompt is the runner's own nudge, think or explore (_steer_round): round_asks
@@ -7122,7 +7149,7 @@ def round_asks(task: store.Task, n: int) -> list[str]:
     for r in range(n, first, -1):
         f = store.round_prompt(task, r)
         raw = f.read_text().strip() if f.is_file() else ""
-        if (not raw or raw.startswith((CARRY_ON[:60], RESUME[:60]))
+        if (not raw or raw.startswith(CARRIED)
                 or (task.round_dir(r) / NUDGED).exists()):
             # but the notes folded into it (folded_notes): skipped with it, a note sent as a
             # session filled reached that successor alone, and the next was never told (#677)
@@ -7310,7 +7337,9 @@ def _successor(task: store.Task) -> None:
 # A SIGTERM that didn't come from wb (a shutdown, a logout, a kill): wb marks its own stops
 # (status `stopping`, cli._stop_runner); any other leaves the task stuck, with a notice, so it
 # doesn't sit in a live phase that nothing will ever end (the 2026-11-16 audit).
-SIGNAL_STOP = "the runner was stopped by a signal (a shutdown, a logout or a kill), not by Claude"
+SIGNAL_STOP = "the runner was stopped by a signal (a shutdown, a logout or a kill), not by wb stop"
+# ... and before 2026-12-03, "not by Claude" whoever drove: a task stopped then still reads as one
+SIGNAL_STOPS = (SIGNAL_STOP, SIGNAL_STOP.replace("not by wb stop", "not by Claude"))
 # ... and its status `infra`: not the step's, which wb discard and wb feedback read (cli.stopped_outside)
 SIGNAL_INFRA = "signal"
 # A shutdown or logout signals every runner at once: each raised a stuck notice of its own, and
@@ -7336,7 +7365,7 @@ def _signal_notice(task: store.Task, at: float) -> None:
         if task.name in named:
             return  # another runner's notice named this one
         batch = [t for t in ours() if t.name not in named and t.status.get("phase") == "stuck"
-                 and t.status.get("last") == SIGNAL_STOP
+                 and t.status.get("last") in SIGNAL_STOPS
                  and abs((t.status.get("signalled") or 0) - at) <= SIGNAL_SETTLE]
         if task.name not in (t.name for t in batch):
             batch.append(task)  # resumed meanwhile, or no owner known: its own notice still
@@ -7348,7 +7377,7 @@ def _signal_notice(task: store.Task, at: float) -> None:
             f"task {task.name}: {SIGNAL_STOP}. wb resume {task.name} continues it in a fresh "
             f"session, wb discard {task.name} drops it" if len(batch) == 1 else
             f"{len(batch)} tasks' runners were stopped by a signal (a shutdown, a logout or a "
-            f"kill), not by Claude: {', '.join(names)}. wb resume {' '.join(names)}"
+            f"kill), not by wb stop: {', '.join(names)}. wb resume {' '.join(names)}"
             # by name: `--all --repo <cwd>` resumed nothing for a session in ~, and another
             # session's tasks in a shared repo (#692)
             + " continues them in the order they were started")
@@ -7457,7 +7486,7 @@ def awake_for_review(task: store.Task):
                                   stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return None
-    cli.keep_awake(waiter.pid, f"task {task.name} waits on Claude's review")
+    cli.keep_awake(waiter.pid, f"task {task.name} waits on review")
     return waiter
 
 

@@ -103,13 +103,14 @@ def feedback(prompt: str) -> list[str]:
     A handover's carry-on (CARRY_ON) or a resume's (RESUME) holds none of its own: it copies the
     earlier rounds' feedback whole, which each recorded again under the new round, the last item
     with the agent's last words joined on (the review of #1180, 2026-11-24)."""
-    from .runner import CARRY_ON, NOTE_HEAD, RESUME  # runner imports this module
-    if prompt.startswith((CARRY_ON[:60], RESUME[:60])):
+    from .runner import CARRIED, NOTE_HEADS  # runner imports this module
+    if prompt.startswith(CARRIED):
         return []
     out = []
     for part in re.split(r"\n\n(?=" + re.escape(FEEDBACK_HEAD) + ")", prompt):
         if part.startswith(FEEDBACK_HEAD):
-            out.append(part.split("\n\n", 1)[-1].split("\n\n" + NOTE_HEAD, 1)[0])
+            out.append(re.split("\n\n(?:" + "|".join(map(re.escape, NOTE_HEADS)) + ")",
+                                part.split("\n\n", 1)[-1], maxsplit=1)[0])
     return out
 
 

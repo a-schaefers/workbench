@@ -45,8 +45,10 @@ runs the new scripts.
   as the answer's author; the client script prints `[answered by …]`, and the web page names the
   driver the same way: a reply by its `driver`, a receipt by its `by` (OpenCode's session ids
   start `ses_`), the header and "Waiting for a(n) … session" by the listener's (with none
-  listening, the last reply's), a push's title by the
-  reply's, else the listener's; Claude Code where nothing says.
+  listening, the last reply's, else both drivers named), a push's title by the
+  reply's, else the listener's, else "Workbench". A reply with no `driver` is Claude Code's when
+  it has `claude_pid` or `session` (before 2.2), else unnamed ("The driver": a terminal's or
+  another driver's `wb chat reply`).
 - **One at a time:** with both drivers open on one machine, one listens (it holds the chat's
   claim, `listener`), and only its replies thread onto an agent's message; the other's plain
   reports go to the user.
@@ -306,7 +308,7 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   heartbeat of it taken since the claim leaves the session out (one deleted there).
 - `push`: `{key: the VAPID public key or null, test: the last test push's time or null}`.
 - `spend`: the week's `wb spend` (#1618; `savings` before it, with a score): `tasks`, every task's;
-  `claude`, the driver's weighted tokens on them (Claude Code's, from its transcripts; 0 says none measured, never none spent);
+  `claude`, Claude Code's weighted tokens on them, from its transcripts (only Claude Code's are measured; 0 says none measured, never none spent);
   `opencode`, how many an OpenCode session drove, whose own tokens aren't measured; `wh` and `cost`, the GPU's energy and its cost at the
   user's price (null with none); and `api`: the week's API tasks (`tasks`, `cost` in dollars,
   `unknown`, `plan`, `trials`, `claude`, `opencode`, `by_provider`, `by_day`, `prices`: `catalog` (an estimate,

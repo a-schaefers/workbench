@@ -136,7 +136,7 @@
     const pageText = () => String(pageRow()?.value ?? '');
     const version = () => pageRow()?.version ?? '';
     // the driver as the page names it: the listener's, else the one the rows were written for
-    const who = () => driverWho && !driverWho.includes(' or ') ? driverWho : (row('studio.asks')?.who || 'Claude');
+    const who = () => driverWho && !driverWho.includes(' or ') ? driverWho : (row('studio.asks')?.who || STORY_DRIVERS['any'].who);
     let draft = null;
     let offer = null; // a draft this device kept (wb-studio-draft), offered back once
     let offered = false; // looked for it once, at the first rows

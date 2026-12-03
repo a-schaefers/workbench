@@ -337,7 +337,7 @@ def filled_submodules(real: str, task_git: str, opts: list[str], rest: list[str]
 
 REFUSAL = """\
 workbench: git is read-only for you; `git {sub}` was not run.
-Leave changes uncommitted (Claude commits); to undo an edit: `git show HEAD:<path>`.
+Leave changes uncommitted (your reviewer commits); to undo an edit: `git show HEAD:<path>`.
 """
 
 
