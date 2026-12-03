@@ -349,6 +349,12 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertEqual(len(tags), 6)
         for tag in tags:
             self.assertRegex("Sprites → the pixel app " + tag.replace("<id>", "a1b2c3"), studio.CHOOSE_TAG)
+        # the review of this text: plain wb studio prints neither the old choose lines nor when the
+        # page changed, so a rule "rewrite when they went stale" left them stale; and a page never
+        # written has no version, where --base "not written" is a clash the driver re-read forever
+        self.assertIn("After every look it saved", creative)
+        self.assertIn("write How Claude will choose afresh", creative)
+        self.assertIn("`--base ''` when it says \"not written\"", creative)
 
     def test_every_web_chat_api_path_is_in_the_api_reference(self):
         # #1042: docs/chat-api.md is the page another agent is handed; a path the server answers

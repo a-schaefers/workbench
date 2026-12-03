@@ -17,9 +17,10 @@ engines, paid or online ones marked), saves it for Studio's What Claude can use,
 work, your notes, the recipe found from here and whether you can see pictures. Run it, silently,
 at the first media request of a session, before choosing between tools, before paid work and
 before a batch; not for a one-command edit, nor when the user named the tool and you know where
-it is. When what it found or the page changed since How Claude will choose was written (or none
-is), rewrite that: `wb studio choose "<line>"…`, up to 5 lines of 80 characters, each ending with
-its source: `(your page)`, `(your limit)`, `(found)`, `(note <id>)`, `(recipe)` or `(default)`
+it is. After every look it saved (its first line says "not saved" otherwise), write How Claude
+will choose afresh: `wb studio choose "<line>"…` replaces the old lines (Studio dates them, and
+marks them when How you work changed since), up to 5 lines of 80 characters, each ending with its
+source: `(your page)`, `(your limit)`, `(found)`, `(note <id>)`, `(recipe)` or `(default)`
 ("Sprites, animation → the pixel app, on this computer (your page)").
 
 **What always asks.** Studio shows the user this, word for word (`$N` is their limit, which `wb
@@ -207,8 +208,9 @@ for it, and consent for a real person's face or voice.
   2 This project only (its recipe). Or ignore this: it holds for this job either way." Only on 1
   or 2 is it written; a no stores nothing, not even a note.
 - **Writing How you work**: `wb studio page` prints it and its version; write the whole new text
-  with `wb studio page --set-file <file> --base <version>`. Exit 3 means it changed since you
-  read it: read it again and offer again, never overwrite. Confirm with the line added ("Added to
+  with `wb studio page --set-file <file> --base <version>`, or `--base ''` when it says "not
+  written". Exit 3 means it changed since you read it: read it again and offer again, never
+  overwrite. Confirm with the line added ("Added to
   How you work: + "…"").
 - **The page, offered once**: after the first finished media job, when How you work is empty and
   the job turned up two facts worth keeping, end the result with: "If you tell me how you like

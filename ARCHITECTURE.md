@@ -6608,9 +6608,11 @@ connection needs the app open). Both are documentation: no code reads them, and 
 - **What it goes by**, the first winning: what the user says now, the project's recipe
   (`.workbench/recipe.md`), How you work, the driver's notes, then the ladder. `wb studio` runs silently
   at the first media request of a session and before a choice between tools, paid work or a batch;
-  after a look that changed what it would say, the driver rewrites How Claude will choose (`wb studio
-  choose`, each line's source tag). **What always asks** is story.py's (`skill.asks`, a story block in
-  creative.md), the consult's triggers with one of the driver's own: an input it can't infer.
+  after every look it saved, the driver writes How Claude will choose afresh (`wb studio choose`, each
+  line's source tag), since plain `wb studio` prints neither the old lines nor when How you work last
+  changed: the driver can't tell when they went stale. Writing How you work the first time takes
+  `--base ''` (`wb studio page` says `not written`, no version). **What always asks** is story.py's
+  (`skill.asks`, a story block in creative.md), the consult's triggers with one of the driver's own: an input it can't infer.
 - **A tool the user names** skips the ladder: the driver finds it (`wb studio`'s list, an engine in a
   `--list`, a command on PATH) and uses it, or says in one line what would add it. Naming a paid one is
   a yes to the tool, not to any cost.
@@ -6725,8 +6727,10 @@ ladder (`story.py` `studio.precedence`).
   - **`sees_images`**: Claude Code's driver true; an OpenCode driver's by its heartbeat's model
     (`driver.session_row`; the cached catalog only, `models.lookup(cached=True)`, and `models.takes_images`
     with 1 s for a local Ollama's answer, so the look never starts OpenCode; None when nothing says); a
-    terminal None. A text-only
-    driver that opens an image breaks its session.
+    terminal None. A text-only driver that opens an image breaks its session, so the same answer words what
+    `wb image`, `wb audio` and `wb video` print last (`cli.LOOK`, `cli.look_hint`: "look at each" only when
+    it is true, else `wb studio check` each and open a picture only if you can see pictures), and a
+    generator task's review, whose reader the runner can't know, says the second always (`runner.GENERATOR_LOOK`).
   - **`new`**: not in the last found.json (a first look marks none). **`recipes`**: `.workbench/recipe.md`
     found walking up from the cwd (`studio.find_recipe`), with the paths earlier looks saw, newest 10
     (`RECIPES_KEPT`). **`choose`**, How Claude will choose, is kept from the last look until `wb studio
@@ -12524,7 +12528,9 @@ doc needs its own `!/` line).
   `StudioFound`, `StudioNote`, `studio.ts`, `cli.settings_lines`' studio kinds, docs/chat-api.md and chat-api.yaml;
   **a view** (`app.ts`'s `VIEWS`, `ROOTS`, `VIEW_TITLES`) → index.html's tab, section and script, and `e2e_chat.mts`'s
   tab and route checks. **`CHOOSE_TAG`'s
-  tags** → the skill's `--choose` lines and the view's source marks. **The weekly prompt's Studio
+  tags** → the skill's `--choose` lines and the view's source marks. **`sees_images`** → `cli.LOOK`,
+  `runner.GENERATOR_LOOK` and the skill's "look only when you see images" (creative.md, images.md,
+  audio.md, video.md, SKILL.md's generator review): each says to open a picture only when it is true. **The weekly prompt's Studio
   clause** → both copies, the mod's and the plugin's `SCOUT_NOTE`, word for word.
 - **The README's bold opening line and the sentence after it** → the GitHub repository's About description, word for word, the Markdown (bold, backticks) aside (the owner, 2026-11-24, on #1357: keep the two in sync while iterating). `tests/test_docs.py` pins the README side; the About side is set by hand (`gh repo edit --description`).
 - **What a scheduled fire lets headless Claude use** (`schedule.TOOLS`, `ALLOWED`, `DENIED`, the permission mode) and `schedule.PROMPT`'s section names → driving.md's *Headless: a scheduled run* (a spec on stdin, `wb wait --backlog <batch>` loops with no `--timeout`, inside `schedule.BASH_TIMEOUT_MS` (the whole `FIRE_HOURS`, #1622), done at its `no open tasks` or `nothing left running` exit, `cli._batch_left`, #1613, held tasks included, #1622), and `tests.test_workbench.ScheduledRuns`. The fire's batch name (`<name>-YYYY-MM-DD[-N]`, `schedule.batch_name`, N up to `SAME_DAY` 99) → `schedule.NAME_RE`'s 34 against `store.NAME_RE`'s 48 (#1204).

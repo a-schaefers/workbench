@@ -7835,6 +7835,26 @@ def _online_said(host: str) -> None:
               "service reported, and ask the user before making more")
 
 
+# What wb image|audio|video tells the driver to do with what it made: (to one that sees pictures,
+# to any other). A text-only driver's session breaks on an opened image, so the media skill says to
+# open one only when `wb studio` says "Sees pictures: yes"; this line used to tell every driver to
+# look, and a driver acts on the output it just got (Studio's review, 2026-12-02). Unknown (a
+# terminal, a model wb can't place) gets the second: a person at a terminal sees both ways.
+LOOK = {
+    "image": ("look at each before choosing",
+              "check each with wb studio check before choosing (open one only if you can see pictures)"),
+    "audio": ("you can't hear them, so read each check line and look at each spectrogram",
+              "you can't hear them, so read each check line (open a spectrogram only if you can see "
+              "pictures)"),
+    "video": ("look at each frames strip and read its checks",
+              "read each clip's checks (open its frames strip only if you can see pictures)"),
+}
+
+
+def look_hint(kind: str) -> str:
+    return LOOK[kind][0 if studio.sees_images() is True else 1]
+
+
 def _media_entry(mod, name: str | None, *kind) -> tuple[str | None, dict | None]:
     """The engine wb image|audio|video will run (its name and entry), or (name, None) when it can't
     be told: generate then says why, as before."""
@@ -7879,8 +7899,8 @@ def cmd_image(a):
                                    refs=a.ref or [], say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         die(str(e).strip("'\""))
-    print(f"{len(made)} image(s) in {out}: look at each before choosing; the .json beside each "
-          "holds its prompt and seed")
+    print(f"{len(made)} image(s) in {out}: {look_hint('image')}; the .json beside each holds its "
+          "prompt and seed")
     _online_said(host)
 
 
@@ -7910,8 +7930,8 @@ def cmd_audio(a):
                                   check=not a.no_check, say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         die(str(e).strip("'\""))
-    print(f"{len(made)} clip(s) in {out}: you can't hear them, so read each check line and look at "
-          "each spectrogram; for music or a voice's character, ask the user to listen")
+    print(f"{len(made)} clip(s) in {out}: {look_hint('audio')}; for music or a voice's character, "
+          "ask the user to listen")
     _online_said(host)
 
 
@@ -7941,8 +7961,8 @@ def cmd_video(a):
                                    name=a.engine, say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         die(str(e).strip("'\""))
-    print(f"{len(made)} clip(s) in {out}: look at each frames strip and read its checks, then ask the "
-          "user to watch the ones you'd keep; the .json beside each holds its prompt and seed")
+    print(f"{len(made)} clip(s) in {out}: {look_hint('video')}, then ask the user to watch the ones "
+          "you'd keep; the .json beside each holds its prompt and seed")
     _online_said(host)
 
 

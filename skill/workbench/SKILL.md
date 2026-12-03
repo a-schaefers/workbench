@@ -269,7 +269,7 @@ Every role has a *used for* (the built-ins' above, until the user rewrites one) 
 `--skill` (wb refuses it), as its skills are the user's choice. A role `wb route` lists as `generator: image
 …`, `audio …` or `video …` makes files, not code: `wb start <task> --role <r> --spec <brief>` (no `--test`, `--skill` or
 `--model`; `--candidates N`) runs its engine in the background. At its review, art-direct the candidates the
-notice names (look at each image or each video's frame strip; read each clip's check line), then `wb accept <task> --pick <file> --as
+notice names (`wb studio check` each, read each clip's check line; open an image or a frame strip only if you can see pictures), then `wb accept <task> --pick <file> --as
 <repo path> -m "…"` commits the one you keep; none fits: `wb discard`, and a new start with a better brief.
 `wb image|audio|video --role <r>` stays for a quick try in the foreground.
 
