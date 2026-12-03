@@ -102,10 +102,12 @@ class OpenCodeChat(Base):
                          {"session": "claude-key", "cwd": "/c", "pid": ME, "start": "1"})  # gone
         self.assertEqual(run_wb("chat", "listener", "ses_a", "--pid", str(ME)).strip(), "listening")
 
-    def test_a_server_whose_tuis_all_closed_lets_the_claim_go_and_a_claude_code_claim_stands(self):
+    def test_a_dropped_opencode_claim_lets_a_claude_code_claim_stand_while_the_server_still_beats(self):
         # #1696 (2026-12-03): 2.4's background service outlived its TUIs and kept the claim while its
         # pid lived and its beat listed the session; Claude Code stood by behind it. The plugin now
-        # drops it once no TUI has said it shows the session for three beats (chat.ts SHOWN_FOR_MS)
+        # drops it once no TUI has said it shows the session for three beats (chat.ts SHOWN_FOR_MS,
+        # tested in opencode-plugin/test/chat.test.ts); this is wb's half, which that drop relies on:
+        # a live, beating server that dropped is no listener, and its later claim stands by
         run_wb("chat", "listener", "ses_a", "--pid", str(ME))
         self.beat("ses_a", store="/db/opencode.db")
         self.assertEqual(chat.listener()["session"], "ses_a")

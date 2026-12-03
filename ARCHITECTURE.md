@@ -10497,7 +10497,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   names its session, store and directory; the RPC answers),
   `opencode-plugin/test/chat.test.ts` (the web chat's lane against a fake wb and session
   API, *The web chat on OpenCode*: a Build-agent prompt moves nothing, #1695; the claim dropped
-  three beats after the last TUI's, #1696; wb's side in `tests/test_chat_opencode.py`),
+  three beats after the last TUI's, a child session's say keeping its root, a stale say waited
+  past, a wake's new window, #1696; wb's side in `tests/test_chat_opencode.py`),
   `opencode-plugin/test/deep.test.ts` (#1278: every `tests/fixtures/keywords.json` case on the shared
   module; the rule and the toggle's line on that prompt's requests alone; no other plugin's prompt, agent's
   or subagent's read, #1325; `/deepmode`) and `RealOpenCodePlugin`'s
@@ -10786,15 +10787,18 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
   listener. One on another agent (Build, Plan) says the user is back (`wb chat back`) and leaves the
   claim where it is: it took the chat, and web and agents' messages went into a session not working
   in Workbench, where the Claude Code mod listens only in workbench mode (#1695, 2026-12-03). The
-  listening session leaving the mode (`session.agent.selected` to another agent: Tab, or
-  `/workbench-quit`) lets the claim go at the next poll (`mode`), and back on the Workbench agent
-  it is taken again. A script's `opencode run` is unmarked too and,
+  listening session leaving the mode (`session.agent.selected` to another agent: `/workbench-quit`
+  at once; Tab changes only the TUI's composer, and the session switches as the next prompt is
+  sent, so a Tab alone releases nothing) lets the claim go at the next poll (`mode`), and back on
+  the Workbench agent it is taken again. A script's `opencode run` is unmarked too and,
   since 2.4, goes through the same background service: it took the listener and ran `wb chat back`,
   and the phone's messages went into its one-shot session (#1492). So the TUI part says the session
   its route shows (`chatTui`, tui.ts: `ui.router.current()` looked at every `SHOWN_POLL_MS` 0.5 s,
   said when it changes and again every `SHOWN_AGAIN_MS` 10 s, a beat, so a restarted service learns
-  it) over the `workbench-chat` RPC (`WorkbenchChat`, `shown {sessionID}` → `ChatLane.shown`,
-  `shownAt` the last time each session was said), and a prompt
+  it) over the `workbench-chat` RPC (`WorkbenchChat`, `shown {sessionID}` → `ChatLane.said`, then
+  `shown`, `shownAt` the last time each session was said; a subagent's child session, which the TUI
+  opens as a session route too, says its root as well: reading one for half a minute let the root's
+  claim go, the review of #1696), and a prompt
   waits up to `SHOWN_WAIT_MS` 30 s for its session to be shown (`whenShown`: the TUI moves to a new
   session only after its first prompt); one never shown moves nothing. notices.ts's offer target
   (`prompted`) asks the same (`whenShownHere`; true with no chat lane), and its `nearest` asks it at
@@ -10817,11 +10821,18 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
   it is this server's), `hold` takes nothing, and nothing is delivered, so another driver can take
   the chat (the page says no session listens); a TUI showing the session again, the poll takes it
   back when it is free (a Claude Code claim taken meanwhile stands, first live claim wins). A typed
-  prompt counts only in a session shown now (`whenShown`, then `showing`: one shown once, then
-  left, is a script's `opencode run` in it). `shownHere`/`whenShownHere` (notices.ts) still mean
-  "has shown". Two TUIs on one service each say their own session, so the claim holds while either
-  shows it (the unit tests drive the beats; the live check with two TUIs on one service is still
-  to record here).
+  prompt counts only in a session shown now (`whenShown(…, now)`: one shown once, then left, waits
+  for the TUI's next say, which a TUI come back to it gives within `SHOWN_POLL_MS`, else it is a
+  script's `opencode run` in it). A server that wakes from a sleep (a poll more than `SHOWN_FOR_MS`
+  after the last, `polledAt`) starts every window again (`wokeAt`): its TUIs slept too, and the
+  claim went before their first beat. `shownHere`/`whenShownHere` (notices.ts) still mean "has
+  shown". Two TUIs on one service each say their own session, so the claim holds while either shows
+  it. Checked live on 2.4.1 (2026-12-03: `opencode serve` with a scratch config, state and
+  `WB_HOME`, a model on a dead local port, two `opencode --server` TUIs in tmux): a Build prompt
+  ran `wb chat back` and wrote no claim; `/workbench hi` took it; with the first TUI moved to a new
+  session and the second showing the listening one, it held 45 s; the second closed, it was emptied
+  29 s later; the first back on the session, taken again within 2 s; `/workbench-quit`, emptied
+  within 2 s.
 - **Delivery.** Each message `open.json` holds (the user's, or an agent's: `agentOf`), oldest first,
   once `wb chat claim <id> --by <session>` grants it (refused: `RETRY_MS` 60 s later; expired:
   never), goes in as `session.prompt` with `delivery: "steer"` (it enters a running turn at its

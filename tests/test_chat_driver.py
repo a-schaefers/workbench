@@ -32,7 +32,7 @@ class DriverState(Base):
         rows = [{"id": "1", "from": "claude", "text": "hi", "ts": 1, "driver": {"tool": "opencode"}}]
         got = chat.driver_state(None, rows)
         self.assertEqual((got["state"], got["who"]), ("none", "OpenCode"))
-        self.assertEqual(got["next"], "Start OpenCode in a terminal and type in a session: it answers here.")
+        self.assertEqual(got["next"], "Start OpenCode in a terminal and type in a session on the Workbench agent (/workbench): it answers here.")
         self.assertNotIn("waiting", got)
 
     def test_the_state_line_says_the_chat_is_off_and_how_to_turn_it_on(self):

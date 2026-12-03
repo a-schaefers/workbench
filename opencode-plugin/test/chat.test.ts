@@ -184,7 +184,7 @@ test('a prompt typed in a Build-agent session neither takes nor moves the chat, 
   w.calls.length = 0
   await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_two', agent: 'build' } })
   await w.lane.poll()
-  expect(w.said()).toEqual(['chat listener --drop --pid 4242'])       // /workbench-quit, or Tab to Build
+  expect(w.said()).toEqual(['chat listener --drop --pid 4242'])       // /workbench-quit, or a prompt sent after Tab
   w.files['listener.json'] = '{}'
   w.calls.length = 0
   await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_two', agent: 'workbench' } })
@@ -222,6 +222,55 @@ test('with no TUI saying it shows the listening session for three beats the clai
   w.lane.shown('ses_root')                                             // a TUI shows it again
   await w.lane.poll()
   expect(w.said().includes('chat listener ses_root --pid 4242')).toBe(true)
+})
+
+test('a TUI reading a subagent\'s child session keeps its root listening (#1696)', async () => {
+  // the TUI opens a child session as a session route and said the child alone: half a minute there
+  // and the root's claim went, the phone's messages to Claude Code or nowhere (the review, 2026-12-03)
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  w.screens.clear()
+  for (let i = 0; i < 6; i++) { w.tick(SHOWN_AGAIN_MS); await w.lane.said('ses_child') }
+  w.calls.length = 0
+  await w.lane.poll()
+  expect(w.said().some(s => s.includes('--drop'))).toBe(false)
+  expect(w.lane.holding).toBe(true)
+})
+
+test('a prompt typed in a session the TUI left a while ago waits for its say before it counts (#1696)', async () => {
+  // its stale say let whenShown go on at once, and the prompt was taken for a script's: no claim,
+  // no `wb chat back` (the review, 2026-12-03)
+  const w = world()
+  w.screens.delete('ses_two')
+  w.tick(SHOWN_FOR_MS * 2)                                             // ses_two last said a minute ago
+  w.lane.shownWaitMs = 5_000
+  const typing = w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'hi' } })
+  await new Promise(r => setTimeout(() => r(undefined), 10))
+  expect(w.said()).toEqual([])                                         // waiting for the TUI's say
+  w.lane.shown('ses_two')
+  await typing
+  expect(w.said()).toEqual(['chat url --json', 'chat back', 'chat listener ses_two --pid 4242'])
+})
+
+test('a server waking from a sleep keeps the claim a window for the TUIs\' first beat (#1696)', async () => {
+  // suspended, every say was stale at the first poll after it, and the claim went before the TUIs,
+  // asleep too, said again (the review, 2026-12-03)
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  await w.lane.poll()
+  w.screens.clear()                                                    // asleep: no beats, no polls
+  w.tick(5 * 60_000)
+  w.calls.length = 0
+  await w.lane.poll()
+  expect(w.said().some(s => s.includes('--drop'))).toBe(false)
+  w.tick(SHOWN_FOR_MS - 1)                                             // still no TUI: the window runs out
+  await w.lane.poll()
+  expect(w.said().some(s => s.includes('--drop'))).toBe(false)
+  w.tick(1)
+  await w.lane.poll()
+  expect(w.said().at(-1)).toBe('chat listener --drop --pid 4242')
 })
 
 test('a waiting message is claimed, prompted in as a steer, and acked once OpenCode delivers it', async () => {
