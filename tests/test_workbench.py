@@ -161,12 +161,25 @@ def wait_phase(name, phases, timeout=30):
     raise AssertionError(f"{name} never reached {phases}: {store.Task(name).status}")
 
 
+def _zombie(pid) -> bool:
+    """True when ``pid`` is dead and only waits to be reaped (Linux /proc; elsewhere False)."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError):
+        return False
+
+
 def wait_gone(pid, timeout=10) -> bool:
+    # A killed process stays a zombie until its new parent reaps it, and kill(pid, 0) still finds
+    # it: on a busy CI runner that outlasted the 10 s (2026-12-03, #1674's shard 3,
+    # test_a_killed_image_run_ends_its_engines_worker…). A zombie holds no memory or GPU: gone.
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
+            return True
+        if _zombie(pid):
             return True
         time.sleep(0.1)
     return False
