@@ -2974,6 +2974,9 @@
         on: (event, fn) => { if (handlers[event] && typeof fn === 'function')
             handlers[event].add(fn); },
         current: () => curView || 'chat',
+        // the story's driver for the page now (`claude-code`, `opencode`, `any`): the tour, loaded after
+        // the first state may have come, names it at once (tour.ts, 2026-12-02)
+        driver: () => driverKind(),
     });
     setView(location.hash.slice(1));
     async function firstState() {

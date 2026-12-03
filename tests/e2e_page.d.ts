@@ -12,10 +12,12 @@ interface Window {
   e2eTop: { opened: number; closed: number; mode: string; ticks: unknown[]; n: number; statsDown?: boolean; routes?: unknown }
   __wbFetch?: typeof fetch; __wbSettings: (method: string, body: unknown) => Promise<[number, unknown] | null>
 }
-// what e2e_chat.mts hands each view's check(page, ctx) (e2e_stats.mts, e2e_settings.mts)
+// what e2e_chat.mts hands each view's check(page, ctx) (e2e_stats.mts, e2e_settings.mts, e2e_studio.mts, e2e_tour.mts)
 interface E2eCtx {
   engine: string; device?: string; desktop: boolean; base: string; token: string; home: string
   env: Record<string, string | undefined>; wb: (...args: string[]) => string
   until: (fn: () => unknown, ms?: number) => Promise<void>; check: (name: string, fn: () => Promise<unknown>) => Promise<void>
   sleep: (ms: number) => Promise<unknown>; goTo: (name: string) => Promise<void>; context: any; browser: any
+  // a context at the run's device that never saw the tour (e2e_tour.mts): every other one has
+  untoured: (opts?: object) => Promise<any>
 }

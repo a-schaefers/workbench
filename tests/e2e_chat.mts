@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import * as statsView from './e2e_stats.mts'
 import * as settingsView from './e2e_settings.mts'
 import * as studioView from './e2e_studio.mts'
+import * as tourView from './e2e_tour.mts'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 // untyped: Playwright isn't a dependency, and its types come with it
@@ -101,6 +102,14 @@ async function run(engine: string, device?: string) {
   const base = `http://localhost:${PORT}/`
   await until(async () => (await fetch(base)).status > 0)  // listening: 800 ms was a guess (#1223)
   const browser = await pw[engine].launch(engine === 'chromium' && CHROMIUM ? { executablePath: CHROMIUM } : {})
+  // Every page here opens as a device that has seen the tour (tour.ts, 2026-12-02): on a first load
+  // it covers the page, and the checks below would click into it. e2e_tour.mts opens its own, untoured
+  const untouredContext = browser.newContext.bind(browser)
+  browser.newContext = async (opts?: object) => {
+    const c = await untouredContext(opts)
+    await c.addInitScript(() => { try { localStorage.setItem('wb-tour-seen', 'true') } catch {} })
+    return c
+  }
   const ctx = await browser.newContext(ctxFor(device))
   const page = await ctx.newPage()
   // the server's thread held back 1.5 s while this tab's sessionStorage says `e2e-hold`, by the
@@ -190,6 +199,10 @@ async function run(engine: string, device?: string) {
     })
     try {
       await p.goto(base + '#token=' + token)
+      // with no storage the tour can't know it was seen: it shows on each load, and Esc ends it (tour.ts)
+      await until(() => p.evaluate(() => !document.getElementById('tour')!.hidden))
+      await p.keyboard.press('Escape')
+      await until(() => p.evaluate(() => document.getElementById('tour')!.hidden))
       await until(async () => (await p.locator('.row').count()) >= 1)
       await until(async () => await p.locator('#hint').isVisible())
       await p.click('#hint-x')
@@ -1770,7 +1783,7 @@ async function run(engine: string, device?: string) {
   }
 
   // The shell (#1284): the nav, the views by the hash, the Chat tab's badge, the nav and the
-  // keyboard, window.WB; then each view's own checks (e2e_stats.mts, e2e_settings.mts, e2e_studio.mts)
+  // keyboard, window.WB; then each view's own checks (e2e_stats.mts, e2e_settings.mts, e2e_studio.mts), and the tour's (e2e_tour.mts)
   async function shell() {
     await check(desktop ? 'a left rail of Chat, Stats, Studio and Settings, the chat a centred column; no gear'
                         : 'four tabs at the foot, Chat, Stats, Studio and Settings, under the composer; no gear', async () => {
@@ -2001,17 +2014,19 @@ async function run(engine: string, device?: string) {
         return { keys, status: r.status, messages: Array.isArray(state.messages), posted: p.status, timed: [q.status, JSON.stringify(await q.json())], cur: WB.current(), seen,
           token: WB.token().length > 20, toast: t.classList.contains('on') && t.textContent }
       })
-      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,on,post,roving,toast,token,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
+      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,driver,on,post,roving,toast,token,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
         cur: 'settings', seen: ['settings'], token: true, toast: 'Saved.' })) throw new Error(JSON.stringify(got))
       const was = await page.evaluate(() => window._states)
       wb('chat', 'reply', '--text', 'A state for the views.')
       await until(async () => await page.evaluate(() => window._states) > was)
       await goTo('chat')
     })
-    const sh = { engine, device, desktop, base, token, home, env, wb, until, check, sleep, goTo, context: ctx, browser }
+    const untoured = (opts: object = {}) => untouredContext({ ...ctxFor(device), serviceWorkers: 'block', ...opts })
+    const sh = { engine, device, desktop, base, token, home, env, wb, until, check, sleep, goTo, context: ctx, browser, untoured }
     await statsView.check(page, sh)
     await settingsView.check(page, sh)
     await studioView.check(page, sh)
+    await tourView.check(page, sh)
     await goTo('chat')
   }
 }

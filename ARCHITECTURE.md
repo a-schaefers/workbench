@@ -7312,7 +7312,9 @@ drifted: the page said "Run Claude" to an OpenCode user, and the docs called the
 default after 2.0 turned it on.
 - **`workbench/story.py`**: `DRIVERS` (`claude-code`, `opencode`, `any`, no driver known, naming both:
   `Claude or OpenCode`, `Claude Code or OpenCode`, #1339; each one's `who`, `app`,
-  `listen`, `grant`, `reply`: how it answers in the chat, `prompts`: the prompts it raises), `TEXTS`
+  `listen`, `grant`, `reply`: how it answers in the chat, `prompts`: the prompts it raises,
+  `orchestrator` and `orchestrator_intro`: the role's name in the tour, the program by name, `your
+  orchestrator` when none is known, never a bare "Claude", the owner's rule of 2026-12-02), `TEXTS`
   (each sentence once, a template: `{field}` from the driver and the
   caller, `{Field}` capitalized), `ONLY` (the drivers a key is said for: `next.grant` names a
   command only Claude Code and OpenCode have; a `refusal.*`, `skill.*`, `tasks.pickup` or `firstrun.note` is a host's, `HOSTS`, and
@@ -7338,7 +7340,8 @@ default after 2.0 turned it on.
   what the driver always asks before, `$N` the live limit; read by studio.py, not in `PAGE`: the view
   takes them from the settings payload); `skill.asks` (reference/creative.md's quote of them, the
   consult's triggers: made of the `asks.*` sentences themselves, `asks.head` first, in `HOST` so the
-  plugin's skill.ts swaps in OpenCode's).
+  plugin's skill.ts swaps in OpenCode's); `tour.welcome`, `tour.terminal`, `tour.chat`, `tour.stats`,
+  `tour.studio`, `tour.settings`, `tour.done` (the web app's tour, a slide each, in `PAGE`: *The tour*).
 - **`scripts/gen_story.py`** writes `chat_static/src/story.ts` (`STORY_DRIVERS`, `STORY_TEXTS` for
   `PAGE`'s keys, `storyFill`, `storyText`; a plain script, loaded before app.js, built into
   `story.js` by `scripts/web.py`), `mod/hooks/story.ts` (`CLAUDE_CODE` and `OPENCODE`, `as const`
@@ -7356,7 +7359,7 @@ default after 2.0 turned it on.
 - **The page**: an element with `data-story="<key>"` (the intro and hint, the Settings cards *How
   the chat works* and *While away*) says that sentence for the driver (`drawStory`), its backticks as
   `code`; the HTML's own text is `any`'s, so the page reads right before a state arrives
-  (`test_story` checks it). `receipt.blocked` is a message's line while the driver waits on a prompt.
+  (`test_story` checks it, and that every `PAGE` key is read by a page script, `tour.ts`'s slides too). `receipt.blocked` is a message's line while the driver waits on a prompt.
 - **No words in the kernel** (amends #1356's draft): a decision returns a key and facts, and a
   wording patch needs no PureScript toolchain; `test_story` fails on a string of four or more words
   in hand-written `kernel/src`.
@@ -8009,7 +8012,8 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
 **The page** (`chat_static/`; no inline script, for the CSP). The token comes from the fragment (or
 `?token=`) into `localStorage` `wb-chat-token` and leaves the address bar before anything else reads the hash (other keys: `wb-chat-thread`, the
   last 50 for a reload; `wb-chat-seen`, 500 ids not replayed; `wb-chat-draft`, `wb-chat-about`, `wb-chat-hint`, `wb-chat-dictate`;
-  Settings' `wb-settings-open`, its folded cards' state; Studio's `wb-studio-open` and `wb-studio-draft`, *The Studio view*); over https the manifest
+  Settings' `wb-settings-open`, its folded cards' state; Studio's `wb-studio-open` and `wb-studio-draft`, *The Studio view*;
+  the tour's `wb-tour-seen` and `wb-tour-always`, *The tour*); over https the manifest
 link carries `?k=<token>`, since an iPhone app has its own storage. The stream is a `fetch` with the
 bearer header (EventSource can't send one): each connection starts with a whole state, patches
 merge by id (`merge`), and a POST reply or `/api/state` older than the newest state's `now`
@@ -8099,13 +8103,13 @@ page opened on another view takes its first live state's `now`), `99+` at most, 
 hidden (`toEnd` waits; `chatTop`). A notification's click posts `{kind: "view", view: "chat"}` to an
 open page, else opens `/#chat` (`sw.ts`). The gear and its sheet are gone: its sections are
 Settings' cards, How the chat works, While away, Notifications, The app, This device (`#settings` is their
-grid), under `#settings-rows`; Spend this week (`#spend`, #1618) is a Stats card under `#stats-body`;
+grid; This device holds the tour's checkbox and button, *The tour*, and Forget the key), under `#settings-rows`; Spend this week (`#spend`, #1618) is a Stats card under `#stats-body`;
 the ids are as they were, and `drawShown` draws the cards of the view shown (`drawSettings`,
 `drawSpend`) on each state and switch. Forget the key goes to the chat. Over the views, `#toast`.
 The manifest has no shortcuts to the views: the keyed one is built in `chat.py`, and a shortcut without the key
 would open an iPhone app keyless.
 
-**The views' API** (`window.WB`, frozen, set by `app.ts` before `stats.ts`, `studio.ts` and `settings.ts` run:
+**The views' API** (`window.WB`, frozen, set by `app.ts` before `stats.ts`, `studio.ts`, `settings.ts` and `tour.ts` run:
 `defer`, after it; `stats.css`, `settings.css`, `studio.css` after `app.css`): `token()` (`''` without a key),
 `api(path, init?)` (`fetch` with the bearer header and `cache: 'no-store'`; a plain-object body is
 sent as JSON, and a JSON or string body gets `Content-Type: application/json`), `post(path, body)`
@@ -8123,6 +8127,8 @@ a refusal, `WB.toast(text, {error: true})`, `.toast.error`, `max(12 s, 90 ms a c
 the ends, nothing picked; the task sheet's tabs show the one it lands on), `ask(text)` (the Chat view, shown at once rather than at `hashchange`, a focus
 given to a hidden box going nowhere, with its box filled with `text` and focused, sent by the user, never by the
 call: Settings' and Studio's Ask links), `on('state' | 'view', fn)` (each snapshot applied; each switch, its name),
+`driver()` (the story's driver now, `claude-code`, `opencode` or `any`: the tour, loaded after a first state may have
+come, names it at once),
 `current()`. Beside it, a window event: `wb:open-task` with `detail: {task}` (#1339; `types.d.ts`'s
 `WindowEventMap`) shows the Chat view with the task sheet open on that task (`openTask`, as a tap on the
 strip and its row; focus on `#ts-back`), which Stats' Running rows dispatch. Each view's files are its own,
@@ -8242,7 +8248,7 @@ A change to `chat.py` or `chat_static/` also gets the browser test, in CI (*The 
 output the page draws: `settings.py`, `runs.py`, `stats.py`, `top.py`, `savings.py`, `story.py`, `mod/types/wire.d.ts` (#1528).
 
 **The page's TypeScript** (#1323, the owner, 2026-11-24: "either typescript or purescript, no more
-javascript"). `chat_static/src/` holds the sources: `app.ts`, `stats.ts`, `settings.ts` (the pages,
+javascript"). `chat_static/src/` holds the sources: `app.ts`, `stats.ts`, `settings.ts`, `studio.ts`, `tour.ts` (the pages,
 `src/tsconfig.json`: lib dom) and `sw.ts` (the service worker, `src/tsconfig.sw.json`: lib
 webworker, its `sw.d.ts` giving lib.webworker's `WorkerGlobalScope` the `ServiceWorkerGlobalScope`
 members it uses). Each is still a plain script, an IIFE (the worker's at its top), never a module: the pages share
@@ -8741,6 +8747,36 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   adds what it learns about how you work and tells you each change; edit anything.`
 
 `tests/e2e_studio.mts` checks it once per device: the layout and who keeps How you work, a Save, typing kept while a Save is out, a clash, and Claude's own write toasted (*The tests*).
+
+### The tour (tour.ts)
+
+The owner's ask (2026-12-02): "a popup splash click through next next next and a dont show me this
+again", the primary features only and how the work in the terminal connects with this page, brought back
+from Settings. A card (`.tour-card`, `role="dialog"`, `aria-modal`, labelled by its title) over the dimmed
+page (`#tour`, z-index 20, over the photo viewer), seven slides: Welcome (what Workbench is), Start in the
+terminal (`/workbench`, then work as usual), Chat, Stats, Studio, Settings, and You're all set (where to show
+it again). Their words are the story's `tour.*` (*The story*), naming the orchestrator as the page's state
+does (`WB.driver()`, read again on each state); the titles are `tour.ts`'s `SLIDES`. Back, Next (Done on
+the last), Skip (gone on the last: Done says it); the dots and `N of 7` say the step; Esc skips, the arrow
+keys move, Tab goes round the card's buttons, the rest of the page is `inert` while it is up, and the focus
+goes back where it was (else nowhere) after.
+- **Not interactive, it points** ("if you look over here"): a slide with an element (`SLIDES[].at`: the
+  header's `#presence` for the terminal's, `#tabbar .tab[data-view=…]` for the views', the rail on a desktop
+  and the bar on a phone) gets a ring around it (`.tour-ring`, `PAD` 4 px, kept 2 px inside the window,
+  its own 9999 px shadow the dim, so the element shows through), and the card beside it, `GAP` 12 px off,
+  never over it: right of the rail, below the header, above the bar, else the side with room (`place`, on
+  every resize and state). The first and last slides have none: the card centred over a plain dim. It never
+  switches the view.
+- **When it shows**: on a keyed page's load (the keyless one asks for its key first) when `wb-tour-seen`
+  isn't set, or always with `wb-tour-always`; ending it (Done, Skip, Esc) sets `wb-tour-seen`. Both are
+  localStorage `'true'`, read and written in try/catch: a storage that throws shows it once per load.
+  Settings' This device has the checkbox, `Show the tour each time this page opens` (`#tour-always`), and
+  `Show the tour now` (`#tour-now`), which opens it from the first slide.
+- Under reduced motion nothing slides (app.css's reduce block). No help system of its own: slide 6 says each
+  row says what it does, as Settings' rows do.
+
+`tests/e2e_tour.mts` checks it once per device, in contexts of its own (`E2eCtx.untoured`: every other
+context of `e2e_chat.mts` opens as a device that has seen it, an init script setting `wb-tour-seen`).
 
 ## Stopping everything
 
@@ -12315,8 +12351,12 @@ answer is held back (the page's own `fetch` wrapped: a route sees no service wor
 saved next, a clash made with `wb studio page` under `CLAUDECODE` and won with Save yours over it, the asks and the
 card's hint saying Claude keeps How you work and tells each change, Claude's own write toasted `Claude changed How you
 work (+1 −0 lines).` (`−1` when the last line had no newline) with `Changed by Claude` on the card, and Settings' pointer
-and Recent changes' `off → $N a request` for the paid limit's first set; the home's `WB_STUDIO` its own).
-The four are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
+and Recent changes' `off → $N a request` for the paid limit's first set; the home's `WB_STUDIO` its own), and the
+tour's, `e2e_tour.mts` (*The tour*: in its own contexts, `untoured`, as every other context `e2e_chat.mts` opens
+has `wb-tour-seen` set by an init script: a first load shows it, Next, Back, the arrows and the dots, the ring on
+each slide's element and the card beside it at the run's size, under reduced motion, Esc keeping it gone after
+a reload, This device's checkbox and Show the tour now; the check where storage throws ends it with Esc first).
+The five are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
 their types stripped; `tests/tsconfig.json` checks them strict, against `@types/node`, lib dom (the code
 `page.evaluate` runs) and `tests/e2e_page.d.ts` (what a check leaves on the page's `window` and `document`,
 and the page's own `types.d.ts`); Playwright stays `any`, loaded from `$PLAYWRIGHT` at run time. `e2e_stats.mts` (#1285): a fixture
@@ -12599,8 +12639,8 @@ doc needs its own `!/` line).
   write through them; **exit 3, the clash** → `settings.CLASH`, the web app's 409 and its `clash`, and the skill's
   re-read. **The studio rows** (`settings.studio_rows`: their keys, kinds and fields) → wire.d.ts's `SettingRow`,
   `StudioFound`, `StudioNote`, `studio.ts`, `cli.settings_lines`' studio kinds, docs/chat-api.md and chat-api.yaml;
-  **a view** (`app.ts`'s `VIEWS`, `ROOTS`, `VIEW_TITLES`) → index.html's tab, section and script, and `e2e_chat.mts`'s
-  tab and route checks. **`CHOOSE_TAG`'s
+  **a view** (`app.ts`'s `VIEWS`, `ROOTS`, `VIEW_TITLES`) → index.html's tab, section and script, `e2e_chat.mts`'s
+  tab and route checks, and the tour's slide that points at its tab (`tour.ts`'s `SLIDES`, a `tour.*` key). **`CHOOSE_TAG`'s
   tags** → the skill's `--choose` lines and the view's source marks. **`sees_images`** → `cli.LOOK`,
   `runner.GENERATOR_LOOK` and the skill's "look only when you see images" (creative.md, images.md,
   audio.md, video.md, SKILL.md's generator review): each says to open a picture only when it is true. **The weekly prompt's Studio
@@ -13011,8 +13051,8 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **A new tuned knob** → `tuning.KNOBS`, `tuning.value(task, name)`, a ceiling in `drive`; an evidence flag (`fills`,
   `passed`) → `tuning.acted` and its row field (`peak_share`, `self_review_due`).
 - **`chat.py` or `chat_static/`** → the browser test. **A new module whose output the page draws** → chat.yml's `paths`,
-  under `push` and `pull_request` (#1528). **`window.WB`** (`app.ts`) → `stats.ts`, `settings.ts`, *The
-  views' API*, `src/types.d.ts`'s `WbApi`. **`chat_static/src/*.ts`** → its `chat_static/<name>.js`, rebuilt
+  under `push` and `pull_request` (#1528). **`window.WB`** (`app.ts`) → `stats.ts`, `settings.ts`, `studio.ts`,
+  `tour.ts`, *The views' API*, `src/types.d.ts`'s `WbApi`, and `e2e_chat.mts`'s check of its keys. **`chat_static/src/*.ts`** → its `chat_static/<name>.js`, rebuilt
   (`python3 scripts/web.py build`) in the same commit (CI's `kernel` job fails otherwise); a new script → its own
   `src/<name>.ts`, `index.html` (or the worker's registration), the project's `files` in `src/tsconfig.json` or
   `tsconfig.sw.json`. **A shape the page reads** (chat.snapshot, chat.patch, `/api/task`'s parts, settings.py's
@@ -13069,6 +13109,9 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   parses (`url --json`'s `state`, `notice`'s id, `away`'s `away`, `claim`'s ` expired: `) → `chat.ts`.
 - **When a notice is settled** (`tool.call` `finally`, `classic.ElicitationResult`, `turn.complete`, `wb chat notice
   --done`) → `chat.notice_done`, the `answered` receipt (`chat.thread` leaves it out, `chat.latest`), the page's line.
+- **The tour's slides** (`tour.ts`'s `SLIDES`) ↔ story.py's `tour.*` keys (in `PAGE`) and the elements they point at
+  (`#presence`, `#tabbar .tab[data-view=…]` in index.html) ↔ `e2e_tour.mts`'s `SLIDES` and `TARGETS`; its
+  localStorage keys (`wb-tour-seen`, `wb-tour-always`) ↔ `e2e_chat.mts`'s init script and *The page*'s list.
 - **A sentence of the story** (`workbench/story.py`'s `TEXTS`, `DRIVERS`) → `python3 scripts/gen_story.py` (its copies:
   `chat_static/src/story.ts`, then `scripts/web.py build`'s `story.js`; the skill's blocks), `tests/test_story.py` (a key
   with no reader fails), `e2e_chat.mts` and `e2e_settings.mts` where they read it, and the HTML's own text of a

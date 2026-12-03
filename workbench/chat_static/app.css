@@ -471,6 +471,34 @@ body.dropping .composer textarea { border-color: var(--accent); box-shadow: 0 0 
 .keyless input { width: 100%; margin-top: 14px; font: 16px var(--mono); padding: 11px 14px; border-radius: 12px;
   border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
 
+/* the tour (tour.ts, 2026-12-02): a card over the dimmed page, a ring around what a slide explains,
+   the ring's own shadow the dim then, so the element shows through; the card placed beside it by
+   the script. Over everything, the photo viewer too; under reduced motion nothing slides (below) */
+.tour { position: fixed; inset: 0; z-index: 20; }
+.tour[hidden], .tour [hidden] { display: none; }
+.tour-dim { position: absolute; inset: 0; background: rgb(0 0 0 / .55); animation: fade .15s ease-out; }
+.tour-ring { position: fixed; border-radius: 12px; pointer-events: none;
+  box-shadow: 0 0 0 3px var(--accent), 0 0 0 9999px rgb(0 0 0 / .55);
+  transition: left .2s ease-out, top .2s ease-out, width .2s ease-out, height .2s ease-out; }
+.tour-card { position: fixed; width: min(380px, calc(100vw - 32px)); max-height: calc(100dvh - 24px); overflow-y: auto;
+  padding: 16px 18px 12px; background: var(--panel); color: var(--fg); border: 1px solid var(--line);
+  border-radius: 16px; box-shadow: 0 12px 40px rgb(0 0 0 / .3); animation: fade .15s ease-out;
+  transition: left .2s ease-out, top .2s ease-out; }
+.tour-step { margin: 0 0 4px; color: var(--dim); font-size: 12.5px; }
+.tour-title { margin: 0 0 6px; font: 600 19px/1.25 var(--serif); }
+.tour-text { margin: 0 0 12px; font-size: 15px; line-height: 1.5; }
+.tour-text code { font: .88em var(--mono); background: color-mix(in srgb, var(--fg) 8%, transparent); padding: .08em .35em; border-radius: 5px; }
+.tour-dots { display: flex; gap: 6px; margin: 0 0 8px; }
+.tour-dots i { width: 7px; height: 7px; border-radius: 4px; background: var(--line); transition: width .2s, background .2s; }
+.tour-dots i.on { width: 18px; background: var(--accent); }
+.tour-btns { display: flex; align-items: center; gap: 8px; }
+.tour-fill { flex: 1; }
+.tour-btns button { min-height: 44px; padding: 0 16px; border-radius: 12px; font: inherit; font-size: 14.5px; cursor: pointer; }
+.tour-skip { padding: 0 6px !important; margin-left: -6px; border: 0; background: none; color: var(--dim); }
+.tour-back { border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
+.tour-next { border: 0; background: var(--accent); color: var(--accent-fg); font-weight: 600 !important; }
+.tour-btns button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
