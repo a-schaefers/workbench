@@ -27,7 +27,9 @@ import re
 # story's own word beside the box's "Message Claude" on the first screen, #1339, 2026-11-26).
 # `who` is the name the user talks to; `app` the
 # program they run; `listen` how a session there starts listening to the chat (Claude Code's in
-# workbench mode; OpenCode's plugin, the session the user last typed in, #1319); `grant` the way
+# workbench mode; OpenCode's plugin, the session the user last typed in, #1319, on the Workbench
+# agent, which a new session isn't: "type in a session" sent them to Build, which never listens,
+# #1695's review, 2026-12-03); `grant` the way
 # to run it with permissions granted, said only for a
 # permission (Claude Code's `--permission-mode auto` still asks on some calls, which the line
 # doesn't hide: it says "with permissions granted", never "never asks"; OpenCode's `--auto`
@@ -42,7 +44,7 @@ DRIVERS: dict[str, dict[str, str]] = {
                     "grant": "claude --permission-mode auto", "reply": "`wb chat reply`",
                     "prompts": "a permission, an AskUserQuestion question, a plan, an MCP server's form",
                     "orchestrator": "Claude Code", "orchestrator_intro": "Claude Code, your orchestrator in the terminal,"},
-    "opencode": {"who": "OpenCode", "app": "OpenCode", "listen": "and type in a session", "grant": "opencode --auto",
+    "opencode": {"who": "OpenCode", "app": "OpenCode", "listen": "and type in a session on the Workbench agent (/workbench)", "grant": "opencode --auto",
                  "reply": "the workbench_chat_reply tool", "prompts": "a permission, a question, an MCP server's form",
                  "orchestrator": "OpenCode", "orchestrator_intro": "OpenCode, your orchestrator in the terminal,"},
     "any": {"who": "Claude or OpenCode", "app": "Claude Code or OpenCode", "listen": "and run /workbench", "grant": "",

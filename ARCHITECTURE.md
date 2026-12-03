@@ -7666,8 +7666,9 @@ and nothing else (the phone link and its QR code went with #1616).
   answering another session's row is that session's (#1096): `wb chat reply` stamps the session that
   wrote it, and that session's mod takes it, listening or not. On OpenCode (#1319) the listener is
   the OpenCode server whose plugin holds the claim (its pid and heartbeat), for the root session
-  the user last typed in there; first live claim wins across both drivers, with no handoff between
-  them (#1340: *The web chat on OpenCode*, under *The OpenCode plugin*).
+  the user last typed in there on the Workbench agent, while a TUI shows it (#1695, #1696); first
+  live claim wins across both drivers, with no handoff between them (#1340: *The web chat on
+  OpenCode*, under *The OpenCode plugin*).
 - **Claude knows where the user is.** A web message has a typed message's authority, with a note:
   reply there, briefly; a yes there answers only a question asked there; nothing hard to undo on an
   ambiguous OK; while away, report there what finishes or needs them.
@@ -10013,8 +10014,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     never answers (an older server, with no Workbench RPC). A no-op under `WB_TASK`. First it starts the consent forms' part (`consentTui(ctx)`),
     subscribes to the notices' toasts (`noticesTui`, *Notices on OpenCode*), starts the child
     sessions' import (`childrenTui`, below) and says the session on screen to the chat (`chatTui`,
-    chat.ts: only a shown session's prompts move the web chat, #1492; it polls, so a refused first
-    say is only late), and returns their cleanup, with `mountPane`'s removal once it has mounted;
+    chat.ts: only a shown session's prompts move the web chat, #1492, and its beat keeps the claim,
+    #1696; it polls, so a refused first say is only late), and returns their cleanup, with `mountPane`'s removal once it has mounted;
     once `status` answers it imports `pane.tsx` (never at load: OpenTUI and Solid are only the
     TUI's) and mounts it (the panel through `mountSplash`, the sidebar section, the footer item, the
     palette entry); a TUI that can't load the views goes without them, said nowhere. The cleanup's
@@ -10513,7 +10514,9 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   `test_the_plugins_server_part_beats_every_session_of_its_store_through_wb` (a real server's beat
   names its session, store and directory; the RPC answers),
   `opencode-plugin/test/chat.test.ts` (the web chat's lane against a fake wb and session
-  API, *The web chat on OpenCode*; wb's side in `tests/test_chat_opencode.py`),
+  API, *The web chat on OpenCode*: a Build-agent prompt moves nothing, #1695; the claim dropped
+  three beats after the last TUI's, a child session's say keeping its root, a stale say waited
+  past, a wake's new window, #1696; wb's side in `tests/test_chat_opencode.py`),
   `opencode-plugin/test/deep.test.ts` (#1278: every `tests/fixtures/keywords.json` case on the shared
   module; the rule and the toggle's line on that prompt's requests alone; no other plugin's prompt, agent's
   or subagent's read, #1325; `/deepmode`) and `RealOpenCodePlugin`'s
@@ -10798,17 +10801,28 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
   feed, and events are taken once by id (`seen`). Setup registers the tool and the hooks only; the
   poll (`POLL_MS` 2 s, a file read) and the event feed (`EVENTS`: `session.execution.*`,
   `session.inbox.delivered`/`cancelled`, `session.text.ended`, `session.revert.*`,
-  `permission.asked`/`replied`, `form.created`/`replied`/`cancelled`) start once a session here
+  `session.agent.selected`, `permission.asked`/`replied`, `form.created`/`replied`/`cancelled`) start once a session here
   listens (`activate`), so wb's own `--standalone` servers, which remove the plugin anyway
   (`models.plugin_off`), never start or claim the chat. The last cleanup drops the claim.
 - **Who listens.** A prompt the user typed (the `prompt` hook: a root session, unmarked metadata,
   not `[web chat] ` or `[agent `; automations, `/goal` and our own deliveries carry metadata) in a
-  session a TUI shows makes that session the listener. A script's `opencode run` is unmarked too and,
+  session a TUI shows now, on the Workbench agent (`ChatLane.workbench`: the session's `agent`,
+  which the TUI switches before it sends the prompt, `prepareAgent`), makes that session the
+  listener. One on another agent (Build, Plan) says the user is back (`wb chat back`) and leaves the
+  claim where it is: it took the chat, and web and agents' messages went into a session not working
+  in Workbench, where the Claude Code mod listens only in workbench mode (#1695, 2026-12-03). The
+  listening session leaving the mode (`session.agent.selected` to another agent: `/workbench-quit`
+  at once; Tab changes only the TUI's composer, and the session switches as the next prompt is
+  sent, so a Tab alone releases nothing) lets the claim go at the next poll (`mode`), and back on
+  the Workbench agent it is taken again. A script's `opencode run` is unmarked too and,
   since 2.4, goes through the same background service: it took the listener and ran `wb chat back`,
   and the phone's messages went into its one-shot session (#1492). So the TUI part says the session
   its route shows (`chatTui`, tui.ts: `ui.router.current()` looked at every `SHOWN_POLL_MS` 0.5 s,
-  said when it changes and again every `SHOWN_AGAIN_MS` 30 s, so a restarted service learns it) over
-  the `workbench-chat` RPC (`WorkbenchChat`, `shown {sessionID}` → `ChatLane.shown`), and a prompt
+  said when it changes and again every `SHOWN_AGAIN_MS` 10 s, a beat, so a restarted service learns
+  it) over the `workbench-chat` RPC (`WorkbenchChat`, `shown {sessionID}` → `ChatLane.said`, then
+  `shown`, `shownAt` the last time each session was said; a subagent's child session, which the TUI
+  opens as a session route too, says its root as well: reading one for half a minute let the root's
+  claim go, the review of #1696), and a prompt
   waits up to `SHOWN_WAIT_MS` 30 s for its session to be shown (`whenShown`: the TUI moves to a new
   session only after its first prompt); one never shown moves nothing. notices.ts's offer target
   (`prompted`) asks the same (`whenShownHere`; true with no chat lane), and its `nearest` asks it at
@@ -10821,6 +10835,28 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
   its sessions). `busy` follows the session's
   executions. A claim found emptied (`wb chat off`, then on) is taken again at once; a refused one
   at the next check. A server restarted listens again once the user types in it.
+- **Shown now** (#1696, 2026-12-03). 2.4's background service outlives every TUI, and its claim
+  stayed live while its pid lived and its beat listed the session: after the last TUI closed, web
+  messages went into a session nobody saw, and a Claude Code session in workbench mode stood by
+  behind it (`claimStands`). A session counts as shown while a TUI has said so within
+  `SHOWN_FOR_MS` 30 s (three beats: `ChatLane.showing`); a TUI that closes or moves to another
+  session stops saying it. The claim holds only while the listening session is shown and in the
+  mode (`ChatLane.claims`): otherwise the poll empties it (`wb chat listener --drop --pid`, only when
+  it is this server's), `hold` takes nothing, and nothing is delivered, so another driver can take
+  the chat (the page says no session listens); a TUI showing the session again, the poll takes it
+  back when it is free (a Claude Code claim taken meanwhile stands, first live claim wins). A typed
+  prompt counts only in a session shown now (`whenShown(…, now)`: one shown once, then left, waits
+  for the TUI's next say, which a TUI come back to it gives within `SHOWN_POLL_MS`, else it is a
+  script's `opencode run` in it). A server that wakes from a sleep (a poll more than `SHOWN_FOR_MS`
+  after the last, `polledAt`) starts every window again (`wokeAt`): its TUIs slept too, and the
+  claim went before their first beat. `shownHere`/`whenShownHere` (notices.ts) still mean "has
+  shown". Two TUIs on one service each say their own session, so the claim holds while either shows
+  it. Checked live on 2.4.1 (2026-12-03: `opencode serve` with a scratch config, state and
+  `WB_HOME`, a model on a dead local port, two `opencode --server` TUIs in tmux): a Build prompt
+  ran `wb chat back` and wrote no claim; `/workbench hi` took it; with the first TUI moved to a new
+  session and the second showing the listening one, it held 45 s; the second closed, it was emptied
+  29 s later; the first back on the session, taken again within 2 s; `/workbench-quit`, emptied
+  within 2 s.
 - **Delivery.** Each message `open.json` holds (the user's, or an agent's: `agentOf`), oldest first,
   once `wb chat claim <id> --by <session>` grants it (refused: `RETRY_MS` 60 s later; expired:
   never), goes in as `session.prompt` with `delivery: "steer"` (it enters a running turn at its
@@ -12511,7 +12547,7 @@ OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 `test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, the polling watcher, the launchers);
 `test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd, #1281, #1342, #1343);
 `test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
-`test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
+`test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, a dropped claim a Claude Code one stands after (#1696), `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
 round-tripping a `coding` change and its settings-changes.jsonl row, probe turned on without `probe` carrying `help`,
 415 without the JSON type, /api/stats' feed, an agent token 403 on the four and on every path and method outside

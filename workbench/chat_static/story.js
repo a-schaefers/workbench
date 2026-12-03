@@ -17,7 +17,7 @@ const STORY_DRIVERS = {
     "opencode": {
         "who": "OpenCode",
         "app": "OpenCode",
-        "listen": "and type in a session",
+        "listen": "and type in a session on the Workbench agent (/workbench)",
         "grant": "opencode --auto",
         "reply": "the workbench_chat_reply tool",
         "prompts": "a permission, a question, an MCP server's form",

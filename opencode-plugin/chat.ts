@@ -7,7 +7,8 @@
 // messages.jsonl, as the Claude Code mod reads them. The same outcomes as the mod's (ARCHITECTURE.md,
 // *The web chat listener*), OpenCode-native, with #1340's simplifications: no relay of any dialog
 // (the page's one line while one waits in the terminal), no handoff between sessions (the listener
-// is the session the user last typed in in a TUI, on the server that holds the claim), no grace (a receipt
+// is the Workbench-agent session the user last typed in in a TUI, on the server that holds the
+// claim while a TUI shows it: #1695, #1696), no grace (a receipt
 // once OpenCode says the message was delivered: `session.inbox.delivered`), and the turn's own
 // answer posted when the turn replied to nobody (`wb chat reply --turn-answer --if-owed`).
 //
@@ -19,6 +20,7 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Registration, ServerContext } from './host.d.ts'
 import { findWb, NAMESPACE_DESCRIPTION, wbEnv, wbHome } from './wb.ts'
+import { AGENT } from './agent.ts'
 import type { ChatMsg, ChatOpen, ListenerClaim } from '../mod/types/wire.d.ts'
 import { sameWait, waitingFact, type Waiting } from '../mod/hooks/waiting.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
@@ -39,8 +41,14 @@ export const SOURCE = 'workbench.chat' // the metadata our own prompts carry: ne
 // it shows (`shown`, the `workbench-chat` RPC), looking at its route every SHOWN_POLL_MS and again
 // every SHOWN_AGAIN_MS (a restarted service learns it again); a prompt waits SHOWN_WAIT_MS for it,
 // as the TUI moves to a new session only after sending its first prompt.
+// Shown *now* (#1696, 2026-12-03): the again is a beat, and a session no TUI has said within
+// SHOWN_FOR_MS (three beats) is no longer on a screen: the TUI closed (2.4's background service
+// outlives every TUI, and its claim kept the web chat's messages going into a session nobody saw,
+// with Claude Code standing by behind it) or moved to another session. The listener's claim goes
+// then, so another driver can take it, and comes back once a TUI shows the session again.
 export const SHOWN_POLL_MS = 500
-export const SHOWN_AGAIN_MS = 30_000
+export const SHOWN_AGAIN_MS = 10_000
+export const SHOWN_FOR_MS = 3 * SHOWN_AGAIN_MS
 export const SHOWN_WAIT_MS = 30_000
 export const SHOWN_KEEP = 200
 export const WEB = '[web chat]'
@@ -69,7 +77,7 @@ export type Run = (args: string[], opts?: { session?: string; cwd?: string }) =>
 // The part of OpenCode's server plugin context the chat uses (plugin/src/promise/plugin.ts
 // `Context`; session.ts, tool.ts, event.ts there; the client's generated types for the inputs).
 export interface ChatSessions {
-  get(input: { sessionID: string }): Promise<{ id: string; parentID?: string; revert?: unknown; location?: { directory?: string } }>
+  get(input: { sessionID: string }): Promise<{ id: string; parentID?: string; agent?: string; revert?: unknown; location?: { directory?: string } }>
   // client/src/promise/generated/client.ts `session.prompt`: `id` the inbox id (idempotent)
   prompt(input: { sessionID: string; id?: string; text: string; metadata?: Row; delivery?: 'steer' | 'queue' }): Promise<unknown>
   hook(name: 'prompt', cb: (e: { sessionID: string; prompt: { text: string }; metadata?: Row }) => unknown): Promise<unknown>
@@ -98,7 +106,7 @@ export const EVENTS = [
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed',
   'session.execution.interrupted', 'session.inbox.delivered', 'session.inbox.cancelled',
   'session.text.ended', 'session.revert.staged', 'session.revert.cleared', 'session.revert.committed',
-  'permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled',
+  'session.agent.selected', 'permission.asked', 'permission.replied', 'form.created', 'form.replied', 'form.cancelled',
 ]
 
 // Another agent's name, as wb makes them, else '' (the mod's agentOf)
@@ -182,6 +190,7 @@ export interface LaneDeps {
 export class ChatLane {
   on = false
   listening = ''      // the session this server listens for: the root session the user last typed in
+  mode = false        // and it is on the Workbench agent (#1695): switched away (/workbench-quit), the claim goes
   holding = false     // and listener.json says so (wb chat listener): else another listener's claim stands
   reverting = false   // a revert staged in it: a prompt would commit it, so delivery waits (#1340)
   busy = false        // the listening session is in an execution
@@ -200,9 +209,11 @@ export class ChatLane {
   sessions: ChatSessions | undefined
   checkedAt = -Infinity
   activate: (() => void) | undefined
-  readonly shownAt = new Map<string, number>()      // sessions a TUI has shown (#1492)
+  readonly shownAt = new Map<string, number>()      // sessions a TUI has shown (#1492), when it last said so
   readonly waiters = new Map<string, (() => void)[]>()
   shownWaitMs = SHOWN_WAIT_MS
+  polledAt: number | undefined  // the last poll's time, and the first after a sleep (wokeAt): a
+  wokeAt = -Infinity            // suspended machine's TUIs beat again only after it wakes
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -252,6 +263,7 @@ export class ChatLane {
     if (!this.listening) this.activate?.() // the poll and the event feed start with the first
     this.listening = sid
     if (!this.on) return
+    if (!this.claims()) { this.holding = false; return } // no screen shows it, or it left the mode
     // the page's state line: the oldest dialog up two seconds or more (mod/hooks/waiting.ts, the mod's too)
     const waiting = waitingFact([...this.dialogs.values()], this.deps.now())
     const { ok } = await this.deps.run(['chat', 'listener', sid, '--pid', String(this.deps.pid),
@@ -281,10 +293,42 @@ export class ChatLane {
     for (const go of wait ?? []) go()
   }
 
-  // Whether a TUI shows ``sid``, now or within ``ms``: false for a session none shows (a script's
-  // `opencode run`, #1492)
-  whenShown(sid: string, ms = this.shownWaitMs): Promise<boolean> {
-    if (this.shownAt.has(sid)) return Promise.resolve(true)
+  // A TUI's say (the `shown` RPC). Its route may be a subagent's child session, which the TUI opens
+  // as a session route too (routes/session/composer/subagents-tab.tsx): its root counts as shown,
+  // or reading a child for half a minute let the listening root's claim go (the review of #1696,
+  // 2026-12-03)
+  async said(sid: string) {
+    if (!sid) return
+    this.shown(sid)
+    const root = await this.root(sid)
+    if (root && root !== sid) this.shown(root)
+  }
+
+  // Whether a TUI on this server has said within SHOWN_FOR_MS that it shows ``sid`` (#1696). The
+  // window starts again once the server wakes from a sleep (`wokeAt`): every say was stale then,
+  // and the claim went before the TUIs' first beat after it (the review, 2026-12-03)
+  showing(sid: string): boolean {
+    const at = this.shownAt.get(sid)
+    return at !== undefined && this.deps.now() - Math.max(at, this.wokeAt) < SHOWN_FOR_MS
+  }
+
+  // Whether the listening session may hold the claim: in Workbench mode (#1695) and on a screen (#1696)
+  claims(): boolean {
+    return !!this.listening && this.mode && this.showing(this.listening)
+  }
+
+  // Whether ``sid`` is on the Workbench agent, as OpenCode has it now: the TUI switches a session's
+  // agent before it sends the prompt typed there (tui prompt/index.tsx `prepareAgent`)
+  async workbench(sid: string): Promise<boolean> {
+    return (await this.sessions?.get({ sessionID: sid }).catch(() => undefined))?.agent === AGENT
+  }
+
+  // Whether a TUI has shown ``sid``, or does within ``ms``: false for a session none shows (a
+  // script's `opencode run`, #1492). ``now``: shown now (`showing`), else its next say waited for:
+  // a TUI come back to a session it left says so within SHOWN_POLL_MS, and a prompt sent at once
+  // was taken for a script's (the review of #1696, 2026-12-03)
+  whenShown(sid: string, ms = this.shownWaitMs, now = false): Promise<boolean> {
+    if (now ? this.showing(sid) : this.shownAt.has(sid)) return Promise.resolve(true)
     return new Promise(done => {
       const go = () => { clearTimeout(timer); done(true) }
       const timer = setTimeout(() => {
@@ -298,18 +342,35 @@ export class ChatLane {
     })
   }
 
-  // A prompt the user typed (the `prompt` hook) in a root session a TUI shows: it is the one the
-  // chat listens for now, the user is back at the terminal, and a reply owed to the user is theirs
-  // there (an agent's stays owed: #1273). One no TUI shows is a script's (#1492): nothing moves.
+  // A prompt the user typed (the `prompt` hook) in a root session a TUI shows: the user is back at
+  // the terminal, and a reply owed to the user is theirs there (an agent's stays owed: #1273); in
+  // a Workbench-agent session it is the one the chat listens for now. One no TUI shows now is a
+  // script's (#1492): nothing moves. One in another agent's session (Build, Plan) leaves the claim
+  // where it is: it took the chat, and web and agents' messages went into a session not working in
+  // Workbench, where the Claude Code mod listens only in workbench mode (#1695, 2026-12-03).
   async typed(e: { sessionID: string; prompt?: { text?: string }; metadata?: Row }) {
     if (!typedByUser(e)) return
     const root = await this.root(e.sessionID)
     if (!root || root !== e.sessionID) return
-    if (!(await this.whenShown(root))) return
+    if (!(await this.whenShown(root, this.shownWaitMs, true))) return
     for (const [id, o] of [...this.owed]) if (o.sender === 'user') this.owed.delete(id)
     await this.check()
     if (this.on) await this.deps.run(['chat', 'back'], { session: root })
-    if (root !== this.listening || !this.holding) await this.hold(root) // off: held once it's on
+    if (!(await this.workbench(root))) {
+      if (root === this.listening) this.mode = false // left the mode: the poll lets the claim go
+      return
+    }
+    const moved = root !== this.listening || !this.mode
+    this.mode = true
+    if (moved || !this.holding) await this.hold(root) // off: held once it's on
+  }
+
+  // The session's agent switched (`session.agent.selected`): the listening one leaving Workbench
+  // mode lets the claim go at the next poll, and back in it takes it again. /workbench-quit switches
+  // it at once; Tab changes only the TUI's composer, and the session switches as the next prompt is
+  // sent (tui prompt/index.tsx `prepareAgent`), so a Tab alone releases nothing
+  selected(sid: string, agent: string) {
+    if (sid && sid === this.listening) this.mode = agent === AGENT
   }
 
   // The poll: messages that wait, delivered into the listening session; dialogs' lines due.
@@ -317,12 +378,23 @@ export class ChatLane {
   // user's global plugin too (store.DRIVERS), and none of them may start the chat or claim it
   async poll() {
     if (!this.listening) return
+    const at = this.deps.now()
+    if (this.polledAt !== undefined && at - this.polledAt > SHOWN_FOR_MS) this.wokeAt = at
+    this.polledAt = at
     await this.check()
     if (!this.on) return
     // listener.json still ours? `wb chat off` and on again empty it between two checks: taken
     // again at once; another listener's claim is tried again at the next check (it may end)
     const claim = this.claim()
-    if (!(claim.tool === 'opencode' && claim.pid === this.deps.pid && claim.session === this.listening)) {
+    const ours = claim.tool === 'opencode' && claim.pid === this.deps.pid && claim.session === this.listening
+    // no TUI shows the listening session (#1696), or it left Workbench mode (#1695): the claim is
+    // emptied, so another driver can take it, and the poll takes it back once both hold again
+    if (!this.claims()) {
+      if (ours) await this.deps.run(['chat', 'listener', '--drop', '--pid', String(this.deps.pid)])
+      this.holding = false
+      return
+    }
+    if (!ours) {
       this.holding = false
       if (!claim.session) await this.hold(this.listening)
       if (!this.holding) return
@@ -521,6 +593,7 @@ export class ChatLane {
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
       case 'session.text.ended': return this.text(sid, String(d.assistantMessageID ?? ''), String(d.text ?? ''))
+      case 'session.agent.selected': return this.selected(sid, String(d.agent ?? ''))
       case 'session.revert.staged': if (sid === this.listening) this.reverting = true; return
       case 'session.revert.cleared':
       case 'session.revert.committed': if (sid === this.listening) this.reverting = false; return
@@ -614,7 +687,8 @@ export function shownHere(sid: string): boolean {
 }
 
 // The TUI part's half (tui.ts): the session its route shows, said to the server part when it
-// changes and again every SHOWN_AGAIN_MS. Returns the cleanup.
+// changes and again every SHOWN_AGAIN_MS, a beat: one unsaid for SHOWN_FOR_MS is off every screen
+// (#1696). Returns the cleanup.
 export interface ChatTui {
   readonly ui: { readonly router?: { current(): { readonly type: string; readonly sessionID?: string } } }
   readonly client: { rpc(d: typeof WorkbenchChat): { readonly shown?: (input: { sessionID: string }) => Promise<unknown> } }
@@ -691,7 +765,7 @@ export async function chat(ctx: ServerContext): Promise<(() => Promise<void>) | 
     shownReg = await (ctx as ServerContext).rpc.register(WorkbenchChat, {
       shown: async input => {
         const sid = (input as { sessionID?: unknown } | undefined)?.sessionID
-        if (typeof sid === 'string') l.shown(sid)
+        if (typeof sid === 'string') await l.said(sid)
         return {}
       },
     })

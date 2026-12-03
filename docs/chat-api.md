@@ -210,7 +210,9 @@ curl -s "${auth[@]}" "$WORKBENCH_URL/api/wait?after=1795436900301-a1b2c3&timeout
 
 - **`listener: null`** (from `/api/send` or `/api/wait`) means no session is listening: the
   message waits in the queue, and is read once a session in workbench mode with the chat on
-  listens. A message unread for 6 hours (`expire` in the state) is never passed on.
+  listens. An OpenCode session listens only while a terminal shows it: with every OpenCode
+  terminal closed it stops in about half a minute, and a Claude Code session may listen instead.
+  A message unread for 6 hours (`expire` in the state) is never passed on.
 - **What `done` means:** the driver's turn that took the message (or that wrote the newest reply
   returned) has ended; another session's turn never counts. The driver may still report later, after work it handed off: its reply says
   so, and `until=reply` waits for that report.
@@ -292,7 +294,8 @@ Every `/api/` path below needs the bearer token. *User only* means an agent toke
 ### `GET /api/health`
 `{"api": 1, "listening": bool, "driver"?: {"tool": "claude"|"opencode", "model"?}}`. `listening`
 is true while a driver (a Claude Code or OpenCode session in workbench mode, with the web chat
-on) is listening, and `driver` says which, only then (*The driver*). An agent's first call.
+on; OpenCode's while a terminal shows that session) is listening, and `driver` says which, only
+then (*The driver*). An agent's first call.
 
 ### `GET /api/state`
 The whole state the page draws (an agent's token gets its own view: *An agent's view*):

@@ -15,7 +15,7 @@ const STORY_DRIVERS: Record<string, Record<string, string>> = {
   "opencode": {
     "who": "OpenCode",
     "app": "OpenCode",
-    "listen": "and type in a session",
+    "listen": "and type in a session on the Workbench agent (/workbench)",
     "grant": "opencode --auto",
     "reply": "the workbench_chat_reply tool",
     "prompts": "a permission, a question, an MCP server's form",
