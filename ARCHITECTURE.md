@@ -7795,14 +7795,22 @@ client; the server needs no browser.
   `turn_by` when it has one: another session's turn end with no ids, which every mod records once
   messages.jsonl grew in its turn, made the listener's "On it" done, #1303). It holds on
   the `Hub` until a reply, `done` (with `until=done`), nobody listening (at once: `listener:
-  null`) or the timeout; at most `MAX_WAITS` 16 at once (503), each looking every `WAIT_LOOK` 1 s
+  null`; both clients then look again, below) or the timeout; at most `MAX_WAITS` 16 at once (503), each looking every `WAIT_LOOK` 1 s
   whether its client hung up (`Handler._gone`: an aborted wait held its slot to its timeout, and
   16 of them refused every wait, the #1042 review). `ask_workbench.py` asks a wait cut short again (a
   reset, or 502 to 504 from a proxy, while the server re-execs; 503: `TRANSIENT`), after a pause
   doubling from `RETRY_FIRST` 1 s to `RETRY_MOST` 15 s, then names `--after`: at its deadline
   (exit 1), or once the chat has been cut `OUTAGE_MOST` 120 s in a row (exit 2: off, asleep or
   out of reach, which a wait to the hour's deadline hid, the #1107 review); it ended at once with
-  a bare error and no id (#1107). It also answers `waiting_on_user`
+  a bare error and no id (#1107). Only a new request needs a listener (#1697, 2026-12-03):
+  `ask_workbench.py` checks `/api/health` before a send alone, and `--after`, or a follow whose
+  driver goes away (`listener: null`), says `[no driver is listening now: waiting on; …]` once
+  and looks again every `QUIET_PAUSE` 5 s, since the session that took the request (closed
+  since) or a later one that adopted its tasks can still answer with `wb chat reply --to <id>`;
+  with nobody listening no turn's end is recorded (a driver records it only while it listens), so
+  a reply then ends it, exit 0, naming `--after` for a later report. It ends otherwise only on
+  `done`, `410 expired` (exit 2), a chat cut `OUTAGE_MOST` (exit 2) or its own `--timeout` (exit
+  1); it refused `--after` at once with exit 2, and a follow gave up after 60 s. It also answers `waiting_on_user`
   (`chat.waiting_on_user`: a notice not yet settled, under `ASK_STALE` old), and
   returns when that turns true during the wait (once: true at its start, it holds). `wb chat reply
   --to user` addresses the user's thread whatever the turn took: a consent question during an
@@ -7881,9 +7889,14 @@ client; the server needs no browser.
     `until=reply` (with `until=done` the later reply's ended turn answered at once, over and over:
     3,105 waits in 2 s, the review); a wait back with nothing new ends it; `timeout` goes in
     tenths. Status `done`, `waiting on the user` (`waiting_on_user`), `queued` (`listener:
-    null`), `expired` (no reply of its own, its row in `/api/state` says so, listener or not: the
-    chat retires it either way; checked before the hold too) or `still working`, each with what
-    to do next (`NEXT`); an id outside the agent's view is refused (404). The chat's own `410
+    null` and not read yet: no reply of its own, no `received` in `/api/state`), `expired` (no
+    reply of its own, its row in `/api/state` says so, listener or not: the chat retires it
+    either way; checked before the hold too) or `still working` (with nobody listening too, once
+    read: #1697, 2026-12-03, it said `queued` and held nothing, while `ask_workbench.py --after`
+    refused), each with what to do next (`NEXT`; `ALONE` after it for one read with nobody
+    listening), and `listening` (a listener on the last wait). With nobody listening the chat
+    answers a wait at once, so a `queued` or `still working` hold looks again every `QUIET_PAUSE`
+    5 s, as `ask_workbench.py` does, and a reply ends it (no turn's end comes without a listener); an id outside the agent's view is refused (404). The chat's own `410
     expired` on the wait is `expired` too: it was a refusal, `the chat answered …`, never the
     status (#1138, integrating the parts).
   - `list_requests {}`: the newest `LISTED` 20 of its own messages from `/api/state`, each with
@@ -10934,7 +10947,9 @@ fixed, and nothing here adds a lock (no case lost work or gave a wrong result wi
   server runs many sessions, and the plugin's wb child carries its caller's session id.
 - **Just works, traced**: a notice once, to its owner (`claim_ack` under the ack lock); accept,
   discard or feedback from the other driver (naming a task is the user's intent; listings name
-  the others' apart); the GPU and the provider slots (`GpuLease`, `API_PARALLEL`, first come); the
+  the others' apart); the GPU (`GpuLease`: first come, by task.json `created_at`) and the provider
+  slots (`NoLease`, `API_PARALLEL`: waiters in no order, whichever `flock` lands first, a new runner's
+  too; no queue file by design, #1700, 2026-12-03); the
   day cap (the keyhole's `spend-api.jsonl`, per task, counted once); away and back (`chat/away.json`
   is the user's: a prompt in either ends it); background jobs (machine-wide state, `--if-due`); the
   skill library (one lock); the pane and the modeline (the same task files); two sessions of one
@@ -12967,14 +12982,16 @@ report threading to the agent only from the one that listens (#1366), and agains
 exit 2 naming the key, and `--key` sending the same body, upload ids included) and answers a wait `410 expired`
 (#1138); it checks every `/api/v1/` path against its `/api/` twin, each error `code` against docs/chat-api.md's table
 (and a wait on a message Claude read 6 hours ago held, never `410`), and four racers under one key landing one
-message (#1138).
+message (#1138); in-process on a fast clock (a sleep moves it on), `--after` with no driver listening and a follow
+whose driver stops listening mid-turn each wait ten minutes, say so once, and print the reply that lands (#1697).
 `AgentMcp` runs the agents' MCP server as a subprocess on stdio against its own
 chat server (`initialize`, `tools/list`, each tool, the refusal of a URL not this machine's (its own IP taken), a redirect never followed, a request
 answered to the user alone staying done in a bounded number of waits, an expired one with a listener up, every call
 on `/api/v1/` with a key's replay, its 422 and the chat's 410 each said as such, a chat without `/api/v1/` refused, 2.0's 403 and an older one's 404 alike), and, with
 `opencode` on PATH, real OpenCode with the docs' config line, `capture_llm.py` making the tool calls (#1138); the
 listening driver and the answering one named (an OpenCode session with its model), and the path before 2.2
-(`claude-workbench`'s scripts, the old variables, the tool's old name) still running (#1366).
+(`claude-workbench`'s scripts, the old variables, the tool's old name) still running (#1366); with nobody
+listening, a request not read yet `queued`, one read `still working` and held until its reply lands (#1697).
 
 **Rate limits** (`RateLimits`, #1020): the runner in-process (`runner.drive`) on a task written as `wb start --role`
 writes it (`via: api`, `provider`, `role`), the keyhole started in the test as `drive` will start it (#1015,

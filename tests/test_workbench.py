@@ -33563,6 +33563,92 @@ class WebChat(Base):
         self.assertIn("the chat is unreachable", err.getvalue())
         self.assertIn("ask_workbench.py --after m1 waits on later", err.getvalue())
 
+    def _ask_client(self, name):
+        """ask_workbench.py loaded by path, its clock fast: a sleep moves it on at once, so minutes
+        of waiting pass in a blink (``ac.clock.ahead``: seconds skipped so far)."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(name, ROOT / "skill/agents/ask-workbench/scripts/ask_workbench.py")
+        ac = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ac)
+
+        class Clock:
+            ahead = 0.0
+
+            def monotonic(self):
+                return time.monotonic() + self.ahead
+
+            def sleep(self, s):
+                self.ahead += s
+                time.sleep(0.01)
+        ac.clock = Clock()
+        patch = mock.patch.object(ac, "time", ac.clock)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return ac
+
+    def _run_client(self, ac, argv, tok):
+        """ac.main(argv) on a thread, against this chat; (thread, result dict, stdout, stderr)."""
+        out, err, got = io.StringIO(), io.StringIO(), {}
+        env = mock.patch.dict(os.environ, {"WORKBENCH_URL": f"http://localhost:{self.port}", "WORKBENCH_TOKEN": tok})
+        env.start()
+        self.addCleanup(env.stop)
+        for to in (redirect_stdout(out), redirect_stderr(err)):
+            to.__enter__()
+            self.addCleanup(to.__exit__, None, None, None)
+        t = threading.Thread(target=lambda: got.update(rc=ac.main(argv)), daemon=True)
+        t.start()
+        return t, got, out, err
+
+    def _until(self, what, secs=20):
+        end = time.monotonic() + secs
+        while not what():
+            self.assertLess(time.monotonic(), end, "never came")
+            time.sleep(0.05)
+
+    def test_ask_workbench_after_waits_with_no_driver_listening_and_prints_the_reply_when_it_lands(self):
+        # #1697, 2026-12-03: --after checked /api/health first and exited 2 when no driver happened
+        # to listen, though the driver that delegated the work (its session closed since) or a
+        # later one that adopted the tasks can still answer with `wb chat reply --to <id>`
+        tok = self._agent()
+        self._listening()
+        mid = self.call("/api/send", {"text": "refactor the parser"}, token=tok)[1]["message"]["id"]
+        self.chat.ack(mid, "s1")
+        first = self.chat.reply("On it: handed to two agents, a report comes later.", [mid])
+        self.chat.turn_ended([mid], "s1")
+        (self.chat.chat_dir() / "listener.json").unlink()                 # the session closes
+        ac = self._ask_client("ask_workbench_1697a")
+        t, got, out, err = self._run_client(ac, ["--after", first["id"], "--timeout", "100000"], tok)
+        self._until(lambda: ac.clock.ahead > 600 or not t.is_alive())     # ten minutes with nobody
+        self.assertTrue(t.is_alive(), err.getvalue())                     # still waiting
+        self.chat.reply("Later: the parser's branch is in review.", [mid])  # wb chat reply --to, no listener
+        t.join(20)
+        self.assertEqual(got.get("rc"), 0, err.getvalue())
+        self.assertEqual(out.getvalue().strip(), "Later: the parser's branch is in review.")
+        self.assertEqual(err.getvalue().count("no driver is listening now: waiting on"), 1)  # said once
+        self.assertIn("a later report comes with ask_workbench.py --after ", err.getvalue())
+
+    def test_ask_workbench_keeps_following_a_request_after_its_driver_stops_listening(self):
+        # #1697: a follow whose listener went away mid-turn gave up after 60 s (exit 2, `listener:
+        # null`); the turn's end is never recorded without a listener, so the reply is the answer
+        tok = self._agent()
+        self._listening()
+        ac = self._ask_client("ask_workbench_1697b")
+        t, got, out, err = self._run_client(ac, ["fix the parser in ~/src/app", "--timeout", "100000"], tok)
+        self._until(lambda: self.chat.pending())
+        (mid,) = [m["id"] for m in self.chat.pending()]
+        self.chat.ack(mid, "s1")
+        self.chat.reply("On it.", [mid])
+        self._until(lambda: "[reply " in err.getvalue())                  # the client has it, listening
+        (self.chat.chat_dir() / "listener.json").unlink()                 # then the session goes away
+        self.srv.RequestHandlerClass.hub.bump()
+        self._until(lambda: ac.clock.ahead > 600 or not t.is_alive())
+        self.assertTrue(t.is_alive(), err.getvalue())                     # past the old minute, waiting on
+        self.chat.reply("Done: the parser's fix is on branch parser-fix.", [mid])
+        t.join(20)
+        self.assertEqual(got.get("rc"), 0, err.getvalue())
+        self.assertEqual(out.getvalue().split(), "On it. Done: the parser's fix is on branch parser-fix.".split())
+        self.assertEqual(err.getvalue().count("no driver is listening now: waiting on"), 1)
+
     def test_the_chats_task_strip_leaves_out_a_task_wb_stop_all_parked(self):
         # #1097: open_tasks listed every task not accepted or discarded, so a review the quit
         # parked (out of `wb status` and the status line, #541) stayed on the phone's strip for good
@@ -34596,6 +34682,35 @@ class AgentMcp(Base):
             self.assertEqual((r["status"], r["replies"]), ("done", []))
         self.assertLessEqual(len(waits), 4, waits)
         self.assertEqual(rpc.tool("get_reply", id=second, wait=3)["structuredContent"]["status"], "done")
+
+    def test_get_reply_with_no_driver_listening_holds_for_a_reply_to_a_request_it_took(self):
+        # #1697, 2026-12-03: with nobody listening get_reply said "queued" for a request a driver
+        # had read already and returned at once; its reply can still come (the session that took
+        # it, or a later one, `wb chat reply --to`), as ask_workbench.py --after now waits for it
+        tok = self._agent()
+        self._listening()
+        rpc = self._server(token=tok)
+        rpc("initialize", {"protocolVersion": "2025-06-18"})
+        taken = rpc.tool("ask_workbench", text="refactor the parser")["structuredContent"]["id"]
+        unread = rpc.tool("ask_workbench", text="and the docs")["structuredContent"]["id"]
+        self.chat.ack(taken, "s1")
+        (self.chat.chat_dir() / "listener.json").unlink()                 # the session closes
+        r = rpc.tool("get_reply", id=unread, wait=0)["structuredContent"]
+        self.assertEqual((r["status"], r["listening"]), ("queued", False))
+        r = rpc.tool("get_reply", id=taken, wait=0)
+        self.assertEqual((r["structuredContent"]["status"], r["structuredContent"]["listening"]),
+                         ("still working", False))
+        self.assertIn("No driver is listening now", r["content"][0]["text"])
+        got = {}
+        t = threading.Thread(target=lambda: got.update(r=rpc.tool("get_reply", id=taken, wait=30)))
+        t.start()
+        time.sleep(1)
+        self.assertTrue(t.is_alive())                                    # held, though nobody listens
+        self.chat.reply("Done: the parser's fix is on branch parser-fix.", [taken])
+        t.join(20)
+        r = got["r"]["structuredContent"]
+        self.assertEqual([x["text"] for x in r["replies"]], ["Done: the parser's fix is on branch parser-fix."])
+        self.assertFalse(r["listening"])
 
     @unittest.skipUnless(shutil.which("opencode"), "needs the real opencode")
     def test_real_opencode_calls_the_mcp_servers_tools_end_to_end(self):
