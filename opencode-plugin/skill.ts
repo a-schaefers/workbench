@@ -174,7 +174,7 @@ export const HOST_LINES: readonly Rule[] = [
   line("Your dialogs (a permission, a question, a plan) are answered only in the terminal",
     "Your prompts (a permission, a question, an MCP server's form) are answered only in the terminal"),
   line("the user's own permission mode is the one policy. While they're away, a question or a plan is refused: post it in the web chat (`wb chat reply`) and end your turn; a plan is approved only at the terminal.",
-    "the user's own permission rules (`opencode --auto`) are the one policy. While they're away, ask nothing with the question tool: post a question or a plan in the web chat (`wb chat reply`) and end your turn; a plan is approved only at the terminal."),
+    "the user's own permission rules (`opencode --auto`) are the one policy. While they're away, ask nothing with the question tool: post a question or a plan in the web chat (`wb chat reply`) and end your turn."),
   line('(a plan under ~/.claude, another repo)', '(a plan file of yours, another repo)'),
   // deep workflows (#1278): its run waits in the background
   // a Claude Code Workflow beside a flow: OpenCode's driver has no Workflow tool

@@ -119,7 +119,7 @@ wb-python` against a second hand-over; with none, exit 78 and one line (the chat
 - **The summary is a claim, not evidence.** The driver reads every diff; tests gate every round;
   nothing leaves the worktree until the driver commits it.
 - **A teammate with limits, not a prisoner.** Everyday tools run unasked; the rest is asked for
-  and granted (`wb allow`). Git writes, credentials, the driver's files and writes outside the lane
+  and granted (`wb allow`). Git writes, credentials, Claude's files and writes outside the lane
   are enforced by the kernel where it can (Landlock on Linux, Seatbelt on macOS), and the tests run
   under the same limits.
 - **Learned, not configured**: model per size, slice, speed, handover point, corrected by
@@ -626,7 +626,7 @@ Each closed task leaves a `results.jsonl` row the router, slices, tuning and ski
 from. `wb start --trial` (or `wb trial <task>…`) marks a check of workbench itself: kept, but left
 out by `store.results()` and the lessons.
 
-**What a task cost the driver** (`spend.py`; Claude Code's alone), read at accept or discard from the session's
+**What a task cost the driver** (`spend.py`), read at accept or discard from the session's
 transcripts (task.json `session`; a Claude Code driver's only: an OpenCode-driven task's row has no
 `claude`, its driver's tokens unmeasured since the owner closed #1318, and `driver: "opencode"`
 says so, 2026-12-02): `${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/<session>.jsonl`,
@@ -7001,7 +7001,7 @@ ladder (`story.py` `studio.precedence`).
   project scratch. `init`/`clone` are judged by where the repo lands (`new_repo`, `nested`, else
   `destination`). Git by full path is denied (`context.denied_shell()`) and the task repo's refs are
   outside the lane. Standard library only: it runs on every git call.
-- **The driver's files.** OpenCode's `edit` rules refuse `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+- **Claude's files.** OpenCode's `edit` rules refuse `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
   `.claude/`; a shell change is named in the round report (`runner.claude_files_changed`).
 - **The agent never commits.** `wb diff` shows its work against the base, or the last `wb next` step
   (`--all`: the branch), new files through intent-to-add in a scratch index copied from the

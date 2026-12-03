@@ -212,8 +212,8 @@ if you can, and start nothing until the plan is approved; then write the first s
   logic first, then tests, then UI or docs.
 - **What stays yours**, marked apart: git, CLAUDE.md, the project's opencode.json and `.opencode/`
   (an agent's edit tools refuse them, as they do CLAUDE.md), choices and setup only the user can make
-  (downloads, licences, public repos), and the checks you run at review (a screenshot to look at,
-  tests to break on purpose, a grader).
+  (downloads, licences, public repos), and the checks you run at review (a screenshot to look at or
+  measure, tests to break on purpose, a grader).
 Keep code out of the plan except those interfaces: the agents write it, you hold the bar. The plan
 lives in your notes or a scratch file outside the repo, never in CLAUDE.md: an agent that loses its task takes up
 whatever CLAUDE.md says is next.
@@ -444,7 +444,7 @@ in ~30 minutes as three, every hidden check passing.)
 - The agent sees only the images you give it (`--image`, below): hand it the mockup or the
   screenshot rather than describing it, when its model takes images. It cannot see what it
   draws: look at the result yourself (`wb shot`) when you see images (`wb studio` says), else
-  show the user (`wb shot <name> --chat`); after one miss on a visual detail, fix it yourself
+  show the user the pair (`wb shot … --chat`, below); after one miss on a visual detail, fix it yourself
   rather than describing it again.
 
 **Skills for the agents** are yours to write, hand out (`wb start … --skill <name>`, 0–2 that fit

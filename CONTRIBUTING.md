@@ -84,7 +84,7 @@ only once committed, through `wb update` (it copies the clone's HEAD into the pl
    `$WB_HOME/upstream/<slug>.md`. It runs the patch's own tests there and writes each command and
    its last line into that file (`Tests run by wb: …`, or `not run` and why), adds a
    `Workbench-Driver:` trailer to the branch's commit (the tool and model that prepared it: Claude
-   Code, OpenCode, an agent or a terminal), and prints the suites to run, the template's sections
+   Code, OpenCode, another orchestrator agent (`other`), an agent or a terminal), and prints the suites to run, the template's sections
    still unfilled, `no Scope trailer` when the commit has none, the one `wb patch send` line and
    gh's state.
 4. **Test it there** (section 4), and fill in every section of the body file (keep wb's lines). Read it as the

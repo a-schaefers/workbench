@@ -64,7 +64,7 @@ session has no browser tool, say so in that report: a browser tool (Claude in Ch
 app's browser, a browser MCP server) would reach it, and which is the user's choice. Put what the agent needs in the spec
 (the signature, the few lines of docs), not a URL: its web tools are denied. A browser check of
 its own work is a test: name one (Playwright, or the project's) that prints the console's and the
-page's errors as text, and make it `--test` or part of it; screenshots are for you. A bare browser
+page's errors as text, and make it `--test` or part of it; screenshots are for you, when you see images (`wb studio` says). A bare browser
 (`chromium`, `google-chrome`, a global `lighthouse`) asks first, as `curl` does, since it fetches
 any URL: allow it for the task, `--always` when the user wants it for every task.
 
