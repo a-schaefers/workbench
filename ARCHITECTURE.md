@@ -1229,7 +1229,9 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   `backlog` = the batch) with their phases, the closed ones' API dollars (`savings.api_totals`),
   Claude's usage parsed as `wb bench self` parses it (`bench._self_result`, `_self_usage`). Its environment
   drops an OpenCode driver's marks too (`runner.DRIVER_ENV`: `wb schedule run` from its shell handed the fire
-  that session's `OPENCODE`, `AGENT` and `AI_AGENT`, 2026-12-02).
+  that session's `OPENCODE`, `AGENT` and `AI_AGENT`, 2026-12-02), and its `PWD` is the repo
+  (`schedule._fire_env`: OpenCode's project is `$PWD`'s, not the cwd's, and `wb schedule run` from a shell in
+  another directory opened the fire's session, shell and AGENTS.md there; the review, 2026-12-02).
 - **OpenCode's fire** (schedule.json `driver` `opencode`, 2026-12-02; the owner: "opencode is first class and a
   workbench orchestrator may technically be anything": every backlog fire ran `claude -p`, so OpenCode alone
   could schedule a flow but no backlog): `opencode run --standalone --agent workbench --auto --format json
@@ -12798,7 +12800,8 @@ way too, the home whole and `write_denied` (`Lane.writable_as`, `seatbelt_keeps_
 `ScheduledRuns` pins `schedule._macos` to False but where a test says macOS, with a fake `systemctl` and `launchctl`
 on PATH, so no OS's run reaches the user's systemd or launchd (the 2.1 macOS nightly bootstrapped real agents);
 its fake `claude` records a `claude -p` fire, and `tests/fake_opencode.py` (FAKE_SCENARIO `say`, FAKE_RUNS) an
-OpenCode one: its agent, config content and environment's names (2026-12-02);
+OpenCode one: its argv before the prompt (`argv`: a dropped `--standalone` drops the fire's rules), agent, cwd and
+`PWD`, config content and environment's names (2026-12-02);
 reuse helpers by import or assignment, never by subclassing a class with tests; new classes above `__main__`.
 
 **Not hermetic.** The real HOME (the lane tests' `~/.wb-sec-test-*`, `~/.wb-lane-test-*`,
@@ -12864,7 +12867,7 @@ doc needs its own `!/` line).
   audio.md, video.md, SKILL.md's generator review): each says to open a picture only when it is true. **The weekly prompt's Studio
   clause** → both copies, the mod's and the plugin's `SCOUT_NOTE`, word for word.
 - **The README's bold opening line and the sentence after it** → the GitHub repository's About description, word for word, the Markdown (bold, backticks) aside (the owner, 2026-11-24, on #1357: keep the two in sync while iterating). `tests/test_docs.py` pins the README side; the About side is set by hand (`gh repo edit --description`).
-- **What a scheduled fire lets headless Claude use** (`schedule.TOOLS`, `ALLOWED`, `DENIED`, the permission mode) and `schedule.PROMPT`'s section names → driving.md's *Headless: a scheduled run* (a spec on stdin, `wb wait --backlog <batch>` loops with no `--timeout`, inside `schedule.BASH_TIMEOUT_MS` (the whole `FIRE_HOURS`, #1622), done at its `no open tasks` or `nothing left running` exit, `cli._batch_left`, #1613, held tasks included, #1622), and `tests.test_workbench.ScheduledRuns`. The fire's batch name (`<name>-YYYY-MM-DD[-N]`, `schedule.batch_name`, N up to `SAME_DAY` 99) → `schedule.NAME_RE`'s 34 against `store.NAME_RE`'s 48 (#1204). OpenCode's fire (2026-12-02): `schedule.FIRE_AGENT` ↔ agent.ts `AGENT` (the plugin's `workbench`); `schedule.fire_rules` ↔ claude -p's set above and the plugin's tool namespace (`workbench_*`, tools.ts and consent.ts `NAMESPACE`); `schedule.PROMPT_OPENCODE`'s section names and `FIRST_PLUGIN`'s `workbench-driving` ↔ driving.md and skill.ts's `partId`; skill.ts's host lines for *Headless: a scheduled run* ↔ that section's Claude Code text (`opencode-plugin/test/skill.test.ts`); the `opencode run` argv and its events ↔ `tests/fake_opencode.py` (`--agent` a config's agent, FAKE_RUNS' `agent`, `content`, `env_names`).
+- **What a scheduled fire lets headless Claude use** (`schedule.TOOLS`, `ALLOWED`, `DENIED`, the permission mode) and `schedule.PROMPT`'s section names → driving.md's *Headless: a scheduled run* (a spec on stdin, `wb wait --backlog <batch>` loops with no `--timeout`, inside `schedule.BASH_TIMEOUT_MS` (the whole `FIRE_HOURS`, #1622), done at its `no open tasks` or `nothing left running` exit, `cli._batch_left`, #1613, held tasks included, #1622), and `tests.test_workbench.ScheduledRuns`. The fire's batch name (`<name>-YYYY-MM-DD[-N]`, `schedule.batch_name`, N up to `SAME_DAY` 99) → `schedule.NAME_RE`'s 34 against `store.NAME_RE`'s 48 (#1204). OpenCode's fire (2026-12-02): `schedule.FIRE_AGENT` ↔ agent.ts `AGENT` (the plugin's `workbench`); `schedule.fire_rules` ↔ claude -p's set above and the plugin's tool namespace (`workbench_*`, tools.ts and consent.ts `NAMESPACE`); `schedule.PROMPT_OPENCODE`'s section names and `FIRST_PLUGIN`'s `workbench-driving` ↔ driving.md and skill.ts's `partId`; skill.ts's host lines for *Headless: a scheduled run* ↔ that section's Claude Code text (`opencode-plugin/test/skill.test.ts`); the `opencode run` argv and its events ↔ `tests/fake_opencode.py` (`--agent` a config's agent, FAKE_RUNS' `argv`, `agent`, `pwd`, `content`, `env_names`).
 - **`launchd/workbench.chat.plist`, in a release** → the release before's sha256 into `cli.SHIPPED_PLISTS`, or `wb setup` keeps a copy of it as the user's (#1406).
 - **SKILL.md or a reference file reworded** (`skill/workbench/`) → `opencode-plugin/skill.ts`'s
   `HOST_LINES`, which match Claude Code's exact wording (`skill.test.ts` names a rule that no longer

@@ -23890,13 +23890,22 @@ class ScheduledRuns(Base):
         self.assertEqual(schedule.needs(schedule.read("night")), ("opencode",))
         (self.repo / "AGENTS.md").write_text("Run make check.\n")
         runs = Path(self.tmp.name) / "oc-runs.jsonl"
-        os.environ.update(FAKE_SCENARIO="say", FAKE_RUNS=str(runs), CLAUDECODE="1", AI_AGENT="opencode")
+        os.environ.update(FAKE_SCENARIO="say", FAKE_RUNS=str(runs), CLAUDECODE="1", AI_AGENT="opencode",
+                          PWD=self.tmp.name)                        # fired from a shell elsewhere
         batch = f"night-{time.strftime('%Y-%m-%d')}"
         self.assertEqual(self.fire(), 0)
         self.assertFalse(Path(os.environ["FAKE_CLAUDE_LOG"]).exists())    # no claude -p
         call = json.loads(runs.read_text().splitlines()[-1])
         self.assertEqual(call["agent"], "workbench")                     # wb's driver agent, never default_agent
-        self.assertEqual(call["cwd"], str(self.repo))
+        # OpenCode's project is $PWD's, not the cwd's: both the repo (the review, 2026-12-02)
+        self.assertEqual((call["cwd"], call["pwd"]), (str(self.repo), str(self.repo)))
+        # its own server, so the content's rules apply (attached, the service ignores them and the
+        # agent runs `* allow`, --auto approving every ask), and events wb can read
+        self.assertEqual(call["argv"][:3], ["run", "--standalone", "--agent"])
+        self.assertEqual(call["argv"][3], "workbench")
+        self.assertLessEqual({"--auto", "--format"}, set(call["argv"]))
+        self.assertEqual(call["argv"][call["argv"].index("--format") + 1], "json")
+        self.assertEqual(call["argv"][-1], "--")
         self.assertIn("Fix issues #1 and #2.", call["prompt"])
         self.assertIn(f"--backlog {batch}", call["prompt"])
         self.assertTrue(call["prompt"].startswith("A scheduled workbench run, `night`, with nobody at the "

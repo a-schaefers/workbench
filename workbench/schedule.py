@@ -665,6 +665,11 @@ def _fire_env(name: str) -> dict:
     # run`) handed a headless driver that session's OPENCODE, AGENT and AI_AGENT (2026-12-02)
     env = {k: v for k, v in os.environ.items() if k not in CLAUDE_MARKS and k not in DRIVER_ENV}
     env["WB_SCHEDULE"] = name  # wb accept --merge refuses under it
+    # OpenCode finds its project from $PWD, not the cwd (as runner.rules_env sets it): `wb schedule
+    # run` from a shell in another directory handed the fire that PWD, and its `opencode run` opened
+    # its session, shell and AGENTS.md in the wrong project (the review, 2026-12-02)
+    if (s := read(name)) and s.get("repo"):
+        env["PWD"] = str(s["repo"])
     for k, v in BASH_TIMEOUT_MS.items():
         env.setdefault(k, v)
     return env
