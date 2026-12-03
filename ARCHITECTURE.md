@@ -12227,8 +12227,11 @@ doc needs its own `!/` line).
   after it.
 - **`scripts/github-settings.sh check|apply`** keeps the settings in git (`check` names drift, `apply` writes, `gh` as admin): the ruleset; Actions may approve pull
   requests, the default token read only; auto-merge, merge commits, delete branch on merge, update branch; only
-  GitHub-owned and verified actions, pinned to commits; fork workflows always await approval; secret scanning with push
-  protection; Dependabot alerts and security fixes. `owner-merge.yml` must be on main before the ruleset is first
+  GitHub-owned and verified actions, pinned to commits; fork workflows always await approval; an Actions event policy
+  allowing exactly the workflows' events (`push`, `pull_request`, `pull_request_target`, `schedule`, `workflow_dispatch`:
+  GitHub blocks `pull_request_target` on public repositories by default since 2026-12-02, which stopped `owner-merge.yml`,
+  #1666; a workflow on a new event needs it there too); secret scanning with push protection; Dependabot alerts and
+  security fixes. `owner-merge.yml` must be on main before the ruleset is first
   applied, or the owner's next pull request has nobody to approve it.
 - **The emergency door**: when `check` is broken and its fix can't pass it, the owner sets the ruleset's `enforcement`
   to `disabled`, merges the fix, sets it back (`check` shows the drift). Never a bypass actor.

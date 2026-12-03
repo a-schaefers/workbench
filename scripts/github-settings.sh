@@ -19,6 +19,10 @@
 #     an out-of-date branch can be updated from the pull request.
 #   - Only GitHub-owned and verified actions run, each pinned to a commit.
 #   - A fork's workflows wait for approval every time, not only the first.
+#   - An Actions event policy allowing exactly the events the workflows use.
+#     GitHub blocks pull_request_target on public repositories by default since
+#     2026-12-02, which stopped owner-merge.yml, so every owner's pull request
+#     passed `check` and then waited for an approval that never came (#1666).
 #   - Secret scanning with push protection; Dependabot alerts and fixes.
 #
 # The emergency door: when the check itself is broken and its fix cannot pass
@@ -50,6 +54,9 @@ workflow_permissions='{ "default_workflow_permissions": "read", "can_approve_pul
 actions_permissions='{ "enabled": true, "allowed_actions": "selected", "sha_pinning_required": true }'
 selected_actions='{ "github_owned_allowed": true, "verified_allowed": true, "patterns_allowed": [] }'
 fork_approval='{ "approval_policy": "all_external_contributors" }'
+# the events .github/workflows/*.yml start on; a workflow on a new event needs it here too
+event_policy='{ "name": "Workbench'"'"'s workflows", "enforcement": "active", "rules": [{ "type": "restrict_action_events",
+  "parameters": { "allowed_events": ["push", "pull_request", "pull_request_target", "schedule", "workflow_dispatch"] } }] }'
 
 drift=0
 # Whether every value WANT names is in GOT (objects by key, arrays by place;
@@ -73,6 +80,8 @@ same() {
 put() { gh api -X "$1" "$2" --input - <<<"$3" >/dev/null && echo "set    $2"; }
 
 name=$(jq -r .name "$ruleset")
+policy_name=$(jq -r .name <<<"$event_policy")
+policy_id=$(gh api "repos/$repo/actions/policies" --jq ".policies[] | select(.name == \"$policy_name\") | .id")
 id=$(gh api "repos/$repo/rulesets" --jq ".[] | select(.name == \"$name\") | .id")
 
 if [ "$mode" = check ]; then
@@ -86,6 +95,11 @@ if [ "$mode" = check ]; then
   if gh api "repos/$repo/vulnerability-alerts" --silent 2>/dev/null; then echo "ok     dependabot alerts"
   else echo "DRIFT  dependabot alerts are off"; drift=1; fi
   same "dependabot fixes" '{"enabled": true}' "$(gh api "repos/$repo/automated-security-fixes")"
+  if [ -z "$policy_id" ]; then
+    echo "DRIFT  event policy \"$policy_name\" does not exist"; drift=1
+  else
+    same "event policy" "$(jq -c '{enforcement, rules}' <<<"$event_policy")" "$(gh api "repos/$repo/actions/policies/$policy_id")"
+  fi
   if [ -z "$id" ]; then
     echo "DRIFT  ruleset \"$name\" does not exist"; drift=1
   else
@@ -107,6 +121,11 @@ put PUT "repos/$repo/actions/permissions/selected-actions" "$selected_actions"
 put PUT "repos/$repo/actions/permissions/fork-pr-contributor-approval" "$fork_approval"
 gh api -X PUT "repos/$repo/vulnerability-alerts" --silent && echo "set    repos/$repo/vulnerability-alerts"
 gh api -X PUT "repos/$repo/automated-security-fixes" --silent && echo "set    repos/$repo/automated-security-fixes"
+if [ -z "$policy_id" ]; then
+  put POST "repos/$repo/actions/policies" "$event_policy"
+else
+  put PUT "repos/$repo/actions/policies/$policy_id" "$event_policy"
+fi
 if [ -z "$id" ]; then
   put POST "repos/$repo/rulesets" "$(cat "$ruleset")"
 else
