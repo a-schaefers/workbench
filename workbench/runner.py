@@ -1060,20 +1060,41 @@ def _sweep_macos(task: store.Task, run: str = "", runs=()) -> int:
 
 
 def _procs():
-    """(pid, ppid, environ) of this user's processes: /proc, else ps and KERN_PROCARGS2 (macOS)."""
+    """(pid, ppid, environ) of this user's live processes: /proc, else ps and KERN_PROCARGS2
+    (macOS). One caught in an exec, whose environ can't be read for that moment, has its
+    parent's: the one it was forked with."""
     me, uid = os.getpid(), os.getuid()
     proc = Path("/proc")
     if proc.joinpath("self").exists():
+        found: dict[int, tuple[int, set | None]] = {}
         for d in proc.iterdir():
             if not d.name.isdigit() or int(d.name) == me:
                 continue
             try:
                 if d.stat().st_uid != uid:
                     continue
-                ppid = int(d.joinpath("stat").read_text().rpartition(")")[2].split()[1])
-                yield int(d.name), ppid, set(d.joinpath("environ").read_bytes().split(b"\0"))
+                state, ppid = d.joinpath("stat").read_text().rpartition(")")[2].split()[:2]
+                if state in ("Z", "X"):  # exited: nothing to wait on or end
+                    continue
+                # Mid-exec, environ reads empty (the new memory has no environment yet) or
+                # EACCES (the credentials being committed). The agent's command, an exec chain
+                # (the shim's sh, its shell, the command) started just before its shell call
+                # returned, was missed by the snapshot of what it left running, then counted as
+                # a command in the foreground: no think stop, silence lifted to the test timeout
+                # (runs 47224242829 and 47225125219, 2026-12-03)
+                try:
+                    raw = d.joinpath("environ").read_bytes()
+                except PermissionError:
+                    raw = b""
+                found[int(d.name)] = (int(ppid), set(raw.split(b"\0")) if raw else None)
             except (OSError, ValueError, IndexError):
                 continue
+        for pid, (ppid, env) in found.items():
+            up, seen = ppid, {pid}
+            while env is None and up in found and up not in seen:
+                seen.add(up)
+                up, env = found[up]
+            yield pid, ppid, env or set()
         return
     if sys.platform != "darwin":
         return
