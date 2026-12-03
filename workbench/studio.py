@@ -68,8 +68,10 @@ GROUP_NAMES = {"pictures": "Pictures", "3d": "3D", "sound": "Sound and music", "
 GROUP_SHOWN = 8          # names on one group's line of the report, then "+N more"
 # Each line of How Claude will choose ends with where it comes from, so the generated section is
 # auditable (the UX panel's trust lens, 2026-12-02): the page, the limit, what was found, a note,
-# the project's recipe, or wb's default
-CHOOSE_TAG = re.compile(r"\((?:your page|your limit|found|note (?:[0-9a-f]{6}|[1-9][0-9]?)|recipe|default)\)$")
+# the project's recipe, or wb's default. A note by its id only: a number in `wb studio learned`
+# moves with every note added or dropped, so a saved `(note 2)` soon named another note (the
+# PR A review, 2026-12-02)
+CHOOSE_TAG = re.compile(r"\((?:your page|your limit|found|note [0-9a-f]{6}|recipe|default)\)$")
 # A word in backticks on the page that looks like a command; a name with a dot is said missing
 # only when it is found (`main.gpl` is a file, not a tool the user lacks)
 NAMED = re.compile(r"`([A-Za-z][A-Za-z0-9._+-]{1,39})`")
@@ -228,16 +230,22 @@ def limit() -> float | None:
 
 
 def parse_limit(value: str) -> float | None:
-    """`wb studio limit`'s value: dollars (`2`, `$2`, `0.50`) or off. ValueError otherwise."""
-    s = value.strip().lower().lstrip("$").replace(",", ".")
+    """`wb studio limit`'s value: dollars (`2`, `$2`, `0.50`, `0,50`) or off, rounded to cents.
+    ValueError otherwise: a comma grouping thousands (`1,000` read as a decimal comma set $1, the
+    PR A review, 2026-12-02) and anything under a cent, which the limit would show as $0.00."""
+    s = value.strip().lower().lstrip("$")
     if s in ("off", "none", ""):
         return None
+    if "," in s:
+        if not re.fullmatch(r"\d+,\d{1,2}", s):
+            raise ValueError(f"{value!r}: dollars without a thousands comma (1000, 0.50), or off")
+        s = s.replace(",", ".")
     try:
-        v = float(s)
+        v = round(float(s), 2)
     except ValueError:
         raise ValueError(f"{value!r}: dollars (2, 0.50) or off") from None
-    if not (math.isfinite(v) and 0 < v <= LIMIT_MAX):
-        raise ValueError(f"{value!r}: more than $0 and at most ${LIMIT_MAX:,}, or off")
+    if not (math.isfinite(v) and 0.01 <= v <= LIMIT_MAX):
+        raise ValueError(f"{value!r}: at least $0.01 and at most ${LIMIT_MAX:,}, or off")
     return v
 
 
@@ -555,14 +563,18 @@ def _ancestors(cwd: Path) -> list[Path]:
     return [cwd, *cwd.parents]
 
 
+def claude_config() -> Path:
+    """Claude Code's own config, where its user and project servers are."""
+    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(cfg_dir) / ".claude.json" if cfg_dir else Path.home() / ".claude.json"
+
+
 def claude_servers(cwd: Path) -> dict[str, dict]:
     """Claude Code's connected servers for this directory, by name: the user's (.claude.json's
     mcpServers), this project's (its projects[<dir or an ancestor>]) and the project's .mcp.json
     found walking up. Names and where they connect only: never a command, env or header."""
     out: dict[str, dict] = {}
-    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    f = Path(cfg_dir) / ".claude.json" if cfg_dir else Path.home() / ".claude.json"
-    doc = _json_file(f)
+    doc = _json_file(claude_config())
     blocks = [doc.get("mcpServers")]
     projects = doc.get("projects") if isinstance(doc.get("projects"), dict) else {}
     for d in _ancestors(cwd):
@@ -592,6 +604,24 @@ def opencode_servers() -> dict[str, dict]:
     except (RuntimeError, OSError):
         return {}
     return {str(n): e for n, e in found.items() if isinstance(e, dict) and e.get("enabled") is not False}
+
+
+def drivers_here() -> set[str]:
+    """The drivers this machine has, as `only_in` names them: Claude Code with its config file,
+    OpenCode with a config file or `opencode` on PATH, and whichever is looking."""
+    from . import models
+    have = {"Claude Code"} if who() == "Claude" else {"OpenCode"} if who() == "OpenCode" else set()
+    try:
+        if claude_config().is_file():
+            have.add("Claude Code")
+    except OSError:
+        pass
+    try:
+        if shutil.which("opencode") or any(p.is_file() for p in models.opencode_config_files()):
+            have.add("OpenCode")
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return have
 
 
 def _json_file(f: Path) -> dict:
@@ -672,8 +702,12 @@ def sees_images() -> bool | None:
     from . import driver, models
     try:
         row = driver.session_row(store.opencode_session())
-        m, _ = driver._model(row.get("model") or "")
-        return models.takes_images(m) if m is not None else None
+        mid = row.get("model") or ""
+        # the cached catalog only, and a local Ollama asked for 1 s at most: driver._model's
+        # uncached read could start OpenCode for up to CATALOG_TIMEOUT, and takes_images' default
+        # waits 5 s, past the look's 2 s (the PR A review, 2026-12-02)
+        m = models.lookup(mid, cached=True) if mid else None
+        return models.takes_images(m, timeout=1) if m is not None else None
     except Exception:  # a probe never stops the look
         return None
 
@@ -744,7 +778,10 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
             add({k: v for k, v in e.items() if k != "kind"})
     claude = claude_servers(cwd)
     opencode = opencode_servers()
-    both = bool(claude) and bool(opencode)
+    # A name one driver lacks is `only_in` the other whenever both drivers are here, servers or
+    # none: gated on both having servers, every Claude Code server was listed as OpenCode's to use
+    # when OpenCode had none of its own (the PR A review, 2026-12-02). One driver alone marks none.
+    both = drivers_here() >= {"Claude Code", "OpenCode"}
     for name in dict.fromkeys([*claude, *opencode]):
         entry = claude.get(name) or opencode.get(name) or {}
         online, host = _remote(entry)
@@ -799,6 +836,10 @@ def look(cwd: Path | None = None) -> tuple[dict, bool]:
     if not may_write_found():
         return doc, False
     with _lock():
+        # How Claude will choose read again under the lock: a `wb studio choose` written while
+        # this looked (about half a second, unlocked) was lost to the copy read before it
+        now = read_found() or {}
+        doc.update(choose=now.get("choose") or [], choose_ts=now.get("choose_ts"))
         store.write_json(found_path(), doc)
     return doc, True
 
@@ -1037,7 +1078,6 @@ def decode_png(data: bytes):
     depth, ctype, interlace = ihdr[8], ihdr[9], ihdr[12]
     if ctype not in CHANNELS or depth not in (1, 2, 4, 8, 16) or not (w and h):
         raise ValueError(f"a PNG of colour type {ctype} at {depth} bits")
-    raw = zlib.decompress(b"".join(idat))
     ch = CHANNELS[ctype]
     bits = ch * depth
     bpp = max(1, bits // 8)
@@ -1056,6 +1096,9 @@ def decode_png(data: bytes):
         return v >> 8 if depth == 16 else v if depth == 8 else v * 255 // top
 
     def pixels():
+        # inflated only when read: a picture over PIXELS_MAX is said too big before its pixels
+        # are inflated (an 8K RGBA one is 256 MB raw, the PR A review, 2026-12-02)
+        raw = zlib.decompress(b"".join(idat))
         pos = 0
         for xs, ys, xi, yi in passes:
             pw, ph = (w - xs + xi - 1) // xi, (h - ys + yi - 1) // yi
@@ -1118,7 +1161,9 @@ def read_palette(f: Path) -> set:
     one `#rrggbb` or `r g b` a line). ValueError for one with none."""
     data = f.read_bytes()
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        _, _, _, px, _ = decode_png(data)
+        w, h, _, px, _ = decode_png(data)
+        if w * h > PIXELS_MAX:
+            raise ValueError(f"a {w}x{h} picture: a palette over {PIXELS_MAX // 1_000_000} megapixels isn't read")
         cols = {(r, g, b) for r, g, b, a in px if a}
     else:
         cols = set()
@@ -1144,14 +1189,33 @@ def _pct(x: float) -> str:
     return "0%" if x == 0 else "<1%" if x < 0.01 else f"{x:.0%}"
 
 
+def _header_size(f: Path, data: bytes, fmt: str) -> tuple[int, int] | None:
+    """A picture's size from its header (images.kind, a GIF's own), None when it doesn't say."""
+    from . import images
+    try:
+        k = images.kind(f)
+        if k:
+            return k[1], k[2]
+    except ValueError:
+        pass
+    if fmt == "gif" and len(data) >= 10:
+        return int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+    return None
+
+
 def _image_line(f: Path, data: bytes, palette: set | None) -> str:
     """An image's line: decoded here when a PNG, through magick (to a PNG) otherwise, else only
     its size from the header."""
     from . import images
     fmt = "png"
-    png = data if data.startswith(b"\x89PNG\r\n\x1a\n") else None
+    own = data.startswith(b"\x89PNG\r\n\x1a\n")
+    png = data if own else None
     if png is None:
         fmt = "gif" if data[:6] in (b"GIF87a", b"GIF89a") else (images.kind(f) or ("image",))[0]
+        size = _header_size(f, data, fmt)
+        if size and size[0] * size[1] > PIXELS_MAX:  # not converted whole only to go uncounted
+            return (f"{f}: image ({fmt}) {size[0]}x{size[1]} · colours not counted: "
+                    f"over {PIXELS_MAX // 1_000_000} megapixels")
         if shutil.which("magick"):
             with tempfile.TemporaryDirectory(prefix=".wb-check-") as tmp:
                 out = Path(tmp) / "first.png"
@@ -1162,19 +1226,17 @@ def _image_line(f: Path, data: bytes, palette: set | None) -> str:
                 except (OSError, subprocess.TimeoutExpired):
                     png = None
     if png is None:
-        size = ""
-        try:
-            k = images.kind(f)
-            size = f"{k[1]}x{k[2]}" if k else ""
-        except ValueError:
-            pass
-        if not size and fmt == "gif" and len(data) >= 10:
-            size = f"{int.from_bytes(data[6:8], 'little')}x{int.from_bytes(data[8:10], 'little')}"
-        return f"{f}: image ({fmt}) {size or 'size unknown'} · colours and alpha: need ImageMagick (magick)"
+        size = _header_size(f, data, fmt)
+        return (f"{f}: image ({fmt}) {f'{size[0]}x{size[1]}' if size else 'size unknown'} · "
+                "colours and alpha: need ImageMagick (magick)")
     facts = image_facts(png, palette)
     bits = [f"image ({fmt}) {facts['w']}x{facts['h']}"]
     if facts.get("too_big"):
         return f"{f}: {bits[0]} · colours not counted: over {PIXELS_MAX // 1_000_000} megapixels"
+    if not own:
+        # png32 always writes an alpha channel, so a JPEG was said "alpha yes: 0% clear" (the PR A
+        # review, 2026-12-02): another format's alpha is whether any pixel is clear or partly
+        facts["alpha"] = bool(facts["clear"] or facts["partly"])
     bits.append(f"alpha yes: {_pct(facts['clear'])} clear, {_pct(facts['partly'])} partly" if facts["alpha"]
                 else "alpha no")
     bits.append(_many(facts["colours"], "colour") + (" besides clear" if facts["alpha"] else ""))
@@ -1229,7 +1291,9 @@ def true_peak(f: Path) -> tuple[float | None, float | None]:
     return num(lufs), num(peak)
 
 
-def _audio_line(f: Path) -> str:
+def _audio_line(f: Path) -> tuple[str, bool]:
+    """A sound's line, and whether it was read: one nothing here could read exits 1, as a broken
+    picture does (the PR A review, 2026-12-02: it said unreadable and exited 0)."""
     from . import audio
     facts = {}
     try:
@@ -1259,8 +1323,8 @@ def _audio_line(f: Path) -> str:
         if found.get("silent"):
             bits.append("SILENT")
     elif not facts:
-        return f"{f}: sound, unreadable here ({found.get('unreadable') or 'no ffmpeg to read it'})"
-    return f"{f}: " + " · ".join(bits)
+        return f"{f}: sound, unreadable here ({found.get('unreadable') or 'no ffmpeg to read it'})", False
+    return f"{f}: " + " · ".join(bits), True
 
 
 def _has_audio(f: Path) -> bool | None:
@@ -1276,13 +1340,14 @@ def _has_audio(f: Path) -> bool | None:
     return "audio" in r.stdout
 
 
-def _video_line(f: Path, fmt: str) -> str:
+def _video_line(f: Path, fmt: str) -> tuple[str, bool]:
+    """A video's line, and whether it was read (nothing measured, without ffprobe, is not)."""
     from . import videos
     found = videos.probe(f)
     if found is None:
-        return f"{f}: video ({fmt}) · length, size and rate: need ffprobe"
+        return f"{f}: video ({fmt}) · length, size and rate: need ffprobe", False
     if "unreadable" in found:
-        return f"{f}: video ({fmt}), unreadable: {found['unreadable']}"
+        return f"{f}: video ({fmt}), unreadable: {found['unreadable']}", False
     bits = [f"video ({fmt})" + (f" {found['duration']:.1f} s" if found.get("duration") is not None else ""),
             f"{found['width']}x{found['height']}"]
     if found.get("fps"):
@@ -1290,7 +1355,7 @@ def _video_line(f: Path, fmt: str) -> str:
     au = _has_audio(f)
     if au is not None:
         bits.append("audio yes" if au else "audio no")
-    return f"{f}: " + " · ".join(bits)
+    return f"{f}: " + " · ".join(bits), True
 
 
 def check_line(f: Path, palette: set | None = None) -> tuple[str, bool]:
@@ -1308,14 +1373,14 @@ def check_line(f: Path, palette: set | None = None) -> tuple[str, bool]:
         if is_image:
             return _image_line(f, f.read_bytes(), palette), True
         if head[4:8] == b"ftyp" and head[8:12] in (b"M4A ", b"M4B "):
-            return _audio_line(f), True
+            return _audio_line(f)
         if f.suffix.lower() in AUDIO_EXT or (head[:4] == b"RIFF" and head[8:12] == b"WAVE") or \
                 head.startswith((b"fLaC", b"OggS", b"ID3", b"FORM")):
-            return _audio_line(f), True
+            return _audio_line(f)
         if fmt := videos.kind(f):
-            return _video_line(f, fmt), True
+            return _video_line(f, fmt)
         if audio._sounds(f):
-            return _audio_line(f), True
+            return _audio_line(f)
     except (OSError, ValueError, zlib.error) as e:
         return f"{f}: unreadable ({e})", False
     return f"{f}: not a picture, sound or video wb reads", False

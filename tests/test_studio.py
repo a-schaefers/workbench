@@ -10,6 +10,7 @@ import json
 import os
 import plistlib
 import struct
+import sys
 import wave
 import zlib
 from contextlib import redirect_stderr, redirect_stdout
@@ -197,6 +198,18 @@ class Studio(tw.Base):
         self.assertEqual((doc["counts"]["howtos"], doc["howtos_other"]), (3, 1))
         self.assertNotIn("write-release-notes", items)
 
+    def test_a_server_only_one_driver_has_is_marked_whenever_both_drivers_are_here(self):
+        (self.claude / ".claude.json").write_text(json.dumps({
+            "mcpServers": {"pixelgen": {"type": "http", "url": "https://api.pixelgen.example/mcp"}}}))
+        os.environ["OPENCODE_SESSION_ID"] = "ses_driver"  # OpenCode looks, with no servers of its own
+        items = {it["name"]: it for it in self.look()["items"]}
+        self.assertEqual(items["pixelgen"]["only_in"], "Claude Code")
+        # Claude Code alone on this machine (no OpenCode config, none on PATH): nothing to tell apart
+        del os.environ["OPENCODE_SESSION_ID"]
+        os.environ["WB_OPENCODE_CONFIG"] = str(Path(self.tmp.name) / "no-opencode.json")
+        items = {it["name"]: it for it in self.look()["items"]}
+        self.assertNotIn("only_in", items["pixelgen"])
+
     def test_new_marks_only_what_the_last_look_lacked(self):
         code, out, _ = self.wb("studio")
         self.assertEqual(code, 0, out)
@@ -224,6 +237,36 @@ class Studio(tw.Base):
         self.assertEqual(doc["choose"], ["Sprites -> Krita: on this computer (found)"])
         self.assertIsNotNone(doc["choose_ts"])
         self.assertEqual([r["path"] for r in doc["recipes"]], [str(self.project / ".workbench" / "recipe.md")])
+
+    def test_a_choose_written_while_a_look_runs_is_kept(self):
+        self.wb("studio")
+        real = studio.discover
+
+        def slow_look(*args, **kwargs):  # How Claude will choose lands while this looks
+            doc = real(*args, **kwargs)
+            studio.choose(["Sprites -> Krita (found)"])
+            return doc
+        with mock.patch.object(studio, "discover", slow_look):
+            studio.look(self.project)
+        self.assertEqual(studio.read_found()["choose"], ["Sprites -> Krita (found)"])
+
+    def test_an_opencode_drivers_eyes_are_read_from_the_cached_catalog_only(self):
+        from types import SimpleNamespace
+        from workbench import driver, models
+        os.environ["OPENCODE_SESSION_ID"] = "ses_driver"
+        seen = SimpleNamespace(config={"modalities": {"input": ["text", "image"]}}, kind="api", engine="")
+        calls = []
+
+        def lookup(mid, cached=False):
+            calls.append(cached)
+            return seen if mid == "prov/sees" else None
+        with mock.patch.object(driver, "session_row", lambda s: {"model": "prov/sees"}), \
+                mock.patch.object(models, "lookup", lookup):
+            self.assertIs(studio.sees_images(), True)
+        with mock.patch.object(driver, "session_row", lambda s: {"model": "prov/unknown"}), \
+                mock.patch.object(models, "lookup", lookup):
+            self.assertIsNone(studio.sees_images())  # not in the cache: unknown, never OpenCode started
+        self.assertEqual(calls, [True, True])
 
     def test_found_json_is_written_only_from_the_drivers_shell(self):
         os.environ["WB_ACTOR"] = "web"  # the web server's child: its PATH is a copy, it has no keys
@@ -298,11 +341,14 @@ class Studio(tw.Base):
         self.wb("studio", "page", "--set-file", str(f), "--base", studio.page()[1])  # the same text again: no row
         rows = self.changes()
         self.assertEqual([(r["key"], r["label"], r["from"], r["to"], r["by"]) for r in rows],
-                         [("studio.page", "How you work", None, "3 lines", "web"),
+                         [("studio.page", "How you work", "not written", "3 lines", "web"),
                           ("studio.page", "How you work", "3 lines", "4 lines", "claude")])
         self.assertEqual(rows[1]["said"], "How you work saved: +2 −1 lines")
         self.assertEqual(rows[1]["version"], studio.page()[1])
         self.assertNotIn("TWO", json.dumps(rows))
+        # the driver is told the first save as from "not written", never "from off"
+        self.assertTrue(settings.change_said(rows[0]).startswith(
+            "The user changed How you work from not written to 3 lines on the web app."))
 
     def test_an_empty_page_is_refused_unless_allowed_and_a_big_one_always(self):
         f = Path(self.tmp.name) / "page.txt"
@@ -330,10 +376,12 @@ class Studio(tw.Base):
         self.assertEqual([(r["key"], r["label"], r["from"], r["to"]) for r in self.changes()],
                          [("studio.limit", "Ask before paid media over", None, 2.0),
                           ("studio.limit", "Ask before paid media over", 2.0, "off")])
-        for bad in ("-1", "0", "lots"):
+        # a thousands comma isn't a decimal one ($1, said nothing), and under a cent shows as $0.00
+        for bad in ("-1", "0", "lots", "1,000", "0.001"):
             with self.subTest(value=bad):
                 self.assertEqual(self.wb("studio", "limit", bad)[0], 2)
         self.assertIsNone(studio.limit())
+        self.assertEqual((studio.parse_limit("0,50"), studio.parse_limit("$2.499")), (0.5, 2.5))
 
     def test_the_asks_block_comes_from_the_story_with_the_live_limit(self):
         block = studio.asks_block("opencode", 0.5, read=False)
@@ -386,7 +434,9 @@ class Studio(tw.Base):
               "Blender open first (note a1b2c3)", "Levels by the recipe (recipe)"]
         self.assertEqual(self.wb("studio", "choose", *ok)[0], 0)
         self.assertEqual(studio.read_found()["choose"], ok)
-        for bad in (["no tag here"], ok + ["one more (default)"], ["x" * 75 + " (found)"]):
+        # a note by its id only: its number in `wb studio learned` moves with every note added
+        for bad in (["no tag here"], ok + ["one more (default)"], ["x" * 75 + " (found)"],
+                    ["Blender open first (note 2)"]):
             with self.subTest(lines=bad):
                 self.assertEqual(self.wb("studio", "choose", *bad)[0], 2)
         self.assertEqual(studio.read_found()["choose"], ok)
@@ -436,6 +486,32 @@ class Studio(tw.Base):
                           "image (png) 2x1 · alpha yes: 50% clear, 0% partly · 1 colour besides clear",
                           "image (png) 3x3 · alpha no · 8 colours"])
 
+    def test_check_says_another_formats_alpha_from_its_pixels_and_skips_a_huge_one(self):
+        files = Path(self.tmp.name)
+        made, calls = files / "magick-made.png", files / "magick-calls"
+        magick = self.bin / "magick"  # writes what png32 writes: RGBA, alpha channel or not
+        magick.write_text(f"#!{sys.executable}\nimport shutil, sys\nopen({str(calls)!r}, 'a').write(sys.argv[1] + '\\n')\n"
+                          f"shutil.copy({str(made)!r}, sys.argv[2].removeprefix('png32:'))\n")
+        magick.chmod(0o755)
+        gif = files / "opaque.gif"
+        gif.write_bytes(b"GIF89a" + (2).to_bytes(2, "little") * 2 + b"\0" * 20)
+        made.write_bytes(rgba_png([[(1, 1, 1, 255), (2, 2, 2, 255)], [(3, 3, 3, 255), (1, 1, 1, 255)]]))
+        self.assertEqual(studio.check_line(gif), (f"{gif}: image (gif) 2x2 · alpha no · 3 colours", True))
+        made.write_bytes(rgba_png([[(1, 1, 1, 255), (0, 0, 0, 0)], [(3, 3, 3, 255), (1, 1, 1, 255)]]))
+        self.assertEqual(studio.check_line(gif)[0],
+                         f"{gif}: image (gif) 2x2 · alpha yes: 25% clear, 0% partly · 2 colours besides clear")
+        # over PIXELS_MAX: said from the header, never converted or inflated whole
+        big = files / "big.gif"
+        big.write_bytes(b"GIF89a" + (3000).to_bytes(2, "little") + (2000).to_bytes(2, "little") + b"\0" * 20)
+        self.assertEqual(studio.check_line(big)[0],
+                         f"{big}: image (gif) 3000x2000 · colours not counted: over 4 megapixels")
+        self.assertEqual(calls.read_text().count("big.gif"), 0)
+        huge = files / "huge.png"  # its image data isn't zlib at all: never inflated, so never unreadable
+        huge.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 3000, 2000, 8, 6, 0, 0, 0))
+                         + chunk(b"IDAT", b"not zlib") + chunk(b"IEND", b""))
+        self.assertEqual(studio.check_line(huge),
+                         (f"{huge}: image (png) 3000x2000 · colours not counted: over 4 megapixels", True))
+
     def test_check_reads_a_wavs_length_rate_and_channels_without_ffmpeg(self):
         f = Path(self.tmp.name) / "beep.wav"
         with wave.open(str(f), "wb") as w:
@@ -447,6 +523,11 @@ class Studio(tw.Base):
         self.assertTrue(ok)
         self.assertEqual(line, f"{f}: sound 0.5 s · 8000 Hz · 1 channel · loudness and true peak: need ffmpeg · "
                                "peak 0 dBFS · clipped 100%")
+        # a sound nothing here reads is unread: exit 1, as a broken picture
+        (Path(self.tmp.name) / "bad.wav").write_bytes(b"garbage not audio at all")
+        code, out, _ = self.wb("studio", "check", str(f), str(Path(self.tmp.name) / "bad.wav"))
+        self.assertEqual(code, 1)
+        self.assertIn("bad.wav: sound, unreadable here", out)
         gone = Path(self.tmp.name) / "gone.png"
         self.assertEqual(studio.check_line(gone), (f"{gone}: not found", False))
         (Path(self.tmp.name) / "notes.txt").write_text("hello")

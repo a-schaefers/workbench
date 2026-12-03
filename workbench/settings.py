@@ -1322,14 +1322,15 @@ def logged(key: str, value: str, before, said: str, by: str | None = None) -> di
 
 
 def _page_logged(before: dict | None, said: str, by: str | None) -> dict | None:
-    """How you work's write, logged in words: `from` and `to` its line counts ("6 lines", None
-    for not written), `said` wb's "+3 −1 lines", `version` the new one to check against; never
-    the text. None when the version didn't move (the same text saved again)."""
+    """How you work's write, logged in words: `from` and `to` its line counts ("6 lines", or "not
+    written": a None there was told to the driver as "from off", change_said's word for an unset
+    value, the PR A review, 2026-12-02), `said` wb's "+3 −1 lines", `version` the new one to
+    check against; never the text. None when the version didn't move (the same text saved again)."""
     from . import studio
     after = current(STUDIO_PAGE)
     if (before or {}).get("version") == (after or {}).get("version"):
         return None
-    words = lambda f: studio.lines_word(f["lines"]) if f else None  # noqa: E731
+    words = lambda f: studio.lines_word(f["lines"]) if f else "not written"  # noqa: E731
     done = {"said": said or "done", **({"version": after["version"]} if after else {})}
     return record({"key": STUDIO_PAGE, "label": label_of(STUDIO_PAGE), "kind": "page", "value": words(before)},
                   STUDIO_PAGE, words(after), done, by or actor())

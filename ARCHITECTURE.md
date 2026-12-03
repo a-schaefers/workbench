@@ -6668,8 +6668,10 @@ ladder (`story.py` `studio.precedence`).
     walking up to the repo's root) and OpenCode's (`studio.opencode_servers`: `context.users_mcp_servers`,
     2.x's `mcp.servers` over 1.x's `mcp`, one `"enabled": false` left out). A `url` one whose host is off
     this machine and its network (not `localhost`, a LAN suffix, a dotless name or a non-global address:
-    `studio._remote`) is `online: true` with `files_to` its host. When both drivers have servers, a name
-    only one has carries `only_in`.
+    `studio._remote`) is `online: true` with `files_to` its host. When both drivers are on this machine
+    (`studio.drivers_here`: Claude Code by its config file, OpenCode by a config file or `opencode` on
+    PATH, and whichever looks), a name only one driver's config has carries `only_in`, even when the other
+    has no servers at all; one driver alone marks none.
   - **How-tos** (skills), names only (`studio.howto_names`): Claude Code's `skills/*/SKILL.md` under
     `context.claude_home()`, OpenCode's (`context.opencode_skills`), the project's
     (`context.PROJECT_SKILL_DIRS`, walking up to the repo's root). One that pairs with no tool is only
@@ -6684,12 +6686,14 @@ ladder (`story.py` `studio.precedence`).
     false fact, so never on a part of a word. Each item's `how` is sorted most direct first (`HOW_RANK`:
     connected, command, howto, generator, app), and so are a group's rows.
   - **`sees_images`**: Claude Code's driver true; an OpenCode driver's by its heartbeat's model
-    (`driver.session_row`, `models.takes_images`, None when nothing says); a terminal None. A text-only
+    (`driver.session_row`; the cached catalog only, `models.lookup(cached=True)`, and `models.takes_images`
+    with 1 s for a local Ollama's answer, so the look never starts OpenCode; None when nothing says); a
+    terminal None. A text-only
     driver that opens an image breaks its session.
   - **`new`**: not in the last found.json (a first look marks none). **`recipes`**: `.workbench/recipe.md`
     found walking up from the cwd (`studio.find_recipe`), with the paths earlier looks saw, newest 10
     (`RECIPES_KEPT`). **`choose`**, How Claude will choose, is kept from the last look until `wb studio
-    choose` replaces it.
+    choose` replaces it (read again under the lock before the write, so a choose written mid-look stays).
 - **How you work** (`$WB_STUDIO/how-you-work.md`) and **the paid limit** (`$WB_STUDIO/studio.json`) are the
   user's: Settings writes, logged in settings-changes.jsonl through the one log writer (`settings.key_for`:
   `studio.page` for `wb studio page --set-file …`, `studio.limit` for `wb studio limit <value>`; `current`
@@ -6697,9 +6701,9 @@ ladder (`story.py` `studio.precedence`).
   8,000 bytes, its version `sha256(bytes)[:12]` (`studio.version_of`, `""` for no file). A write names the
   version it read (`--base`) and is refused with exit 3 when the page moved on (`studio.Clash`, under
   `locks/studio.lock`): a check, so a phone draft and the driver never erase each other. Its log row says
-  line counts, never the text (`settings._page_logged`: `from`/`to` `"6 lines"`, `said` `How you work saved:
+  line counts, never the text (`settings._page_logged`: `from`/`to` `"6 lines"` or `"not written"`, `said` `How you work saved:
   +3 −1 lines`, `version`; none when the version didn't move). The limit, `ask_paid_over_usd`, is dollars a
-  request or null (Off, the default: ask before any paid call); a write has no dialog, as every Settings
+  request (rounded to cents, at least $0.01; a thousands comma refused, a decimal one taken) or null (Off, the default: ask before any paid call); a write has no dialog, as every Settings
   row's but a role's and the cap's (`settings.dry_run`). The driver changes either only on the user's
   clear ask (the skill).
 - **The driver's notes** (`$WB_HOME/studio/notes.json`): tool facts that change a future choice, plus
@@ -6714,14 +6718,17 @@ ladder (`story.py` `studio.precedence`).
   the view's opening line (`studio.intro`) and footer (`studio.precedence`).
 - **`wb studio check`** (`studio.check_line`): what a model that can't see or hear reads, one line a file.
   An image: a PNG decoded here (`studio.decode_png`: zlib, every colour type, 1-16 bits, palette and
-  `tRNS`, Adam7, the five filters), any other through `magick <file>[0] png32:<tmp>`, else only its size
-  from the header (`images.kind`, a GIF's own); its size, alpha (the shares of clear and partly clear
-  pixels), its colours without the clear ones, and with `--palette` (a PNG's colours, a GIMP `.gpl`, a
+  `tRNS`, Adam7, the five filters; inflated only when its pixels are read), any other through `magick
+  <file>[0] png32:<tmp>` (png32 always has an alpha channel, so such a file's alpha is whether any pixel
+  is clear or partly), else only its size from the header (`images.kind`, a GIF's own); its size, alpha
+  (the shares of clear and partly clear pixels), its colours without the clear ones, and with `--palette` (a PNG's colours, a GIMP `.gpl`, a
   JASC `.pal`, one `#rrggbb` or `r g b` a line: `studio.read_palette`) the colours and pixels outside it,
-  alpha aside; over `PIXELS_MAX` (4 megapixels) its colours aren't counted. A sound: length, rate and
+  alpha aside; over `PIXELS_MAX` (4 megapixels) its colours aren't counted (said from the header, before
+  any conversion or inflating; a palette PNG that big is refused). A sound: length, rate and
   channels (the wave module, else ffprobe), integrated loudness and true peak (`studio.true_peak`, ffmpeg's
   `ebur128=peak=true`), peak and clipping (`audio.inspect`). A video: `videos.probe` (length, size, rate)
-  and whether it has an audio stream. A file missing or of none of these exits 1 after the rest.
+  and whether it has an audio stream. A file missing, unread (broken, or a sound or video no tool here
+  reads: no ffprobe for a video) or of none of these exits 1 after the rest.
 - **The weekly check**: `wb scout` has a Studio section (`studio.scout_lines`) only when found.json or the
   page is there: the last look's counts and age, the page's lines and the limit, the `declined:` notes, and
   the step (research better tools for what How you work says the user makes; at most 3 suggestions, retire
@@ -10935,10 +10942,10 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb notes` / `add "…"` / `drop N…` | | `notes.md`: at most 20 `- ` lines of 300 characters. |
 | `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asks}`) | *The studio*: looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` and the page (or `How you work: not written`), `Claude's notes (N):` and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, and `studio.asks_tail()`. |
 | `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`), or `How you work unchanged`. A Settings write (`studio.page`). |
-| `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; above $0, at most `LIMIT_MAX` $100,000, else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |
-| `wb studio choose "<line>"…` | | Replaces found.json's `choose` and `choose_ts`: at most 5 lines of 80 characters, each ending with `(your page)`, `(your limit)`, `(found)`, `(note <id\|N>)`, `(recipe)` or `(default)`, else exit 2; no found.json yet, exit 1. |
+| `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; `0,50` too; rounded to cents, at least $0.01 and at most `LIMIT_MAX` $100,000; a thousands comma, `1,000`, refused; else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |
+| `wb studio choose "<line>"…` | | Replaces found.json's `choose` and `choose_ts`: at most 5 lines of 80 characters, each ending with `(your page)`, `(your limit)`, `(found)`, `(note <id>)` (an id only: a number in `learned` moves), `(recipe)` or `(default)`, else exit 2; no found.json yet, exit 1. |
 | `wb studio learn "<text>"` / `wb studio learn --drop <id\|N>` / `wb studio learned` | | The driver's notes (`studio.learn`, `drop`: by id, or N in `learned`'s order, 1 the newest; refusals exit 2); `learned` prints them all, newest first. Not settings. |
-| `wb studio check FILE…` | `--palette FILE` | One line a file (`studio.check_line`): an image's size, alpha, colours and colours off the palette; a sound's length, rate, channels, LUFS, true peak, peak, clipping; a video's length, size, fps, audio. Exit 1 when one is missing or unread. |
+| `wb studio check FILE…` | `--palette FILE` | One line a file (`studio.check_line`): an image's size, alpha, colours and colours off the palette; a sound's length, rate, channels, LUFS, true peak, peak, clipping; a video's length, size, fps, audio. Exit 1 when one is missing or unread (a sound or video nothing here reads too). |
 | `wb bench add <task>` | `--step N` (the last), `--hidden PATH…`, `--check CMD`, `--name CASE` | *Bench*. Refuses what no replay could pass (no test or hidden checks, ones the base passes or its commit fails). |
 | `wb bench rm <case…>` | | `bench.remove`; rows stay; refused for an unknown case or while a run goes (#740). |
 | `wb bench list` / `wb bench report` / `wb bench stop` | `report`: `--run ID`, `--label TEXT` | Cases; per label and model results (`local tok`; with an API replay shown `agent tok` and `paid` as `wb stats`', from runs.jsonl's `paid`, #1022; `bench.use_lines`); stop the driver. |
@@ -10997,7 +11004,7 @@ $WB_HOME (~/.local/state/workbench)
   settings-changes.jsonl  .lock  a Settings change that went through (settings.record, from cli.main's one log writer for every caller, #1355; the web app's since #1280, wb settings set's since #1287):
                                  {ts, key, label, from, to, said, help?, version?, by: "web"|"claude"|"opencode"|"agent"|"terminal"}; `help` the note asking Claude to
                                  offer to set it up (settings.HELP); `version` How you work's after a `studio.page` write, whose from and to are
-                                 line counts ("6 lines", null for not written), never the text; the mod tells Claude of the web's (#1283)
+                                 line counts ("6 lines", "not written" for no page yet), never the text; the mod tells Claude of the web's (#1283)
   experiments.json  .lock        wb experiment: {<name>: "on"|"off"}; probe's old levels adaptable|moderate|aggressive, or true: on; else off
   probe-languages.json           {probe (real path), version, languages, at} from `probe search --help`; re-read when path or version differs (context.probe_languages)
   progress.json                  progress checks' opt-in: {on, after?, ts}; none: off
@@ -11857,12 +11864,15 @@ each driver it is said for (no "Claude" on OpenCode's), unknown keys and fields 
 read somewhere, the HTML's `data-story` text being `any`'s, no string of four words in hand-written `kernel/src`);
 `test_studio.py` (*The studio*, its own `WB_HOME`, `WB_STUDIO`, XDG data directory, `CLAUDE_CONFIG_DIR` and PATH: desktop
 entries grouped by category, hidden and unnamed ones left out; a connected server joining its app's row by name, a
-remote one's host, none online on localhost or the LAN, never a command or header in found.json; the page's named
-commands, a missing one; how-tos joined or counted; `new`; `choose` and the recipes kept across looks; found.json never
-from an agent's shell or the web's child; macOS bundles by Info.plist; the page's exit 3, its log rows in line counts
-by who wrote it, its empty and size refusals; the limit's rows and the asks line; notes' cap, ids and drops; `choose`'s
-tags; PNGs built here through every filter, palette and `tRNS`, 16-bit gray and Adam7, with a palette; a WAV with no
-ffmpeg; scout's Studio section; the weekly prompt's clause in both hosts);
+remote one's host, none online on localhost or the LAN, never a command or header in found.json; `only_in` whenever both
+drivers are here, none with one; the page's named commands, a missing one; how-tos joined or counted; `new`; `choose`
+and the recipes kept across looks, a choose written mid-look kept; an OpenCode driver's eyes from the cached catalog
+only; found.json never from an agent's shell or the web's child; macOS bundles by Info.plist; the page's exit 3, its log rows in line counts
+by who wrote it (a first one "from not written"), its empty and size refusals; the limit's rows, refusals (a thousands
+comma, under a cent) and the asks line; notes' cap, ids and drops; `choose`'s tags (a note by id only); PNGs built here
+through every filter, palette and `tRNS`, 16-bit gray and Adam7, with a palette; another format's alpha from its pixels
+through a fake `magick`, one over 4 megapixels never converted or inflated; a WAV with no ffmpeg, an unreadable one
+exiting 1; scout's Studio section; the weekly prompt's clause in both hosts);
 `test_chat_driver.py` (*The driver's state line*: none named by the last driver that wrote, idle and working where it runs,
 waiting beating working and naming the claim's prompt until settled, another session's open notice never the listener's wait (#1481), the claim's own `waiting`
 for each kind with the grant only for a permission and never for `any`, odd facts ignored, the snapshot's `driver` and
