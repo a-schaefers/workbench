@@ -133,6 +133,9 @@ def record(task: store.Task, outcome: str, last_step: dict | None = None, **extr
            "spec_gaps": [g["text"] for g in st.get("spec_gaps") or []],
            **({"backlog": spec["backlog"]} if spec.get("backlog") else {}),  # wb backlog
            **({"claude": u} if u else {}),
+           # whose session drove it (store.driver_of): only Claude Code's tokens are measured
+           # (`claude`), so wb spend says an OpenCode-driven task's are not, never "0" (2026-12-02)
+           **({"driver": d} if (d := store.driver_of(spec)) else {}),
            **({"gpu_wh": st["gpu_wh"]} if "gpu_wh" in st else {}),  # the runner's GPU energy
            **({"remote_gpu": True} if st.get("remote_gpu") else {}),  # another machine's: unmeasured
            **({"active_minutes": round(st["active_s"] / 60, 1)} if st.get("active_s") else {}),

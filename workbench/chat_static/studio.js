@@ -27,7 +27,7 @@
         ['sound', 'Sound and music', 'Sound'], ['video', 'Video', 'Video'], ['other', 'Other', 'Other']];
     const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe']); // the lane's two: enough for cuts, not for drawing
     // who changed How you work, as settings-changes.jsonl's `by` says it, in the page's second person
-    const BY = { web: 'you', terminal: 'you in the terminal', claude: 'Claude', opencode: 'OpenCode', agent: 'an agent' };
+    const BY = { web: 'you', terminal: 'you in the terminal', claude: 'Claude', opencode: 'OpenCode', agent: 'an agent', other: 'another driver' };
     // the Ask links' requests: each one a [web chat] prompt the user sends; the write and the merge ask
     // for a change, which the driver makes and says in a line, as it keeps How you work (2026-12-02)
     const ASK = {

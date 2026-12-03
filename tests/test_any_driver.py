@@ -1,0 +1,174 @@
+"""Workbench under any driver (the owner, 2026-12-02: "we assume its claude a lot ... opencode is
+first class and a workbench orchestrator may technically be anything"): a driver that is neither
+Claude Code nor OpenCode is a model's call at the gates (store.caller_kind's `other`), the web
+app's and a schedule's children stay the user's, `! ` and "Claude" are said only under Claude
+Code, a caller wb can't match to the listener never threads onto its message, and the spend lines
+never say "Claude 0 tokens" for tasks OpenCode drove."""
+import io
+import os
+import sys
+import time
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
+
+from workbench import (chat, cli, models, patches, results, router, routes, runner, savings,  # noqa: E402
+                       schedule, settings, store, upstream)
+from tests.test_workbench import Base, run_wb  # noqa: E402
+
+ME = os.getpid()
+USAGE = {"turns": 2, "calls": 5, "input": 1000, "cache_write_5m": 0,
+         "cache_write_1h": 10000, "cache_read": 200000, "output": 3000}  # 56K weighted
+
+
+def exit_of(*argv) -> tuple[int, str]:
+    """run_wb for a call that exits: its code and what it said on stderr."""
+    err = io.StringIO()
+    with redirect_stderr(err):
+        try:
+            run_wb(*argv)
+        except SystemExit as e:
+            return e.code, err.getvalue()
+    return 0, err.getvalue()
+
+
+class AnotherDriver(Base):
+    def test_a_shell_with_only_a_generic_agent_mark_is_another_drivers_and_its_gates_stay_shut(self):
+        for env, kind in (({"AI_AGENT": "hermes"}, "other"), ({"AGENT": "1"}, "other"),
+                          ({"AGENT": "0"}, "terminal"), ({"AI_AGENT": ""}, "terminal"),
+                          ({"AI_AGENT": "x", "OPENCODE_SESSION_ID": "ses_a"}, "opencode"),
+                          ({"AI_AGENT": "x", "CLAUDECODE": "1"}, "claude"),
+                          ({"AI_AGENT": "x", "WB_TASK": "t-x"}, "agent")):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                self.assertEqual(store.caller_kind(), kind)
+                self.assertEqual(store.under_model(), kind != "terminal")
+        with mock.patch.dict(os.environ, {"AI_AGENT": "hermes"}):
+            # the mod's one-shot yes is Claude Code's: another driver's call never takes it
+            ok = store.home() / routes.ROUTE_OK
+            store.write_json(ok, {"at": time.time(), "argv": ["route"], "change": "x"})
+            self.assertIsNone(store.take_approval(routes.ROUTE_OK, routes.ROUTE_OK_SECS))
+            self.assertTrue(ok.exists())
+            said = cli.gate_refusal("a role changes", "wb route trivial api x/y")
+            self.assertTrue(said.endswith("the user runs it in a terminal of their own: wb route trivial api x/y"), said)
+            for host in ("Claude Code", "OpenCode", "the mod", "plugin"):
+                self.assertNotIn(host, said)
+            code, err = exit_of("deepmode", "side", "api")
+            self.assertEqual(code, 3, err)
+            self.assertIn("is the user's to set", err)
+            with self.assertRaises(upstream.UpstreamError):
+                upstream.set_mode("auto")
+        self.assertIn("other", routes.BY)
+        self.assertEqual(cli._by_word("other"), "another driver")       # it read "you"
+
+    def test_the_web_apps_and_a_schedules_children_drop_the_generic_marks_and_agents_never_get_them(self):
+        with mock.patch.dict(os.environ, {"AI_AGENT": "hermes", "AGENT": "1"}):
+            env = settings.child_env()
+            self.assertFalse({"AI_AGENT", "AGENT"} & set(env))
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(settings.actor(), "web")                # the user's click, never refused
+            self.assertFalse({"AI_AGENT", "AGENT"} & set(schedule._fire_env("night")))
+        self.assertLessEqual(set(store.AGENT_MARKS), set(chat.CLAUDE_VARS) & set(schedule.CLAUDE_MARKS))
+        self.assertLessEqual(set(store.AGENT_MARKS), set(runner.DRIVER_ENV))
+
+    def test_only_claude_code_is_told_its_bang_prefix_and_its_name(self):
+        for env, runs, who in (
+                ({}, "the user runs, in a terminal: gh auth login", "the orchestrator agent"),
+                ({"AI_AGENT": "hermes"}, "the user runs, in a terminal of their own: gh auth login",
+                 "the orchestrator agent"),
+                ({"CLAUDECODE": "1"}, "the user runs: ! gh auth login", "Claude"),
+                ({"OPENCODE_SESSION_ID": "ses_a"}, f"the user runs, {patches.PANE_OR_TERMINAL}: gh auth login",
+                 "OpenCode's model")):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                self.assertEqual(patches._user_runs("gh auth login"), runs)
+                self.assertEqual(patches.driver_name(), who)
+
+
+class ListenerOfNoOne(Base):
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")  # not the user's
+        chat.chat_dir()
+
+    def claim(self, **kw):
+        store.write_json(chat.chat_dir() / "listener.json", {
+            "cwd": "/p", "pid": ME, "start": models._started(ME), "machine": store.machine(), **kw})
+
+    def taken(self, session):
+        m = chat.send("status?", "user")
+        run_wb("chat", "ack", m["id"], "--by", session)
+        return m["id"]
+
+    def test_a_caller_wb_cannot_match_to_a_named_listener_reports_to_the_user(self):
+        # a terminal's or another driver's `wb chat reply` threaded onto the listening session's
+        # message: sent to that agent alone, pushed to no phone (#1129's kind, 2026-12-02)
+        self.claim(session="s1", parent=9000)                              # Claude Code's, its pid named
+        mid = self.taken("s1")
+        for env in ({}, {"AI_AGENT": "hermes"}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                r = chat.reply("a report")
+            self.assertEqual((r.get("re"), r.get("to"), r.get("turn_by")), (None, None, None))
+        r = chat.reply("the turn's own answer", [mid], auto=True)          # the mod's, whatever its env
+        self.assertEqual((r["re"], r["turn_by"]), ([mid], "s1"))
+        with mock.patch.dict(os.environ, {"CLAUDE_PID": "9000"}):          # the listener's own
+            self.assertEqual(chat.reply("Summary.")["re"], [mid])
+        self.claim(session="ses_a", tool="opencode", driver="opencode")    # OpenCode's, its session named
+        mid = self.taken("ses_a")
+        self.assertIsNone(chat.reply("a terminal's report").get("re"))
+        with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_a"}):
+            self.assertEqual(chat.reply("On it.")["re"], [mid])
+        self.claim(session="s0")                                           # an older mod's: names no one
+        mid = self.taken("s0")
+        self.assertEqual(chat.reply("as before")["re"], [mid])
+
+
+class SpendByDriver(Base):
+    def rows(self, *rows):
+        for r in rows:
+            store.append_jsonl(store.home() / "results.jsonl", {"ts": store.now(), "outcome": "accepted", **r})
+
+    def test_a_period_opencode_drove_never_says_claude_0_tokens_and_says_once_its_own_arent_measured(self):
+        self.rows({"gpu_wh": 600.0, "driver": "opencode", "size": "trivial"})
+        out = run_wb("spend")
+        self.assertEqual(out.splitlines(), ["the last 7 days: 1 GPU task(s) · GPU 600 Wh",
+                                            "note: OpenCode's own tokens aren't measured (it drove 1 of these task(s))"])
+        share = savings.share(store.results(), "week", store.now() - 7 * 86400, [], {}, "linux")
+        self.assertIn("- tasks: 1\n- by size: trivial 1 (1 accepted)\n"
+                      "- OpenCode's own tokens aren't measured (1 task(s) it drove)\n", share + "\n")
+        self.assertNotIn("Claude", out + share)
+        self.rows({"kind": "api", "provider": "deepinfra", "driver": "opencode",
+                   "api": {"cost": 0.1, "source": "opencode"}})
+        out = run_wb("spend")
+        self.assertEqual(out.count("OpenCode's own tokens aren't measured"), 1)  # once, under both lines
+        self.assertIn("it drove 2 of these task(s)", out)
+        self.assertEqual({k: chat.week_spend()[k] for k in ("claude", "opencode")}, {"claude": 0, "opencode": 2})
+        self.rows({"gpu_wh": 1.0, "claude": USAGE, "driver": "claude"})   # Claude Code's: its figure
+        self.assertIn("2 GPU task(s) · Claude 56K tokens · GPU 601 Wh", run_wb("spend"))
+
+    def test_a_task_opencode_drove_records_its_driver(self):
+        t = store.Task("t-oc")
+        t.dir.mkdir(parents=True)
+        store.write_json(t.dir / "task.json", {"name": "t-oc", "repo": "/r", "model": "m", "size": "trivial",
+                                               "created_at": store.now(), "session": "ses_a",
+                                               "driver": {"tool": "opencode"}})
+        t.set_status(phase="review")
+        row = results.record(t, "discarded")
+        self.assertEqual(row["driver"], "opencode")
+        self.assertNotIn("claude", row)                                    # unmeasured, never a 0
+
+    def test_a_row_with_no_driver_usage_is_unknown_to_the_routers_cost_never_free(self):
+        acc = {"outcome": "accepted"}
+        self.assertEqual(router._per_step([{**acc, "claude": USAGE}]), (56000.0, 1))
+        # an OpenCode-driven task's (no `claude`) and an empty or zero usage add no evidence: read as
+        # a measured 0, they made their model "cost Claude least" (2026-12-02)
+        self.assertEqual(router._per_step([{**acc, "claude": USAGE}, {**acc, "driver": "opencode"},
+                                           {**acc, "claude": {}}, {**acc, "claude": dict.fromkeys(USAGE, 0)}]),
+                         (56000.0, 1))
+        self.assertEqual(router._per_step([{**acc, "driver": "opencode"}, {**acc, "claude": {}}]), (None, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

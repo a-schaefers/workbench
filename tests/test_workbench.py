@@ -23296,8 +23296,9 @@ class Savings(Base):
                  "cache_write_1h": 10000, "cache_read": 200000, "output": 3000}
         self.assertEqual(spend.weighted(usage), 56000)
         row = {"claude": usage, "diff": {"files": 4, "added": 61, "removed": 1}, "gpu_wh": 12.4}
-        self.assertEqual(savings.of_row(row), {"claude": 56000, "wh": 12.4})
-        self.assertEqual(savings.of_row({"outcome": "discarded", "gpu_wh": 1.0}), {"claude": 0, "wh": 1.0})
+        self.assertEqual(savings.of_row(row), {"claude": 56000, "wh": 12.4, "opencode": False})
+        self.assertEqual(savings.of_row({"outcome": "discarded", "gpu_wh": 1.0}),
+                         {"claude": 0, "wh": 1.0, "opencode": False})
         self.assertIsNone(savings.of_row({"kind": "api", "claude": usage}))
         for gone in ("score", "card", "estimate_self", "per_call", "QUESTION", "NO_SCORE", "SELF_CALLS"):
             self.assertFalse(hasattr(savings, gone), gone)
@@ -23395,7 +23396,8 @@ class Savings(Base):
             {"ts": 3000.0, "outcome": "discarded"},             # no usage: a task, 0 tokens
             {"ts": 3000.0, "kind": "api", "claude": u1},        # the API line's
         ]
-        self.assertEqual(savings.totals(rows, since=1500), {"tasks": 2, "claude": 21500, "wh": 12.4, "cost": None})
+        self.assertEqual(savings.totals(rows, since=1500),
+                         {"tasks": 2, "claude": 21500, "wh": 12.4, "cost": None, "opencode": 0})
         savings.set_price(0.25)
         self.assertEqual(savings.totals(rows, since=1500)["cost"], 0.0)
         t2 = savings.totals(rows, since=0)
@@ -26186,6 +26188,31 @@ class Setup(Base):
         self.assertEqual(json.loads((ocplugin.DIR / "package.json").read_text())["name"], ocplugin.PACKAGE)
         self.assertEqual(json.loads((copy / "package.json").read_text())["name"], ocplugin.PACKAGE)
 
+    def test_plain_wb_setup_takes_the_opencode_path_for_an_opencode_user_and_links_no_claude_skill(self):
+        # 2026-12-02 (the owner: "opencode is first class"): a clone's setup without --opencode
+        # always took Claude Code's path, so the Workbench agent's plain `wb setup` (First run's
+        # step 1) linked ~/.claude/skills, which OpenCode lists too (/workbench twice), and said
+        # Claude Code's First run lines
+        home = self.opencode_home()
+        real = shutil.which
+        no_claude = mock.patch.object(cli.shutil, "which",
+                                      lambda n, *a, **k: None if n == "claude" else real(n, *a, **k))
+        no_claude.start()
+        self.addCleanup(no_claude.stop)
+        skill, said = home / ".claude/skills/workbench", "--  set up for OpenCode"
+        with mock.patch.dict(os.environ, OPENCODE_SESSION_ID="ses_abc"):  # the Workbench agent's shell
+            code, out = self.setup("--no-service")
+        self.assertEqual(code, 0, out)
+        self.assertIn(said, out)
+        self.assertFalse(skill.exists())
+        self.assertEqual(len(self.plugins()), 1)                         # the plugin's entry, as --opencode's
+        code, out = self.setup("--no-service")                           # the user's terminal: the plugin, no Claude Code
+        self.assertEqual((code, said in out, skill.exists()), (0, True, False), out)
+        (home / ".claude").mkdir()
+        (home / ".claude/settings.json").write_text("{}")                # Claude Code here too: its path, as before
+        code, out = self.setup("--no-service")
+        self.assertEqual((code, said in out, skill.is_symlink()), (0, False, True), out)
+
     def test_the_root_package_opencode_installs_from_git_brings_the_plugin_and_its_wb(self):
         # #1311's review (2026-11-25): `opencode plugin add` of opencode-plugin/ alone brought no
         # wb. The root package.json is what the Git install fetches: the same name and parts as
@@ -28032,7 +28059,7 @@ class LocalPatches(Base):
         self.gh_auth(hosts=False)
         out = send(str(body))
         self.assertIn("gh can't send it yet, nothing was sent", out)
-        self.assertIn("! gh auth login --hostname github.com", out)
+        self.assertIn("the user runs, in a terminal: gh auth login --hostname github.com", out)  # no `! ` outside Claude Code
         real = shutil.which
         with mock.patch.object(patches.shutil, "which", lambda n: None if n == "gh" else real(n)):
             self.assertIn("gh: missing: gh (GitHub's CLI) isn't installed", send(str(body), "--anyway"))
@@ -28139,7 +28166,7 @@ class LocalPatches(Base):
         send = lambda: self.wb("patch", "send", "fix-thing", "--title", "Fix it", "--body-file", str(body))  # noqa: E731
         out = send()
         self.assertIn("changes .github/workflows/", out)
-        self.assertIn("! gh auth refresh -h github.com -s workflow", out)
+        self.assertIn("the user runs, in a terminal: gh auth refresh -h github.com -s workflow", out)
         self.assertEqual(self.gh_argv(), [])
         self.assertFalse(self.sent())
         self.gh_auth(protocol="ssh")                            # over ssh the scope isn't asked for
@@ -28256,7 +28283,7 @@ class LocalPatches(Base):
         self.assertEqual((st["login"], st["protocol"], st["source"]), ("someone", "https", "GH_TOKEN"))
         self.assertEqual(patches.gh_state()["scopes"], ["gist", "read:org", "repo"])
         self.gh_auth(hosts=False)
-        self.assertIn("! gh auth setup-git", patches.gh_state()["hint"])          # https: git's login too
+        self.assertIn("then, in a terminal: gh auth setup-git", patches.gh_state()["hint"])  # https: git's login too
         (Path(os.environ["HOME"]) / ".ssh").mkdir(parents=True)
         (Path(os.environ["HOME"]) / ".ssh/id_ed25519").write_text("key")
         hint = patches.gh_state()["hint"]
@@ -28273,9 +28300,11 @@ class LocalPatches(Base):
         real = shutil.which
 
         def hint(osrel, system="Linux", have=()):
+            # as Claude Code's Bash reads them: its `! ` and name (a terminal's: DriverNeutralCallers)
             with mock.patch.object(patches, "_os_release", lambda: osrel), \
                     mock.patch.object(patches.platform, "system", lambda: system), \
                     mock.patch.object(patches.hardware, "system", lambda: "linux"), \
+                    mock.patch.dict(os.environ, CLAUDECODE="1"), \
                     mock.patch.object(patches.shutil, "which",
                                       lambda n: f"/usr/bin/{n}" if n in have else None if n != "git" else real(n)):
                 st = patches.gh_state()
@@ -28336,8 +28365,12 @@ class LocalPatches(Base):
                       "so git pushes", login)
         self.assertNotIn("! ", missing + login)
         self.assertEqual(crash, "OpenCode's model")
-        self.assertIn("the user runs: ! gh auth login", patches.gh_state()["hint"])  # Claude Code's, as it was
-        self.assertEqual(patches.driver_name(), "Claude")
+        with mock.patch.dict(os.environ, CLAUDECODE="1"):  # Claude Code's, as it was
+            self.assertIn("the user runs: ! gh auth login", patches.gh_state()["hint"])
+            self.assertEqual(patches.driver_name(), "Claude")
+        # a terminal's: the bare command, and no driver named (2026-12-02)
+        self.assertIn("the user runs, in a terminal: gh auth login", patches.gh_state()["hint"])
+        self.assertEqual(patches.driver_name(), "the orchestrator agent")
 
     def test_doctor_says_the_install_its_local_patches_and_gh(self):
         # #1005: which install runs (a marketplace clone re-clones away a patch), the patches it
@@ -28362,7 +28395,7 @@ class LocalPatches(Base):
         out = self.wb("doctor")
         self.assertIn(f"ok  install: your own clone at {self.copy}, branch local (wb patch init)\n", out)
         self.assertIn("--  local patches: 2 (everybody, no Scope)\n", out)
-        self.assertIn("--  gh: logged-out: the user runs: ! gh auth login --hostname github.com", out)
+        self.assertIn("--  gh: logged-out: the user runs, in a terminal: gh auth login --hostname github.com", out)
 
     def test_update_on_a_clone_with_patches_records_where_they_are_for_the_mod(self):
         # #1005: $WB_HOME/patches.json tells the mod which clone holds the patches
@@ -28560,7 +28593,7 @@ class LocalPatches(Base):
         self.gh_auth(hosts=False)
         hint = patches.gh_state()["hint"]
         self.assertIn("--git-protocol https", hint)
-        self.assertIn("! gh auth setup-git", hint)
+        self.assertIn("then, in a terminal: gh auth setup-git", hint)
         (home / ".ssh").mkdir()
         (home / ".ssh/id_ed25519").write_text("key")
         self.assertEqual(patches._guess_protocol(), "https")      # a key, but git pushes GitHub over https
@@ -29058,7 +29091,7 @@ class LocalPatches(Base):
         self.assertEqual(e.exception.code, 1)
         self.assertIn("ZeroDivisionError: boom", err.getvalue())
         self.assertEqual(err.getvalue().splitlines()[-1],
-                         "wb crashed: a bug in workbench. Claude can fix it for you as a local patch "
+                         "wb crashed: a bug in workbench. The orchestrator agent can fix it for you as a local patch "
                          f"(wb patch) and offer it upstream ({self.copy / 'CONTRIBUTING.md'})")
         with mock.patch.object(cli, "cmd_doctor", side_effect=KeyboardInterrupt), \
                 mock.patch.object(sys, "argv", ["wb", "doctor"]), self.assertRaises(KeyboardInterrupt):

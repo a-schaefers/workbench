@@ -24,7 +24,7 @@ mod turns it into a [workbench] turn where Claude offers to help (#1279's addend
 
 Reads: `wb route --json` and `wb models --json` as children (the JSON the pane read), the small
 files in-process through their own modules; kept ROWS_CACHE_S. Writes: the pane's wb command, as a
-child of child_env() (no CLAUDECODE, CLAUDE_PID, CLAUDE_CODE_SESSION_ID or OPENCODE_SESSION_ID, WB_ACTOR=web), one at a
+child of child_env() (none of chat.CLAUDE_VARS: CLAUDECODE, CLAUDE_PID, CLAUDE_CODE_SESSION_ID, OPENCODE_SESSION_ID, AI_AGENT, AGENT; WB_ACTOR=web), one at a
 time, then the cache is dropped. The user's click on the web app is the yes, as a command they
 type at their terminal is: the child isn't Claude, so `wb route` doesn't gate it, and no approval
 file is written. It stamps a role change `by: "web"` (WB_ACTOR; CLAUDECODE, or an OpenCode driver's
@@ -1510,7 +1510,7 @@ def current(key: str):
 
 
 def actor() -> str:
-    """Who a write is by: the caller (store.caller_kind: `agent`, `claude`, `opencode`), else `web`
+    """Who a write is by: the caller (store.caller_kind: `agent`, `claude`, `opencode`, `other`), else `web`
     for the web app's child (WB_ACTOR, which child_env sets; Claude's own WB_ACTOR=web stays
     Claude's), else `terminal`."""
     kind = store.caller_kind()

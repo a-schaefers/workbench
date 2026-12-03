@@ -640,6 +640,8 @@ def start(model_ids: list[str], case_names: list[str], skills: list[str], label:
     env.pop("CLAUDE_CODE_SESSION_ID", None)  # its tasks are no session's
     env.pop("CLAUDE_PID", None)
     env.pop("OPENCODE_SESSION_ID", None)  # nor an OpenCode driver's (#1309)
+    for k in store.AGENT_MARKS:  # nor a model's shell's marks (store.caller_kind's `other`, 2026-12-02)
+        env.pop(k, None)
     from . import cli  # cli imports this module
     with open(d / "driver.log", "a") as log:  # its own scope, to outlive a logout (#531)
         proc = cli.detach([sys.executable, "-X", "utf8", "-m", "workbench.bench", run], cwd=d,

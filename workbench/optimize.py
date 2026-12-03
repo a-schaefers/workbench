@@ -478,7 +478,8 @@ def start(bench: bool = False, if_due: bool = False) -> list[str]:
         raise RuntimeError("a task holds the GPU: run wb optimize start once it is done (real work first)")
     from . import context  # its bench replays' agents get the user's PYTHONPATH (#512)
     env = context.detached_env()
-    for k in ("WB_TASK", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "OPENCODE_SESSION_ID"):  # no session's (#1309)
+    # no session's (#1309), nor a model's shell's (store.AGENT_MARKS, 2026-12-02)
+    for k in ("WB_TASK", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "OPENCODE_SESSION_ID", *store.AGENT_MARKS):
         env.pop(k, None)
     path().parent.mkdir(parents=True, exist_ok=True)  # a fresh profile's first wb setup (#198)
     with open(path().with_suffix(".log"), "a") as log:

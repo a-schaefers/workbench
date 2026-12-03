@@ -79,8 +79,9 @@ agent, follow the subagents' tasks, see your stats and change settings.
 ## Models and cost
 
 Workbench is free and open source. A task on your GPU uses its electricity, and your provider
-bills the subagents' API use. The web app's Stats show what the week's tasks spent: the
-orchestrator agent's tokens, the GPU's energy and the API dollars.
+bills the subagents' API use. The web app's Stats show what the week's tasks spent: the GPU's
+energy, the API dollars and, when Claude Code is the orchestrator agent, its tokens (OpenCode's
+aren't measured).
 
 Workbench sorts the subagents' work into large steps, small steps and writing such as docs, and lets
 you give each of these [roles](ARCHITECTURE.md#roles-which-model-a-kind-of-work-goes-to) its own
