@@ -31,7 +31,7 @@
 // directory alone: then the shell gate is wb's own refusal, and an edit in a task's worktree under
 // "Ask me first" or "Only when I say" is refused, never let through unasked.
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import type { ServerContext } from './host.d.ts'
 import {
@@ -713,10 +713,11 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
       return { code: r.code, out: r.out }
     }
     const approve = async (session: string, ids: string[]) => { writeApproval(place().home, 'upstream-ok.json', await root(session), { ids }) }
-    const upstream = new up.Upstream({ env, dir, read: readText, real: realOf, origin, asker, canPush, wb, approve })
+    const list = (d: string) => { try { return readdirSync(d) } catch { return [] } } // ask mode's outbox form
+    const upstream = new up.Upstream({ env, dir, read: readText, real: realOf, origin, asker, canPush, wb, approve, list })
     await c.tool.hook('execute.before', e => upstream.before(e))
-    // Posting to GitHub's daily form, at the user's typed prompt in the TUI (never the web chat's,
-    // a subagent's or wb's own notices: deep.ts's usersWords)
+    // Posting to GitHub's daily form (ask mode's per-row one), at the user's typed prompt in the TUI
+    // (never the web chat's, a subagent's or wb's own notices: deep.ts's usersWords)
     const hook = (c as { session?: { hook?: (name: string, f: (e: unknown) => unknown) => Promise<unknown> } }).session?.hook
     if (hook) {
       const { usersWords } = await import('./deep.ts')

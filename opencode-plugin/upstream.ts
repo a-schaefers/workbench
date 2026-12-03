@@ -24,9 +24,14 @@
 //   service alone) refuses it: the gates fail closed, and OpenCode's autoaccept never answers a
 //   form (tui/src/routes/session/index.tsx). Away on the web chat, chat.ts's page line says a form
 //   waits (`form.created`), and the form waits for the user, as patch_send's does.
+// - The tracked clones (the patch-any-tool design, 2026-12-02): after Workbench's pass, a second one
+//   over $WB_HOME/upstream-repos.json (`wb upstream track`: a skill's or an MCP server's clone),
+//   each target on its own (shell.ts's trackedWhere and trackedAims, the mod's trackedRefusal):
+//   its repo's maintainer never asked, the most specific clone deciding, the mode the rest.
 // Nothing runs at import.
 import {
-  absolutePath, gatedWhere, githubAimsUpstream, inside, originIs, shownCommand, shownInput, upstreamAim, type Where,
+  absolutePath, gatedWhere, githubAimsUpstream, inside, originIs, outwardPlaces, shownCommand, shownInput, TRACKED, trackedAims,
+  trackedWhere, upstreamAim, type Target, type Where,
 } from '../mod/hooks/shell.ts'
 import type { Asker, Before } from './consent.ts'
 import { NOT_SENT, SEND_ASK, SEND_VIA_TOOL, UPSTREAM_NEVER, UPSTREAM_QUEUE, places, upstreamFile, upstreamMode,
@@ -53,6 +58,8 @@ export interface UpstreamDeps {
   // daily form's yes written for that session (upstream-ok.<session>.json: upstream.may_send)
   readonly wb?: (args: string[], session: string) => Promise<{ code: number; out: string }>
   readonly approve?: (session: string, ids: string[]) => Promise<void>
+  // a directory's entries' names ([] when it can't be read): ask mode's outbox form reads outbox/
+  readonly list?: (dir: string) => string[]
 }
 
 export const UPSTREAM_ASK = { yes: 'Send all', no: 'Not today' }
@@ -80,8 +87,11 @@ export function packageCaches(env: Env): string[] {
   return [...new Set([...(env.XDG_CACHE_HOME ? [`${env.XDG_CACHE_HOME}/opencode/npm`] : []), `${home}/.cache/opencode/npm`])]
 }
 
+export const BODY_LINES = 20 // the body's start an outbox form shows, as the mod's
+
 export class Upstream {
   private readonly pushable = new Map<string, { ok: boolean; at: number }>()
+  private readonly asked = new Set<string>() // ask mode's outbox rows asked about (outbox)
   private asking = false
   constructor(private d: UpstreamDeps, private now: () => number = Date.now) {}
 
@@ -114,7 +124,10 @@ export class Upstream {
   // The daily form (upstream.ask; the mod's dailyUpstream): at the user's typed prompt, once a day,
   // the posts the outbox holds, Send all or Not today; wb marks the day asked before it answers
   async daily(session: string): Promise<void> {
-    if (this.asking || !this.d.wb || this.mode(this.d.env()) !== 'daily') return  // wb only when it could ask
+    if (this.asking || !this.d.wb) return
+    const mode = this.mode(this.d.env())
+    if (mode === 'ask') return this.outbox(session)
+    if (mode !== 'daily') return  // wb only when it could ask
     this.asking = true
     try {
       const r = await this.d.wb(['upstream', 'ask', '--json'], session)
@@ -129,6 +142,40 @@ export class Upstream {
       await this.d.approve?.(session, ids)
       await this.d.wb(['upstream', 'send', ...ids], session)
     } catch { /* no wb, or its answer unreadable: asked another day */ } finally {
+      this.asking = false
+    }
+  }
+
+  // Ask mode's per-send yes for a pull request to another repo (the mod's askOutbox): a driver's `wb
+  // upstream post pr` queues the row, and at the user's next typed prompt the form comes up for that
+  // one row, naming its repo, branch, clone, title and the body's start; its yes writes the daily
+  // form's file for exactly that id (upstream-ok.<session>.json: upstream.may_send), then sends it.
+  // A row of Workbench's own (no `dir`) is never one; each row is asked once in the server's life,
+  // a no leaving it in the outbox.
+  async outbox(session: string): Promise<void> {
+    if (this.asking || !this.d.wb || !this.d.list) return
+    this.asking = true
+    try {
+      const root = places(this.d.env(), process.cwd()).home
+      for (const name of this.d.list(`${root}/outbox`).sort()) {
+        if (!/^[0-9a-f]{8}\.json$/.test(name)) continue
+        let r: Row
+        try { r = JSON.parse(this.d.read(`${root}/outbox/${name}`) ?? '') } catch { continue }
+        const id = String(r?.id ?? '')
+        if (r?.kind !== 'pr' || typeof r.dir !== 'string' || typeof r.repo !== 'string' || `${id}.json` !== name
+          || this.asked.has(id)) continue
+        this.asked.add(id)
+        const lines = (this.d.read(`${root}/outbox/${id}.md`) ?? '').split('\n')
+        const body = lines.slice(0, BODY_LINES).join('\n') + (lines.length > BODY_LINES ? '\n…' : '')
+        const line = `${id}  pull request ${String(r.branch)} on ${r.repo}${r.title ? `: ${String(r.title)}` : ''}`
+        const question = `The driver wants to open a pull request on GitHub (${r.repo}), publicly (Posting to GitHub ` +
+          `asks per send):\n• ${line}\n\nFrom branch ${String(r.branch)} of ${r.dir}\n\nTitle: ${String(r.title ?? '')}\n\n` +
+          `Body:\n${body}\n\nSend it?`
+        if (await this.d.asker.ask(session, { title: 'Workbench', question, ...SEND_ASK }) !== 'yes') continue
+        await this.d.approve?.(session, [id])
+        await this.d.wb(['upstream', 'send', id], session)
+      }
+    } catch { /* no wb, or a row unreadable: asked at another prompt */ } finally {
       this.asking = false
     }
   }
@@ -177,6 +224,12 @@ export class Upstream {
     const home = env.HOME ?? ''
     const cwd = workdir ? absolutePath(workdir, home, base) : base
     const g = this.where(env, cwd)
+    return (await this.workbench(session, command, cwd, g)) || this.tracked(session, command, cwd, g)
+  }
+
+  private async workbench(session: string, command: string, cwd: string, g: Where & { home: string; root: string }): Promise<string> {
+    const env = this.d.env()
+    const home = g.home
     let aim = upstreamAim(command, cwd, home, g.slugs, g.dirs, g.root, g.plugins)
     if (!aim.why && aim.outAt.length) { // a symlinked spelling of a gated directory: by real path
       const dirs = g.dirs.map(this.d.real)
@@ -196,10 +249,48 @@ export class Upstream {
     return this.ask(session, `The driver wants to send this to GitHub (${g.slug}), publicly: ${shownCommand(command, aim)}`)
   }
 
+  // The clones the user tracks (upstream-repos.json, wb's), minus Workbench's own names: its pass decided those
+  private targets(g: Where & { root: string }): Target[] {
+    let record: unknown = {}
+    try { record = JSON.parse(this.d.read(`${g.root}/${TRACKED}`) ?? '{}') } catch { /* none: no target */ }
+    return trackedWhere(record).filter(t => !g.slugs.includes(t.repo.toLowerCase()))
+  }
+
+  // The second pass (the mod's trackedRefusal): per target, its own maintainer exempt (maintainer of
+  // its repo alone), the most specific clone deciding, then the mode; `wb patch send` is Workbench's
+  private async tracked(session: string, command: string, cwd: string, g: Where & { home: string; root: string }): Promise<string> {
+    const targets = this.targets(g)
+    if (!targets.length || !outwardPlaces(command, cwd, g.home, g.root).length) return ''
+    const hits = trackedAims(command, cwd, g.home, g.root, targets, this.d.real)
+    return this.decide(session, hits.map(h => ({ repo: h.target.repo, shown: shownCommand(command, h.aim) })))
+  }
+
+  // auto lets them through; else each target the user can't push to: daily's queue, never's local
+  // patch, ask's form naming that repo
+  private async decide(session: string, hits: { repo: string; shown: string }[]): Promise<string> {
+    if (!hits.length) return ''
+    const mode = this.mode(this.d.env())
+    if (mode === 'auto') return ''
+    for (const { repo, shown } of hits) {
+      if (await this.maintainer([repo])) continue
+      if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
+      const no = await this.ask(session, `The driver wants to send this to GitHub (${repo}), publicly: ${shown}`)
+      if (no) return no
+    }
+    return ''
+  }
+
   private async mcp(session: string, tool: string, name: string, input: Row): Promise<string> {
     const env = this.d.env()
     const cwd = await this.d.dir(session)
     const g = this.where(env, cwd)
+    return (await this.mcpWorkbench(session, tool, name, input, cwd, g)) ||
+      this.decide(session, this.targets(g).filter(t => githubAimsUpstream(name, input, t.slugs))
+        .map(t => ({ repo: t.repo, shown: `${tool} ${shownInput(input)}` })))
+  }
+
+  private async mcpWorkbench(session: string, tool: string, name: string, input: Row, cwd: string, g: Where): Promise<string> {
+    const env = this.d.env()
     if (!githubAimsUpstream(name, input, g.slugs)) return ''
     if (await this.developer(cwd, g)) return ''
     if (await this.maintainer(g.slugs)) return ''
