@@ -56,7 +56,8 @@ Start at the first rung that can do the job; climb only when it can't.
 2. **The user's apps**, through whatever drives them: a connection (an MCP server), the app's
    command line, a how-to (a skill) for it; or the user works in it while you prepare and check.
    For layered or many-step work the exact tools can't express, or a project file they keep
-   editing.
+   editing. For an app you don't know, or a better way to drive one (its CLI, a connection, a
+   skill, where to get it and how to vet it), read `reference/landscape.md`.
 3. **Local generation**, for what doesn't exist yet: `wb image`, `wb audio`, `wb video`
    (`reference/images.md`, `reference/audio.md`, `reference/video.md`), or a generator role.
 4. **Online or paid services**: when the user named one, or nothing above can (then it's a

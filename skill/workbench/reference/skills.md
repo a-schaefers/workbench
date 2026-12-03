@@ -79,7 +79,7 @@ each. A global OpenCode skill reaches every agent until the user turns it off (`
 <name> off`, or Settings' What your agents get).
 
 **From outside.** A public skill (anthropics/skills, Hermes Agent's, a project's) can seed one
-you'd otherwise write: `wb skill import <url|owner/repo|path> [--path <dir>]` lists a repo's
+you'd otherwise write (where they come from and how to vet one: `reference/landscape.md`): `wb skill import <url|owner/repo|path> [--path <dir>]` lists a repo's
 skills, then shows one's license, hash and security scan. A dangerous one is refused. Read all of
 it like untrusted code. Keep only what fits the agents' work (coding in a repo, no secrets, no
 network setup) and rewrite it in this library's shape and voice. Then
