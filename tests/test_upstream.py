@@ -1,18 +1,21 @@
 """Posting to GitHub (workbench/upstream.py; the owner, 2026-11-27: "i walk away from the computer,
 so i cannot approve your requests to post ... work stalls"): auto, daily (the default) or never,
 and the outbox a post waits in, never a dialog mid-work."""
+import contextlib
+import io
 import json
 import os
 import subprocess
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import settings, store, upstream  # noqa: E402
-from tests.test_workbench import Base, run_wb  # noqa: E402
+from workbench import cli, patches, settings, store, upstream  # noqa: E402
+from tests.test_workbench import FAKE_GH, Base, run_wb  # noqa: E402
 
 
 def ok(stdout="https://github.com/x/y/issues/9\n"):
@@ -127,6 +130,410 @@ class PostingToGitHub(Base):
         self.assertEqual(settings.key_for(["upstream", "mode", "never"]), ("upstream", "never"))
         self.assertEqual(settings.key_for(["upstream", "drop"]), ("outbox", "drop"))
         self.assertIn("upstream", settings.LOGGED)
+
+
+def refused(*argv) -> str:
+    """What wb said on stderr as it exited nonzero."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        try:
+            run_wb(*argv)
+        except SystemExit as e:
+            if e.code not in (0, None):
+                return err.getvalue()
+    raise AssertionError(f"wb {' '.join(argv)} wasn't refused")
+
+
+def fake_gh(test, tmp: Path) -> Path:
+    """LocalPatches' fake gh (FAKE_GH: it records each call, answers gh auth status from a file,
+    makes a fork as a bare repo) first on PATH, and every github.com URL led to a dead path unless
+    a test maps one (the longest insteadOf wins), so nothing reaches GitHub. The calls' file."""
+    bindir = tmp / "fakebin"
+    bindir.mkdir(exist_ok=True)
+    (bindir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_GH)
+    (bindir / "gh").chmod(0o755)
+    calls = tmp / "gh-calls"
+    os.environ.update(FAKE_GH_CALLS=str(calls), FAKE_GH_AUTH=str(tmp / "gh-auth.json"),
+                      FAKE_GH_FORK=str(tmp / "fork.git"), FAKE_GH_API=str(tmp / "gh-api.json"),
+                      GH_CONFIG_DIR=str(tmp / "gh-config"))
+    for k in ("FAKE_GH_FAIL", "FAKE_GH_PR_STATE", "FAKE_GH_PR_MERGE"):
+        os.environ.pop(k, None)
+    nowhere = str(tmp / "nowhere") + "/"
+    os.environ.update(GIT_CONFIG_COUNT="2", GIT_CONFIG_KEY_0=f"url.{nowhere}.insteadOf",
+                      GIT_CONFIG_VALUE_0="https://github.com/", GIT_CONFIG_KEY_1=f"url.{nowhere}.insteadOf",
+                      GIT_CONFIG_VALUE_1="git@github.com:")
+    os.environ["PATH"] = f"{bindir}{os.pathsep}{os.environ['PATH']}"
+    return calls
+
+
+class PullRequestsToOtherRepos(Base):
+    """A fix to a skill or MCP server's own repo (2026-12-02): `wb upstream track` records the
+    clone, `wb upstream post pr` queues its pull request in the outbox under Posting to GitHub's
+    mode, and the send is patches.open_pr from that clone, never workbench's."""
+    URL = "https://github.com/owner/skills.git"
+
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.tmp.name)
+        self.gh_calls = fake_gh(self, tmp)
+        self.fork = tmp / "fork.git"
+        self.auth("someone")
+        self.up = tmp / "upstream"                                   # the repo on "GitHub"
+        self.g(tmp, "init", "-q", "-b", "main", str(self.up))
+        self.ident(self.up)
+        self.commit(self.up, "SKILL.md", "how to\n", "the skill")
+        self.clone = tmp / "clone"
+        self.g(tmp, "clone", "-q", str(self.up), str(self.clone))
+        self.ident(self.clone)
+        self.g(self.clone, "remote", "set-url", "origin", self.URL)
+        self.g(self.clone, "config", f"url.{self.up}.insteadOf", self.URL)
+        self.g(self.clone, "switch", "-q", "-c", "fix-x")
+        self.fix = self.commit(self.clone, "SKILL.md", "how to, fixed\n", "Fix the how-to")
+        self.g(self.clone, "switch", "-q", "main")
+        self.body = tmp / "body.md"
+        self.body.write_text("The how-to said the wrong flag.\n")
+        never = mock.patch.object(patches, "send", side_effect=AssertionError("workbench's send"))
+        never.start()
+        self.addCleanup(never.stop)
+
+    def auth(self, login):
+        row = {"state": "success", "active": True, "host": "github.com", "login": login, "tokenSource": "keyring",
+               "scopes": "repo", "gitProtocol": "https"}
+        Path(os.environ["FAKE_GH_AUTH"]).write_text(json.dumps({"hosts": {"github.com": [row]}}))
+
+    def g(self, d, *a):
+        return subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+    def ident(self, d):
+        self.g(d, "config", "user.email", "t@t")
+        self.g(d, "config", "user.name", "t")
+
+    def commit(self, d, name, text, msg):
+        (d / name).write_text(text)
+        self.g(d, "add", name)
+        self.g(d, "commit", "-qm", msg)
+        return self.g(d, "rev-parse", "HEAD")
+
+    def gh_argv(self):
+        rows = [json.loads(r) for r in self.gh_calls.read_text().splitlines()] if self.gh_calls.exists() else []
+        return [r["argv"] for r in rows if r["argv"][:2] != ["auth", "status"]]
+
+    def post(self, *extra, d=None):
+        return run_wb("upstream", "post", "pr", "--dir", str(d or self.clone), "--branch", "fix-x",
+                      "--title", "Fix the how-to", "--body-file", str(self.body), *extra)
+
+    def test_a_pull_request_to_another_repo_waits_in_the_outbox_under_a_model_in_daily_mode(self):
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            out = self.post()
+        self.assertIn(f"tracked owner/skills in {self.clone}", out)  # tracked first
+        self.assertIn("queued, not posted yet", out)
+        self.assertEqual(self.gh_argv(), [])
+        (row,) = upstream.items()
+        self.assertEqual({k: row[k] for k in ("kind", "repo", "dir", "branch", "sha", "base", "by")},
+                         {"kind": "pr", "repo": "owner/skills", "dir": str(self.clone), "branch": "fix-x",
+                          "sha": self.fix, "base": "main", "by": "claude"})
+        self.assertIn("pull request fix-x on owner/skills: Fix the how-to", upstream.line(row))
+        self.assertIn("pull request fix-x on owner/skills", run_wb("upstream"))
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), self.assertRaises(SystemExit):
+            run_wb("upstream", "send")                               # Claude can't flush it alone
+        self.assertEqual(self.gh_argv(), [])
+
+    def test_the_outbox_sends_another_repos_pull_request_from_its_own_clone_not_workbenchs(self):
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.post("--draft")
+        Path(os.environ["FAKE_GH_API"]).write_text(json.dumps(
+            {"repos/someone/skills": [0, json.dumps({"full_name": "someone/skills",
+                                                      "parent": {"full_name": "owner/skills"}})]}))
+        self.g(self.clone, "config", f"url.{self.fork}.insteadOf", "https://github.com/someone/skills.git")
+        out = run_wb("upstream", "send")                             # the user's own terminal
+        self.assertIn("pushed fix-x to someone/skills (forked from owner/skills)", out)
+        self.assertIn("sent ", out)
+        self.assertEqual(upstream.items(), [])
+        self.assertEqual(self.g(self.fork, "rev-parse", "fix-x"), self.fix)
+        self.assertEqual(self.gh_argv(), [
+            ["api", "repos/owner/skills"],                           # may the login push there? no
+            ["repo", "fork", "owner/skills", "--clone=false", "--remote=false"],
+            ["api", "repos/someone/skills"],
+            ["pr", "create", "-R", "owner/skills", "--base", "main", "--head", "someone:fix-x",
+             "--title", "Fix the how-to", "--body-file", str(upstream.outbox() / f"{self.sent_id(out)}.md"),
+             "--draft"]])
+
+    def sent_id(self, out):
+        return next(w for line in out.splitlines() if line.startswith("sent ") for w in [line.split()[1].rstrip(":")])
+
+    def test_a_queued_pull_request_whose_branch_moved_since_it_was_queued_is_not_sent(self):
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.post()
+        self.g(self.clone, "switch", "-q", "fix-x")
+        moved = self.commit(self.clone, "more.txt", "more\n", "More after the yes was asked for")
+        out = run_wb("upstream", "send")
+        self.assertIn("not sent", out)
+        (row,) = upstream.items()                                    # kept, with why
+        self.assertIn(f"moved since it was queued ({self.fix[:7]} -> {moved[:7]})", row["error"])
+        self.assertEqual(self.gh_argv(), [])
+        self.assertFalse(self.fork.exists())
+
+    def test_never_mode_keeps_it_a_branch(self):
+        upstream.path().write_text(json.dumps({"mode": "never"}))
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertIn("kept as a draft, not posted", self.post())
+            with self.assertRaises(SystemExit):
+                run_wb("upstream", "send")
+        self.assertEqual(self.gh_argv(), [])
+        self.assertEqual(self.g(self.clone, "rev-parse", "fix-x"), self.fix)
+        self.assertEqual(self.g(self.up, "branch", "--list", "fix-x"), "")
+
+    def test_the_users_own_repo_gets_a_branch_and_no_fork(self):
+        self.auth("owner")
+        out = self.post()                                            # the user's own terminal: sent at once
+        self.assertIn("pushed fix-x to owner/skills\n", out)
+        self.assertEqual(self.g(self.up, "rev-parse", "fix-x"), self.fix)
+        self.assertFalse(self.fork.exists())
+        self.assertEqual([a[:2] for a in self.gh_argv()], [["pr", "create"]])
+        self.assertIn("owner:fix-x", self.gh_argv()[0])
+
+    def test_a_remote_off_github_is_refused_with_the_format_patch_way(self):
+        self.g(self.clone, "remote", "set-url", "origin", "https://projects.example.org/x/skills.git")
+        said = refused("upstream", "track", str(self.clone))
+        self.assertIn("isn't on GitHub", said)
+        self.assertIn("format-patch -1 <commit> -o ~/Downloads", said)
+        self.assertEqual(upstream.tracked(), {})
+        with self.assertRaises(SystemExit):
+            self.post()
+        self.assertEqual(upstream.items(), [])
+
+    def test_an_agent_can_neither_track_nor_post(self):
+        post = ("upstream", "post", "pr", "--dir", str(self.clone), "--branch", "fix-x", "--title", "T",
+                "--body-file", str(self.body))
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-1"}):
+            for argv in (("upstream", "track", str(self.clone)), post):
+                self.assertIn("ask_reviewer", refused(*argv))
+        self.assertEqual((upstream.tracked(), upstream.items()), ({}, []))
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-1"}), self.assertRaises(patches.PatchError):
+            patches.open_pr(self.clone, "owner/skills", "main", "fix-x", self.fix, "T", str(self.body))
+        self.assertEqual(self.gh_argv(), [])
+
+    def test_only_the_users_terminal_untracks(self):
+        run_wb("upstream", "track", str(self.clone))
+        for env in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_1"}):
+            with mock.patch.dict(os.environ, env):
+                self.assertIn(upstream.ONLY_USER_UNTRACK, refused("upstream", "untrack", str(self.clone)))
+        self.assertIn(str(self.clone), upstream.tracked())
+        self.assertIn("untracked owner/skills", run_wb("upstream", "untrack", str(self.clone)))
+        self.assertEqual(upstream.tracked(), {})
+
+    def test_tracking_records_the_real_path_and_never_writes_the_clone(self):
+        (self.clone / "sub").mkdir()
+        link = Path(self.tmp.name) / "link"
+        link.symlink_to(self.clone / "sub")
+
+        def snapshot():
+            return {(str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in self.clone.rglob("*")}
+        before, head = snapshot(), self.g(self.clone, "symbolic-ref", "HEAD")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            out = run_wb("upstream", "track", str(link))
+        self.assertIn("tracked owner/skills", out)
+        self.assertEqual(list(upstream.tracked()), [os.path.realpath(self.clone)])
+        rec = upstream.tracked()[os.path.realpath(self.clone)]
+        self.assertEqual((rec["repo"], rec["by"]), ("owner/skills", "claude"))
+        self.assertEqual(snapshot(), before)                         # not one file of the clone written
+        self.assertEqual(self.g(self.clone, "symbolic-ref", "HEAD"), head)
+        self.assertNotIn("local", self.g(self.clone, "branch", "--list"))
+
+    def test_the_summary_marks_a_held_commit_upstream_already_has_as_landed(self):
+        self.g(self.clone, "switch", "-q", "-c", "local", "--track", "origin/main")
+        self.commit(self.clone, "a.txt", "a\n", "Mine, upstream took it")
+        self.commit(self.clone, "b.txt", "b\n", "Mine, still held")
+        self.commit(self.clone, "c.txt", "c\n", "Mine, held too")
+        (self.up / "a.txt").write_text("a\n")                         # upstream lands the first, as its own commit
+        self.g(self.up, "add", "a.txt")
+        self.g(self.up, "commit", "-qm", "Theirs: the same change")
+        self.g(self.clone, "fetch", "-q", "origin")
+        run_wb("upstream", "track", str(self.clone))
+        self.assertIn(f"tracked owner/skills {self.clone} local: 3 held (1 landed), 1 behind", run_wb("upstream"))
+
+    def test_a_sent_pull_request_is_recorded_on_its_clone(self):
+        self.auth("owner")
+        self.post()
+        (sent,) = upstream.tracked()[str(self.clone)]["sent"]
+        self.assertEqual({k: sent[k] for k in ("branch", "sha", "number", "url")},
+                         {"branch": "fix-x", "sha": self.fix, "number": 7,
+                          "url": "https://github.com/a-schaefers/workbench/pull/7"})  # what the fake prints
+        self.assertIn("PR #7 sent", run_wb("upstream"))
+
+    def test_workbenchs_own_queued_pull_request_is_sent_as_before(self):
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            row = upstream.add("pr", "a-schaefers/workbench", str(self.body), title="Fix wb", slug="fix-wb")
+        with mock.patch.object(patches, "open_pr", side_effect=AssertionError("a tracked clone's send")), \
+                mock.patch.object(cli, "_install_kind", return_value="clone"), \
+                mock.patch.object(patches, "send", return_value=None) as send:
+            self.assertIn(f"sent {row['id']}: sent", run_wb("upstream", "send"))
+        send.assert_called_once_with(cli.PKG_ROOT, "clone", "fix-wb", "Fix wb", str(upstream.body_path(row["id"])),
+                                     draft=False, anyway=False, approved=True)
+
+    def test_auto_mode_says_it_covers_workbench_and_the_repos_you_have_tracked(self):
+        self.assertIn("Workbench, and repos you've tracked (wb upstream)", upstream.SAID["auto"])
+        upstream.path().write_text(json.dumps({"mode": "auto"}))
+        self.auth("owner")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertIn("pushed fix-x to owner/skills", self.post())  # auto: sent, no one asked
+        self.assertEqual(upstream.items(), [])
+
+
+SHA = "a" * 40
+NEWER = [{"sha": "c" * 40, "commit": {"committer": {"date": "2026-12-01T10:00:00Z"}, "message": "Rework the cut\n\nmore"}},
+         {"sha": "b" * 40, "commit": {"committer": {"date": "2026-11-30T10:00:00Z"}, "message": "Rename a flag"}},
+         {"sha": SHA, "commit": {"committer": {"date": "2026-11-20T10:00:00Z"}, "message": "The base"}}]
+# gh for the drift tests: it records each call and answers `gh api <endpoint>` from FAKE_DRIFT_API
+# ({endpoint: [exit, stdout]}); FAKE_DRIFT_LOGGED_OUT makes it gh without a login
+FAKE_DRIFT_GH = r"""import json, os, sys
+a = sys.argv[1:]
+with open(os.environ["FAKE_DRIFT_CALLS"], "a") as f:
+    f.write(json.dumps(a) + "\n")
+if os.environ.get("FAKE_DRIFT_LOGGED_OUT"):
+    sys.exit("To get started with GitHub CLI, please run:  gh auth login")
+code, out = json.load(open(os.environ["FAKE_DRIFT_API"])).get(a[-1], [1, "gh: Not Found (HTTP 404)"])
+(sys.stdout if code == 0 else sys.stderr).write(out + "\n")
+sys.exit(code)
+"""
+
+
+class UpstreamDrift(Base):
+    """`wb upstream drift PATH…` (2026-12-02, the owner: a skill derived from another notes the
+    upstream revision it was made from; check whether upstream changed that path since, quickly,
+    and never block a job on the network)."""
+    SKILL = ("---\nname: cut-lite\ndescription: Cut videos.\nmetadata:\n"
+             f"  upstream: owner/skills@{SHA} cut/\n  app: Cutter 0.21.0 (47fe401)\n---\n# Cut\n")
+
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.tmp.name)
+        self.skill = tmp / "cut-lite"
+        (self.skill / "scripts").mkdir(parents=True)
+        (self.skill / "references").mkdir()
+        (self.skill / "SKILL.md").write_text(self.SKILL)
+        (self.skill / "scripts/cut.py").write_text(
+            f"#!/usr/bin/env python3\n# upstream: owner/skills@{SHA} cut/\n# app: Cutter 0.21.0 (47fe401)\nprint()\n")
+        (self.skill / "references/gotchas.md").write_text(
+            f"<!-- upstream: owner/skills@{SHA} cut/ -->\n<!-- app: Cutter 0.21.0 (47fe401) -->\n# Gotchas\n")
+        self.asked = []
+        self.answers = {f"repos/owner/skills/commits?path=cut&per_page=10": NEWER}
+
+        def api(endpoint, deadline):
+            self.asked.append(endpoint)
+            return (self.answers[endpoint], None) if endpoint in self.answers else (None, "GitHub: not found")
+        self.api = mock.patch.object(upstream, "_api", side_effect=api)
+
+    def test_the_parser_reads_a_skill_md_frontmatter_a_scripts_header_and_a_references_comment(self):
+        for f in ("SKILL.md", "scripts/cut.py", "references/gotchas.md"):
+            with self.subTest(f):
+                self.assertEqual(upstream.declared((self.skill / f).read_text()),
+                                 ([("owner/skills", SHA, "cut/")], ["Cutter 0.21.0 (47fe401)"]))
+
+    def test_the_parser_reads_the_yaml_list_form_and_only_a_files_header(self):
+        listed = (f"---\nname: x\nmetadata:\n  upstream:\n    - owner/skills@{SHA} cut/\n"
+                  f"    - other/tools@{'d' * 40} tools/trim.py\n  app: Cutter 0.21.0\n---\n")
+        self.assertEqual(upstream.declared(listed)[0],
+                         [("owner/skills", SHA, "cut/"), ("other/tools", "d" * 40, "tools/trim.py")])
+        late = "\n" * 15 + f"# upstream: owner/skills@{SHA} cut/\n"     # line 16 of a file without frontmatter
+        self.assertEqual(upstream.declared(late), ([], []))
+        self.assertEqual(upstream.declared(f"# upstream: owner/skills@{SHA[:12]} cut/\n"), ([], []))  # a full sha only
+
+    def test_a_skill_folder_checks_each_distinct_source_once(self):
+        with self.api:
+            out = run_wb("upstream", "drift", str(self.skill))
+        self.assertEqual(self.asked, ["repos/owner/skills/commits?path=cut&per_page=10"])  # three files, one source
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 2)                                # the source, the app
+        self.assertIn("SKILL.md (+2 more): owner/skills cut/: 2 commits since aaaaaaa (newest 2026-12-01: "
+                      "Rework the cut); diff: gh api repos/owner/skills/compare/aaaaaaaaaaaa...cccccccccccc", lines[0])
+        self.assertIn("app Cutter 0.21.0 (47fe401) (compare with the installed app's own version)", lines[1])
+
+    def test_a_sha_older_than_the_paths_newest_ten_is_compared_by_its_date(self):
+        old = "e" * 40
+        (self.skill / "SKILL.md").write_text(self.SKILL.replace(SHA, old))
+        self.answers[f"repos/owner/skills/commits/{old}"] = {"sha": old, "commit": {
+            "committer": {"date": "2026-11-25T00:00:00Z"}}}
+        with self.api:
+            out = upstream.drift([self.skill / "SKILL.md"])
+        self.assertIn("2 commits since eeeeeee", out[0])                 # the two after Nov 25, not the base
+
+    def test_a_second_run_within_a_day_answers_from_the_cache(self):
+        with self.api:
+            first = upstream.drift([self.skill])
+            again = upstream.drift([self.skill])
+        self.assertEqual(first, again)
+        self.assertEqual(len(self.asked), 1)
+        checks = json.loads((store.home() / "upstream-drift.json").read_text())["checks"]
+        self.assertEqual(list(checks), [f"owner/skills@{SHA} cut/"])
+        checks[f"owner/skills@{SHA} cut/"]["at"] -= upstream.DRIFT_SECS + 1  # a day later: asked again
+        store.write_json(store.home() / "upstream-drift.json", {"checks": checks})
+        with self.api:
+            upstream.drift([self.skill])
+        self.assertEqual(len(self.asked), 2)
+
+    def test_gh_answers_when_it_is_logged_in_else_urllib_unauthenticated(self):
+        tmp = Path(self.tmp.name)
+        bindir = tmp / "drift-bin"
+        bindir.mkdir()
+        (bindir / "gh").write_text(f"#!{sys.executable}\n" + FAKE_DRIFT_GH)
+        (bindir / "gh").chmod(0o755)
+        endpoint = "repos/owner/skills/commits?path=cut&per_page=10"
+        (tmp / "drift-api.json").write_text(json.dumps({endpoint: [0, json.dumps(NEWER)]}))
+        os.environ.update(PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}", FAKE_DRIFT_CALLS=str(tmp / "drift-calls"),
+                          FAKE_DRIFT_API=str(tmp / "drift-api.json"))
+        opened = []
+
+        def urlopen(req, timeout):
+            opened.append((req.full_url, dict(req.header_items())))
+            return io.BytesIO(json.dumps(NEWER[1:]).encode())
+        with mock.patch.object(upstream.urllib.request, "urlopen", side_effect=urlopen):
+            self.assertIn("2 commits since", upstream.drift([self.skill])[0])  # gh's answer
+            self.assertEqual(opened, [])
+            self.assertEqual(json.loads((tmp / "drift-calls").read_text().splitlines()[0])[-1], endpoint)
+            (store.home() / "upstream-drift.json").unlink()
+            os.environ["FAKE_DRIFT_LOGGED_OUT"] = "1"
+            self.assertIn("1 commit since", upstream.drift([self.skill])[0])   # urllib's
+        ((url, headers),) = opened
+        self.assertEqual(url, "https://api.github.com/" + endpoint)
+        self.assertFalse({k.lower() for k in headers} & {"authorization", "cookie"})  # no token sent
+
+    def test_offline_is_not_checked_and_never_a_nonzero_exit(self):
+        with mock.patch.object(upstream.shutil, "which", return_value=None), \
+                mock.patch.object(upstream.urllib.request, "urlopen",
+                                  side_effect=urllib.error.URLError("Temporary failure in name resolution")):
+            out = run_wb("upstream", "drift", str(self.skill))       # no SystemExit
+        self.assertIn("owner/skills cut/: not checked (offline: Temporary failure in name resolution)", out)
+        self.assertFalse((store.home() / "upstream-drift.json").exists())  # a failure is never cached
+        with self.api:
+            self.assertIn("2 commits since", upstream.drift([self.skill])[0])
+
+    def test_a_repo_off_github_is_not_checked_and_a_bad_path_is_the_only_error(self):
+        (self.skill / "SKILL.md").write_text(self.SKILL.replace("owner/skills@", "projects.example.org/x/skills@"))
+        with self.api:
+            out = upstream.drift([self.skill / "SKILL.md"])
+        self.assertIn("projects.example.org/x/skills cut/: not checked (not on GitHub)", out[0])
+        self.assertEqual(self.asked, [])
+        plain = Path(self.tmp.name) / "plain.txt"
+        plain.write_text("nothing declared\n")
+        self.assertIn("declares no upstream: line", run_wb("upstream", "drift", str(plain)))
+        self.assertIn("wb upstream drift PATH", refused("upstream", "drift"))
+        self.assertIn("no such file or folder", refused("upstream", "drift", str(Path(self.tmp.name) / "missing")))
+
+    def test_the_summary_counts_a_tracked_clones_changed_sources_from_the_cache_alone(self):
+        subprocess.run(["git", "init", "-q", str(self.skill)], check=True)
+        subprocess.run(["git", "-C", str(self.skill), "remote", "add", "origin", "https://github.com/me/cut-lite.git"],
+                       check=True)
+        run_wb("upstream", "track", str(self.skill))
+        with self.api:
+            upstream.drift([self.skill])
+            self.asked.clear()
+            out = run_wb("upstream")
+        self.assertEqual(self.asked, [])                              # no network
+        self.assertIn(f"tracked me/cut-lite {self.skill} no branch local, 1 upstream source changed", out)
+        for f in ("SKILL.md", "scripts/cut.py", "references/gotchas.md"):  # the sha bumped: followed
+            (self.skill / f).write_text((self.skill / f).read_text().replace(SHA, "f" * 40))
+        self.assertNotIn("upstream source changed", run_wb("upstream"))
 
 
 if __name__ == "__main__":

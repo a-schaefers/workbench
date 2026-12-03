@@ -1468,12 +1468,7 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
         # no gh, or no login: the zip is the way without GitHub (#1291)
         raise PatchError("gh can't send it yet, nothing was sent:\n" + gh_line(st)
                          + (f"\n{ZIP_HINT}" if st["state"] in ("missing", "logged-out") else ""))
-    login, protocol = st["login"], st["protocol"]
-    workflows = _out(wt, "diff", "--name-only", f"{base}...HEAD", "--", ".github/workflows/")
-    if workflows and protocol == "https" and "workflow" not in st["scopes"]:
-        raise PatchError(f"{pr} changes .github/workflows/, and GitHub refuses that push over https without "
-                         "the token's workflow scope, so nothing was sent: "
-                         + _user_runs("gh auth refresh -h github.com -s workflow", sep=" "))
+    _workflow_scope(wt, st, f"{base}...HEAD", pr)
     # Posting to GitHub (upstream.py, the owner, 2026-11-27): a model's send in daily mode goes
     # into the outbox, never a dialog mid-work; in never mode it stays a local patch; in auto it
     # goes. ``approved``: the outbox's own send of it, on the user's yes (upstream.send)
@@ -1509,18 +1504,77 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
                          "and loaded? wb doctor says). Or the user runs it in a terminal of their own, "
                          f"outside Claude Code: {again}")
     note_install(root)
+    # an agent's send got here only on the dialog's yes (_approved, #1310): open_pr's own agent
+    # refusal is for the outbox's sends, which never take one
+    link = open_pr(root, repo, target, pr, _out(root, "rev-parse", f"refs/heads/{pr}"), title, body_file, draft,
+                   remote=remote, st=st, cwd=wt, rerun=f"wb patch send {slug}", agent_ok=True, ask_push=False)
+    if link:
+        note_sent(root, slug, repo, link)
+    print("once it merges, the next wb update drops the local patch")
+
+
+def _workflow_scope(cwd, st, span, what) -> None:
+    """GitHub refuses a push that changes .github/workflows/ over https unless the token has the
+    workflow scope (#1005): refused here, before anything is sent."""
+    workflows = _out(cwd, "diff", "--name-only", span, "--", ".github/workflows/", check=False)
+    if workflows and st["protocol"] == "https" and "workflow" not in st["scopes"]:
+        raise PatchError(f"{what} changes .github/workflows/, and GitHub refuses that push over https without "
+                         "the token's workflow scope, so nothing was sent: "
+                         + _user_runs("gh auth refresh -h github.com -s workflow", sep=" "))
+
+
+def github_remote(root) -> tuple[str, str | None, str]:
+    """(remote, owner/name or None off GitHub, its URL) of a clone that isn't workbench's: its
+    `upstream` remote when it has one (a fork's clone names the original so), else `origin`.
+    wb upstream track records the clone by it, and open_pr checks it again at the send."""
+    for remote in ("upstream", "origin"):
+        if url := _out(root, "config", "--get", f"remote.{remote}.url", check=False):
+            return remote, _owner_repo(url), url
+    return "origin", None, ""
+
+
+def open_pr(root, repo, base, branch, sha, title, body_file, draft=False, *, remote=None, st=None, cwd=None,
+            rerun="", agent_ok=False, ask_push=True) -> str:
+    """The fork (none when the user can push to ``repo``), the push of ``sha`` to ``branch`` there
+    and the pull request into ``base`` on ``repo``: wb patch send's tail, and the outbox's send of a
+    pull request from a clone wb upstream tracks (upstream.py, 2026-12-02: fixes to the skills and
+    MCP servers a driver uses). Refuses, before any network, an agent's call (unless ``agent_ok``:
+    wb patch send's own rule, #1310), a branch whose tip is no longer ``sha`` (the user approved
+    that change, not what the branch holds now) and a remote that no longer names ``repo``; then
+    gh's state, unless ``st`` is it already. ``ask_push``: GitHub is asked whether the login may
+    push to ``repo`` (wb patch send forks unless the login owns it). Every message passes scrub().
+    The pull request's URL, '' when gh printed none."""
+    if store.caller_kind() == "agent" and not agent_ok:
+        raise PatchError("an agent posts nothing upstream: ask the reviewer (ask_reviewer)")
+    tip = _out(root, "rev-parse", "-q", "--verify", f"refs/heads/{branch}^{{commit}}", check=False)
+    if not tip:
+        raise PatchError(f"no branch {branch} in {root}, so nothing was sent")
+    if tip != sha:
+        raise PatchError(f"{branch} moved since it was queued ({sha[:7]} -> {tip[:7]}): the user approved "
+                         f"{sha[:7]}, so nothing was sent; post the branch again (wb upstream post pr)")
+    remote = remote or github_remote(root)[0]
+    url = _out(root, "config", "--get", f"remote.{remote}.url", check=False)
+    if str(_owner_repo(url)).lower() != repo.lower():
+        raise PatchError(f"{remote} ({_shown_url(url)}) no longer names {repo}, so nothing was sent")
+    cwd = cwd or root
+    if st is None:
+        st = gh_state(root)
+        if st["state"] != "ready":
+            raise PatchError("gh can't send it yet, nothing was sent:\n" + gh_line(st))
+        _workflow_scope(root, st, f"refs/remotes/{remote}/{base}...{sha}", branch)
+    login, protocol = st["login"], st["protocol"]
     owner = repo.split("/", 1)[0]
     done = []
 
     def failed(step, err):
         said = f"; done already: {', '.join(done)}" if done else "; nothing was sent"
         return PatchError(f"{step} failed: {scrub(err) or 'no message'}{said}" +
-                          (f" (wb patch send {slug} again goes on from there)" if done else ""))
-    if login and login.lower() == owner.lower():  # the user's own repository: no fork
-        dest, where = remote, repo
+                          (f" ({rerun} again goes on from there)" if done and rerun else ""))
+    if login and login.lower() == owner.lower() or ask_push and _can_push(repo):
+        dest, where = remote, repo  # the user's own repository, or one they may push to: no fork
     else:
         try:
-            r = _gh("repo", "fork", repo, "--clone=false", "--remote=false", cwd=wt)  # --remote renames origin
+            r = _gh("repo", "fork", repo, "--clone=false", "--remote=false", cwd=cwd)  # --remote renames origin
         except (OSError, subprocess.TimeoutExpired) as e:
             raise failed("gh repo fork", str(e)) from None
         if r.returncode:
@@ -1534,7 +1588,7 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
         dest = f"git@github.com:{where}.git" if protocol == "ssh" else f"https://github.com/{where}.git"
     for wait in (*PUSH_WAITS, None):
         try:
-            r = _git(root, "push", "-q", "--", dest, f"{pr}:refs/heads/{pr}", check=False,
+            r = _git(root, "push", "-q", "--", dest, f"{sha}:refs/heads/{branch}", check=False,
                      env=_net_env(root), timeout=NET_SECS)
         except gitops.GitError as e:  # no answer in NET_SECS: still a failed step, said as one
             raise failed(f"git push to {where}", str(e)) from None
@@ -1549,12 +1603,12 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
             err += ("; if git has no login for github.com over https: " + _user_runs("gh auth setup-git", sep=" ") + " "
                     "(it edits the user's global git config: ask first)")
         raise failed(f"git push to {where}", err)
-    done.append(f"pushed {pr} to {where}")
-    print(f"pushed {pr} to {where}" + (f" (forked from {repo})" if where != repo else ""))
-    args = ["pr", "create", "-R", repo, "--base", target, "--head", f"{where.split('/')[0]}:{pr}",
+    done.append(f"pushed {branch} to {where}")
+    print(f"pushed {branch} to {where}" + (f" (forked from {repo})" if where != repo else ""))
+    args = ["pr", "create", "-R", repo, "--base", base, "--head", f"{where.split('/')[0]}:{branch}",
             "--title", title, "--body-file", os.path.abspath(body_file)] + (["--draft"] if draft else [])
     try:
-        r = _gh(*args, cwd=wt)
+        r = _gh(*args, cwd=cwd)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise failed("gh pr create", str(e)) from None
     links = re.findall(r"https://github\.com/\S+/pull/\d+", f"{r.stdout}\n{r.stderr}")
@@ -1567,9 +1621,18 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
     else:
         print(f"opened {links[-1] if links else scrub(r.stdout) or 'the pull request'}"
               + (" (a draft)" if draft else ""))
-    if links:
-        note_sent(root, slug, repo, links[-1])
-    print("once it merges, the next wb update drops the local patch")
+    return links[-1] if links else ""
+
+
+def _can_push(repo) -> bool:
+    """Whether gh's login may push to ``repo`` (a collaborator, an org's member): a pull request
+    from a branch there, no fork (2026-12-02). False when GitHub can't say: a fork then, as before."""
+    try:
+        r = _gh("api", f"repos/{repo}", timeout=GH_SECS)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    info = _json(r.stdout) if not r.returncode else None
+    return isinstance(info, dict) and (info.get("permissions") or {}).get("push") is True
 
 
 def note_sent(root, slug, repo, url) -> None:
