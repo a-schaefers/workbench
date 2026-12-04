@@ -211,7 +211,8 @@ USER_ONLY = {("POST", "/api/settings"), ("POST", "/api/thread/new")}  # the new:
 # What only the user's own token or the page's session reaches (#1724): the tokens themselves. A
 # delegate speaks as the user but makes, lists and revokes none, so a leaked one can't mint a
 # successor that outlives its own revoke; nor does any agent.
-OWNER_ONLY = {("GET", "/api/connect"), ("POST", "/api/tokens")}
+# The install key (#1707) too: it opens a page session, the user's own.
+OWNER_ONLY = {("GET", "/api/connect"), ("POST", "/api/tokens"), ("GET", "/api/install")}
 ANSWER_WORDS = re.compile(r"^/api/(?:answers?|asks?|forms?|consents?|permissions?|questions?|approvals?|replies)(?:/|$)")
 
 
@@ -581,6 +582,35 @@ def session_pair(secret: str, cookie: str, proof: str, now: float | None = None)
     """Whether a session cookie and its SESSION_HEADER proof together are the user's page (#1764)."""
     return (session_valid(secret, cookie, now) and bool(proof)
             and hmac.compare_digest(proof.encode(), session_proof(secret, cookie).encode()))
+
+
+# The installed app's key (#1707's review, 2026-12-04). An iPhone app has its own cookies and
+# storage, not Safari's, so it opens keyed only by its manifest's start_url (the user, 2026-11-18:
+# no key to paste in the app). The page keeps no token past its first answer, so a page keyed by
+# its session alone (any later visit) asks GET /api/install for this key and names it in the
+# manifest's link: the manifest gives `start_url: "/?install=<it>"`, and the app's first request
+# sends it as its bearer, from a browser only, which opens the app's own session, as the link's
+# token does. Never the token: `wbi-<issued>-<HMAC of "install <issued>" keyed by the token>`, no
+# store, good for INSTALL_DAYS from its making and ended by a new token; it opens a session and is
+# nothing to a script or curl.
+INSTALL_PREFIX = "wbi-"
+INSTALL_DAYS = SESSION_DAYS  # the app unused this long asks for the link once, as the page does
+
+
+def install_key(secret: str, now: float | None = None) -> str:
+    """A key the installed app's start_url carries (#1707), for the server keyed by ``secret``."""
+    issued = str(int(time.time() if now is None else now))
+    return f"{INSTALL_PREFIX}{issued}-" + hmac.new(secret.encode(), f"install {issued}".encode(), "sha256").hexdigest()
+
+
+def install_valid(secret: str, key: str, now: float | None = None) -> bool:
+    """Whether ``key`` is an install key this token made, under INSTALL_DAYS old (constant time)."""
+    issued, _, mac = (key or "").removeprefix(INSTALL_PREFIX).partition("-")
+    if not (secret and (key or "").startswith(INSTALL_PREFIX) and issued.isascii() and issued.isdigit() and mac):
+        return False
+    want = hmac.new(secret.encode(), f"install {issued}".encode(), "sha256").hexdigest()
+    age = (time.time() if now is None else now) - int(issued)
+    return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= age <= INSTALL_DAYS * 86400
 
 
 def cookie_of(header: str, name: str) -> str:
@@ -4937,6 +4967,7 @@ ROUTE_SAYS = {
     "GET /api/stats": "the Stats view's feed",
     "GET /api/top": "the live view of GPUs, tasks and models",
     "GET /api/connect": "this page's data: the ways in and the tokens",
+    "GET /api/install": "a key for the installed app's start_url, which opens its own session",
     "PUT /api/upload/": "upload a file before the message that carries it",
     "POST /api/send": "send the driver a message",
     "POST /api/seen": "mark messages seen on this device",
@@ -5373,7 +5404,7 @@ API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#11
 # it (an agent's token on any path outside AGENT_MAY is 403, as it was)
 ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api/upload/", "/api/file/",
                   "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
-                  "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new"),
+                  "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new", "/api/install"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
                    "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask", "/api/a2a")}
@@ -5817,6 +5848,13 @@ class Handler(BaseHTTPRequestHandler):
                 live = session_valid(self.secret, cookie)
                 self.new_session = session_value(self.secret, nonce=_session_parts(cookie)[1] if live else "")
             return "user"
+        if self.secret and got and self._browser() and install_valid(self.secret, got):
+            # the installed app's start_url (#1707's review): it opens the app's session, a browser's
+            # only; a live session and its proof sent beside it keep theirs
+            if not session_pair(self.secret, cookie, proof):
+                live = session_valid(self.secret, cookie)
+                self.new_session = session_value(self.secret, nonce=_session_parts(cookie)[1] if live else "")
+            return "user"
         if not auth and session_pair(self.secret, cookie, proof):
             if session_age(cookie) > SESSION_RENEW:
                 self.new_session = session_value(self.secret, nonce=_session_parts(cookie)[1])
@@ -5983,11 +6021,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/") and not routed("GET", path):  # off ROUTES: none (#1138)
             return self._json(404, {"error": "not found"})
-        if path == "/manifest.webmanifest":  # with the key, it opens the installed app keyed
+        if path == "/manifest.webmanifest":  # with an install key, it opens the installed app keyed
             k = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0]
             m = json.loads((STATIC / "manifest.webmanifest").read_text())
-            if self.secret and k and hmac.compare_digest(k.encode(), self.secret.encode()):
-                m["start_url"] = f"/?token={k}"
+            if install_valid(self.secret, k):  # never the token (#1707's review): the page holds none
+                m["start_url"] = f"/?install={k}"
             bg = THEMES[theme()]["bg"]  # the installed app's bars and splash in the theme (#1719)
             m["theme_color"] = m["background_color"] = bg
             return self._send(200, json.dumps(m).encode(), TYPES[".webmanifest"])
@@ -6054,6 +6092,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, new_chat_options())
         if path == "/api/connect":  # the Connect page (#1724): the ways in, from ROUTES and the MCP tools
             return self._json(200, connect_data(self.server.server_address[1]))
+        if path == "/api/install":  # the installed app's key, for the manifest's link (#1707's review)
+            return self._json(200, {"key": install_key(self.secret), "days": INSTALL_DAYS})
         name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
         f = STATIC / name
         if "/" in name or f.suffix not in TYPES or not f.is_file():

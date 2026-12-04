@@ -8442,7 +8442,7 @@ client; the server needs no browser.
   agent's), and says on stderr that its holder's words count as the user's. Only the user makes
   one: `--as-user` is refused in one line under `store.under_model` (Claude Code's Bash, an OpenCode
   driver's shell, another driver's, an agent's: `cli.AS_USER_REFUSED`, no dialog; a plain `token
-  add` is ungated as before), and POST `/api/tokens` and GET `/api/connect` are `chat.OWNER_ONLY`:
+  add` is ungated as before), and POST `/api/tokens`, GET `/api/connect` and GET `/api/install` (the installed app's key, which opens a page session: *The page's session*) are `chat.OWNER_ONLY`:
   403 `agent_forbidden` to any token but the user's own or the page's session (`Handler._gate`), so
   a leaked delegate mints no successor. `Handler._authed` takes one by `chat.delegate_for` (its
   `wbu-` prefix and its entry's authority must both say so: an entry edited to `user` lifts no
@@ -8858,13 +8858,14 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
 - Every `/api/` request (any method) and every PUT and POST: a web page that isn't the chat's own
   is 403 `foreign_origin`, before the token (`Handler._foreign` in `Handler._gate`; *CSRF and origin*).
 - `GET /`, `/<name>` with a known suffix (`TYPES`: html, js, css, svg, png, webmanifest) from
-  `chat_static/` itself, never a subdirectory (so never `src/`, the TypeScript), else 404; `/manifest.webmanifest?k=<token>` (constant time) gives `start_url:
-  "/?token=<it>"`, any other `k` the plain `/`; its `theme_color` and `background_color`, and `index.html`'s
+  `chat_static/` itself, never a subdirectory (so never `src/`, the TypeScript), else 404; `/manifest.webmanifest?k=<install key>` (`chat.install_valid`, constant time; never the token) gives `start_url:
+  "/?install=<it>"`, any other `k` the plain `/`; its `theme_color` and `background_color`, and `index.html`'s
   `data-theme`, theme-color and color-scheme metas, are chat.json `theme`'s (`chat.themed`, #1719: *The web app*).
 - The API wants `Authorization: Bearer <token>` (constant time), the user's or an agent's
   (*Other agents*), or with no `Authorization` header the page's session cookie with its `X-WB-Session` proof
   (*CSRF and origin*, #1764), else 401 "bad or missing token: open the link from `wb chat url`".
 - `GET /api/health` → `{api, listening}`; `GET /api/wait` (*Other agents*).
+- `GET /api/install` (`chat.OWNER_ONLY`) → `{key, days}`: an install key for the manifest's link (*The page's session*).
 - `GET /api/latest` (`chat.latest`): for a push: Claude's last message or an open notice (from
   the last `LATEST_BYTES` 1 MiB; a settled notice skipped; with the page's list of threads, the
   newest no page showed, #1703), `listener` (`chat.listener_view`: its
@@ -8988,22 +8989,25 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   the roster doesn't know (`chat.mute`, #1703: *Threads*, the page's list).
 
 **The page** (`chat_static/`; no inline script, for the CSP). The token comes from the fragment (or
-`?token=`), leaves the address bar before anything else reads the hash, and is held in memory only until
+an older install's `?token=`; the installed app's install key from `?install=`, taken only while that app has no proof
+of its own), leaves the address bar before anything else reads the hash, and is held in memory only until
 its first answer (#1707's cookie-only page, 2026-12-04): that answer sets the page's session (*CSRF and
 origin*) and says its proof, which the page keeps in `localStorage` `wb-chat-proof` and sends as
 `X-WB-Session` from then on, never the token again (`keyedFetch`, the uploads' XHR too; `keying`: one
 request carries the token at a time, for `CONNECT_MS` at most, since two would each set a session and the proof kept could be
 the dropped cookie's; the token goes once an answer says a proof, or takes the stored one sent beside
 it). The token is never stored: an older page's `wb-chat-token` is taken to a session once, then
-removed. A 401 asks for the link again (`refused`): "That key was not accepted." when the token went,
+removed. A 401 asks for the link again (`refused`): "That key was not accepted." when the token went
+("This app's key has ended (the computer has a new key, or the app was installed over 30 days ago)." for an install key),
 else "This page's session ended (the computer has a new key, or the page went 30 days unused).", unless
 another tab stored a newer proof meanwhile (taken, as a `storage` event takes it at once); Forget
 the key drops the proof (other keys: `wb-chat-thread`, the
   last 50 for a reload; `wb-chat-seen`, 500 ids not replayed; `wb-chat-draft`, `wb-chat-about`, `wb-chat-hint`, `wb-chat-dictate`;
   Settings' `wb-settings-open`, its folded cards' state; Studio's `wb-studio-open` and `wb-studio-draft`, *The Studio view*;
   the tour's `wb-tour-seen` and `wb-tour-always`, *The tour*); over https the manifest
-link carries `?k=<token>` while this load holds the token (a link opened, or pasted), since an iPhone
-app has its own storage, cookies too; an install from a later load is unkeyed, and asks for the link once.
+link carries `?k=<install key>` (`keyManifest`: every keyed load asks GET `/api/install`, the token or the session
+alike), since an iPhone app has its own storage, cookies too (the user, 2026-11-18: no key to paste in the app); an install
+from a later visit, keyed by its session alone, opened keyless until #1707's review (2026-12-04).
 The stream is a `fetch` with the key's header (EventSource can't send one): each connection starts with a whole state, patches
 merge by id (`merge`), and a POST reply or `/api/state` older than the newest state's `now`
 (`stamp`) is skipped (#755); it asks `/api/state` at once beside the stream, and a page hidden
@@ -10516,8 +10520,8 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
     URL fragment, which no request carries.
   - `GET /<name>` with a `TYPES` suffix from `chat_static/` (never a subdirectory): the shipped
     scripts (`sw.js` among them), styles and icons, public in the repository.
-  - `GET /manifest.webmanifest`: the shipped manifest; `?k=` puts a token in `start_url` only when
-    it is the token already (constant time), so it tells a guesser nothing.
+  - `GET /manifest.webmanifest`: the shipped manifest; `?k=` puts an install key in `start_url` only
+    when it is a live one already (constant time), so it tells a guesser nothing; never the token.
   - `GET /.well-known/agent-card.json` (#1724, *A2A*): the Agent Card, the same for everyone but
     for the Host it names: what Workbench is, its endpoint and that it wants a bearer token.
   - Every refusal (401, 403, 404, 501): a fixed line; and `X-Workbench-Chat` on every answer, an
@@ -10552,14 +10556,24 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   worker's push fetch too, so a session in use older than `SESSION_RENEW` (a day) is set again from now
   with its nonce, and so its proof, unchanged (`session_value(…, nonce=)`, `chat.session_age`): a page
   used within 30 days never needs the link again, and one unused that long asks for it. The installed
-  app's keyed `start_url` still carries the token (an iPhone app has its own cookies): each launch takes
-  it to a session (or finds its own live) and drops it. `ChatSession` tests the cookie set (HttpOnly,
+  app (an iPhone app has its own cookies and storage) opens keyed by an install key, never the token (#1707's
+  review, 2026-12-04: a later visit, keyed by its session alone, made a keyless install, and the app asked
+  for the link): GET `/api/install` (`chat.OWNER_ONLY`: the user's own token or the page's session) gives
+  `{key, days}`, `chat.install_key`: `wbi-<issued>-<HMAC-SHA256 of "install <issued>" keyed by the token>`
+  (`chat.INSTALL_PREFIX`), no store, live `chat.INSTALL_DAYS` (30) from its making and ended by a new token
+  (`chat.install_valid`, constant time). The manifest gives it as `start_url: "/?install=<it>"`, and the
+  app's first request sends it as its bearer, which `Handler._authed` takes as the user only from a
+  browser (`_browser`) and answers as the token's first answer is (a session and its proof); a script or
+  curl gets 401. A launch whose app has its own proof keeps that and sends no key; one unused past both
+  asks for the link once. An app installed with the token in its `start_url` (before) still takes it. `ChatSession` tests the cookie set (HttpOnly,
   Strict, never the token) with its proof (never in the cookie), taken without the bearer only with
   the proof, the cookie replayed alone (or with a wrong proof, or the cookie as the proof) refused
   on every route and nothing minted, refused cross-origin on every route, forged or stale refused,
   ended by a new token, renewed in use with the same proof (another session's never pairs), the
   live cookie's own proof for the token without it (a new one with no cookie live, nothing with
-  it), and two chats' cookies named apart.
+  it), two chats' cookies named apart, and the install key (from the session alone, its manifest's
+  `start_url`, a session of the app's own from a browser, 401 to a script, forged, expired or another
+  token's, 403 to an agent's or a delegate's token).
 
 ### The Settings view (settings.ts)
 

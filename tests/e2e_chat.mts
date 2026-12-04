@@ -358,19 +358,51 @@ async function run(engine: string, device?: string) {
     const texts = await page.locator('.row .bubble').allTextContents()
     if (new Set(texts).size !== texts.length) throw new Error('duplicates: ' + texts.join(' | '))
   })
-  await check('the app installs only over https: no manifest over localhost, a keyed one over https', async () => {
+  await check('the app installs only over https: no manifest over localhost, a keyed one over https, from a later visit too (#1707)', async () => {
     // a localhost install beside the tailnet's left two apps of one name (2026-11-18)
     if (await page.locator('link[rel=manifest]').count()) throw new Error('a manifest over http://localhost')
-    const sec = await browser.newContext(ctxFor(device))
-    await sec.route('https://chat.test/**', async (r: any) => {  // an https origin, served by the real server
-      const url = r.request().url().replace('https://chat.test/', base)
-      if (url.includes('/api/')) return r.abort()
-      await r.fulfill({ response: await r.fetch({ url }) })
-    })
-    const p = await sec.newPage()
+    // an https origin, served by the real server; each context's own cookie jar kept here, as an
+    // iPhone app's cookies are its own, not Safari's (the user, 2026-11-18: no key to paste in the app)
+    const https = async () => {
+      const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+      let jar = ''
+      await c.route('https://chat.test/**', async (r: any) => {
+        const url = r.request().url().replace('https://chat.test/', base)
+        const headers = { ...r.request().headers(), 'sec-fetch-site': 'same-origin' }
+        delete headers.cookie
+        if (jar && url.includes('/api/')) headers.cookie = jar
+        const a = await r.fetch({ url, headers })
+        const set = a.headers()['set-cookie']
+        if (set) jar = set.split(';')[0]
+        await r.fulfill({ response: a })
+      })
+      return c
+    }
+    const installKey = async (p: any) => {
+      let href = ''
+      await until(async () => /\?k=wbi-/.test(href = (await p.getAttribute('link[rel=manifest]', 'href')) || ''))
+      if (href.includes(token)) throw new Error('the token in the manifest link: ' + href)
+      const m = await p.evaluate(async (h: string) => (await fetch(h)).json(), href)
+      if (m.start_url !== '/?install=' + decodeURIComponent(href.split('?k=')[1])) throw new Error('start_url ' + m.start_url)
+      return m.start_url as string
+    }
+    const safari = await https()
+    const p = await safari.newPage()
     await p.goto('https://chat.test/#token=' + token)
-    await until(async () => ((await p.getAttribute('link[rel=manifest]', 'href')) || '').endsWith('?k=' + token))
-    await sec.unrouteAll({ behavior: 'ignoreErrors' }); await sec.close()
+    await installKey(p)
+    // #1707's review (2026-12-04): the next day's visit is keyed by its session alone (the token
+    // dropped after the first answer), and its install was keyless, asking for the link in the app
+    await p.goto('https://chat.test/')
+    const start = await installKey(p)
+    if (await p.locator('.keyless').count()) throw new Error('the later visit asked for the key')
+    // the installed app: storage and cookies of its own, opened at its start_url, keyed
+    const home = await https()
+    const app = await home.newPage()
+    await app.goto('https://chat.test' + start)
+    await until(async () => (await app.locator('#presence-text').textContent() || '').includes('listening'), 40000)
+    if (await app.locator('.keyless').count()) throw new Error('the installed app asked for the key')
+    if (app.url().includes('install=')) throw new Error('the key left in the address bar: ' + app.url())
+    for (const c of [safari, home]) { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
   })
   // Playwright's WebKit doesn't route a page's requests once a service worker is registered
   if (engine === 'chromium') await check('a reload whose state is slow to come shows the last thread, connecting', async () => {

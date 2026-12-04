@@ -100,7 +100,10 @@ runs the new scripts.
   session secret, never the token. A request with an `Authorization` header is judged by that
   header alone. A new user token (`chat-token` deleted and the server started again) ends every
   session. A client never needs it: it is not sent to a request without a browser's
-  `Sec-Fetch-Site` or `Origin` header.
+  `Sec-Fetch-Site` or `Origin` header. The installed app (an iPhone app has cookies of its own)
+  opens with an install key (`wbi-…`, from `GET /api/install`) in its `start_url`, which its first
+  request sends as the bearer: from a browser it opens the app's own session as the token does, and
+  is nothing else (401 to a script).
 - **Two kinds of token:**
   - **The user's** (`~/.config/workbench/chat-token`, or `$WB_CHAT_TOKEN`): everything here.
   - **An agent's** (`wb chat token add <name>`, printed once and kept only as its sha256 in
@@ -142,7 +145,7 @@ runs the new scripts.
   - **A delegate's** (`wb chat token add <name> --as-user`, or the web app's Connect page;
     `wbu-…`, kept as an agent's is): speaks as the user, for a client of the user's own (a script,
     Hermes, another Claude Code or OpenCode used as a client). It reaches every route the user's
-    token does, but `GET /api/connect` and `POST /api/tokens` (the user's own token or the page's
+    token does, but `GET /api/connect`, `GET /api/install` and `POST /api/tokens` (the user's own token or the page's
     session alone: a token never makes another), and works wherever the user's token works. Its
     messages are the user's (`from: "user"`), stamped `via: "<name>"`; the driver gets them as
     `[web chat] (via <name>) …` and treats them as the user's, and they never mark the user away.
@@ -934,6 +937,13 @@ token calls marked `(speaks as you)`), `a2a` (`card`, `endpoint`, `versions`), `
 machine, each reading the token from `WORKBENCH_TOKEN_FILE`), `paths`, `links` and `found` (whether
 the mod and the OpenCode plugin are installed). 403 `agent_forbidden` to an agent's or a delegate's
 token.
+
+### `GET /api/install` (the user's own)
+`{key, days}`: a key for the installed app (`wbi-…`), good for `days` (30) from now and ended by a
+new user token. The page names it in its manifest's link, `/manifest.webmanifest?k=<key>`, whose
+`start_url` is then `/?install=<key>` (any other `k`, the token too, gives `/`); the app's first
+request sends it as its bearer, and from a browser it opens the app's own session. 403
+`agent_forbidden` to an agent's or a delegate's token: it opens a session of the user's own.
 
 ### `POST /api/tokens` (the user's own)
 `{name, authority: "agent"|"user", repos?: [absolute paths]}` makes a token: 200 `{name,

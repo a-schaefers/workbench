@@ -32551,9 +32551,11 @@ class WebChat(Base):
         self.assertEqual(calls[1:], [[flaky]])                             # the phone alone, again
         self.assertEqual(pusher.tick(t + chat.PUSH_RETRY + 2), [])
         self.assertEqual(len(calls), 2)                                    # each device once
-        app = self.call("/manifest.webmanifest?k=" + tok)[1]                # the installed app opens keyed
-        self.assertEqual(json.loads(app)["start_url"], "/?token=" + tok)
-        self.assertEqual(json.loads(self.call("/manifest.webmanifest?k=wrong")[1])["start_url"], "/")
+        ikey = chat.install_key(tok)                                        # the installed app opens keyed (#1707)
+        app = self.call("/manifest.webmanifest?k=" + ikey)[1]
+        self.assertEqual(json.loads(app)["start_url"], "/?install=" + ikey)
+        for k in ("wrong", tok):                                            # never the token itself
+            self.assertEqual(json.loads(self.call("/manifest.webmanifest?k=" + k)[1])["start_url"], "/")
         self.assertEqual(json.loads(self.call("/manifest.webmanifest")[1])["start_url"], "/")
         page = self.call("/sw.js")
         self.assertEqual(page[0], 200)
@@ -34917,6 +34919,45 @@ class ChatSession(Base):
         # older than SESSION_DAYS: refused, and the link makes a new one
         old = self.chat.session_value(self.chat.token(), now=time.time() - self.chat.SESSION_DAYS * 86400 - 60)
         self.assertFalse(self.chat.session_valid(self.chat.token(), old))
+
+    def test_a_page_keyed_by_its_session_alone_gets_an_install_key_whose_app_opens_a_session_of_its_own_1707(self):
+        # #1707's review (2026-12-04): the page keeps no token past its first answer, so a later
+        # visit's manifest was unkeyed, and the app installed from it (an iPhone app's cookies and
+        # storage are its own) asked for the link: the user's complaint of 2026-11-18
+        value, _, proof = self._session_proved()
+        page = {"Cookie": f"{self._cookie()}={value}", self.chat.SESSION_HEADER: proof, "Sec-Fetch-Site": "same-origin"}
+        code, d, _ = self._ask("GET", "/api/install", headers=page)              # the session alone, no token
+        self.assertEqual(code, 200)
+        key = d["key"]
+        self.assertTrue(key.startswith(self.chat.INSTALL_PREFIX), key)
+        self.assertNotIn(self.chat.token(), key)
+        manifest = lambda k: json.loads(self._ask("GET", "/manifest.webmanifest?k=" + k)[1])["start_url"]
+        self.assertEqual(manifest(key), "/?install=" + key)
+        forged = key[:-1] + ("0" if key[-1] != "0" else "1")
+        for k in (self.chat.token(), "wrong", forged):
+            self.assertEqual(manifest(k), "/", k)
+        # the app's first request, from its own browser with no cookie: a session of its own
+        app = {"Sec-Fetch-Site": "same-origin"}
+        code, _, r = self._ask("GET", "/api/state", key, headers=app)
+        self.assertEqual(code, 200)
+        said = r.getheader("Set-Cookie") or ""
+        self.assertTrue(said.startswith(f"{self._cookie()}="), said)
+        mine = said.split(";")[0].split("=", 1)[1]
+        self.assertNotEqual(mine, value)
+        own = {"Cookie": f"{self._cookie()}={mine}", self.chat.SESSION_HEADER: r.getheader(self.chat.SESSION_HEADER),
+               **app}
+        self.assertEqual(self._ask("GET", "/api/state", headers=own)[0], 200)   # and keyed from then on
+        # nothing to a script or curl (no browser's header), nor forged, expired or another token's
+        old = self.chat.install_key(self.chat.token(), now=time.time() - self.chat.INSTALL_DAYS * 86400 - 60)
+        for k, h in ((key, {}), (forged, app), (old, app), (self.chat.install_key("another-token"), app)):
+            code, r, _ = self._ask("GET", "/api/state", k, headers=h)
+            self.assertEqual((code, r["code"]), (401, "bad_token"), k)
+        self.assertEqual(manifest(old), "/")
+        # it opens the user's own session, so the user's own token or page alone asks for one
+        for tok in (self.chat.agent_add("hermes", as_user=True), self.chat.agent_add("ci-bot")):
+            code, r, _ = self._ask("GET", "/api/install", tok)
+            self.assertEqual((code, r["code"]), (403, "agent_forbidden"), tok[:4])
+        self.assertEqual(self._ask("GET", "/api/install", self.chat.token())[0], 200)
 
     def test_the_session_cookie_replayed_alone_from_another_localhost_port_is_refused_on_every_route(self):
         # #1764 (#1737's scan, 2026-12-04): a browser sends the cookie to every localhost port (no

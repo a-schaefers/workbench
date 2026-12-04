@@ -51,8 +51,10 @@
     function drawHint() { $('hint').hidden = hintGone || !$('intro').hidden || !!document.querySelector('.keyless') || !$('driver-state').hidden; }
     $('hint-x').onclick = () => { hintGone = true; save(K.hint, true); drawHint(); };
     // ---- the key (#1707) ----
-    // The link's token (its fragment, or the installed app's start_url `?token=`, from the keyed
-    // manifest) is held in memory only until its first answer: that answer sets the page's session,
+    // The link's token (its fragment, or an older installed app's start_url `?token=`) or the
+    // installed app's install key (its start_url `?install=`, from the keyed manifest: keyManifest,
+    // taken only while the app has no proof of its own) is held in memory only until its first
+    // answer: that answer sets the page's session,
     // an HttpOnly cookie no script reads, and says the session's proof (PROOF), which the page keeps
     // in this origin's storage and sends from then on in place of the token. The token is never
     // stored (an older page's stored one is taken to a session once, then dropped), so this origin's
@@ -60,12 +62,17 @@
     // agents keep their bearer. A proof refused (a new key on the computer, or 30 days unused)
     // asks for the link again (refused).
     const PROOF = 'X-WB-Session'; // chat.SESSION_HEADER
-    let token = '', proof = load(K.proof, '');
+    let token = '', proof = load(K.proof, ''), installing = false;
     {
         const m = location.hash.match(/token=([\w-]+)/) || location.search.match(/[?&]token=([\w-]+)/);
-        if (m) {
-            token = m[1];
+        const app = location.search.match(/[?&]install=([\w-]+)/);
+        if (m || app)
             history.replaceState(null, '', location.pathname);
+        if (m)
+            token = m[1];
+        else if (app && !proof) {
+            token = app[1];
+            installing = true;
         }
         else if (!proof)
             token = load(K.token, '');
@@ -124,7 +131,8 @@
             setTimeout(() => { connect(); flush(true); }, 0);
             return;
         }
-        keyless(token ? 'That key was not accepted.'
+        keyless(token ? (installing ? "This app's key has ended (the computer has a new key, or the app was installed over 30 days ago)."
+            : 'That key was not accepted.')
             : "This page's session ended (the computer has a new key, or the page went 30 days unused).");
     }
     addEventListener('storage', e => { if (e.key === K.proof && !token) {
@@ -138,13 +146,25 @@
     // manifest, so no browser offers it
     const https = location.protocol === 'https:';
     function keyManifest() {
-        // An installed app on iPhone has its own storage, not Safari's: the manifest it's installed
-        // from carries the key, so it opens keyed (the user, 2026-11-18: no key to paste in the app)
+        // An installed app on iPhone has its own storage and cookies, not Safari's: the manifest it's
+        // installed from names an install key (chat.install_key: it opens a session, never the
+        // token), so the app opens keyed (the user, 2026-11-18: no key to paste in the app). Every
+        // keyed load asks for one, the token or the session alike: the page keeps no token past its
+        // first answer, and an install from a later visit opened keyless (#1707's review, 2026-12-04)
         const link = document.querySelector('link[rel=manifest]');
-        if (link && !https)
+        if (!link)
+            return;
+        if (!https) {
             link.remove();
-        else if (link)
-            link.href = '/manifest.webmanifest' + (token ? '?k=' + encodeURIComponent(token) : '');
+            return;
+        }
+        const point = (k) => { link.href = '/manifest.webmanifest' + (k ? '?k=' + encodeURIComponent(k) : ''); };
+        point('');
+        if (!keyed())
+            return;
+        keyedFetch('/api/install', { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
+            .then(d => { if (d && typeof d.key === 'string' && keyed())
+            point(d.key); }, () => { });
     }
     keyManifest();
     // ---- state ----
