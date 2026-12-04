@@ -762,15 +762,17 @@ class DocsForTheWebApp(unittest.TestCase):
         # in the What else it does section"
         readme = " ".join((ROOT / "README.md").read_text().split())
         more = readme[readme.index("## What else it does"):readme.index("## Contributing")]
-        for fact in ("Hermes Agent", "(docs/chat-api.md)", "`wb chat token add <name>`",
-                     "(skill/agents/ask-workbench/SKILL.md)", "never count as your yes"):
+        # the owner, 2026-12-04: the authority model said plainly ("never count as your yes" read as
+        # AI slop, and the README names no wb command the user doesn't type)
+        for fact in ("Hermes Agent", "(docs/chat-api.md)", "**Program tokens**", "**User tokens**",
+                     "(skill/agents/ask-workbench/SKILL.md)", "Asking first", "`wb attach`"):
             self.assertIn(fact, more)
 
     def test_the_readme_names_the_web_apps_settings_and_stats_and_its_phone_chat(self):
         # #1288, and the rewrite of 2026-11-27: the web app's link and what it holds in *Using it*,
         # its phone chat one line, the detail in *The web chat*
         readme = " ".join((ROOT / "README.md").read_text().split())
-        using = readme[readme.index("## Using it"):readme.index("## Models and cost")]
+        using = readme[readme.index("## Using it"):readme.index("## Models and roles")]
         self.assertIn("`http://localhost:8090/#token=…`", using)
         for fact in ("stats", "settings"):
             self.assertIn(fact, using)
@@ -996,9 +998,14 @@ class NeverNaggierThanClaude(unittest.TestCase):
         for name in ("README.md", "docs/chat-api.md", "skill/agents/ask-workbench/SKILL.md",
                      "skill/agents/ask-workbench/scripts/mcp_server.py"):
             with self.subTest(file=name):
-                self.assertRegex(got[name], r"runs, (but|paid or not)")
                 self.assertIn("posting to GitHub", got[name])
                 self.assertRegex(got[name], r"real person's (face or voice|likeness)")  # asked at the default
+                if name == "README.md":  # the owner, 2026-12-04: the authority model in plain words, no "yes"
+                    text = " ".join(got[name].split())
+                    self.assertIn("using the models and roles you have configured", text)
+                    self.assertIn("cannot approve anything on your behalf", text)
+                    continue
+                self.assertRegex(got[name], r"runs, (but|paid or not)")
                 self.assertRegex(got[name], r"never (count as|gives) (your|that|their) yes|can't give their yes|"
                                             r"never the user's consent")
         self.assertIn("`wb studio asks`", got["docs/chat-api.md"])
