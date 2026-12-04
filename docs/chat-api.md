@@ -910,8 +910,8 @@ page changed since `base`; a `never` or `always` under a level makes it Custom f
 `{key, value}` (`value`: a string, a number, or null for a number row's off), JSON only (else 415
 `json only`). It runs that row's `wb` command as the user, not as the driver:
 - 200 `{"ok": true, "said": <wb's line>, "rows": [...], "changes": [...], "help"?: <note>, "detail"?: <text>, "page"?: <a note in
-  the page's words, such as "Set Agents to Both for this to apply.">}`. `help` comes when the
-  value just chosen needs the driver's help to work (Agent code navigation on with probe not set
+  the page's words, such as "Set Subagents to Both for this to apply.">}`. `help` comes when the
+  value just chosen needs the driver's help to work (Subagent code navigation on with probe not set
   up). The server returns it and records it (below), and the driver in the terminal sets it up, saying
   what it did in one line (asking first only where Asking first says to ask before installs: `wb studio asks
   installs`); showing it is the Settings view's job. `detail` comes
