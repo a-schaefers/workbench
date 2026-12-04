@@ -1022,9 +1022,9 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     came meanwhile goes to the hosts, the terminal's (#1771: the driver that would have handed it off
     is gone), STOP_HANDED saying so; still wb's (OpenCode's background service), its next turn
     starts (start), STOP_NEXT saying so; either way the reply names them (`handed`: a wait on one
-    goes on to the answer that turn gives). A tmux host it was starting is ended too (#1772), and
-    one that registered meanwhile leaves the thread stood by again (for ``holder``, stop's). Its
-    tasks run on. False when no turn ran."""
+    goes on to the answer that turn gives). A tmux host it was starting is ended too (#1772), what
+    its mod took answered as stopped (_end_owed), and one that registered meanwhile leaves the
+    thread stood by again (for ``holder``, stop's). Its tasks run on. False when no turn ran."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
         cur = store.read_json(d / "turn.json", None)
@@ -1065,6 +1065,11 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         handed = later if t and (hand_off or not chat.dispatched(t)) else []
         said = STOP_REPLY + (STOP_HANDED if handed else STOP_NEXT if later else "")
         later_ids = [m["id"] for m in later]
+        if starting:
+            # what the starting pane's mod took (a `now` receipt) before kill ended it: no turn row
+            # lists it (the live branch's turn.json has no ids) and no host.json lets recover cut
+            # it, so it is ended here, as tmux_stop's (the #1772 second review)
+            _end_owed(t, float(cur.get("ts") or 0), "stopped", why, lambda _: said, handed=later_ids)
         if not any(float(r.get("ts") or 0) >= began for r in turns(tid)):  # its own end raced this one: said
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})
@@ -1466,10 +1471,10 @@ def tmux_stop(t: dict, why: str = "", wait: float = STOP_GRACE) -> bool:
     return True
 
 
-def _end_owed(t: dict, since: float, outcome: str, why: str, said) -> list[str]:
+def _end_owed(t: dict, since: float, outcome: str, why: str, said, handed: list[str] = ()) -> list[str]:
     """A gone tmux host's turn, ended as wb ends a -p one: what it took since ``since`` and never
     ended gets a turns.jsonl row (``outcome``), ``said(began)`` as the reply to what it left
-    unanswered, and its end."""
+    unanswered (naming ``handed``, what it doesn't answer: kill's), and its end."""
     tid = t["thread"]
     taken = _taken_open(tid, since)
     if not taken:
@@ -1479,7 +1484,8 @@ def _end_owed(t: dict, since: float, outcome: str, why: str, said) -> list[str]:
                                                          "outcome": outcome, "why": why, "end": store.now()})
     msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
     if owed := _owed(tid, msgs, began):
-        chat.reply(said(began), to=owed, auto=True, thread=tid, turn_by=t.get("session"), driver={"tool": "claude"})
+        chat.reply(said(began), to=owed, auto=True, thread=tid, turn_by=t.get("session"), driver={"tool": "claude"},
+                   **({"handed": list(handed)} if handed else {}))
     chat.turn_ended(ids, by=t.get("session"), thread=tid)
     return ids
 

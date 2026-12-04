@@ -9578,7 +9578,10 @@ alone, read only, E19); and not for `TMUX_RETRY` (24 h) after a host of the thre
   their wait is over, for a host that came up during it. `--stop` ends a start-up too
   (`headless.kill`: turn.json `host: tmux`, `_end_starting` kills `wb-<id>` by name, its Claude Code
   past `STOP_GRACE` once registered (host.json's, or the pane's, `#{pane_pid}`, whose registration
-  came before the driver wrote host.json), and host.json; the batch, never taken, goes to open.json: `kill`'s
+  came before the driver wrote host.json), and host.json; what its mod had taken (`_taken_open` since
+  turn.json's `ts`) gets `_end_owed`'s `stopped` row, the stop reply and its end, as `tmux_stop`'s: no
+  turn row listed it and no host.json let `recover` cut it, so its wait never ended (the #1772 second
+  review); the batch, never taken, goes to open.json: `kill`'s
   `hand_off`, which `wb attach` passes, as it stood the thread by). One that had registered (after
   the stand-by, or just before it, so none was written) leaves the thread stood by again: `kill`
   (its `holder`, the attach's pid) writes a `dispatch` row, then the stand-by, as the registration's

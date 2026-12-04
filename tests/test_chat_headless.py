@@ -1732,6 +1732,44 @@ class TmuxHost(FakeDrivers):
         self.assertTrue(headless._stood_by(rec))
         self.assertIn(m["id"], chat.open_work()["messages"])                   # the terminal's mod delivers it
 
+    def test_stop_as_the_starting_pane_registers_answers_what_its_mod_took_as_stopped(self):
+        # the #1772 second review: the pane registered, its mod took C (a `now` receipt), then kill
+        # ended it; no turn row listed C (the live branch's turn.json has no ids) and no host.json let
+        # recover cut it, so the agent's wait on C never became done
+        with mock.patch.object(headless, "unavailable", lambda d: ""):
+            t = headless.open_thread(self.app, "hermes", {"dispatch": True, "driver": "claude"})
+        tid, sid = t["thread"], t["session"]
+        m = chat.send("go", "hermes", role="agent", thread=tid, held=True)
+        driver = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.addCleanup(driver.kill)
+        store.write_json(headless.thread_dir(tid) / "turn.json",
+                         {"pid": driver.pid, "start": chat._started(driver.pid), "ts": store.now(),
+                          "pgid": driver.pid, "host": "tmux"})
+        name = headless.tmux_name(t)
+        headless._tmux("new-session", "-d", "-s", name, "-c", self.app, "--",
+                       sys.executable, "-c", "import time; time.sleep(60)")
+        pane = json.loads((self.tmux / f"{name}.json").read_text())["pid"]
+        real, took = headless.kill, []
+
+        def registers_and_takes(tid_, **kw):
+            chat.thread_register("claude", sid, pane, cwd=self.app)           # its mod, after the stand-by
+            c = chat.send("and C", "hermes", role="agent", thread=tid)
+            chat.ack(c["id"], sid, "now", tid)                                 # ... which takes C
+            took.append(c["id"])
+            return real(tid_, **kw)
+        with mock.patch.object(headless, "kill", registers_and_takes), contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(cli._attach_take_over(chat.thread_record(tid), 0, "wb attach", "again", stop=True))
+        driver.wait(10)
+        c = took[0]
+        self.assertEqual([(r["outcome"], r["ids"]) for r in headless.turns(tid) if r["ids"]], [("stopped", [c])])
+        self.assertEqual(headless._taken_open(tid), {})
+        st = chat.wait_state(c, "hermes")
+        self.assertEqual(([r["text"] for r in st["replies"]], st["done"]),
+                         ([headless.STOP_REPLY + headless.STOP_HANDED], True))
+        self.assertEqual(st["replies"][0]["handed"], [m["id"]])
+        self.assertIn(m["id"], chat.open_work()["messages"])                   # the batch: the terminal's
+        self.assertFalse(chat.wait_state(m["id"], "hermes")["done"])           # never done by C's stop
+
     def test_a_host_that_fails_to_start_after_a_stand_by_hands_the_batch_to_the_terminal_and_runs_no_print_turn(self):
         # #1772: the driver's -p fallback took the batch even when an attach had stood the thread by
         with mock.patch.object(headless, "unavailable", lambda d: ""):
