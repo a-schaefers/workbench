@@ -742,7 +742,11 @@ found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in se
 learned`: `notes: [{id, ts, text}]`, newest first) and, with any, `studio.drop` (an action, a `Drop` choice per
 note, its value the note's id); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
 `ts`; `stale`: the page changed after them); `studio.level` (`choice`, group `shared`: Asking first, `never`,
-`normal` (the default) or `careful`; a stored old `low` or `medium` reads as `normal`, `high` as `careful`); `studio.asks` (`kind: asking`, Asking first's card: `text`, `level`, `levels` its three
+`normal` (the default), `careful` or `custom` (every topic set by the user, starting from the level it was on;
+choosing a level again drops the user's lines and the Settings choices off that level, #1747); a stored old `low`
+or `medium` reads as `normal`, `high` as `careful`); `studio.asks` (`kind: asking`, Asking first's card: `text`,
+`level` (under Custom its base), `custom`, `drops` (`{never, normal, careful}`: what choosing each would drop now,
+as `wb studio level` says it, for the card's inline confirm), `levels` its four
 choices, `topics: [{topic, ask, why, how, before, line, about}]` (`how`: `every`, `once`, `branch`, `mention` (an offer said in one line, never waited on) or `no`; `before`:
 named in "asks before"; `line`: `never`, `always` or `default`, the user's line in How you work), `unknown` (the
 Asking section's lines naming no topic, as written), `version` (the page's), `intro`, `precedence`,
@@ -750,7 +754,7 @@ Asking section's lines naming no topic, as written), `version` (the page's), `in
 `found`, `learned` and `choose` take no value. `studio.limit` takes dollars (`2`, `0.50`, `0,50`) or null; a
 thousands comma (`1,000`) is a 400. `studio.asks` takes `{topic, mode, base}` as one JSON string (`mode`:
 `default`, `never` or `always`; `base` the page version read): the topic's line in How you work, a 409 when the
-page changed since `base`.
+page changed since `base`; a `never` or `always` under a level makes it Custom from that level in the same write.
 
 ### `POST /api/settings` (user only)
 `{key, value}` (`value`: a string, a number, or null for a number row's off), JSON only (else 415

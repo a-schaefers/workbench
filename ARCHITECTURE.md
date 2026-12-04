@@ -7000,7 +7000,25 @@ ladder (`story.py` `studio.precedence`).
   as `careful`, `studio.OLD_LEVELS` through `studio.level_of`, the file never rewritten just for that, and
   `wb studio level` takes the old names, writing the new), written by `wb studio level` or Settings' *Asking first* row
   (`studio.level`, Agents and roles: a write of it answers with every row, `settings.studio_only`, since
-  Settings draws the answer whole), logged as the other studio writes. The overrides are the only parsed
+  Settings draws the answer whole), logged as the other studio writes. **Custom** (#1747, the owner's
+  redesign of 2026-12-04: "if you choose custom it unlocks all sliders from wherever they were") is the
+  fourth choice (`studio.CUSTOM`, `studio.CHOICES`): every topic's switch the user's, starting from the
+  level it was chosen on. It is stored as `ask_level` staying that level (the base) plus studio.json's
+  `ask_custom: true` (`studio.custom_flag`), and each switch the user sets is that topic's line in the
+  Asking section below, so no gate reads anything new: a line beats the level as it always did, and a
+  topic with no line (one a later version adds) follows the base. `studio.is_custom()` is the flag or any
+  known topic's line (one made before Custom, or typed by hand: a level drawn over it would show a
+  locked switch the line contradicts); `studio.level_said()` says it, `custom (from normal)`.
+  `studio.choose_level(v)` is the user's choice (`wb studio level`, the row, the card): `custom` writes the
+  flag alone, every line kept; a level resets every topic to it, dropping, under the studio lock, every
+  known topic's line (the section's other text and its unknown lines stay) and each Settings choice
+  (`MAPPED`, below) whose verdict differs from the level's (a line written through goes with its line; one
+  agreeing stays: `Only when I say` at careful), the flag removed; it returns what it dropped in
+  `studio.preset_drops(level)`'s words (`never ask: github`, `Settings › Posting to GitHub: Automatic`),
+  which the card's inline confirm lists first. `studio.set_ask_level(v)` writes the level alone (under
+  Custom, its base). A `never` or `always` line under a level (the card's grayed switch, the driver's
+  "don't ask me about X") makes it Custom from that level in the same write (`set_ask`'s fourth value,
+  `became`); a `default` never does. Hard rules stay outside Custom as outside every level. The overrides are the only parsed
   part of How you work: in its `## Asking` section (`## Asking first` too; to the next heading of any
   level), `- never ask: <topic>` or `- always ask: <topic>`, an optional parenthesised note
   (`studio.ASK_LINE`, `studio.parse_ask_line`: `-` or `*`, any case, one topic a line, a later line for a
@@ -7047,10 +7065,11 @@ ladder (`story.py` `studio.precedence`).
   line, about}` (`line`: `never`, `always` or `default`; `before`: asks and isn't `offers` or `merge`,
   `studio.NOT_BEFORE`, which are no stop before an action); `wb studio`'s first line is
   `studio.asking_line()`, `Asking first: normal · asks before: github, delete, real-person` (at never
-  `asks before: nothing`).
+  `asks before: nothing`; under Custom `Asking first: custom (from normal) · …`), and `wb studio --json`'s
+  `asking` carries `custom` beside `level`.
   `studio.ask_inputs()` is every file a verdict reads (studio.json, How you work, upstream.json,
   coding.json): a host caching `wb studio asks --json` refreshes on any of them. A topic's line is written
-  by `studio.set_ask(topic, mode, said, base)` → `(old version, new version, the row's change or "")`
+  by `studio.set_ask(topic, mode, said, base)` → `(old version, new version, the row's change or "", whether it became Custom)`
   (`wb studio ask`, the Studio card's toggle): that line alone, every other byte as it was (lines split
   on `\n` alone, a CRLF page's ends kept, `studio._split`), the section made at the page's end when there
   is none and dropped, heading too, when its last line goes, and the page removed (`not written` again,
@@ -9449,8 +9468,10 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   to ask; I tell you what I did."; Normal (default), "I ask only before posting to GitHub, merging, using a real
   person's likeness, or erasing something for good."; Careful, "I also ask before anything that spends, installs,
   changes a setting or runs long on the GPU."; `about` "How often the orchestrator stops to ask you before it
-  acts.") → `wb studio level never|normal|careful` (an old stored `low` or `medium` shown as `normal`, `high` as `careful`),
-  studio.json's `ask_level`; made by `studio_rows` (so the Studio view has it too) in group `shared`, where the
+  acts.") and Custom (#1747, "You set each topic yourself; one you haven't set follows the level you started
+  from.", the row's value `custom` whenever `studio.is_custom`, its `brief` `Asking first: Custom (from Normal)`,
+  `settings._ask_said`) → `wb studio level never|normal|careful|custom` (an old stored `low` or `medium` shown as `normal`, `high` as `careful`),
+  studio.json's `ask_level` and `ask_custom`; made by `studio_rows` (so the Studio view has it too) in group `shared`, where the
   table's sort puts it; a write of it answers with every row (`settings.studio_only` is false for it: Settings
   draws the answer's rows whole, and the studio group's alone emptied its table, the core's review, 2026-12-03).
   No *web* group: its one row,
@@ -9487,8 +9508,10 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `age`); `studio.learned` (`learned`: `notes`, newest first) and, with any, `studio.drop` (an action, a `Drop`
   choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting); `studio.choose` (`choose`: the
   lines, `ts`, `stale` when the page changed after them); `studio.asks`, **Asking first**'s card (#1720, kind `asking`,
-  in place of 2026-12-02's fixed "What always asks" block: `text` `Asking first: normal. Asks before: github, …`,
-  `level`, `levels` the three stops, `topics` `[{topic, ask, why, how, before, line, about}]` from `studio.asks_all`
+  in place of 2026-12-02's fixed "What always asks" block: `text` `Asking first: Normal. Asks before: github, …`
+  (`Asking first: Custom (from Normal). …` under Custom), `level` (under Custom its base), `custom` (`studio.is_custom`,
+  #1747), `drops` (`{never, normal, careful}`: `studio.preset_drops` for each, what choosing it would drop now, the
+  card's inline confirm), `levels` the three stops and Custom, `topics` `[{topic, ask, why, how, before, line, about}]` from `studio.asks_all`
   (the text and the card's summary count `before`), `unknown` the Asking section's lines naming no topic, as written
   (`studio.unknown_lines`), `version` the page's, `brief`, and the view's `intro`, `precedence`,
   `who`); a topic's toggle is JSON `{topic, mode, base}` (`settings._ask_argv`: a known topic, `default|never|always`,
@@ -9815,13 +9838,20 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   state): *How <who> will choose* (`choose`: hidden with no lines; `Written by <who> in the terminal · <age>`,
   `· before your last change to How you work` when `stale`; each line with its source dim; Ask "Change how it
   chooses"), *How you work* (`page`, with the limit under a rule), *Asking first* (`asking`, the `studio.asks` row,
-  #1720: `How often <who> stops to ask you before it acts.`, the level as a radio group (`.seg.sd-seg`, `role="radiogroup"`,
-  the arrows move: Never, Normal, Careful) → the `studio.level` row, the chosen level's `says`; then `ul.sd-topics`, a
-  `li.sd-topic[data-topic]` per topic: its `about`, `asks` (`.sd-asked`) or `doesn't ask`, `<topic> · <why>` dim, and
-  its own radio group Default / Never / Always (`LINES`) → the row's `{topic, mode, base}`, `base` the page's
-  version (a refusal under the card, `askRefusal`; a toast on a change); the unknown lines' line; a footer that
-  Never and Always are lines in How you work that beat the level and set the github, coding and updates rows too;
-  one write at a time, `asking`, its buttons off meanwhile; summary `<level> · asks before N`, N the topics whose
+  #1720: `How often <who> stops to ask you before it acts.`, the level as a radio group (`.seg.sd-ask-seg`, `role="radiogroup"`,
+  the arrows move: Never, Normal, Careful, Custom, #1747) → the `studio.level` row, the chosen level's `says` (Custom's
+  with `You started from <Level>.`); a level chosen while its `drops` are any first shows them inline
+  (`.sd-ask-inline.sd-drops`, `askDrop`: `<Level> sets every topic again and drops what you set: … .`, Switch to
+  <Level> or Keep, never a browser dialog); then `ul.sd-topics`, a `li.sd-topic[data-topic]` per topic: its `about`
+  and one switch (`button.sd-switch[role=switch]`, `aria-checked` its `ask`, `Ask` or `Don't ask`), `<topic> · <why>`
+  dim. Under a level the switches are the level's, grayed (`.sd-locked`, titled that a click switches to Custom):
+  a click is the row's `{topic, mode: always|never, base}`, which makes it Custom from that level and sets that
+  topic in one write; under Custom the same click is the user's line (`base` the page's version; a refusal under
+  the card, `askRefusal`; a toast on a change); the unknown lines' line; a footer (under a level: click a switch or
+  choose Custom to set each topic yourself; under Custom: each switch is a line in How you work that beats the
+  level and sets the github, coding and updates rows too, and choosing a level drops them);
+  one write at a time, `asking`, its buttons off meanwhile; summary `<Level> · asks before N` or `Custom (from <Level>) ·
+  asks before N`, N the topics whose
   `before` is set: offers and merge are no stop before acting), the How you work card's folded line `asks over $N`
   or `no paid limit` (Off is no limit, not "asks for any paid call": #1720's review, 2026-12-03),
   *What <who> can use* (`found`: who found it
@@ -9855,7 +9885,7 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   says in a line, as it keeps How you work. The card's hint says whose the page is: `Yours and <who>'s: <who>
   adds what it learns about how you work and tells you each change; edit anything.`
 
-`tests/e2e_studio.mts` checks it once per device: the layout and who keeps How you work, Asking first's card (a topic's Never written as its line through `wb studio ask`, Default removing it), a Save, typing kept while a Save is out, a clash, and Claude's own write toasted (*The tests*).
+`tests/e2e_studio.mts` checks it once per device: the layout and who keeps How you work, Asking first's card (#1747: a grayed switch clicked under Normal written as its line and the card Custom from Normal, then Normal again naming the line inline before it drops it, Keep changing nothing), a Save, typing kept while a Save is out, a clash, and Claude's own write toasted (*The tests*).
 
 ### The tour (tour.ts)
 
@@ -12585,12 +12615,12 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb skill hand\|take <task> <n…>` | | From the task's next run. |
 | `wb lessons` / `wb lessons close <id…> -m "…"` | `--task`, `--all` | Open lessons, recurring first (12 unless `--all`). |
 | `wb notes` / `add "…"` / `drop N…` | | `notes.md`: at most 20 `- ` lines of 300 characters. |
-| `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asking: {level, limit, inputs, asks: {<topic>: {ask, why, how}}}}`; `inputs` `studio.ask_inputs()`, `limit` the paid limit or null) | *The studio*: first `Asking first: <level> · asks before: <topics that ask, offers and merge left out>` (`studio.asking_line`, #1720), then looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` (`; its Asking section alone, the rest not written` when that is all it holds) and the page (or `How you work: not written`), `<Driver>'s notes (N):` (`studio.driver_name`) and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day). |
+| `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asking: {level, custom, limit, inputs, asks: {<topic>: {ask, why, how}}}}`; `inputs` `studio.ask_inputs()`, `limit` the paid limit or null) | *The studio*: first `Asking first: <level> · asks before: <topics that ask, offers and merge left out>` (`studio.asking_line`, #1720), then looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` (`; its Asking section alone, the rest not written` when that is all it holds) and the page (or `How you work: not written`), `<Driver>'s notes (N):` (`studio.driver_name`) and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day). |
 | `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`), or `How you work unchanged`. A Settings write (`studio.page`). |
 | `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; `0,50` too; rounded to cents, at least $0.01 and at most `LIMIT_MAX` $100,000; a thousands comma, `1,000`, refused; else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |
 | `wb studio updates [auto\|ask\|off]` | | Prints or sets how the driver keeps the tools it uses up to date (studio.json's `tool_updates`, `studio.updates_mode`; missing or odd is `auto`): `Keep tools up to date: tell me first, was automatically`; another value exit 2. A Settings write (`tool-updates`), no dialog. *Keeping tools up to date*. |
-| `wb studio level [never\|normal\|careful]` | | Prints or sets Asking first (studio.json's `ask_level`, `studio.ask_level`; missing or odd is `normal`, an old stored `low` or `medium` reads as `normal` and `high` as `careful`): `Asking first: careful, was normal`; the old names are taken and written as their new ones (`wb studio level high` sets `careful`); another value exit 2; an agent's shell (`WB_TASK`) refused, exit 1. A Settings write (`studio.level`), no dialog, no `--said`: a setting, as `wb studio limit` and `wb coding` are. *The studio*, Asking first. |
-| `wb studio ask <topic> never\|always\|default` | `--said "<the user's words>"` (kept in the line's note; needed from a driver for any change, a default that removes a line or a row's choice too, else exit 2), `--base VERSION` (the page version read; another one now is refused, exit 3) | Writes the topic's line in How you work's `## Asking` section, nothing else on the page (`studio.set_ask`): `- never ask: <topic> (<date>: "<words>")`, or removes it for `default`; `github`, `coding` and `updates` write their Settings row through, `default` clearing its choice (*The studio*, Asking first). Prints one line: `Added to How you work: never ask about <topic>`, `Removed from How you work: never ask about <topic>`, either with ` (Settings › <row>: <choice>)` when the row moved, `Settings › <row>: as Asking first says` when only the row did, or `How you work unchanged: <topic> follows Asking first (medium)`. An unknown topic exit 2; an agent's shell refused, exit 1. Logged as `studio.ask-<topic>` (`by` whoever ran it). |
+| `wb studio level [never\|normal\|careful\|custom]` | | Prints or sets Asking first (studio.json's `ask_level`, `studio.ask_level`; missing or odd is `normal`, an old stored `low` or `medium` reads as `normal` and `high` as `careful`): `Asking first: careful, was normal`; the old names are taken and written as their new ones (`wb studio level high` sets `careful`). `custom` (#1747) unlocks every topic from the level it was on, nothing else written (`Asking first: custom (from careful), was careful`); a level over Custom resets every topic, its one line naming what it dropped (`Asking first: normal, was custom (from careful); dropped never ask: spend, Settings › Posting to GitHub: Automatic`, `studio.choose_level`); another value exit 2; an agent's shell (`WB_TASK`) refused, exit 1. A Settings write (`studio.level`), no dialog, no `--said`: a setting, as `wb studio limit` and `wb coding` are. *The studio*, Asking first. |
+| `wb studio ask <topic> never\|always\|default` | `--said "<the user's words>"` (kept in the line's note; needed from a driver for any change, a default that removes a line or a row's choice too, else exit 2), `--base VERSION` (the page version read; another one now is refused, exit 3) | Writes the topic's line in How you work's `## Asking` section, nothing else on the page (`studio.set_ask`): `- never ask: <topic> (<date>: "<words>")`, or removes it for `default`; `github`, `coding` and `updates` write their Settings row through, `default` clearing its choice (*The studio*, Asking first). Prints one line: `Added to How you work: never ask about <topic>`, `Removed from How you work: never ask about <topic>`, either with ` (Settings › <row>: <choice>)` when the row moved, `Settings › <row>: as Asking first says` when only the row did, or `How you work unchanged: <topic> follows Asking first (normal)`; a never or always under a level makes it Custom from that level in the same write, the line ending `; Asking first: custom (from normal)` (#1747). An unknown topic exit 2; an agent's shell refused, exit 1. Logged as `studio.ask-<topic>` (`by` whoever ran it). |
 | `wb studio asks [<topic>]` | `--json` (`{<topic>: {ask, why, how, line}}`, every topic in `studio.TOPICS`' order, or the one named; `wb studio --json asks` the same) | Whether the driver asks before each topic, and why (`studio.asks`): `Asking first: <level>`, then `<topic>: asks (<why>)` or `<topic>: doesn't ask (<why>)` a line, then `In How you work, not a topic (ignored): <the lines' text as written>` when the section has one; an unknown topic exit 2. What every gate reads (#1720). |
 | `wb studio choose "<line>"…` | | Replaces found.json's `choose` and `choose_ts`: at most 5 lines of 80 characters, each ending with `(your page)`, `(your limit)`, `(found)`, `(note <id>)` (an id only: a number in `learned` moves), `(recipe)` or `(default)`, else exit 2; no found.json yet, exit 1. |
 | `wb studio learn "<text>"` / `wb studio learn --drop <id\|N>` / `wb studio learned` | | The driver's notes (`studio.learn`, `drop`: by id, or N in `learned`'s order, 1 the newest; refusals exit 2); `learned` prints them all, newest first. Not settings. |
@@ -12966,11 +12996,13 @@ $WB_HOME (~/.local/state/workbench)
                                  case, spaces or underscores as dashes, trailing punctuation off; another kept, shown, ignored),
                                  written by wb studio ask, a driver's whole-page write keeping them, #1720; the page removed
                                  when a toggle leaves it empty), studio.json {"ask_paid_over_usd": null|N,
-                                 "tool_updates": "auto"|"ask"|"off", "ask_level": "never"|"normal"|"careful"} (the paid limit, wb studio
+                                 "tool_updates": "auto"|"ask"|"off", "ask_level": "never"|"normal"|"careful",
+                                 "ask_custom": true} (the paid limit, wb studio
                                  limit, null: Off, no limit; Keep tools up to date, wb studio updates, missing: Asking first's
                                  updates verdict, auto below careful; Asking first,
                                  wb studio level, missing: normal; an old low or medium read as normal,
-                                 high as careful, the file left as written). Settings writes, logged; kept from agents (context.private_paths)
+                                 high as careful, the file left as written; ask_custom: Custom, #1747,
+                                 ask_level its base, only true is written and a level chosen removes it). Settings writes, logged; kept from agents (context.private_paths)
   flows/*.json ($WB_FLOWS)       the user's deep-workflow flows, before the shipped agent/flows/ (*Deep workflows*, #1278); wb writes one only at wb flow
                                  import or copy (a copy's `from`: the shipped file's git blob sha, #1295), and reset moves it to <name>.json.bak (.bak.2, … when taken, #1520)
   roles/*.md ($WB_ROLES)         the user's role cards, before the shipped agent/roles/; roles/schemas/*.json, before agent/schemas/ (#1278); wb card
@@ -13904,7 +13936,10 @@ with the rest of the page as it was, Posting to GitHub, Orchestrator coding and 
 read as the user's line, an unset limit asking nothing below careful and a set one once crossed (at never too), the owner's table
 (each topic at each level, with `how`), an old stored level read as its new one with the file untouched, the user's lines
 beating every level both ways, an agent's call getting none of the user's authority at never, `wb studio level` (the old names
-taken) and
+taken), Custom (#1747: unlocked from the level it was on with every verdict where that level had it and no line
+written, a line under a level making it Custom from it in the same write and saying so, a line made before Custom
+read as Custom, a level chosen again dropping the lines and the Settings choices off it and saying them, one agreeing
+kept) and
 `wb studio ask` logged by the driver with their one line, a driver's line (and a default that removes one) needing
 `--said`, an agent refused, a stale `--base` exit 3, `wb studio asks --json` (`wb studio --json asks` too), a github,
 coding or updates line writing its Settings row through and default clearing it, a newer Settings choice dropping the
@@ -13972,9 +14007,10 @@ a page Save through `wb studio page` logged by the web with its line counts and 
 page refused with the page as it is now and nothing logged, then written from the new base, the limit and a note's Drop
 by their `wb studio` calls (the Drop unlogged), the read-only rows and a malformed page value running nothing, a
 thousands comma in the limit refused (never $1), the driver named as the page names it (never only by the installed
-plugin), Asking first's row (the owner's three stops and words, `wb studio level` from the web) and card (each topic's
+plugin), Asking first's row (the owner's three stops and words, and Custom, `wb studio level` from the web) and card (each topic's
 verdict, a toggle writing the topic's line through `wb studio ask`, refused over a newer page, its malformed values
-running nothing), and `kept_words`; and `ClaudeSets`,
+running nothing; #1747: a grayed switch's click under a level being Custom from it in one write, `custom`, `drops`
+and the row's value and brief following it, a level again dropping the line and logged from `custom`), and `kept_words`; and `ClaudeSets`,
 #1287's `wb settings`: every row listed with its choices, `wb settings set coding ask` applied and recorded `by: "claude"`,
 `role-significant api` under `CLAUDECODE` exiting 3 until the dialog's approval from its dry run, then written `by:
 "dialog"`, a row `wb route` doesn't gate dry-running to no dialog, probe's `help` printed, exit 2 for an unknown key or
@@ -14516,11 +14552,12 @@ doc needs its own `!/` line).
   normal column** → what the agents' contract names as waiting at the default (the ask-workbench skill, `mcp_server.py`'s
   `ask_workbench` description, docs/chat-api.md's *Agents never carry the user's authority*, the README) and
   CONTRIBUTING.md's *Asking before a send*; **the
-  levels** (`studio.LEVELS`, `LEVEL_SAYS`, `OLD_LEVELS`) → `settings._ask_levels` and `ASK_LEVEL_LABELS`, the card's radios, `wb studio level`'s
+  levels** (`studio.LEVELS`, `CHOICES`, `CUSTOM`, `LEVEL_SAYS`, `OLD_LEVELS`) → `settings._ask_levels`, `ASK_LEVEL_LABELS` and `_ask_said`, the card's radios
+  and its `ASK_NAMES`, `wb studio level`'s
   metavar, docs/chat-api.md's `studio.level`, the mod's and the plugin's tests' verdict stubs; **the Asking section's
   grammar** (`ASK_LINE`, `parse_ask_line`, `with_ask_line`) → *Files and formats* and anything that edits How you work (the
   driver's merges keep the section, `_rules` refusing one that doesn't); **the migration** (`MAPPED`, `_THROUGH`,
-  `_settings_override`, `_write_through`, `settle_line`) → upstream.json's, coding.json's and `tool_updates`' values,
+  `_settings_override`, `_write_through`, `settle_line`, `preset_drops`) → upstream.json's, coding.json's and `tool_updates`' values,
   `wb upstream mode`, `wb coding` and `wb studio updates` (each settles the line), and `studio.ask_inputs()` (a host's
   cache refreshes on each file a verdict reads); **`HOW`, `NOT_BEFORE`** → the asks-before line, the card's summary,
   wire.d.ts's `AskTopic`. **The skill's quote** (`story.py`'s `skill.asks`, reference/creative.md's

@@ -255,11 +255,13 @@ export type SettingRow = {
    * `version` sha256[:12] or "" for not written, `lines`, `max` bytes, `ts` the file's mtime, `edited` its newest
    * logged change); `found` (`found` found.json or null, `age` seconds); `learned` (`notes`, newest first);
    * `choose` (`choose` its lines, `ts`, `stale`: the page changed after they were written); `studio.asks` (kind
-   * `asking`, Asking first, #1720: `level`, `levels` its three stops, `topics` each topic's verdict, `unknown` the
-   * page's lines naming no topic, `version` the page's; `intro`, `precedence`, `who`: the view's words) */
+   * `asking`, Asking first, #1720: `level` the level (under Custom its base), `custom` whether every topic is the
+   * user's to set (#1747), `drops` what choosing each level would drop now (lines, Settings choices), `levels` its
+   * stops and Custom, `topics` each topic's verdict, `unknown` the page's lines naming no topic, `version` the
+   * page's; `intro`, `precedence`, `who`: the view's words) */
   version?: string; lines?: number; choose?: string[]; max?: number; ts?: number | null; edited?: { ts: number; by: string } | null
   found?: StudioFound | null; age?: number | null; notes?: StudioNote[]; stale?: boolean
-  level?: string; levels?: SettingChoice[]; topics?: AskTopic[]; unknown?: string[]
+  level?: string; custom?: boolean; drops?: Record<string, string[]>; levels?: SettingChoice[]; topics?: AskTopic[]; unknown?: string[]
   intro?: string; precedence?: string; who?: string
   /** a choice's one line on what the row is for (Asking first's, #1720) */
   about?: string

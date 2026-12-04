@@ -182,9 +182,9 @@ _ASKS = {
     # How you work is the driver's to keep as it learns the user, each change said in a line (the
     # owner, 2026-12-02: "i'd prefer this stuff is automatically updated by claude/orchestrators")
     "never": "Spending, installs, settings and long graphics card jobs are asked at Careful, or past a paid limit "
-             "you set; at Never nothing is asked and each act is said in one line; your own lines in How you "
-             "work's Asking section beat the level. It keeps How you work up to date as it learns you, and tells "
-             "you each change.",
+             "you set; at Never nothing is asked and each act is said in one line; under Custom you set each "
+             "topic yourself, and your own lines in How you work's Asking section beat the level. It keeps How "
+             "you work up to date as it learns you, and tells you each change.",
 }
 TEXTS["skill.asks"] = "\n".join(["> " + _ASKS["head"],
                                  *(f"> - {_ASKS[k]}" for k in ("github", "merge", "person", "delete")),

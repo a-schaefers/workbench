@@ -1107,13 +1107,20 @@ def setup_rows() -> list[dict]:
 # Read from small files in-process, never a child: GET /api/settings?group=studio is this alone
 STUDIO_FOUND, STUDIO_NOTES, STUDIO_CHOOSE = "studio.found", "studio.learned", "studio.choose"
 STUDIO_DROP, STUDIO_ASKS, STUDIO_POINTER = "studio.drop", "studio.asks", "studio-pointer"
-# Asking first's three stops (#1720, the owner's, 2026-12-04): Never, Normal, Careful, and his words, studio.LEVEL_SAYS
-ASK_LEVEL_LABELS = {"never": "Never", "normal": "Normal (default)", "careful": "Careful"}
+# Asking first's stops (#1720, the owner's, 2026-12-04): Never, Normal, Careful, and his words, studio.LEVEL_SAYS;
+# Custom (#1747), every topic's switch unlocked from the level it was on
+ASK_LEVEL_LABELS = {"never": "Never", "normal": "Normal (default)", "careful": "Careful", "custom": "Custom"}
 
 
 def _ask_levels() -> list:
     from . import studio
-    return [(v, ASK_LEVEL_LABELS[v], studio.LEVEL_SAYS[v]) for v in studio.LEVELS]
+    return [(v, ASK_LEVEL_LABELS[v], studio.LEVEL_SAYS[v]) for v in studio.CHOICES]
+
+
+def _ask_said(level: str, custom: bool) -> str:
+    """The level in the card's and the row's words: `Normal`, or `Custom (from Normal)` (#1747)."""
+    name = ASK_LEVEL_LABELS[level].removesuffix(" (default)")
+    return f"Custom (from {name})" if custom else name
 
 
 ASK_LEVEL_ABOUT = "How often the orchestrator stops to ask you before it acts."
@@ -1211,19 +1218,24 @@ def studio_rows(driver: str | None = None) -> list[dict]:
     # Asking first (#1720): the level, a Settings row of its own (Agents and roles, beside Posting to
     # GitHub), and Studio's card, every topic's verdict from studio.asks with its toggle (default,
     # never, always), which writes the topic's line in How you work through `wb studio ask`
-    level = studio.ask_level()
-    out.append(_choice(STUDIO_LEVEL, "shared", label_of(STUDIO_LEVEL), _ask_levels(), level,
-                       about=ASK_LEVEL_ABOUT))
+    # Custom (#1747): `level` stays the base preset, `custom` says the switches are unlocked, and
+    # `drops` is what choosing each preset would drop now (the card's inline confirm lists it)
+    level, custom = studio.ask_level(), studio.is_custom(text)
+    chosen = studio.CUSTOM if custom else level
+    said = _ask_said(level, custom)
+    out.append(_choice(STUDIO_LEVEL, "shared", label_of(STUDIO_LEVEL), _ask_levels(), chosen,
+                       about=ASK_LEVEL_ABOUT, brief=f"{label_of(STUDIO_LEVEL)}: {said}"))
     view = studio.view_texts(driver)
     verdicts = studio.asks_all(text)
     asking = [{"topic": k, **v} for k, v in verdicts.items()]
     on = [k for k, v in verdicts.items() if v["before"]]
     odd = studio.unknown_lines(text)
     out.append({**_info(STUDIO_ASKS, "studio", studio.LEVEL_LABEL,
-                        f"{studio.LEVEL_LABEL}: {level}. Asks before: {', '.join(on) or 'nothing'}."),
-                "kind": "asking", "value": None, "level": level,
-                "levels": _choice(STUDIO_LEVEL, "shared", "", _ask_levels(), level)["choices"],
-                "topics": asking, "unknown": odd, "version": version, "brief": f"{level} · {len(on)} asked",
+                        f"{studio.LEVEL_LABEL}: {said}. Asks before: {', '.join(on) or 'nothing'}."),
+                "kind": "asking", "value": None, "level": level, "custom": custom,
+                "drops": {lv: studio.preset_drops(lv, text) for lv in studio.LEVELS},
+                "levels": _choice(STUDIO_LEVEL, "shared", "", _ask_levels(), chosen)["choices"],
+                "topics": asking, "unknown": odd, "version": version, "brief": f"{said} · {len(on)} asked",
                 "intro": view["intro"], "precedence": view["precedence"], "who": who})
     return out
 
@@ -1739,7 +1751,8 @@ def current(key: str):
             if key.startswith(STUDIO_ASK):
                 return studio.line_mode(key.removeprefix(STUDIO_ASK))
             return studio.page_facts() if key == STUDIO_PAGE else studio.limit() if key == STUDIO_LIMIT \
-                else studio.ask_level() if key == STUDIO_LEVEL else studio.updates_mode()
+                else (studio.CUSTOM if studio.is_custom() else studio.ask_level()) if key == STUDIO_LEVEL \
+                else studio.updates_mode()
         if key == "add-role":  # the user's own roles as they stand (#1625): an add moves it
             # the user's own (a deep workflow's with a model of its own isn't one, #1652)
             return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"

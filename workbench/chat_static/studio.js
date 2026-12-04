@@ -26,8 +26,7 @@
     const OPEN_KEY = 'wb-studio-open', DRAFT_KEY = 'wb-studio-draft';
     const PAGE = 'studio.page', LIMIT = 'studio.limit', DROP = 'studio.drop';
     const ASKS = 'studio.asks', LEVEL = 'studio.level'; // Asking first's card and its level (#1720)
-    // a topic's three states: its line in How you work's Asking section, or none (the level decides)
-    const LINES = [['default', 'Default'], ['never', 'Never'], ['always', 'Always']];
+    const CUSTOM = 'custom'; // every topic's switch unlocked, from the level it was on (#1747)
     const GROUPS = [['pictures', 'Pictures', 'Pictures'], ['3d', '3D', '3D'],
         ['sound', 'Sound and music', 'Sound'], ['video', 'Video', 'Video'], ['other', 'Other', 'Other']];
     const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe']); // the lane's two: enough for cuts, not for drawing
@@ -156,6 +155,7 @@
     let notesRefusal = '';
     let asking = ''; // Asking first's write out: 'level', or the topic whose line is
     let askRefusal = '';
+    let askDrop = ''; // the level whose inline confirm is shown: what it would drop (#1747)
     function setDraft(text) {
         if (text === pageText() && (!draft || draft.base === version()))
             draft = null;
@@ -273,8 +273,10 @@
             askRefusal = r.body.page || `Not changed: ${String(r.body.error || (r.status ? `the server said ${r.status}` : "the computer didn't answer")).replace(/^wb: /, '')}`;
         update();
     }
-    const setLevel = (v) => askWrite('level', LEVEL, v, `Asking first: ${v}.`);
-    const setLine = (t, mode) => askWrite(t.topic, ASKS, JSON.stringify({ topic: t.topic, mode, base: version() }), mode === 'default' ? `${t.topic}: as Asking first says.` : `${t.topic}: ${mode} ask, in How you work.`);
+    const setLevel = (v) => { askDrop = ''; return askWrite('level', LEVEL, v, `Asking first: ${v}.`); };
+    // a switch is its topic's line, never or always; under a level the same write makes it Custom from
+    // it (#1747: "if you … try to hit a grayed out slider then it turns on custom and unlocks the grid")
+    const setSwitch = (t, ask, locked) => askWrite(t.topic, ASKS, JSON.stringify({ topic: t.topic, mode: ask ? 'always' : 'never', base: version() }), `${locked ? 'Custom: ' : ''}${t.topic} ${ask ? 'asks' : "doesn't ask"}, in How you work.`);
     async function load() {
         const n = ++reads;
         try {
@@ -835,36 +837,71 @@
         seg.addEventListener('keydown', e => WB.roving(e, [...seg.querySelectorAll('[role="radio"]')]));
         return seg;
     }
-    // Asking first (#1720, the owner, 2026-12-03): the level, then each topic, whether it is asked and why
-    // (the level, or the user's own line), its toggle default / never / always
+    // Asking first (#1720, the owner, 2026-12-03; Custom, #1747, 2026-12-04): the level (Never, Normal,
+    // Careful, Custom), then each topic's switch, Ask or Don't ask, and why. Under a level the switches are
+    // drawn grayed at its verdicts, and a click on one is Custom from that level and the click, one write;
+    // under Custom each is the user's line. A level chosen over lines first says, inline, what it drops
+    const ASK_NAMES = { never: 'Never', normal: 'Normal', careful: 'Careful', custom: 'Custom' };
+    const levelName = (v) => ASK_NAMES[v] || v;
+    function pickLevel(r, v) {
+        const drops = v === CUSTOM ? [] : (r.drops?.[v] || []);
+        if (drops.length) {
+            askDrop = v;
+            update();
+        }
+        else
+            setLevel(v);
+    }
+    function askSwitch(t, locked, base, busy) {
+        const b = button(`sd-switch${locked ? ' sd-locked' : ''}`, t.ask ? 'Ask' : "Don't ask", () => setSwitch(t, !t.ask, locked));
+        b.setAttribute('role', 'switch');
+        b.setAttribute('aria-checked', String(t.ask));
+        b.setAttribute('aria-label', `${t.topic}: ask first`);
+        if (locked)
+            b.title = `${levelName(base)} sets this: a click switches to Custom, from ${levelName(base)}`;
+        b.disabled = busy;
+        return b;
+    }
     function fillAsking() {
-        const r = row(ASKS), w = who(), topics = r?.topics || [], level = String(r?.level || 'normal');
+        const r = row(ASKS), w = who(), topics = r?.topics || [], level = String(r?.level || 'normal'), custom = !!r?.custom;
         askCard.box.hidden = !r;
         askCard.title.textContent = 'Asking first';
         const on = topics.filter(t => t.before).map(t => t.topic); // offers and merge aren't stops before acting
-        askCard.sum.textContent = r ? `${level} · ${on.length ? `asks before ${on.length}` : 'asks before nothing'}` : '';
-        fill(askCard, JSON.stringify([level, r?.levels, topics, r?.unknown, asking, askRefusal, w]), body => {
+        const said = custom ? `Custom (from ${levelName(level)})` : levelName(level);
+        askCard.sum.textContent = r ? `${said} · ${on.length ? `asks before ${on.length}` : 'asks before nothing'}` : '';
+        if (askDrop && !(r?.drops?.[askDrop] || []).length)
+            askDrop = ''; // nothing left to drop: no confirm
+        fill(askCard, JSON.stringify([level, custom, r?.levels, r?.drops, topics, r?.unknown, asking, askRefusal, askDrop, w]), body => {
+            if (!r)
+                return;
             body.append(el('p', 'small sd-dim', `How often ${w} stops to ask you before it acts.`));
-            const levels = (r?.levels || []).map(c => [c.value, c.label.replace(/ \(default\)$/, '')]);
-            body.append(radios('Asking first', levels, level, !!asking, setLevel));
-            const says = (r?.levels || []).find(c => c.value === level)?.says;
+            const levels = (r.levels || []).map(c => [c.value, c.label.replace(/ \(default\)$/, '')]);
+            body.append(radios('Asking first', levels, custom ? CUSTOM : level, !!asking, v => pickLevel(r, v)));
+            if (askDrop) {
+                const box = el('div', 'sd-ask-inline sd-drops');
+                box.append(el('p', 'small', `${levelName(askDrop)} sets every topic again and drops what you set: ${(r.drops?.[askDrop] || []).join(' · ')}.`), button('plain', `Switch to ${levelName(askDrop)}`, () => setLevel(askDrop)), button('plain', `Keep ${custom ? 'Custom' : levelName(level)}`, () => { askDrop = ''; update(); }));
+                body.append(box);
+            }
+            const says = (r.levels || []).find(c => c.value === (custom ? CUSTOM : level))?.says;
             if (says)
-                body.append(para('small set-says', says));
-            const list = el('ul', 'sd-topics');
+                body.append(para('small set-says', custom ? `${says} You started from ${levelName(level)}.` : says));
+            const list = el('ul', `sd-topics${custom ? '' : ' sd-preset'}`);
             for (const t of topics) {
                 const li = el('li', 'sd-topic');
                 li.dataset.topic = t.topic;
                 const top = el('div', 'sd-topic-head');
-                top.append(el('span', 'sd-tname', t.about), el('span', `small sd-tstate${t.ask ? ' sd-asked' : ''}`, t.ask ? 'asks' : "doesn't ask"));
-                li.append(top, el('p', 'small sd-dim sd-why', `${t.topic} · ${t.why}`), radios(`${t.topic}: your line in How you work`, LINES, t.line, !!asking, v => setLine(t, v)));
+                top.append(el('span', 'sd-tname', t.about), askSwitch(t, !custom, level, !!asking));
+                li.append(top, el('p', 'small sd-dim sd-why', `${t.topic} · ${t.why}`));
                 list.append(li);
             }
             body.append(list);
-            if (r?.unknown?.length)
+            if (r.unknown?.length)
                 body.append(el('p', 'small sd-dim', `In How you work, not a topic (ignored): ${r.unknown.join(', ')}`));
             if (askRefusal)
                 body.append(el('p', 'small set-refused', askRefusal));
-            body.append(el('p', 'small sd-dim', `Never and Always are lines in How you work's Asking section: they beat the level, and for github, coding and updates they set that Settings row too. ${w} adds one when you tell it, and says so.`));
+            body.append(el('p', 'small sd-dim', custom
+                ? `Each switch you set is a line in How you work's Asking section, which beats the level; for github, coding and updates it sets that Settings row too. Choosing a level again drops them. ${w} adds one when you tell it, and says so.`
+                : `The grayed switches are ${levelName(level)}'s. Click one, or choose Custom, to set each topic yourself, starting from ${levelName(level)}.`));
         });
     }
     // the cards' places: two columns from 1100 px (How you work and the notes on the left), else one

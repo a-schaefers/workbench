@@ -1287,17 +1287,19 @@ class StudioRows(Rows):
                 mock.patch.object(chat, "driver_state", return_value=state):
             self.assertEqual(self.by()[settings.STUDIO_FOUND]["label"], "What Claude can use")
 
-    def test_the_asking_first_row_has_the_owners_three_levels_and_writes_wb_studio_level(self):
+    def test_the_asking_first_row_has_the_owners_three_levels_and_custom_and_writes_wb_studio_level(self):
         # #1720 (the owner, 2026-12-04): "Asking first", Never / Normal / Careful, Normal the default,
-        # each with his words
+        # each with his words; Custom (#1747), every topic set by the user from the level it was on
         row = self.by()[settings.STUDIO_LEVEL]
         self.assertEqual((row["label"], row["kind"], row["group"], row["value"]), ("Asking first", "choice", "shared", "normal"))
         self.assertEqual([(c["value"], c["label"]) for c in row["choices"]],
-                         [("never", "Never"), ("normal", "Normal (default)"), ("careful", "Careful")])
+                         [("never", "Never"), ("normal", "Normal (default)"), ("careful", "Careful"), ("custom", "Custom")])
         self.assertEqual([c["says"] for c in row["choices"]], [
             "I never stop to ask; I tell you what I did.",
             "I ask only before posting to GitHub, merging, using a real person's likeness, or erasing something for good.",
-            "I also ask before anything that spends, installs, changes a setting or runs long on the GPU."])
+            "I also ask before anything that spends, installs, changes a setting or runs long on the GPU.",
+            "You set each topic yourself; one you haven't set follows the level you started from."])
+        self.assertEqual(row["brief"], "Asking first: Normal")
         self.assertEqual(row["says"], "I ask only before posting to GitHub, merging, using a real person's likeness, "
                                       "or erasing something for good.")
         got = settings.apply(settings.STUDIO_LEVEL, "careful")
@@ -1315,16 +1317,18 @@ class StudioRows(Rows):
         self.assertEqual([t["topic"] for t in card["topics"]], list(st.TOPICS))
         github = card["topics"][0]
         self.assertEqual((github["ask"], github["why"], github["line"]), (True, "normal level", "default"))
-        self.assertEqual([c["value"] for c in card["levels"]], ["never", "normal", "careful"])
+        self.assertEqual([c["value"] for c in card["levels"]], ["never", "normal", "careful", "custom"])
+        self.assertEqual((card["level"], card["custom"], card["drops"]), ("normal", False,
+                                                                          {"never": [], "normal": [], "careful": []}))
         self.assertEqual(card["version"], st.page()[1])
         # offers and merge are no stop before acting: out of "asks before" (#1720's line; the core's review)
-        self.assertEqual(card["text"], "Asking first: normal. Asks before: github, delete, real-person.")
+        self.assertEqual(card["text"], "Asking first: Normal. Asks before: github, delete, real-person.")
         # a toggle is {topic, mode, base}: `wb studio ask`, the click the user's words
         got = settings.apply(settings.STUDIO_ASKS, json.dumps({"topic": "github", "mode": "never", "base": card["version"]}))
         self.assertTrue(got["ok"], got)
         # github's row is written through, so the daily dialog agrees with the card (the core's review)
         self.assertEqual(got["said"], "Added to How you work: never ask about github "
-                                      "(Settings › Posting to GitHub: Automatic)")
+                                      "(Settings › Posting to GitHub: Automatic); Asking first: custom (from normal)")
         self.assertIn("\n## Asking\n- never ask: github (", st.page()[0])
         github = self.by()[settings.STUDIO_ASKS]["topics"][0]
         self.assertEqual((github["ask"], github["line"]), (False, "never"))
@@ -1343,7 +1347,39 @@ class StudioRows(Rows):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 settings._argv(card, bad)
         lines = "\n".join(cli.settings_lines(settings.studio_rows()))
-        self.assertIn("studio.asks: Asking first: normal. Asks before: delete, real-person.", lines)
+        self.assertIn("studio.asks: Asking first: Custom (from Normal). Asks before: delete, real-person.", lines)
+
+    def test_custom_on_the_card_is_the_base_level_unlocked_and_a_level_again_names_what_it_drops(self):
+        # #1747 (the owner, 2026-12-04): a grayed switch clicked under a level is Custom from it and
+        # that click, in one write; the card's `drops` is what each level would drop, for its confirm
+        st = self.studio
+        st.set_ask_level("careful")
+        card = self.by()[settings.STUDIO_ASKS]
+        got = settings.apply(settings.STUDIO_ASKS, json.dumps({"topic": "spend", "mode": "never", "base": card["version"]}))
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["said"], "Added to How you work: never ask about spend; Asking first: custom (from careful)")
+        by = self.by()
+        card, row = by[settings.STUDIO_ASKS], by[settings.STUDIO_LEVEL]
+        self.assertEqual((card["level"], card["custom"], row["value"]), ("careful", True, "custom"))
+        self.assertEqual(card["drops"], {"never": ["never ask: spend"], "normal": ["never ask: spend"],
+                                         "careful": ["never ask: spend"]})
+        self.assertEqual(card["text"], "Asking first: Custom (from Careful). Asks before: github, roles, installs, "
+                                       "settings, gpu-time, delete, real-person, media-picks, coding, updates.")
+        self.assertTrue(card["brief"].startswith("Custom (from Careful) · "))
+        self.assertEqual(row["brief"], "Asking first: Custom (from Careful)")
+        self.assertEqual([t["ask"] for t in card["topics"] if t["topic"] == "spend"], [False])
+        self.assertEqual([(r["key"], r["from"], r["to"]) for r in self.changes()], [("studio.ask-spend", "default", "never")])
+        # a level again: the line dropped, said in the toast's line, logged from custom
+        got = settings.apply(settings.STUDIO_LEVEL, "normal")
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["said"], "Asking first: normal, was custom (from careful); dropped never ask: spend")
+        self.assertEqual(st.page(), ("", ""))
+        self.assertEqual(self.changes()[-1]["from"], "custom")
+        # Custom chosen in the row: nothing written but the flag, the level kept as its base
+        got = settings.apply(settings.STUDIO_LEVEL, "custom")
+        self.assertTrue(got["ok"], got)
+        self.assertEqual((st.ask_level(), st.is_custom(), st.page()), ("normal", True, ("", "")))
+        self.assertEqual(settings.key_for(["studio", "level", "custom"]), ("studio.level", "custom"))
 
     def test_a_studio_write_with_json_first_or_equals_flags_is_still_logged_as_its_row(self):
         # `wb studio --json limit 5` and `--base=` wrote unlogged (the integrated review, 2026-12-02)

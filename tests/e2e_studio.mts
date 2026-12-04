@@ -65,20 +65,42 @@ export async function check(page: any, ctx: E2eCtx) {
     }
   })
 
-  await check('Asking first: each topic says whether it asks and why, and its Never is written as the user\'s line in How you work', async () => {
-    // #1720 (the owner, 2026-12-03): a toggle writes the same line `wb studio ask` does; Default takes it out
+  await check('Asking first: a grayed switch clicked is Custom from the level and that click, and a level again says what it drops first', async () => {
+    // #1747 (the owner, 2026-12-04): under a level each topic's one switch is the level's, grayed; a
+    // click on one unlocks the grid from that level and writes the topic's line, in one write; a
+    // level chosen over lines first says inline what it drops. The devices share one page: Normal first
+    py('from workbench import studio; studio.choose_level("normal")')
+    await page.evaluate(() => dispatchEvent(new Event('focus')))  // the view reads its rows again
     if (!(await page.locator(askCard).evaluate((d: HTMLDetailsElement) => d.open))) await page.click(`${askCard} > summary`)
     const topic = `${askCard} .sd-topic[data-topic="gpu-time"]`
-    await until(async () => await page.locator(topic).isVisible())
-    const state = () => page.locator(`${topic} .sd-tstate`).textContent()
-    if ((await state()) !== "doesn't ask") throw new Error('gpu-time at normal: ' + await state())
+    const sw = `${topic} [role=switch]`
+    await until(async () => (await page.locator(`${askCard} [role=radio][aria-checked=true]`).textContent()) === 'Normal')
     if ((await page.locator(`${askCard} .sd-topic`).count()) !== 13) throw new Error('not every topic shown')
-    await page.locator(`${topic} [role=radio]`, { hasText: 'Always' }).click()
+    const state = () => page.locator(sw).evaluate((b: HTMLElement) => [b.textContent, b.getAttribute('aria-checked'), b.classList.contains('sd-locked')].join('|'))
+    await until(async () => (await state()) === "Don't ask|false|true")
+    await page.click(sw)
     await until(async () => /^- always ask: gpu-time\b/m.test(saved()[0]))
-    await until(async () => (await state()) === 'asks')
-    await page.locator(`${topic} [role=radio]`, { hasText: 'Default' }).click()
+    await until(async () => (await state()) === 'Ask|true|false')
+    await until(async () => (await page.locator(`${askCard} [role=radio][aria-checked=true]`).textContent()) === 'Custom')
+    if (!/^Custom \(from Normal\) · /.test(await page.locator(`${askCard} > summary .set-sum`).textContent() || ''))
+      throw new Error('the summary: ' + await page.locator(`${askCard} > summary .set-sum`).textContent())
+    // back to Normal: the confirm names the line, inline (never a browser dialog), and Keep changes nothing
+    let dialog = ''
+    const onDialog = (d: any) => { dialog = d.message(); d.dismiss() }
+    page.on('dialog', onDialog)
+    await page.locator(`${askCard} [role=radio]`, { hasText: 'Normal' }).click()
+    const drops = `${askCard} .sd-drops`
+    await until(async () => await page.locator(drops).isVisible())
+    page.off('dialog', onDialog)
+    if (dialog) throw new Error('a browser dialog: ' + dialog)
+    if (!(await page.locator(drops).textContent() || '').includes('always ask: gpu-time')) throw new Error('the drops: ' + await page.locator(drops).textContent())
+    await page.locator(`${drops} button`, { hasText: 'Keep Custom' }).click()
+    await until(async () => (await page.locator(drops).count()) === 0)
+    if (!/ask: gpu-time\b/.test(saved()[0])) throw new Error('Keep dropped the line')
+    await page.locator(`${askCard} [role=radio]`, { hasText: 'Normal' }).click()
+    await page.locator(`${drops} button`, { hasText: 'Switch to Normal' }).click()
     await until(async () => !/ask: gpu-time\b/.test(saved()[0]))
-    await until(async () => (await state()) === "doesn't ask")
+    await until(async () => (await state()) === "Don't ask|false|true")
   })
 
   await check('a Save of How you work writes the page through wb studio page, and says so', async () => {

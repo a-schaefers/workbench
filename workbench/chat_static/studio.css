@@ -4,14 +4,26 @@
 #studio-body [hidden], .sd-sheet[hidden], .sd-sheet [hidden] { display: none !important; }
 .view-in .sd-title { margin: 2px 2px 4px; font: 600 22px/1.25 var(--serif); letter-spacing: .01em; }
 .view-in .sd-intro { margin: 0 2px 12px; font-size: 15px; line-height: 1.45; color: var(--dim); max-width: 46em; }
-/* Asking first (#1720): the level's switch, then a row per topic, whether it asks, why and its toggle */
+/* Asking first (#1720): the level (Never, Normal, Careful, Custom), then a row per topic, its switch and why.
+   Under a level the switches are grayed, the level's (#1747): a click on one is Custom from it */
 .sd-topics { list-style: none; margin: 10px 0 8px; padding: 0; display: grid; gap: 10px; }
 .sd-topic { padding: 8px 0 0; border-top: 1px solid var(--line); min-width: 0; }
-.sd-topic-head { display: flex; align-items: baseline; gap: 8px; }
+.sd-topic-head { display: flex; align-items: center; gap: 8px; }
 .sd-tname { flex: 1; min-width: 0; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
-.view-in .sd-tstate { flex: none; color: var(--dim); }
-.view-in .sd-tstate.sd-asked { color: var(--fg); font-weight: 600; }
 .view-in .sd-topic .sd-why { margin: 2px 0 6px; }
+.view-in .sd-switch { position: relative; flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; min-width: 116px;
+  padding: 0 12px 0 6px; border: 1px solid var(--line); border-radius: 22px; background: var(--bg); color: var(--fg); font: inherit;
+  font-size: 14px; cursor: pointer; }
+.view-in .sd-switch::before { content: ''; flex: none; width: 34px; height: 20px; border-radius: 10px; background: var(--line); transition: background .15s ease-out; }
+.view-in .sd-switch::after { content: ''; position: absolute; left: 9px; top: 50%; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%;
+  background: var(--bg); transition: transform .15s ease-out; }
+.view-in .sd-switch[aria-checked="true"] { font-weight: 600; }
+.view-in .sd-switch[aria-checked="true"]::before { background: var(--accent); }
+.view-in .sd-switch[aria-checked="true"]::after { background: var(--accent-fg); transform: translateX(14px); }
+.view-in .sd-switch.sd-locked { opacity: .55; }
+.view-in .sd-switch.sd-locked:hover { opacity: .8; }
+.view-in .sd-switch:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.view-in .sd-switch:disabled { cursor: default; }
 .view-in .sd-foot { margin: 14px 2px 0; max-width: 46em; }
 
 /* the cards: one column in the phone's order, two from 1100 px (How you work and the notes left) */
@@ -56,7 +68,7 @@
 .seg.sd-seg, .seg.sd-ask-seg { margin: 4px 0 8px; }
 .seg.sd-seg button:focus-visible, .seg.sd-ask-seg button:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
 .seg.sd-seg button[aria-checked="true"]:focus-visible, .seg.sd-ask-seg button[aria-checked="true"]:focus-visible { outline-color: var(--accent-fg); }
-.seg.sd-ask-seg { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.seg.sd-ask-seg { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .view-in .sd-ask-seg button:disabled { opacity: .55; cursor: default; }
 .sd-saved { margin: 2px 0 8px; padding: 10px 12px; max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px;
   background: var(--bg); font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
