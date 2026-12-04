@@ -50494,10 +50494,22 @@ class Privacy(_KeyholeTest):
     SHELL_KEYS = {".bashrc": "export OPENAI_API_KEY=sk-proj-FAKEFAKE\n",
                   ".zshrc": "alias ll='ls -l'\nexport VIDLAB_KEY=abc123\n",
                   ".env": "ANTHROPIC_API_KEY='sk-ant-FAKE' # mine\n",
-                  ".config/fish/config.fish": "set -gx VIDLAB_KEY abc123\n",
-                  ".bash_profile": "export DATABASE_URL=postgres://u:p@db.example/app\n"}
+                  ".config/fish/conf.d/keys.fish": "set -gx VIDLAB_KEY abc123\n",
+                  ".bash_profile": "export DATABASE_URL=postgres://u:p@db.example/app\n",
+                  # #1777's review (2026-12-04): only a line's first name was read, so each of
+                  # these kept its key readable, and the first name (EDITOR, FOO) decided
+                  ".bash_login": "export EDITOR=vim VIDLAB_KEY=abc123\n",
+                  ".zprofile": "command -v vidlab >/dev/null && export VIDLAB_KEY=abc123\n",
+                  ".zlogin": "if [ -n \"$PS1\" ]; then export MISTRAL_KEY=abc123; fi\n",
+                  ".zshrc.local": "export FOO=bar OPENAI_API_KEY=sk-proj-FAKEFAKE\n",
+                  ".config/fish/config.fish": "set --global --export VIDLAB_KEY abc123\n",
+                  ".bash_aliases": "alias gh='GH_TOKEN=ghp_FAKEFAKE gh'\n"}
     # and what sets no key: nothing to hide, nothing changes for the user
     SHELL_PLAIN = ("export PATH=$HOME/bin:$PATH\nexport EDITOR=vim\n",
+                   "export EDITOR=vim  # OPENAI_API_KEY=sk-proj-FAKE\n",
+                   'key() { local key=$1; echo "$key"; }\n',
+                   "set -gx OPENAI_API_KEY (pass show openai)\n",
+                   "set -o vi\nset -euo pipefail\n",
                    "# export OPENAI_API_KEY=sk-proj-FAKE\n",
                    "export OPENAI_API_KEY=\n",
                    "export OPENAI_API_KEY=$(pass show openai)\n",
@@ -50542,6 +50554,45 @@ class Privacy(_KeyholeTest):
             # and a registry config's matcher is as it was: no shell rule outside the shell's files
             (home / ".npmrc").write_text("VIDLAB_KEY=abc123\n")
             self.assertNotIn(os.path.realpath(home / ".npmrc"), context.api_hidden(api))
+
+    def test_a_file_a_shell_file_sources_is_hidden_with_it_when_it_holds_a_key(self):
+        """#1777's review (2026-12-04): ~/.profile's `. "$HOME/.keys"` left the key's own file
+        readable, and the line named it; Fedora's ~/.bashrc.d, fish's conf.d and environment.d
+        are read whole, so each of their files is judged alone."""
+        home = Path(self.tmp.name) / "home"
+        cfg = home / ".config"
+        files = {".profile": '[ -f "$HOME/.keys" ] && . "$HOME/.keys"\n',
+                 ".keys": "export OPENAI_API_KEY=sk-proj-FAKEFAKE\n",
+                 ".zshenv": "source ${ZDOTDIR:-$HOME}/.private/env.zsh\n",
+                 ".private/env.zsh": "export ANTHROPIC_AUTH=sk-ant-FAKE\n",
+                 ".bashrc": "for rc in ~/.bashrc.d/*; do . \"$rc\"; done\n. ~/.loop\n",
+                 ".loop": "source ~/.bashrc\n",                          # a loop ends
+                 ".bashrc.d/keys.sh": "export MISTRAL_KEY=abc123\n",
+                 ".bashrc.d/prompt.sh": "export PS1='$ '\n",
+                 ".config/environment.d/keys.conf": "VIDLAB_KEY=abc123\n",
+                 ".zprofile": "source /etc/zprofile\n"}
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            for v in ("XDG_CONFIG_HOME", "ZDOTDIR", "BASH_ENV", "ENV"):
+                os.environ.pop(v, None)
+            for rel, text in files.items():
+                (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                (home / rel).write_text(text)
+            hidden = context.api_hidden(self.bare("t-src-api", "api"))
+            for rel in (".profile", ".keys", ".zshenv", ".private/env.zsh", ".bashrc.d/keys.sh",
+                        ".config/environment.d/keys.conf"):
+                self.assertIn(os.path.realpath(home / rel), hidden, rel)
+            for rel in (".bashrc", ".loop", ".bashrc.d/prompt.sh", ".zprofile"):
+                self.assertNotIn(os.path.realpath(home / rel), hidden, rel)
+            self.assertEqual(context.api_hidden(self.bare("t-src-gpu", "gpu")), set())
+            # XDG_CONFIG_HOME moves fish's and systemd's folders
+            os.environ["XDG_CONFIG_HOME"] = str(Path(self.tmp.name) / "xdg")
+            (Path(self.tmp.name) / "xdg/fish/conf.d").mkdir(parents=True)
+            (Path(self.tmp.name) / "xdg/fish/conf.d/k.fish").write_text("set -Ux GH_TOKEN ghp_FAKE\n")
+            self.assertIn(os.path.realpath(Path(self.tmp.name) / "xdg/fish/conf.d/k.fish"),
+                          context.api_hidden(self.bare("t-src-xdg", "api")))
+            # BASH_ENV naming a file that sources the key leaves the agent's environment too
+            os.environ["BASH_ENV"] = str(home / ".profile")
+            self.assertNotIn("BASH_ENV", runner.agent_env(self.runnable("t-src-env", "api")))
 
     def runnable(self, name, via):
         """bare's task with a model, for agent_env's config layer."""

@@ -2756,15 +2756,25 @@ deliberately hostile process.
   Hugging Face's). And the shell's startup and env files (`API_HIDDEN_SHELL`, #1777): `.bashrc`,
   `.bash_profile`, `.bash_login`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin` (and
   those four under `ZDOTDIR`), `.config/fish/config.fish` (under `XDG_CONFIG_HOME` when set), a
-  home `.env`, and the files `BASH_ENV` and `ENV` name: users export their keys there, `SECRET_ENV`
-  drops them from the agent's environment, and `grep API_KEY ~/.bashrc` sent them to the provider.
+  home `.env`, `.bash_aliases`, `.zshrc.local`, `.secrets`, and the files `BASH_ENV` and `ENV`
+  name: users export their keys there, `SECRET_ENV` drops them from the agent's environment, and
+  `grep API_KEY ~/.bashrc` sent them to the provider. Also each file in `API_HIDDEN_SHELL_DIRS`
+  (`.bashrc.d`, fish's `conf.d`, systemd's `environment.d`; the last two under `XDG_CONFIG_HOME`
+  when set), judged one by one, and every file one of these sources (`privacy.shell_sourced`:
+  `source f` or `. f` at a line's start or after `;`, `&&`, `||`, `then`, `do`, `else`, fish's
+  `and`/`or`; `~`, `$HOME`, `$ZDOTDIR` and `$XDG_CONFIG_HOME` expanded, globs too, only files under
+  the home, `ZDOTDIR` or `XDG_CONFIG_HOME`, at most `SOURCED_MAX`), and a shell file that sources
+  one holding a key holds one itself, so `. ~/.secrets` hides `~/.secrets` and the line naming it,
+  and a `.zshenv` or `BASH_ENV` that sources it can't print "permission denied" on every command.
   Their tool is `SHELL_TOOL` ("your shell"), read with `holds_credential`'s `shell` rule
-  (`privacy._shell_line_holds`): besides the matcher above, a variable set to a value (`NAME=v`,
-  `export`, `declare -x`/`typeset`/`readonly`/`local`, fish's `set -gx NAME v`, csh's `setenv`)
-  holds one when `SECRET_ENV` names it (not `ENV_KEEP`'s) or its value is a Bearer, Basic or a URL
-  with a user, unless the value is empty, only a reference (`"${GH}"`) or a command that fetches it
-  (`$(pass show …)`, a backquote); only for these files, so a registry config's `GITHUB_USER=me`
-  stops no Gradle. `SECRET_ENV` and `ENV_KEEP` are `privacy`'s (`runner`'s are the same objects),
+  (`privacy._shell_line_holds`): a line that sets a variable (`NAME=v` wherever a word starts:
+  `export A=1 B=2`, `cmd && export NAME=v`, `then export NAME=v`, `declare -x`/`typeset`/
+  `readonly`/`local`, an alias's `'NAME=v cmd'`; a `.env`'s `NAME = v`; fish's `set -gx NAME v` or
+  `set --global --export`; csh's `setenv`) holds one when any of them is set to a Bearer, Basic or
+  a URL with a user, or `SECRET_ENV` names it (not `ENV_KEEP`'s) and its value is written out: not
+  empty, a reference (`"${GH}"`, `$1`, `$HOME/x`) or a command that fetches it (`$(pass show …)`,
+  a backquote, fish's `(…)`); a comment after ` #` doesn't count; a line that sets none by the
+  matcher above. Only for these files, so a registry config's `GITHUB_USER=me` stops no Gradle. `SECRET_ENV` and `ENV_KEEP` are `privacy`'s (`runner`'s are the same objects),
   so what the environment drops and what the lane hides can't drift. None stops anything (no
   `API_HIDDEN_USES` entry, so no note): `bash -c` reads none of them, zsh skips an unreadable
   startup file without a word (`Src/init.c`'s `source()`), a login shell only warns; a `BASH_ENV`
@@ -15330,8 +15340,9 @@ doc needs its own `!/` line).
   that tool stops on an unreadable one, `API_HIDDEN_STOPS` (or `API_HIDDEN_FAILS`, what fails for one that installs
   nothing); a file that is a token alone → `API_HIDDEN_BARE`; a new file's credential syntax →
   `privacy.holds_credential`'s matcher and `Privacy.WITH_AND_WITHOUT` (a file with one and without); a shell startup or env
-  file → `API_HIDDEN_SHELL` (and `API_HIDDEN_VARS` when a variable moves it), `Privacy.SHELL_KEYS`/`SHELL_PLAIN`, and
-  `SECRET_ENV`'s names are its matcher too (#1777); a hidden file in a writable tool home → `SPLIT_MADE`, and
+  file → `API_HIDDEN_SHELL` (and `API_HIDDEN_VARS` when a variable moves it; a folder read whole,
+  `API_HIDDEN_SHELL_DIRS`), `Privacy.SHELL_KEYS`/`SHELL_PLAIN`, and `SECRET_ENV`'s names are its matcher too
+  (#1777); a new way a shell file includes another → `privacy._SHELL_SOURCE` and the sourcing test in `Privacy`; a hidden file in a writable tool home → `SPLIT_MADE`, and
   `SPLIT_MADE_VARS` when a variable moves that home. **`privacy.OPENROUTER_SLUGS`** follows OpenRouter's provider list
   (`/api/v1/providers`: a display name that doesn't fold to its slug). The
   route dialog's text is `routes.change`'s line, which the mod reads from `wb route … --dry-run --json` (#1014's), never words of its own. **The local_only edit guard**

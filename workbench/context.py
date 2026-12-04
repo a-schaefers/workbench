@@ -2563,8 +2563,18 @@ SECRET_VARS = ("GNUPGHOME", "PASSWORD_STORE_DIR", "GH_CONFIG_DIR", "DOCKER_CONFI
 # word (Src/init.c's source()), and a login shell only warns; BASH_ENV and ENV naming one hidden
 # leave the agent's environment (runner.agent_env), or every command would say "Permission denied".
 # Their tool is SHELL_TOOL, in no note (API_HIDDEN_USES has none: nothing stops for one).
+# And where keys are kept beside them (#1777's review, 2026-12-04: `export OPENAI_API_KEY=…` in
+# ~/.secrets, sourced from ~/.profile, stayed readable): the files Debian's and zsh users' rc
+# files source by name, every file in the folders a shell or systemd reads whole
+# (API_HIDDEN_SHELL_DIRS: Fedora's ~/.bashrc loops over ~/.bashrc.d, fish reads every conf.d
+# file, systemd --user every environment.d one), and whatever a hidden-list file sources
+# (privacy.shell_sourced), each by the same shell rule; a file that sources one that holds a key
+# is hidden with it (holds_credential), so a ~/.zshenv's `. ~/.secrets` can't print "permission
+# denied" on every command.
 API_HIDDEN_SHELL = (".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv",
-                    ".zprofile", ".zlogin", ".config/fish/config.fish", ".env")
+                    ".zprofile", ".zlogin", ".config/fish/config.fish", ".env", ".bash_aliases",
+                    ".zshrc.local", ".secrets")
+API_HIDDEN_SHELL_DIRS = (".bashrc.d", ".config/fish/conf.d", ".config/environment.d")
 SHELL_TOOL = "your shell"
 API_HIDDEN = (".npmrc", ".yarnrc.yml", ".m2/settings.xml", ".gradle/gradle.properties",
               ".nuget/NuGet/NuGet.Config", ".config/NuGet/NuGet.Config", ".nuget/config",
@@ -3039,9 +3049,22 @@ def _api_hidden_tools() -> dict[str, str]:
     for var, inside, tool in API_HIDDEN_VARS:
         if (v := os.environ.get(var)) and os.path.isabs(os.path.expanduser(v)):
             paths.append((Path(v).expanduser() / inside, tool, var))
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    for d in API_HIDDEN_SHELL_DIRS:
+        d = config / d[len(".config/"):] if d.startswith(".config/") else home / d
+        try:
+            paths += [(d / n, SHELL_TOOL, None) for n in sorted(os.listdir(d))[:200]]
+        except OSError:
+            pass
+    shells = [p for p, tool, _ in paths
+              if (tool or API_HIDDEN_TOOL.get(p.name)) == SHELL_TOOL and os.path.isfile(p)]
+    for p in shells:
+        paths += [(Path(f), SHELL_TOOL, None) for f in privacy.shell_sourced(p)]
     whole = {"/", os.path.realpath(home)}
     out = {}
     for p, tool, var in paths:
+        if os.path.isdir(p) and tool == SHELL_TOOL and var is None:
+            continue                                     # a folder in a shell folder
         tool = tool or API_HIDDEN_TOOL.get(f"{p.parent.name}/{p.name}") or API_HIDDEN_TOOL.get(p.name, "npm")
         if (r := os.path.realpath(p)) not in whole and (
                 privacy.holds_credential(r, shell=tool == SHELL_TOOL) or (

@@ -9,6 +9,7 @@ repo the user marked local-only, and a standing copy that holds a credential.
 Standard library only."""
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
@@ -94,12 +95,13 @@ _BUNDLE_HOST = re.compile(r"""(?i)^["']?BUNDLE_(?!(?:BUILD|MIRROR|LOCAL|PATH|GEM
 _JSON_HEADER = re.compile(r"(?i)header")   # composer's custom-headers: an auth header, as a rule
 
 
-def holds_credential(path, shell: bool = False) -> bool:
+def holds_credential(path, shell: bool = False, _seen: set[str] | None = None) -> bool:
     """Whether the registry config at ``path`` (a file, or NuGet's config/ folder of them)
     holds a credential, by the conservative matcher above: one that can't be read, decoded or
     (JSON) parsed counts as holding one; one that isn't there holds none. ``shell``: a shell
     startup or env file (context.API_HIDDEN_SHELL), where a variable SECRET_ENV names, set to a
-    value, is one too (_shell_line_holds, #1777)."""
+    value, is one too (_shell_line_holds, #1777), and so is one that sources a file that holds
+    one (shell_sourced)."""
     p = str(path)
     if not os.path.lexists(p):
         return False
@@ -108,7 +110,7 @@ def holds_credential(path, shell: bool = False) -> bool:
             files = [os.path.join(d, f) for d, _, fs in os.walk(p) for f in fs]
         except OSError:
             return True
-        return len(files) > 200 or any(holds_credential(f, shell) for f in files)
+        return len(files) > 200 or any(holds_credential(f, shell, _seen) for f in files)
     try:
         with open(p, "rb") as f:
             data = f.read(CREDENTIAL_MAX + 1)
@@ -123,7 +125,17 @@ def holds_credential(path, shell: bool = False) -> bool:
         except ValueError:
             return True
     if shell:
-        return any(_shell_line_holds(line.strip()) for line in text.splitlines())
+        if any(_shell_line_holds(line.strip()) for line in text.splitlines()):
+            return True
+        # or a file it sources does (#1777's review): `. ~/.secrets` names the key's file, and a
+        # ~/.zshenv or BASH_ENV left readable would print "permission denied" on every command
+        seen = _seen if _seen is not None else {os.path.realpath(p)}
+        for f in _sourced(text):
+            if f not in seen and len(seen) < SOURCED_MAX:
+                seen.add(f)
+                if holds_credential(f, True, seen):
+                    return True
+        return False
     return any(_line_holds(line.strip()) for line in re.sub(r"(?s)<!--.*?-->", "", text).splitlines())
 
 
@@ -281,32 +293,112 @@ def _line_holds(line: str) -> bool:
     return bool(value) and not _ENV_REF.match(value)
 
 
-# A shell's or env file's variable set to a value (#1777): `NAME=v`, `export NAME=v`, `declare
-# -x NAME=v` (typeset, readonly, local), fish's `set -gx NAME v`, csh's `setenv NAME v`. Only
-# shell files are read this way: a registry config's `GITHUB_USER=me` would hide it, and Gradle
-# or Maven then stops on every run, while a hidden ~/.bashrc costs nothing (`bash -c` doesn't
-# read it, zsh skips an unreadable ~/.zshenv without a word)
-_SHELL_SET = re.compile(r"^(?:(?:export|declare|typeset|readonly|local)(?:\s+-\w+)*\s+)?"
-                        r"([A-Za-z_]\w*)\s*=\s*(.*)$")
-_SHELL_SET_WORDS = re.compile(r"^(?:set(?:\s+-\w+)+|setenv)\s+([A-Za-z_]\w*)\s+(.*)$")
+# A shell's or env file's variable set to a value (#1777): `NAME=v` wherever a word starts on the
+# line, so `export EDITOR=vim VIDLAB_KEY=…`, `command -v x && export X_KEY=…`, `if …; then export
+# X_KEY=…; fi`, `declare -x` (typeset, readonly, local) and an alias's `'GH_TOKEN=… gh'` (#1777's
+# review, 2026-12-04: only the line's first name was read, so the first two kept the key
+# readable), a .env's `NAME = v`, fish's `set -gx NAME v` (`set --global --export` too) and csh's
+# `setenv NAME v`. Only shell files are read this way: a registry config's `GITHUB_USER=me` would
+# hide it, and Gradle or Maven then stops on every run, while a hidden ~/.bashrc costs nothing
+# (`bash -c` doesn't read it, zsh skips an unreadable ~/.zshenv without a word)
+_SHELL_ASSIGN = re.compile(r"""(?:^|(?<=[\s;&|({'"`]))([A-Za-z_]\w*)\+?=(?!=)""")
+_SHELL_ENV_LINE = re.compile(r"^(?:export\s+)?([A-Za-z_]\w*)\s+=")
+_SHELL_SET_WORDS = re.compile(r"(?:^|(?<=[\s;&|({]))(?:set(?:\s+--?[A-Za-z][\w-]*)+|setenv)\s+"
+                              r"([A-Za-z_]\w*)(?=\s)")
+_SHELL_COMMENT = re.compile(r"(?:^|\s)#.*$")
 
 
 def _shell_line_holds(line: str) -> bool:
-    """Whether a shell file's ``line`` holds a credential: a variable set to a Bearer or Basic
-    value or a URL with a user (_SECRET_VALUE), or one SECRET_ENV names (not ENV_KEEP's) set to
-    a value: not empty, nor only a reference to another variable, nor a command that fetches it
-    (`$(pass show …)`, a backquote), which leaves the secret out of the file. Any other line by
-    _line_holds."""
-    m = _SHELL_SET.match(line) or _SHELL_SET_WORDS.match(line)
-    if not m:
-        return _line_holds(line)
-    if _SECRET_VALUE.search(line):
-        return True
-    if m[1] in ENV_KEEP or not SECRET_ENV.search(m[1]):
+    """Whether a shell file's ``line`` holds a credential: a line that sets a variable holds one
+    when one of them is set to a Bearer or Basic value or a URL with a user (_SECRET_VALUE), or
+    SECRET_ENV names it (not ENV_KEEP's) and its value is a literal: not empty, nor a reference
+    to another variable, nor a command that fetches it (`$(pass show …)`, a backquote, fish's
+    `(…)`), which leaves the secret out of the file. A line that sets none by _line_holds."""
+    if not line or line[0] in "#;%!":
         return False
-    value = m[2].split(" #")[0].strip().rstrip(";").strip()
-    bare = value.strip("\"'")
-    return bool(bare) and not _ENV_REF.match(value) and not bare.startswith(("$(", "`"))
+    code = _SHELL_COMMENT.sub("", line)
+    sets = [(m[1], code[m.end():]) for m in _SHELL_ASSIGN.finditer(code)]
+    sets += [(m[1], code[m.end():]) for m in (_SHELL_ENV_LINE.match(code),) if m]
+    sets += [(m[1], code[m.end():]) for m in _SHELL_SET_WORDS.finditer(code)]
+    if not sets:
+        return _line_holds(line)
+    if _SECRET_VALUE.search(code):
+        return True
+    return any(name not in ENV_KEEP and SECRET_ENV.search(name) and _shell_literal(rest)
+               for name, rest in sets)
+
+
+def _shell_literal(rest: str) -> bool:
+    """Whether the value at the start of ``rest`` (what follows a `NAME=`) is written out."""
+    rest = rest.lstrip()
+    if rest[:1] in ("'", '"'):
+        end = rest.find(rest[0], 1)
+        value = rest[1:end] if end > 0 else rest[1:]
+    else:
+        value = re.match(r"[^\s;&|)]*", rest)[0].strip("\"'")
+    return bool(value) and not value.startswith(("`", "(")) \
+        and not (value.startswith("$") and not value.startswith(("$'", '$"')))
+
+
+# The files a shell file sources (#1777's review, 2026-12-04): `source ~/.secrets`, `. ~/.keys`,
+# at a line's start or after `;`, `&&`, `||`, `then`, `do`, `else`, fish's `and`/`or`; a key kept
+# there stayed readable, and the line pointed the agent at it. Only ~, $HOME, $ZDOTDIR and
+# $XDG_CONFIG_HOME are expanded (`${ZDOTDIR:-$HOME}` too), a relative path is the home's (where
+# a shell starts), a glob is expanded, and only files under the home, ZDOTDIR or
+# XDG_CONFIG_HOME are followed: a plugin manager's scripts under /usr hold none of the user's.
+_SHELL_SOURCE = re.compile(r"(?:(?:^|[;&|({])\s*|\b(?:then|do|else|and|or)\s+)(?:source|\.)\s+(\S+)")
+_SHELL_VAR = re.compile(r"\$\{(\w+)(?::?-[^}]*)?\}|\$(\w+)")
+SOURCED_MAX = 32      # files followed from one shell file: a loop of sources ends, as a huge tree
+
+
+def _shell_places() -> dict[str, str]:
+    home = os.path.expanduser("~")
+    return {"HOME": home, "ZDOTDIR": os.environ.get("ZDOTDIR") or home,
+            "XDG_CONFIG_HOME": os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")}
+
+
+def _sourced(text: str) -> list[str]:
+    """The real paths of the files ``text``'s `source` and `.` lines name, as above."""
+    places = _shell_places()
+    roots = [os.path.realpath(v) for v in places.values()]
+    out: list[str] = []
+    for line in text.splitlines():
+        line = _SHELL_COMMENT.sub("", line.strip())
+        for m in _SHELL_SOURCE.finditer(line):
+            word = m[1].rstrip(";").strip("\"'")
+            word = _SHELL_VAR.sub(lambda v: places.get(v[1] or v[2], "\0"), word)
+            if "\0" in word or "$" in word or "`" in word:
+                continue
+            if word == "~" or word.startswith("~/"):
+                word = places["HOME"] + word[1:]
+            elif not os.path.isabs(word):
+                word = os.path.join(places["HOME"], word)
+            for f in (sorted(glob.glob(word))[:SOURCED_MAX] if glob.has_magic(word) else [word]):
+                r = os.path.realpath(f)
+                if os.path.isfile(r) and any(r.startswith(root + os.sep) for root in roots) \
+                        and r not in out:
+                    out.append(r)
+    return out
+
+
+def shell_sourced(path) -> list[str]:
+    """The files the shell file at ``path`` sources, and those they source, real paths (at most
+    SOURCED_MAX): an API lane hides each that holds a credential (context._api_hidden_tools)."""
+    out: list[str] = []
+    todo = [os.path.realpath(str(path))]
+    seen = set(todo)
+    while todo and len(seen) <= SOURCED_MAX:
+        try:
+            with open(todo.pop(0), "rb") as f:
+                text = f.read(CREDENTIAL_MAX).decode("utf-8", "replace")
+        except OSError:
+            continue
+        for r in _sourced(text):
+            if r not in seen:
+                seen.add(r)
+                out.append(r)
+                todo.append(r)
+    return out
 
 
 def _json_holds(node, secret: bool) -> bool:
