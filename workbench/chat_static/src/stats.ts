@@ -8,7 +8,6 @@
   const BUSY_KEEP = 60        // busy % samples kept per GPU for its sparkline: two minutes at 2 s
   const STATS_SHOWN = 3       // model lines shown (stats.STATS_MODEL_LINES), the rest one row
   const RACK_FOLD = new Set(['idle', "can't run", 'remote']), RACK_FOLD_MIN = 2  // top.FOLD
-  const REFETCH_MS = 60000    // the history again, and at feed.until (the next local midnight)
   const TOP_RETRY_MS = [5000, 10000, 20000, 40000, 60000]  // a stream that gave nothing, again
   const SVG = 'http://www.w3.org/2000/svg'
   // the words a model or provider goes by (names()), and one row of the history (statsRows)
@@ -412,9 +411,11 @@
     if (!shown) return
     draw()
     syncTop()
-    // again every REFETCH_MS, and once the feed's day ends (its periods count from today)
-    const left = feed && typeof feed.until === 'number' ? feed.until * 1000 - Date.now() + 1000 : REFETCH_MS
-    statsTimer = setTimeout(loadStats, Math.max(1000, Math.min(REFETCH_MS, left)))
+    // again once the feed's day ends (its periods count from today); a change to what it reads is
+    // the stream's `changed`, which shows the view again (app.ts's liveView): it read every 60 s,
+    // and a task accepted waited for that (the owner, 2026-12-04: "nobody should ever have to
+    // manually hit refresh")
+    if (feed && typeof feed.until === 'number') statsTimer = setTimeout(loadStats, Math.max(1000, feed.until * 1000 - Date.now() + 1000))
   }
 
   // The live stream runs only while the view is shown (and so the page visible: the shell hides

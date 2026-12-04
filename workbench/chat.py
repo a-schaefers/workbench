@@ -42,7 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-from . import savings, store, story, webpush
+from . import live, savings, store, story, webpush
 from .watch import Watcher
 
 PORT = 8090  # the default (#1616, 2026-11-27: 1337 looked unprofessional, and 8080 is llama.cpp's,
@@ -4397,12 +4397,14 @@ def _answers(pid) -> bool:
 
 class Hub:
     """One watcher for every open stream: it wakes them the moment a chat file changes, a task's
-    status or spec does (TASK_NEWS), or the listening session's process ends (a pidfd), so
-    nothing polls."""
+    status or spec does (TASK_NEWS), a file a view shows does (live.sources: `revs` counts each
+    view's changes, which the streams say as `event: changed`), or the listening session's process
+    ends (a pidfd), so nothing polls."""
 
     def __init__(self):
         self.cond = threading.Condition()
         self.version = 0
+        self.revs = {v: 0 for v in live.VIEWS}  # each view's changes seen, under cond (live.py, 2026-12-04)
         self.open: list = []  # the open streams' handlers, oldest first
         # the directory it started with: resolved again on each restart, a hub outliving its
         # server (a test's) made the next WB_HOME's chat/ before that test's setUp did (#134)
@@ -4441,16 +4443,48 @@ class Hub:
         task's directory made or gone."""
         return any(p.name in TASK_NEWS or p.parent == self.tasks for p in changed)
 
+    def _seen(self, changed: list, table: dict) -> bool:
+        """Count the views ``changed`` is news for (live.topics) in `revs`; whether any of it is
+        news, a view's or the chat's state's (live.STATE: the theme, the runs strip, the spend)."""
+        hit = live.topics(changed, table)
+        if any(Path(p).parent == self.flows for p in changed):
+            _COMMANDS["at"] = -1e9  # a flow added or changed: the composer's commands read again now
+        moved = [v for v in live.VIEWS if v in hit]
+        if moved:
+            with self.cond:
+                for v in moved:
+                    self.revs[v] += 1
+        return bool(hit)
+
     def _watch(self) -> None:
         w = Watcher(self.dir)
         # a closed task's directory is left out, as wb events leaves it: a thousand of them were
         # a thousand watches for nothing (the 2026-11-16 audit)
         closed = tuple(t.name for t in store.all_tasks() if t.status.get("phase") in store.CLOSED)
         tw = Watcher(self.tasks, recursive=True, skip=TASK_SKIP + closed)
+        # what the views show (live.sources), chat/ aside (w's); a directory not made yet is
+        # watched once it is (looked for at each wake: its parent's change, or the idle bump),
+        # and the runs as the tasks are, each run's directory and not below it
+        from . import runs
+        table, self.flows = live.sources(), runs.flows_dir()
+        want = [d for d in table if d != self.dir]
+        cw = Watcher(*want)
+        rw = Watcher(live.runs_dir(), recursive=True, skip=TASK_SKIP)
+        missing = [d for d in want if not d.is_dir()]
         pid, pidfd = None, None
         last, said_gone = time.monotonic(), None
         try:
             while not self.closed.is_set():
+                # made since: watched now, and news at once (what was written before the watch)
+                fresh = [d for d in missing if d.is_dir()]
+                for d in fresh:
+                    cw.add(d)
+                    missing.remove(d)
+                if not rw.dirs and not rw.polled and live.runs_dir().is_dir():
+                    rw.add(live.runs_dir())
+                    fresh.append(live.runs_dir())
+                if fresh and self._seen(fresh, table):
+                    self.bump()
                 st = store.read_json(self.dir / "listener.json", None) or {}
                 if st.get("pid") != pid:
                     if pidfd is not None:
@@ -4460,37 +4494,43 @@ class Hub:
                         pidfd = os.pidfd_open(int(pid)) if pid else None
                     except (OSError, ValueError, AttributeError):
                         pidfd = None
-                if not w.native or w.polled or tw.polled:  # no inotify, or a directory fell back to looking
-                    # a wake only for a change, the listener's process ending (`kill 0`, no `ps`)
-                    # or IDLE_BUMP_S, as the native select's timeout: every open stream rebuilt
-                    # its whole snapshot each second, a `ps` fork each on macOS, with nothing new
-                    # (#841)
+                if not all(x.native and not x.polled for x in (w, tw, cw, rw)):
+                    # no inotify (or not for one of them: the instances ran out), or a directory
+                    # fell back to looking: a wake only for a change,
+                    # the listener's process ending (`kill 0`, no `ps`) or IDLE_BUMP_S, as the
+                    # native select's timeout: every open stream rebuilt its whole snapshot each
+                    # second, a `ps` fork each on macOS, with nothing new (#841)
                     changed, news, gone = w.wait(1), self._news(tw.wait(0)), False
+                    shown = self._seen(changed + cw.wait(0) + rw.wait(0), table)
                     if pid and pid != said_gone and not _answers(pid):
                         gone, said_gone = True, pid
-                    if not changed and not news and not gone and time.monotonic() - last < IDLE_BUMP_S:
+                    if not changed and not news and not shown and not gone and time.monotonic() - last < IDLE_BUMP_S:
                         continue
                 else:
                     # the idle bump counted from the last wake: a task's steps (no news) wake the
                     # select often, and a timeout restarted at each would never come
                     wait = max(0.0, IDLE_BUMP_S - (time.monotonic() - last))
-                    ready, _, _ = select.select([w.fd, tw.fd] + ([pidfd] if pidfd is not None else []), [], [], wait)
-                    w.read()
+                    ready, _, _ = select.select([w.fd, tw.fd, cw.fd, rw.fd] + ([pidfd] if pidfd is not None else []),
+                                                [], [], wait)
+                    chat_changed = w.read()
                     tasks = tw.read()
+                    other = cw.read() + rw.read()
                     gone = pidfd is not None and pidfd in ready
                     if gone:  # the listener is gone
                         os.close(pidfd)
                         pidfd = None
                     time.sleep(0.02)  # gather a burst of writes into one wake
-                    w.read()
+                    chat_changed += w.read()
                     tasks += tw.read()
-                    if ready and w.fd not in ready and not gone and not self._news(tasks):
-                        continue  # a task's step, its events or its worktree: nothing the page shows
+                    other += cw.read() + rw.read()
+                    shown = self._seen(chat_changed + other, table)
+                    if ready and w.fd not in ready and not gone and not shown and not self._news(tasks):
+                        continue  # a task's step, its events or its worktree, a file no view shows
                 last = time.monotonic()
                 self.bump()
         finally:
-            w.close()
-            tw.close()
+            for x in (w, tw, cw, rw):
+                x.close()
             if pidfd is not None:
                 os.close(pidfd)
 
@@ -6358,13 +6398,17 @@ class Handler(BaseHTTPRequestHandler):
             # once more bytes come: a state past 8 KB on a reconnect waited for the next ping, 15 s,
             # and the push's wake showed nothing (the #1284 review, 2026-11-24). Sent with the
             # event, the byte comes in its read and is held with it, so it goes on its own
-            seen, had, sent, nudge = -1, None, time.monotonic(), False
+            # `changed` (live.py; the owner, 2026-12-04: "nobody should ever have to manually hit
+            # refresh"): the views whose files moved since the last event (Hub.revs), for the page
+            # to read the one on screen again; never on the first event, the whole state, after
+            # which the page reads them all, nor to an agent, which has no views
+            seen, had, sent, nudge, revs = -1, None, time.monotonic(), False, None
             while True:
                 with hub.cond:
                     due = sent + (NUDGE_AFTER if nudge else PING_EVERY)
                     woke = hub.cond.wait_for(lambda: hub.version != seen,
                                              timeout=max(0.0, due - time.monotonic()))
-                    seen = hub.version
+                    seen, now_revs = hub.version, dict(hub.revs)
                 # revoked: it ends, and its reconnect is 401. A closed hub (Hub.close) ends it before
                 # another snapshot: woken by the close, a test's stream made one in the next test's
                 # WB_HOME, its push key cached there (nightly run 45577067512, 2026-11-25)
@@ -6379,6 +6423,10 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         delta = patch(had, snap)
                         event = delta and f"event: patch\ndata: {json.dumps(delta)}\n\n"
+                    moved = [v for v in live.VIEWS if revs is not None and now_revs[v] != revs[v]]
+                    revs = now_revs
+                    if moved and not self.agent:
+                        event = (event or "") + f"event: changed\ndata: {json.dumps({'topics': moved})}\n\n"
                     if event:
                         self.wfile.write(event.encode())
                         self.wfile.flush()

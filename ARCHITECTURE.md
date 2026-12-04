@@ -69,7 +69,8 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   started by a detached driver of its own that wakes the session's driver only at checkpoints and
   the end.
 - **The web chat** (`chat.py`, `chat_static/`, `webpush.py`): the same session from a phone, and
-  other agents' way in (the chat API, its MCP server, A2A: *The web chat*);
+  other agents' way in (the chat API, its MCP server, A2A: *The web chat*); `live.py`, the files
+  each of its views shows, so an open page hears the moment one changes (`GET /api/stream`'s `changed`);
   `settings.py`, the admin table its Settings are drawn from (*The admin table (settings.py)*).
   Its scripts are TypeScript (`chat_static/src/`), built by `scripts/web.py` into the committed
   plain scripts the page loads (*The page's TypeScript*); users need no Node or compiler.
@@ -8687,7 +8688,10 @@ client; the server needs no browser.
   file, the skill's README and this section, and the tokens in the README's words (program tokens, and
   user tokens: "speaks as you"): make one (a name, Program or Speaks as you), shown once with Copy, listed with made, last used and what it sent lately
   (`chat.tokens_view`: its rows in the thread's recent part, a delegate's by `via`), revoked in one
-  click. Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
+  click. Read at each show and at the stream's `changed` (a token made or used, a message, who
+  listens: `liveView`); a read that brings what is drawn draws nothing, one asked for while one is
+  out goes after it (`again`), and a redraw keeps each card's open sections and a half-typed token
+  name (the owner, 2026-12-04). Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
   with `agent_may` and `owner_only` per route (`chat.route_table`, its line from `ROUTE_SAYS`,
   which a test holds to `ROUTES`, with no issue numbers), and the MCP server's own `TOOLS`, `TIER` and `TOOL_ROUTES`
   (`chat.mcp_tools`, the script loaded by its path; each tool's line the page's own, `chat.TOOL_SAYS`,
@@ -9119,9 +9123,11 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   filtered, not_run}}, spent_usd, budget_usd, budget_min, gpu_min}]`
   for each run not closed; the page's runs strip over the tasks', `.runs`, two lines at most: `Run: night
   (audit) · running · find 1/3 · $0.25 of $2.00`, each stage's items done of all, `RUNS_SHOWN` 2 named and
-  `+N more`; a tap opens Settings at the `workflows` group; none for an agent's token), commands
+  `+N more`; a tap opens Settings at the `workflows` group; none for an agent's token; the stream sends it
+  when a run's `run.json` or `status.json` is written, `runs/` being one of the hub's `live.sources`:
+  it waited for a chat file's wake, up to 60 s, until 2026-12-04), commands
   (`chat.flow_commands`, #1463 P5: `runs.flow_rows`' rows with a `command`, `[{command, flow, description,
-  hint}]`, the hint as `mod/hooks/flows.ts`' `flowHint`, read at most every `COMMANDS_S` 30 s; the composer's
+  hint}]`, the hint as `mod/hooks/flows.ts`' `flowHint`, read at most every `COMMANDS_S` 30 s, and at once after a flow is written (the hub drops the cache); the composer's
   `.cmds` lists those its `/` and first letters match, a tap fills `/<command> `; the message goes as typed and
   SKILL.md has the driver run it as that command), now}`. `build`
   (`chat.build`, a crc32 of the served page files' names, mtimes, sizes: `chat_static/`'s files with a
@@ -9172,11 +9178,32 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   can't stick; #755), each event followed `NUDGE_AFTER` (50 ms) later by a blank line of its own
   (WebKit hands a streamed body over only to the first 8 KB of a read until more bytes come: a state
   past 8 KB waited 15 s for the ping, the #1284 review), `: ping` after 15 s idle. `MAX_STREAMS` 16: the oldest gives way (`evicted`),
-  the new one waits 5 s (503), since phones drop streams silently. Linux: `TCP_USER_TIMEOUT`
+  the new one waits 5 s (503), since phones drop streams silently. `event: changed`, `{topics}` (the
+  owner, 2026-12-04: "whenever claude/orchestrator does do something in the dashboard for a user, in any
+  section, on any of the tab pages, it is automatic reactive, nobody should ever have to manually hit
+  refresh, for any reason, whatsoever"): the views (`live.VIEWS`: `settings`, `studio`, `stats`, `connect`)
+  whose files moved since this stream's last event (`Hub.revs`, each view's count), after that wake's
+  patch; never with the first event (the whole state, after which the page reads them all) nor to an
+  agent's token. Linux: `TCP_USER_TIMEOUT`
   `UNACKED_MS` 45 s. One `Hub` thread watches `chat/`, `tasks/` and each open task's directory
   (`TASK_SKIP`: nothing below one, no closed task's, as `wb events`) and a pidfd on the listener, and
   wakes every stream for a chat file, a task's `TASK_NEWS` (`status.json`, `task.json`, a task's
-  directory made or gone: `Hub._news`; never `events.jsonl`, #1559) or the listener's end; without
+  directory made or gone: `Hub._news`; never `events.jsonl`, #1559) or the listener's end. It also
+  watches `live.sources()` (no deeper than each directory): the user's config directories, whole
+  (routes.json, chat.json, chat-agents.json, commands.json, the engines', `$WB_SAVINGS`,
+  `$WB_MODELS`, AGENTS.md, and a file added there later; the push key beside the token the state's
+  alone), the studio folder, the flows, role cards and skill library, OpenCode's config file alone
+  in its directory, `$WB_HOME`'s files a view reads by name (`live.HOME_FILES`: results.jsonl,
+  spend-api.jsonl, hosted.json, settings-changes.jsonl, notes.md, the Settings rows' own files...;
+  never gpu.json or notify.jsonl, written all day), `$WB_HOME/studio/`, `bench/`,
+  `drivers/` (an OpenCode driver's heartbeat, the state's: its model), and `runs/` as `tasks/` (each
+  run's directory, nothing below: the runs strip); a flow written drops `flow_commands`' `COMMANDS_S`
+  cache, so the composer's commands come with that wake; `live.topics` maps each
+  changed path to its views (an atomic write's temporary name or a lock to none; a watched directory
+  itself, gone or its queue overflowed, to all it could say), `live.STATE` to the state alone (the
+  theme, the runs strip, the week's spend), and `Hub._seen` counts them in `revs` and wakes the
+  streams for any. A directory made after the hub started (the studio's at the first `wb studio learn`,
+  `runs/` at the first run) is watched from the next wake and counted as changed then. Without
   inotify it wakes them only for those, the listener's pid failing `kill 0`, or `IDLE_BUMP_S` 60 s
   (#841), counted from the last wake. A `_watch` failure restarts a second later. It keeps its `chat/`
   and `tasks/` (`Hub.dir`, `Hub.tasks`, made at its start, never by its thread) and stops at `close()` (#134), which ends every stream before another snapshot: one
@@ -9337,8 +9364,17 @@ sent as JSON, and a JSON or string body gets `Content-Type: application/json`), 
 json()}`, #1391), `view(name, {mount(root),
 show(), hide()})` (`stats` gets `#stats-body`, `studio` `#studio-body`, `connect` `#connect-body`, `settings` `#settings-rows`; mounted once, at once,
 shown and hidden on each switch and on `visibilitychange`, and the view shown is shown again,
-`reshowView`, when the network comes back (`online`) or the stream does after a failure, #1412; a
-second registration is ignored),
+`reshowView`, when the network comes back (`online`), #1412; a
+second registration is ignored), and **read again live** (`liveView`, the owner, 2026-12-04): the stream's
+`changed` naming the view on screen calls its `show()` again, as a tab switch does (a view not shown
+reads at its next show anyway), and so does every whole `state` after the page's first (`dials`: a
+reconnect, after a failure, a hidden page's pause or a dead line; what changed meanwhile sent no
+event) and the first after failures (a view opened before the line was up, #1412). Never under the user's hands: while an `input`, `select` or `textarea` in the view has the
+focus and a key, a click or an input came in the last `LIVE_IDLE_MS` 8 s, the read waits for the
+focus to leave or that quiet (a redraw closed an open list and moved the caret); a burst is one read,
+`LIVE_SETTLE_MS` 250 ms after its first event and `LIVE_GAP_MS` 1.5 s at least after the last; and
+Settings or Studio skip it when the state's `settings` mark moved with it (each read at the mark
+already). No view polls for its data,
 `toast(text)` (`#toast`, a live region shown with `.on` and hidden by its look, faded and moved down, never
 `display: none`, which some screen readers miss; up `max(3.5 s, 60 ms a character)`, `TOAST_MS`, `TOAST_CHAR_MS`:
 a 236-character refusal went in 3.5 s, #1563; held while hovered or focused: the web app's review, 2026-11-26;
@@ -9459,8 +9495,9 @@ never uses (`web.PLURALS`, CLDR's); a string not translated yet or no longer sai
 **The Stats view** (#1285; `stats.ts`, `stats.css`; it took over the pane's Stats tab, *Seeing
 what the agent does*). `WB.view('stats', …)`: `mount` puts two sections in `#stats-body`, Now
 (`.st-now-box`) and the history (`.st-hist-box`), drawn apart so a tick redraws Now alone. `show`
-fetches `GET /api/stats` (`{feed, routes, models}`, the feed `wb stats --json`'s), again every
-`REFETCH_MS` 60 s and once `feed.until` (the next local midnight) passes; a failure says `Couldn't
+fetches `GET /api/stats` (`{feed, routes, models}`, the feed `wb stats --json`'s), again at the
+stream's `changed` (a task accepted, an API step's spend: `liveView`; it read every 60 s, `REFETCH_MS`,
+until 2026-12-04) and once `feed.until` (the next local midnight) passes; a failure says `Couldn't
 read the history: <why>`, or `Not updated: …` over the last feed, each with a Try again
 button (`.st-retry`), and is read again once the line is back (`reshowView`, #1412). With
 `feed.settings.live` on it opens `GET /api/top` (a `fetch` with the bearer header, read as SSE like
@@ -10991,8 +11028,9 @@ alone, and a generic renderer: a new setting touches only Python.
   window's `focus` while shown (beside the terminal it stays shown, #1392), runs `GET
   /api/settings` (`{rows, ts}`, #1280) into `#settings-rows`, above the device cards. A failed read
   keeps the last rows, or says `Settings couldn't load: <why>` with none yet, and a Try again button
-  (`.set-retry`); the view shown is read again once the line is back (`reshowView`, *The views'
-  API*), so one opened before it was, as a phone waking, no longer waits for a tab switch (#1412). A read that left
+  (`.set-retry`); the view shown is read again once the line is back (`reshowView`, a reconnect's
+  `liveView`, *The views' API*) and at the stream's `changed` (a `wb route`, a file written by hand,
+  no logged change needed), so one opened before it was, as a phone waking, no longer waits for a tab switch (#1412). A read that left
   before a write ended is dropped (`reads`, `wrote`), since the write's own rows are newer.
 - **Who changed what** (#1355): a row with `changed` says `Changed by <who> · <when>`
   (`.set-changed`; who from its `by`: the web app, Claude, OpenCode, the terminal, an agent), and a
@@ -11138,9 +11176,10 @@ under spend, a mirrored choice under Normal Custom from it and that choice).
 
 The fourth tab (the UX panel's spec, 2026-12-02; *The studio* has what each truth is and who owns it):
 the `studio` rows (*The admin table*, the studio rows), drawn by `studio.ts` and `studio.css` on
-`window.WB` alone. `show` reads `GET /api/settings?group=studio`, again every `POLL_MS` 30 s while shown (a
-look or a note changes no setting, so moves no rev), on the window's `focus`, and when the state's
-`settings` stamp moves; a failed read keeps the last rows, or says `Studio couldn't load: <why>` with
+`window.WB` alone. `show` reads `GET /api/settings?group=studio`, again at the stream's `changed`
+(`liveView`: a look, `wb notes add`, How you work written; it polled every 30 s until 2026-12-04, as a
+note changes no setting and moves no rev), on the window's `focus`, and when the state's
+`settings` stamp moves; `POLL_MS` 30 s now only ticks the cards' ages (`refreshAges`, no read); a failed read keeps the last rows, or says `Studio couldn't load: <why>` with
 Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), each dispatching
 `wb-settings-wrote` on `document` (true while it waits) so Settings doesn't toast it as another's change.
 
@@ -13731,7 +13770,7 @@ Every waiter and its bounded wake (a timeout to re-check what the kernel can't s
 | `wb watch` | the task directory | 1.5 s on a terminal while the task is live, 30 s otherwise; the session exported again only on a change or every 30 s while live (#555) |
 | the runner's steer bell | the task directory (`steer.jsonl`) and `ask/` | 5 s, while OpenCode runs |
 | `ask_reviewer` | `ask/` | 30 s (`STEP_SECS`), until the ask timeout |
-| the chat `Hub` | `chat/` and the listener's pidfd (without inotify: `kill 0` each second) | 60 s |
+| the chat `Hub` | `chat/`, `tasks/`, what the views show (`live.sources`, `runs/`) and the listener's pidfd (without inotify: `kill 0` each second) | 60 s |
 | `wb stop` / `takeover` | `wait_exit(pid, 15)` | |
 | `wb top` | `select` on its nvidia-smi stream and, on a terminal, the keys | each tick (`--every`), when it also checks its parent |
 
@@ -15565,8 +15604,8 @@ green ones), and its job's timeout 90 minutes (`tests/test_workflows.py` holds b
 `Git LFS` step installs git-lfs. Credential-hiding tests skip when the home is in a temp root (`home_outside_the_lane`);
 a profile without a git identity gets a scratch one. Credential-read enforcement needs Landlock (Seatbelt's real test,
 `test_seatbelt_holds_the_lane_on_a_real_mac`, runs on the macOS job, #1194), the Snap launcher test
-Linux; the killed-runner test checks kernel cleanup on Linux, cleanup after reaping on both. `chat.yml` runs the browser test (`PLAYWRIGHT_VERSION`) when
-`chat.py`, `webpush.py`, `chat_static/`, a module whose output the page draws (`settings.py`, `runs.py`, `stats.py`,
+Linux; the killed-runner test checks kernel cleanup on Linux, cleanup after reaping on both. `chat.yml` runs the browser tests (`e2e_chat.mts`, then `e2e_live.mts`; `PLAYWRIGHT_VERSION`) when
+`chat.py`, `webpush.py`, `live.py`, `chat_static/`, a module whose output the page draws (`settings.py`, `runs.py`, `stats.py`,
 `top.py`, `savings.py`, `story.py`, `mod/types/wire.d.ts`: #1528), the tests (`tests/e2e_*`, `tests/tsconfig.json`), `scripts/web.py`,
 `scripts/install-tsc.sh` or itself change, after type-checking the tests against `@types/node` (`NODE_TYPES_VERSION`,
 installed beside Playwright: `web.py tests`); not required. A newer push cancels a branch's run,
@@ -15640,6 +15679,12 @@ thread's two rows and refused unanswered at `ASK_WAIT`, `interrupt` and failed.j
 user's Allow once and a question's answers the only allows, a row without the server's mark `waiting` until the user's own, with answers off
 a deny at once, another thread's card and a call outside one refused; an answer past `closes` `too_late` before anything settles the card, and one in time never overruled at the close; MCP progress on a long wait), `Unattended` (a repo's flow only tightens it, a user's flow sets it), `ServiceAsks` (a service ask a card, the answer back over `opencode api` under rules that ask; unanswered a reject, under `fail` the turn ends; an ask a service restart dropped `gone`; answers off keeps the deny-first rules, and a session still under ask rules has its ask refused at once), `ServicePoll` (`_ServiceAsks.poll` against the OpenCode plugin's cards, replies stubbed: one ask's deadline settles its own plugin card and never a younger ask's; wb cards an ask only once the plugin had its chance, one card an ask; a long ask's cut card still its own, by its start, #1813); `fake_opencode.py` answers `api POST|DELETE /api/session/<s>/(permission|form)/<id>[/reply]`, logging `replies.jsonl`);
 `test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, a dropped claim a Claude Code one stands after (#1696), `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
+`test_chat_live.py` (live.py: `Topics`, each file a `wb` command writes mapped to the views that show it and what
+changes all day, a temporary name or a lock to none; `Polled`, without inotify (macOS) a note counted by the
+hub's look and nothing for Connect; `Stream`, a real `wb chat serve`: `wb notes add` and `wb route
+cap` said as `event: changed` with their views, a results.jsonl row as Stats alone, a directory made after the
+server started (`wb studio learn`'s `studio/`) watched and news, a reconnect's first event the whole state with
+what changed while it was down and only later changes after it, an agent's stream told none);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
 round-tripping a `coding` change and its settings-changes.jsonl row, probe turned on without `probe` carrying `help`,
 415 without the JSON type, /api/stats' feed, an agent token 403 on the four and on every path and method outside
@@ -16045,7 +16090,14 @@ has `wb-tour-seen` set by an init script: a first load shows it, Next, Back, the
 focused Skip, the ring on each slide's element and the card beside it at the run's size, under reduced motion,
 Done and Esc keeping it gone after a reload, a refused key's prompt never covered (the tour once a pasted key is
 taken), This device's checkbox and Show the tour now; the check where storage throws ends it with Esc first).
-The five are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
+`e2e_live.mts` (live.py; the owner, 2026-12-04: "nobody should ever have to manually hit refresh"), a run of its
+own beside it in chat.yml (a free port, a temp home as `e2e_chat.mts`'s, the user's own terminal: no driver's
+marks; `ENGINES`, Chromium at 1280×800 and WebKit as an iPhone 13): with each view open, `wb settings set`, `wb
+route cap` and routes.json written by hand show in Settings, `wb notes add` and `wb studio page` in Studio, a
+task accepted in Stats' history and Spend, a token made (`chat.agent_add`) in Connect with a half-typed name and
+an opened section kept, a run in the runs strip and `wb settings set theme` worn, and a note made while the server
+was down once the page is back on the line; each never reloaded (`window.sameLoad`).
+The six are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
 their types stripped; `tests/tsconfig.json` checks them strict, against `@types/node`, lib dom (the code
 `page.evaluate` runs) and `tests/e2e_page.d.ts` (what a check leaves on the page's `window` and `document`,
 and the page's own `types.d.ts`); Playwright stays `any`, loaded from `$PLAYWRIGHT` at run time. `e2e_stats.mts` (#1285): a fixture
@@ -16407,7 +16459,12 @@ doc needs its own `!/` line).
   re-read. **The studio rows** (`settings.studio_rows`, and `asking_rows` with `ASKING_KEYS`: their keys, kinds and fields) → wire.d.ts's `SettingRow`,
   `StudioFound`, `StudioNote`, `studio.ts`, `cli.settings_lines`' studio kinds, docs/chat-api.md and chat-api.yaml;
   **a view** (`app.ts`'s `VIEWS`, `ROOTS`, `VIEW_TITLES`) → index.html's tab, section and script, `e2e_chat.mts`'s
-  tab and route checks, and the tour's slide that points at its tab (`tour.ts`'s `SLIDES`, a `tour.*` key). **`CHOOSE_TAG`'s
+  tab and route checks, the tour's slide that points at its tab (`tour.ts`'s `SLIDES`, a `tour.*` key), and
+  `live.VIEWS` (the stream's `changed` topics are the views' names). **A file a view reads** (an endpoint
+  behind a view, `/api/settings`, `/api/stats`, `/api/connect`, or the state, reading a new file or one
+  elsewhere) → `live.sources` (its directory, or its name in `HOME_FILES`/`CHAT_FILES`) and
+  `test_chat_live.Topics`: else the open page never hears of it. **The stream's `changed`** (`chat.Handler._stream`)
+  → app.ts's `connect` parser and `liveView`, docs/chat-api.md and chat-api.yaml, `e2e_live.mts`. **`CHOOSE_TAG`'s
   tags** → the skill's `--choose` lines and the view's source marks. **`sees_images`** → `cli.LOOK`,
   `runner.GENERATOR_LOOK` and the skill's "look only when you see images" (creative.md, images.md,
   audio.md, video.md, SKILL.md's generator review): each says to open a picture only when it is true. **The weekly prompt's Studio

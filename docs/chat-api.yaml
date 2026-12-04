@@ -74,8 +74,9 @@ paths:
       summary: Server-sent events, the whole state first, then what changed.
       description: >-
         `event: state` with the whole state on connect (a reconnect is a resync), then `event: patch`
-        with what changed (`messages` as `{put, drop}`, every other field whole), and a
-        `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
+        with what changed (`messages` as `{put, drop}`, every other field whole), `event: changed`
+        with `{topics}`, the web app's views whose data changed (`settings`, `studio`, `stats`,
+        `connect`; never to an agent's token), and a `: ping` comment after 15 s of silence. At most 16 are open; a 17th makes the oldest give
         way (an agent's is 503 at once). Send the bearer header: use fetch, not EventSource.
       responses:
         "200":

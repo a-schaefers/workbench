@@ -1063,10 +1063,16 @@ A **message** (`messages`, `replies`, `message`):
   and `now`. Merge rows by `id`.
 - A blank line (an empty event: nothing to read) 50 ms after each event, on its own, so a browser
   that holds a body's last bytes until more come (WebKit, past 8 KB) hands the event over.
+- `event: changed`, `data: {"topics": ["settings", "stats", ...]}`: the web app's views whose data
+  changed since (`settings`, `studio`, `stats`, `connect`: a `wb route`, a note, a task accepted, a
+  token made), after that moment's patch. Read that view's endpoint again (`/api/settings`,
+  `/api/settings?group=studio`, `/api/stats`, `/api/connect`). Never on the first event, which a
+  client follows by reading what it shows, and never to an agent's token. A client may ignore it.
 - `: ping` (a comment) after 15 s with nothing to send.
 
 A patch comes when the thread, the listener or the driver's state changes, and when an open task's
-status does (its phase, or the step it is on: each `tasks` row's `updated_at`), within a moment.
+status does (its phase, or the step it is on: each `tasks` row's `updated_at`), within a moment;
+also when a file the state reads does (the theme, a run's progress, the week's spend).
 
 ## Versions
 

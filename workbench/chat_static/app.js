@@ -10,7 +10,9 @@
      retried until the server has it; the server ignores an id it already holds.
    - Always reconnecting. A fetch-streamed event stream (it carries the key as a header, which
      EventSource can't), a heartbeat watchdog, jittered backoff, a pause while hidden and an
-     instant resync on return or when the network comes back. */
+     instant resync on return or when the network comes back.
+   - Never a reload. The stream's `changed` names the views whose files moved (live.py); the one
+     on screen reads its data again (liveView), and a reconnect reads it again too. */
 (() => {
     'use strict';
     const K = { token: 'wb-chat-token', proof: 'wb-chat-proof', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint', grant: 'wb-chat-grant' };
@@ -1922,6 +1924,7 @@
     }
     // ---- the connection ----
     let online = navigator.onLine, conn = null, failures = 0, retryTimer = 0, lastRx = 0, hiddenTimer = 0;
+    let dials = 0; // the stream's whole states taken: each after the first is a reconnect
     let build = ''; // the page's files when this page loaded (the server's `build`)
     const HELD = t("This browser's storage is full, so your message stays in the box until it's sent: keep this page open.");
     function banner(text, bad) {
@@ -2150,12 +2153,23 @@
                             event === 'state' ? apply(JSON.parse(data)) : applyPatch(JSON.parse(data));
                         }
                         catch { }
+                        // a reconnect's whole state, or the first after failures: what changed while the line
+                        // was down said nothing, and a view opened before the line was up couldn't load (#1412),
+                        // so the view on screen reads again (the first state's view read at its show)
+                        const back = failures > 0;
                         if (failures) {
                             failures = 0;
                             banner('');
-                            reshowView();
                         }
+                        if (event === 'state' && (dials++ || back))
+                            liveView(VIEWS);
                         flush();
+                    }
+                    else if (event === 'changed' && data) {
+                        try {
+                            liveView(JSON.parse(data).topics);
+                        }
+                        catch { }
                     }
                 }
             }
@@ -3700,11 +3714,66 @@
         v.shown = false;
         call(v, 'hide');
     } };
-    // The view shown read again once the line is back (the network, or the stream after a failure):
+    // The view shown read again once the line is back (the network; the stream after a failure: liveView):
     // Settings or Stats opened before it was, as a phone waking does, said it couldn't load until a
     // tab switch (#1412, 2026-11-25)
     function reshowView() { const v = mods.get(curView); if (v && v.shown)
         call(v, 'show'); }
+    // ---- live views: the owner, 2026-12-04: "whenever claude/orchestrator does do something in the
+    // dashboard for a user, in any section, on any of the tab pages, it is automatic reactive, nobody
+    // should ever have to manually hit refresh, for any reason, whatsoever." The stream's `changed`
+    // {topics} names the views whose files moved (chat.py's Hub, live.py); the one on screen reads
+    // its data again through its show(), as a tab switch does, and a view not shown reads at its
+    // next show anyway. Never under the user's hands: while a box, list or text area in the view
+    // has the focus and they typed or clicked in the last LIVE_IDLE_MS, the read waits for the focus
+    // to leave or that quiet (a redraw closed an open list and moved the caret). A burst of changes
+    // is one read: LIVE_SETTLE_MS after the first, LIVE_GAP_MS at least between two. Settings and
+    // Studio already read at the state's `settings` mark (settings.ts, studio.ts): a change that
+    // came with it is not read twice
+    const LIVE_SETTLE_MS = 250, LIVE_GAP_MS = 1500, LIVE_IDLE_MS = 8000;
+    let liveDue = false, liveTimer = 0, liveAt = 0, liveSince = 0, handledAt = 0, markAt = 0;
+    let markTs;
+    for (const ev of ['keydown', 'pointerdown', 'input'])
+        addEventListener(ev, () => { handledAt = Date.now(); }, { capture: true, passive: true });
+    document.addEventListener('focusout', () => { if (liveDue)
+        setTimeout(liveRun, 0); });
+    handlers.state.add((s) => {
+        const ts = s.settings ? s.settings.ts : null;
+        if (markTs !== undefined && ts !== markTs)
+            markAt = Date.now();
+        markTs = ts;
+    });
+    function liveView(topics) {
+        if (!Array.isArray(topics) || !curView || !topics.includes(curView))
+            return;
+        if (!liveDue) {
+            liveDue = true;
+            liveSince = Date.now();
+        }
+        clearTimeout(liveTimer);
+        liveTimer = setTimeout(liveRun, LIVE_SETTLE_MS);
+    }
+    function liveRun() {
+        clearTimeout(liveTimer);
+        liveTimer = 0;
+        const v = mods.get(curView);
+        if (!liveDue || !v || !v.shown) {
+            liveDue = false;
+            return;
+        }
+        const a = document.activeElement, root = curView ? document.getElementById(ROOTS[curView]) : null;
+        const busy = !!(a && root && root.contains(a) && a.matches('input, select, textarea')) && Date.now() - handledAt < LIVE_IDLE_MS;
+        const wait = busy ? LIVE_IDLE_MS - (Date.now() - handledAt) : LIVE_GAP_MS - (Date.now() - liveAt);
+        if (wait > 0) {
+            liveTimer = setTimeout(liveRun, wait);
+            return;
+        }
+        liveDue = false;
+        if ((curView === 'settings' || curView === 'studio') && markAt >= liveSince - 50)
+            return; // read at the mark
+        liveAt = Date.now();
+        call(v, 'show');
+    }
     function drawShown() {
         if (curView === 'settings')
             drawSettings();
@@ -3766,6 +3835,7 @@
         }
         if (was)
             modHide(was);
+        liveDue = false; // the view shown next reads at its show
         if (name !== 'chat')
             showTaskSheet(false); // the task sheet is the chat's (#1201)
         curView = name;
