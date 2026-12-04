@@ -15923,7 +15923,7 @@ doc needs its own `!/` line).
   `scripts/ship.sh` arms it as the owner; when `owner-merge.yml` arms it, the nightly is main's only run.
 - **`scripts/ship.sh`**, the one road to main, run only when the user has said to ship (it publishes the branch and opens a pull request as them): from a branch or worktree (a detached HEAD ships as `agent/<worktree>`),
   pushes, opens or finds the pull request, arms auto-merge with `--match-head-commit`, waits or names the failing check;
-  refuses main, acts only on this repository's pull request at the commit it pushed. `--title`, `--body-file`,
+  refuses main, acts only on this repository's pull request at the commit it pushed (read again every 5 s for up to a minute, since GitHub moves an open pull request's head a few seconds after the push: #1822 and #1824 were refused at their old head, 2026-12-04). `--title`, `--body-file`,
   `--squash`, `--no-wait`, `--draft`. A red check leaves auto-merge armed: fix, commit, rerun. It polls every 10 s for
   up to an hour (360 polls; 20 s until 2026-11-25, when `scripts/suite.sh` was to bring the check to about four minutes: all six shards locally, four CPUs each, 157 to 222 s); ten failed `gh pr
   view`s in a row, 20 s apart, end the wait (exit 2), still armed (2026-11-22). Its wait is the check's: a pull
