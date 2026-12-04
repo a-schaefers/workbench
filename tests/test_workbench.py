@@ -55247,12 +55247,12 @@ class NeverNaggier(Base):
         line = cli.media_pick("image", "the task")
         self.assertEqual(line, "then deliver your best by those checks and say which; the others stay in the task")
         self.assertEqual(runner.generator_pick("audio"), runner.GENERATOR_PICK)
-        self.assertEqual(cli._media_n("image", "api.example"), cli.CANDIDATES["image"])  # no limit: as local
+        self.assertEqual(cli._media_n("image", "api.example"), cli.ONLINE_N)  # each may be billed: one, silently
         self.assertEqual(cli._media_n("image", ""), cli.CANDIDATES["image"])
         ask_first("media-picks", "spend")
         self.assertEqual(cli.media_pick("audio", "x"), "then ask the user to listen to the ones you'd keep")
         self.assertEqual(runner.generator_pick("video"), runner.GENERATOR_ASK["video"])
-        self.assertEqual(cli._media_n("image", "api.example"), cli.ONLINE_N)      # spend asked: one, online
+        self.assertEqual(cli._media_n("image", "api.example"), cli.ONLINE_N)      # spend asked: still one
         self.assertEqual(cli._media_n("image", ""), cli.CANDIDATES["image"])       # local is free
 
     def test_a_setting_turned_on_that_needs_setting_up_is_set_up_and_said_unless_installs_is_asked(self):

@@ -6530,8 +6530,8 @@ shipped with a model (ComfyUI's custom nodes do).
   (`.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.localdomain`, `.ts.net`), not a box the
   tasks use (`media.boxes`) nor this GPU (`media.shares_gpu`); `"online": false` says the user's own
   server at a public address is theirs. An online engine (all three kinds, and a generator role's
-  task): makes `cli.ONLINE_N` (1) candidate where Asking first asks about `spend` or a paid limit is set
-  (`cli._media_n`; else `CANDIDATES[kind]`, as a local engine) unless `--n` or `--candidates` says; is refused,
+  task): makes `cli.ONLINE_N` (1) candidate, each perhaps billed (`cli._media_n`; a local engine
+  `CANDIDATES[kind]`) unless `--n` or `--candidates` says; only its "ask the user before more" follows `spend`; is refused,
   exit 3, before it runs where a `local_only` mark covers the current directory or a reference
   (`cli._kept_here`, `privacy.local_only_place`) or, for a task, its repo (`privacy.local_only`):
   `image engine <name> is online (<host>): the brief and references would leave this machine, and
@@ -7096,7 +7096,7 @@ ladder (`story.py` `studio.precedence`).
   `; if the user says not to ask about this again: wb studio ask <topic> never --said "<their words>"` (none
   for an agent). **Free moves made**: a role's task that can't run on API runs on its GPU side
   (*The role picks the model*), never while Agents is API (`routes.gpu_side_ok`: the user's switch off the GPU); a priced API start with no cap takes the usual one (*Spend*). **Media**:
-  `cli._media_n` (one candidate from an online engine only where `spend` is asked or a paid limit is set),
+  `cli._media_n` (one candidate from an online engine, a silent spend limit; "ask the user before more" only where `spend` is asked),
   `cli.media_pick` and `runner.generator_pick` (the driver delivers its best by the checks and says which, the
   rest kept; asked to pick, listen or watch only where `media-picks` is asked). **Setting up**:
   `settings.setup_line` (`SETUP_DO`, set up and said; `SETUP_ASK` where `installs` is asked), in the probe

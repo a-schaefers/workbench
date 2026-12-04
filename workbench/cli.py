@@ -8053,19 +8053,15 @@ def image_server_lines() -> list[str]:
     return out
 
 
-# an online engine's candidates when Asking first asks about `spend` (Careful, or the user's line) or
-# they set a paid limit: each may be billed. Otherwise as many as a local engine's, or the number
-# asked for (#1720, the nagcheck: one candidate and "ask the user before more" on every online run)
+# an online engine's candidates unless asked for more: each may be billed (the owner, 2026-12-02). A
+# silent spend limit, as #1720 lets stay: only "ask the user before more" follows Asking first's `spend`
 ONLINE_N = 1
 
 
 def _media_n(kind: str, host: str) -> int:
     """How many candidates wb image|audio|video and a generator role make unless told (--n,
-    --candidates): CANDIDATES[kind], or ONLINE_N for an online engine when spend is asked about or
-    a paid limit is set."""
-    if host and (studio.asks("spend")[0] or studio.limit() is not None):
-        return ONLINE_N
-    return CANDIDATES[kind]
+    --candidates): ONLINE_N for an online engine (each may be billed), else CANDIDATES[kind]."""
+    return ONLINE_N if host else CANDIDATES[kind]
 
 
 def media_pick(kind: str, where) -> str:
