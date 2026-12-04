@@ -288,12 +288,17 @@ def verdict(ask: Ask, got: str) -> dict | None:
     """What ``got`` (chat.ask_wait's word for ``ask``'s card) decides: None while it still waits
     before its deadline; `{behavior: allow}` for the user's Allow once, with `answers` for a
     question's ({question: labels}); else a deny (at the deadline unanswered, `interrupt` under
-    `fail`). Never an allow but the user's signed answer."""
+    `fail`). Never an allow but the user's signed answer, and never None past the deadline: decide()
+    asks again at once while it is None, so past the deadline None spun it at full CPU (#1806)."""
     if got == "waiting":
-        if ask.left() <= 0 and ask.expire():  # else an answer came just before the close: taken
+        if ask.left() > 0:
+            return None
+        if ask.expire():
             text = ask.unanswered()
             return {"behavior": "deny", "message": text, **({"interrupt": True} if ask.mode == "fail" else {})}
-        return None
+        # an answer came before the close (ask_expire saw it on the card): taken now, as it stands,
+        # never waited for again; the user's answer reaches the turn, a late one was told TOO_LATE
+        got = (chat.ask_signed(ask.card) or {}).get("reply") or "settled"
     if got == "once":
         close(ask.card, "web", "once")
         ask.ended("web", "once")

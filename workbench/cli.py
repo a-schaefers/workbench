@@ -9907,7 +9907,7 @@ def chat_ask(a) -> None:
     asking conversation's session posts a card and prints its id (`off` while the web's answers are
     off: nothing written); the mod's, a permission, names its Claude Code (`--pid`) and session
     (`--session`); `--wait=<id>` waits up to chat.ASK_WAIT_S for the web's answer (the mod's hook:
-    once, reject, settled, off or waiting, chat.ask_wait); `--answer-of=<id>` looks once (the
+    once, reject, answer (a headless question's, #1806), settled, off or waiting, chat.ask_wait); `--answer-of=<id>` looks once (the
     OpenCode plugin's, #1776: the signed answer as JSON, `none` or `settled`, chat.ask_answered);
     `--done <id> --ended web|terminal|cancelled|refused [--reply once|reject|answer]` settles one. `wb chat ask list`:
     the cards not settled, one JSON line each. Never an agent's. `--headless`: the mod's hook in a

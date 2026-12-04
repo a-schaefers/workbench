@@ -164,15 +164,26 @@ class Asks(FakeDrivers):
         self.assertEqual((card["driver"], card["questions"][0]["options"][0]["label"], card["how"]),
                          ("claude", "Blue", "web"))
 
-    def test_an_answer_the_server_never_signed_is_refused_and_a_reject_is_the_users_no(self):
+    def test_an_answer_the_server_never_signed_is_no_answer_and_the_users_own_after_it_decides(self):
+        # #1806: a row without the server's mark is no answer anywhere (#1776): the wait goes on, and
+        # the user's own answer after it is the one the turn gets, never hidden by the row before it
         t = self.thread()
 
-        def forged(c):  # a model's shell appending to asks.jsonl by hand: no sig
-            store.append_jsonl(chat.asks_path(), {"kind": "answer", "id": c["id"], "reply": "once", "by": "web",
+        def forged(c, reply="once", answers=None):  # a model's shell appending to asks.jsonl by hand: no sig
+            store.append_jsonl(chat.asks_path(), {"kind": "answer", "id": c["id"], "reply": reply, "by": "web",
+                                                  **({"answers": answers} if answers else {}),
                                                   "sig": "0" * 64, "ts": store.now()})
-        _, got = self.turn(t, BASH, wait=30, answer=forged)
-        self.assertEqual(got["behavior"], "deny")
-        self.assertIn("didn't sign", got["message"])
+
+        def forged_then_users(c):
+            forged(c, "answer", [["Red"]])
+            time.sleep(0.3)                                                       # the turn still waits
+            chat.ask_answer({"id": c["id"], "answers": [["Blue"]]})
+        _, got = self.turn(t, QUESTION, wait=30, answer=forged_then_users)
+        self.assertEqual((got["behavior"], got["updatedInput"]["answers"]), ("allow", {"Which colour?": "Blue"}))
+        self.log.unlink()
+        _, got = self.turn(t, BASH, wait=1.5, answer=forged)
+        self.assertEqual(got["behavior"], "deny")                               # never an allow: nobody answered
+        self.assertIn("Nobody answered this on the web app", got["message"])
         self.log.unlink()
         _, got = self.turn(t, BASH, wait=30, answer=lambda c: chat.ask_answer({"id": c["id"], "reply": "reject"}))
         self.assertEqual(got["behavior"], "deny")
@@ -303,9 +314,59 @@ class Asks(FakeDrivers):
         card = self.live(t, "--tool=Bash", "--text=rm x", "--pid", str(os.getpid()))
         store.append_jsonl(chat.asks_path(), {"kind": "answer", "id": card, "reply": "once", "by": "web",
                                               "sig": "0" * 64, "ts": store.now()})  # a model's shell, by hand
+        with mock.patch.object(chat, "ASK_WAIT_S", 0.2):
+            self.assertEqual(self.live(t, f"--wait={card}"), "waiting")          # no answer: still the user's (#1806)
+        self.assertEqual(chat.ask_answer({"id": card, "reply": "reject"})[0], 200)
         got = self.wait_live(t, card)
         self.assertEqual(got["behavior"], "deny")
-        self.assertIn("didn't sign", got["message"])
+        self.assertIn("The user rejected this", got["message"])
+
+    def test_a_question_answered_on_the_page_reaches_the_turn_at_once_and_its_wait_ends(self):
+        # #1806 (2026-12-04): #1776's ask_wait returned only once or reject, so a question the user
+        # answered on the page was `waiting` until the deadline, and past it decide() spun at full CPU
+        # (about 300 looks a second) until the 12 h turn cap, the answer never delivered
+        t = self.thread()
+        card = chat.ask_open("question", "AskUserQuestion", "", t["session"], os.getpid(),
+                             permit.questions_of(QUESTION["input"]), t["thread"], "claude", headless=True,
+                             closes=store.now() + 60)
+        self.assertEqual(chat.ask_answer({"id": card["id"], "answers": [["Blue"]]})[0], 200)
+        began = time.monotonic()
+        self.assertEqual(chat.ask_wait(card["id"], 30), "answer")              # at once, not after its 30 s
+        self.assertLess(time.monotonic() - began, 5)
+        got = permit.hook_step(card["id"], t, 30)
+        self.assertEqual(got, {"behavior": "allow", "answers": {"Which colour?": "Blue"}})
+        self.assertEqual(chat.ask_card(card["id"])["settled"]["how"], "web")   # the page no longer says answering
+
+    def test_past_its_deadline_an_ask_ends_at_once_with_the_answer_it_holds_never_spinning(self):
+        # #1806: past the deadline verdict returned None while an answer stood on the card that the
+        # wait didn't report, and decide() asked again at once, forever; now the deadline decides
+        t = self.thread()
+        d = Path(self.tmp.name) / "permit"
+        d.mkdir()
+        looks = []
+
+        def stale_wait(card, timeout):  # a wait that never reports the answer, as #1776's didn't
+            looks.append(timeout)
+            if len(looks) == 1:
+                self.assertEqual(chat.ask_answer({"id": card, "answers": [["Blue"]]})[0], 200)
+            time.sleep(timeout)
+            return "waiting"
+        out = []
+        with mock.patch.object(chat, "ask_wait", stale_wait):
+            run = threading.Thread(target=lambda: out.append(permit.decide(QUESTION, d, "refuse", 0.5, t["thread"])),
+                                   daemon=True)
+            run.start()
+            run.join(15)
+        self.assertFalse(run.is_alive(), "decide never ended past its deadline")
+        self.assertLess(len(looks), 50)                                          # waits, never a spin
+        self.assertEqual(out[0]["updatedInput"]["answers"], {"Which colour?": "Blue"})
+        self.assertEqual(permit.asked_since(d, 0)[-1]["how"], "web")
+        live = permit.hook_open(t, "AskUserQuestion", "", json.dumps(QUESTION["input"]["questions"]), os.getpid())
+        self.assertEqual(chat.ask_answer({"id": live, "answers": [["Red"]]})[0], 200)
+        with mock.patch.object(chat, "ask_wait", lambda card, timeout: "waiting"), \
+                mock.patch.object(store, "now", lambda: time.time() + permit.ASK_WAIT + 1):
+            self.assertEqual(permit.hook_step(live, t, 0),                        # the tmux hook's step too
+                             {"behavior": "allow", "answers": {"Which colour?": "Red"}})
 
     def test_a_live_tmux_ask_with_answers_off_is_refused_at_once_and_only_its_own_threads_card_waits(self):
         t = self.thread()

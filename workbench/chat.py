@@ -2402,10 +2402,6 @@ def _signed_text(reply: str, answers=None) -> str:
     return reply if answers is None else f"{reply}\n{json.dumps(answers, separators=(',', ':'))}"
 
 
-def _sig_ok(ask_id: str, row: dict) -> bool:
-    return _signed({**row, "id": ask_id}, token())  # one check for both (#1710, #1776)
-
-
 def ask_card(ask_id: str) -> dict | None:
     """Card ``ask_id`` as its rows fold (_asks: the `open` row, with `answer` and `settled` once
     there), else None."""
@@ -2414,18 +2410,20 @@ def ask_card(ask_id: str) -> dict | None:
 
 def ask_signed(ask_id: str) -> dict | None:
     """The web's answer to card ``ask_id`` when the server signed it: `{reply, answers?}`; None for
-    none, or one without its mark."""
-    row = next((r for r in store.read_jsonl_tail(asks_path(), ASK_TAIL) if isinstance(r, dict)
-                and r.get("id") == ask_id and r.get("kind") == "answer"), None)
-    return {k: row[k] for k in ("reply", "answers") if k in row} if row and _sig_ok(ask_id, row) else None
+    none, or one without its mark. The card's as its rows fold (_asks: the first signed answer), so
+    a row a model's shell appended first is no answer and never hides the user's (#1806), and every
+    reader takes the same one as ask_wait."""
+    a = (ask_card(ask_id) or {}).get("answer")
+    return {k: a[k] for k in ("reply", "answers") if k in a} if a else None
 
 
 def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
     """The mod's hook, waiting on its card (`wb chat ask --wait=<id>`, #1712): the web's answer,
-    `once` or `reject`, while the card isn't settled; `settled` once it is (or gone: its Claude Code
-    ended); `off` with web answers off; `waiting` after ``timeout`` seconds with none of these. An
-    answer row without the server's mark (answer_sig: not the user's) is no answer (_asks, #1776):
-    the wait goes on. Woken by the chat directory's changes. KeyError: no such card."""
+    `once` or `reject`, or `answer` for a headless turn's question (#1710: permit.verdict reads its
+    answers, ask_signed), while the card isn't settled; `settled` once it is (or gone: its Claude
+    Code ended); `off` with web answers off; `waiting` after ``timeout`` seconds with none of these.
+    An answer row without the server's mark (answer_sig: not the user's) is no answer (_asks,
+    #1776): the wait goes on. Woken by the chat directory's changes. KeyError: no such card."""
     deadline = time.monotonic() + timeout
     w = Watcher(chat_dir())  # before the first look, so an answer between the two isn't missed
     try:
@@ -2436,7 +2434,9 @@ def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
                 raise KeyError(ask_id)
             if "settled" in c or _ask_gone(c, store.now()):
                 return "settled"
-            if "answer" in c and c["answer"].get("reply") in ASK_REPLIES:
+            # `answer` too (#1806, 2026-12-04): #1776 took only ASK_REPLIES here, so a question the
+            # user answered on the page was `waiting` to its headless turn until the 12 h turn cap
+            if "answer" in c and c["answer"].get("reply") in (*ASK_REPLIES, "answer"):
                 return c["answer"]["reply"]
             if not answers_on():
                 return "off"
