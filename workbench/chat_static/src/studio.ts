@@ -2,16 +2,16 @@
 // what the driver makes pictures, sound, video and 3D with, said where the user can see it (the owner:
 // "it is described in the dashboard, no secret magic"). Its rows are the settings table's `studio`
 // group (GET /api/settings?group=studio, settings.studio_rows): How you work (the user's to edit, the
-// driver's to keep up to date as it learns them: the owner, 2026-12-02) and the paid limit go through
-// the one write path (POST /api/settings, `wb studio page --set-file`, `wb studio limit`), logged in
+// driver's to keep up to date as it learns them: the owner, 2026-12-02) goes through
+// the one write path (POST /api/settings, `wb studio page --set-file`), logged in
 // Recent changes, the driver's own writes too; What the driver can use and How it will choose are found.json as
 // `wb studio` wrote it from the driver's own shell, never probed by the server; the driver's notes are
-// its own, each with a Drop (the click is the yes); Asking first (#1720) is the level and every topic's
-// verdict, each topic's toggle writing its line in How you work (`wb studio ask`). Settings skips the
-// group and points here.
+// its own, each with a Drop (the click is the yes). Asking first and the paid limit are Settings' (the
+// owner-approved Studio vs Settings review, 2026-12-04: a choice from a set or a number is Settings', what
+// the driver finds and learns is Studio's): How you work's card points there, as its Asking lines live in
+// its Asking section. Settings skips the group and points here.
 //
-// The cards are built once and filled in place, never redrawn whole: the page's editor and the limit's
-// box keep their focus, caret and text through a background read, and a button is never swapped out
+// The cards are built once and filled in place, never redrawn whole: the page's editor keeps its focus, caret and text through a background read, and a button is never swapped out
 // between its press and its click. A card's body is drawn again only when its data changed.
 (() => {
   'use strict'
@@ -21,9 +21,7 @@
   const PREVIEW_LINES = 5        // the phone's read-only preview of How you work
   const POLL_MS = 30000          // read again while shown: a look or a note changes no setting
   const OPEN_KEY = 'wb-studio-open', DRAFT_KEY = 'wb-studio-draft'
-  const PAGE = 'studio.page', LIMIT = 'studio.limit', DROP = 'studio.drop'
-  const ASKS = 'studio.asks', LEVEL = 'studio.level'   // Asking first's card and its level (#1720)
-  const CUSTOM = 'custom'   // every topic's switch unlocked, from the level it was on (#1747)
+  const PAGE = 'studio.page', DROP = 'studio.drop'
   const GROUPS: [string, string, string][] = [['pictures', 'Pictures', 'Pictures'], ['3d', '3D', '3D'],
     ['sound', 'Sound and music', 'Sound'], ['video', 'Video', 'Video'], ['other', 'Other', 'Other']]
   const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe'])  // the lane's two: enough for cuts, not for drawing
@@ -74,7 +72,6 @@
     const d = new Date(ts * 1000), today = new Date(), y = new Date(Date.now() - 86400000)
     return d.toDateString() === today.toDateString() ? 'today' : d.toDateString() === y.toDateString() ? 'yesterday' : day(ts)
   }
-  const money = (v: number) => Number.isInteger(v) ? `$${v}` : `$${v.toFixed(2)}`
   const bytes = (t: string) => new TextEncoder().encode(t).length
   const lineCount = (t: string) => t ? t.replace(/\n$/, '').split('\n').length : 0
   const wide = () => matchMedia('(min-width: 601px)').matches
@@ -115,7 +112,7 @@
   const pageText = () => String(pageRow()?.value ?? '')
   const version = () => pageRow()?.version ?? ''
   // the driver as the page names it: the listener's, else the one the rows were written for
-  const who = () => driverWho && !driverWho.includes(' or ') ? driverWho : (row(ASKS)?.who || STORY_DRIVERS['any']!.who)
+  const who = () => driverWho && !driverWho.includes(' or ') ? driverWho : (pageRow()?.who || STORY_DRIVERS['any']!.who)
 
   // ---- the user's edits: one draft for the inline box and the phone's sheet ----
   // `base` the version the edit began from, `baseText` that version's text (the clash's "since your base")
@@ -128,13 +125,8 @@
   let saving = false
   let refusal = ''                        // a Save refused (not a clash), kept under the editor until the next
   let sheetOpen = false
-  let limitPending: { value: string | null } | null = null
-  let limitRefusal = ''
   let dropping = ''                       // the note whose Drop waits
   let notesRefusal = ''
-  let asking = ''                         // Asking first's write out: 'level', or the topic whose line is
-  let askRefusal = ''
-  let askDrop = ''                        // the level whose inline confirm is shown: what it would drop (#1747)
 
   function setDraft(text: string) {
     if (text === pageText() && (!draft || draft.base === version())) draft = null
@@ -193,14 +185,6 @@
     }
     update()
   }
-  async function setLimit(value: string | null) {
-    limitPending = { value }; limitRefusal = ''
-    fillLimit()
-    const r = await write(LIMIT, value)
-    limitPending = null
-    if (!r.ok) limitRefusal = r.body.page || `The limit wasn't changed: ${String(r.body.error || (r.status ? `the server said ${r.status}` : "the computer didn't answer")).replace(/^wb: /, '')}`
-    update()
-  }
   async function drop(note: StudioNote) {
     if (dropping) return
     dropping = note.id; notesRefusal = ''
@@ -211,25 +195,6 @@
     else notesRefusal = `That note wasn't dropped: ${String(r.body.error || (r.status ? `the server said ${r.status}` : "the computer didn't answer")).replace(/^wb: /, '')}`
     update()
   }
-
-  // Asking first (#1720): the level through its Settings row, a topic's line through the card's own row
-  // ({topic, mode, base}: refused over a page changed since it was read, as a Save is)
-  async function askWrite(what: string, key: string, value: string, done: string) {
-    if (asking) return
-    asking = what; askRefusal = ''
-    update()
-    const r = await write(key, value)
-    asking = ''
-    if (r.ok) WB.toast(done)
-    else askRefusal = r.body.page || `Not changed: ${String(r.body.error || (r.status ? `the server said ${r.status}` : "the computer didn't answer")).replace(/^wb: /, '')}`
-    update()
-  }
-  const setLevel = (v: string) => { askDrop = ''; return askWrite('level', LEVEL, v, `Asking first: ${v}.`) }
-  // a switch is its topic's line, never or always; under a level the same write makes it Custom from
-  // it (#1747: "if you … try to hit a grayed out slider then it turns on custom and unlocks the grid")
-  const setSwitch = (t: AskTopic, ask: boolean, locked: boolean) => askWrite(t.topic, ASKS,
-    JSON.stringify({ topic: t.topic, mode: ask ? 'always' : 'never', base: version() }),
-    `${locked ? 'Custom: ' : ''}${t.topic} ${ask ? 'asks' : "doesn't ask"}, in How you work.`)
 
   async function load() {
     const n = ++reads
@@ -275,8 +240,7 @@
     return { box, title, sum, body, sig: '' }
   }
   const chooseCard = card('choose'), pageCard = card('page'), foundCard = card('found'), notesCard = card('notes')
-  const askCard = card('asking')
-  const CARDS: [string, Card][] = [['choose', chooseCard], ['page', pageCard], ['asking', askCard], ['found', foundCard], ['notes', notesCard]]
+  const CARDS: [string, Card][] = [['choose', chooseCard], ['page', pageCard], ['found', foundCard], ['notes', notesCard]]
   // a card's body drawn again only when what it shows changed: a background read never swaps a button
   // out from under a press
   const fill = (c: Card, sig: string, draw: (body: DocumentFragment) => void) => {
@@ -298,7 +262,7 @@
   const refreshAges = () => { if (root) for (const e of root.querySelectorAll('.sd-aged')) agedWords.get(e)?.() }
 
   // How you work's parts: the hint, a kept draft's offer, the clash, the inline editor (wider than a
-  // phone), the phone's preview and Edit, who changed it, the Ask link, then the paid limit
+  // phone), the phone's preview and Edit, who changed it, the Ask link, then Asking first's pointer
   const hint = el('p', 'small sd-hint')
   const offerBox = el('div', 'sd-offer')
   const clashBox = el('div', 'sd-clash')
@@ -324,31 +288,15 @@
   const editBtn = button('plain sd-edit', 'Edit', () => openSheet())
   const changedLine = el('p', 'small set-changed sd-changed')
   const writeAsk = askLink('', () => ASK.write)  // named at each fill: fillPage, as the driver is
-  // the paid limit: the settings table's number row, its unit dollars a request
-  const limitBox = el('div', 'sd-limit')
-  const limitLabel = el('div', 'set-label', 'Ask before paid media over')
-  const limitLine = el('div', 'set-num')
-  const limitInput = el('input', 'set-text')
-  limitInput.type = 'text'; limitInput.inputMode = 'decimal'; limitInput.placeholder = 'off'
-  limitInput.setAttribute('aria-label', 'Ask before paid media over, in dollars a request')
-  const limitOff = button('plain set-off', 'Off', () => setLimit(null))
-  limitOff.addEventListener('mousedown', e => e.preventDefault())  // the box's blur doesn't send first
-  limitLine.append(el('span', 'set-unit', '$'), limitInput, el('span', 'set-unit', 'a request'), limitOff)
-  const limitSays = el('p', 'small set-says')
-  const limitRefused = el('p', 'small set-refused')
-  limitBox.append(limitLabel, limitLine, limitSays, limitRefused)
-  let limitWas = ''
-  const limitGo = (asked: boolean) => {
-    const v = limitInput.value.trim()
-    if (v && (asked || v !== limitWas)) setLimit(v)  // empty sends nothing: off is the Off button's
-  }
-  limitInput.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); limitGo(true) }
-    else if (e.key === 'Escape') { limitInput.value = limitWas; limitInput.blur() }
+  // Asking first lives in Settings (the owner-approved review, 2026-12-04); its lines in this page's
+  // Asking section: one line and a link that opens Settings at its card
+  const askPointer = el('p', 'small sd-dim sd-asking')
+  const askOpen = button('set-ask sd-asking-open', 'Open Asking first', () => {
+    location.hash = 'settings'
+    document.dispatchEvent(new CustomEvent('wb-settings-group', { detail: 'asking' }))
   })
-  limitInput.addEventListener('blur', () => limitGo(false))
   pageCard.body.append(hint, offerBox, clashBox, inline, confirmBox, refusedLine, preview, editBtn, changedLine, writeAsk,
-    el('hr', 'sd-rule'), limitBox)
+    el('hr', 'sd-rule'), askPointer, askOpen)
 
   ta.addEventListener('input', () => { setDraft(ta.value); grow() })
   ta.addEventListener('keydown', e => {
@@ -409,11 +357,10 @@
   // the clash, the confirm and a refusal: in the sheet while it is open, else in the card
   function fillPage() {
     const p = pageRow(), text = pageText(), ver = version(), w = who()
-    const lim = row(LIMIT)?.value
     const lines = p ? Number(p.lines) || 0 : 0
     pageCard.title.textContent = 'How you work'
-    // Off is no limit, not "asks for any paid call": spend is Asking first's (#1720's review, 2026-12-03)
-    pageCard.sum.textContent = !ver ? 'not written' : `${typeof lim === 'number' ? `asks over ${money(lim)}` : 'no paid limit'} · ${plural(lines, 'line')}`
+    pageCard.sum.textContent = !ver ? 'not written' : plural(lines, 'line')
+    askPointer.textContent = String(p?.pointer || '')
     // yours and the driver's: it adds what it learns and says each change (the owner, 2026-12-02:
     // "the workbench is automatically molded to him"; the user alone changing it was too rigid)
     hint.textContent = `In your words: what you make, the apps you like, what you'll pay for and when to ask first, and anything never to do. ${w} reads this before media work. Yours and ${w}'s: ${w} adds what it learns about how you work and tells you each change; edit anything.`
@@ -521,20 +468,6 @@
       at.append(p)
     }
   }
-  function fillLimit() {
-    const r = row(LIMIT)
-    const v = limitPending ? limitPending.value : r?.value
-    const off = v == null || v === '' || v === 'off'
-    limitWas = off ? '' : String(v)
-    if (document.activeElement !== limitInput) limitInput.value = limitWas
-    limitOff.setAttribute('aria-pressed', String(off))
-    limitOff.disabled = !!limitPending
-    limitSays.textContent = r?.says || ''
-    limitSays.hidden = !r?.says
-    limitRefused.textContent = limitRefusal
-    limitRefused.hidden = !limitRefusal
-  }
-
   // What the driver can use: rows by what each makes, the most direct first (found.json's order)
   function tags(it: StudioItem) {
     const out: { t: string; cls?: string }[] = []
@@ -689,90 +622,14 @@
     })
   }
   function fillHead() {
-    const a = row(ASKS)
+    const a = pageRow()
     intro.textContent = a?.intro || ''
     foot.textContent = a?.precedence || ''
-  }
-  // a radio group of buttons, as the clash's switch is (a class of its own: the browser test finds the
-  // clash's by .sd-seg): the arrows move between them, a click picks one
-  function radios(label: string, options: [string, string][], now: string, busy: boolean, pick: (v: string) => void) {
-    const seg = el('div', 'seg sd-ask-seg')
-    seg.setAttribute('role', 'radiogroup')
-    seg.setAttribute('aria-label', label)
-    for (const [v, text] of options) {
-      const b = button('', text, () => { if (v !== now) pick(v) })
-      b.setAttribute('role', 'radio')
-      b.setAttribute('aria-checked', String(v === now))
-      b.tabIndex = v === now ? 0 : -1
-      b.disabled = busy
-      seg.append(b)
-    }
-    seg.addEventListener('keydown', e => WB.roving(e, [...seg.querySelectorAll<HTMLElement>('[role="radio"]')]))
-    return seg
-  }
-  // Asking first (#1720, the owner, 2026-12-03; Custom, #1747, 2026-12-04): the level (Never, Normal,
-  // Careful, Custom), then each topic's switch, Ask or Don't ask, and why. Under a level the switches are
-  // drawn grayed at its verdicts, and a click on one is Custom from that level and the click, one write;
-  // under Custom each is the user's line. A level chosen over lines first says, inline, what it drops
-  const ASK_NAMES: Record<string, string> = { never: 'Never', normal: 'Normal', careful: 'Careful', custom: 'Custom' }
-  const levelName = (v: string) => ASK_NAMES[v] || v
-  function pickLevel(r: SettingRow, v: string) {
-    const drops = v === CUSTOM ? [] : (r.drops?.[v] || [])
-    if (drops.length) { askDrop = v; update() }
-    else setLevel(v)
-  }
-  function askSwitch(t: AskTopic, locked: boolean, base: string, busy: boolean) {
-    const b = button(`sd-switch${locked ? ' sd-locked' : ''}`, t.ask ? 'Ask' : "Don't ask", () => setSwitch(t, !t.ask, locked))
-    b.setAttribute('role', 'switch')
-    b.setAttribute('aria-checked', String(t.ask))
-    b.setAttribute('aria-label', `${t.topic}: ask first`)
-    if (locked) b.title = `${levelName(base)} sets this: a click switches to Custom, from ${levelName(base)}`
-    b.disabled = busy
-    return b
-  }
-  function fillAsking() {
-    const r = row(ASKS), w = who(), topics = r?.topics || [], level = String(r?.level || 'normal'), custom = !!r?.custom
-    askCard.box.hidden = !r
-    askCard.title.textContent = 'Asking first'
-    const on = topics.filter(t => t.before).map(t => t.topic)   // offers and merge aren't stops before acting
-    const said = custom ? `Custom (from ${levelName(level)})` : levelName(level)
-    askCard.sum.textContent = r ? `${said} · ${on.length ? `asks before ${on.length}` : 'asks before nothing'}` : ''
-    if (askDrop && !(r?.drops?.[askDrop] || []).length) askDrop = ''   // nothing left to drop: no confirm
-    fill(askCard, JSON.stringify([level, custom, r?.levels, r?.drops, topics, r?.unknown, asking, askRefusal, askDrop, w]), body => {
-      if (!r) return
-      body.append(el('p', 'small sd-dim', `How often ${w} stops to ask you before it acts.`))
-      const levels = (r.levels || []).map(c => [c.value, c.label.replace(/ \(default\)$/, '')] as [string, string])
-      body.append(radios('Asking first', levels, custom ? CUSTOM : level, !!asking, v => pickLevel(r, v)))
-      if (askDrop) {
-        const box = el('div', 'sd-ask-inline sd-drops')
-        box.append(el('p', 'small', `${levelName(askDrop)} sets every topic again and drops what you set: ${(r.drops?.[askDrop] || []).join(' · ')}.`),
-          button('plain', `Switch to ${levelName(askDrop)}`, () => setLevel(askDrop)),
-          button('plain', `Keep ${custom ? 'Custom' : levelName(level)}`, () => { askDrop = ''; update() }))
-        body.append(box)
-      }
-      const says = (r.levels || []).find(c => c.value === (custom ? CUSTOM : level))?.says
-      if (says) body.append(para('small set-says', custom ? `${says} You started from ${levelName(level)}.` : says))
-      const list = el('ul', `sd-topics${custom ? '' : ' sd-preset'}`)
-      for (const t of topics) {
-        const li = el('li', 'sd-topic')
-        li.dataset.topic = t.topic
-        const top = el('div', 'sd-topic-head')
-        top.append(el('span', 'sd-tname', t.about), askSwitch(t, !custom, level, !!asking))
-        li.append(top, el('p', 'small sd-dim sd-why', `${t.topic} · ${t.why}`))
-        list.append(li)
-      }
-      body.append(list)
-      if (r.unknown?.length) body.append(el('p', 'small sd-dim', `In How you work, not a topic (ignored): ${r.unknown.join(', ')}`))
-      if (askRefusal) body.append(el('p', 'small set-refused', askRefusal))
-      body.append(el('p', 'small sd-dim', custom
-        ? `Each switch you set is a line in How you work's Asking section, which beats the level; for github, coding and updates it sets that Settings row too. Choosing a level again drops them. ${w} adds one when you tell it, and says so.`
-        : `The grayed switches are ${levelName(level)}'s. Click one, or choose Custom, to set each topic yourself, starting from ${levelName(level)}.`))
-    })
   }
   // the cards' places: two columns from 1100 px (How you work and the notes on the left), else one
   // in the phone's order, the answer first
   function layout() {
-    const want = columns.matches ? [[pageCard, askCard, notesCard], [chooseCard, foundCard]] : [[chooseCard, pageCard, askCard, foundCard, notesCard]]
+    const want = columns.matches ? [[pageCard, notesCard], [chooseCard, foundCard]] : [[chooseCard, pageCard, foundCard, notesCard]]
     const holders = columns.matches ? [left, right] : [left]
     const same = holders.every((h, i) => h.childElementCount === want[i].length && want[i].every((c, j) => h.children[j] === c.box))
       && cols.childElementCount === holders.length
@@ -797,7 +654,7 @@
       for (const [k, c] of CARDS) c.box.open = isOpen(k)
     }
     layout()
-    fillHead(); fillChoose(); fillPage(); fillLimit(); fillAsking(); fillFound(); fillNotes()
+    fillHead(); fillChoose(); fillPage(); fillFound(); fillNotes()
     refreshAges()
   }
 
@@ -815,8 +672,8 @@
     const ts = s.settings ? s.settings.ts : 0
     const moved = rev !== null && ts !== rev
     rev = ts
-    // a change made anywhere (How you work or the limit moved), or another driver: the rows' own
-    // sentences (the asks, the limit's) name the driver too, so they are read again with it
+    // a change made anywhere (How you work moved), or another driver: the rows' own sentences name
+    // the driver too, so they are read again with it
     if (shown && (moved || (w !== was && rows))) load()
     else if (w !== was && rows) update()
   })

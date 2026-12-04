@@ -4360,7 +4360,7 @@ def cmd_splash(a):
 # through the same writer the web app uses (the owner, 2026-11-24: "claude is an interactive
 # assistant to the web panel, in case a user gets confused about the options"; "We trust Claude")
 SETTINGS_GROUPS = {**routes.LABELS, "shared": "Shared", "web": "Web app", "gpu": "GPU", "api": "API", "terminal": "Terminal",
-                   "experimental": "Experimental", "studio": "Studio"}
+                   "experimental": "Experimental", "studio": "Studio", "asking": "Asking first"}
 SETTINGS_SET = "wb settings set <key> <value> changes one, when the user asks for that change"
 
 
@@ -4420,7 +4420,7 @@ def settings_lines(rows: list[dict]) -> list[str]:
             out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('choose') or [])} lines"
                        + (", before the last change to How you work" if r.get("stale") else ""))
             continue
-        if kind == "asking":  # Studio's Asking first card (#1720): its topics' lines are wb studio ask's
+        if kind == "asking":  # Settings' Asking first card (#1720): its topics' lines are wb studio ask's
             out.append(f"  {r['key']}: {r['text']} (wb studio asks says why; wb studio ask <topic> "
                        "never|always|default --said \"<the user's words>\" writes a topic's line)")
             continue

@@ -6973,7 +6973,9 @@ ladder (`story.py` `studio.precedence`).
     choose` replaces it (read again under the lock before the write, so a choose written mid-look stays).
 - **How you work** (`$WB_STUDIO/how-you-work.md`) and **the paid limit** (`$WB_STUDIO/studio.json`) are the
   user's settings (How you work kept up to date by the driver too, as it learns them: *Media work*,
-  Remembering): the web app's Studio view writes them (*The Studio view (studio.ts)*), through the Settings table's rows, logged in settings-changes.jsonl through the one log writer (`settings.key_for`:
+  Remembering): the web app writes them, How you work in the Studio view (*The Studio view (studio.ts)*) and the
+  limit in Settings' Asking first card, under `spend` (the owner-approved Studio vs Settings review, 2026-12-04:
+  a number is Settings'), through the Settings table's rows, logged in settings-changes.jsonl through the one log writer (`settings.key_for`:
   `studio.page` for `wb studio page --set-file …`, `studio.limit` for `wb studio limit <value>`; `current`
   reads `studio.page_facts` and `studio.limit`), `by` whoever ran it. The page is UTF-8, at most `PAGE_MAX`
   8,000 bytes, its version `sha256(bytes)[:12]` (`studio.version_of`, `""` for no file). A write names the
@@ -6998,9 +7000,10 @@ ladder (`story.py` `studio.precedence`).
   redrew low / medium / high: a level earns its place only by changing a lot at once; missing,
   unreadable or odd is `normal`, `studio.ask_level`; an old `low` or `medium` reads as `normal` and `high`
   as `careful`, `studio.OLD_LEVELS` through `studio.level_of`, the file never rewritten just for that, and
-  `wb studio level` takes the old names, writing the new), written by `wb studio level` or Settings' *Asking first* row
-  (`studio.level`, Agents and roles: a write of it answers with every row, `settings.studio_only`, since
-  Settings draws the answer whole), logged as the other studio writes. **Custom** (#1747, the owner's
+  `wb studio level` takes the old names, writing the new), written by `wb studio level` or Settings' *Asking first* card
+  (`studio.level`, its own card after the role cards since the owner-approved Studio vs Settings review of
+  2026-12-04, its rows group `asking`: a write of any of them answers with every row, `settings.studio_only`
+  false for `settings.ASKING_KEYS`, since Settings draws the answer whole), logged as the other studio writes. **Custom** (#1747, the owner's
   redesign of 2026-12-04: "if you choose custom it unlocks all sliders from wherever they were") is the
   fourth choice (`studio.CUSTOM`, `studio.CHOICES`): every topic's switch the user's, starting from the
   level it was chosen on. It is stored as `ask_level` staying that level (the base) plus studio.json's
@@ -7018,7 +7021,9 @@ ladder (`story.py` `studio.precedence`).
   which the card's inline confirm lists first. `studio.set_ask_level(v)` writes the level alone (under
   Custom, its base). A `never` or `always` line under a level (the card's grayed switch, the driver's
   "don't ask me about X") makes it Custom from that level in the same write (`set_ask`'s fourth value,
-  `became`); a `default` never does. Hard rules stay outside Custom as outside every level. The overrides are the only parsed
+  `became`); a `default` never does. A grayed mirrored row's choice in the card (Posting to GitHub,
+  Orchestrator coding, Keep tools up to date) is two writes, `studio.level custom` and then the row's
+  choice, chained by the page (settings.ts `send`'s `then`, the second lit at once). Hard rules stay outside Custom as outside every level. The overrides are the only parsed
   part of How you work: in its `## Asking` section (`## Asking first` too; to the next heading of any
   level), `- never ask: <topic>` or `- always ask: <topic>`, an optional parenthesised note
   (`studio.ASK_LINE`, `studio.parse_ask_line`: `-` or `*`, any case, one topic a line, a later line for a
@@ -9330,8 +9335,8 @@ still helps with one when the user asks (the owner, 2026-11-24). Every row the p
 entry in `workbench/settings.py`, under the pane's old key and making its old `wb` call, so a new
 setting touches only Python. The chat server draws from it (#1280); nothing in it serves HTTP.
 
-- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `web`, `terminal`, `experimental`: display order (`web`, the web app's own look, titled Web app, #1719); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`).
-- `studio_rows(driver=None)`: the `studio` group alone, read in-process from its small files, never a child and never cached (`GET /api/settings?group=studio` is this; *The Studio view*); `annotate(rows)` puts each key's `changed` on them, as `rows()` does.
+- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `asking`, Asking first, its own card after the role cards (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns), `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `web`, `terminal`, `experimental`: display order (`web`, the web app's own look, titled Web app, #1719); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`).
+- `studio_rows(driver=None)`: the `studio` group alone, read in-process from its small files, never a child and never cached (`GET /api/settings?group=studio` is this; *The Studio view*); `asking_rows(driver=None)`, Asking first's three studio rows (`ASKING_KEYS`: `studio.level`, `studio.asks`, `studio.limit`), read the same way, which `rows()` adds to the table; `annotate(rows)` puts each key's `changed` on them, as `rows()` does.
 - `rows(fresh=False) -> list[dict]`: every row, kept `ROWS_CACHE_S` 10 s (`fresh` reads again);
   `reads(fresh=False)`, the same cache's `{routes, models}` (`wb route --json`, `wb models --json`,
   or None); `drop()` forgets it.
@@ -9457,28 +9462,37 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   saying where the conversation goes; its own pin, an API one, and the roles' API models lead `In use`: the pin had
   sunk into its provider's group, and `wb settings` printed no `*` line for it, #1617's review), the pin added when
   not listed; without it an info row, `Claude Code
-  (fixed)` (`settings.DRIVER_CLAUDE`); `coding` → `wb coding
-  only|ask|decide`; `cap` (number, usd) → `wb route cap <v>|off`, its note today's spend once a role is
+  (fixed)` (`settings.DRIVER_CLAUDE`); `cap` (number, usd) → `wb route cap <v>|off`, its note today's spend once a role is
   on API or any is spent (`_spent_today`: `API tasks stop for the day at $5 of spend: ≈$0.12 so far today.`, #1339;
   no `api-spend` row of its own since);
-  `progress` → `wb progress on|off` (On names an `--after` threshold); `tool-updates`, *Keep tools up to date*
-  (`settings._updates_stops`, each `says` naming the driver: Automatically (default), Tell me first, Off) → `wb studio
-  updates auto|ask|off`, studio.json's (*Keeping tools up to date*); `studio.level`, **Asking first** (#1720, the
-  owner's three stops and words, 2026-12-04, `settings._ask_levels` from `studio.LEVEL_SAYS`: Never, "I never stop
-  to ask; I tell you what I did."; Normal (default), "I ask only before posting to GitHub, merging, using a real
-  person's likeness, or erasing something for good."; Careful, "I also ask before anything that spends, installs,
-  changes a setting or runs long on the GPU."; `about` "How often the orchestrator stops to ask you before it
-  acts.") and Custom (#1747, "You set each topic yourself; one you haven't set follows the level you started
-  from.", the row's value `custom` whenever `studio.is_custom`, its `brief` `Asking first: Custom (from Normal)`,
-  `settings._ask_said`) → `wb studio level never|normal|careful|custom` (an old stored `low` or `medium` shown as `normal`, `high` as `careful`),
-  studio.json's `ask_level` and `ask_custom`; made by `studio_rows` (so the Studio view has it too) in group `shared`, where the
-  table's sort puts it; a write of it answers with every row (`settings.studio_only` is false for it: Settings
-  draws the answer's rows whole, and the studio group's alone emptied its table, the core's review, 2026-12-03).
+  `progress` → `wb progress on|off` (On names an `--after` threshold).
   No *web* group: its one row,
   the web app's reach, went with #1616 (the web app listens on localhost alone). No `record`, `live`,
   `every` or `price` row: #1322 took Stats recording, Live view, Live refresh and the electricity
   price from the pane's Settings (recording is always on; `wb stats set` and `wb spend --price`
   keep the rest).
+- *asking*, **Asking first**'s card (the owner-approved Studio vs Settings review, 2026-12-04: it was Studio's,
+  its level a row in *shared*, the limit in How you work's card, and Posting to GitHub, Orchestrator coding and
+  Keep tools up to date rows in *shared* beside it, the same facts twice): `coding` → `wb coding
+  only|ask|decide`; `upstream`, Posting to GitHub → `wb upstream mode auto|daily|never`, and `outbox` while a post
+  waits; `tool-updates`, *Keep tools up to date*
+  (`settings._updates_stops`, each `says` naming the driver: Automatically (default), Tell me first, Off) → `wb studio
+  updates auto|ask|off`, studio.json's (*Keeping tools up to date*); `studio.level`, **Asking first** (#1720, the
+  owner's three stops and words, 2026-12-04, `settings._ask_levels` from `studio.LEVEL_SAYS`: Never, "I never stop
+  to ask; I tell you what I did."; Normal (default), "I ask only before posting to GitHub, merging, using a real
+  person's likeness, or erasing something for good."; Careful, "I also ask before anything that spends, installs,
+  changes a setting or runs long on the GPU."; `about` "How often <Who> stops to ask you before it
+  acts.") and Custom (#1747, "You set each topic yourself; one you haven't set follows the level you started
+  from.", the row's value `custom` whenever `studio.is_custom`, its `brief` `Asking first: Custom (from Normal)`,
+  `settings._ask_said`) → `wb studio level never|normal|careful|custom` (an old stored `low` or `medium` shown as `normal`, `high` as `careful`),
+  studio.json's `ask_level` and `ask_custom`, its `about` `ASK_LEVEL_ABOUT`; then `studio.asks` and `studio.limit`
+  (*studio*, below, where they were). The three are `asking_rows`', each written as the studio's rows are and
+  answered with every row (`settings.studio_only` is false for `ASKING_KEYS`: Settings draws the answer's rows
+  whole, and the studio group's alone emptied its table, the core's review, 2026-12-03). The card (settings.ts's
+  `askingCard`) draws `studio.asks`' topics, each one's switch, or the row `ASK_MIRROR` names in its place
+  (`github` ↔ `upstream`, `coding` ↔ `coding`, `updates` ↔ `tool-updates`: one control per fact, as the
+  `MAPPED` choices already decide those topics), and the rows `ASK_UNDER` names under it (`outbox` under
+  `github`, `studio.limit` under `spend`); the row carries both maps (`mirror`, `under`).
 - *gpu*: `size-<id>` for every discovered model
   (no six-row cap) → `wb model sizes <id> [size]`; `optimize`, an action (`start`) beside its
   status line → `wb optimize start`; `media-image|speech|sfx|music|video`, each only with two or more
@@ -9498,23 +9512,25 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   panel, 2026-12-02). *shared* ends with `studio-pointer`, an info row (`STUDIO_POINTER_TEXT`, `view: "studio"`).
 - *studio*, **the studio rows** (`studio_rows`, drawn by the Studio view alone): `studio.page` (`page`: `value` the
   text, `version`, `lines`, `max` `studio.PAGE_MAX`, `ts` the file's mtime, `edited` its newest log row `{ts, by}` at
-  any age; a value is JSON `{text, base}`, `base` the version it was edited from, 0-64 hex, the text at most
+  any age, and the view's `intro`, `precedence`, `who` and `pointer`, `ASKING_POINTER`, "Asking first is in
+  Settings: its lines are kept in How you work's Asking section."; a value is JSON `{text, base}`, `base` the version it was edited from, 0-64 hex, the text at most
   `PAGE_MAX` bytes, written to a temp file `page-*.md` in `studio.state_dir()`, removed after the call →
-  `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.limit` (`number`, unit
-  `usd-request`, its `says` `Off: no limit. Whether <Who> asks before spending is Asking first's (asked at Careful).`
-  or `<Who> pays without asking up to $N a request,
-  on a service you named.`) → `wb studio limit <v>|off`, the value checked by `studio.parse_limit` (a thousands comma
-  refused, never the number rows' decimal comma: `1,000` was $1); `studio.found` (`found`: found.json as `wb studio` wrote it,
+  `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.found` (`found`: found.json as `wb studio` wrote it,
   `age`); `studio.learned` (`learned`: `notes`, newest first) and, with any, `studio.drop` (an action, a `Drop`
   choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting); `studio.choose` (`choose`: the
-  lines, `ts`, `stale` when the page changed after them); `studio.asks`, **Asking first**'s card (#1720, kind `asking`,
+  lines, `ts`, `stale` when the page changed after them). Then Asking first's two (`asking_rows`, group *asking*,
+  drawn by Settings' card, studio.* keys written as these are): `studio.limit` (`number`, unit
+  `usd-request`, its `says` `Off: no limit. Whether <Who> asks before spending is the switch above.` (the `spend`
+  topic's, drawn over it) or `<Who> pays without asking up to $N a request,
+  on a service you named.`) → `wb studio limit <v>|off`, the value checked by `studio.parse_limit` (a thousands comma
+  refused, never the number rows' decimal comma: `1,000` was $1); `studio.asks`, **Asking first**'s card (#1720, kind `asking`,
   in place of 2026-12-02's fixed "What always asks" block: `text` `Asking first: Normal. Asks before: github, …`
   (`Asking first: Custom (from Normal). …` under Custom), `level` (under Custom its base), `custom` (`studio.is_custom`,
   #1747), `drops` (`{never, normal, careful}`: `studio.preset_drops` for each, what choosing it would drop now, the
   card's inline confirm), `levels` the three stops and Custom, `topics` `[{topic, ask, why, how, before, line, about}]` from `studio.asks_all`
   (the text and the card's summary count `before`), `unknown` the Asking section's lines naming no topic, as written
-  (`studio.unknown_lines`), `version` the page's, `brief`, and the view's `intro`, `precedence`,
-  `who`); a topic's toggle is JSON `{topic, mode, base}` (`settings._ask_argv`: a known topic, `default|never|always`,
+  (`studio.unknown_lines`), `version` the page's, `brief` (`Custom (from Normal) · asks before 3`, the card's
+  folded line), `who`, and `mirror` and `under`, *asking*'s maps); a topic's toggle is JSON `{topic, mode, base}` (`settings._ask_argv`: a known topic, `default|never|always`,
   `base` 0-64 hex) → `wb studio ask <topic> <mode> --base <base>`, refused over a newer page as a Save is, logged
   `studio.ask-<topic>` (`key_for` reads it with `--said` and `--base` skipped, `current` is `studio.line_mode`,
   `label_of` `Asking first: <topic>`; its row carries the page's new `version`, and `studio.page`'s `edited`
@@ -9546,7 +9562,12 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   opencode-dark|claude-light|claude-dark` (chat.json `theme`, `chat.theme`; the page wears the choice at once, *The web app*).
   `newchat` (`NEWCHAT`, #1713), New chat: **Off (default)** or **On** → `wb chat newchat off|on` (chat.json `new_chat`,
   `chat.new_chat_on`; on, the chat's header draws New chat: *Threads*, *New chat*).
-  `decide` (`DECIDE`, #1722), Decision model: **Off (default)**, **Record only**, **Suggest** → `wb decide
+  `web-answers` (`ANSWERS`, #1708), *Answer OpenCode's prompts here*: **Off (default)** or **On** → `wb chat answers off|on`
+  (chat.json `answers`, `chat.answers_on`; *OpenCode's prompts answered from the web*), `hidden` without the OpenCode
+  plugin installed (`_opencode_path`) unless it is on.
+- *terminal*: `splash` → `wb splash on|off`. *experimental*: `probe` → `wb experiment probe on|off`;
+  the decision model's rows (in *web* until the owner-approved Studio vs Settings review, 2026-12-04: an experiment,
+  not the web app's look), `decide` (`DECIDE`, #1722), Decision model: **Off (default)**, **Record only**, **Suggest** → `wb decide
   off|record|suggest` (*The decision model*); each `says` opens with `DECIDE_SAYS`; a decide.json that can't be read is
   a `decide-why` note. Suggest reads **(recommended)** with the reasons while `decide.RECOMMENDED` holds any (as
   probe's On does); on and unable to ask, the chosen stop says `, not set up`, and the Runs on row carries the `help`
@@ -9554,12 +9575,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `decide-via` (#1722), Decision model runs on: **This GPU (a local decision model)** (offered only with
   `decide.gpu_room`), **Jev (TypeSafe, hosted)**, **Tureen (tureen decide)** (only with `tureen` on PATH), **Another
   server (URL)** → `wb decide via gpu|jev|tureen|url`; its value decide.json `via`, else read from the endpoint
-  (`decide.via`); a GPU not offered says why in each `says`. In *web* because a `studio` row is the Studio view's to
-  draw, by key.
-  `web-answers` (`ANSWERS`, #1708), *Answer OpenCode's prompts here*: **Off (default)** or **On** → `wb chat answers off|on`
-  (chat.json `answers`, `chat.answers_on`; *OpenCode's prompts answered from the web*), `hidden` without the OpenCode
-  plugin installed (`_opencode_path`) unless it is on.
-- *terminal*: `splash` → `wb splash on|off`. *experimental*: `probe` → `wb experiment probe on|off`.
+  (`decide.via`); a GPU not offered says why in each `says`.
 
 Dropped: the pane's web chat switch (the web app is always on) and Wake Claude (a plugin option, set
 with /plugin).
@@ -9732,11 +9748,11 @@ alone, and a generic renderer: a new setting touches only Python.
   order with their names: a card per role first (#1553), `significant` "Complex coding", `trivial` "Trivial
   coding", `writing` "English writing" (`routes.LABELS`' words), its `role-<role>` row on top with no label of
   its own (a row whose label is its card's name is drawn without it) and its `more` rows under a closed
-  `details.set-more` "More"; then `shared` "Agents and roles", `gpu` "GPU", `api` "API", `setup` "What your agents get",
+  `details.set-more` "More"; then `asking` "Asking first" (below), `shared` "Agents and roles", `gpu` "GPU", `api` "API", `setup` "What your agents get",
   `workflows` "Deep workflows", `terminal` "Terminal", `experimental` "Experimental"; a group the table adds later follows, under
   its key, but a group another view draws (`ELSEWHERE`: `studio`, *The Studio view*) has no card. An `info` row with a
   `view` (`studio-pointer`) has an `Open <its label>` link to that view's hash. **Folded** (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications and
-  Spend today 4,000 to 5,000 px down): `gpu`, `api`, `setup`, `workflows`, `terminal`, `experimental` and
+  Spend today 4,000 to 5,000 px down): `asking`, `gpu`, `api`, `setup`, `workflows`, `terminal`, `experimental` and
   Recent changes (`FOLD`) are `details.set-fold` cards, their `<summary>` the name and, closed, one line of
   their state (`.set-sum`: up to three of the rows' `brief`s, else a choice's `<label>: <its choice>`;
   Recent changes, how many and the newest); closed on a phone (600 px and narrower) and open wider, until
@@ -9745,11 +9761,31 @@ alone, and a generic renderer: a new setting touches only Python.
   the device cards stay open. Each card's state, and each role's More (closed at first everywhere), is this
   device's: localStorage `wb-settings-open` (`{<group>|changes|more:<role>: bool}`, read at each show, inside
   try/catch, a page without it still working; only the user's toggle is stored, never a default). The runs
-  strip's tap (app.ts, a `wb-settings-group` event) brings the `workflows` card into view, opened. A
+  strip's tap (app.ts, a `wb-settings-group` event) brings the `workflows` card into view, opened, and Studio's
+  Open Asking first the `asking` card. A
   `hidden` row isn't drawn, a `fixed` one is its `says` alone (a role's, with no API provider). A
   `note` row is a muted line in its place, and the group's other rows are drawn beside it (with the
   routes unreadable, the shared group's note sits over Orchestrator coding and the rest); a group with no
   rows has no card.
+- **Asking first** (`askingCard`, the `asking` group; #1720, Custom #1747; Studio's card until the owner-approved
+  Studio vs Settings review, 2026-12-04, which moved it here whole, its behaviour unchanged): a folded card, its
+  line the `studio.asks` row's `brief` (`Normal · asks before 3`, `Custom (from Normal) · asks before 4`). The level
+  row's `about` (`How often <who> stops to ask you before it acts.`), the level as a radio group (`.seg.set-seg`,
+  the arrows move: Never, Normal, Careful, Custom) → the `studio.level` row, the chosen level's `says` (Custom's
+  with `You started from <Level>.`); a level chosen while its `drops` are any first shows them inline
+  (`.set-drops`, `askDrop`: `<Level> sets every topic again and drops what you set: … .`, Switch to <Level> or
+  Keep, never a browser dialog). Then `ul.set-topics`, a `li.set-topic[data-topic]` per topic: its `about` and
+  one switch (`button.set-switch[role=switch]`, `aria-checked` its `ask`, `Ask` or `Don't ask`), or for a topic
+  in the row's `mirror` that Settings row drawn in its place (`.set-mirror`: Posting to GitHub, Orchestrator
+  coding, Keep tools up to date, one control per fact), `<topic> · <why>` dim, and the rows its `under` names
+  (Waiting to post under github, the paid limit under spend). Under a level the controls are the level's, grayed
+  (`.set-locked`; a switch titled that a click switches to Custom): a switch's click is the row's `{topic, mode:
+  always|never, base}`, which makes it Custom from that level and sets that topic in one write; a mirrored row's
+  choice sends `studio.level` `custom`, then the choice (`queue`'s `then`, lit at once: `pending` reads a
+  chained change too). Under Custom the same clicks are the user's (`base` the page's version); the switches are
+  off while a level or topic write waits; a toast on a change (wb's line); the unknown lines' line; a footer
+  (under a level: click one or choose Custom to set each topic yourself; under Custom: each switch is a line in
+  How you work's Asking section, kept in Studio, that beats the level, and choosing a level drops them).
 - **Each kind** (`.set-row[data-key][data-kind]`, its `label` over the control, the current value's
   `says` under it):
   - `choice`: a segmented control (`.seg.set-seg`, radios, one column per choice) up to `SEG_MAX` 4
@@ -9817,7 +9853,10 @@ alone, and a generic renderer: a new setting touches only Python.
   left the focus on the page, and the next Tab began again at the first row (#1409). A blur caused
   by the redraw itself sends nothing (`drawing`).
 
-`tests/e2e_settings.mts` checks it once per device (*The tests*).
+`tests/e2e_settings.mts` checks it once per device (*The tests*), Asking first's card among it (#1747: a grayed
+switch clicked under Normal written as its line and the card Custom from Normal, then Normal again naming the line
+inline before it drops it, Keep changing nothing; the mirrored rows drawn as their topics' controls, the limit
+under spend, a mirrored choice under Normal Custom from it and that choice).
 
 ### The Studio view (studio.ts)
 
@@ -9829,39 +9868,28 @@ look or a note changes no setting, so moves no rev), on the window's `focus`, an
 Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), each dispatching
 `wb-settings-wrote` on `document` (true while it waits) so Settings doesn't toast it as another's change.
 
-- **The page**: the `h1` "Studio", `intro`, the cards, and `precedence` under them (2026-12-02's fixed "What
-  always asks" block over the cards went with #1720: the *Asking first* card says what asks, from the user's
-  level and lines). The driver is named as the state's `driver.who`
-  names it, else (no one driver: `Claude or OpenCode`) the `studio.asks` row's `who`, else the story's `any`; the rows' own sentences (the
-  limit's `says`) come from the same fact (`settings._driver_key`), and a new `driver.who` reads them again.
+- **The page**: the `h1` "Studio", `intro` (the `studio.page` row's, story.py's `studio.intro`: "Pictures, sound,
+  video and 3D, made by <who> with the tools on this computer and the services you choose, and what <who> has
+  learned about how you work.", widened by the owner-approved Studio vs Settings review, 2026-12-04), the cards,
+  and `precedence` under them. Studio holds what the driver finds and learns; every choice from a set or a
+  number is Settings' (the same review: Asking first and the paid limit moved there, *The Settings view*). The
+  driver is named as the state's `driver.who`
+  names it, else (no one driver: `Claude or OpenCode`) the `studio.page` row's `who`, else the story's `any`; the rows' own sentences
+  come from the same fact (`settings._driver_key`), and a new `driver.who` reads them again.
 - **Cards** (`details.card.set-fold.sd-card[data-card]`, each `<summary>` its name and one line of its
   state): *How <who> will choose* (`choose`: hidden with no lines; `Written by <who> in the terminal · <age>`,
   `· before your last change to How you work` when `stale`; each line with its source dim; Ask "Change how it
-  chooses"), *How you work* (`page`, with the limit under a rule), *Asking first* (`asking`, the `studio.asks` row,
-  #1720: `How often <who> stops to ask you before it acts.`, the level as a radio group (`.seg.sd-ask-seg`, `role="radiogroup"`,
-  the arrows move: Never, Normal, Careful, Custom, #1747) → the `studio.level` row, the chosen level's `says` (Custom's
-  with `You started from <Level>.`); a level chosen while its `drops` are any first shows them inline
-  (`.sd-ask-inline.sd-drops`, `askDrop`: `<Level> sets every topic again and drops what you set: … .`, Switch to
-  <Level> or Keep, never a browser dialog); then `ul.sd-topics`, a `li.sd-topic[data-topic]` per topic: its `about`
-  and one switch (`button.sd-switch[role=switch]`, `aria-checked` its `ask`, `Ask` or `Don't ask`), `<topic> · <why>`
-  dim. Under a level the switches are the level's, grayed (`.sd-locked`, titled that a click switches to Custom):
-  a click is the row's `{topic, mode: always|never, base}`, which makes it Custom from that level and sets that
-  topic in one write; under Custom the same click is the user's line (`base` the page's version; a refusal under
-  the card, `askRefusal`; a toast on a change); the unknown lines' line; a footer (under a level: click a switch or
-  choose Custom to set each topic yourself; under Custom: each switch is a line in How you work that beats the
-  level and sets the github, coding and updates rows too, and choosing a level drops them);
-  one write at a time, `asking`, its buttons off meanwhile; summary `<Level> · asks before N` or `Custom (from <Level>) ·
-  asks before N`, N the topics whose
-  `before` is set: offers and merge are no stop before acting), the How you work card's folded line `asks over $N`
-  or `no paid limit` (Off is no limit, not "asks for any paid call": #1720's review, 2026-12-03),
+  chooses"), *How you work* (`page`; under a rule its pointer, the row's `pointer`, "Asking first is in Settings:
+  its lines are kept in How you work's Asking section.", and Open Asking first, which goes to Settings with
+  `wb-settings-group` `asking`, that card opened and brought into view; its folded line the page's lines),
   *What <who> can use* (`found`: who found it
   and when, each age refreshed in place; Look again and Ask; the counts; a legend; one `details.sd-group`
   per kind made, the first `GROUP_SHOWN` 5 rows then `and N more in <group>`, each row the name and its dim
   tags, `new` in the accent text; the other how-tos and Recipes lines; an empty state per case: not looked
   yet, nothing found, only ffmpeg), *<who>'s notes* (`learned`: the newest `NOTES_SHOWN` 5, each with its
   number, day and a Drop sent at once by its id, then `and N more`; Ask about them). From 1100 px two
-  columns (`.sd-two`, How you work, Asking first and the notes left, How it will choose and what it can use right), else
-  one in the phone's order: How it will choose, How you work, Asking first, What it can use, the notes. Open from 601 px
+  columns (`.sd-two`, How you work and the notes left, How it will choose and what it can use right), else
+  one in the phone's order: How it will choose, How you work, What it can use, the notes. Open from 601 px
   and closed on a phone until the user folds one: localStorage `wb-studio-open` (`{<card>: bool}`, the
   user's toggles alone, read inside try/catch). A card is filled again only when what it shows changed,
   so a click isn't lost to a poll.
@@ -9874,7 +9902,7 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   `wb-studio-draft` (`{text, base, baseText, ts}`), forgotten on a Save or Cancel (what was typed while a Save
   was out stays a draft over the version it saved, and the sheet stays open); a draft found at load is
   offered once (`Unsaved draft from <when>`: Keep editing, Throw it away). `Changed by <who> · <age>` from
-  the row's `edited`. The limit is a number row (`$` … `a request`, Off).
+  the row's `edited`.
 - **A clash** (409 with `clash`): the draft is kept, and the card (or the sheet) says `<who> changed How you work
   <when>, while you were editing.` over a switch (`.seg.sd-seg`): Yours (not saved), the box, and Saved now,
   the page as it is with its lines added and dropped since the draft's base marked (`lineDiff`); then *Save
@@ -9885,7 +9913,7 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   says in a line, as it keeps How you work. The card's hint says whose the page is: `Yours and <who>'s: <who>
   adds what it learns about how you work and tells you each change; edit anything.`
 
-`tests/e2e_studio.mts` checks it once per device: the layout and who keeps How you work, Asking first's card (#1747: a grayed switch clicked under Normal written as its line and the card Custom from Normal, then Normal again naming the line inline before it drops it, Keep changing nothing), a Save, typing kept while a Save is out, a clash, and Claude's own write toasted (*The tests*).
+`tests/e2e_studio.mts` checks it once per device: the layout (no Asking first card, no switch or number box; the widened opening line) and who keeps How you work, the pointer and its button opening Settings' Asking first card, a Save, typing kept while a Save is out, a clash, and Claude's own write toasted (*The tests*).
 
 ### The tour (tour.ts)
 
@@ -14010,7 +14038,10 @@ thousands comma in the limit refused (never $1), the driver named as the page na
 plugin), Asking first's row (the owner's three stops and words, and Custom, `wb studio level` from the web) and card (each topic's
 verdict, a toggle writing the topic's line through `wb studio ask`, refused over a newer page, its malformed values
 running nothing; #1747: a grayed switch's click under a level being Custom from it in one write, `custom`, `drops`
-and the row's value and brief following it, a level again dropping the line and logged from `custom`), and `kept_words`; and `ClaudeSets`,
+and the row's value and brief following it, a level again dropping the line and logged from `custom`; the owner-approved
+Studio vs Settings review, 2026-12-04: Asking first its own group after the role cards, the studio group without it,
+the mirrored rows and the limit in it, `mirror` and `under`, an Asking first write answered with every row, the page
+row's widened intro and pointer), and `kept_words`; and `ClaudeSets`,
 #1287's `wb settings`: every row listed with its choices, `wb settings set coding ask` applied and recorded `by: "claude"`,
 `role-significant api` under `CLAUDECODE` exiting 3 until the dialog's approval from its dry run, then written `by:
 "dialog"`, a row `wb route` doesn't gate dry-running to no dialog, probe's `help` printed, exit 2 for an unknown key or
@@ -14227,8 +14258,9 @@ then each view's own, `e2e_stats.mts`, `e2e_settings.mts` and `e2e_studio.mts` (
 per device; Studio's: the cards' places, a Save of How you work through the server, what is typed while a Save's
 answer is held back (the page's own `fetch` wrapped: a route sees no service worker's request) kept as a draft and
 saved next, a clash made with `wb studio page` under `CLAUDECODE` and won with Save yours over it, the
-card's hint saying Claude keeps How you work and tells each change, Asking first's card (its level and a row per topic, a
-topic's Never written into How you work's Asking section through the server and Default taking it out, #1720), Claude's own write toasted `Claude changed How you
+card's hint saying Claude keeps How you work and tells each change, no Asking first there but its pointer, whose
+button opens Settings' Asking first card (Settings' checks have the card: a grayed switch and a grayed mirrored row
+each Custom from the level, the inline confirm), Claude's own write toasted `Claude changed How you
 work (+1 −0 lines).` (`−1` when the last line had no newline) with `Changed by Claude` on the card, and Settings' pointer
 and Recent changes' `off → $N a request` for the paid limit's first set; the home's `WB_STUDIO` its own), and the
 tour's, `e2e_tour.mts` (*The tour*: in its own contexts, `untoured`, as every other context `e2e_chat.mts` opens
@@ -14553,7 +14585,8 @@ doc needs its own `!/` line).
   `ask_workbench` description, docs/chat-api.md's *Agents never carry the user's authority*, the README) and
   CONTRIBUTING.md's *Asking before a send*; **the
   levels** (`studio.LEVELS`, `CHOICES`, `CUSTOM`, `LEVEL_SAYS`, `OLD_LEVELS`) → `settings._ask_levels`, `ASK_LEVEL_LABELS` and `_ask_said`, the card's radios
-  and its `ASK_NAMES`, `wb studio level`'s
+  and its `ASK_NAMES` (settings.ts); **the topics `MAPPED` to a Settings row** → `settings.ASK_MIRROR` (the card draws that
+  row in the topic's place) and the rows' group `asking`; `wb studio level`'s
   metavar, docs/chat-api.md's `studio.level`, the mod's and the plugin's tests' verdict stubs; **the Asking section's
   grammar** (`ASK_LINE`, `parse_ask_line`, `with_ask_line`) → *Files and formats* and anything that edits How you work (the
   driver's merges keep the section, `_rules` refusing one that doesn't); **the migration** (`MAPPED`, `_THROUGH`,
@@ -14568,7 +14601,7 @@ doc needs its own `!/` line).
   (`wb studio page --set-file … --base …`, `wb studio limit`, `wb studio level`, `wb studio ask`) → `settings.key_for`, `current` and
   `_page_logged` (the log's line counts), `cli._setting_write`'s first words, and the Settings rows that
   write through them; **exit 3, the clash** → `settings.CLASH`, the web app's 409 and its `clash`, and the skill's
-  re-read. **The studio rows** (`settings.studio_rows`: their keys, kinds and fields) → wire.d.ts's `SettingRow`,
+  re-read. **The studio rows** (`settings.studio_rows`, and `asking_rows` with `ASKING_KEYS`: their keys, kinds and fields) → wire.d.ts's `SettingRow`,
   `StudioFound`, `StudioNote`, `studio.ts`, `cli.settings_lines`' studio kinds, docs/chat-api.md and chat-api.yaml;
   **a view** (`app.ts`'s `VIEWS`, `ROOTS`, `VIEW_TITLES`) → index.html's tab, section and script, `e2e_chat.mts`'s
   tab and route checks, and the tour's slide that points at its tab (`tour.ts`'s `SLIDES`, a `tour.*` key). **`CHOOSE_TAG`'s

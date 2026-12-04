@@ -1124,14 +1124,15 @@ class StudioRows(Rows):
         studio.studio_dir().mkdir(parents=True, exist_ok=True)
 
     def by(self) -> dict:
-        return {r["key"]: r for r in settings.annotate(settings.studio_rows())}
+        # Studio's rows and Asking first's (its own Settings card since the owner-approved review, 2026-12-04)
+        return {r["key"]: r for r in settings.annotate(settings.studio_rows() + settings.asking_rows())}
 
     def changes(self) -> list[dict]:
         from workbench import chat
         p = chat.changes_path()
         return [json.loads(ln) for ln in p.read_text().splitlines()] if p.exists() else []
 
-    def test_the_studio_group_has_the_page_the_limit_what_was_found_the_notes_and_asking_first(self):
+    def test_the_studio_group_has_the_page_what_was_found_and_the_notes_and_asking_first_is_settings_own_card(self):
         st = self.studio
         st.write_page("I make sprites.\nKeep my originals.\n", "")
         st.set_limit(2.0)
@@ -1156,12 +1157,22 @@ class StudioRows(Rows):
         self.assertTrue(choose["stale"])  # the page was written after the lines were
         asks = by[settings.STUDIO_ASKS]
         self.assertEqual((asks["kind"], asks["level"]), ("asking", "normal"))  # Asking first's card (#1720)
-        self.assertTrue(asks["intro"].startswith("Pictures, sound, video and 3D"))
+        # Studio's opening line says what it holds: what the driver finds and learns (the review, 2026-12-04)
+        self.assertTrue(page["intro"].startswith("Pictures, sound, video and 3D"))
+        self.assertTrue(page["intro"].endswith("has learned about how you work."))
+        self.assertEqual(page["pointer"], "Asking first is in Settings: its lines are kept in How you work's Asking section.")
         # every row of the table carries the group, after What your agents get, with Agents and roles' pointer;
-        # Asking first's level is a Settings row of its own (Agents and roles), its card Studio's
+        # Asking first is Settings' own card after the role cards (the owner-approved Studio vs Settings
+        # review, 2026-12-04): its level, its topics and the paid limit, never Studio's
         rows = settings.rows(fresh=True)
-        self.assertEqual({r["key"] for r in rows if r["group"] == "studio"}, set(by) - {settings.STUDIO_LEVEL})
-        self.assertEqual(next(r for r in rows if r["key"] == settings.STUDIO_LEVEL)["group"], "shared")
+        self.assertEqual({r["key"] for r in rows if r["group"] == "studio"},
+                         {r["key"] for r in settings.studio_rows()})
+        self.assertEqual({r["key"] for r in settings.studio_rows()} & set(settings.ASKING_KEYS), set())
+        self.assertEqual([r["key"] for r in rows if r["group"] == "asking"],
+                         ["coding", "upstream", "tool-updates", settings.STUDIO_LEVEL, settings.STUDIO_ASKS,
+                          settings.STUDIO_LIMIT])
+        groups = list(dict.fromkeys(r["group"] for r in rows))
+        self.assertEqual(groups.index("asking"), groups.index("shared") - 1)  # after the role cards
         point = next(r for r in rows if r["key"] == settings.STUDIO_POINTER)
         self.assertEqual((point["group"], point["view"], point["text"]), ("shared", "studio", "Pictures, sound and video: see Studio."))
         # `wb settings` says each in words: never the page's text
@@ -1200,8 +1211,8 @@ class StudioRows(Rows):
         self.assertEqual(list(self.studio.state_dir().glob("page-*")), [])
         status, body = chat.admin_set(settings.STUDIO_PAGE, json.dumps({"text": "Mine.\n", "base": ""}))
         self.assertEqual((status, body["clash"]["version"]), (409, ver))
-        # the studio's rows alone, with Asking first's level, which studio_rows serves under Agents and roles (#1720)
-        self.assertEqual({r["key"] for r in body["rows"] if r["group"] != "studio"}, {settings.STUDIO_LEVEL})
+        # the studio's rows alone: Asking first is Settings' card (the owner-approved review, 2026-12-04)
+        self.assertEqual({r["group"] for r in body["rows"]}, {"studio"})
         # the user's "Save yours over it": the version now as the base
         status, body = chat.admin_set(settings.STUDIO_PAGE, json.dumps({"text": "Mine.\n", "base": ver}))
         self.assertEqual(status, 200, body)
@@ -1265,7 +1276,9 @@ class StudioRows(Rows):
                                  f"{who} pays without asking up to $2 a request, on a service you named.")
                 self.assertEqual((by[settings.STUDIO_FOUND]["label"], by[settings.STUDIO_ASKS]["who"]),
                                  (f"What {who} can use", who))
-                self.assertTrue(by[settings.STUDIO_ASKS]["precedence"].endswith(f"then {who}'s notes."))
+                self.assertTrue(by[settings.STUDIO_PAGE]["precedence"].endswith(f"then {who}'s notes."))
+                self.assertEqual((by[settings.STUDIO_PAGE]["who"], by[settings.STUDIO_LEVEL]["about"]),
+                                 (who, f"How often {who} stops to ask you before it acts."))
         # no driver known (nothing listening, none in the thread): the one host installed, else
         # both named, never Claude by default (the owner, 2026-12-02: "opencode is first class"),
         # the page's too
@@ -1291,7 +1304,7 @@ class StudioRows(Rows):
         # #1720 (the owner, 2026-12-04): "Asking first", Never / Normal / Careful, Normal the default,
         # each with his words; Custom (#1747), every topic set by the user from the level it was on
         row = self.by()[settings.STUDIO_LEVEL]
-        self.assertEqual((row["label"], row["kind"], row["group"], row["value"]), ("Asking first", "choice", "shared", "normal"))
+        self.assertEqual((row["label"], row["kind"], row["group"], row["value"]), ("Asking first", "choice", "asking", "normal"))
         self.assertEqual([(c["value"], c["label"]) for c in row["choices"]],
                          [("never", "Never"), ("normal", "Normal (default)"), ("careful", "Careful"), ("custom", "Custom")])
         self.assertEqual([c["says"] for c in row["choices"]], [
@@ -1346,7 +1359,8 @@ class StudioRows(Rows):
                     json.dumps({"topic": "spend", "mode": "never", "base": "--said"})):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 settings._argv(card, bad)
-        lines = "\n".join(cli.settings_lines(settings.studio_rows()))
+        lines = "\n".join(cli.settings_lines(settings.asking_rows()))
+        self.assertIn("Asking first\n  studio.level: Asking first: custom", lines)
         self.assertIn("studio.asks: Asking first: Custom (from Normal). Asks before: delete, real-person.", lines)
 
     def test_custom_on_the_card_is_the_base_level_unlocked_and_a_level_again_names_what_it_drops(self):
@@ -1380,6 +1394,33 @@ class StudioRows(Rows):
         self.assertTrue(got["ok"], got)
         self.assertEqual((st.ask_level(), st.is_custom(), st.page()), ("normal", True, ("", "")))
         self.assertEqual(settings.key_for(["studio", "level", "custom"]), ("studio.level", "custom"))
+
+    def test_asking_first_draws_the_rows_that_mirror_a_topic_as_its_control_and_a_write_answers_with_every_row(self):
+        # the owner-approved Studio vs Settings review (2026-12-04): one control per fact. Posting to
+        # GitHub, Orchestrator coding and Keep tools up to date are their topics' controls in the card,
+        # Waiting to post under github and the paid limit under spend (a threshold for when to ask)
+        from workbench import chat
+        card = self.by()[settings.STUDIO_ASKS]
+        self.assertEqual((card["group"], card["mirror"], card["under"]),
+                         ("asking", {"github": "upstream", "coding": "coding", "updates": "tool-updates"},
+                          {"github": ["outbox"], "spend": ["studio.limit"]}))
+        self.assertEqual(set(card["mirror"]), set(self.studio.MAPPED))  # every topic a Settings row decided
+        rows = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual({rows[k]["group"] for k in card["mirror"].values()}, {"asking"})
+        self.assertEqual(rows[settings.STUDIO_LIMIT]["says"],
+                         f"Off: no limit. Whether {card['who']} asks before spending is the switch above.")
+        self.assertEqual(settings._outbox_row([{"id": "x", "kind": "issue", "repo": "a/b", "title": "t"}])["group"], "asking")
+        # Settings draws the answer whole: an Asking first write answers with every row, a Studio write with Studio's
+        for key in settings.ASKING_KEYS:
+            self.assertFalse(settings.studio_only(key), key)
+        self.assertTrue(settings.studio_only(settings.STUDIO_PAGE))
+        status, body = chat.admin_set(settings.STUDIO_LEVEL, "careful")
+        self.assertEqual(status, 200, body)
+        self.assertTrue({"asking", "studio", "shared"} <= {r["group"] for r in body["rows"]})
+        status, body = chat.admin_set(settings.STUDIO_ASKS, json.dumps({"topic": "spend", "mode": "never",
+                                                                         "base": card["version"]}))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(next(r for r in body["rows"] if r["key"] == settings.STUDIO_LEVEL)["value"], "custom")
 
     def test_a_studio_write_with_json_first_or_equals_flags_is_still_logged_as_its_row(self):
         # `wb studio --json limit 5` and `--base=` wrote unlogged (the integrated review, 2026-12-02)

@@ -1,6 +1,7 @@
 // The Studio view's checks in a real browser (the UX panel's spec, 2026-12-02). e2e_chat.mts calls
 // check(page, ctx) once per device, on a page with the key and the server up (E2eCtx, as
-// e2e_settings.mts says): the view's layout, a Save of How you work, and a Save over a page Claude
+// e2e_settings.mts says): the view's layout, its pointer to Asking first (Settings' since the
+// owner-approved review, 2026-12-04), a Save of How you work, and a Save over a page Claude
 // changed meanwhile (the clash: both texts kept, the user picks). The page is written through the
 // server's POST /api/settings, so `wb studio page` runs for real on this run's WB_STUDIO.
 import { execFileSync } from 'node:child_process'
@@ -36,9 +37,8 @@ export async function check(page: any, ctx: E2eCtx) {
     await page.keyboard.type(more)
   }
 
-  const askCard = '#studio-body .sd-card[data-card="asking"]'
-  await check(desktop ? 'Studio: How you work, Asking first and the notes left, what Claude can use right'
-                      : 'Studio on a phone: one column of folded cards, How you work and Asking first before what Claude can use', async () => {
+  await check(desktop ? 'Studio: How you work and the notes left, what Claude can use right; Asking first is a pointer to Settings'
+                      : 'Studio on a phone: one column of folded cards, How you work before what Claude can use; Asking first is a pointer to Settings', async () => {
     await page.evaluate(() => { try { localStorage.removeItem('wb-studio-draft'); localStorage.removeItem('wb-studio-open') } catch {} })
     await goTo('studio')
     await until(async () => await page.locator(pageCard).isVisible())
@@ -46,10 +46,13 @@ export async function check(page: any, ctx: E2eCtx) {
       const cards = [...document.querySelectorAll<HTMLElement>('#studio-body .sd-card')].filter(c => !c.hidden)
       return { cards: cards.map(c => c.dataset.card), lefts: cards.map(c => Math.round(c.getBoundingClientRect().left)),
         open: cards.map(c => (c as HTMLDetailsElement).open), w: innerWidth, scroll: document.documentElement.scrollWidth,
-        fixed: !!document.querySelector('#studio-body .sd-asks') }
+        fixed: !!document.querySelector('#studio-body .sd-asks'), intro: document.querySelector('#studio-body .sd-intro')?.textContent || '' }
     })
-    // #1720 (2026-12-03): the fixed "What always asks" block went; Asking first's card says what asks
-    if (got.fixed || !got.cards.includes('asking')) throw new Error('Asking first: ' + JSON.stringify(got))
+    // the owner-approved Studio vs Settings review (2026-12-04): Asking first and the paid limit are
+    // Settings' (a choice from a set, a number); Studio holds what the driver finds and learns
+    if (got.fixed || got.cards.includes('asking') || await page.locator('#studio-body input[type="number"], #studio-body [role="switch"]').count())
+      throw new Error('Asking first in Studio: ' + JSON.stringify(got))
+    if (!got.intro.endsWith('has learned about how you work.')) throw new Error('the opening line: ' + got.intro)
     // the owner, 2026-12-02: Claude keeps How you work as it learns the user, no yes asked, and says so
     const hint = await page.evaluate(() => document.querySelector('#studio-body .sd-hint')?.textContent || '')
     if (!hint.includes('adds what it learns about how you work and tells you each change') || /only you change it|unless you ask/.test(hint))
@@ -57,50 +60,22 @@ export async function check(page: any, ctx: E2eCtx) {
     if (got.scroll > got.w) throw new Error('the page scrolls sideways: ' + JSON.stringify(got))
     const at = (c: string) => got.lefts[got.cards.indexOf(c)]
     if (desktop) {
-      if (!(at('page') < at('found')) || at('page') !== at('notes') || at('asking') !== at('page')) throw new Error('the columns: ' + JSON.stringify(got))
+      if (!(at('page') < at('found')) || at('page') !== at('notes')) throw new Error('the columns: ' + JSON.stringify(got))
     } else {
-      if (new Set(got.lefts).size !== 1 || got.cards.indexOf('page') > got.cards.indexOf('found')
-          || got.cards.indexOf('asking') !== got.cards.indexOf('page') + 1) throw new Error('the column: ' + JSON.stringify(got))
+      if (new Set(got.lefts).size !== 1 || got.cards.indexOf('page') > got.cards.indexOf('found')) throw new Error('the column: ' + JSON.stringify(got))
       if (got.open.some(Boolean)) throw new Error('a card open on a phone\'s first look: ' + JSON.stringify(got))
     }
   })
 
-  await check('Asking first: a grayed switch clicked is Custom from the level and that click, and a level again says what it drops first', async () => {
-    // #1747 (the owner, 2026-12-04): under a level each topic's one switch is the level's, grayed; a
-    // click on one unlocks the grid from that level and writes the topic's line, in one write; a
-    // level chosen over lines first says inline what it drops. The devices share one page: Normal first
-    py('from workbench import studio; studio.choose_level("normal")')
-    await page.evaluate(() => dispatchEvent(new Event('focus')))  // the view reads its rows again
-    if (!(await page.locator(askCard).evaluate((d: HTMLDetailsElement) => d.open))) await page.click(`${askCard} > summary`)
-    const topic = `${askCard} .sd-topic[data-topic="gpu-time"]`
-    const sw = `${topic} [role=switch]`
-    await until(async () => (await page.locator(`${askCard} [role=radio][aria-checked=true]`).textContent()) === 'Normal')
-    if ((await page.locator(`${askCard} .sd-topic`).count()) !== 13) throw new Error('not every topic shown')
-    const state = () => page.locator(sw).evaluate((b: HTMLElement) => [b.textContent, b.getAttribute('aria-checked'), b.classList.contains('sd-locked')].join('|'))
-    await until(async () => (await state()) === "Don't ask|false|true")
-    await page.click(sw)
-    await until(async () => /^- always ask: gpu-time\b/m.test(saved()[0]))
-    await until(async () => (await state()) === 'Ask|true|false')
-    await until(async () => (await page.locator(`${askCard} [role=radio][aria-checked=true]`).textContent()) === 'Custom')
-    if (!/^Custom \(from Normal\) · /.test(await page.locator(`${askCard} > summary .set-sum`).textContent() || ''))
-      throw new Error('the summary: ' + await page.locator(`${askCard} > summary .set-sum`).textContent())
-    // back to Normal: the confirm names the line, inline (never a browser dialog), and Keep changes nothing
-    let dialog = ''
-    const onDialog = (d: any) => { dialog = d.message(); d.dismiss() }
-    page.on('dialog', onDialog)
-    await page.locator(`${askCard} [role=radio]`, { hasText: 'Normal' }).click()
-    const drops = `${askCard} .sd-drops`
-    await until(async () => await page.locator(drops).isVisible())
-    page.off('dialog', onDialog)
-    if (dialog) throw new Error('a browser dialog: ' + dialog)
-    if (!(await page.locator(drops).textContent() || '').includes('always ask: gpu-time')) throw new Error('the drops: ' + await page.locator(drops).textContent())
-    await page.locator(`${drops} button`, { hasText: 'Keep Custom' }).click()
-    await until(async () => (await page.locator(drops).count()) === 0)
-    if (!/ask: gpu-time\b/.test(saved()[0])) throw new Error('Keep dropped the line')
-    await page.locator(`${askCard} [role=radio]`, { hasText: 'Normal' }).click()
-    await page.locator(`${drops} button`, { hasText: 'Switch to Normal' }).click()
-    await until(async () => !/ask: gpu-time\b/.test(saved()[0]))
-    await until(async () => (await state()) === "Don't ask|false|true")
+  await check('How you work points at Asking first in Settings, and its button opens that card there', async () => {
+    if (!(await page.locator(pageCard).evaluate((d: HTMLDetailsElement) => d.open))) await page.click(`${pageCard} > summary`)
+    const said = await page.locator(`${pageCard} .sd-asking`).textContent()
+    if (said !== "Asking first is in Settings: its lines are kept in How you work's Asking section.") throw new Error('the pointer: ' + said)
+    await page.click(`${pageCard} .sd-asking-open`)
+    const card = '#settings-rows .set-card[data-group="asking"]'
+    await until(async () => await page.locator(card).isVisible())
+    await until(async () => await page.locator(card).evaluate((d: HTMLDetailsElement) => d.open))
+    await goTo('studio')
   })
 
   await check('a Save of How you work writes the page through wb studio page, and says so', async () => {

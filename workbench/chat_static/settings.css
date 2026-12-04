@@ -80,3 +80,33 @@
 .set-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
 .set-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 140px; }
 .set-field .set-text, .set-field .set-select { width: 100%; box-sizing: border-box; }
+
+/* Asking first's card (#1720; Custom, #1747; in Settings since the owner-approved review, 2026-12-04): the
+   level, then a row per topic, its switch or the Settings row that mirrors it, and why. Under a level
+   the controls are the level's, grayed: a click on one is Custom from it */
+.view-in .card p.set-ask-about { margin: 0 0 6px; }
+.set-drops { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; padding: 8px 10px; border-radius: 12px;
+  background: var(--accent-soft); }
+.view-in .card .set-drops p { margin: 0; color: var(--fg); }
+.set-drops .set-actions { margin-top: 0; }
+.set-topics { list-style: none; margin: 0; padding: 0; }
+.set-topic-head { display: flex; align-items: center; gap: 8px; }
+.set-tname { flex: 1; min-width: 0; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.view-in .card p.set-why { margin: 2px 0 0; color: var(--dim); overflow-wrap: anywhere; }
+.view-in .card p.set-ask-foot { margin-top: 10px; }
+.set-topic .set-row { padding: 6px 0 0; border-top: 0; }
+.set-mirror.set-locked .seg { opacity: .55; }
+.set-mirror.set-locked .seg:hover { opacity: .8; }
+.view-in .set-switch { position: relative; flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; min-width: 116px;
+  padding: 0 12px 0 6px; border: 1px solid var(--line); border-radius: 22px; background: var(--bg); color: var(--fg); font: inherit;
+  font-size: 14px; cursor: pointer; }
+.view-in .set-switch::before { content: ''; flex: none; width: 34px; height: 20px; border-radius: 10px; background: var(--line); transition: background .15s ease-out; }
+.view-in .set-switch::after { content: ''; position: absolute; left: 9px; top: 50%; width: 14px; height: 14px; margin-top: -7px; border-radius: 50%;
+  background: var(--bg); transition: transform .15s ease-out; }
+.view-in .set-switch[aria-checked="true"] { font-weight: 600; }
+.view-in .set-switch[aria-checked="true"]::before { background: var(--accent); }
+.view-in .set-switch[aria-checked="true"]::after { background: var(--accent-fg); transform: translateX(14px); }
+.view-in .set-switch.set-locked { opacity: .55; }
+.view-in .set-switch.set-locked:hover { opacity: .8; }
+.view-in .set-switch:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+.view-in .set-switch:disabled { cursor: default; }

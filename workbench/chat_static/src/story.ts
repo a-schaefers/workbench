@@ -49,8 +49,8 @@ const STORY_TEXTS: Record<string, string> = {
   "tour.terminal": "Open {orchestrator} in your project and type `/workbench`, then work as you always do: it hands the work out, reviews what comes back and tells you what landed. The status up here says whether it's listening.",
   "tour.chat": "Away from the terminal? Message {orchestrator} here. Its replies and finished work show up here too, on your phone as well.",
   "tour.stats": "What's running right now, and what was spent: API dollars, graphics card energy and {orchestrator}'s tokens.",
-  "tour.studio": "Pictures, sound, video and 3D. Here you'll find notes on how you like your work done (kept up to date by {orchestrator} as it learns you), the tools it can use, and when it asks you first.",
-  "tour.settings": "Choose which models do the work for each role (on your graphics card or by API), the daily spending cap, and the rest. What you set here is what {orchestrator} follows. Each row says what it does.",
+  "tour.studio": "Pictures, sound, video and 3D. Here you'll find notes on how you like your work done (kept up to date by {orchestrator} as it learns you) and the tools it can use.",
+  "tour.settings": "Choose which models do the work for each role (on your graphics card or by API), when {orchestrator} asks you first, the daily spending cap, and the rest. What you set here is what {orchestrator} follows. Each row says what it does.",
   "tour.done": "That's it. Everything else explains itself as you go. Show this tour again any time from Settings, under This device."
 }
 function storyFill(t: string, fields: Record<string, string>, partial = false): string {

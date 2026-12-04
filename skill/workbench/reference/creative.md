@@ -26,7 +26,7 @@ source: `(your page)`, `(your limit)`, `(found)`, `(note <id>)`, `(recipe)` or `
 **What asks first.** `wb studio`'s first line, `Asking first: <level> · asks before: <topics>`, is the
 user's own (Settings' Asking first and their lines in How you work's Asking section; `wb studio
 asks` says why for each topic): ask first about those topics and nothing else. At the default it
-reads as Studio's Asking first card shows it:
+reads as Settings' Asking first card shows it:
 
 <!-- story:skill.asks:claude-code -->
 > At Asking first's default, Normal, Claude asks you first before:

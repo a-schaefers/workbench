@@ -13,7 +13,7 @@
   // a card per role first, named as routes.LABELS names it (#1553: Couplings), its GPU|API on top and
   // the rest of the role under More; then the rows for every role, and the power groups
   const GROUPS = [['significant', 'Complex coding'], ['trivial', 'Trivial coding'], ['writing', 'English writing'],
-    ['shared', 'Agents and roles'], ['gpu', 'GPU'], ['api', 'API'],
+    ['asking', 'Asking first'], ['shared', 'Agents and roles'], ['gpu', 'GPU'], ['api', 'API'],
     ['setup', 'What your agents get'], ['workflows', 'Deep workflows'], ['web', 'Web app'], ['terminal', 'Terminal'],
     ['experimental', 'Experimental']]
   const SEG_MAX = 4                     // a segmented control up to this many choices, a <select> past it
@@ -74,7 +74,7 @@
   // one-line summary of their state, closed on a phone and open on a wider screen until the user
   // folds one; a role's More starts closed everywhere. Each one's state is this device's
   // (localStorage, a convenience: a page with none still works)
-  const FOLD = new Set(['gpu', 'api', 'setup', 'workflows', 'terminal', 'experimental', 'changes'])
+  const FOLD = new Set(['asking', 'gpu', 'api', 'setup', 'workflows', 'terminal', 'experimental', 'changes'])
   const OPEN_KEY = 'wb-settings-open'
   let openState: Record<string, boolean> = {}
   const readOpen = () => {                 // at each show: another tab of this device may have folded one
@@ -108,8 +108,15 @@
     String(text).split(/`([^`]+)`/).forEach((part, i) => p.append(i % 2 ? el('code', '', part) : part))
     return p
   }
-  // what the page shows for a key: its newest queued value over the server's (the choice lit at once)
-  const pending = (key?: string) => { for (let i = queue.length - 1; i >= 0; i--) if (queue[i].key === key) return queue[i]; return null }
+  // what the page shows for a key: its newest queued value over the server's (the choice lit at once),
+  // a change chained after another's too (Asking first's mirrored row under a level, #1747)
+  const pending = (key?: string): { key: string; value: string | null } | null => {
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (queue[i].key === key) return queue[i]
+      if (queue[i].then?.key === key) return queue[i].then!
+    }
+    return null
+  }
   const shown = (row: SettingRow) => { const p = pending(row.key); return p ? p.value : row.value }
   WB.holdTheme(() => !!pending(THEME_KEY))  // a state's theme waits while a click's does (#1719 review)
 
@@ -149,6 +156,7 @@
   }
   function okWords(before: SettingRow | undefined, after: SettingRow | undefined, value: unknown, body: any) {
     if (!before) return body.said || 'Done.'
+    if (before.kind === 'asking') return sentence(body.said || 'Done')  // a topic's line: wb's one line says it
     const parts = [before.kind === 'action' ? `${before.label}: ${body.said || 'done'}` : `${before.label}: ${valueLabel(before, value)}`]
     if (after && after.says && after.says !== before.says) parts.push(after.says)
     if (body.page) parts.push(body.page)
@@ -305,7 +313,7 @@
     if (sel) sel.focus()
     return true
   }
-  function choice(row: SettingRow, box: HTMLElement) {
+  function choice(row: SettingRow, box: HTMLElement, via?: (key: string, value: string) => void) {
     const value = shown(row), choices = Array.isArray(row.choices) ? row.choices : []
     const lit = choices.find(c => c.value === value)
     if (choices.length && choices.length <= SEG_MAX && !row.other) {
@@ -326,7 +334,7 @@
         b.setAttribute('aria-checked', String(c.value === value))
         // sent even when lit: what's shown may be stale (a change made at the terminal), and a
         // click to put it back sent nothing while the setting stayed changed (#1392, 2026-11-25)
-        b.addEventListener('click', () => { if (!needed(row, c)) { if (picking === row.key) picking = ''; send(row.key, c.value) } })
+        b.addEventListener('click', () => { if (!needed(row, c)) { if (picking === row.key) picking = ''; (via || send)(row.key, c.value) } })
         if (c.needs) b.setAttribute('aria-expanded', String(picking === row.key))
         seg.append(b)
       }
@@ -455,7 +463,8 @@
     if (detail) box.append(el('pre', 'small set-detail', detail))
   }
 
-  function drawRow(row: SettingRow, title = '') {
+  // ``via``: where a choice's click goes instead of send (Asking first's card: a mirrored row under a level, #1747)
+  function drawRow(row: SettingRow, title = '', via?: (key: string, value: string) => void) {
     const box = el('div', 'set-row')
     box.dataset.key = row.key
     box.dataset.kind = row.kind
@@ -476,7 +485,7 @@
     // a role's GPU|API with no API provider: its sentence alone (the shared group's line says how to add one)
     if (row.fixed) { if (row.says) box.append(para('small set-says', row.says)); return box }
     if (row.label && row.label !== title) box.append(el('div', 'set-label', row.label))  // a role's own row: its card's name
-    if (row.kind === 'choice') choice(row, box)
+    if (row.kind === 'choice') choice(row, box, via)
     else if (row.kind === 'number') number(row, box)
     else if (row.kind === 'action') action(row, box)
     else if (row.kind === 'form') form(row, box)
@@ -490,6 +499,110 @@
       return box
     }
     return ask(`${row.label}: ${row.says || row.text || ''}`)
+  }
+
+  // ---- Asking first (#1720; Custom, #1747): its own card after the role cards (the owner-approved Studio vs
+  // Settings review, 2026-12-04). The level (Never, Normal, Careful, Custom), then each topic: its switch,
+  // Ask or Don't ask, or for github, coding and updates the Settings row that mirrors it (its stops say
+  // more), its why, and the rows drawn under it (Waiting to post, the paid limit). Under a level the
+  // controls are the level's, grayed: a click on one is Custom from that level and that click (a
+  // switch's line in one write; a mirrored row's choice after Custom, chained). A level chosen over
+  // what the user set first says, inline, what it drops (the row's `drops`), never a browser dialog
+  const ASKS = 'studio.asks', LEVEL = 'studio.level', CUSTOM = 'custom'
+  const ASK_NAMES: Record<string, string> = { never: 'Never', normal: 'Normal', careful: 'Careful', custom: 'Custom' }
+  const levelName = (v: string) => ASK_NAMES[v] || v
+  let askDrop = ''                         // the level whose inline confirm is shown
+  function askingCard(mine: SettingRow[], title: string) {
+    const r = mine.find(x => x.key === ASKS), lv = mine.find(x => x.key === LEVEL)
+    if (!r || !lv) return null
+    const by = (k: string) => mine.find(x => x.key === k && !x.hidden)
+    const level = String(r.level || 'normal'), chosen = String(shown(lv) ?? (r.custom ? CUSTOM : level))
+    const custom = chosen === CUSTOM, locked = !custom
+    const busy = !!pending(ASKS) || !!pending(LEVEL)
+    const card = foldCard('asking', title, String(r.brief || ''))
+    if (askDrop && !(r.drops?.[askDrop] || []).length) askDrop = ''
+    if (lv.about) card.append(para('small set-says set-ask-about', lv.about))
+    // the level: a radio group as a choice row's, its click checked for drops first
+    const head = el('div', 'set-row')
+    head.dataset.key = LEVEL
+    head.dataset.kind = 'choice'
+    const seg = el('div', 'seg set-seg')
+    seg.setAttribute('role', 'radiogroup')
+    seg.setAttribute('aria-label', lv.label)
+    const choices = lv.choices || []
+    seg.style.setProperty('--n', String(choices.length))
+    seg.addEventListener('keydown', e => WB.roving(e, [...seg.querySelectorAll<HTMLElement>('[role="radio"]')]))
+    for (const c of choices) {
+      const b = el('button', '', plainLabel(c.label))
+      b.type = 'button'
+      b.setAttribute('role', 'radio')
+      b.dataset.value = c.value
+      b.tabIndex = c.value === chosen ? 0 : -1
+      b.setAttribute('aria-checked', String(c.value === chosen))
+      b.addEventListener('click', () => {
+        if (c.value !== CUSTOM && (r.drops?.[c.value] || []).length && c.value !== chosen) { askDrop = c.value; draw(); return }
+        askDrop = ''
+        send(LEVEL, c.value)
+      })
+      seg.append(b)
+    }
+    head.append(seg)
+    if (askDrop) {
+      const box = el('div', 'set-drops')
+      box.append(para('small', `${levelName(askDrop)} sets every topic again and drops what you set: ${(r.drops?.[askDrop] || []).join(' · ')}.`))
+      const go = el('button', 'plain', `Switch to ${levelName(askDrop)}`), keep = el('button', 'plain', `Keep ${levelName(chosen)}`)
+      go.type = keep.type = 'button'
+      go.addEventListener('click', () => { const v = askDrop; askDrop = ''; send(LEVEL, v) })
+      keep.addEventListener('click', () => { askDrop = ''; draw() })
+      const line = el('div', 'set-actions')
+      line.append(go, keep)
+      box.append(line)
+      head.append(box)
+    }
+    const says = choices.find(c => c.value === chosen)?.says
+    if (says) head.append(para('small set-says', custom ? `${says} You started from ${levelName(level)}.` : says))
+    const no = refused.get(LEVEL) || refused.get(ASKS)
+    if (no) head.append(para('small set-refused', no.line))
+    card.append(head)
+    const list = el('ul', `set-topics${locked ? ' set-preset' : ''}`)
+    // a mirrored row's click under a level: Custom first, then the choice (pump sends `then` once it went)
+    const unlock = (key: string, value: string) => send(LEVEL, CUSTOM, { key, value })
+    for (const t of r.topics || []) {
+      const li = el('li', 'set-row set-topic')
+      li.dataset.topic = t.topic
+      li.dataset.key = `asks:${t.topic}`
+      const top = el('div', 'set-topic-head')
+      top.append(el('span', 'set-tname', t.about))
+      const mirror = r.mirror?.[t.topic] ? by(r.mirror[t.topic]!) : undefined
+      if (!mirror) {
+        const b = el('button', `set-switch${locked ? ' set-locked' : ''}`, t.ask ? 'Ask' : "Don't ask")
+        b.type = 'button'
+        b.setAttribute('role', 'switch')
+        b.setAttribute('aria-checked', String(t.ask))
+        b.setAttribute('aria-label', `${t.topic}: ask first`)
+        b.dataset.value = t.topic
+        if (locked) b.title = `${levelName(level)} sets this: a click switches to Custom, from ${levelName(level)}`
+        b.disabled = busy
+        b.addEventListener('click', () => send(ASKS, JSON.stringify({ topic: t.topic, mode: t.ask ? 'never' : 'always', base: r.version || '' })))
+        top.append(b)
+      }
+      li.append(top)
+      if (mirror) {
+        const m = drawRow(mirror, mirror.label, locked ? unlock : undefined)
+        m.classList.add('set-mirror')
+        if (locked) m.classList.add('set-locked')
+        li.append(m)
+      }
+      li.append(el('p', 'small set-why', `${t.topic} · ${t.why}`))
+      for (const k of r.under?.[t.topic] || []) { const u = by(k); if (u) li.append(drawRow(u, '')) }
+      list.append(li)
+    }
+    card.append(list)
+    if (r.unknown?.length) card.append(para('small set-why', `In How you work, not a topic (ignored): ${r.unknown.join(', ')}`))
+    card.append(para('small set-why set-ask-foot', custom
+      ? `Each switch you set is a line in How you work's Asking section (in Studio), which beats the level. Choosing a level again drops them. ${r.who || who} adds one when you tell it, and says so.`
+      : `The grayed controls are ${levelName(level)}'s. Click one, or choose Custom, to set each topic yourself, starting from ${levelName(level)}.`))
+    return card
   }
 
   // a folded card: <details> whose <summary> holds its name and a line of its state
@@ -550,6 +663,8 @@
         // `hidden`: a row that can do nothing yet (an API control with no provider), kept for `wb settings`
         const mine = rows.filter(r => r && r.group === g && !r.hidden)
         if (!mine.length) continue
+        const asking = g === 'asking' ? askingCard(mine, title) : null
+        if (asking) { asking.dataset.group = g; asking.classList.add('set-card'); out.append(asking); continue }
         const card = FOLD.has(g) ? foldCard(g, title, brief(mine)) : el('section', 'card set-card')
         card.classList.add('set-card')
         card.dataset.group = g

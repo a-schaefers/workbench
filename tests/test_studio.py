@@ -1024,7 +1024,8 @@ class AskingFirst(tw.Base):
         self.assertEqual(studio.unknown_lines(), ["GitHub posts", "gpu-time — fine by me"])
         self.assertEqual(self.wb("studio", "asks")[1].splitlines()[-1],
                          "In How you work, not a topic (ignored): GitHub posts, gpu-time — fine by me")
-        self.assertEqual(settings.studio_rows()[-1]["unknown"], ["GitHub posts", "gpu-time — fine by me"])
+        self.assertEqual(next(r for r in settings.asking_rows() if r["key"] == settings.STUDIO_ASKS)["unknown"],
+                         ["GitHub posts", "gpu-time — fine by me"])
         # a toggle rewrites the forgiven line in the grammar, the shown ones as written
         studio.set_ask("github", "always")
         self.assertIn("- never ask: GitHub posts\n", studio.page()[0])
