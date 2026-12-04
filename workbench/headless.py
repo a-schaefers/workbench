@@ -168,11 +168,13 @@ def spend(tid: str) -> float:
 
 
 def extra(t: dict) -> dict:
-    """What `wb chat thread list` and the page's list add for a headless thread wb runs:
-    `{headless, resume, spend_usd}`; {} for any other."""
-    if not chat.dispatched(t):
+    """What `wb chat thread list` and the page's list add for a headless thread: `headless` while
+    wb runs it, and `spend_usd`, what wb's turns in it cost, for one it ran (a terminal's since,
+    #1711, too); {} for any other. Every thread's `resume` is the lists' own (#1711)."""
+    on = chat.dispatched(t)
+    if not on and not (thread_dir(t["thread"]) / "turns.jsonl").exists():
         return {}
-    return {"headless": True, "resume": chat.resume_command(t), "spend_usd": spend(t["thread"])}
+    return {**({"headless": True} if on else {}), "spend_usd": spend(t["thread"])}
 
 
 def env(repo: str, tid: str) -> dict:
@@ -194,9 +196,14 @@ def start(tid: str) -> str:
     from . import cli
     from .runner import PKG_ROOT
     t = chat.thread_record(tid)
-    if not chat.dispatched(t):
-        raise ValueError(f"{tid} is no headless conversation wb runs")
     d = thread_dir(tid)
+    if not chat.dispatched(t):
+        if t and t.get("headless") and not t.get("pid") and d.is_dir():
+            # taken over (#1711) between a send's hold and this start: what waits is the hosts'
+            with store.locked(d / "turn.lock"):
+                if not running(tid):
+                    _hand_off(waiting(tid))
+        raise ValueError(f"{tid} is no headless conversation wb runs")
     d.mkdir(parents=True, exist_ok=True)
     with store.locked(d / "turn.lock"):
         if running(tid):
@@ -375,6 +382,51 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     return row
 
 
+def _hand_off(msgs: list[dict]) -> None:
+    """Messages held for a headless thread a terminal takes over (#1711): into open.json, for the
+    hosts, as any message to a conversation that listens."""
+    if msgs:
+        chat._open_update(lambda w: [w["messages"].setdefault(m["id"], m) for m in msgs])
+
+
+# Taking a headless thread over in a terminal (#1711, 2026-12-03). Two processes resuming one Claude
+# session lose messages (Claude Code's docs), so the way back is one writer: `wb chat thread attach`
+# stands the thread by under its turn.lock (chat.dispatched: no turn starts after it, and a send to
+# it goes to the hosts, the terminal that resumes it), hands what waits to open.json, and waits for
+# a running turn to end before it prints the command. The resumed session's registration (`wb chat
+# thread`) is the roster's `attach`, as any `claude --resume` in a new process.
+ATTACH_WAIT = 90  # seconds `wb chat thread attach` waits for a running turn: Claude's Bash stops at 2 min
+
+
+def turn_began(tid: str) -> float | None:
+    """When the turn running in thread ``tid`` began (its driver's start, or the last turn's end
+    after it), None when none runs."""
+    cur = store.read_json(thread_dir(tid) / "turn.json", None)
+    if not (isinstance(cur, dict) and chat._alive(cur.get("pid"), cur.get("start"))):
+        return None
+    ends = [r["end"] for r in turns(tid) if isinstance(r.get("end"), (int, float))]
+    return max([float(cur.get("ts") or 0), *ends])
+
+
+def stop(tid: str, wait: float = ATTACH_WAIT) -> float | None:
+    """Stop wb's turns in thread ``tid`` for a terminal to take it over (#1711): no turn starts
+    after this, what waits goes to the hosts, and a running turn is waited for up to ``wait``
+    seconds. None once no turn runs, else when the one still running began."""
+    d = thread_dir(tid)
+    d.mkdir(parents=True, exist_ok=True)
+    with store.locked(d / "turn.lock"):  # the driver reads the thread under it before each turn
+        t = chat.thread_record(tid)
+        if chat.dispatched(t):
+            chat._thread_row("standby", tid, {k: t.get(k) for k in chat.THREAD_FIELDS if k != "follows"}
+                             | {"driver": t["driver"]})
+        if not running(tid):  # one held and never taken (its start failed): the driver hands off the rest
+            _hand_off(waiting(tid))
+    deadline = time.monotonic() + max(0.0, wait)
+    while running(tid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return turn_began(tid)
+
+
 def drive(tid: str) -> int:
     """The detached driver (`python -m workbench.headless <thread>`): turns until nothing waits."""
     d = thread_dir(tid)
@@ -387,9 +439,9 @@ def drive(tid: str) -> int:
             t = chat.thread_record(tid)
             msgs = waiting(tid)
             if msgs and not chat.dispatched(t):
-                # taken over in a terminal since (#1711: `claude --resume`, an attach): what waits
-                # goes to the hosts, as any message to a conversation that listens
-                chat._open_update(lambda w: [w["messages"].setdefault(m["id"], m) for m in msgs])
+                # taken over in a terminal since (#1711: `wb chat thread attach`, `claude --resume`):
+                # what waits goes to the hosts, as any message to a conversation that listens
+                _hand_off(msgs)
                 msgs = []
             if not msgs:
                 (d / "turn.json").unlink(missing_ok=True)

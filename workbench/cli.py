@@ -9557,16 +9557,26 @@ def chat_thread(a) -> None:
     `<thread> open|alias|attach|same` (or `<thread> standby|close`, `none` for no thread to mark):
     the Claude Code mod with `--session`, `--pid` (its Claude Code) and `--events` (its `wb events`
     child), the OpenCode plugin as its session (OPENCODE_SESSION_ID) with `--pid` its server and
-    `--follows` the session a /new left. `wb chat thread list`: the roster, one JSON line each.
-    Never an agent's (WB_TASK), and `--pid` must be a process this wb runs under, as a beat's
-    (driver.write_beat): no caller registers another's conversation."""
+    `--follows` the session a /new left. `wb chat thread list`: the roster, one JSON line each,
+    with the command that continues each in a terminal (`resume`, #1711); `wb chat thread attach
+    <thread>`: that command, once wb runs no turn in it (chat_attach). Never an agent's (WB_TASK),
+    and `--pid` must be a process this wb runs under, as a beat's (driver.write_beat): no caller
+    registers another's conversation."""
     if a.id == "list":
         from . import headless
         for t in chat.threads():
-            print(json.dumps({**t, **headless.extra(t)}))  # a headless one's resume and spend (#1710)
+            # every one's way back into it (#1711); a headless one's spend (#1710)
+            print(json.dumps({**t, "resume": chat.resume_command(t), **headless.extra(t)}))
         return
     if store.caller_kind() == "agent":
         die("wb chat thread: an agent has no conversation of the chat's")
+    if a.id == "attach":
+        try:
+            wait = float(a.wait) if a.wait is not None else None
+        except ValueError:
+            die(f"wb chat thread attach --wait: seconds, not {a.wait[:32]!r}")
+        chat_attach(a.verdict, wait)
+        return
     oc = store.opencode_session()
     driver = "opencode" if oc and not a.session else "claude"
     session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
@@ -9584,6 +9594,43 @@ def chat_thread(a) -> None:
     except ValueError as e:
         die(f"wb chat thread: {e}")
     print(f"{tid} {what}")
+
+
+def chat_attach(tid: str | None, wait: float | None) -> None:
+    """`wb chat thread attach <thread>` (#1711, 2026-12-03): the way back into a conversation in a
+    terminal, one writer at a time. A headless one wb runs (#1710) is stood by first (no turn starts
+    after it, a message to it goes to the terminal that resumes it) and its running turn waited for
+    (`--wait`, else headless.ATTACH_WAIT): still running, it says since when and when it is stopped
+    at the latest, and prints no command (exit 1). Then the command, the last line alone; a note
+    first while another process still runs it (a terminal, a scheduled run). The resumed session's
+    registration is the roster's `attach`."""
+    from . import headless
+    t = chat.thread_record(tid) if tid and store.THREAD_RE.fullmatch(tid) else None
+    if t is None:
+        die(f"wb chat thread attach: no conversation {(tid or '?')[:80]} (wb chat thread list)")
+    cmd = chat.resume_command(t)
+    if not cmd:
+        die(f"wb chat thread attach: {tid} has no session id a command line carries")
+    if (t.get("headless") and not t.get("pid")) or headless.running(tid):  # one wb runs, or ran (stood by)
+        if (began := headless.stop(tid, headless.ATTACH_WAIT if wait is None else wait)) is not None:
+            by = time.strftime("%H:%M", time.localtime(began + headless.TURN_HOURS * 3600))
+            die(f"wb chat thread attach: wb starts no more turns in {tid}, but its turn has run "
+                f"{_ago(time.time() - began)} (stopped by {by} at the latest): run this again once it ends")
+        print(f"{tid}: wb runs no more turns in it; a message to it now waits for this terminal")
+    elif t.get("machine") in (None, store.machine()) and (
+            # a Claude Code process runs its conversation, in workbench mode or not; an OpenCode
+            # server hosts many sessions, so only one a TUI shows (or that listens) is held there
+            chat._alive(t.get("pid"), t.get("start")) if t["driver"] == "claude" or t.get("by") == "schedule"
+            else chat._thread_live(t, chat.listener())):
+        who = "a scheduled run" if t.get("by") == "schedule" else story.who(t["driver"], "the driver")
+        print(f"--  {who} (pid {t['pid']}) still runs it: close it there first, or two write one conversation")
+    print(cmd)
+
+
+def _ago(secs: float) -> str:
+    """A duration as `N s`, `N min` or `H h M min`."""
+    secs = max(0, int(secs))
+    return f"{secs} s" if secs < 60 else f"{secs // 60} min" if secs < 3600 else f"{secs // 3600} h {secs % 3600 // 60} min"
 
 
 def _row_writer(r: dict) -> str:
@@ -12367,7 +12414,7 @@ def parser() -> argparse.ArgumentParser:
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
                        "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the web app's New chat "
-                       "(newchat on|off), the hosts' conversations (thread; thread list), whether it answers "
+                       "(newchat on|off), the hosts' conversations (thread; thread list; thread attach <id>: continue one in a terminal), whether it answers "
                        "prompts (answers on|off) and the plugin's cards for them (ask; ask list), whether each turn's answer shows "
                        "there too (mirror on|off)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
@@ -12432,7 +12479,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--questions", help=argparse.SUPPRESS)  # ask: a question form's questions, JSON
     s.add_argument("--ended", help=argparse.SUPPRESS)  # ask --done: how it ended (chat.ASK_HOW)
     s.add_argument("--reply", help=argparse.SUPPRESS)  # ask --done: what OpenCode took
-    s.add_argument("--wait", metavar="ID", help=argparse.SUPPRESS)  # ask: the mod's hook, the web's answer (#1712)
+    # one --wait for both (#1711, #1712 added one each): thread attach's seconds, ask's id
+    s.add_argument("--wait", metavar="S", help="thread attach: seconds to wait for a headless "
+                   "conversation's running turn to end (default 90)")
     # the hosts' mirror of a turn's answer (#1706): messages.jsonl's size when it began, and its id
     s.add_argument("--after", type=int, help=argparse.SUPPRESS)  # mirror: the turn's start, in bytes
     s.add_argument("--turn", help=argparse.SUPPRESS)  # mirror: the turn's id (Claude's turnId, OpenCode's message)

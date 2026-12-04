@@ -50,7 +50,29 @@ FAKE_CLAUDE = textwrap.dedent(f"""\
     """)
 
 
-class Headless(Served):
+def without_real_drivers(path: str, shadow: Path) -> str:
+    """``path`` with no real `claude` or `opencode` on it: a directory holding one is replaced by
+    ``shadow``'s links to everything else in it, so only the fakes ever run (#1711: a test of
+    #1710's let the real claude run through PATH once its fake was gone)."""
+    out = []
+    for i, d in enumerate(path.split(os.pathsep)):
+        if not any(os.access(os.path.join(d or ".", x), os.X_OK) for x in ("claude", "opencode")):
+            out.append(d)
+            continue
+        alt = shadow / str(i)
+        alt.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):
+            for e in os.scandir(d):
+                if e.name not in ("claude", "opencode"):
+                    with contextlib.suppress(OSError):
+                        (alt / e.name).symlink_to(e.path)
+        out.append(str(alt))
+    return os.pathsep.join(out)
+
+
+class FakeDrivers(Served):
+    """A chat server, a fake `claude` that logs each call first on a PATH with no real driver, and
+    the headless turns ended with the test; no tests of its own."""
 
     def setUp(self):
         super().setUp()
@@ -60,7 +82,8 @@ class Headless(Served):
         (self.bin / "claude").write_text(FAKE_CLAUDE)
         (self.bin / "claude").chmod(0o755)
         self.log = tmp / "claude-calls.jsonl"
-        os.environ.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", FAKE_CLAUDE_LOG=str(self.log))
+        os.environ.update(PATH=f"{self.bin}{os.pathsep}{without_real_drivers(os.environ['PATH'], tmp / 'no-drivers')}",
+                          FAKE_CLAUDE_LOG=str(self.log))
         self.addCleanup(self.stop_turns)
 
     def stop_turns(self):
@@ -84,6 +107,8 @@ class Headless(Served):
             time.sleep(0.05)
         self.fail(f"{tid}: {headless.turns(tid)}, {(headless.thread_dir(tid) / 'turn.log').read_text()}")
 
+
+class Headless(FakeDrivers):
     def test_a_dispatching_tokens_send_with_nobody_there_opens_a_headless_claude_conversation_it_resumes(self):
         tok = chat.agent_add("hermes", repos=[self.app], dispatch="claude")
         with mock.patch.dict(os.environ, {"AI_AGENT": "someone", "WB_ACTOR": "web"}):  # the server's own: never the turn's
@@ -229,6 +254,97 @@ class Headless(Served):
         self.assertEqual(said["done"], True)
         self.assertIn("turn didn't run: claude (Claude Code) isn't on this PATH", said["replies"][-1]["text"])
         self.assertFalse(headless.doctor_lines()[0][0])
+
+
+def said(*argv) -> tuple[str, str, int]:
+    """A wb call's stdout, stderr and exit code."""
+    out, err, code = io.StringIO(), io.StringIO(), 0
+    with contextlib.redirect_stdout(out), redirect_stderr(err):
+        try:
+            from workbench import cli
+            cli.main(list(argv))
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 1
+    return out.getvalue(), err.getvalue(), code
+
+
+class Attach(FakeDrivers):
+    """The way back (#1711, 2026-12-03): every conversation names the command that continues it in
+    a terminal, and `wb chat thread attach` takes a headless one over, one writer at a time."""
+
+    def state_threads(self) -> list[dict]:
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("GET", "/api/state", None, {"Host": f"localhost:{self.port}", "Authorization": f"Bearer {chat.token()}"})
+        got = json.loads(c.getresponse().read())
+        c.close()
+        return got.get("threads") or []
+
+    def test_attach_stops_wbs_turns_before_it_prints_the_command_and_the_terminal_then_takes_the_messages(self):
+        gate = Path(self.tmp.name) / "gate"
+        os.environ["FAKE_CLAUDE_GATE"] = str(gate)
+        tok = chat.agent_add("hermes", dispatch="claude")
+        first = self.send({"text": "one", "repo": self.app}, tok)[1]
+        tid, sid = first["thread"], first["thread"].partition(":")[2]
+        deadline = time.time() + 30
+        while not self.log.exists() and time.time() < deadline:               # its first turn has begun
+            time.sleep(0.05)
+        out, err, code = said("chat", "thread", "attach", tid, "--wait", "0.3")
+        # one writer: while wb's turn runs, no command, and how long it may still take
+        self.assertEqual((out, code), ("", 1))
+        self.assertIn(f"wb starts no more turns in {tid}, but its turn has run", err)
+        self.assertIn("at the latest): run this again once it ends", err)
+        self.assertFalse(chat.dispatched(chat.thread_record(tid)))
+        mid = self.send({"text": "two", "thread": tid}, tok)[1]
+        self.assertEqual(mid["routed"], "thread")                              # the terminal's, never a turn's
+        self.assertIn(mid["message"]["id"], chat.open_work()["messages"])
+        gate.touch()
+        self.settled(tid)
+        out, err, code = said("chat", "thread", "attach", tid)
+        self.assertEqual((out.splitlines(), code), ([f"{tid}: wb runs no more turns in it; a message to it now "
+                                                    "waits for this terminal", f"cd {self.app} && claude --resume {sid}"], 0))
+        self.assertEqual(len(self.calls()), 1)                                 # the second never ran headless
+        late = chat.send("raced", "hermes", role="agent", thread=tid, held=True)   # held just before the attach
+        self.assertNotIn(late["id"], chat.open_work()["messages"])
+        with self.assertRaises(ValueError):
+            headless.start(tid)                                                 # the send's start after it
+        self.assertIn(late["id"], chat.open_work()["messages"])                 # the hosts', never lost
+        # the resumed session registers: the roster's attach, and it is that terminal's conversation
+        self.assertEqual(chat.thread_register("claude", sid, self.proc(), events=self.proc(), cwd=self.app), (tid, "attach"))
+        t = next(x for x in chat.threads() if x["thread"] == tid)
+        self.assertEqual((t["live"], t.get("headless"), chat.dispatched(t)), (True, None, False))
+        three = self.send({"text": "three", "repo": self.app}, tok)[1]
+        self.assertEqual((three["thread"], three["routed"]), (tid, "thread"))
+        self.assertIn(three["message"]["id"], chat.open_work()["messages"])
+        self.assertFalse(headless.running(tid))
+        self.assertEqual(len(self.calls()), 1)
+        listed = [json.loads(x) for x in run_wb("chat", "thread", "list").splitlines()]
+        self.assertEqual([(x["thread"], x["resume"], x.get("headless"), x["spend_usd"]) for x in listed],
+                         [(tid, f"cd {self.app} && claude --resume {sid}", None, 0.05)])   # what wb's turns cost stays
+
+    def test_every_conversation_names_its_way_back_in_the_list_the_api_and_attach(self):
+        claude = self.live("s-app", self.app)
+        server = self.proc()
+        oc = chat.thread_register("opencode", "ses_0123456789abABCDEFGHIJKLmn", server, cwd=self.lib)[0]
+        back = {claude: f"cd {self.app} && claude --resume s-app", oc: f"cd {self.lib} && opencode -s ses_0123456789abABCDEFGHIJKLmn"}
+        listed = {x["thread"]: x["resume"] for x in map(json.loads, run_wb("chat", "thread", "list").splitlines())}
+        self.assertEqual(listed, back)
+        rows = chat.thread_list([{**t, "live": True} for t in chat.threads()], None, [], [])
+        self.assertEqual({x["thread"]: x["resume"] for x in rows}, back)        # the page's and the API's list
+        self.assertNotIn("headless", rows[0])
+        out, err, code = said("chat", "thread", "attach", claude)
+        # its Claude Code still runs it: said first, the command still the last line
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"^--  Claude \(pid \d+\) still runs it: close it there first")
+        self.assertEqual(out.splitlines()[-1], back[claude])
+        self.assertIn("no conversation claude:nope", said("chat", "thread", "attach", "claude:nope")[1])
+        with mock.patch.dict(os.environ, {"WB_TASK": "t1"}):
+            self.assertIn("an agent has no conversation", said("chat", "thread", "attach", claude)[1])
+
+    def test_the_pages_list_carries_each_conversations_resume_while_two_can_take_a_message(self):
+        a, b = self.live("s-app", self.app), self.live("s-lib", self.lib)
+        got = {t["thread"]: t.get("resume") for t in self.state_threads()}
+        self.assertEqual(got, {a: f"cd {self.app} && claude --resume s-app", b: f"cd {self.lib} && claude --resume s-lib"})
 
 
 if __name__ == "__main__":

@@ -750,7 +750,9 @@ def man_page() -> str:
         aliases = [n for n, _ in parent["subs"] if n != node["path"][-1]
                    and next(x for x in nodes if x["path"] == parent["path"] + (n,))["parser"] is node["parser"]]
         helps = dict(parent["subs"])
-        out += [f'.SS "{_roff(" ".join(("wb",) + node["path"]))}"', _usage(node)]
+        # a usage line left-aligned (.na, then .ad back): justified, a long option list with few
+        # break points makes troff warn "cannot adjust line" (#1711's --wait, 2026-12-04)
+        out += [f'.SS "{_roff(" ".join(("wb",) + node["path"]))}"', ".na", _usage(node), ".ad"]
         h = helps.get(node["path"][-1], "")
         if h or aliases:
             out += [".PP", _roff(h + (f" (also: wb {' '.join(node['path'][:-1] + (aliases[0],))})"

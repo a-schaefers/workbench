@@ -450,15 +450,16 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
 - `expire`: seconds a message waits before it is never passed on (21600).
 - `threads?` (workbench 2.6.3): the orchestrator conversations, only while two or more can take a
   message, or one wb runs headless (absent with one, or none, that isn't): `[{thread, title, repo, driver: "claude"|"opencode", status,
-  live, listens?, muted?, headless?, resume?, spend_usd?}]`, the live ones first, then by when each opened; one that can't take a
+  live, listens?, muted?, resume?, headless?, spend_usd?}]`, the live ones first, then by when each opened; one that can't take a
   message now is listed only while a row of its own is in `messages`. `title` is its own, else
   OpenCode's session title, else the repository's name and a short id; `status` what it waits on:
   `terminal` (a dialog in its terminal), `working` (it works, a headless turn runs, or a task of its own runs), `gpu` or
   `api` (a task of its own is queued for the GPU or an API slot), `you`, or `gone` (it can't take
   a message now). `listens`: the listener is this conversation (an unaddressed message goes to
-  it), never one `gone`; `muted`: muted with `POST /api/thread`; `headless`, `resume`, `spend_usd`:
-  a headless conversation wb runs (below), the command that opens it in a terminal, and what its
-  turns cost (spend, outside the day cap). A user's or agent's message belongs to the
+  it), never one `gone`; `muted`: muted with `POST /api/thread`; `resume`: the command that
+  continues it in a terminal (2.6.3, every one's; `wb chat thread attach <thread>` takes a headless
+  one over first); `headless`, `spend_usd`: a headless conversation wb runs (below), and what wb's
+  turns in it cost (spend, outside the day cap). A user's or agent's message belongs to the
   conversation its receipt names (`received.thread`).
 - `asks?` (workbench 2.6.3): OpenCode's permission asks and question forms, and a Claude Code
   session's permission prompts (`driver: "claude"`), the web may answer, only

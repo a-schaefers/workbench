@@ -236,8 +236,8 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
   stdin, `wb wait` until each needs you), and review and accept them before you end it.
 - Your last words go back to whoever wrote, as your reply to their messages; `wb chat reply --to
   <id> --text "…"` is for what they should know sooner. Their next messages are later turns of
-  this same conversation, which the user can open in a terminal (`wb chat thread list` names its
-  `resume`).
+  this same conversation, which the user can take over in a terminal (`wb chat thread attach
+  <thread>` stops wb's turns, then prints its command).
 - When the prompt says the user started it from the web app (New chat), the messages are the
   user's own, read on the page; the rest holds: no dialog can be answered, so a gate still fails
   closed, and `--merge` is still refused.

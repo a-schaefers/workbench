@@ -1005,6 +1005,34 @@ def resume_line(s: dict, row: dict) -> str | None:
     return f"cd {shlex.quote(str(s['repo']))} && {cmd}" if s.get("repo") else cmd
 
 
+# A fire's conversation as a thread (#1711, 2026-12-03): its session id was only in runs.jsonl
+# (#1698), and `wb chat thread list`, the page and `wb chat thread attach` knew no conversation
+# a night's work was done in. Once the fire has run, its session is a roster thread labelled "from
+# schedule <name>", `headless` and `by: "schedule"`, naming the fire's own process: never a
+# conversation wb runs turns in (chat.dispatched), never live once the fire ends, its `resume`
+# the way back, and a terminal's `claude --resume` of it an `attach`.
+FIRE_TITLE = "from schedule {name}"
+
+
+def fire_thread(name: str, s: dict, driver: str, sid) -> str:
+    """Record fire ``name``'s driver session ``sid`` as a roster thread: its id, else "" (none
+    recorded, or a thread already). Never fails the fire."""
+    from . import chat
+    if not (sid := session_of(sid)) or driver not in ("claude", "opencode"):
+        return ""
+    try:
+        if store.thread_of(sid):
+            return ""
+        tid, pid, repo = f"{driver}:{sid}", os.getpid(), str(s.get("repo") or "")
+        chat._thread_row("open", tid, {"driver": driver, "session": sid, "pid": pid, "start": chat._started(pid),
+                                       "machine": store.machine(), "cwd": repo, "repo": chat._repo(repo) or repo,
+                                       "title": FIRE_TITLE.format(name=name), "headless": True, "by": "schedule"})
+        return tid
+    except OSError as e:
+        print(f"{name}: its conversation isn't a thread: {e}", file=sys.stderr)
+        return ""
+
+
 def _fire(name: str, s: dict, started: float, batch: str) -> int:
     from . import bench, cli, media
     if why := spend_skip():
@@ -1079,6 +1107,7 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
         tasks, usd = _tasks_of(batch)
         _row(name, {**row, "end": store.now(), "tasks": tasks, **({"api_usd": usd} if usd is not None else {})})
         (sched_dir(name) / "fire.json").unlink(missing_ok=True)
+        fire_thread(name, s, driver, row.get("session"))
     print(f"{name}: {summary(runs(name)[-1])}")
     return 0 if row["outcome"] == "ran" else 1
 

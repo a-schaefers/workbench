@@ -789,7 +789,16 @@
     })
     mute.id = 'th-mute'
     head.append(mk('span', 'th-head-text'), mute)
-    thNav.append(list, head)
+    // the way back into it in a terminal (#1711): every conversation's command, copied by a tap
+    const back = mk('div', 'th-resume'); back.id = 'th-resume'; back.hidden = true
+    const copy = btn('th-copy', 'Copy', async () => {
+      const cmd = back.querySelector('code')!.textContent || ''
+      copy.textContent = await copyText(cmd) ? 'Copied' : 'Copy failed'
+      setTimeout(() => { copy.textContent = 'Copy' }, 1500)
+    })
+    copy.setAttribute('aria-label', 'Copy the command that continues this conversation in a terminal')
+    back.append(mk('span', 'th-resume-text', 'In a terminal:'), mk('code', 'th-cmd'), copy)
+    thNav.append(list, head, back)
     $('view-chat').insertBefore(thNav, $('runs'))
     const ro = mk('div', 'th-ro'); ro.id = 'th-ro'; ro.hidden = true
     ro.append(mk('span', 'th-ro-text'), btn('th-all', 'Show all', () => toThread('')))
@@ -834,8 +843,10 @@
     }
     list.replaceChildren(...chips)
     if (had != null) chips.find(c => c.dataset.thread === had)?.focus()
-    const head = $('th-head'), t = threadOf(open)
+    const head = $('th-head'), t = threadOf(open), back = $('th-resume')
     head.hidden = !t
+    back.hidden = !t || !t.resume
+    back.querySelector('code')!.textContent = t && t.resume || ''
     if (t) {
       head.querySelector('.th-head-text')!.textContent = [t.repo.replace(/^\/home\/[^/]+/, '~'), DRIVER_NAMES[t.driver] || t.driver,
         TH_STATUS[t.status] || t.status].filter(Boolean).join(' · ')
