@@ -216,6 +216,53 @@ class Asks(FakeDrivers):
         runs.Run("night-1").set_status(phase="done")
         self.assertEqual(permit.thread_mode(t), "refuse")
 
+    def test_token_set_applies_unattended_beside_new_under_and_never_drops_it(self):
+        # #1710's review: `--unattended` with `--new-under` printed the new-under line, exit 0, and
+        # left chat-agents.json `unattended` as it was
+        with contextlib.redirect_stderr(io.StringIO()):
+            run_wb("chat", "token", "add", "nightly", "--dispatch", "--driver", "claude", "--no-boot")
+        under = Path(self.tmp.name) / "projects"
+        under.mkdir()
+        out = run_wb("chat", "token", "set", "nightly", "--new-under", str(under), "--unattended", "fail")
+        rec = chat.agent_tokens()["nightly"]
+        self.assertEqual((rec["unattended"], rec["new_under"]), ("fail", [os.path.realpath(under)]))
+        self.assertIn("may make new projects under", out)
+        self.assertIn("refused and its turn ends", out)
+        out = run_wb("chat", "token", "set", "nightly", "--no-new-under", "--unattended", "refuse")
+        rec = chat.agent_tokens()["nightly"]
+        self.assertEqual((rec["unattended"], "new_under" in rec), ("refuse", False))
+        self.assertIn("makes no new projects", out)
+
+    def test_a_claude_conversation_under_fail_never_runs_live_in_tmux_where_a_dialog_has_no_end(self):
+        # #1710's review: an interactive Claude Code has no --permission-prompt-tool (-p's alone), so
+        # its dialog waits in the pane with no deadline and `fail` would never end its turn
+        t, strict = self.thread(), None
+        chat.agent_add("strict", dispatch="claude", unattended="fail")
+        strict = headless.open_thread(self.app, "strict", chat.agent_tokens()["strict"])
+        with mock.patch.object(headless, "live_on", lambda: True), \
+                mock.patch.object(headless, "tmux_bin", lambda: "/usr/bin/tmux"), \
+                mock.patch.object(headless, "trusted", lambda repo: True):
+            self.assertEqual(headless.claude_host(t), "tmux")                  # refuse: live, as #1748 has it
+            self.assertEqual(headless.claude_host(strict), "print")            # fail: -p, where the ask ends
+
+    def test_an_answer_after_the_close_is_too_late_before_anything_settles_the_card(self):
+        # #1710's review: ask_answer took an answer past `closes` until the driver's next look
+        # settled the card, and the service relayed it, so a call ran after its close
+        t = self.thread()
+        late = chat.ask_open("permission", "Bash", "ls", t["session"], os.getpid(), thread=t["thread"],
+                             driver="claude", headless=True, closes=store.now() - 1)
+        code, body = chat.ask_answer({"id": late["id"], "reply": "once"})
+        self.assertEqual((code, body["code"], body["how"]), (409, "too_late", "unanswered"))
+        self.assertTrue(body["error"].startswith("Too late: nobody answered by "))
+        self.assertIsNone(chat.ask_signed(late["id"]))                          # nothing written
+        ok = chat.ask_open("permission", "Bash", "ls", t["session"], os.getpid(), thread=t["thread"],
+                           driver="claude", headless=True, closes=store.now() + 60)
+        self.assertEqual(chat.ask_answer({"id": ok["id"], "reply": "once"})[0], 200)
+        self.assertFalse(chat.ask_expire(ok["id"]))                            # answered in time: taken,
+        self.assertNotIn("settled", chat._asks(store.read_jsonl_tail(chat.asks_path(), chat.ASK_TAIL))[ok["id"]])
+        self.assertTrue(chat.ask_expire(late["id"]))                           # never overruled at the close
+        self.assertEqual(chat.asks_view()[0]["how"], "unanswered")
+
     def test_a_long_wait_sends_mcp_progress_notifications(self):
         t = self.thread()
         sent = []
@@ -284,7 +331,8 @@ class ServiceAsks(FakeDrivers):
                         return
                     time.sleep(0.05)
             threading.Thread(target=answering, daemon=True).start()
-        with mock.patch.object(permit, "ASK_WAIT", wait), mock.patch.object(headless, "POLL_S", 0.2):
+        with mock.patch.object(permit, "ASK_WAIT", wait), mock.patch.object(headless, "POLL_S", 0.2), \
+                mock.patch.object(headless, "PLUGIN_GRACE", 0):
             row = headless.turn(t, [m])
         return row, t
 
@@ -334,9 +382,78 @@ class ServiceAsks(FakeDrivers):
         self.assertEqual(self.replies(), [])                                       # nothing answered it
         self.assertEqual(next(c for c in chat.asks_view() if c.get("headless"))["how"], "gone")
 
+    def test_with_answers_off_a_session_still_under_ask_rules_has_its_ask_refused_at_once(self):
+        # #1710's review: session.update applies from the next turn on, so a turn begun after the
+        # user turned answers off still asks; wb skipped every ask then, and it waited out the turn
+        chat.set_answers(False)
+        os.environ["FAKE_SERVICE_TURN"] = "20"
+        began = time.time()
+        row, t = self.turn(wait=600)
+        self.assertLess(time.time() - began, 10)
+        (r,) = self.replies()
+        self.assertEqual((r["data"]["decision"], r["data"]["message"]), ("reject", permit.DENY["off"]))
+        self.assertEqual((row["outcome"], row["asks"]), ("ran", [{"tool": "shell", "how": "off"}]))
+        self.assertEqual(chat.asks_open(), [])                                    # no card: answers are off
+
     def test_with_answers_off_the_service_turn_keeps_its_deny_first_rules(self):
         chat.set_answers(False)
         self.assertEqual(headless.dispatch_rules()[0], {"action": "*", "resource": "*", "effect": "deny"})
+
+
+class ServicePoll(FakeDrivers):
+    """_ServiceAsks.poll against the OpenCode plugin's own cards (#1708), OpenCode's replies stubbed:
+    one card an ask, and an ask's deadline settles its card alone (#1710's review)."""
+
+    def setUp(self):
+        super().setUp()
+        chat.set_answers(True)
+        with mock.patch.object(headless, "unavailable", lambda d: ""):
+            self.t = headless.open_thread(self.app, "hermes", {"dispatch": True, "driver": "opencode"})
+        self.sid = self.t["session"]
+        self.sent: list = []
+        for name, fake in (("_svc_call", lambda *a: self.sent.append(a) or True),
+                           ("service_pid", os.getpid)):
+            patcher = mock.patch.object(headless, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def plugin_card(self, text: str) -> str:
+        return chat.ask_open("permission", "shell", text, self.sid, os.getpid())["id"]
+
+    @staticmethod
+    def ask(rid: str, what: str) -> dict:
+        return {"id": rid, "kind": "permission", "action": "shell", "resources": [what]}
+
+    def test_one_asks_deadline_settles_its_own_plugin_card_and_never_a_younger_asks(self):
+        asks = headless._ServiceAsks(self.t, self.sid)
+        a_card = self.plugin_card("git status")
+        self.assertEqual(asks.poll([self.ask("per_a", "git status")]), "")
+        b_card = self.plugin_card("git diff")
+        both = [self.ask("per_a", "git status"), self.ask("per_b", "git diff")]
+        self.assertEqual(asks.poll(both), "")
+        self.assertEqual((asks.open["per_a"].plugin, asks.open["per_b"].plugin), (a_card, b_card))
+        self.assertEqual([c for c in chat.asks_open() if c.get("headless")], [])   # the plugin's, not two
+        asks.open["per_a"].at -= permit.ASK_WAIT                                     # A's close, not B's
+        asks.poll(both)
+        cards = chat._asks(store.read_jsonl_tail(chat.asks_path(), chat.ASK_TAIL))
+        self.assertEqual(cards[a_card]["settled"]["how"], "unanswered")
+        self.assertNotIn("settled", cards[b_card])                                   # B keeps its minutes
+        self.assertEqual([(x[0], x[1].rsplit("/", 2)[-2]) for x in self.sent], [("POST", "per_a")])
+        self.assertEqual(chat.ask_answer({"id": b_card, "reply": "once"})[0], 200)
+
+    def test_wb_cards_an_ask_only_once_the_plugin_had_its_chance_and_made_none(self):
+        asks = headless._ServiceAsks(self.t, self.sid)
+        pending = [self.ask("per_c", "git push")]
+        asks.poll(pending)                                     # seen: the plugin cards after CARD_AFTER_MS
+        self.assertEqual(chat.asks_open(), [])
+        card = self.plugin_card("git push")                    # and it does
+        asks.poll(pending)
+        self.assertEqual([c["id"] for c in chat.asks_open()], [card])                # one card, never two
+        chat.ask_settle(card, "terminal")
+        other = headless._ServiceAsks(self.t, self.sid)
+        with mock.patch.object(headless, "PLUGIN_GRACE", 0):  # no plugin card in time: wb's own
+            other.poll([self.ask("per_d", "git fetch")])
+        self.assertEqual(len([c for c in chat.asks_open() if c.get("headless")]), 1)
 
 
 if __name__ == "__main__":

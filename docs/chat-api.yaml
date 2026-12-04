@@ -846,7 +846,7 @@ paths:
       summary: >-
         Answer one of the state's asks, an OpenCode permission ask or question form (2.6.3, #1708): the
         first answer wins, the terminal's too; never always. A headless conversation's ask closed
-        unanswered is 409 too_late (#1710)
+        unanswered, or one past its closes, is 409 too_late (#1710)
       requestBody:
         required: true
         content:

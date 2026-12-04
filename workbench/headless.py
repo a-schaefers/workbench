@@ -528,6 +528,7 @@ def _opencode_outcome(code: int, out: str, err: str) -> dict:
 # service doesn't come up: --standalone, as before.
 SERVICE_TIMEOUT = 60  # seconds one `opencode api` call, or `opencode service start`, may take
 POLL_S = 2            # a service turn's session.active is read this often
+PLUGIN_GRACE = 8      # an ask wb cards only once the OpenCode plugin (its CARD_AFTER_MS, 2 s, and a poll) made none
 QUIET_S = 30          # an idle session with no answer this long after the prompt: the turn ended without one
 RESTART_S = 30        # the service unreachable this long mid-turn: the turn ends (a restart's seconds pass, #1710)
 OWN_CONFIG = ("opencode.json", "opencode.jsonc", ".opencode")
@@ -851,15 +852,21 @@ def _form_answer(fields: list[dict], answers: list) -> dict:
 
 class _ServiceAsks:
     """A service turn's asks waiting for the user on the page (#1710, permit.py): each pending
-    permission ask or form a card (unless the OpenCode plugin made one for the session: #1708's,
-    it hands that answer on itself), the user's signed answer relayed over `opencode api`, and
-    each closed unanswered at permit.ASK_WAIT: rejected, and under `fail` the turn interrupted.
-    One gone without wb's reply was answered at a TUI, or lost with a service restart (E6: gone)."""
+    permission ask or form a card (unless the OpenCode plugin made one for it: #1708's, it hands
+    that answer on itself), the user's signed answer relayed over `opencode api`, and each closed
+    unanswered at permit.ASK_WAIT: rejected, and under `fail` the turn interrupted. With the web's
+    answers off, each is rejected at once (permit.DENY `off`): the session may still ask under the
+    rules a turn began with (session.update applies from the next turn on), and nothing else would
+    end it. One gone without wb's reply was answered at a TUI, or lost with a service restart (E6:
+    gone)."""
 
     def __init__(self, t: dict, sid: str):
         self.t, self.sid, self.tid = t, sid, t["thread"]
         self.mode = permit.thread_mode(t)
         self.open: dict[str, permit.Ask] = {}
+        self.seen: dict[str, float] = {}     # an ask not carded yet: when it was first seen (store.now)
+        self.done: set[str] = set()          # asks this turn ended: never carded or refused twice
+        self.claimed: set[str] = set()       # the plugin's cards each one of this turn's asks holds
 
     def _base(self, kind: str, rid: str) -> str:
         sid = self.sid.replace("/", "")
@@ -873,44 +880,83 @@ class _ServiceAsks:
             return _svc_call("POST", base + "/reply", {"answer": _form_answer(getattr(a, "fields", []), answers or [])})
         return _svc_call("DELETE", base)
 
-    def _plugins(self) -> bool:
-        """Whether an OpenCode plugin's own card for this session is open (#1708): it relays its answer."""
-        return any(c.get("session") == self.sid and not c.get("headless") for c in chat.asks_open())
+    def _ask(self, r: dict, at: float | None = None) -> permit.Ask:
+        """OpenCode's pending ask ``r`` as a permit.Ask (not posted), its deadline from ``at``."""
+        if r["kind"] == "question":
+            qs, fields = _form_questions(r)
+            a = permit.Ask(thread_dir(self.tid), self.mode, permit.ASK_WAIT, self.tid, "question", "",
+                           "question", qs, session=self.sid, pid=service_pid(), driver="opencode")
+            a.fields = fields  # type: ignore[attr-defined]
+        else:
+            what = " ".join(str(x) for x in r.get("resources") or r.get("patterns") or [] if isinstance(x, str))
+            a = permit.Ask(thread_dir(self.tid), self.mode, permit.ASK_WAIT, self.tid,
+                           str(r.get("action") or r.get("permission") or "permission")[:200], what[:chat.ASK_TEXT],
+                           session=self.sid, pid=service_pid(), driver="opencode")
+        if at is not None:
+            a.at = at
+        a.plugin = ""  # type: ignore[attr-defined]  # the plugin's card it holds, when wb made none
+        return a
+
+    def _plugin_card(self, kind: str, what: str, since: float) -> str:
+        """The OpenCode plugin's open card (#1708) for an ask of this session first seen at ``since``,
+        not another of this turn's asks': of its kind, one naming ``what`` first, then the oldest;
+        else "". The plugin cards an ask CARD_AFTER_MS after it comes up, so one made since it was
+        seen (less a poll) is its."""
+        mine = [c for c in chat.asks_open() if c.get("session") == self.sid and not c.get("headless")
+                and c.get("ask", "permission") == kind and c.get("id") not in self.claimed
+                and float(c.get("ts") or 0) >= since - POLL_S - 1]
+        named = lambda c: 0 if what and what in str(c.get("text") or "") else 1  # noqa: E731
+        return min(mine, key=lambda c: (named(c), float(c.get("ts") or 0)))["id"] if mine else ""
+
+    def _off(self, now: dict) -> None:
+        """The web's answers are off: every pending ask refused at once, its card (if any) settled."""
+        for rid, r in now.items():
+            if rid in self.done:
+                continue
+            a = self.open.pop(rid, None) or self._ask(r)
+            self.seen.pop(rid, None)
+            permit.close(a.card or getattr(a, "plugin", ""), "refused")
+            a.ended("off")
+            self._reply(a, rid, "reject", message=permit.DENY["off"])
+            self.done.add(rid)
 
     def poll(self, pending: list[dict]) -> str:
         """One look: new asks carded, answers relayed, the overdue closed; under `fail` the reason
         the turn ends, else ""."""
-        if not chat.answers_on() and not self.open:
-            return ""
         now = {r["id"]: r for r in pending}
-        plugin = None
+        for rid in [x for x in self.seen if x not in now]:
+            del self.seen[rid]
+        if not chat.answers_on():
+            self._off(now)
+        clock = store.now()
         for rid, r in now.items():
-            if rid in self.open:
+            if rid in self.open or rid in self.done:
                 continue
-            if r["kind"] == "question":
-                qs, fields = _form_questions(r)
-                a = permit.Ask(thread_dir(self.tid), self.mode, permit.ASK_WAIT, self.tid, "question", "",
-                               "question", qs, session=self.sid, pid=service_pid(), driver="opencode")
-                a.fields = fields  # type: ignore[attr-defined]
+            first = self.seen.setdefault(rid, clock)
+            what = " ".join(str(x) for x in r.get("resources") or r.get("patterns") or [] if isinstance(x, str))
+            claim = self._plugin_card(r["kind"], what, first)
+            if not claim and clock - first < min(PLUGIN_GRACE, permit.ASK_WAIT / 2):
+                continue  # the plugin may card it yet: one card an ask, never two
+            del self.seen[rid]
+            a = self._ask(r, first)
+            if claim:
+                a.plugin = claim  # type: ignore[attr-defined]
+                self.claimed.add(claim)
             else:
-                what = " ".join(str(x) for x in r.get("resources") or r.get("patterns") or [] if isinstance(x, str))
-                a = permit.Ask(thread_dir(self.tid), self.mode, permit.ASK_WAIT, self.tid,
-                               str(r.get("action") or r.get("permission") or "permission")[:200], what[:chat.ASK_TEXT],
-                               session=self.sid, pid=service_pid(), driver="opencode")
-            plugin = self._plugins() if plugin is None else plugin
-            if not plugin:
                 with contextlib.suppress(OSError, ValueError):
                     a.post()
             self.open[rid] = a
         for rid, a in list(self.open.items()):
-            if rid not in now:  # answered at a TUI, or a restart dropped it (E6)
-                how = "gone" if service_pid() != a.pid else "terminal"
+            plugin = getattr(a, "plugin", "")
+            if rid not in now:  # answered at a TUI or the plugin's card, or a restart dropped it (E6)
+                how = "gone" if service_pid() != a.pid else "web" if plugin and chat.ask_signed(plugin) else "terminal"
                 permit.close(a.card, how)
                 a.ended(how)
                 del self.open[rid]
+                self.done.add(rid)
                 continue
             got = chat.ask_signed(a.card) if a.card else None
-            if got:
+            if got:  # written before its close: chat.ask_answer refuses one after it
                 reply = got.get("reply")
                 if reply == "once" and a.kind == "permission" or reply == "answer" and a.kind == "question":
                     ok = self._reply(a, rid, reply, got.get("answers"))
@@ -920,20 +966,24 @@ class _ServiceAsks:
                 permit.close(a.card, "web" if ok else "refused", reply)
                 a.ended("web" if ok else "refused", reply)
                 del self.open[rid]
+                self.done.add(rid)
                 continue
             if a.card and any(c.get("id") == a.card and "answer" in c for c in chat.asks_open()):
                 permit.close(a.card, "refused")  # an answer the server didn't sign: never the user's
                 a.ended("unsigned")
                 self._reply(a, rid, "reject", message=permit.DENY["unsigned"])
                 del self.open[rid]
+                self.done.add(rid)
                 continue
             if a.left() <= 0:
+                # an answer that came just before the close is taken: wb's card's on the next look,
+                # the plugin's by the plugin (its card for this ask alone settles: never another's)
+                if not a.expire() or plugin and not chat.ask_expire(plugin):
+                    continue
                 text = a.unanswered()
-                for c in chat.asks_open() if not a.card else ():  # the plugin's card says so too (#1708's)
-                    if c.get("session") == self.sid and not c.get("headless"):
-                        permit.close(c["id"], "unanswered")
                 self._reply(a, rid, "reject", message=text)
                 del self.open[rid]
+                self.done.add(rid)
                 if self.mode == "fail":
                     return (permit.failed_since(thread_dir(self.tid), a.at) or {}).get("why") or text
         return ""
@@ -1530,8 +1580,12 @@ def tmux_hosted(t: dict | None) -> str:
 
 def claude_host(t: dict) -> str:
     """Where a Claude turn of thread ``t`` runs: "tmux" when live_on, tmux is found, Claude Code
-    trusts its project, and its tmux host didn't fail to register within TMUX_RETRY; else "print"."""
+    trusts its project, and its tmux host didn't fail to register within TMUX_RETRY; else "print".
+    Never tmux under `unattended: fail` (#1710's review): an interactive Claude Code has no prompt
+    tool (`--permission-prompt-tool` is -p's), so its dialog would wait in the pane with no end."""
     if t.get("driver") != "claude" or not live_on() or not tmux_bin() or not trusted(chat._where(t)):
+        return "print"
+    if permit.thread_mode(t) == "fail":
         return "print"
     h = host_record(t["thread"])
     failed = h.get("host") == "print" and not h.get("trust") and store.now() - float(h.get("ts") or 0) < TMUX_RETRY

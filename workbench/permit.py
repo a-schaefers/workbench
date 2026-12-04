@@ -24,7 +24,11 @@ at the page. Now, while the web app answers prompts (Settings' Web app row, chat
   once, its reply says why). A schedule, a flow run and a dispatching token each set it; a repo's
   flow may only tighten it (runs.tighten).
 - Never `--auto`, bypass or accept-all. With the web's answers off nothing changes: dontAsk and
-  the deny-first rules refuse at once, as before.
+  the deny-first rules refuse at once, as before (a service session still under the ask rules a
+  turn began with has each ask rejected at once, DENY `off`). A late answer, past the card's
+  `closes`, is refused even before the card settles (chat.ask_answer); at the close the card
+  settles only if no answer came first (chat.ask_expire). An interactive Claude Code (live in tmux,
+  #1748) has no prompt tool: a conversation under `fail` never runs there.
 """
 from __future__ import annotations
 
@@ -203,6 +207,11 @@ class Ask:
     def left(self) -> float:
         return self.at + self.wait - store.now()
 
+    def expire(self) -> bool:
+        """At the deadline: True when nothing answered in time (its card settled `unanswered`), False
+        when an answer came before the close (chat.ask_answer refuses one after it): take that."""
+        return not self.card or chat.ask_expire(self.card)
+
     def unanswered(self) -> str:
         """Closed unanswered: the card settled so, the thread told, the ask recorded; the deny text."""
         close(self.card, "unanswered")
@@ -244,16 +253,15 @@ def decide(args: dict, d: Path, mode: str, wait: float, thread: str, progress=No
         ask.ended("off")
         return {"behavior": "deny", "message": DENY["off"]}
     while True:
-        left = ask.left()
-        if left <= 0:
-            text = ask.unanswered()
-            return {"behavior": "deny", "message": text, **({"interrupt": True} if mode == "fail" else {})}
         try:
-            got = chat.ask_wait(ask.card, min(left, PROGRESS_S))
+            got = chat.ask_wait(ask.card, max(0.0, min(ask.left(), PROGRESS_S)))
         except KeyError:
             got = "settled"
         if got == "waiting":
-            if progress:
+            if ask.left() <= 0 and ask.expire():  # else an answer came just before the close: taken
+                text = ask.unanswered()
+                return {"behavior": "deny", "message": text, **({"interrupt": True} if mode == "fail" else {})}
+            if progress and ask.left() > 0:
                 progress(wait - ask.left(), wait)
             continue
         if got == "once":

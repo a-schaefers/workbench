@@ -10163,25 +10163,24 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
         die("--unattended refuse|fail goes with wb chat token add <name> --dispatch, or token set <name>")
     if unattended and store.under_model():
         die(UNATTENDED_REFUSED)
-    if what == "set" and unattended and not (new_under or no_new_under):
-        try:
-            if not chat.token_unattended(name or "", unattended):
-                die(f"no token named {name}")
-        except ValueError as e:
-            die(f"wb chat token set: {e}")
-        print(f"{name}: an ask nobody answers on the web app is "
-              + ("refused and its turn ends" if unattended == "fail" else "refused, and its conversation carries on"))
-        return
     if what == "set":
-        if not name or not (new_under or no_new_under):
+        if not name or not (new_under or no_new_under or unattended):
             die("wb chat token set <name> --new-under <dir>... | --no-new-under | --unattended refuse|fail")
-        try:
-            if not chat.token_new_under(name, None if no_new_under else new_under):
+        said = []
+        try:  # both when both are given (#1710's review: --unattended beside --new-under was dropped)
+            if (new_under or no_new_under) and not chat.token_new_under(name, None if no_new_under else new_under):
+                die(f"no token named {name}")
+            if unattended and not chat.token_unattended(name, unattended):
                 die(f"no token named {name}")
         except ValueError as e:
             die(f"wb chat token set: {e}")
-        roots = chat.token_roots(chat.agent_tokens()[name])
-        print(f"{name} may make new projects under {', '.join(roots)}" if roots else f"{name} makes no new projects")
+        if new_under or no_new_under:
+            roots = chat.token_roots(chat.agent_tokens()[name])
+            said.append(f"{name} may make new projects under {', '.join(roots)}" if roots else f"{name} makes no new projects")
+        if unattended:
+            said.append(f"{name}: an ask nobody answers on the web app is "
+                        + ("refused and its turn ends" if unattended == "fail" else "refused, and its conversation carries on"))
+        print("\n".join(said))
         return
     if what in ("lend", "unlend"):
         if not (name and thread):

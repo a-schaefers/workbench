@@ -2416,6 +2416,29 @@ def ask_answered(ask_id: str) -> dict | str:
     return {k: c["answer"][k] for k in ("reply", "answers") if k in c["answer"]}
 
 
+def _ask_late(c: dict, now: float) -> bool:
+    """A headless turn's card (#1710) whose `closes` has passed: no answer is taken for it now."""
+    closes = c.get("closes")
+    return bool(c.get("headless")) and isinstance(closes, (int, float)) and not isinstance(closes, bool) \
+        and now >= float(closes)
+
+
+def ask_expire(ask_id: str) -> bool:
+    """A headless ask's deadline (#1710): its card settled `unanswered` unless an answer came first,
+    in one look under asks.jsonl's lock, so an answer ask_answer took before `closes` is never
+    overruled by a settling a moment later. False when an answer is on it (the caller takes that);
+    True otherwise (settled now, already, or no such card)."""
+    path = asks_path()
+    with store.locked(store._lock_of(path)):
+        c = _asks(store.read_jsonl_tail(path, ASK_TAIL)).get(ask_id)
+        if c is None or "settled" in c:
+            return True
+        if "answer" in c:
+            return False
+        store.append_locked(path, {"kind": "settled", "id": ask_id, "how": "unanswered", "ts": store.now()})
+    return True
+
+
 def ask_settle(ask_id: str, how: str, reply: str | None = None) -> bool:
     """The card's ask ended (`wb chat ask --done`): ``how`` one of ASK_HOW, ``reply`` what OpenCode
     took (once, reject, answer). The first settling stands; False for no such card."""
@@ -2450,11 +2473,15 @@ def ask_answer(body: dict) -> tuple[int, dict]:
         c = _asks(store.read_jsonl_tail(path, ASK_TAIL)).get(ask_id)
         if c is None:
             return 404, {"error": f"no ask {ask_id[:64]}"}
-        if "settled" in c or _ask_gone(c, store.now()):
-            how = (c.get("settled") or {}).get("how") or "gone"
+        now = store.now()
+        # a headless turn's past its close is late even before its driver settles it (its poll
+        # comes every few seconds): only an answer written before `closes` is the user's in time
+        late = "settled" not in c and "answer" not in c and _ask_late(c, now)
+        if late or "settled" in c or _ask_gone(c, now):
+            how = "unanswered" if late else (c.get("settled") or {}).get("how") or "gone"
             if how == "unanswered":  # a headless turn's, closed at its deadline (#1710): said so
                 from .permit import TOO_LATE
-                at = time.strftime("%H:%M", time.localtime(float(c.get("closes") or c["settled"].get("ts") or 0)))
+                at = time.strftime("%H:%M", time.localtime(float(c.get("closes") or (c.get("settled") or {}).get("ts") or 0)))
                 return 409, {"error": TOO_LATE.format(at=at), "how": how, "code": "too_late"}
             return 409, {"error": f"that ask has ended ({how})", "how": how}
         if "answer" in c:

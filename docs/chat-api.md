@@ -727,7 +727,7 @@ inbox), and `… is not waiting …` once it was read, expired or withdrawn.
 OpenCode plugin hands it to OpenCode (a Claude Code card's, the workbench mod's hook to Claude
 Code), and the card's `how` says how it ended. The first answer
 wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone (a headless
-conversation's ask closed unanswered: `409 too_late`, `Too late: nobody answered by HH:MM, so it was
+conversation's ask past its `closes`, settled or not yet: `409 too_late`, `Too late: nobody answered by HH:MM, so it was
 refused. Nothing was allowed.`), and `409` while
 the Web app row has answering off; `400` for `reply: "always"` (it saves a rule for the project:
 only the terminal offers it) or another shape; `404` for no such card. A Reject also rejects that
