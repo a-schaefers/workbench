@@ -15,7 +15,7 @@ import { join } from 'node:path'
 
 // The history's labels in statsLines' order: a row's place is checked against this
 // (#1322 took the streak, the work absorbed, the questions, the 30 days, the bests and the milestone)
-const ORDER = ['This week', 'All time', '*', 'Other models', 'By size', 'What stopped agents', 'What helps', 'Bench', 'Optimized']
+const ORDER = ['This week', 'All time', '*', 'Other models', 'By role', 'What stopped subagents', 'What helps a stuck subagent', 'Bench', 'Optimized']
 const rank = (label: string) => { const i = ORDER.indexOf(label.replace(/ \(.*$/, '')); return i < 0 ? ORDER.indexOf('*') : i }
 
 const GiB = 2 ** 30
@@ -26,7 +26,7 @@ const tickOf = (busy: number) => ({ ts: 1, every: 2,
     tok_s: 61.4, tok_s_from: 'live', context_pct: 34 },
   { task: 'fix-api', model: 'deepinfra/acme/Fast-Coder-1', via: 'api', phase: 'running', round: 1, round_s: 12, spend: 0.12, prices: 'catalog' }],
   rack: [{ model: 'ollama/fake-coder:30b', label: 'fake-coder 30B', state: 'resident', gpu_bytes: 19 * GiB, write_tok_s: 61, tasks: ['fix-nav'] },
-    ...['a', 'b', 'c'].map(x => ({ model: `ollama/idle-${x}:7b`, label: `idle-${x} 7B`, state: 'idle' }))],
+    ...['a', 'b', 'c'].map(x => ({ model: `ollama/idle-${x}:7b`, label: `idle-${x} 7B`, state: x === 'c' ? "can't run" : 'idle' }))],
   queue: [{ task: 'fix-later', waited_s: 75 }] })
 
 export async function check(page: any, { desktop, home, wb, until, check, sleep, goTo }: E2eCtx) {
@@ -81,22 +81,24 @@ export async function check(page: any, { desktop, home, wb, until, check, sleep,
   try {
     const now = Date.now() / 1000
     writeFileSync(results, [0, 1, 2].map(i => JSON.stringify({ ts: now - 3600 * i, task: `e2e-${i}`, model: 'ollama/fake-coder:7b',
-      kind: 'gpu', outcome: i < 2 ? 'accepted' : 'discarded', ran: true, size: i ? 'trivial' : 'significant', rounds: 1, minutes: 3,
+      kind: 'gpu', outcome: i < 2 ? 'accepted' : 'discarded', ran: true, size: i ? 'trivial' : 'significant', ...(i ? {} : { role: 'writing' }), rounds: 1, minutes: 3,
       ...(i === 2 ? { guards: { spend: 1 } } : {}) }) + '\n').join(''))
 
     await check('Stats: with tasks in results.jsonl, This week says how many, and the history keeps the pane\'s labels and order', async () => {
       await again()
       // waited for in full: shown again, the view draws its last read at once, and the spend
       // check's feed said "3 tasks" too, so the wait ended before this read came (#1418, 2026-11-25)
-      await until(async () => (await rows()).some((r: any) => r.label === 'This week' && /^3 tasks · 2 landed \(67%\)/.test(r.text)))
+      await until(async () => (await rows()).some((r: any) => r.label === 'This week' && /^3 tasks, 2 landed \(67%\)/.test(r.text)))
         .catch(async () => { throw new Error(JSON.stringify(await rows()) + ' ' + await history()) })
       const got = await rows()
       const say = () => JSON.stringify(got)
       const of = (label: string) => (got.find((r: any) => r.label === label) || {}).text
-      if (!/^3 tasks · 2 landed \(67%\)/.test(of('This week'))) throw new Error(say())
-      // one name per role, Settings' (routes.LABELS), not the pane's `complex` (#1339)
-      if (of('By size') !== 'Complex coding 1 (100%) · Trivial coding 2 (50%)') throw new Error(say())
-      if (of('What stopped agents') !== 'the API day cap 1') throw new Error(say())
+      if (!/^3 tasks, 2 landed \(67%\)/.test(of('This week'))) throw new Error(say())
+      // one name per role, Settings' (routes.LABELS), not the pane's `complex` (#1339), a role a line
+      // (dd's text runs the lines together); a writing task by its role, never as Complex coding,
+      // the size it slices as (the unslop pass's reader judge, 2026-12-04)
+      if (of('By role') !== 'English writing: 1 task, 100% landedTrivial coding: 2 tasks, 50% landed') throw new Error(say())
+      if (of('What stopped subagents') !== 'the API day cap: once') throw new Error(say())
       for (let i = 1; i < got.length; i++) if (rank(got[i].label) < rank(got[i - 1].label)) throw new Error('out of order: ' + say())
       // #1322: no score, saving, streak or 30 days (the feed has none of them)
       if (got.some((r: any) => /^(Streak|Last 30 days|Bests|Milestone|Questions)$/.test(r.label)) || /score|estimate/.test(say())) throw new Error(say())
@@ -163,11 +165,14 @@ export async function check(page: any, { desktop, home, wb, until, check, sleep,
       if (s.gpus.join() !== 'GPU 0 Radeon RX 7900 XTX,RAM') throw new Error(say())
       if (!s.meters[0].includes('20.0/24.0 GiB') || !s.meters.some((m: string) => /Busy.*%/.test(m)) || !s.meters.some((m: string) => m.includes('30.0/64.0 GiB'))) throw new Error(say())
       if (!s.text.includes('211 W')) throw new Error(say())
-      if (!s.running[0].includes('fix-nav fake-coder 30B · running · round 2 · 3m10s · 61 tok/s · context 34%')) throw new Error(say())
+      // the task, then its model and where it is; no `running` under the Running title (the unslop pass, 2026-12-04)
+      if (!s.running[0].includes('fix-nav' + 'fake-coder 30B · round 2, 3m10s in · 61\u00a0tok/s · 34% of the context used')) throw new Error(say())
       // an API model as the task sheet's note says it (taskNote, #1339)
-      if (!/fix-api API · Fast-Coder-1 · (deepinfra|DeepInfra) · running · round 1 · 12s · ≈\$0\.12/.test(s.running[1])) throw new Error(say())
-      if (s.rack.length !== 2 || !s.rack[0].includes('← fix-nav') || !s.rack[1].includes('+3 more (wb top)')) throw new Error(say())
-      if (s.queue.join() !== '◌fix-later waits for the GPU (1m15s)') throw new Error(say())
+      if (!/fix-api ?API · Fast-Coder-1 · (deepinfra|DeepInfra) · round 1, 12s in · ≈\$0\.12 so far/.test(s.running[1])) throw new Error(say())
+      // the fold says each state it holds: `3 more models, not loaded` named a can't-run one too (the
+      // unslop pass's reader judge, 2026-12-04)
+      if (s.rack.length !== 2 || !s.rack[0].includes('running fix-nav') || !s.rack[1].includes("3 more models: 2 not loaded, 1 can't run")) throw new Error(say())
+      if (s.queue.join() !== '◌fix-later waiting for the GPU, 1m15s so far') throw new Error(say())
     })
 
     await check('Stats: a Running row is a button that asks the shell to open the task sheet on its task (#1339)', async () => {
@@ -208,7 +213,7 @@ export async function check(page: any, { desktop, home, wb, until, check, sleep,
       try {
         await page.evaluate((r: unknown) => { window.e2eTop.routes = r }, routes('api', 0.6))
         await again()
-        await until(async () => (await today()) === 'API today ≈$0.60 of $5').catch(async () => { throw new Error(String(await today())) })
+        await until(async () => (await today()) === 'API spend today: ≈$0.60 of the $5 day cap').catch(async () => { throw new Error(String(await today())) })
         await page.evaluate((r: unknown) => { window.e2eTop.routes = r }, routes('gpu', 0))
         await again()
         await until(async () => (await today()) === null).catch(async () => { throw new Error('a spend line on the GPU alone: ' + await today()) })
@@ -230,7 +235,7 @@ export async function check(page: any, { desktop, home, wb, until, check, sleep,
     await check('Stats: with no results, the empty state', async () => {
       rmSync(results, { force: true })
       await again()
-      await until(async () => (await history()).includes('No finished tasks yet: delegate one with /workbench, and how it went shows here.'))
+      await until(async () => (await history()).includes('Results show here once a subagent finishes its first task.'))
         .catch(async () => { throw new Error(await history()) })
     })
   } finally {

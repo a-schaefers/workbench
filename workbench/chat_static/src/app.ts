@@ -2469,8 +2469,10 @@
     }
     const claude = w.claude ? t("Claude Code used {tokens} tokens on the week's tasks.", { tokens: tokens(w.claude) }) : ''
     const energy = w.wh ? (w.wh >= 1000 ? `${(w.wh / 1000).toFixed(1)} kWh` : `${Math.round(w.wh)} Wh`) : ''
-    const gpu = !w.wh ? '' : w.cost != null ? t('The GPU used {energy}, costing {cost}.', { energy, cost: w.cost.toFixed(2) })
-      : t('The GPU used {energy}.', { energy })  // no currency sign: the price is the user's, in theirs (#845, as #609)
+    // no currency sign: the price is the user's, in theirs (#845, as #609); `cost 0.18` alone read as
+    // a number with no unit (the unslop pass, 2026-12-04)
+    const gpu = !w.wh ? '' : w.cost != null ? t('The GPU used {energy}, {cost} at your electricity price.', { energy, cost: w.cost.toFixed(2) })
+      : t('The GPU used {energy}.', { energy })
     // only Claude Code's tokens are measured: an OpenCode-driven week says its own aren't, never
     // "No Claude tokens" (chat.week_spend's `opencode`, 2026-12-02)
     const oc = w.opencode ? t("{app}'s own tokens aren't measured.", { app: STORY_DRIVERS['opencode']!.app }) : ''

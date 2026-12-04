@@ -306,7 +306,10 @@ def feed(now: float | None = None, only: tuple | None = None) -> dict:
         "periods": lambda: periods,
         "models": lambda: _models(rows),
         "model_lines": lambda: _model_lines(rows, now),
-        "sizes": lambda: _by(rows, lambda r: [r["size"]] if r.get("size") else []),
+        # each row's role, its size for a row from before roles (#1025): grouped by size, a writing,
+        # workflow or user's own role's task counted under the Stats view's "Complex coding", the size
+        # it slices as (#1652; the unslop pass's reader judge, 2026-12-04)
+        "roles": lambda: _by(rows, lambda r: [w] if (w := r.get("role") or r.get("size")) else []),
         "stacks": lambda: _by(rows, lambda r: r.get("stack") or []),
         "guards": lambda: dict(sum((Counter(r.get("guards") or {}) for r in rows), Counter())),
         "helps": lambda: _helps(rows),

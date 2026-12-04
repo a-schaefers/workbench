@@ -724,7 +724,7 @@ has OpenCode-driven tasks (`unmeasured_note`, `UNMEASURED`; `wb backlog`'s the s
 on `wb accept` or `wb discard` (#1322: a line on every close cost Claude tokens and changed
 nothing it did). `--json` is the totals with `period`, `price` and `api`. The web app's Stats
 view has a **Spend this week** card (`chat.week_spend`, the state's `spend`; `drawSpend`): `Claude
-Code used 56K tokens on the week's tasks. The GPU used 600 Wh, costing 0.18.`, Claude's tokens every
+Code used 56K tokens on the week's tasks. The GPU used 600 Wh, 0.18 at your electricity price.`, Claude's tokens every
 task's, GPU and API, said only with a figure, and `OpenCode's own tokens aren't measured.` when
 `opencode` counts any (with nothing else: `No orchestrator agent tokens or GPU energy recorded this week.`; with no task,
 `No tasks have run this week.`); the API dollars are History's This week's, said once (#1339).
@@ -3998,7 +3998,8 @@ it). Keys: `periods` (`week`, `month`, `all`, `savings.PERIODS`: tasks, landed, 
 has now, `wb optimize` variants under their source via `variant_of`, renamed ids under the current
 one via `renamed_from` or the Ollama digest, #818; at most `stats.STATS_MODEL_LINES` 3, the rest in
 `more`, idle past `stats.OLD_DAYS` 90 or unconfigured in `older`, each only when nonzero; the most
-recently used first; `models` keeps every id split), `sizes`, `stacks` `{tasks, accepted_pct}`,
+recently used first; `models` keeps every id split), `roles` (each row's role, else its size: a row from
+before roles; by size, a writing or workflow role's task counted as the size it slices as, #1652), `stacks` `{tasks, accepted_pct}`,
 `guards`, `helps` (`progress.helped_by_model`), `bench` (each model's newest finished run `{run,
 day, passed, of}`, a newer one beside it, never in its place, as `partial` `{…, planned, running}`,
 #570; a run is finished once every replay in its plan.json, times `repeat`, is graded or failed to
@@ -4017,9 +4018,9 @@ then as an API one (an Ollama `:cloud` id, #1013) gives two lines; each has `kin
 `paid`, its mean dollars a task over the known costs (none known: no `paid`; a task that sent
 nothing is none, `results.task_cost`, #1106). The trial-free rows
 (`tuning.judged`) give those lines. The web app's Stats view (the pane's Stats tab until #1283): each
-period adds `API ≈$1.27 (DeepSeek ≈$0.84 · Anthropic ≈$0.43)` (`apiPeriod`, each provider by its
-name, `providerWord`; `API plan usage` or `API no known cost` with no known dollars, `apiMoney`; `+ N
-with no known cost` beside known ones), and an API model's line (`API DeepSeek deepseek-flash: …`)
+period adds `API spend ≈$1.27 (DeepSeek ≈$0.84, Anthropic ≈$0.43)` (`apiPeriod`, each provider by its
+name, `providerWord`; `API on plan usage` or `API spend unknown` with no known dollars, `apiMoney` ''; `, N
+tasks with no known cost` beside known ones or plan usage), and an API model's line (`API DeepSeek deepseek-flash: …`)
 says `paid ~$0.12/task` in place of its write speed.
 
 **Taking over.** `wb takeover <task>` stops the agent and sets `review` ("Claude took over", the caller's
@@ -9437,43 +9438,54 @@ never uses (`web.PLURALS`, CLDR's); a string not translated yet or no longer sai
 what the agent does*). `WB.view('stats', …)`: `mount` puts two sections in `#stats-body`, Now
 (`.st-now-box`) and the history (`.st-hist-box`), drawn apart so a tick redraws Now alone. `show`
 fetches `GET /api/stats` (`{feed, routes, models}`, the feed `wb stats --json`'s), again every
-`REFETCH_MS` 60 s and once `feed.until` (the next local midnight) passes; a failure says `History
-unavailable: <why> (wb stats --json)`, or `Not updated: …` over the last feed, each with a Try again
+`REFETCH_MS` 60 s and once `feed.until` (the next local midnight) passes; a failure says `Couldn't
+read the history: <why>`, or `Not updated: …` over the last feed, each with a Try again
 button (`.st-retry`), and is read again once the line is back (`reshowView`, #1412). With
 `feed.settings.live` on it opens `GET /api/top` (a `fetch` with the bearer header, read as SSE like
 `/api/stream`): each `event: top` is one `wb top --json` snapshot, and `event: down` (`{why,
-retry}`) says `This machine can't be read: <why>; trying again in <retry>s (wb top --json)`; a
+retry}`) says `Couldn't read this machine: <why>; trying again in <retry>s`; a
 stream that ended or was refused with no tick says why and dials again after `TOP_RETRY_MS` (5 s
 doubling to 60 s), one that ticked after 5 s. `hide` (the shell calls it on leaving the view and
 when the page is hidden) aborts both fetches and cancels the stream's reader, so the server stops
 `wb top`, and forgets the tick and the samples: shown again it says `Reading this machine…`, never
 the old tick (#552). With `live` off (`wb stats set live off`; no Settings row since #1322) Now isn't shown and no stream opens. **Now** opens,
 once a role is on API (`routes.effective_via`'s rule) or any is spent, with one line of today's spend against the cap
-(`apiToday`, `.st-today`: `API today ≈$0.60 of $5`, or `· no day cap`; `routes`' `spend_today` and `day_usd`, #1339), then is `liveLines`
-as cards (`nowCards`): a card per GPU and for RAM (`GPU 0 <card's name>`, `cardName`; a memory bar
-and a busy bar, toned at 80 and 95 % as the pane's, watts, `GPU may wire`) with an
-SVG sparkline of the last `BUSY_KEEP` 60 busy samples, kept here per GPU (`busyKey`: the RAM row
-keeps none); Running (`▶ <task> <model> · phase · round · secs · tok/s · context% · $spend`, an API
-task's model by `modelWord`, `apiParts`: `$spend`, or `plan usage` on a plan, #1522, or `Nothing running.`;
+(`apiToday`, `.st-today`: `API spend today: ≈$0.60 of the $5 day cap`, or `API spend today: ≈$0.60, no day cap`; `routes`' `spend_today` and `day_usd`, #1339), then is `liveLines`
+as cards (`nowCards`; each card its own height, `.cards`' `align-items: start`: stretched, an empty Running was a tall
+box round one line): a card per GPU and for RAM (`GPU 0 <card's name>`, `cardName`; a memory bar
+and a busy bar, toned at 80 and 95 % as the pane's, a `Power` row with the watts, `meterRow`, and a unified-memory GPU's
+`limit` as `The GPU can use up to N GiB of it`) with an
+SVG sparkline of the last `BUSY_KEEP` 60 busy samples under the busy bar once they differ (a flat one read as a
+stray rule), kept here per GPU (`busyKey`: the RAM row keeps none); Running (`▶ <task>`, then `<model> · phase · round N, <secs> in · tok/s · N% of the context used · $spend so far`
+on a line of its own, `.st-sub`, the phase left out while `running`; an API
+task's model by `modelWord`, `apiParts`: `$spend so far`, or `plan usage` on a plan, #1522; with none,
+`A task shows here while a subagent works on it.`;
 each row a button, `openTask`, its look the row's, that dispatches `wb:open-task` (a `CustomEvent` on `window`,
-`detail: {task}`) for the shell to open the task sheet on it, #1339); Models, the rack, the idle, can't-run
-and remote ones folded past `RACK_FOLD_MIN` 2 into `+N more (wb top)` (#1322; no `another machine:
-no telemetry`); Queue. **The history** is `statsLines` ported label for label and in its order
-(`statsRows`): This week and All time (tasks, landed, the API dollars: `apiPeriod`, `API no known
-cost` or `API plan usage` with none known, no `(catalog prices)` note, the `≈` alone says it, the
-per-provider split only with two or more, #1339), the model lines capped at `STATS_SHOWN` 3 (tasks, landed,
-the mean rounds, `1 round` or `2.5 rounds`, minutes; each one's write trend an SVG sparkline), Other models, By
-size (each role by `wb route --json`'s `label`, `routes.LABELS`, Settings' names; `ROLE_LABELS`, a copy, while unread, #1339), What stopped agents (`GUARD_WORDS`;
-`spend` is `the API day cap`), What helps, Bench, Optimized; with no section, `No finished tasks
-yet: delegate one with /workbench, and how it went shows here.` The names follow the pane's
+`detail: {task}`) for the shell to open the task sheet on it, #1339); Models, the rack (a model's
+name and state, `RACK_WORDS`, each kept on one line: `loaded` with where it sits, `not loaded`, `can't run`, `on another
+machine`, then `running <task>`; its speeds and load time on a line of their own), the idle, can't-run
+and remote ones folded past `RACK_FOLD_MIN` 2 into `N more models, not loaded` when all share a state, else
+`N more models: 2 not loaded, 1 can't run` (#1322; no `another machine: no telemetry`); Queue (`waiting for the GPU, <secs> so far`). **The history** is `statsLines` in its order,
+in plain words (`statsRows`; the unslop pass, 2026-12-04, took its `wb` commands and terse forms): This week and All time
+(`50 tasks, 46 landed (92%)`, `none landed` for none, the API dollars: `apiPeriod`, `API spend ≈$5.32 (Anthropic ≈$3.11, Deep Infra ≈$2.21)`,
+`API spend unknown` or `API on plan usage` with none known, no `(catalog prices)` note, the `≈` alone says it, the
+per-provider split only with two or more, #1339), the model lines capped at `STATS_SHOWN` 3 (`11 tasks, 91% landed · a task
+averages 3 rounds, 27.4 min · writes ~37 tok/s`, a mean of one `1 round`; each one's write trend an SVG sparkline), Other models
+(`3 older models, 28 tasks in all`), By role (a role a line, each by `wb route --json`'s `label`, `routes.LABELS`, Settings' names;
+`ROLE_LABELS`, a copy, while unread, #1339: `Complex coding: 28 tasks, 89% landed`), What stopped subagents (`GUARD_WORDS`, `<what>: N times`;
+`spend` is `the API day cap`), What helps a stuck subagent, Bench (`<model>: 1 of 1 case passed on <day>; a newer run stopped
+with 1 of 6 cases graded, 1 passed`: `of` counts graded cases, an errored one is settled but not graded), Optimized (`<model>: 32K context, all on the GPU`, or `7% of the model on the CPU`); these
+three a model a line (`lines`, `.st-line`), the rest `N more models`; with no section, `Results show here once a subagent
+finishes its first task.` Money is `usd`'s: `$0.42`, `under $0.01` under a cent (never `≈` before it), a free model's `$0`. The names follow the pane's
 `Names` (`modelWord`, `providerWord`, `usd`, `apiPeriod`; an API model `API · <catalog name> · <provider>`, as the
 task sheet's note, `taskNote`, says it, the catalog name the strip's too, else the id's last part, #1339): GPU labels from `models.gpu` and
 `wb top`'s rack and running rows, provider names from `routes.providers` and `models.api`'s
-`provider_name`, API models' catalog names from `models.api`'s `name`; `usd` is `meter.usd`'s rule. No score, saving, spec-gap discards, energy, streak,
+`provider_name`, API models' catalog names from `models.api`'s `name`; `usd` is `meter.usd`'s rule in words. No score, saving, spec-gap discards, energy, streak,
 work absorbed, questions, Claude's tokens a task, 30 days' bars, bests or milestone: #1322 took
 them from the feed and the pane. The charts are inline SVG built in `stats.ts` (no library, so the CSP holds),
 coloured by the page's tokens (`--accent`, `--accent-soft`, `--line`, `--ok`, `--warn`, `--bad`) in
-each theme; its words in a state's colour take the text shades (`--ok-text`, `--warn-text`, `--accent-text`, #1556). Spend this week (`#spend-card`) stays below, drawn by `app.ts`.
+each theme; its words in a state's colour take the text shades (`--ok-text`, `--warn-text`, `--accent-text`, #1556). Now and History
+are serif headings in sentence case, the cards' titles the serif the other views use. Spend this week (`#spend-card`) stays below, the history's width, drawn by `app.ts`.
 
 
 **The task sheet** (#1201, `app.ts`'s `showTaskSheet`): away, the strip's one line was all the
@@ -16752,7 +16764,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **Stats folds**: `top.FOLD`, `stats.STATS_MODEL_LINES`, `model_lines`' `more`/`older`/`variants`, `wb stats
   --json`'s and `wb top --json`'s keys → the web app's `stats.ts` (`RACK_FOLD`, `STATS_SHOWN`, its `statsLines`;
   *The Stats view*), and `cli.cmd_stats`.
-- **`routes.LABELS`** → `stats.ts`' `ROLE_LABELS` (By size's names while `wb route --json` is unread, #1339).
+- **`routes.LABELS`** → `stats.ts`' `ROLE_LABELS` (By role's names while `wb route --json` is unread, #1339).
 - **`cli.CODING`** (`CODING_LABEL`, `{who}`) → `settings.CODING` (the page's words), the mod's `CODING_RULES`, the skill's *Orchestrator coding* bullet.
 - **`savings.totals`' keys** → `drawSpend` (the web app); the cost's label (no currency sign) → `wb spend`,
   `drawSpend`.
