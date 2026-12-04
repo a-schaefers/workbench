@@ -70,8 +70,13 @@ CHOOSE_MAX = 5           # How Claude will choose: at most these many lines
 CHOOSE_CHARS = 80
 RECIPES_KEPT = 10        # the project recipes earlier looks saw, newest first
 LIMIT_MAX = 100_000      # a paid limit past this is a typo, not a limit
-GROUPS = ("pictures", "3d", "sound", "video", "other")
-GROUP_NAMES = {"pictures": "Pictures", "3d": "3D", "sound": "Sound and music", "video": "Video", "other": "Other"}
+# "services", last: the online services the driver can use, a category apart from the local tools
+# (the owner, 2026-12-04: "placed in a separate category of studio from the local tools, but they
+# are definitely something that Claude can use")
+GROUPS = ("pictures", "3d", "sound", "video", "other", "services")
+GROUP_NAMES = {"pictures": "Pictures", "3d": "3D", "sound": "Sound and music", "video": "Video", "other": "Other",
+               "services": "Online services"}
+KIND_MAKES = {"image": "pictures", "audio": "sound", "video": "video"}  # a service's models' kind, its group
 GROUP_SHOWN = 8          # names on one group's line of the report, then "+N more"
 # Each line of How Claude will choose ends with where it comes from, so the generated section is
 # auditable (the UX panel's trust lens, 2026-12-02): the page, the limit, what was found, a note,
@@ -1488,8 +1493,9 @@ def howto_dirs(cwd: Path) -> dict[str, tuple[Path, Path]]:
 
 def engines() -> list[dict]:
     """wb's own generators: each engine of wb image|audio|video as an item, and a generator role's
-    engine that no config lists any more (missing)."""
-    from . import audio, images, media, routes, videos
+    engine that no config lists any more (missing). The user's own engine files only (mod.engines):
+    an online service's models are its item's (service_items), never one item each."""
+    from . import audio, images, media, routes, services, videos
     out: dict[str, dict] = {}
     for kind, mod, group in (("image", images, "pictures"), ("audio", audio, "sound"), ("video", videos, "video")):
         try:
@@ -1511,12 +1517,60 @@ def engines() -> list[dict]:
         doc = routes.read()
     except (routes.RoutesError, OSError):
         roles, doc = [], {}
+    have_svc = services.load()[0]
     for role in roles:
         g = routes.generator_of(role, doc)
+        if g and "/" in g[1] and g[1].partition("/")[0] in have_svc:
+            continue  # a service's model: its service's item marks it (service_items)
         if g and g[1] not in out:
             out[g[1]] = {"name": g[1], "group": {"image": "pictures", "audio": "sound"}.get(g[0], "video"),
                          "how": ["generator"], "missing": True}
     return list(out.values())
+
+
+def service_items() -> list[dict]:
+    """Each online service of services.json (services.py, 2026-12-04) as an item of the "services"
+    group: `engine` true (its models are engines), its `label`, `key` and `key_set` (never the
+    value), `models` (how many of each kind its cached list has), `makes` (the groups those kinds
+    are), `used` (each role whose generator is one of its models: {role, kind, model, listed}) and
+    `error` (its last refresh's line, the key never in it), `listed` (its models command has
+    succeeded once)."""
+    from . import routes, services
+    have, _ = services.load()
+    if not have:
+        return []
+    rows = services.read_cache()["services"]
+    used: dict[str, list] = {}
+    try:
+        doc = routes.read()
+        roles = routes.all_roles()
+    except (routes.RoutesError, OSError):
+        doc, roles = {}, []
+    for role in roles:
+        g = routes.generator_of(role, doc)
+        if g and "/" in g[1]:
+            svc, _, mid = g[1].partition("/")
+            used.setdefault(svc, []).append({"role": role, "kind": g[0], "model": mid})
+    out = []
+    for name, e in have.items():
+        row = rows.get(name) or {}
+        listed = {m.get("id") for m in row.get("models") or [] if isinstance(m, dict)}
+        by = services.counts(row.get("models") or [])
+        it = _item(name, "services", ["service"], engine=True, online=True, paid=True, models=by,
+                   makes=[KIND_MAKES[k] for k in by])
+        if e.get("label") and e["label"] != name:
+            it["label"] = e["label"]
+        if e.get("key"):
+            it.update(key=e["key"], key_set=services.key_set(e))
+        if used.get(name):
+            it["used"] = [{**u, "listed": u["model"] in listed} for u in used[name]]
+        if row.get("error"):
+            it["error"] = row["error"]
+        # never listed (a key this shell lacks is never refreshed in the background, services._stale):
+        # said on the row, not only by wb services (the review, 2026-12-04)
+        it["listed"] = bool(row.get("ok_ts"))
+        out.append(it)
+    return out
 
 
 def sees_images() -> bool | None:
@@ -1573,7 +1627,12 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
     def pair(name: str) -> dict | None:
         t = tokens(name)
         exact = next((it for tk, it in by_tokens if tk == t and t), None)
-        return exact or next((it for tk, it in by_tokens if pairs(t, tk)), None)
+        # an engine is the user's own entry, named as they like: a how-to or a server joins it on its
+        # exact name only. On a shared word a service's how-to merged into an engine running another
+        # maker's model on it (the owner, 2026-12-04: "vidlab-grok … its two different companies").
+        # An online service (services.json) likewise: its how-to joins it by its exact name only
+        return exact or next((it for tk, it in by_tokens if pairs(t, tk) and it["how"] != ["generator"]
+                              and it["group"] != "services"), None)
 
     def add(it: dict) -> dict:
         items.append(it)
@@ -1609,6 +1668,8 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
             _join(hit, "generator", {k: v for k, v in e.items() if k not in ("name", "group", "how", "kind")})
         else:
             add({k: v for k, v in e.items() if k != "kind"})
+    for it in service_items():  # its own group, after the local tools: never joined to one
+        add(it)
     claude = claude_servers(cwd)
     opencode = opencode_servers()
     # A name one driver lacks is `only_in` the other whenever both drivers are here, servers or
@@ -1638,10 +1699,25 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
         # A service How you work names in backticks paired with that name's missing placeholder
         # and read as a found how-to, "not found here" (the review, 2026-12-04): it is the service
         named = hit is not None and hit.get("missing") and not hit["how"]
-        if hit and not named:
+        if hit and hit.get("engine"):  # a services.json service and its how-to: one item, its exact name
             _join(hit, "howto", {})
-        elif svc := service_of(where / "SKILL.md"):
-            it = _item(name, svc["group"], ["service"], key=svc["key"], key_set=svc["key_set"])
+            if (svc := service_of(where / "SKILL.md")) and "key" not in hit:
+                hit.update(key=svc["key"], key_set=svc["key_set"])
+        elif hit and not named:
+            _join(hit, "howto", {})
+        elif (svc := service_of(where / "SKILL.md")) and (same := next(
+                (it for it in items if it.get("engine") and it.get("key") == svc["key"]), None)):
+            # a services.json service's how-to under another name ("pixelforge-api" for "pixelforge"):
+            # its key says it is that service, set up already, not a second one "not set up as an
+            # engine yet" (the review, 2026-12-04)
+            _join(same, "howto", {})
+            if named:
+                hit["_drop"] = True  # How you work named the how-to: the service it is, found
+        elif svc:
+            # in the services group, apart from the local tools (2026-12-04); `makes` the group its
+            # description points to, and `engine` false: its models aren't wb's engines yet
+            it = _item(name, "services", ["service"], key=svc["key"], key_set=svc["key_set"],
+                       makes=[svc["group"]] if svc["group"] != "other" else [], engine=False)
             if hit:
                 hit.pop("missing")
                 hit.update({k: v for k, v in it.items() if k != "name"})
@@ -1651,7 +1727,8 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
             _join(hit, "howto", {})
         else:
             other_howtos += 1
-    items = [it for it in items if not (it.pop("_shows_only", False) and it["how"] == ["app"])]
+    items = [it for it in items if not (it.pop("_drop", False) and not it["how"])
+             and not (it.pop("_shows_only", False) and it["how"] == ["app"])]
     prev = {it.get("name") for it in (before or {}).get("items") or [] if isinstance(it, dict)}
     for it in items:
         it["new"] = bool(before) and it["name"] not in prev
@@ -1692,10 +1769,26 @@ def look(cwd: Path | None = None) -> tuple[dict, bool]:
 
 # --- the report ------------------------------------------------------------------------------------
 
+NOT_ENGINE = "not set up as an engine yet: ask {who} to add it"  # a service's how-to without services.json's entry
+# a services.json service with no models: never listed yet (its key not in the shell that refreshes, or
+# just added), or its list had none of the kinds wb makes (the review, 2026-12-04)
+NO_MODELS = {False: "no models listed yet: wb services refresh", True: "no models in its list"}
+
+
 def _tags(it: dict) -> str:
     bits = [{"howto": "how-to"}.get(h, h) for h in it["how"]]
     if "service" in it["how"] and it.get("key_set") is False:
         bits.append("no key in this shell")
+    if it.get("models"):
+        bits.append(" + ".join(f"{n} {k}" for k, n in it["models"].items()) + " models")
+    for u in it.get("used") or []:
+        bits.append(f"role {u['role']} uses {u['model']}" + ("" if u.get("listed", True) else " (not listed now)"))
+    if it.get("error"):
+        bits.append("its last model list failed (wb services)")
+    if it.get("engine") and not it.get("models"):
+        bits.append(NO_MODELS[bool(it.get("listed"))])
+    if it.get("engine") is False:
+        bits.append(NOT_ENGINE.format(who=driver_name()))
     if it.get("missing"):
         bits.append("named in How you work, not found here")
     if it.get("online"):
@@ -1716,7 +1809,8 @@ def report(doc: dict, written: bool) -> list[str]:
     out = [f"What {name} can use (found now{'' if written else ', not saved: not the driver shell'}):",
            f"  {c['apps']} apps · {c['connected']} connected · {c['commands']} commands · "
            f"{c['generators']} generators · {c['howtos']} how-tos"
-           + (f" · {c['services']} services" if c.get("services") else "")]
+           # online services are tools the driver uses as much as a local one, listed apart (2026-12-04)
+           + (f" · {c['services']} online services {name} can use" if c.get("services") else "")]
     for g in GROUPS:
         rows = [it for it in doc["items"] if it["group"] == g]
         if not rows:

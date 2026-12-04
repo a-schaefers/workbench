@@ -62,25 +62,38 @@ def ready(e: dict) -> str:
 
 
 def engines() -> dict[str, dict]:
+    """audio.json's engines: the user's own, which every-engine loops read (wb scout, the listener,
+    coverage). A pick reads pickable()."""
     return media.load(config_path())
+
+
+def pickable() -> dict[str, dict]:
+    """Every engine a run or a role can pick: the user's own, then each online service's audio
+    models ("<service>/<model>", services.engines; 2026-12-04), a local name winning."""
+    from . import services
+    have = engines()
+    return {**have, **{k: v for k, v in services.engines("audio").items() if k not in have}}
 
 
 def default_of(kind: str, makers: dict[str, dict] | None = None) -> str | None:
     """The engine of ``kind`` used without --engine: audio.json's "default_<kind>" when it names
-    an engine of that kind (#1047), else the first of that kind; None when there is none."""
-    makers = engines() if makers is None else makers
+    an engine of that kind (#1047; a service's model too), else the first of the user's own of that
+    kind; None when there is none (a service's model is never taken unnamed: it may bill)."""
+    makers = pickable() if makers is None else makers
     of = [k for k, e in makers.items() if kind_of(e) == kind]
     named = media.named_default(config_path(), f"default_{kind}")
-    return named if named in of else next(iter(of), None)
+    return named if named in of else next((k for k in of if not media.is_service(makers[k])), None)
 
 
 def set_default(name: str) -> str:
     """`wb audio --default NAME` (#1047): the engine's own kind picks the key."""
-    have = engines()
+    have = pickable()
     if name not in have:
+        n = sum(media.is_service(e) for e in have.values())
         raise KeyError(f"no audio engine {name!r} (have: "
-                       + ", ".join(f"{k} ({kind_of(e)})" for k, e in have.items()) + ")" if have
-                       else f"no audio engine: describe one in {config_path()}")
+                       + ", ".join(f"{k} ({kind_of(e)})" for k, e in own_items(have))
+                       + (f"{', ' if n < len(have) else ''}{n} online services' models: --list shows them" if n else "")
+                       + ")" if have else f"no audio engine: describe one in {config_path()}")
     kind = kind_of(have[name])
     if kind == "listen":
         raise KeyError(f"{name} is the listener (it checks speech): a default is a speech, sfx or "
@@ -93,30 +106,42 @@ def set_default(name: str) -> str:
 
 def choices() -> dict:
     """The pane's Audio rows (#1047, `wb models --json`'s media): per kind its default and each
-    engine, with whether it needs this GPU (media.on_gpu)."""
-    have = engines()
+    engine, with whether it needs this GPU (media.on_gpu); a service's model with its service, label
+    and price (media.choice)."""
+    have = pickable()
     return {k: {"default": default_of(k, have),
-                "engines": [media.listed(n, e) for n, e in have.items() if kind_of(e) == k]}
+                "engines": [media.choice(n, e) for n, e in have.items() if kind_of(e) == k]}
             for k in KINDS}
 
 
 def engine(name: str | None, kind: str | None) -> tuple[str, dict]:
     """The named engine, or ``kind``'s default (default_of), or the first engine's kind's: the
-    first that makes audio, unless its kind names another."""
-    have = engines()
+    first that makes audio, unless its kind names another (a service's model only by name)."""
+    have = pickable()
     makers = {k: e for k, e in have.items() if kind_of(e) != "listen"}
     if not makers:
         raise KeyError(f"no audio engine: describe one in {config_path()}")
     if name is not None:
         if name not in makers:
-            raise KeyError(f"no audio engine {name!r} (have: {', '.join(makers)})")
+            raise KeyError(f"no audio engine {name!r} (have: {media.have_said(makers)})")
         if kind and kind_of(makers[name]) != kind:
             raise KeyError(f"audio engine {name} makes {kind_of(makers[name])}, not {kind}")
         return name, makers[name]
-    if found := default_of(kind or kind_of(next(iter(makers.values()))), makers):
+    own = [e for e in makers.values() if not media.is_service(e)]
+    kind = kind or kind_of(next(iter(own or makers.values())))
+    if found := default_of(kind, makers):
         return found, makers[found]
+    if any(kind_of(e) == kind for e in makers.values()):  # only services' models: never one unnamed
+        raise KeyError(f"no default {kind} engine: name one with --engine (wb audio --list)")
     raise KeyError(f"no {kind} engine in {config_path()} (have: "
-                   + ", ".join(f"{k} ({kind_of(e)})" for k, e in makers.items()) + ")")
+                   + (", ".join(f"{k} ({kind_of(e)})" for k, e in own_items(makers)) or "none of your own")
+                   + ("; online services' models: wb audio --list" if len(own_items(makers)) < len(makers) else "")
+                   + ")")
+
+
+def own_items(have: dict[str, dict]) -> list[tuple[str, dict]]:
+    """``have``'s engines of the user's own (a refusal lists these; --list the services' too)."""
+    return [(k, e) for k, e in have.items() if not media.is_service(e)]
 
 
 def listener() -> tuple[str, dict] | None:
@@ -136,8 +161,10 @@ def _command(e: dict, values: dict, refs: list[Path], log: Path) -> None:
     with open(log, "a") as f:
         r = media.run_group(argv, float(e.get("timeout", 1800)), stdin=subprocess.DEVNULL, stdout=f,
                             stderr=subprocess.STDOUT)
+    from . import services
+    text = services.scrub(e, log)  # a service's key never in the log or the error (2026-12-04)
     if r.returncode or not Path(values["out"]).is_file():
-        tail = "\n".join(log.read_text(errors="replace").strip().splitlines()[-8:])  # #743
+        tail = "\n".join(text.strip().splitlines()[-8:])  # one bad byte: #743
         raise RuntimeError(f"the engine exited {r.returncode} without audio:\n{tail}")
 
 
@@ -724,11 +751,14 @@ def summary(found: dict, seconds: float | None) -> str:
     return " · ".join(bits)
 
 
-def lines() -> list[str]:
-    """Each engine for `wb audio --list` and `wb scout`: its kind, whether it's ready, its notes."""
+def lines(services: bool = True) -> list[str]:
+    """Each engine for `wb audio --list` and `wb scout`: its kind, whether it's ready, its notes; with
+    ``services`` (--list, not scout) each online service's audio models after them (services.lines)."""
+    from . import services as svc
     out, have = [], engines()
-    marked = {n for k in KINDS if (n := media.named_default(config_path(), f"default_{k}")) in have
-              and kind_of(have[n]) == k}  # the user's picks (#1047); none: the listing as before
+    every = pickable() if services else have
+    marked = {n for k in KINDS if (n := media.named_default(config_path(), f"default_{k}")) in every
+              and kind_of(every[n]) == k}  # the user's picks (#1047); none: the listing as before
     for name, e in have.items():
         why = ready(e)
         out.append(f"  {name} ({kind_of(e)}{'' if media.on_gpu(e) else ', CPU'}{', default' if name in marked else ''}): "
@@ -741,7 +771,7 @@ def lines() -> list[str]:
                    + (f"\n    voices: {', '.join(e['voices'])}" if e.get("voices") and not why else "")
                    + (f"\n    {e['notes']}" if e.get("notes") else
                       "\n    licence: not noted (check it, then put it in notes)"))
-    return out
+    return out + (svc.lines("audio", marked) if services else [])
 
 
 def coverage() -> str | None:

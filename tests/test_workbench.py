@@ -462,6 +462,9 @@ class Base(unittest.TestCase):
                           # the video engines (#1652, 2026-11-28): the test's own, so a user's
                           # videos.json never adds a row or a generator choice to a test's
                           WB_VIDEOS=str(tmp / "videos.json"),
+                          # the online services (2026-12-04): the test's own, so a user's services.json
+                          # never adds engines to a test's lists nor starts a refresh
+                          WB_SERVICES=str(tmp / "services.json"),
                           # the studio's page and paid limit: the test's own, so wb scout's Studio
                           # section never reads the user's How you work
                           WB_STUDIO=str(tmp / "studio"))
@@ -34248,8 +34251,9 @@ class WebChat(Base):
             while True:
                 line = r.fp.readline().decode().rstrip("\n")
                 if not line:
-                    if lines:
+                    if lines and lines[0] != "event: changed":  # Connect's news of the reply (live.py)
                         return lines
+                    lines = []
                     continue
                 lines.append(line)
         first = event()
@@ -34300,6 +34304,10 @@ class WebChat(Base):
                 if line.startswith(":"):
                     continue
                 if not line:
+                    # a write to messages.jsonl or listener.json is Connect's news too: its own small
+                    # `changed` event (live.py, 2026-12-04), not this test's
+                    if lines and lines[0] == "event: changed":
+                        lines = []
                     if lines:
                         return lines[0][7:], json.loads(lines[1][6:]), len(lines[1])
                     continue
@@ -34373,17 +34381,24 @@ class WebChat(Base):
         # 15 s for the ping. The blank line comes apart, NUDGE_AFTER on (stretched here to tell)
         tok = self.chat.token()
         self.chat.send("x" * 9000, "claude")                     # a state past 8 KB
+
+        def nudge(c) -> bytes:
+            # a message also writes messages.jsonl, Connect's: its `changed` event (live.py,
+            # 2026-12-04) may come before the nudge, a whole event of its own
+            while (got := c.recv(1 << 20)).startswith(b"event: changed") and got.endswith(b"\n\n"):
+                pass
+            return got
         with mock.patch.object(self.chat, "NUDGE_AFTER", 0.6):
             c = self._held_wait("/api/stream", tok)
             got = b""
             while not (b"event: state" in got and got.endswith(b"\n\n")):
                 got += c.recv(1 << 20)
-            self.assertEqual(c.recv(1 << 20), b"\n")             # on its own, after a pause
+            self.assertEqual(nudge(c), b"\n")                    # on its own, after a pause
             self.chat.reply("And a patch.")
             got = b""
             while not (b"event: patch" in got and got.endswith(b"\n\n")):
                 got += c.recv(1 << 20)
-            self.assertEqual(c.recv(1 << 20), b"\n")             # each event its own
+            self.assertEqual(nudge(c), b"\n")                    # each event its own
             c.close()
 
     def test_a_message_its_receipt_and_the_reply(self):

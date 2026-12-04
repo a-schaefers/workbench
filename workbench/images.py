@@ -58,7 +58,17 @@ def config_path() -> Path:
 
 
 def engines() -> dict[str, dict]:
+    """images.json's engines: the user's own, which every-engine loops read (wb scout's licence
+    check, the image servers' ports, studio's generators). A pick reads pickable()."""
     return {k: _defaults(v) for k, v in media.load(config_path()).items()}
+
+
+def pickable() -> dict[str, dict]:
+    """Every engine a run or a role can pick: the user's own, then each online service's image
+    models ("<service>/<model>", services.engines; 2026-12-04), a local name winning."""
+    from . import services
+    have = engines()
+    return {**have, **{k: v for k, v in services.engines("image").items() if k not in have}}
 
 
 def _defaults(e: dict) -> dict:
@@ -84,28 +94,31 @@ def ready(e: dict) -> str:
 
 
 def engine(name: str | None) -> tuple[str, dict]:
-    have = engines()
+    have = pickable()
     if not have:
         raise KeyError(f"no image engine: describe one in {config_path()}")
     if name is None:
         name = default_name(have)
+        if name is None:  # only services' models, none the default: a paid one is never taken unasked
+            raise KeyError("no default image engine: name one with --engine (wb image --list)")
     if name not in have:
-        raise KeyError(f"no image engine {name!r} (have: {', '.join(have)})")
+        raise KeyError(f"no image engine {name!r} (have: {media.have_said(have)})")
     return name, have[name]
 
 
 def default_name(have: dict[str, dict]) -> str | None:
-    """The engine `wb image` runs without --engine: the one images.json's "default" names, else
-    (no key, or a name that isn't an engine) the first entry, as before #1047."""
+    """The engine `wb image` runs without --engine: the one images.json's "default" names (a
+    service's model too), else (no key, or a name that isn't an engine) the first of the user's own,
+    as before #1047; never a service's model unnamed."""
     named = media.named_default(config_path(), "default")
-    return named if named in have else next(iter(have), None)
+    return named if named in have else next((k for k, e in have.items() if not media.is_service(e)), None)
 
 
 def set_default(name: str) -> str:
     """`wb image --default NAME` (#1047): images.json's "default", the line saying so."""
-    have = engines()
+    have = pickable()
     if name not in have:
-        raise KeyError(f"no image engine {name!r} (have: {', '.join(have)})" if have
+        raise KeyError(f"no image engine {name!r} (have: {media.have_said(have)})" if have
                        else f"no image engine: describe one in {config_path()}")
     media.set_default(config_path(), "default", name)
     return f"default image engine: {name}"
@@ -113,10 +126,10 @@ def set_default(name: str) -> str:
 
 def choices() -> dict:
     """The pane's Images row (#1047, `wb models --json`'s media.image): the default and each
-    engine, with whether it needs this GPU (media.on_gpu)."""
-    have = engines()
-    return {"default": default_name(have),
-            "engines": [media.listed(k, e) for k, e in have.items()]}
+    engine, with whether it needs this GPU (media.on_gpu); a service's model with its service,
+    label and price (media.choice)."""
+    have = pickable()
+    return {"default": default_name(have), "engines": [media.choice(k, e) for k, e in have.items()]}
 
 
 def _argv(e: dict, values: dict, refs: list[Path]) -> list[str]:
@@ -130,8 +143,10 @@ def _command(e: dict, values: dict, refs: list[Path], log: Path) -> None:
     with open(log, "a") as f:
         r = media.run_group(_argv(e, values, refs), float(e.get("timeout", 1800)),
                             stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+    from . import services
+    text = services.scrub(e, log)  # a service's key never in the log or the error (2026-12-04)
     if r.returncode or not Path(values["out"]).is_file():
-        tail = "\n".join(log.read_text(errors="replace").strip().splitlines()[-8:])  # one bad byte: #743
+        tail = "\n".join(text.strip().splitlines()[-8:])  # one bad byte: #743
         raise RuntimeError(f"the engine exited {r.returncode} without an image:\n{tail}")
 
 

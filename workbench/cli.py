@@ -2538,7 +2538,8 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
     if why := _generator_why(f"{kind}:{engine}"):  # taken out of images.json, or can't run
         die(f"{role}: {why}", 3)
     from . import privacy
-    e = {"image": images, "audio": audio, "video": videos}[kind].engines().get(engine)
+    # pickable: a role's generator may be an online service's model (services.py, 2026-12-04)
+    e = {"image": images, "audio": audio, "video": videos}[kind].pickable().get(engine)
     host = _online(kind, engine, e, privacy.local_only(repo) if e and media.online(e) else None, False)
     n = c if c is not None else _media_n(kind, host)
     if nobase := _no_base(repo, a.base):
@@ -5456,19 +5457,20 @@ def _route_custom(a) -> None:
 
 def _generator_why(gen: str) -> str:
     """Why ``gen`` ("image:<engine>", "audio:<engine>", "video:<engine>") can't be a role's
-    generator, or "": an engine of images.json, audio.json (not audio's listener) or videos.json
-    that can run (#1652)."""
+    generator, or "": an engine of images.json, audio.json (not audio's listener) or videos.json,
+    or an online service's model ("<service>/<model>", services.py, 2026-12-04), that can run (#1652)."""
     if not routes.GENERATOR_RE.match(gen):
         return f"--generator is image:<engine>, audio:<engine>, video:<engine> or none, not {gen!r}"
     kind, _, name = gen.partition(":")
     mod = {"image": images, "audio": audio, "video": videos}[kind]
     try:
-        have = mod.engines()
+        have = mod.pickable()
     except (RuntimeError, OSError, ValueError) as e:
         return f"{mod.config_path()} can't be read: {e}"
     if name not in have:
         return (f"no {kind} engine {name!r} in {mod.config_path()}"
-                + (f" (have: {', '.join(have)})" if have else "") + f": wb {kind} --list shows them")
+                + (" or an online service's list (wb services)" if "/" in name else "")
+                + (f" (have: {media.have_said(have)})" if have else "") + f": wb {kind} --list shows them")
     if kind == "audio" and audio.kind_of(have[name]) == "listen":
         return f"{name} is the listener (it checks speech), not an engine that makes audio"
     if why := mod.ready(have[name]):
@@ -5763,7 +5765,7 @@ def _online_gen(gen: str) -> bool:
     kind, _, name = gen.partition(":")
     mod = {"image": images, "audio": audio, "video": videos}.get(kind)
     try:
-        e = mod.engines().get(name) if mod else None
+        e = mod.pickable().get(name) if mod else None
     except (RuntimeError, OSError, ValueError):
         e = None
     return bool(e and media.online(e))
@@ -5800,7 +5802,9 @@ def _learned_change(a, role, changed):
 
 
 def _ready_engines(kind: str) -> list[str]:
-    """The engines of ``kind`` (image, audio, video) that can run here (_generator_why)."""
+    """The engines of ``kind`` (image, audio, video) that can run here (_generator_why): the user's
+    own only, as `wb route seen` proposes one for a new role unasked, and an online service's model
+    may bill (it stays the user's or the orchestrator's pick by name, 2026-12-04)."""
     mod = {"image": images, "audio": audio, "video": videos}[kind]
     try:
         have = mod.engines()
@@ -8029,13 +8033,16 @@ def cmd_scout(a):
     if said := ollama_line():
         print("  " + said)
     print("\nimage engines (wb image)")
-    print("\n".join(image_lines()) or f"  none: describe one in {images.config_path()}")
+    # the user's own engines only: a service's hundreds of models are one line below (2026-12-04)
+    print("\n".join(image_lines(services=False)) or f"  none: describe one in {images.config_path()}")
     if said := image_server_lines():
         print("\n".join(said))  # #753: one already running, before any install
     print("\naudio engines (wb audio)")
-    print("\n".join(audio.lines()) or f"  none: describe one in {audio.config_path()}")
+    print("\n".join(audio.lines(services=False)) or f"  none: describe one in {audio.config_path()}")
     print("\nvideo engines (wb video)")  # #1652: one more generator kind
-    print("\n".join(videos.lines()) or f"  none: describe one in {videos.config_path()}")
+    print("\n".join(videos.lines(services=False)) or f"  none: describe one in {videos.config_path()}")
+    if said := services_scout_line():
+        print(said)
     if images.engines() or audio.engines() or videos.engines():  # #398's licence check, said only with an engine to check (#1322)
         print(LICENCE_CHECK)
     if said := audio.coverage():
@@ -8698,7 +8705,10 @@ def cmd_lessons(a):
           "detail, the environment, a dead end): wb lessons close <id> -m why")
 
 
-def image_lines() -> list[str]:
+def image_lines(services: bool = True) -> list[str]:
+    """Each image engine for `wb image --list` and `wb scout`; with ``services`` (--list, not scout)
+    each online service's image models after them (services.lines, 2026-12-04)."""
+    from . import services as svc
     out, have = [], images.engines()
     marked = media.named_default(images.config_path(), "default")  # the user's pick (#1047); none: as before
     for name, e in have.items():
@@ -8716,7 +8726,24 @@ def image_lines() -> list[str]:
                    # while images printed nothing, 2026-12-02)
                    + (f"\n    {e['notes']}" if e.get("notes") else
                       "\n    licence: not noted (check it, then put it in notes)"))
-    return out
+    return out + (svc.lines("image", {marked} if marked else set()) if services else [])
+
+
+def services_scout_line() -> str:
+    """wb scout's one line of the online services (services.py): how many models each kind has, or
+    "" with none. Their models are listed by wb image|audio|video --list, never one by one here."""
+    from . import services as svc
+    have, _ = svc.load()
+    if not have:
+        return ""
+    rows = svc.read_cache()["services"]
+    by: dict[str, int] = {}
+    for n in have:
+        for k, c in svc.counts((rows.get(n) or {}).get("models") or []).items():
+            by[k] = by.get(k, 0) + c
+    return (f"online services: {len(have)} ({', '.join(have)})"
+            + (f", {', '.join(f'{c} {k}' for k, c in by.items())} models" if by else ", no models listed yet")
+            + ": wb services; online and paid, picked by name (wb image|audio|video --list)")
 
 
 IMAGE_SERVERS = {
@@ -9197,6 +9224,36 @@ def cmd_video(a):
     print(f"{len(made)} clip(s) in {out}: {look_hint('video')}, {media_pick('video', out)}; the .json "
           "beside each holds its prompt and seed")
     _online_said(host)
+
+
+def cmd_services(a):
+    """`wb services` (2026-12-04): the online media services of services.json, each with its key
+    (set in this shell or not, never the value), its models by kind, the list's age and last error;
+    `wb services refresh [NAME]` runs their models commands now. Their models are engines of
+    wb image|audio|video, "<service>/<model>" (services.py)."""
+    from . import services
+    if a.services_cmd != "refresh":
+        print("\n".join(services.report()))
+        return
+    try:
+        rows = services.refresh([a.name] if a.name else None)
+    except KeyError as e:
+        die(str(e).strip("'\""), 2)
+    if not rows:
+        print(f"no services: describe one in {services.config_path()}")
+        return
+    failed = False
+    for n, row in rows.items():
+        by = services.counts(row.get("models") or [])
+        listed = ", ".join(f"{c} {k}" for k, c in by.items())
+        if row.get("error"):
+            failed = True
+            print(f"{n}: refresh failed: {row['error']}; kept the last list ({listed or 'no models'})")
+        else:
+            print(f"{n}: {sum(by.values())} models" + (f" ({listed})" if listed else "")
+                  + ": wb image|audio|video --list shows them")
+    if failed:
+        sys.exit(1)
 
 
 def _role_engine(a, kind: str) -> str | None:
@@ -13197,6 +13254,14 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--wait", action="store_true", help="wait for the tasks holding the GPU instead "
                    "of refusing (long: run it in the background)")
     s.set_defaults(f=cmd_video)
+    s = sub.add_parser("services", help="the online media services of services.json: each one's key (set "
+                       "or not), its models by kind and the list's age; their models are engines of wb "
+                       "image|audio|video, <service>/<model>")
+    ss = s.add_subparsers(dest="services_cmd")
+    x = ss.add_parser("refresh", help="run the services' models commands now (a list refreshes by itself "
+                      "after a day)")
+    x.add_argument("name", nargs="?", help="only this service")
+    s.set_defaults(f=cmd_services)
     s = sub.add_parser("answer", help="answer the agent's ask_reviewer question")
     s.add_argument("name"); s.add_argument("--id")
     g = s.add_mutually_exclusive_group(required=True)

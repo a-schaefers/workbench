@@ -51,8 +51,8 @@ const STORY_TEXTS = {
     "tour.terminal": "Open {app} in your project, type `/workbench` and ask for work as you usually do. The line up here shows whether it is listening.",
     "tour.chat": "Message {orchestrator} here while you're away from the terminal. Its replies and finished work arrive here, and on your phone.",
     "tour.stats": "The tasks running now, and what this week's work has spent.",
-    "tour.studio": "Pictures, sound, video and 3D, and the tools {orchestrator} makes them with. Its notes on how you like your work done are here too, kept up to date as it learns.",
-    "tour.settings": "Choose the models for each kind of work, on your graphics card or by API, when {orchestrator} asks you first, and the daily spending cap. {Orchestrator} follows what you set here.",
+    "tour.studio": "Pictures, sound, video and 3D: the tools and online services {orchestrator} makes them with, and its notes on how you like your work done. It keeps this page up to date as it finds your tools and learns what you want.",
+    "tour.settings": "Models, spending, when to ask you first: a lot to take in. You don't need to: {orchestrator} sets these as it learns what you want and tells you each change. Change anything yourself whenever you like; you work on it together. It spends money only when you say so.",
     "tour.done": "You can show this tour again from Settings, under This device."
 };
 const STORY_PROSE = ["listen", "prompts", "orchestrator", "orchestrator_intro"];

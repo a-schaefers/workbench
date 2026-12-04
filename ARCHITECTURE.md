@@ -69,7 +69,8 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   started by a detached driver of its own that wakes the session's driver only at checkpoints and
   the end.
 - **The web chat** (`chat.py`, `chat_static/`, `webpush.py`): the same session from a phone, and
-  other agents' way in (the chat API, its MCP server, A2A: *The web chat*);
+  other agents' way in (the chat API, its MCP server, A2A: *The web chat*); `live.py`, the files
+  each of its views shows, so an open page hears the moment one changes (`GET /api/stream`'s `changed`);
   `settings.py`, the admin table its Settings are drawn from (*The admin table (settings.py)*).
   Its scripts are TypeScript (`chat_static/src/`), built by `scripts/web.py` into the committed
   plain scripts the page loads (*The page's TypeScript*); users need no Node or compiler.
@@ -6851,7 +6852,8 @@ shipped with a model (ComfyUI's custom nodes do).
   `{width}`, `{height}`, `{seed}` filled token by token in one pass, never through a shell (a prompt
   saying `{seed}` arrives as written; a whole float without its `.0`, #596); `--ref` images as
   `[ref_arg, path]` (refs need both `command` and `ref_arg`). stdin is /dev/null, output to
-  `<out_dir>/engine.log`; a nonzero exit or no file fails with its tail.
+  `<out_dir>/engine.log`; a nonzero exit or no file fails with its tail (an online service's model's
+  log scrubbed of keys first, `services.scrub`, *Online services*).
 - A url engine (`media.post`) speaks one of `images.APIS`: `openai` (`{prompt, n: 1, size,
   response_format: "b64_json", seed}`, `data[0].b64_json` or `.url`), `a1111` (A1111, Forge,
   SD.Next; implied by `/sdapi/`), or `comfyui` (implied by `workflow`: a graph saved with ComfyUI's
@@ -6909,7 +6911,9 @@ shipped with a model (ComfyUI's custom nodes do).
   `--engine` (`images.default_name`, `audio.default_of`; read by `media.named_default`). Strings, so
   `media.load` skips them and an older wb reads the file unchanged. A name that isn't an engine (of
   that kind; the listener makes nothing) is ignored: the first entry, as before. `--engine` always
-  wins. `wb image --default NAME` / `wb audio --default NAME` (`cli._media_default`,
+  wins. A service's model (*Online services*) is the default only when the key names it: unnamed, the
+  first of the user's own engine files, and with none of those `no default image engine: name one with
+  --engine` (a paid model is never taken unasked). `wb image --default NAME` / `wb audio --default NAME` (`cli._media_default`,
   `images.set_default`, `audio.set_default`: the engine's own kind picks the key) write it through
   `media.set_default` (`store.edit_config`: locked, a link kept, every other key and entry in its
   order, a key already there in its place); refused with the engines for an unknown name, for the
@@ -7116,6 +7120,71 @@ server API is a standard yet).
 - `wb models --json`'s `media.video` (`videos.choices`) feeds Settings' `media-video` row (two engines or
   more) and every role's `gen-<role>` choices (`video:<name>`).
 
+## Online services
+
+A media API the user connects (an image, sound or video service with a key) is a tool the driver uses
+as much as a local one (the owner, 2026-12-04: "if I add APIs like … any number, i expect them to auto
+appear like our opencode /connect models do … in a separate category of studio from the local tools, but
+they are definitely something that Claude can use"). `workbench/services.py`, `wb services`. Users
+connect hundreds of different services, so nothing is any one's: each is described by an adapter the
+driver writes from the service's how-to or docs (the skill, `reference/creative.md`'s *Paid and online
+services*), and wb runs it as it runs a command engine.
+
+- **services.json** (`~/.config/workbench/services.json`, `$WB_SERVICES`; *Files and formats*): a short
+  name (`services.NAME_RE`: letters, digits, `.`, `_`, `-`, at most 40, never `/` or `:`) to
+  `{"label", "key" (the name of the environment variable holding its key, `KEY_RE`, never the key),
+  "models" (an argv that prints its models), "command" (an argv for one generation, with `{out}`),
+  "timeout", "notes", "ref_arg"}`; `models` and `command` needed. A bad entry is skipped with its reason
+  (`services.problem`, `services.load`, said by `wb services`); a file that doesn't parse stops nothing:
+  the user's own engines run as before. A top-level string is a comment.
+- **The models command** prints a JSON list of `{"id", "kind", "label"?, "price"?}`: `kind` image,
+  video, audio, or audio's own speech, sfx, music (`audio` alone is speech); `price` short text
+  (`$0.04`, `$0.10/s`). An id with a space, a `:`, a brace or a leading `~` (`services.ID_RE`), another
+  kind, or a repeat is skipped (`services.parse_models`); `MODELS_MAX` 2,000 kept. It runs without a
+  shell for `MODELS_TIMEOUT` 60 s (or the entry's `timeout`, when shorter), in its own process group
+  (`media.run_group`).
+- **The cache**, `$WB_HOME/service-models.json` (`services.refresh`, under `locks/services.lock`): each
+  service's `{ts, ok_ts, stamp, models, error?}`. A failure keeps the last good list and records one line
+  (`ERROR_MAX` 200 characters) with every key's value replaced by `[key]` (`services._redact`: the
+  service's variable's and any `*_API_KEY`, `*_TOKEN`, `*_SECRET` of the environment). A list is due
+  (`services.due`) when missing, when its models command changed (`stamp`), past `TTL` a day, or past
+  `RETRY` an hour after a failure. A read never waits on a service: a stale one, whose named key this
+  environment has (`services._stale`: the web app's server holds none, and would only record a failure),
+  starts one detached refresh a process (`services.refresh_later`, a child running `services.refresh_stale` under
+  `locks/services-refresh.lock`, non-blocking: one at a time), never under the tests' `WB_FAKE_MODELS`;
+  `wb services refresh [NAME]` runs them now.
+- **Its models are engines** (`services.engines(kind)`, `services.entry`): `<service>/<id>` (the slash
+  is the tell), a command engine whose `command` is the service's with `{model}` and `{kind}` filled and
+  `{prompt}`/`{text}` the kind's brief (`services.bind`: one command serves every kind; a placeholder the
+  kind lacks is ""; token by token, never a shell, and an id holds no brace, so nothing is filled twice),
+  `online` and `paid` true, `gpu` false (no lease, no unload, beside the tasks), `service`,
+  `service_model`, `service_key` (the variable's name, never its value), `label` `<model label> · <service
+  label>`, `price`, `notes` (its price), audio's `kind`. A generation runs the adapter with the key in its
+  environment, so after every run `services.scrub` replaces every key's value in its `engine.log` with
+  `[key]` (`_redact`, the same as the cache's) before the log's last lines become a failure's error, a
+  generator task's `last` and its notice (the review, 2026-12-04: an adapter echoing its request printed
+  the key). So every rule an online engine has holds (*Images*: one candidate unless `--n`, refused in a
+  `local_only` repo, `media.online` says the service's name: `online: <service> made these, and wb spend
+  doesn't count what it cost`).
+- **Where they appear**: wherever a user or the driver picks an engine, through `images.pickable`,
+  `audio.pickable`, `videos.pickable` (the user's own, then the services', a local name winning): `wb
+  image|audio|video --engine`, `--default`, `--role`, `--list` (after the user's own, under `online
+  services' models`: each one's kind for audio, its label, price, then `ready`, why not, or `needs <KEY>, not
+  set in this shell`, never `ready` beside a missing key; `services.lines`), a role's generator (`cli._generator_why`, `cli._online_gen`,
+  `cli._start_generator`; `routes.GENERATOR_RE` takes the slash), the generator task's run, and `wb
+  models --json`'s `media` (`images.choices`, `audio.choices`, `videos.choices`: each engine's
+  `media.choice`, a service's with `service`, `label`, `online`, `paid`, `price`), which Settings' pickers
+  read. Never in a loop over every engine (`images.engines`, `audio.engines`, `videos.engines` read the
+  user's files only): `wb scout`'s listings and licence check (it says one line instead,
+  `cli.services_scout_line`), the image servers' ports (`cli.image_server_lines`), the listener and
+  `audio.coverage`, `wb route seen`'s proposed engines (`cli._ready_engines`: a paid model is the user's or
+  the driver's pick by name, never proposed unasked), and Studio's generator items (`studio.engines`; the
+  service's own item counts them, *The studio*). A licence or GPU check never applies to them.
+- **`wb services`** (`services.report`): each service's line, `  <name> (<label>): key <VAR> set|not set
+  in this shell · 12 image, 3 video models · listed 2 h ago[ · <exe> not found][ · last refresh failed 1 h
+  ago: <line>]`, the skipped entries with why, and a stale list's `refreshing in the background` (or `wb
+  services refresh`). A key's value is never read for more than being non-empty.
+
 ## Media work: who does it
 
 *Images*, *Audio* and *Video* make what doesn't exist; *Roles* runs an engine as a task; *The studio*
@@ -7297,10 +7366,12 @@ ladder (`story.py` `studio.precedence`).
     `SERVICE_READ` 64 KB) names a variable matching `API_KEY_VAR` (`[A-Z][A-Z0-9_]*_API_KEY`; of
     several, `studio._own_key`: one whose prefix shares a word with the skill's folder name, kind
     words aside, else the most named, else the first) is a paid or online service the driver reaches through that skill alone (the owner's
-    media API skill was only counted). It becomes its own item, `how` `service`, in the group the
+    media API skill was only counted). It becomes its own item, `how` `service`, in the `services` group
+    (Online services, after the local tools, 2026-12-04), `makes` the group the
     first kind word of its front matter's `description` points to (`KIND_GROUP`: image, sprite …
     pictures; 3d; sound, music, voice … sound; video; `model` left out, a service's model being an AI
-    one), else `other`, with `key` (the variable's name) and `key_set` (whether this shell's
+    one; none for `other`), `engine` false (`not set up as an engine yet: ask <driver> to add it`,
+    `studio.NOT_ENGINE`), with `key` (the variable's name) and `key_set` (whether this shell's
     environment has it non-empty). The value is never stored or printed (only checked for being
     non-empty), and the user's shell
     rc files are never read: `key_set` false says only that this shell lacks it (the tag `no key in
@@ -7308,13 +7379,31 @@ ladder (`story.py` `studio.precedence`).
     names in backticks takes over that name's missing item (no `missing`, `how` `service`).
   - **wb's own** (`studio.engines`): each engine of `wb image|audio|video` (image pictures, audio sound,
     video video; `how` `generator`; `online` and `files_to` from `media.online`, `paid` only when the
-    entry says it), and a generator role's engine no config lists any more (`missing`).
+    entry says it), and a generator role's engine no config lists any more (`missing`); the user's
+    engine files only, and a role's `<service>/<model>` of a service services.json has is its item's.
+  - **Online services** (`studio.service_items`, *Online services*): each service of services.json, its
+    own item in the `services` group, never joined to a local one (a how-to, server or command joins it
+    on its exact name only, `pair`): `how` `service` (`howto` too when its how-to is here: one item,
+    the how-to's `key` when the entry names none), `engine` true, `online`, `paid`, `label`, `key`,
+    `key_set`, `models` (`{image, audio, video}` counts of its cached list), `makes` (their groups),
+    `used` (each role whose generator is one of its models, `{role, kind, model, listed}`), `error` (its
+    last list's failure), `listed` (its models command has succeeded once). `_tags` says `1 image + 2 video
+    models`, `role art uses flux-x` (`(not listed now)` after one the service dropped), `its last model
+    list failed (wb services)`, and with no models `no models listed yet: wb services refresh` (never
+    listed: a key the refreshing shell lacks is never refreshed in the background) or `no models in its
+    list` (`studio.NO_MODELS`). A how-to under another name whose key is an entry's (`pixelforge-api` for
+    `pixelforge`, the same `$PIXELFORGE_API_KEY`) joins that entry's item as `howto`, not a second service
+    `not set up as an engine yet`, and a How you work mention of the how-to's name goes with it (the
+    review, 2026-12-04). Counted in `counts.services` with the how-to services; the report's
+    counts line says `· N online services <driver> can use`, and its group line comes last.
   - **Pairing**: a server, how-to or named command joins an item's row when one name's tokens are all among
     the other's (`studio.tokens`: lowercase, split on anything not a letter or digit, without `STOP`: ai,
     mcp, server, app, studio, tool, pro, lite, cli, skill), an exact match first: `krita-mcp` joins Krita,
     `godot` Godot Engine, `sound-design` nothing (its own row in `other`). A name made only of kind words
     (`KIND_WORDS`: sfx, sound, image, video, 3d, sprite …) pairs only exactly: the owner's `sfx` server once read as
-    the moss-sfx generator, connected (the live trial, 2026-12-03). A guessed pairing would be a
+    the moss-sfx generator, connected (the live trial, 2026-12-03). An engine (an item only `generator`) is joined on
+    its exact name only: it is the user's own entry, named as they like, and `vidlab-grok` (another maker's model
+    run on a service) took that service's how-to in as one row (the owner, 2026-12-04). A guessed pairing would be a
     false fact, so never on a part of a word. Each item's `how` is sorted most direct first (`HOW_RANK`:
     connected, command, howto, service, generator, app), and so are a group's rows.
   - **`sees_images`**: Claude Code's driver true; an OpenCode driver's by its heartbeat's model
@@ -7483,7 +7572,7 @@ ladder (`story.py` `studio.precedence`).
   `default`/`never`/`always`, with the page's new `version`), which the page row's `edited` counts too.
   `studio.view_texts` is the view's opening line (`studio.intro`) and footer (`studio.precedence`);
   `story.py`'s `skill.asks` (creative.md's quote) is what asks at normal, the default. The driver's side
-  (SKILL.md's *Asking first*, under *Settings are the user's*): it reads `wb studio asks` before the
+  (SKILL.md's *Asking first*, under *Settings and the Studio are the user's*): it reads `wb studio asks` before the
   first ask or offer of a session; what the user asked for and no topic asks about it does and says in
   one line (a role, a setting, `wb optimize apply`, `wb deepmode on|off`, spend, an install, a long GPU
   job; their words are the yes, never a second one); their "don't ask me about X" / "always ask me
@@ -8706,7 +8795,10 @@ client; the server needs no browser.
   file, the skill's README and this section, and the tokens in the README's words (program tokens, and
   user tokens: "speaks as you"): make one (a name, Program or Speaks as you), shown once with Copy, listed with made, last used and what it sent lately
   (`chat.tokens_view`: its rows in the thread's recent part, a delegate's by `via`), revoked in one
-  click. Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
+  click. Read at each show and at the stream's `changed` (a token made or used, a message, who
+  listens: `liveView`); a read that brings what is drawn draws nothing, one asked for while one is
+  out goes after it (`again`), and a redraw keeps each card's open sections and a half-typed token
+  name (the owner, 2026-12-04). Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
   with `agent_may` and `owner_only` per route (`chat.route_table`, its line from `ROUTE_SAYS`,
   which a test holds to `ROUTES`, with no issue numbers), and the MCP server's own `TOOLS`, `TIER` and `TOOL_ROUTES`
   (`chat.mcp_tools`, the script loaded by its path; each tool's line the page's own, `chat.TOOL_SAYS`,
@@ -9138,9 +9230,11 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   filtered, not_run}}, spent_usd, budget_usd, budget_min, gpu_min}]`
   for each run not closed; the page's runs strip over the tasks', `.runs`, two lines at most: `Run: night
   (audit) · running · find 1/3 · $0.25 of $2.00`, each stage's items done of all, `RUNS_SHOWN` 2 named and
-  `+N more`; a tap opens Settings at the `workflows` group; none for an agent's token), commands
+  `+N more`; a tap opens Settings at the `workflows` group; none for an agent's token; the stream sends it
+  when a run's `run.json` or `status.json` is written, `runs/` being one of the hub's `live.sources`:
+  it waited for a chat file's wake, up to 60 s, until 2026-12-04), commands
   (`chat.flow_commands`, #1463 P5: `runs.flow_rows`' rows with a `command`, `[{command, flow, description,
-  hint}]`, the hint as `mod/hooks/flows.ts`' `flowHint`, read at most every `COMMANDS_S` 30 s; the composer's
+  hint}]`, the hint as `mod/hooks/flows.ts`' `flowHint`, read at most every `COMMANDS_S` 30 s, and at once after a flow is written (the hub drops the cache); the composer's
   `.cmds` lists those its `/` and first letters match, a tap fills `/<command> `; the message goes as typed and
   SKILL.md has the driver run it as that command), now}`. `build`
   (`chat.build`, a crc32 of the served page files' names, mtimes, sizes: `chat_static/`'s files with a
@@ -9191,11 +9285,32 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   can't stick; #755), each event followed `NUDGE_AFTER` (50 ms) later by a blank line of its own
   (WebKit hands a streamed body over only to the first 8 KB of a read until more bytes come: a state
   past 8 KB waited 15 s for the ping, the #1284 review), `: ping` after 15 s idle. `MAX_STREAMS` 16: the oldest gives way (`evicted`),
-  the new one waits 5 s (503), since phones drop streams silently. Linux: `TCP_USER_TIMEOUT`
+  the new one waits 5 s (503), since phones drop streams silently. `event: changed`, `{topics}` (the
+  owner, 2026-12-04: "whenever claude/orchestrator does do something in the dashboard for a user, in any
+  section, on any of the tab pages, it is automatic reactive, nobody should ever have to manually hit
+  refresh, for any reason, whatsoever"): the views (`live.VIEWS`: `settings`, `studio`, `stats`, `connect`)
+  whose files moved since this stream's last event (`Hub.revs`, each view's count), after that wake's
+  patch; never with the first event (the whole state, after which the page reads them all) nor to an
+  agent's token. Linux: `TCP_USER_TIMEOUT`
   `UNACKED_MS` 45 s. One `Hub` thread watches `chat/`, `tasks/` and each open task's directory
   (`TASK_SKIP`: nothing below one, no closed task's, as `wb events`) and a pidfd on the listener, and
   wakes every stream for a chat file, a task's `TASK_NEWS` (`status.json`, `task.json`, a task's
-  directory made or gone: `Hub._news`; never `events.jsonl`, #1559) or the listener's end; without
+  directory made or gone: `Hub._news`; never `events.jsonl`, #1559) or the listener's end. It also
+  watches `live.sources()` (no deeper than each directory): the user's config directories, whole
+  (routes.json, chat.json, chat-agents.json, commands.json, the engines', `$WB_SAVINGS`,
+  `$WB_MODELS`, AGENTS.md, and a file added there later; the push key beside the token the state's
+  alone), the studio folder, the flows, role cards and skill library, OpenCode's config file alone
+  in its directory, `$WB_HOME`'s files a view reads by name (`live.HOME_FILES`: results.jsonl,
+  spend-api.jsonl, hosted.json, settings-changes.jsonl, notes.md, service-models.json, the Settings rows' own files...;
+  never gpu.json or notify.jsonl, written all day), `$WB_HOME/studio/`, `bench/`,
+  `drivers/` (an OpenCode driver's heartbeat, the state's: its model), and `runs/` as `tasks/` (each
+  run's directory, nothing below: the runs strip); a flow written drops `flow_commands`' `COMMANDS_S`
+  cache, so the composer's commands come with that wake; `live.topics` maps each
+  changed path to its views (an atomic write's temporary name or a lock to none; a watched directory
+  itself, gone or its queue overflowed, to all it could say), `live.STATE` to the state alone (the
+  theme, the runs strip, the week's spend), and `Hub._seen` counts them in `revs` and wakes the
+  streams for any. A directory made after the hub started (the studio's at the first `wb studio learn`,
+  `runs/` at the first run) is watched from the next wake and counted as changed then. Without
   inotify it wakes them only for those, the listener's pid failing `kill 0`, or `IDLE_BUMP_S` 60 s
   (#841), counted from the last wake. A `_watch` failure restarts a second later. It keeps its `chat/`
   and `tasks/` (`Hub.dir`, `Hub.tasks`, made at its start, never by its thread) and stops at `close()` (#134), which ends every stream before another snapshot: one
@@ -9356,8 +9471,17 @@ sent as JSON, and a JSON or string body gets `Content-Type: application/json`), 
 json()}`, #1391), `view(name, {mount(root),
 show(), hide()})` (`stats` gets `#stats-body`, `studio` `#studio-body`, `connect` `#connect-body`, `settings` `#settings-rows`; mounted once, at once,
 shown and hidden on each switch and on `visibilitychange`, and the view shown is shown again,
-`reshowView`, when the network comes back (`online`) or the stream does after a failure, #1412; a
-second registration is ignored),
+`reshowView`, when the network comes back (`online`), #1412; a
+second registration is ignored), and **read again live** (`liveView`, the owner, 2026-12-04): the stream's
+`changed` naming the view on screen calls its `show()` again, as a tab switch does (a view not shown
+reads at its next show anyway), and so does every whole `state` after the page's first (`dials`: a
+reconnect, after a failure, a hidden page's pause or a dead line; what changed meanwhile sent no
+event) and the first after failures (a view opened before the line was up, #1412). Never under the user's hands: while an `input`, `select` or `textarea` in the view has the
+focus and a key, a click or an input came in the last `LIVE_IDLE_MS` 8 s, the read waits for the
+focus to leave or that quiet (a redraw closed an open list and moved the caret); a burst is one read,
+`LIVE_SETTLE_MS` 250 ms after its first event and `LIVE_GAP_MS` 1.5 s at least after the last; and
+Settings or Studio skip it when the state's `settings` mark moved with it (each read at the mark
+already). No view polls for its data,
 `toast(text)` (`#toast`, a live region shown with `.on` and hidden by its look, faded and moved down, never
 `display: none`, which some screen readers miss; up `max(3.5 s, 60 ms a character)`, `TOAST_MS`, `TOAST_CHAR_MS`:
 a 236-character refusal went in 3.5 s, #1563; held while hovered or focused: the web app's review, 2026-11-26;
@@ -9478,8 +9602,9 @@ never uses (`web.PLURALS`, CLDR's); a string not translated yet or no longer sai
 **The Stats view** (#1285; `stats.ts`, `stats.css`; it took over the pane's Stats tab, *Seeing
 what the agent does*). `WB.view('stats', …)`: `mount` puts two sections in `#stats-body`, Now
 (`.st-now-box`) and the history (`.st-hist-box`), drawn apart so a tick redraws Now alone. `show`
-fetches `GET /api/stats` (`{feed, routes, models}`, the feed `wb stats --json`'s), again every
-`REFETCH_MS` 60 s and once `feed.until` (the next local midnight) passes; a failure says `Couldn't
+fetches `GET /api/stats` (`{feed, routes, models}`, the feed `wb stats --json`'s), again at the
+stream's `changed` (a task accepted, an API step's spend: `liveView`; it read every 60 s, `REFETCH_MS`,
+until 2026-12-04) and once `feed.until` (the next local midnight) passes; a failure says `Couldn't
 read the history: <why>`, or `Not updated: …` over the last feed, each with a Try again
 button (`.st-retry`), and is read again once the line is back (`reshowView`, #1412). With
 `feed.settings.live` on it opens `GET /api/top` (a `fetch` with the bearer header, read as SSE like
@@ -11059,8 +11184,9 @@ alone, and a generic renderer: a new setting touches only Python.
   `settings.lead`: "You don't need to set anything here. Tell <who> what you want in plain words …", which took in
   `rule.settings`, 2026-12-04). A failed read
   keeps the last rows, or says `Settings couldn't load: <why>` with none yet, and a Try again button
-  (`.set-retry`); the view shown is read again once the line is back (`reshowView`, *The views'
-  API*), so one opened before it was, as a phone waking, no longer waits for a tab switch (#1412). A read that left
+  (`.set-retry`); the view shown is read again once the line is back (`reshowView`, a reconnect's
+  `liveView`, *The views' API*) and at the stream's `changed` (a `wb route`, a file written by hand,
+  no logged change needed), so one opened before it was, as a phone waking, no longer waits for a tab switch (#1412). A read that left
   before a write ended is dropped (`reads`, `wrote`), since the write's own rows are newer.
 - **Who changed what** (#1355): a row with `changed` says `Changed by <who> · <when>`
   (`.set-changed`; who from its `by`: the web app, Claude, OpenCode, the terminal, an agent), and a
@@ -11240,9 +11366,10 @@ under spend, a mirrored choice under Normal Custom from it and that choice).
 
 The fourth tab (the UX panel's spec, 2026-12-02; *The studio* has what each truth is and who owns it):
 the `studio` rows (*The admin table*, the studio rows), drawn by `studio.ts` and `studio.css` on
-`window.WB` alone. `show` reads `GET /api/settings?group=studio`, again every `POLL_MS` 30 s while shown (a
-look or a note changes no setting, so moves no rev), on the window's `focus`, and when the state's
-`settings` stamp moves; a failed read keeps the last rows, or says `Studio couldn't load: <why>` with
+`window.WB` alone. `show` reads `GET /api/settings?group=studio`, again at the stream's `changed`
+(`liveView`: a look, `wb notes add`, How you work written; it polled every 30 s until 2026-12-04, as a
+note changes no setting and moves no rev), on the window's `focus`, and when the state's
+`settings` stamp moves; `POLL_MS` 30 s now only ticks the cards' ages (`refreshAges`, no read); a failed read keeps the last rows, or says `Studio couldn't load: <why>` with
 Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), each dispatching
 `wb-settings-wrote` on `document` (true while it waits) so Settings doesn't toast it as another's change.
 
@@ -11268,7 +11395,13 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   tags, `new` in the accent text; each media kind's default engine (the row's `defaults`, #1751) a `default <kind>
   engine` tag on its item, read-only, a link (`.sd-default`) that opens Settings at that `media-<kind>` row (`wb-settings-row`),
   and one this look didn't find said in a line with the same link; a service's row tagged `service` (and `no key in this
-  shell` when `key_set` is false), `N services` in the counts line; the other how-tos (`N how-tos go with no tool listed here`) and Recipes lines; an empty state per case: not looked
+  shell` when `key_set` is false), `N services` in the counts line; the Online services group last, apart from the local
+  tools (2026-12-04): a service's label as its name (the name in its title; the closed group's summary names labels
+  too), `N image models` and the like, `role <r> uses <model>` in the accent text (`role <r> uses <model>, no longer
+  listed` in the warning text, `.sd-warn`, once the service dropped it), `its last model list failed`, `no models
+  listed yet: wb services refresh` (or `no models in its list`), a how-to alone's `not set up as an engine yet: ask
+  <driver> to add it`, and a service's model named a kind's default marked on its service's row as `<model>: default
+  <kind> engine`, never in the line of defaults this look didn't find; the other how-tos (`N how-tos go with no tool listed here`) and Recipes lines; an empty state per case: not looked
   yet, nothing found, only ffmpeg), *<who>'s notes* (`learned`: under `From you` the user's standing
   notes, wb notes (the mod and the OpenCode plugin hand them only to a session in workbench mode) (`user_notes`: Asking's answers to offers, the declined ones too, #1751), each a number and a Drop
   sent at once by its id as `studio.user-drop`; then, under `From <who>` when both are there, the driver's own,
@@ -13833,7 +13966,7 @@ Every waiter and its bounded wake (a timeout to re-check what the kernel can't s
 | `wb watch` | the task directory | 1.5 s on a terminal while the task is live, 30 s otherwise; the session exported again only on a change or every 30 s while live (#555) |
 | the runner's steer bell | the task directory (`steer.jsonl`) and `ask/` | 5 s, while OpenCode runs |
 | `ask_reviewer` | `ask/` | 30 s (`STEP_SECS`), until the ask timeout |
-| the chat `Hub` | `chat/` and the listener's pidfd (without inotify: `kill 0` each second) | 60 s |
+| the chat `Hub` | `chat/`, `tasks/`, what the views show (`live.sources`, `runs/`) and the listener's pidfd (without inotify: `kill 0` each second) | 60 s |
 | `wb stop` / `takeover` | `wait_exit(pid, 15)` | |
 | `wb top` | `select` on its nvidia-smi stream and, on a terminal, the keys | each tick (`--every`), when it also checks its parent |
 
@@ -14348,10 +14481,11 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 ### Other
 | Command | Flags | What it does |
 |---|---|---|
-| `wb image "<prompt>"` | `--n` (4; an online engine's 1), `--size WxH` (1024x1024), `--seed`, `--ref <img>…`, `--out DIR`, `--engine`, `--role ROLE` (a role's image generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Images*; refuses while the GPU is held (`--wait` queues), an engine off this GPU (`"gpu": false`, another host) runs beside tasks; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets images.json's `"default"` (*The default engines*). |
+| `wb image "<prompt>"` | `--n` (4; an online engine's 1), `--size WxH` (1024x1024), `--seed`, `--ref <img>…`, `--out DIR`, `--engine`, `--role ROLE` (a role's image generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Images*; refuses while the GPU is held (`--wait` queues), an engine off this GPU (`"gpu": false`, another host) runs beside tasks; a bare `list`/`ls` prompt is `--list`, which lists an online service's models after the user's engines (`--engine <service>/<model>`: *Online services*). `--default NAME` (no prompt) sets images.json's `"default"` (*The default engines*). |
 | `wb image pick FILE…\|DIR` / `wb image kept FILE` | `--brief TEXT` (pick's, needed: what the image is for) | *The decision model*, point A: pick ranks the takes (at most 8) by the model's probability with decide on suggest (`  0.70  <path>` lines, the top first), lists them as they are on record (and records) or off (`decide is off: …`; out of reach, one line why); kept records the take kept, the outcome a pick is graded by (`kept: <path>`, `(no decision had it: …)`, off `(decide is off: nothing graded)`). A path beside a prompt, `--brief` without pick, or pick or kept with no file (never a prompt), exit 2. |
 | `wb audio "<text>"` | `--kind speech\|sfx\|music`, `--n` (3; an online engine's 1), `--seconds S` (the entry's `seconds`, else `audio.DEFAULT_SECONDS`: 5 sfx, 30 music, 10 otherwise), `--voice NAME` (the entry's first of `voices`), `--ref <clip>…`, `--lyrics FILE\|-`, `--seed`, `--engine`, `--role ROLE` (a role's audio generator, #1652), `--out DIR`, `--no-check`, `--list`, `--default NAME`, `--wait` | *Audio*; `--n` below 1 refused before any lease (exit 2, #592); a clip that isn't audio fails it; GPU as `wb image`; an option the engine lacks is refused. `--default NAME` (no text) sets audio.json's `"default_<its kind>"`; never the listener (*The default engines*). |
 | `wb video "<prompt>"` | `--n` (2; an online engine's 1), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
+| `wb services` / `wb services refresh [NAME]` | | *Online services* (2026-12-04): each service of services.json, `<name> (<label>): key <VAR> set\|not set in this shell · <N kind…> models · listed <age>` (and `<exe> not found`, `last refresh failed <age>: <line>`), the skipped entries with why, a stale list's `refreshing in the background`; never a key's value. `refresh` runs the models commands now (one, or every service): `<name>: N models (1 image, 2 video): wb image\|audio\|video --list shows them`, or `<name>: refresh failed: <line>; kept the last list (…)`, exit 1; an unknown name exit 2. Their models are engines `<service>/<model>` of `wb image\|audio\|video` (`--engine`, `--default`, a role's `--generator`), listed after the user's own by `--list`. |
 | `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|owed\|notice\|token\|ended\|listener\|away\|back\|theme\|lang\|thread\|answers\|ask\|mirror\|boot\|carry-on]` | `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by [--thread <id>]` (a message sent to one conversation only with that same `--thread`, #1704, *Addressed delivery*), `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, and `mirror: true` while the chat is on with the mirror on, #1706; exit 0: the mod's and the OpenCode plugin's); `url` prints the localhost link alone; `claim` exit 1: another session's, another conversation's, withdrawn or expired; `owed [--thread <id>] [--json]` (#1705, *Owed answers, on disk*: what the caller's conversation still owes, its own and its tasks' (`chat.owed_list`), oldest first, a line each, `<id> the user|agent <name>, <age> ago[; its task <t> is open: answer once it ends|; its task <t> ended]: "<text, 80 characters>"`, then `answer each with wb chat reply --to <id> …`; `nothing owed`; `--json` the list, `{id, from, ts, text, tasks, done}`; a `--thread` not shaped as one, exit 1); `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once; `--as-user`: a delegate's `wbu-` token that speaks as the user, #1724, refused in a model's shell), `token add <name> --repo <path>` (again for more: the projects its sends reach, `repos`, #1709; a path not absolute, exit 1), `token add <name> --dispatch [--driver claude|opencode]` (its sends may open a headless conversation where none can take them, chat-agents.json `dispatch`, `driver`, #1710: *Headless threads*; refused in a model's shell, `cli.DISPATCH_REFUSED`; `--driver` alone, or either off `token add`, exit 1; a `--  note:` when its driver can't run here now; then `wb chat boot on`'s lines, unless `--no-boot`, #1748), `token add <name> --dispatch --new-under <dir>` (again for more: its sends may make a new project directly under it, chat-agents.json `new_under`, #1748, *Always on*; refused in a model's shell, `cli.NEW_UNDER_REFUSED`, and without `--dispatch`; a `<dir>` in a git repository but a home kept in git, exit 1, #1775), `token set <name> --new-under <dir>\|--no-new-under` (`<name> may make new projects under …` or `<name> makes no new projects`; the same refusals; one that doesn't dispatch, exit 1), `token add <name> --dispatch --unattended refuse\|fail`, `token set <name> --unattended refuse\|fail` (what an ask nobody answers on the web app does in its conversations, chat-agents.json `unattended`, #1710, *Asks with nobody at a terminal*; beside `--new-under` or `--no-new-under` both apply, a line each; refused in a model's shell, `cli.UNATTENDED_REFUSED`; without `--dispatch`, or a token that doesn't dispatch, exit 1), `token list` (each one's tier, made, last used, `repos`, `dispatch <driver>`, `unattended <mode>`, the conversations lent), `token revoke <name>`, `token lend <name> --thread <id>` (`lent <id> to <name>`: a conversation its sends may name, #1709; refused in a model's shell, `cli.LEND_REFUSED`; one the roster doesn't know or no such token, exit 1), `token unlend <name> --thread <id>`, `ended <id>… --by` (the mod's turn end); `newchat [on|off]` (the web app's New chat, chat.json `new_chat`, #1713: `web app New chat: on` or `off (default)`; `on` refused in a model's shell, `cli.NEWCHAT_REFUSED`; another value or a chat.json that doesn't parse, exit 1; Settings' New chat row's command); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `theme [opencode-dark\|claude-light\|claude-dark]` (the web app's theme for every device, chat.json `theme`, #1719: `web app theme: OpenCode dark (default)`, `Claude light` or `Claude dark`; another name, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Theme row's command); `lang [auto\|<code>]` (the web app's language for every device, chat.json `lang`: `web app language: auto, the browser's own (default)` or `Deutsch (de)`; with no catalog installed, `no translations installed: docs/translations.md says how to add one`, exit 1 for a code; a code with no catalog, another, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Language row's command, *The page's language*); `on --boot`, `boot [on\|off]` (#1748, *Always on*: on, `cli.boot_setup`'s `ok`/`--` lines, chat.json `boot`, the service enabled and Linux's linger on, or the `sudo loginctl enable-linger <user>` line to run; off, the unit disabled, linger left; bare, whether it is; the user's alone, `cli.BOOT_REFUSED` in a model's shell; `--boot` with another action, exit 1; Settings' Start at boot row's command); `carry-on [on\|off]` (chat.json `resume_after_restart`, off by default: whether a headless conversation a restart cut carries on by itself; Settings' Carry on after a restart row's command); `live [on\|off]` (chat.json `claude_host` `tmux`\|`print`, off by default: whether Claude's headless conversations run live in tmux where it is found, #1748's PR 5, *Live in tmux*: `cli.LIVE_ON` or `LIVE_OFF`, and `--  ` + `LIVE_NO_TMUX` on without tmux; Settings' Live Claude conversations row's command); `answers [on\|off]` (whether the web app answers prompts, chat.json `answers`, off by default, #1708, #1712: `answering prompts from the web app: on` or `off (default)`; Settings' Web app row's command); `mirror [on\|off]` (whether the hosts post each turn's answer into the chat, chat.json `mirror`, off by default, #1706: `each turn's answer mirrored into the web chat: on` or `off (default)`; on or off refused in a model's shell, `cli.MIRROR_REFUSED`; Settings' Web app row's command); the hosts' `mirror --text <answer> --after <bytes> [--turn <id>] [--thread <id>] [--driver claude]` (a turn's answer, `chat.mirror`: `mirrored <id>`, or `off`, `empty`, `replied` when the turn wrote into its conversation since byte `--after` of messages.jsonl; an agent's call exit 1; *The mirror*); the OpenCode plugin's cards and the mod's (#1708, #1712, *OpenCode's prompts answered from the web*, *A permission answered from the web*): `ask --ask permission\|question --tool <t> --text <what> [--questions <json>] --pid <its server>` as the asking conversation's session, or `ask --ask permission … --pid <Claude Code> --session <id>` (the mod's: `driver: claude`, a permission only) (its card's id, or `off` while the web's answers are off, nothing written; exit 1 for an agent's call or a `--pid` this wb doesn't run under), `ask --wait=<id>` (the mod's hook: waits up to `chat.ASK_WAIT_S` 10 s for the web's answer, `chat.ask_wait`: `once` or `reject` signed by the server, or `answer` for a headless turn's question (#1806) (a row without its mark is no answer: `waiting`, #1776), `settled` (or gone), `off`, `waiting`; exit 1 for no such card), `ask --answer-of=<id>` (the OpenCode plugin's look, #1776, `chat.ask_answered`: the card's signed answer as JSON, `{reply, answers?}`, else `none`, or `settled` (or gone); exit 1 for no such card or an agent's call), `ask --done <id> --ended web\|terminal\|cancelled\|refused\|gone\|unanswered [--reply once\|reject\|answer]` (`settled <id>`; the first settling stands; exit 1 for no such card), `ask list` (the cards not settled, one JSON line each), `ask --headless --tool <t> --text <what> [--questions <json>] --pid <Claude Code> [--session <id>]` and `ask --headless --wait=<id>` (the mod's hook in a headless conversation live in tmux, #1710, *Asks with nobody at a terminal*: the card's id or a deny as JSON, then `waiting` or the decision as JSON; exit 1 outside one, `WB_HEADLESS`, or for a card not its thread's); the hosts' (#1702, *Threads*): `thread --session <id> --pid <Claude Code> --events <wb events> [--cwd]` (the mod's) or `thread --pid <server> [--follows <session>]` as an OpenCode session (the plugin's), `[--title] [--headless]`: `<thread> open\|alias\|attach\|same`, exit 1 for an agent's call or a `--pid` this wb doesn't run under; `thread --standby\|--close [--session] [--pid]`: `<thread> standby\|close` or `none`; `thread list` (the roster, one JSON line each, with `live` and `resume`, the command that continues it in a terminal, #1711; a headless conversation wb runs adds `headless`, `spend_usd`, #1710; one it ran, `spend_usd`); `thread attach <thread> [--wait S]` (#1711, *The way back*: a headless one stood by first, its running turn waited for up to S, default 90; still running, `wb: wb chat thread attach: wb starts no more turns in <thread>, but its turn has run <N min> (stopped by HH:MM at the latest): run this again once it ends`, exit 1, no command; then `<thread>: wb runs no more turns in it; a message to it now waits for this terminal`; another's, `--  <driver> (pid N) still runs it: close it there first, or two write one conversation` while a process runs it; the command, `cd <repo> && claude --resume <id>` or `opencode -s <id>`, the last line; an unknown thread or an agent's call, exit 1); `--thread <id>` on `reply`, `ack`, `ended`, `notice` (the host's thread on the row, else the writer's, `chat.stamp`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
 | `wb try` | `--model <id>` (a GPU model's fragment will do; an API id never matches one), `--queue` (accepted, a no-op: the sample queues behind the GPU's holders as any start does, #1251, #1322), `--force` (passed to wb start: the sample waits for a model whose server isn't up yet, else exit 3 with wb start's can't-run refusal, whose `--force` advice wb try once rejected as an unknown argument, #1297) | A sample trial (#112): `workbench/try/project/` copied to `~/.local/share/workbench/try/<n>` (not the state dir, hidden from the lane, #164), started as `try-<n>` on `workbench/try/spec.md`, `--size trivial --trial` (so the trivial role's model, an API one when the user put it there, #1016) and `--no-sign`, set up by `wb init --no-sign` (a locked key failed it or hung it on a prompt, #1226), its test `sys.executable` (#530); Claude's hidden check `workbench/try/check.py <worktree>`; a refusal removes the copy (#161). An API `--model`: exit 3, `<id> is an API model: wb try runs on GPU models only`, before the copy (#1014). A sample on the trivial role's API model (task.json `via`/`role`, #1016) says so in wb start's model line (#1322: its own line went). |
 | `wb chat reply --turn-answer` | `--text`, `--to <id>` (again for more), `--if-owed` (the OpenCode plugin's: only the `--to` messages its session still owes, `chat.owed`; none: `not owed: the session replied`, exit 0; a post says `sent to the web chat: <ids>`; without `--turn-answer` and `--to`, exit 1) | The mod's: a turn's own answer for a web message it didn't reply to (*The web chat listener*, #1352): an `auto` row, cut to `chat.TURN_ANSWER_MAX` 4,000 characters (`chat.turn_answer`). The OpenCode plugin's the same, with `--if-owed` (*The web chat on OpenCode*). |
@@ -14471,10 +14605,16 @@ $WB_HOME (~/.local/state/workbench)
   studio/found.json              what the driver can use (*The studio*), written only by wb studio from the driver's shell: {"v": 1, ts,
                                  who: "Claude"|"OpenCode"|"another driver" (`other`, 2026-12-02)|"you", where: "terminal", cwd, sees_images: true|false|null,
                                  counts: {apps, connected, commands, generators, howtos, services}, items: [{name, group: "pictures"|"3d"|"sound"|
-                                 "video"|"other", how: ["connected"|"command"|"howto"|"service"|"generator"|"app"…], online?, paid?, files_to?,
+                                 "video"|"other"|"services", how: ["connected"|"command"|"howto"|"service"|"generator"|"app"…], online?, paid?, files_to?,
                                  only_in?: "Claude Code"|"OpenCode", missing?, key? (a service's API key variable's name, never
-                                 its value), key_set? (whether this shell has it set), new}], howtos_other, recipes: [{path, seen}] (newest 10),
+                                 its value), key_set? (whether this shell has it set), a service's engine? (services.json has it),
+                                 label?, models? ({image, audio, video} counts), makes? ([groups]), used? ([{role, kind, model, listed}]),
+                                 error?, new}], howtos_other, recipes: [{path, seen}] (newest 10),
                                  choose: [≤5 lines of ≤80, each ending with its source tag], choose_ts}
+  service-models.json            the online services' model lists (services.refresh, *Online services*): {"v": 1, services:
+                                 {<name>: {ts (the last try), ok_ts (the last good list), stamp (the models command's sha256[:12]),
+                                 models: [{id, kind, label?, price?}], error? (the last try's line, every key's value as [key])}}};
+                                 lock: locks/services.lock; one background refresh at a time: locks/services-refresh.lock
   studio/notes.json              the driver's notes: {"v": 1, notes: [{id (6 hex), ts, text (≤200)}]}, oldest first, at most 30, no
                                  `declined:` line (moved to notes.md, #1751);
                                  lock: locks/studio.lock (the page's write and found.json's too)
@@ -14705,6 +14845,10 @@ $WB_HOME (~/.local/state/workbench)
   images.json ($WB_IMAGES)  audio.json ($WB_AUDIO)   image engines; audio engines (speech, sfx, music, a listener);
                                  top-level strings "default" (images), "default_speech|sfx|music" (audio): the default engines (#1047)
   videos.json ($WB_VIDEOS)       video engines (#1652, *Video*): command entries, "format", "seconds", "size"; top-level "default"
+  services.json ($WB_SERVICES)   online media services (*Online services*, 2026-12-04): {"<name>": {"label"?, "key"? (its key's
+                                 variable's name, never the key), "models" (an argv printing [{"id", "kind": image|audio|video|speech|sfx|music,
+                                 "label"?, "price"?}]), "command" (an argv with {out}, {model}, {kind} and the kind's placeholders),
+                                 "timeout"?, "notes"?, "ref_arg"?}}; written by the driver (the skill), never by wb; adapters beside it
   commands.json ($WB_COMMANDS)   {"allow": [patterns], "paths": [dirs], "env": [names]} (lists of strings, or refused: context.commands_conf),
                                  "ports": [N] (TCP ports every lane lets connect, wb allow --port --always; port numbers or refused, #1197),
                                  "mcp": [server names] (the user's OpenCode MCP servers every agent gets; the user's line only, #1202),
@@ -14826,7 +14970,7 @@ configured but a copy that holds a credential (*Setting the worktree up*). `mcp`
 fixed in task.json at `wb start` (*The user's MCP servers stay out*).
 
 **Store primitives** (`workbench/store.py`). `home()` is `$WB_HOME`, else `~/.local/state/workbench`. `PATH_VARS`
-(`WB_HOME`, `WB_MODELS`, `WB_SKILLS`, `WB_IMAGES`, `WB_AUDIO`, `WB_VIDEOS`, `WB_COMMANDS`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG`,
+(`WB_HOME`, `WB_MODELS`, `WB_SKILLS`, `WB_IMAGES`, `WB_AUDIO`, `WB_VIDEOS`, `WB_SERVICES`, `WB_COMMANDS`, `WB_CHAT_TOKEN`, `WB_CHAT_CONFIG`,
 `WB_OPENCODE_CONFIG`, `WB_SAVINGS`, `WB_GPU_DIR`, `WB_SOURCE`, `WB_ROUTES`, `WB_AGENTS_MD`, `WB_FLOWS`, `WB_ROLES`, `WB_STUDIO`, and the user's `OPENCODE_CONFIG`, `CLAUDE_CONFIG_DIR`,
 `OPENCODE_CONFIG_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`) take `~` and relative paths: `absolute_env()`, first in
 `cli.main` and the runner, makes them absolute against wb's cwd (not resolved), so every child sees one place (a
@@ -15668,8 +15812,8 @@ green ones), and its job's timeout 90 minutes (`tests/test_workflows.py` holds b
 `Git LFS` step installs git-lfs. Credential-hiding tests skip when the home is in a temp root (`home_outside_the_lane`);
 a profile without a git identity gets a scratch one. Credential-read enforcement needs Landlock (Seatbelt's real test,
 `test_seatbelt_holds_the_lane_on_a_real_mac`, runs on the macOS job, #1194), the Snap launcher test
-Linux; the killed-runner test checks kernel cleanup on Linux, cleanup after reaping on both. `chat.yml` runs the browser test (`PLAYWRIGHT_VERSION`) when
-`chat.py`, `webpush.py`, `chat_static/`, a module whose output the page draws (`settings.py`, `runs.py`, `stats.py`,
+Linux; the killed-runner test checks kernel cleanup on Linux, cleanup after reaping on both. `chat.yml` runs the browser tests (`e2e_chat.mts`, then `e2e_live.mts`; `PLAYWRIGHT_VERSION`) when
+`chat.py`, `webpush.py`, `live.py`, `chat_static/`, a module whose output the page draws (`settings.py`, `runs.py`, `stats.py`,
 `top.py`, `savings.py`, `story.py`, `mod/types/wire.d.ts`: #1528), the tests (`tests/e2e_*`, `tests/tsconfig.json`), `scripts/web.py`,
 `scripts/install-tsc.sh` or itself change, after type-checking the tests against `@types/node` (`NODE_TYPES_VERSION`,
 installed beside Playwright: `web.py tests`); not required. A newer push cancels a branch's run,
@@ -15743,6 +15887,12 @@ thread's two rows and refused unanswered at `ASK_WAIT`, `interrupt` and failed.j
 user's Allow once and a question's answers the only allows, a row without the server's mark `waiting` until the user's own, with answers off
 a deny at once, another thread's card and a call outside one refused; an answer past `closes` `too_late` before anything settles the card, and one in time never overruled at the close; MCP progress on a long wait), `Unattended` (a repo's flow only tightens it, a user's flow sets it), `ServiceAsks` (a service ask a card, the answer back over `opencode api` under rules that ask; unanswered a reject, under `fail` the turn ends; an ask a service restart dropped `gone`; answers off keeps the deny-first rules, and a session still under ask rules has its ask refused at once), `ServicePoll` (`_ServiceAsks.poll` against the OpenCode plugin's cards, replies stubbed: one ask's deadline settles its own plugin card and never a younger ask's; wb cards an ask only once the plugin had its chance, one card an ask; a long ask's cut card still its own, by its start, #1813); `fake_opencode.py` answers `api POST|DELETE /api/session/<s>/(permission|form)/<id>[/reply]`, logging `replies.jsonl`);
 `test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, a dropped claim a Claude Code one stands after (#1696), `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
+`test_chat_live.py` (live.py: `Topics`, each file a `wb` command writes mapped to the views that show it and what
+changes all day, a temporary name or a lock to none; `Polled`, without inotify (macOS) a note counted by the
+hub's look and nothing for Connect; `Stream`, a real `wb chat serve`: `wb notes add` and `wb route
+cap` said as `event: changed` with their views, a results.jsonl row as Stats alone, a directory made after the
+server started (`wb studio learn`'s `studio/`) watched and news, a reconnect's first event the whole state with
+what changed while it was down and only later changes after it, an agent's stream told none);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
 round-tripping a `coding` change and its settings-changes.jsonl row, probe turned on without `probe` carrying `help`,
 415 without the JSON type, /api/stats' feed, an agent token 403 on the four and on every path and method outside
@@ -15787,12 +15937,18 @@ record asking from `wb image` with no cue; a command backend, a fake `tureen` on
 the criteria, a state like a flag), its JSON read, the host and model it reports, this machine's though local-only, its
 failures one line and what no flag carries never run; what an endpoint can't take refused by name and never sent short: 65
 questions on Ollama, a box there, 11 levels, a WebP take on an assets server, eight takes on Ollama's cloud; every asset
-named in the state). `test_studio.py` (*The studio*, its own `WB_HOME`, `WB_STUDIO`, XDG data directory, `CLAUDE_CONFIG_DIR` and PATH: desktop
+named in the state). `test_services.py` (*Online services*, its own `WB_HOME`, services.json and engine files, a made-up
+service's adapter script: bad entries skipped with their reasons, a models list keeping only what wb can use, the cache
+and its day, a failing models command keeping the last list with the key's value `[key]`, one background refresh never
+waited on, each model an engine of its kind (online, paid, off the GPU, one command for every kind), `wb image --list`,
+`--engine` and a generator role taking one, a local name winning and a service model never the default unnamed, no
+every-engine loop listing one, `wb services` and `refresh`). `test_studio.py` (*The studio*, its own `WB_HOME`, `WB_STUDIO`, XDG data directory, `CLAUDE_CONFIG_DIR` and PATH: desktop
 entries grouped by category, hidden and unnamed ones left out; a connected server joining its app's row by name, a
 remote one's host, none online on localhost or the LAN, never a command or header in found.json; `only_in` whenever both
 drivers are here, none with one; the page's named commands, a missing one; how-tos joined or counted; a how-to naming an
-`*_API_KEY` a service in its description's group, `no key in this shell` when unset, its value never in found.json, its own
-key when another's comes first, never "not found here" when How you work names it; `new`; `choose`
+`*_API_KEY` an online service (group `services`, `makes` its description's group, `not set up as an engine yet`), `no key in this shell` when unset, its value never in found.json, its own
+key when another's comes first, never "not found here" when How you work names it; a services.json service and its how-to
+one item, after the local tools, its models counted and a role's model marked (*Online services*); `new`; `choose`
 and the recipes kept across looks, a choose written mid-look kept; an OpenCode driver's eyes from the cached catalog
 only; found.json never from an agent's shell or the web's child; macOS bundles by Info.plist; the page's exit 3, its log rows in line counts
 by who wrote it (a first one "from not written"; a driver's unasked write `by` `claude` or `opencode`, its rev
@@ -16148,7 +16304,14 @@ has `wb-tour-seen` set by an init script: a first load shows it, Next, Back, the
 focused Skip, the ring on each slide's element and the card beside it at the run's size, under reduced motion,
 Done and Esc keeping it gone after a reload, a refused key's prompt never covered (the tour once a pasted key is
 taken), This device's checkbox and Show the tour now; the check where storage throws ends it with Esc first).
-The five are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
+`e2e_live.mts` (live.py; the owner, 2026-12-04: "nobody should ever have to manually hit refresh"), a run of its
+own beside it in chat.yml (a free port, a temp home as `e2e_chat.mts`'s, the user's own terminal: no driver's
+marks; `ENGINES`, Chromium at 1280×800 and WebKit as an iPhone 13): with each view open, `wb settings set`, `wb
+route cap` and routes.json written by hand show in Settings, `wb notes add` and `wb studio page` in Studio, a
+task accepted in Stats' history and Spend, a token made (`chat.agent_add`) in Connect with a half-typed name and
+an opened section kept, a run in the runs strip and `wb settings set theme` worn, and a note made while the server
+was down once the page is back on the line; each never reloaded (`window.sameLoad`).
+The six are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
 their types stripped; `tests/tsconfig.json` checks them strict, against `@types/node`, lib dom (the code
 `page.evaluate` runs) and `tests/e2e_page.d.ts` (what a check leaves on the page's `window` and `document`,
 and the page's own `types.d.ts`); Playwright stays `any`, loaded from `$PLAYWRIGHT` at run time. `e2e_stats.mts` (#1285): a fixture
@@ -16480,8 +16643,17 @@ doc needs its own `!/` line).
   `seen`, `learn`, `undo`** → `cmd_route`'s dispatch; **a generator results row** → `store.results`' filter (the
   router, slices and tuning never read one) and `roster.tally`; **`LEARN_*`, `PROPOSE_*`** → *Roles that grow with use*.
 
+- **Online services** (`workbench/services.py`, *Online services*): **services.json's keys and the models command's
+  list** → `services.problem`, `services.parse_models`, the skill's adapter steps (`skill/workbench/SKILL.md`,
+  `reference/creative.md`'s *Paid and online services*) and *Files and formats*; **service-models.json's rows** →
+  `services.refresh`, `services.due`, `wb services`' lines, `studio.service_items`; **a virtual engine's keys**
+  (`services.entry`: `service`, `service_model`, `service_key`, `label`, `price`) → `media.is_service`, `media.choice`
+  (`wb models --json`'s media, `MediaJson` in `mod/types/wire.d.ts`, Settings' pickers), `media.online`, `services.scrub`; **a kind's placeholders** (`images|audio|videos.PLACEHOLDERS`) →
+  `services.bind`, `services.SLOTS`; **a new caller of an engine file**: a pick reads `pickable()`, a loop over every
+  engine reads `engines()` (the user's own only); **routes.GENERATOR_RE** → `services.ID_RE` and `NAME_RE` (no `:`).
 - **The studio** (`workbench/studio.py`, *The studio*): **found.json's keys** (`studio.discover`: `who`,
-  `counts`, `items[{name, group, how, online, paid, files_to, only_in, missing, key, key_set, new}]`, `howtos_other`,
+  `counts`, `items[{name, group, how, online, paid, files_to, only_in, missing, key, key_set, engine, label, models,
+  makes, used, error, listed, new}]`, `howtos_other`,
   `recipes`, `choose`, `choose_ts`) → the web app's Studio view and settings.py's `studio` group, which
   draw it without deciding anything, and *Files and formats*; **a group or a how** (`GROUPS`,
   `HOW_RANK`) → the view's names for them. **Asking first** (#1720): **a topic key** (`studio.TOPICS`: never
@@ -16503,14 +16675,19 @@ doc needs its own `!/` line).
   story block, its sentences `_ASKS`: Asking first at normal) → **the consult triggers** there, creative.md's consult
   rule, and `TOPICS`' normal column; **who keeps How you work**
   (the driver, unasked, each change said: `_ASKS["never"]`) → creative.md's *Remembering*, SKILL.md's
-  exception under *Settings are the user's*, studio.ts's hint and Ask requests, and `tests/test_docs.py`'s pins. **The page's and the limit's commands**
+  exception under *Settings and the Studio are the user's*, studio.ts's hint and Ask requests, and `tests/test_docs.py`'s pins. **The page's and the limit's commands**
   (`wb studio page --set-file … --base …`, `wb studio limit`, `wb studio level`, `wb studio ask`) → `settings.key_for`, `current` and
   `_page_logged` (the log's line counts), `cli._setting_write`'s first words, and the Settings rows that
   write through them; **exit 3, the clash** → `settings.CLASH`, the web app's 409 and its `clash`, and the skill's
   re-read. **The studio rows** (`settings.studio_rows`, and `asking_rows` with `ASKING_KEYS`: their keys, kinds and fields) → wire.d.ts's `SettingRow`,
   `StudioFound`, `StudioNote`, `studio.ts`, `cli.settings_lines`' studio kinds, docs/chat-api.md and chat-api.yaml;
   **a view** (`app.ts`'s `VIEWS`, `ROOTS`, `VIEW_TITLES`) → index.html's tab, section and script, `e2e_chat.mts`'s
-  tab and route checks, and the tour's slide that points at its tab (`tour.ts`'s `SLIDES`, a `tour.*` key). **`CHOOSE_TAG`'s
+  tab and route checks, the tour's slide that points at its tab (`tour.ts`'s `SLIDES`, a `tour.*` key), and
+  `live.VIEWS` (the stream's `changed` topics are the views' names). **A file a view reads** (an endpoint
+  behind a view, `/api/settings`, `/api/stats`, `/api/connect`, or the state, reading a new file or one
+  elsewhere) → `live.sources` (its directory, or its name in `HOME_FILES`/`CHAT_FILES`) and
+  `test_chat_live.Topics`: else the open page never hears of it. **The stream's `changed`** (`chat.Handler._stream`)
+  → app.ts's `connect` parser and `liveView`, docs/chat-api.md and chat-api.yaml, `e2e_live.mts`. **`CHOOSE_TAG`'s
   tags** → the skill's `--choose` lines and the view's source marks. **`sees_images`** → `cli.LOOK`,
   `runner.GENERATOR_LOOK` and the skill's "look only when you see images" (creative.md, images.md,
   audio.md, video.md, SKILL.md's generator review): each says to open a picture only when it is true. **The weekly prompt's Studio
