@@ -27995,6 +27995,41 @@ class LocalPatches(Base):
         self.assertNotIn("stopped", out.replace("nothing changed", ""))
         self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), mine)
 
+    def test_an_ignored_file_upstream_starts_tracking_is_copied_to_rescued_before_the_pull_writes_over_it(self):
+        # #1789 (Astra's review, 2026-12-04): the user's data in a file git ignored here became
+        # upstream's new template at that path, and wb update said "updated"; git's pull --ff-only
+        # overwrites an ignored file without a word
+        self.as_clone("mine")                                   # no patches: the fast-forward path
+        (self.copy / ".git/info/exclude").write_text("measurements.csv\n")
+        (self.copy / "measurements.csv").write_text("the user's data\n")
+        self.commit(self.origin, "measurements.csv", "a template\n", "a template")
+        out = self.wb("update")
+        self.assertIn("updated clone", out)
+        self.assertEqual((self.copy / "measurements.csv").read_text(), "a template\n")
+        [saved] = (store.home() / "rescued").glob("*/measurements.csv")
+        self.assertEqual(saved.read_text(), "the user's data\n")
+        self.assertIn(f"(measurements.csv): a copy of each is in {saved.parent}", out)
+        self.assertLess(out.index("updated clone"), out.index("a copy of each"))  # the mod reads "updated" first
+
+    def test_ignored_files_in_the_rebased_patches_way_are_copied_to_rescued_before_the_branch_moves(self):
+        # #1789 (2026-12-04): reset --keep writes over ignored files as the pull does, a file
+        # standing where upstream now has a directory too
+        self.as_clone()
+        self.commit(self.copy, "mine.txt", "mine\n", "a local fix")
+        (self.copy / ".git/info/exclude").write_text("measurements.csv\ndata\n")
+        (self.copy / "measurements.csv").write_text("the user's data\n")
+        (self.copy / "data").write_text("the user's notes\n")
+        self.commit(self.origin, "measurements.csv", "a template\n", "a template")
+        (self.origin / "data").mkdir()
+        self.commit(self.origin, "data/x.txt", "x\n", "a directory")
+        out = self.wb("update")
+        self.assertIn("1 local patch(es) on top of upstream", out)
+        self.assertEqual((self.copy / "measurements.csv").read_text(), "a template\n")
+        [kept] = (store.home() / "rescued").iterdir()
+        self.assertEqual((kept / "measurements.csv").read_text(), "the user's data\n")
+        self.assertEqual((kept / "data").read_text(), "the user's notes\n")
+        self.assertIn(f"(data, measurements.csv): a copy of each is in {kept}", out)
+
     def test_an_untracked_file_in_the_rebased_patches_way_refuses_before_any_task_is_stopped(self):
         # #1005 (2026-11-22): upstream's news added new.txt, the tree had an untracked new.txt:
         # reset --keep failed after --stop had stopped the tasks, saying "the pull is done" of a

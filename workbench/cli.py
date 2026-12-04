@@ -11832,6 +11832,18 @@ def cmd_update(a):
         die(f"tasks are running ({_running(live, a)}): wb update --when-idle runs it once they finish "
             "(say so in one line), or wb update --stop stops them now (each one's session is told to wb "
             "resume it)")
+    if kind == "clone" and (rebased or behind):
+        # git writes upstream's new file over one it ignores here, the pull and the patches' move
+        # alike: a user's data became the template, said "updated" (#1789, 2026-12-04). Copied
+        # first, before any task stops: a copy that fails (a full disk) refuses with nothing moved
+        try:
+            kept, saved = patches.save_in_the_way(PKG_ROOT, rebased.tip if rebased else "@{u}")
+        except (gitops.GitError, OSError) as e:
+            say_later()
+            die(f"couldn't save the files the update would write over, so nothing changed: {e}")
+        if saved:
+            later.insert(0, f"upstream's update writes over files of yours git doesn't track "
+                            f"({', '.join(gitops.brief(saved))}): a copy of each is in {kept}")
     stopped = ""
     if live:
         print(_stop_for_update(live))

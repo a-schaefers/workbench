@@ -21,6 +21,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -240,13 +241,8 @@ def uncommitted_diff(root) -> bytes:
                     "HEAD", "--", env=env).stdout
 
 
-def rescue(root, found: Changes) -> Path:
-    """Save ``found`` under $WB_HOME/rescued/<UTC time>/: a format-patch file per commit, and
-    head.bundle when HEAD has merges of its own; uncommitted.diff (the worktree's), staged.diff
-    (the index's, when it holds versions of its own: `Changes.staged`), and `base` (the commit
-    they apply to); stash-<n>.diff for each stash
-    (its untracked files too), stash-<n>-staged.diff when its index differs from it, and branch-<name>/ with each other branch's commits (every one,
-    merges too, in branch-<name>.bundle)."""
+def rescued_dir() -> Path:
+    """A new $WB_HOME/rescued/<UTC time>/, made."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     parent = store.home() / "rescued"
     parent.mkdir(parents=True, exist_ok=True)
@@ -255,9 +251,64 @@ def rescue(root, found: Changes) -> Path:
         d = parent / (stamp if n == 1 else f"{stamp}-{n}")
         try:
             d.mkdir()
-            break
+            return d
         except FileExistsError:
             n += 1
+
+
+def in_the_way(root, to) -> list[str]:
+    """The paths in the clone's tree, untracked or ignored, that moving HEAD to ``to`` writes over:
+    a file (or a link) on a path ``to`` adds, one standing where ``to`` puts a directory, and a
+    directory where it puts a file. git refuses an untracked one but overwrites an ignored one
+    without a word, both `pull --ff-only` and `reset --keep`: a user's data in an ignored file
+    became upstream's new template, and wb update said "updated" (#1789, 2026-12-04)."""
+    added = _git(root, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", to,
+                 "--").stdout.decode("utf-8", "surrogateescape").split("\0")
+    found = set()
+    for path in filter(None, added):
+        parts = path.split("/")
+        for i in range(1, len(parts) + 1):
+            rel = "/".join(parts[:i])
+            try:
+                st = os.lstat(Path(root) / rel)
+            except OSError:
+                break  # nothing there, nor under it
+            if i == len(parts) or not stat.S_ISDIR(st.st_mode):
+                found.add(rel)
+                break
+    if found:  # a file HEAD tracks that `to` makes a directory is git's, not the user's
+        tracked = _git(root, "--literal-pathspecs", "ls-files", "-z", "--", *found).stdout.decode(
+            "utf-8", "surrogateescape").split("\0")
+        found -= set(tracked)
+    return sorted(found)
+
+
+def save_in_the_way(root, to) -> tuple[Path | None, list[str]]:
+    """Copy in_the_way's paths under a new rescued/ directory, at their paths in the clone, before
+    the move writes over them (#1789); (that directory, the paths), or (None, []) for none. An
+    OSError (a full disk) propagates: nothing has moved yet, and nothing may."""
+    paths = in_the_way(root, to)
+    if not paths:
+        return None, []
+    d = rescued_dir()
+    for rel in paths:
+        src, dst = Path(root) / rel, d / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if stat.S_ISDIR(os.lstat(src).st_mode):
+            shutil.copytree(src, dst, symlinks=True)
+        else:
+            shutil.copy2(src, dst, follow_symlinks=False)
+    return d, paths
+
+
+def rescue(root, found: Changes) -> Path:
+    """Save ``found`` under $WB_HOME/rescued/<UTC time>/: a format-patch file per commit, and
+    head.bundle when HEAD has merges of its own; uncommitted.diff (the worktree's), staged.diff
+    (the index's, when it holds versions of its own: `Changes.staged`), and `base` (the commit
+    they apply to); stash-<n>.diff for each stash
+    (its untracked files too), stash-<n>-staged.diff when its index differs from it, and branch-<name>/ with each other branch's commits (every one,
+    merges too, in branch-<name>.bundle)."""
+    d = rescued_dir()
     for i, (sha, _) in enumerate(found.commits, 1):
         _git(root, *DIFF_PLAIN, "format-patch", "-q", "--no-signature", "-1", f"--start-number={i}",
              "-o", str(d), sha)
