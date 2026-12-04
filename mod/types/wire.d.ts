@@ -256,10 +256,11 @@ export type SettingChoice = { value: string; label: string; says?: string; needs
  * card (#1553), `more` a row drawn under that card's More; `hidden` a row the page doesn't draw while it
  * can do nothing, `fixed` a choice drawn as its `says` alone; `ask` a row with a problem or a request, given
  * an "Ask <driver>" link (true: the page words it; a string: that request) */
-/** one field of a `form` row (#1625): text (its `pattern`, `max`, `hint`, `value` now), a select of
- * `choices`, or a file (#1652: a SKILL.md, sent as its text, at most `max` characters) */
+/** one field of a `form` row (#1625): text (its `pattern`, `max`, `hint` the placeholder, `rule` what a value its
+ * pattern refuses is told, `value` now, `lines` a box that many lines tall), a select of `choices`, or a file
+ * (#1652: a SKILL.md, sent as its text, at most `max` characters) */
 export type SettingField = { name: string; label: string; kind: 'text' | 'select' | 'file'; pattern?: string; max?: number
-  hint?: string; optional?: boolean; choices?: SettingChoice[]; value?: string }
+  hint?: string; rule?: string; lines?: number; optional?: boolean; choices?: SettingChoice[]; value?: string }
 export type SettingRow = {
   key: string; group: string; kind: string; label: string; value?: string | number | null; text?: string
   says?: string; choices?: SettingChoice[]; other?: boolean; unit?: string; more?: boolean; hidden?: boolean; fixed?: boolean

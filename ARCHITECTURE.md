@@ -2489,7 +2489,7 @@ first, so a 32K window is judged on its real load: on the acceptance test's seed
 of the request OpenCode sent (RealOpenCode's
 `test_what_agent_setup_says_reaches_is_what_the_model_receives`, which checks both ways: each
 canary in the request is listed as reaching, each listed one is in it). `setup_said` puts it in
-words for `wb doctor` (`cli.setup_lines`) and the web app's Settings group *What your agents get*
+words for `wb doctor` (`cli.setup_lines`) and the web app's Settings group *What subagents get*
 (`settings.setup_rows`). It shows, and a global OpenCode skill turns off there too (`wb skill
 opencode <name> off`, #1463 P4); the user's plugin tools stay allowed (the issue's decision,
 2026-11-24), a file is turned off where it is set.
@@ -4546,7 +4546,7 @@ in the task sheet's note, #1339): while away, the chat is all the user sees.
   `listen` reads it, `claimStands`: a session ended in workbench mode leaves its claim), and
   takes each `by: "web"` row newer than `$.store`'s `settingsSeen` mark (every session's, so a
   reload or a second session says it never again). A row with
-  `help` (a setting on but not working yet, such as Agent code navigation with no probe) is due
+  `help` (a setting on but not working yet, such as Subagent code navigation with no probe) is due
   however old while it is its key's newest row, anyone's (`OFFER_AS`: `decide-via` counts as `decide`, one note,
   #1722) (#1557: the page promises the driver's
   offer, and one made with no session up lapsed after the hour), and one older than `OLDEST_WAKE_MS`
@@ -5734,7 +5734,7 @@ Three built-in roles (`routes.ROLES`, #1014): `significant` (complex coding), `t
 
 **The user's own roles** (#1625, the owner, 2026-11-27: "unable to create my own new roles, locked to
 only having the three default ones"): `wb route add <name> --label TEXT --used-for TEXT` (Settings' **Add a
-role**, a `form` row in Agents and roles) adds one to routes.json: `custom: true`, its `label` and `about`, its
+role**, a `form` row in Orchestrator and subagents) adds one to routes.json: `custom: true`, its `label` and `about`, its
 **Used for** (#1652, the owner, 2026-11-28: "used for should not be optional either"): what the orchestrator
 agent picks it by, required (`routes.used_for_why`; `--about` is the flag's old name). **Works as** is gone
 from the form and from new writes (#1652: "works as is load bearing something that i think maybe it shouldnt
@@ -7442,7 +7442,8 @@ ladder (`story.py` `studio.precedence`).
   review) (`studio.ROLE_LINE`, `parse_role_line`, `role_lines` → `{roles, no_role, busy, notes}`). Written only by wb route (`studio.set_role_line`, `with_role_line`: its `--said`, `undo` and `remove`, and a later
   change of a role that has a line rewriting or dropping it, `cli._lines_after`; a `role` line replaces the
   name's `no role` line and back, the section made and dropped as Asking's, CRLF kept); its rules count in
-  `studio._rules`, so a driver's whole-page write that changes one is refused too. Logged as `studio.ask-<topic>` (`Asking first: <topic>`, from and to
+  `studio._rules`, so a driver's whole-page write that changes one is refused too. Logged as `studio.ask-<topic>` (`Asking first: <topic's words>`,
+  the head of the card's words for it, `Asking first: Spending money`; from and to
   `default`/`never`/`always`, with the page's new `version`), which the page row's `edited` counts too.
   `studio.view_texts` is the view's opening line (`studio.intro`) and footer (`studio.precedence`);
   `story.py`'s `skill.asks` (creative.md's quote) is what asks at normal, the default. The driver's side
@@ -7516,7 +7517,7 @@ ladder (`story.py` `studio.precedence`).
   is none that fresh, nothing otherwise. The user's choice, studio.json's `tool_updates` (`wb studio updates
   auto|ask|off`, the Settings row `tool-updates`, *Keep tools up to date*: automatically (default), tell me
   first, off), is the third Settings write here, logged as the others (`settings.key_for`, `current` reads
-  `studio.updates_mode`); its row sits in Agents and roles (`shared`), as the Studio view draws only its own.
+  `studio.updates_mode`); its row sits in Orchestrator and subagents (`shared`), as the Studio view draws only its own.
 - **The weekly check**: `wb scout` has a Studio section (`studio.scout_lines`) only when found.json or the
   page is there: the last look's counts and age, the page's lines and the limit, the `declined:` lines of `wb notes`, and
   the step (research better tools for what How you work says the user makes; at most 3 suggestions, retire
@@ -10504,7 +10505,7 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   first `` `…` `` or `wb …` it suggests): on a refusal always (a role put on API with no model: `Pick <Label>'s
   API model first: tap API, or under More.`, where it was told `wb route trivial <provider/model>`, a gated
   command naming the key the row calls Trivial coding, #1558; else `<label> wasn't changed: <wb's reason>.`), on a change
-  that went through only a note (`Set Agents to Both for this to apply.`); wb's whole line stays `said`, for
+  that went through only a note (`Set Subagents to Both for this to apply.`); wb's whole line stays `said`, for
   the driver, which reads it): `KeyError` for no such row, `ValueError` for
   a value it doesn't take (a read-only row, a value off its choices, a number not positive; nothing
   runs), or a `by` not in `BY` (`web`, `claude`). `said` is the child's last non-empty stdout line,
@@ -10545,7 +10546,11 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   with no stamp, and no open page heard of it. `cli._setting_write` imports this module only for
   the commands `LOGGED` names.
 - `changes(n)`, `changed()`, `rev()`: the newest changes (`{ts, key, label, from, to, by}`, newest
-  first, never `said` but How you work's, its line counts, which Recent changes and the toast say), each key's newest within `CHANGED_FOR` (7 days; `rows()` puts it on its row as
+  first, never `said` but How you work's, its line counts, which Recent changes and the toast say; in the
+  page's words: a `studio.level` stored before 2026-12-04 as the level it reads as, `low`/`medium` `normal`,
+  `high` `careful`, a topic's line `as the level sets`/`Don't ask`/`Ask` (`ASK_MODE_WORDS`) under its
+  `label_of`, and a row whose from and to are one value left out, How you work's aside: an older wb logged
+  `DeepSeek → DeepSeek`, the unslop judge, 2026-12-04), each key's newest within `CHANGED_FOR` (7 days; `rows()` puts it on its row as
   `changed`), and the stamp (*The Settings view (settings.ts)*, who changed what).
 
 **A row** is JSON-safe: `key`, `group`, `label`, `kind` (`choice`, `number`, `info`, `action`, `note`, `form`:
@@ -10554,7 +10559,7 @@ title, the role's label), `more` (true: drawn under its card's More, a role's
 model for the side it isn't on, and thinking, #1553; the side it runs on has its model on the card, #1626), `hidden` (true: the page doesn't draw it while it can do nothing; `wb
 settings` lists it still), `fixed` (true: a choice the page draws as its `says` alone), `ask` (a row with a
 problem or a request: true, or a string, the request itself; the page gives it an Ask link: a role that can't
-run, `api-connected` with a provider that has no key it can run on, `flows`), `brief` (what a folded card's
+run, `api-connected` with a provider that has no key it can run on, Zen with none aside as it runs its free models, `flows`), `brief` (what a folded card's
 one-line summary says of it, `""` nothing: `api-connected` its providers and `today ≈$0.07 of $5`,
 `api-none`, `gpu-none`, `optimize` `N models, <state>`, a run, `flows`, `setup-size`; the `size-<id>` rows
 `""`; without it, a choice's `<label>: <its choice>`) and by kind: `choice` (`value`, `choices`
@@ -10562,10 +10567,10 @@ one-line summary says of it, `""` nothing: `api-connected` its providers and `to
 for off, `unit` `usd`, a day, or `usd-request`, the paid limit's; `off`, `""` and null clear it); `info` (`text`); `action`
 (`text` and its `choices`, buttons); `note` (`text`: one line for its group, drawn in its place
 beside the group's other rows: `NO_PROVIDER`, `CATALOG_FAILED`, `OLDER_WB`, `NO_GPU` (`gpu-none`: "No GPU model yet:
-pick an API model for a role above (its More), or ask <who> to set up a local one.", `<who>` the page's driver
+pick an API model on a role's card, or ask <who> to set up a local one.", `<who>` the page's driver
 (`settings._driver_key`: the listener's, the thread's newest, else the one host installed, else "Claude or OpenCode"), its `ask`
-`NO_GPU_ASK`, "Help me set up a local model"; a GPU role's `says` is then `<Label> runs on the GPU, which has no
-model yet: its tasks can't start.`, where a first `wb start` exited 3 and the page never said why, the web app's
+`NO_GPU_ASK`, "Help me set up a local model"; a GPU role's `says` is then `The GPU has no model yet: its tasks
+can't start.`, where a first `wb start` exited 3 and the page never said why, the web app's
 review, 2026-11-26), or wb's own reason when
 routes.json can't be read).
 `other: true` (the `api-<role>` rows) takes any id; `wb route` checks it (a value starting `-` or
@@ -10580,20 +10585,23 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
 
 **The rows** (the pane's choices and sentences, moved; each `→` its wb call):
 - *Add a role* (`add-role`, in *shared*, #1625) → `wb route add <name> --label … --used-for …`
-  (`settings._add_role_row`: Name, Label, Used for, all required; no Works as since #1652), checked by
+  (`settings._add_role_row`: Name, Label, Used for, all required; no Works as since #1652; its `text` what a new
+  role does before its model is picked, on the GPU's Auto pick, the owner having found "it starts on the GPU"
+  ambiguous, 2026-12-04; each field's `hint`, its placeholder, at most 16 characters, whole in a field a third of the
+  card wide, the unslop pass, and Name's `rule`, what a value its pattern refuses is told), checked by
   `routes.custom_why` and `used_for_why` before anything runs; each role of the user's own gets a card of its own
   after the built-ins' (`card`) and `remove-<role>` under its More → `wb route remove <role>`; `settings.current`
   reads `add-role` as the user's roles' names and `remove-<role>` as kept or removed, so both are logged.
 - *a learned change's Undo* (`undo-<role>`, #1733, `settings._learned_row`): on the card of a role whose
   routes.json row holds a `learned` record (never under More: Settings is the source of truth, and a learned
   role looked like one the user set, with only Remove), an `action` whose `text` is `Learned MM-DD: the
-  orchestrator added this role|changed this role's model, on this evidence: <why>.` (`brief` `learned MM-DD`)
+  orchestrator agent added this role|changed this role's model, on this evidence: <why>.` (`brief` `learned MM-DD`)
   → `wb route undo <role>`; none for a role with no record. `key_for` reads `wb route undo <role>` back (and a
   driver's with `--said`), `current` reads it as `learned` or `undone`, so an undo from anywhere is logged;
   the How you work line it writes notes `undone in Settings` (`cli._said_where`).
 - *a role's Used for, Skills and skill upload* (every role's card, #1652, `settings._describe_rows`):
-  `usedfor-<role>`, a `form` of one text field holding it now (a field's `value`) → `wb route <role> --used-for
-  TEXT`; `skills-<role>`, Auto or Mine (`SKILLS_STOPS`) → `wb route <role> --skills auto|mine`, its `says` the
+  `usedfor-<role>`, a `form` of one text field holding it now (a field's `value`; `lines` 2, a two-line box, where
+  one line cut the value) → `wb route <role> --used-for TEXT`; `skills-<role>`, Auto or Mine (`SKILLS_STOPS`) → `wb route <role> --skills auto|mine`, its `says` the
   list while Mine; `skillup-<role>` (under More while Auto), a `form` with a `file` field: the page reads the
   chosen SKILL.md as text (up to `SKILL_UPLOAD_MAX` 64,000 characters) and the server writes it to
   `$WB_HOME/uploads/<role>-<hash>/SKILL.md` (`settings._uploaded`) → `wb route <role> --skill-from <that>`.
@@ -10603,8 +10611,11 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   <value>`, on the card while set (the role row's `says` then names the engine), under More while not; an engine
   since taken out of its file is listed as `(gone)`.
 - *a role's card* (`significant`, `trivial`, `writing`, #1553: one role's settings were spread over three cards,
-  its API model 2,000 px below the choice that needed it): `role-<role>` → `wb route <role> gpu|api` (a role on
-  API whose `api_status` says it can't run says `<Label> can't run on <id>: <why>.`, #1529; with no API model its
+  its API model 2,000 px below the choice that needed it): `role-<role>` → `wb route <role> gpu|api` (GPU says `Runs
+  on this machine's GPU: your code stays here.`; API, labelled `API (<the model's catalog name>)`, says `Runs through
+  the API: your code goes to <provider>.`, and the `api-<role>` row on the card under it then says nothing: the card
+  named the model's id twice, the unslop pass, 2026-12-04; a role on
+  API whose `api_status` says it can't run says `Can't run on <name>: <why>.`, #1529; with no API model its
   API choice, "API (pick its model)", `needs` `api-<role>`, #1558); then, on the card for the side the role
   runs on and `more` for the other (#1626, the owner, 2026-11-27: under More the GPU model read as Claude's
   or Optimize's to pick): `gpu-<role>` → `wb route <role> --gpu <id>|auto` (with GPU models); `api-<role>` (`_api_stops`: every model of
@@ -10625,11 +10636,12 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   (#1316, after the roles' rows) → `wb route driver <id>|session`: with the OpenCode plugin
   installed (`ocplugin.installs`) a choice, `other` (any id), of `session` (each session's own
   `/models`), the GPU models (group `GPU`), then the API models (`_api_stops`, grouped as an API row's, each
-  saying where the conversation goes; its own pin, an API one, and the roles' API models lead `In use`: the pin had
+  saying where the conversation goes; labelled "Orchestrator model", "Driver" being code's word; its own pin, an API one, and the roles' API models lead `In use`: the pin had
   sunk into its provider's group, and `wb settings` printed no `*` line for it, #1617's review), the pin added when
   not listed; without it an info row, `Claude Code
   (fixed)` (`settings.DRIVER_CLAUDE`); `cap` (number, usd) → `wb route cap <v>|off`, its note today's spend once a role is
-  on API or any is spent (`_spent_today`: `API tasks stop for the day at $5 of spend: ≈$0.12 so far today.`, #1339;
+  on API or any is spent (`_spent_today`: `API tasks stop for the day at $5. Spent today: ≈$0.12.`, #1339; under a
+  cent `under $0.01`, `settings._money`, never `≈<$0.01`;
   no `api-spend` row of its own since);
   `progress` → `wb progress on|off` (On names an `--after` threshold).
   The *web* group's first row,
@@ -10640,15 +10652,18 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
 - *asking*, **Asking first**'s card (the owner-approved Studio vs Settings review, 2026-12-04: it was Studio's,
   its level a row in *shared*, the limit in How you work's card, and Posting to GitHub, Orchestrator coding and
   Keep tools up to date rows in *shared* beside it, the same facts twice): `coding` → `wb coding
-  only|ask|decide`; `upstream`, Posting to GitHub → `wb upstream mode auto|daily|never`, and `outbox` while a post
+  only|ask|decide`; `upstream`, Posting to GitHub (`settings.UPSTREAM_STOPS`: upstream.STOPS but Automatic's,
+  `UPSTREAM_AUTO`, "<Who> posts issues, comments and pull requests to GitHub without asking, for Workbench and for
+  the repos you've had it track.", which named a bare orchestrator and `wb upstream`) → `wb upstream mode auto|daily|never`, and `outbox` while a post
   waits (`settings._outbox_row`, an action: Send all → `wb upstream send`, Drop all → `wb upstream drop`); `tool-updates`, *Keep tools up to date*
   (`settings._updates_stops`, each `says` naming the driver: Automatically (default), Tell me first, Off) → `wb studio
   updates auto|ask|off`, studio.json's (*Keeping tools up to date*); `studio.level`, **Asking first** (#1720, the
-  owner's three stops and words, 2026-12-04, `settings._ask_levels` from `studio.LEVEL_SAYS`: Never, "I never stop
-  to ask; I tell you what I did."; Normal (default), "I ask only before posting to GitHub, merging, using a real
-  person's likeness, or erasing something for good."; Careful, "I also ask before anything that spends, installs,
-  changes a setting or runs long on the GPU."; `about` "How often <Who> stops to ask you before it
-  acts.") and Custom (#1747, "You set each topic yourself; one you haven't set follows the level you started
+  owner's three stops and words, 2026-12-04, `settings._ask_levels(who)`, `ASK_LEVEL_SAYS`: `studio.LEVEL_SAYS` in the
+  page's voice, the driver by name, as the first person under a line naming it switched voice, the unslop judge,
+  2026-12-04: Never, "<Who> never stops to ask: it tells you what it did."; Normal (default), "<Who> asks only before
+  posting to GitHub, merging, using a real person's likeness, or erasing something for good."; Careful, "<Who> also
+  asks before anything that spends, installs, changes a setting or runs long on the GPU."; `about` "How often <Who>
+  stops to ask you before it acts.") and Custom (#1747, "You set each topic yourself; one you haven't set follows the level you started
   from.", the row's value `custom` whenever `studio.is_custom`, its `brief` `Asking first: Custom (from Normal)`,
   `settings._ask_said`) → `wb studio level never|normal|careful|custom` (an old stored `low` or `medium` shown as `normal`, `high` as `careful`),
   studio.json's `ask_level` and `ask_custom`, its `about` `ASK_LEVEL_ABOUT`; then `studio.asks` and `studio.limit`
@@ -10659,22 +10674,26 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   (`github` ↔ `upstream`, `coding` ↔ `coding`, `updates` ↔ `tool-updates`: one control per fact, as the
   `MAPPED` choices already decide those topics), and the rows `ASK_UNDER` names under it (`outbox` under
   `github`, `studio.limit` under `spend`); the row carries both maps (`mirror`, `under`).
-- *gpu*: `size-<id>` for every discovered model
+- *gpu*: `size-<id>` for every discovered model, `<name> (<window>) tasks` as the GPU model rows name it
+  (only a model whose own name ended in its window said one, the unslop judge, 2026-12-04)
   (no six-row cap) → `wb model sizes <id> [size]`; `optimize`, an action (`start`) beside its
   status line → `wb optimize start`; `media-image|speech|sfx|music|video`, each only with two or more
   engines → `wb image|audio|video --default <name>` (`settings.MEDIA`; video #1652).
 - *api* (one `api-none` note, `NO_PROVIDER`, with no stored key and no role's API model; with
   `wb route --json`'s `catalog_error` set, `CATALOG_FAILED` naming it instead, #1342):
-  `api-connected` (info; its `brief` today's spend too, `_spend_brief`, the API card's folded line).
-- *setup*, "What your agents get" (#1295 P1, `setup_rows`): read-only `info` rows from
+  `api-connected` (info, `_connected_line`: `Connected: opencode (free models only) · Deep Infra · xAI`, a provider
+  that runs by its name alone, Zen with no key `(free models only)`, one that can't run with its why: "(key
+  stored)" and "(key from $XAI_API_KEY)" said how, not whether, the unslop judge, 2026-12-04; its `brief` today's
+  spend too, `_spend_brief`, the API card's folded line).
+- *setup*, "What subagents get" (#1295 P1, `setup_rows`): read-only `info` rows from
   `context.agent_setup()` and `setup_said`: `setup-instructions`, `setup-skills` (with the
   library's line), `setup-plugins` (each plugin and its tools: allowed, the user's own),
   `setup-runs` (formatter, lsp, MCP servers), `setup-kept` (what is dropped or denied), each only
   when it has something but the first two, then `setup-size` (the prompt's tokens); a read that
   fails is one `setup-why` note. Then `ocskill-<name>`, a `choice` per global OpenCode skill (#1463 P4),
   `on` (the default) or `off` → `wb skill opencode <name> on|off`. `setup-kept` is short (`kept_words`: the skills a
-  count, the MCP servers a count and the first `KEPT_NAMES` 4 names, `+N`) and ends `<Who> itself can still use them:
-  see Studio.`: the same server names listed in Studio as what the driver uses read as a contradiction (the UX
+  count, the MCP servers a count and the first `KEPT_NAMES` 4 names, `+N`) and ends `<Who> itself still has them
+  (Studio).`: the same server names listed in Studio as what the driver uses read as a contradiction (the UX
   panel, 2026-12-02). *shared* ends with `studio-pointer`, an info row (`STUDIO_POINTER_TEXT`, `view: "studio"`).
 - *studio*, **the studio rows** (`studio_rows`, drawn by the Studio view alone): `studio.page` (`page`: `value` the
   text, `version`, `lines`, `max` `studio.PAGE_MAX`, `ts` the file's mtime, `edited` its newest log row `{ts, by}` at
@@ -10692,20 +10711,22 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `declined:` line left in studio/notes.json to wb notes (`studio.move_declined`); `studio.choose` (`choose`: the
   lines, `ts`, `stale` when the page changed after them). Then Asking first's two (`asking_rows`, group *asking*,
   drawn by Settings' card, studio.* keys written as these are): `studio.limit` (`number`, unit
-  `usd-request`, its `says` `Off: no limit. Whether <Who> asks before spending is the switch above.` (the `spend`
+  `usd-request`, its `says` `Off: the switch above decides whether <Who> asks before spending.` (the `spend`
   topic's, drawn over it) or `<Who> pays without asking up to $N a request,
   on a service you named.`) → `wb studio limit <v>|off`, the value checked by `studio.parse_limit` (a thousands comma
   refused, never the number rows' decimal comma: `1,000` was $1); `studio.asks`, **Asking first**'s card (#1720, kind `asking`,
   in place of 2026-12-02's fixed "What always asks" block: `text` `Asking first: Normal. Asks before: github, …`
   (`Asking first: Custom (from Normal). …` under Custom), `level` (under Custom its base), `custom` (`studio.is_custom`,
   #1747), `drops` (`{never, normal, careful}`: `studio.preset_drops` for each, what choosing it would drop now, the
-  card's inline confirm), `levels` the three stops and Custom, `topics` `[{topic, ask, why, how, before, line, about}]` from `studio.asks_all`
+  card's inline confirm), `levels` the three stops and Custom, `topics` `[{topic, ask, why, how, before, line, about}]` from `studio.asks_all`, `about` the card's words
+  (`settings._ask_about`: `ASK_ABOUT`'s where `studio.TOPICS`' named a command, a flag or a row the page renamed,
+  `wb patch send`, `--model`, `wb optimize apply`, Agents, the driver pin; the unslop judge, 2026-12-04)
   (the text and the card's summary count `before`), `unknown` the Asking section's lines naming no topic, as written
   (`studio.unknown_lines`), `version` the page's, `brief` (`Custom (from Normal) · asks before 3`, the card's
   folded line), `who`, and `mirror` and `under`, *asking*'s maps); a topic's toggle is JSON `{topic, mode, base}` (`settings._ask_argv`: a known topic, `default|never|always`,
   `base` 0-64 hex) → `wb studio ask <topic> <mode> --base <base>`, refused over a newer page as a Save is, logged
   `studio.ask-<topic>` (`key_for` reads it with `--said` and `--base` skipped, `current` is `studio.line_mode`,
-  `label_of` `Asking first: <topic>`; its row carries the page's new `version`, and `studio.page`'s `edited`
+  `label_of` `Asking first: <topic's words>`; its row carries the page's new `version`, and `studio.page`'s `edited`
   counts it). `found`, `learned` and `choose` run nothing (`STUDIO_READ_ONLY`). A file that can't be read is
   one `studio-why` note. `<Who>` (and `setup-kept`'s) is the page's driver, `_driver_key`: `chat.driver_state`'s (the
   live listener, else the thread's newest driver), with none known the driver that last looked (found.json's `who`:
@@ -10725,7 +10746,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   open, `runs.OPEN`) → `wb run stop <run>` and `summary` (`RUN_SUMMARY`, the morning's look at an overnight run)
   → `wb run report <run>`, the answer's `detail`; `flows` (info: the shipped and the user's flows, `FLOWS_SAY`);
   Customize (#1463 P6, `settings._mine_rows`, under More): `mine-card-<name>` and `mine-flow-<name>` per card and flow of
-  the user's own, its text the mark (`Yours, shadows shipped[; shipped changed since]` or `Yours, your own`) and
+  the user's own, its text the mark (`Yours, shadows shipped[; shipped changed since]` or `Your own`) and
   description; a shipped one's copy is an action, `diff` (`MINE_DIFF`) → `wb card|flow diff <name>`, the answer's
   `detail`, and `reset` (`MINE_RESET`) → `wb card|flow reset <name>`; one of the user's own an info row; each
   `ask`s Claude to change it (its path in the draft: an edit is the driver's, no editor in the page). Like a run's,
@@ -10968,11 +10989,16 @@ alone, and a generic renderer: a new setting touches only Python.
   mark. Last writer wins: no lock.
 - **Groups** are `.card`s (`.set-card[data-group]`, an `h3` each) in a `.cards` box (from 1100 px two CSS
   columns, `columns: 2`, each card `break-inside: avoid`, the device cards' too: a grid row as tall as its
-  taller card left about 1,000 px empty beside Agents and roles, the web app's review, 2026-11-26), in `GROUPS`
+  taller card left about 1,000 px empty beside Orchestrator and subagents, the web app's review, 2026-11-26), in `GROUPS`
   order with their names: a card per role first (#1553), `significant` "Complex coding", `trivial` "Trivial
   coding", `writing` "English writing" (`routes.LABELS`' words), its `role-<role>` row on top with no label of
-  its own (a row whose label is its card's name is drawn without it) and its `more` rows under a closed
-  `details.set-more` "More"; then `asking` "Asking first" (below), `shared` "Agents and roles", `gpu` "GPU", `api` "API", `setup` "What your agents get",
+  its own (a row whose label is its card's name is drawn without it), its other rows by their own names (a label
+  that starts with the role's, `role-<role>`'s, drawn without it: "Skills", "Used for", "API model", where every row
+  said "Complex coding …" under the card "Complex coding", the unslop pass, 2026-12-04; the whole label stays the
+  control's accessible name, the toasts' and Recent changes'; a `form`'s lone field named as its row is drawn with
+  no label of its own) and its `more` rows under a closed
+  `details.set-more` "More"; then `asking` "Asking first" (below), `shared` "Orchestrator and subagents" ("Agents and roles" until the unslop pass, 2026-12-04: a bare "agents"
+  could mean either), `gpu` "GPU", `api` "API", `setup` "What subagents get",
   `workflows` "Deep workflows", `web` "Web app", `terminal` "Terminal", `experimental` "Experimental"; a group the table adds later follows, under
   its key, but a group another view draws (`ELSEWHERE`: `studio`, *The Studio view*) has no card. An `info` row with a
   `view` (`studio-pointer`) has an `Open <its label>` link to that view's hash. **Folded** (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications and
@@ -10980,8 +11006,8 @@ alone, and a generic renderer: a new setting touches only Python.
   Recent changes (`FOLD`) are `details.set-fold` cards, their `<summary>` the name and, closed, one line of
   their state (`.set-sum`: up to three of the rows' `brief`s, else a choice's `<label>: <its choice>`;
   Recent changes, how many and the newest); closed on a phone (600 px and narrower) and open wider, until
-  the user folds one. The role cards, Agents and roles (with Progress checks; the day cap is the API card's, beside the
-  providers, `settings._cap_row`: `Off: API tasks spend with no daily limit` while `no_cap`, #1624), Web app and
+  the user folds one. The role cards, Orchestrator and subagents (with Progress checks; the day cap is the API card's, beside the
+  providers, `settings._cap_row`: `Off: API tasks have no daily limit.` while `no_cap`, #1624), Web app and
   the device cards stay open. Each card's state, and each role's More (closed at first everywhere), is this
   device's: localStorage `wb-settings-open` (`{<group>|changes|more:<role>: bool}`, read at each show, inside
   try/catch, a page without it still working; only the user's toggle is stored, never a default). The runs
@@ -11003,15 +11029,18 @@ alone, and a generic renderer: a new setting touches only Python.
   Keep, never a browser dialog). Then `ul.set-topics`, a `li.set-topic[data-topic]` per topic: its `about` and
   one switch (`button.set-switch[role=switch]`, `aria-checked` its `ask`, `Ask` or `Don't ask`), or for a topic
   in the row's `mirror` that Settings row drawn in its place (`.set-mirror`: Posting to GitHub, Orchestrator
-  coding, Keep tools up to date, one control per fact), `<topic> · <why>` dim, and the rows its `under` names
+  coding, Keep tools up to date, one control per fact), its `why` dim, without the level's own name (`normal
+  level: once per person…` reads `Once per person…`; a bare `normal level` nothing) and none under a mirrored row,
+  whose choice says it (the unslop pass, 2026-12-04: the topic's key read as code, and the level's name under every
+  switch said the level above them), and the rows its `under` names
   (Waiting to post under github, the paid limit under spend). Under a level the controls are the level's, grayed
   (`.set-locked`; a switch titled that a click switches to Custom): a switch's click is the row's `{topic, mode:
   always|never, base}`, which makes it Custom from that level and sets that topic in one write; a mirrored row's
   choice sends `studio.level` `custom`, then the choice (`queue`'s `then`, lit at once: `pending` reads a
   chained change too). Under Custom the same clicks are the user's (`base` the page's version); the switches are
   off while a level or topic write waits; a toast on a change (wb's line); the unknown lines' line; a footer
-  (under a level: click one or choose Custom to set each topic yourself; under Custom: each switch is a line in
-  How you work's Asking section, kept in Studio, that beats the level, and choosing a level drops them).
+  (under a level: click one or choose Custom to set each topic yourself; under Custom: each switch is saved as a
+  line in How you work, kept in Studio, that beats the level, and choosing a level clears them).
 - **Each kind** (`.set-row[data-key][data-kind]`, its `label` over the control, the current value's
   `says` under it):
   - `choice`: a segmented control (`.seg.set-seg`, radios, one column per choice) up to `SEG_MAX` 4
@@ -11058,7 +11087,7 @@ alone, and a generic renderer: a new setting touches only Python.
   otherwise; wb's own line stays in settings-changes.jsonl, Recent changes and the hosts' relay). On
   `ok`, `<label>: <the choice's label>` (" (default)" dropped; a number `$N/day` or `off`; an action
   `<label>: <said>`), then the row's new `says` when it changed, the answer's `page` note, and with
-  `help` (the value needs Claude's help to work, such as Agent code navigation on with no probe)
+  `help` (the value needs Claude's help to work, such as Subagent code navigation on with no probe)
   "<Who> will offer to set it up." where the help carries `settings.SETUP_ASK` (Asking first asks about
   `installs`), else "<Who> will set it up." (#1720: it said "offer" where installs aren't asked; the pane's
   words, the driver named as the state's `driver.who`
@@ -15223,7 +15252,8 @@ files (`UPSTREAM_OWN`; the mod's `upstreamFileRefusal`, `upstreamWriteRefusal`; 
 The Settings page lists the outbox (the `outbox` row, while a post waits: `Send all`, `Drop all`), its click the user's
 yes as a terminal command is. A post's body is copied in when it is queued, so the file may change or go; a failed post
 stays with its `error`, and the rest go on. `auto`'s stop says what it covers: `…to GitHub without asking: Workbench, and
-repos you've tracked (wb upstream).`
+repos you've tracked (wb upstream).` (`wb upstream`'s; Settings' says it in the page's words, `settings.UPSTREAM_AUTO`:
+`…without asking, for Workbench and for the repos you've had it track.`)
 
 #### Pull requests to other repos
 
@@ -16001,7 +16031,7 @@ Where the server answers neither `/api/stats` nor `/api/top`, the page's `fetch`
 real `wb stats --json` of the run's `WB_HOME`; a held stream): Playwright's routes stop holding
 requests once the worker registers (#1223). The Settings
 view's (#1286): the groups in order, a card per role first, its role row unlabelled and the rest of the role under a
-closed More, then "Agents and roles" (#1553), above the device cards (the gear's old cards are
+closed More, then "Orchestrator and subagents" (#1553), above the device cards (the gear's old cards are
 `#settings`'s alone); the toasts in the page's words (`<label>: <choice>`, a refusal by the row's label, kept
 under the row past the toast, #1563); the toast hidden by its look, never `display: none`, up 60 ms a character
 (3.5 s at least) and held while hovered; a refusal's past 5 s, marked `error`, a tap closing it (#1624); with no API provider a role's sentence alone, a `hidden` row not drawn, and the line's Ask link filling the chat's box; Orchestrator coding → "Ask me first" lit at once, then `coding.json` and `wb coding` say `ask`; a

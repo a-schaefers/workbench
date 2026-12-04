@@ -157,7 +157,7 @@ export async function check(page: any, ctx: E2eCtx) {
   }, FOLDED)
   await openAll()
   try {
-    await ctx.check('Settings lists the admin rows above the device cards, a card per role first, its GPU model under More, then Asking first and "Agents and roles" (#1553)', async () => {
+    await ctx.check('Settings lists the admin rows above the device cards, a card per role first, its GPU model under More, then Asking first and "Orchestrator and subagents" (#1553)', async () => {
       await reshow()
       await until(async () => (await page.locator('#settings-rows .set-card[data-group]').count()) > 0)
         .catch(async () => { throw new Error('no rows: ' + await view().textContent()) })
@@ -170,9 +170,11 @@ export async function check(page: any, ctx: E2eCtx) {
         // and its generator while it has none (049770ec: the check had not learnt it, 2026-12-03)
         role: !!document.querySelector('#settings-rows .set-card[data-group="significant"] > .set-row[data-key="role-significant"] [role="radio"]')
           && !document.querySelector('.set-row[data-key="role-significant"] .set-label'),
+        // the card's other rows by their own names, the role said once by the card (the unslop pass, 2026-12-04)
+        named: document.querySelector('.set-row[data-key="skills-significant"] .set-label')?.textContent === 'Skills',
         more: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card[data-group="significant"] details.set-more:not([open]) .set-row')].map(r => r.dataset.key) }))
-      if (got.groups.slice(0, 5).join() !== 'significant:Complex coding,trivial:Trivial coding,writing:English writing,asking:Asking first,shared:Agents and roles'
-        || !got.coding || !got.above || !got.role || got.more.some((k: string) => !/^(gpu|api|think|review|skillup|gen)-significant$/.test(k))) throw new Error(JSON.stringify(got))
+      if (got.groups.slice(0, 5).join() !== 'significant:Complex coding,trivial:Trivial coding,writing:English writing,asking:Asking first,shared:Orchestrator and subagents'
+        || !got.coding || !got.above || !got.role || !got.named || got.more.some((k: string) => !/^(gpu|api|think|review|skillup|gen)-significant$/.test(k))) throw new Error(JSON.stringify(got))
       const order = ['significant', 'trivial', 'writing', 'asking', 'shared', 'gpu', 'api', 'setup', 'workflows', 'web', 'terminal', 'experimental']  // settings.GROUPS (the roles: #1553; web: #1719; asking: the review, 2026-12-04)
       const idx = got.groups.map((g: string) => order.indexOf(g.split(':')[0]))
       if (idx.some((v: number, i: number) => v < 0 || (i && v <= idx[i - 1]))) throw new Error('the groups out of order: ' + got.groups.join())
@@ -253,7 +255,7 @@ export async function check(page: any, ctx: E2eCtx) {
       const want = { github: { sw: 0, rows: 'upstream', locked: true }, coding: { sw: 0, rows: 'coding', locked: true },
                      updates: { sw: 0, rows: 'tool-updates', locked: true }, spend: { sw: 1, rows: 'studio.limit', locked: null } }
       if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(got))
-      // no row drawn twice: Agents and roles holds none of them
+      // no row drawn twice: Orchestrator and subagents holds none of them
       if (await page.locator('#settings-rows .set-card[data-group="shared"] .set-row[data-key="coding"], #settings-rows .set-row[data-key="studio.level"]').count() !== 1)
         throw new Error('a row drawn twice')
       const coding = `${askCard} .set-topic[data-topic="coding"] .set-row[data-key="coding"]`
@@ -708,7 +710,7 @@ export async function check(page: any, ctx: E2eCtx) {
       await row('gpu-only').locator('.set-ask').click()
       await until(() => page.evaluate(() => document.body.dataset.view === 'chat'))
       const box = await page.locator('#input').inputValue()
-      if (!box.startsWith('my long message\n\nHelp me with Settings › Agents and roles: Every role runs on your GPU.')) throw new Error('box: ' + box)
+      if (!box.startsWith('my long message\n\nHelp me with Settings › Orchestrator and subagents: Every role runs on your GPU.')) throw new Error('box: ' + box)
       const kept = await page.evaluate(() => localStorage.getItem('wb-chat-draft'))
       if (kept !== JSON.stringify(box)) throw new Error('draft: ' + kept)
       if (!(await page.evaluate(() => document.activeElement === document.getElementById('input')))) throw new Error('the box not focused')

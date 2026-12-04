@@ -53,7 +53,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import chat, cli, context, driver, ocplugin, progress, routes, runs, savings, store, story, upstream
+from . import chat, cli, context, driver, models, ocplugin, progress, routes, runs, savings, store, story, upstream
 
 # display order. A card per role first (#1553, 2026-11-26): its
 # GPU or API, then its GPU model, API model and thinking under More (`more`), where one role's
@@ -86,7 +86,7 @@ CATALOG_FAILED = "OpenCode's catalog couldn't be read, so no API provider shows:
 # With no model discover() finds: a next step, where "No GPU model found (wb models)" left a first
 # `wb start` to exit 3 with the page never saying why (the web app's review, 2026-11-26). {who}: the
 # driver to ask, as GPU_ONLY's; the note's Ask link asks for the local one (NO_GPU_ASK)
-NO_GPU = "No GPU model yet: pick an API model for a role above (its More), or ask {who} to set up a local one."
+NO_GPU = "No GPU model yet: pick an API model on a role's card, or ask {who} to set up a local one."
 NO_GPU_ASK = "Help me set up a local model"
 # With no API provider, the one line that stands for every API control (the roles' API choice, Agents,
 # When the GPU is busy, the day cap), which the page then hides (`hidden`, `fixed`): six API controls
@@ -99,18 +99,18 @@ _READ = threading.Lock()  # one read of the rows at a time: the others wait for 
 _cache: dict | None = None  # {"at", "rows", "routes", "models"}
 
 # The pane's choices, each (value, label, says): its *_STOPS tables, moved here
-AGENTS = [("gpu", "GPU", "Every role runs on its GPU model: nothing spends, and an API task already "
-           "started stops before its next round. Each role's own choice is kept for Both."),
+AGENTS = [("gpu", "GPU", "Every role runs on its GPU model, and an API task already running stops before its "
+           "next round. Each role keeps its own choice for Both."),
           ("api", "API", "Every role runs on its API model; a role with none can't start."),
-          ("both", "Both (default)", "Each role runs where its own row says.")]
+          ("both", "Both (default)", "Each role runs where its card says.")]
 BUSY = [("wait", "Wait (default)", "A task waits until the GPU is free."),
         ("api", "Use the role's API model", "A task whose role has an API model starts on it while "
          "the GPU is busy; a running task never moves.")]
 # `{who}`, `{Who}` in a stop's label or says: the page's driver (_driver_key, filled by _named):
 # every one said Claude to an OpenCode user too (the owner, 2026-12-02: "opencode is first class")
 CODING = [("only", "Only when I say", "You tell {who} when to write code."),
-          ("ask", "Ask me first", "{Who} can ask to make a specific fix and waits for your yes."),
-          ("decide", "Let {who} decide (default)", "{Who} uses its judgment to guide the agent or make a "
+          ("ask", "Ask me first", "{Who} asks before it makes a fix itself."),
+          ("decide", "Let {who} decide (default)", "{Who} decides whether to guide the subagent or make a "
            "fix itself.")]
 WORKFLOWS = [("off", "Off (default)", "{Who} runs one task at a time."),
              ("on", "On", "{Who} may split a request into tasks that run at once, each on its own role's model.")]
@@ -118,8 +118,8 @@ WORKFLOWS = [("off", "Off (default)", "{Who} runs one task at a time."),
 # Stop and its Summary (the morning's look at an overnight run), and the flows there are. A run row
 # is no setting: neither is recorded as a change (record), and the web's Stop is said to the run's
 # session as its own notice (runs.cmd_stop under WB_ACTOR=web)
-RUN_STOP = ("stop", "Stop", "Stops the run (wb run stop): done work is kept, and the session that started it is told.")
-RUN_SUMMARY = ("summary", "Summary", "What the run has returned so far (wb run report), shown below.")
+RUN_STOP = ("stop", "Stop", "Stops the run. Finished work is kept, and the session that started it is told.")
+RUN_SUMMARY = ("summary", "Summary", "Shows below what the run has returned so far.")
 RUN_DETAIL_CHARS = 16_000  # the Summary's text past this is cut: wb run report <run> has it all
 # key prefixes whose action changes no setting (record): a run's Stop or Summary, and Optimize's
 # Measure now, a button logged "Optimize: off → start", from a value that never was (the web app's
@@ -134,17 +134,16 @@ MINE_RESET = ("reset", "Reset", "Uses the shipped one again; yours is kept besid
 FLOWS_SAY = "Ask for one by name, or put deepcode in a message with your request."
 # which side a deep workflow's items run on (#1627): `wb workflows side <value>`, routes.run_side
 DEEP_SIDES = [("roles", "As each role says (default)", "Each item runs on its role's own side, GPU or API."),
-              ("gpu", "GPU only", "Every item runs on the GPU, on its role's GPU model or the router's pick: "
-               "nothing is paid."),
+              ("gpu", "GPU only", "Every item runs on the GPU, on its role's GPU model or the router's pick."),
               ("api", "API only", "Every item runs on its role's API model, within the day cap; a role "
                "without one can't take part.")]
-PROGRESS_OFF = ("off", "Off (default)", "No progress checks: each one wakes {who}, which spends its tokens.")
+PROGRESS_OFF = ("off", "Off (default)", "{Who} isn't woken while a task runs long.")
 THINK = [("off", "Off (default)", "Faster and cheaper; for tasks started after this."),
          ("on", "On", "Better on hard steps, slower and costs more; for tasks started after this.")]
 # a role's `thinking_review` (#1059): only a role with an API model gets the row
 REVIEW = [("off", "Off (default)", "An API task skips its own review round: {who} reviews its work."),
-          ("on", "On", "With thinking off, an API task reviews its own change in one more round before "
-           "{who}, that round alone thinking: it costs more; for tasks started after this.")]
+          ("on", "On", "An API task reviews its own change in one more round, thinking in that round only, "
+           "before {who} sees it. It costs more; for tasks started after this.")]
 SIZES = [("all", "Any size (default)", "For roles on Auto, the router may give it any task."),
          ("trivial", "Trivial only", "For roles on Auto, the router gives it trivial coding tasks only."),
          ("significant", "Complex only", "For roles on Auto, the router gives it complex coding tasks only.")]
@@ -156,43 +155,40 @@ THEME = [("opencode-dark", "OpenCode dark (default)", "The web app in OpenCode's
 # The web app's New chat (#1713): `wb chat newchat on|off`, chat.json `new_chat`. Off by default: the
 # plan's GPU-only guarantee, no web action starts a turn in a session no TUI shows without an
 # explicit click; on, each conversation is still the user's click
-NEWCHAT = [("off", "Off (default)", "The chat starts no conversation: one opens in a terminal, or for a token you let dispatch."),
-           ("on", "On", "The chat's New chat picks a project Workbench knows and a driver, and runs a headless "
-            "conversation there, each turn at its driver's cost (spend, outside the day cap); its resume "
-            "command opens it in a terminal. Never with a local orchestrator model.")]
+NEWCHAT = [("off", "Off (default)", "Conversations start in a terminal, or from a connected agent you let start one."),
+           ("on", "On", "New chat starts a conversation without a terminal, in a project and with an orchestrator "
+            "agent you pick. Each turn costs what that orchestrator agent costs, outside the API day cap. You "
+            "can open it in a terminal later.")]
 # the decision model (#1722, decide.py): `wb decide <mode>`; its endpoint and model are the command's,
 # not the row's. A row in the web group, drawn as any choice: the studio group is Studio's view, by key
-DECIDE_SAYS = ("A small local model that ranks options (image takes, flow findings) before the "
-               "orchestrator looks, so it reads less. Off by default.")
+DECIDE_SAYS = ("A small model ranks options (image takes, flow findings) before the orchestrator agent "
+               "reads them, so it reads less.")
 DECIDE = [("off", "Off (default)", DECIDE_SAYS),
-          ("record", "Record only", "Asks the model and records its answer, to measure it; shows nothing, "
-           "changes nothing. " + DECIDE_SAYS),
-          ("suggest", "Suggest", "Shows its ranking: the top image take first, findings it reads as "
-           "duplicates or out of scope set aside, named, never dropped unsaid. " + DECIDE_SAYS)]
+          ("record", "Record only", "Asks the model and records its answer to measure it, without showing or "
+           "changing anything. " + DECIDE_SAYS),
+          ("suggest", "Suggest", "Shows its ranking: the top image take first, and findings it reads as "
+           "duplicates or out of scope set aside by name. " + DECIDE_SAYS)]
 
 # Prompts answered from the web (#1708, the threads plan's Authority; Claude Code's permissions too,
 # #1712, on probe E1): `wb chat answers on|off`, chat.json `answers`, off by default; drawn on either
 # driver's path (Claude Code's is every install's)
-ANSWERS = [("off", "Off (default)", "Permission prompts (and OpenCode's questions) are answered in the terminal; "
-            "the chat says one waits."),
-           ("on", "On", "A permission prompt that waits two seconds is a card in the chat too, with Allow once and "
-            "Reject (Always stays the terminal's), and so is an OpenCode question; the first answer, here or "
-            "there, wins.")]
+ANSWERS = [("off", "Off (default)", "Permission prompts and OpenCode's questions are answered in the terminal; "
+            "the chat says when one waits."),
+           ("on", "On", "A permission prompt or an OpenCode question that waits two seconds also shows in the chat, "
+            "with Allow once and Reject. The first answer, here or in the terminal, wins.")]
 # Each turn's answer mirrored into the chat (#1706): `wb chat mirror on|off`, chat.json `mirror`, off by default
-MIRROR = [("off", "Off (default)", "The chat shows what the driver sends it with wb chat reply, and a turn's "
-           "answer to a message from here."),
-          ("on", "On", "Every turn's final answer in the terminal shows here too, quietly: folded, never pushed, "
-           "never read by another agent. A turn that already replied here isn't shown twice.")]
+MIRROR = [("off", "Off (default)", "The chat shows the orchestrator agent's replies to the chat and its answers "
+           "to messages sent from here."),
+          ("on", "On", "Every final answer in the terminal also shows here, folded and without a notification.")]
 # Always on (#1748): `wb chat boot on|off` (chat.json `boot`) and `wb chat carry-on on|off` (chat.json
 # `resume_after_restart`); drawn once a token dispatches (headless conversations) or either is on
-BOOT = [("off", "Off (default)", "The web app starts when you log in or open a session; an agent's dispatch waits "
-         "until then."),
-        ("on", "On", "The web app starts with the machine, before anyone logs in (its service enabled; on Linux, "
-         "your linger on), so an agent's dispatch reaches it any time.")]
-CARRY = [("off", "Off (default)", "A headless conversation a restart cut tells its sender so, and goes on at the "
-          "next message."),
-         ("on", "On", "A headless conversation a restart cut goes on by itself once the web app is back, from what "
-          "it had been asked.")]
+BOOT = [("off", "Off (default)", "The web app starts when you log in or open a session; a connected agent's "
+         "request waits until then."),
+        ("on", "On", "The web app starts with the machine, before anyone logs in, so a connected agent's request "
+         "reaches it any time.")]
+CARRY = [("off", "Off (default)", "A headless conversation cut off by a restart tells whoever started it, and "
+          "continues at the next message."),
+         ("on", "On", "A headless conversation cut off by a restart continues by itself once the web app is back.")]
 # Claude live in tmux (#1748's PR 5): `wb chat live on|off`, chat.json `claude_host`; drawn once a
 # token dispatches to Claude Code with tmux found, or while it is on
 LIVE = [("off", "Off (default)", "Claude's headless conversations run as claude -p: wb attach opens one in your "
@@ -203,22 +199,23 @@ LIVE = [("off", "Off (default)", "Claude's headless conversations run as claude 
 # and each language a catalog is written for, each named in itself (never translated, lang_stops)
 LANG_AUTO = ("auto", "Auto (default)", "Each device in its browser's language when there is a translation for it, else English.")
 LANG_SAYS = "The web app in this language, on every device."
-SPLASH = [("on", "Enabled (default)", "The first /workbench of a session opens with a short animation; any "
+SPLASH = [("on", "On (default)", "The first /workbench of a session opens with a short animation; any "
            "key skips it."),
           ("off", "Off", "The Tasks page opens at once.")]
-PROBE = [("off", "Off (default)", "The agent reads whole files, as without the experiment."),
-         ("on", "On (large files only)", f"The agent may extract one function of a file over "
-          f"{context.PROBE_FILE_LINES:,} lines with probe, instead of reading it whole (github.com/probelabs/probe).")]
+PROBE = [("off", "Off (default)", "Subagents read whole files."),
+         ("on", "On (large files only)", f"A subagent may read one function of a file over "
+          f"{context.PROBE_FILE_LINES:,} lines with probe, instead of the whole file.")]
 MEDIA = [("image", "Image engine", "image"), ("speech", "Speech engine", "audio"),
          ("sfx", "Sound effects engine", "audio"), ("music", "Music engine", "audio"),
          ("video", "Video engine", "video")]  # one more generator kind (#1652)
+_MEDIA_WORDS = {"image": "images", "speech": "speech", "sfx": "sound effects", "music": "music", "video": "video"}
 LOWEST_SAID = "thinking at its lowest effort"  # runner.THINKING_LOWEST's opening (the mod's thinkStops: Couplings)
 
 # The note for Claude when Agent code navigation is just turned on and probe isn't set up: the
 # pane's PROBE_SETUP_NOTE (the user, 2026-11-20: "let Claude offer to help the user get it fully
 # set up"), with wb's own line; the mod's [workbench] turn says who changed what before it
 PROBE_HELP = (
-    "Agent code navigation (the probe experiment) is on, but it can't work yet. wb says: {said}\n"
+    "Subagent code navigation (the probe experiment) is on, but it can't work yet. wb says: {said}\n"
     "{setup} probe (github.com/probelabs/probe) "
     "is a code-search command-line tool; the agents need its release binary, whose `probe --help` "
     "lists `symbols` (crates.io's probe-code 0.6.0 doesn't, though it reports the same version). "
@@ -341,10 +338,10 @@ BY = ("web", "claude")  # apply()'s writers: the web app's click, Claude's `wb s
 
 # Each row's label, as the web app shows it and settings-changes.jsonl records it: the fixed ones
 # here, a role's from routes.LABELS (label_of), a model's tasks row from its id
-LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver", "coding": cli.CODING_LABEL,
+LABELS = {"agents": "Subagents", "busy": "When the GPU is busy", "driver": "Orchestrator model", "coding": cli.CODING_LABEL,
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
-          "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme", "lang": "Language", "newchat": "New chat",
+          "splash": "Opening animation", "probe": "Subagent code navigation", "theme": "Theme", "lang": "Language", "newchat": "New chat",
           "web-answers": "Answer prompts here",
           "web-mirror": "Show the terminal's answers here",
           "web-boot": "Start at boot", "web-carry-on": "Carry on after a restart",
@@ -354,6 +351,11 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "decide-via": "Decision model runs on",
           # the studio's settings (studio.py): the user's page, the paid limit and Asking first (#1720)
           "studio.page": "How you work", "studio.limit": "Ask before paid media over", "studio.level": "Asking first"}
+# Posting to GitHub's stops, upstream.STOPS' but Automatic's, which named a bare "orchestrator" and
+# `wb upstream` (the unslop judge, 2026-12-04): the driver by name, and the repos without the command
+UPSTREAM_AUTO = ("{who} posts issues, comments and pull requests to GitHub without asking, for Workbench and for "
+                 "the repos you've had it track.")
+UPSTREAM_STOPS = [(v, lab, UPSTREAM_AUTO if v == "auto" else says) for v, lab, says in upstream.STOPS]
 ROLE_LABELS = {"role": "{}", "gpu": "{} GPU model", "api": "{} API model", "think": "{} thinking",
                "review": "{} self-review thinking"}
 # a role's Used for, Skills and skill upload rows (#1652): read and written apart from ROLE_LABELS'
@@ -386,8 +388,8 @@ def label_of(key: str) -> str:
         return next((lab for kind, lab, _ in MEDIA if kind == rest), key)
     if head == "ocskill":
         return f"Skill {rest}"
-    if key.startswith(STUDIO_ASK):  # a topic's line in How you work's Asking section (#1720)
-        return f"Asking first: {key.removeprefix(STUDIO_ASK)}"
+    if key.startswith(STUDIO_ASK):  # a topic's line in How you work's Asking section (#1720), by its words' head
+        return f"Asking first: {_ask_about(key.removeprefix(STUDIO_ASK)).split(':')[0]}"
     if head == "mine" and rest.partition("-")[0] in ("card", "flow"):
         kind, _, name = rest.partition("-")
         return f"{kind.title()} {name}"
@@ -468,27 +470,43 @@ def _number(key, group, label, value, unit, says) -> dict:
             "says": says}
 
 
-def _window(n) -> str:
-    return f" ({round(n / 1024)}K)" if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0 else ""
+def _window(n, label: str = "") -> str:
+    """` (32K)` for a context window of ``n`` tokens; "" when ``label`` already ends with it: a GPU
+    model named "… (Ollama) (40K)" read "(40K) (40K)" (the unslop pass, 2026-12-04)."""
+    w = f" ({round(n / 1024)}K)" if isinstance(n, (int, float)) and not isinstance(n, bool) and n > 0 else ""
+    return "" if w and label.endswith(w) else w
 
 
-def _role_stops(label: str, api: str | None, name: str | None, no_gpu: bool = False) -> list:
-    """A role's GPU|API; ``no_gpu``: discover() finds no model, so a task on the GPU can't start."""
-    return [("gpu", "GPU", f"{label} runs on the GPU, which has no model yet: its tasks can't start."
-             if no_gpu else f"{label} runs on this machine's GPU."),
+def _money(x, basis) -> str:
+    """meter.money as the page says it: "under $0.01" where it writes `≈<$0.01` (the unslop rules,
+    2026-12-04: one format, never a sign stacked on a sign)."""
+    m = savings.money(x, basis)
+    return "under " + m.lstrip("≈<") if "<" in m else m
+
+
+def _role_stops(label: str, api: str | None, name: str | None, no_gpu: bool = False,
+                provider: str | None = None) -> list:
+    """A role's GPU|API; ``no_gpu``: discover() finds no model, so a task on the GPU can't start.
+    The API choice names its model (``name``, the catalog's, else the id) and its says the provider
+    alone: the card said the id twice, here and on the API model row (the unslop pass, 2026-12-04)."""
+    where = provider or (api.split("/", 1)[0] if api else "")
+    return [("gpu", "GPU", "The GPU has no model yet: its tasks can't start."
+             if no_gpu else "Runs on this machine's GPU: your code stays here."),
             ("api", f"API ({name or api})" if api else "API (pick its model)",
-             f"{label} runs on {api}; your code goes to its provider." if api else "Pick its API model first.")]
+             f"Runs through the API: your code goes to {where}." if api else "Pick its API model first.")]
 
 
 def _gpu_stops(label: str, gpu: list, pinned: str) -> list:
-    out = [("auto", "Auto (the router picks)", f"The router picks {label}'s GPU model for each task.")]
+    out = [("auto", "Auto (default)", "The router picks the GPU model for each task.")]
     for g in gpu:
         cards = f" · GPU {'+'.join(map(str, g['cards']))}" if g.get("cards") else ""
-        out.append((g["id"], f"{g.get('label') or g['id']}{_window(g.get('window'))}{cards}",
-                    f"Pins {label} to {g['id']}: the router doesn't pick for it."))
+        name = g.get("label") or g["id"]
+        # "this role", not its name: the card's title says it (the unslop judge, 2026-12-04)
+        out.append((g["id"], f"{name}{_window(g.get('window'), name)}{cards}",
+                    "Every task of this role runs on this model."))
     if pinned != routes.AUTO and not any(g["id"] == pinned for g in gpu):
-        out.append((pinned, f"{pinned} (not found: wb models)",
-                    "A task of this role exits 3 until it is found again or another is picked."))
+        out.append((pinned, f"{pinned} (not found)",
+                    "Its tasks can't start until this model is found again or you pick another."))
     return out
 
 
@@ -506,13 +524,13 @@ def _api_stops(label: str, m: dict | None, current: str, others: list[str]) -> l
     def line(mid: str, group: str) -> tuple:
         x = listed.get(mid)
         if not x:
-            return mid, mid, f"{label} uses {mid}.", group
+            return mid, mid, "On API, this role runs on this model.", group
         p = x.get("price") or {}
         price = f" · ${p['input']}/${p['output']} per M" \
             if all(isinstance(p.get(k), (int, float)) for k in ("input", "output")) else ""
         free = f" · {(m or {}).get('free_line') or 'free'}" if x.get("free") else ""
         return (mid, f"{x.get('name') or mid} · {who(x)}{_window(x.get('window'))}{price}{free}",
-                f"{label} uses {mid} on API; your code goes to {who(x)}.", group)
+                f"On API, your code goes to {who(x)}.", group)  # the role's name is its card's title
     ids: list[str] = []
     for mid in [current, *others, *[u for u in (m or {}).get("used") or [] if u in listed]]:
         if mid and mid not in ids:
@@ -540,10 +558,10 @@ def _cap_row(r: dict, quiet: dict) -> dict:
     roles on API (#1624, the owner, 2026-11-27: "what if i was rich and didnt care?"). In the API
     card, beside the providers: in Agents and roles it went unfound."""
     cap, spent = r.get("day_usd"), _spent_today(r)
-    so_far = f": {spent} so far today." if spent else "."
-    says = (f"API tasks stop for the day at {routes.money(cap)} of spend{so_far}" if cap is not None else
-            f"Off: API tasks spend with no daily limit{so_far}" if r.get("no_cap") else
-            f"None yet: the first API role takes ${routes.DAY_USD_SUGGEST}, which you can change or turn off.")
+    so_far = f" Spent today: {spent}." if spent else ""
+    says = (f"API tasks stop for the day at {routes.money(cap)}.{so_far}" if cap is not None else
+            f"Off: API tasks have no daily limit.{so_far}" if r.get("no_cap") else
+            f"None yet: the first API role sets ${routes.DAY_USD_SUGGEST}, which you can change or turn off.")
     return {**_number("cap", "api", LABELS["cap"], float(cap) if cap is not None else None, "usd", says), **quiet}
 
 
@@ -551,7 +569,7 @@ def _spend_brief(r: dict) -> str:
     """Today's API spend for the API card's summary: `today ≈$0.07 of $5`."""
     s = r.get("spend_today") or {}
     cap = r.get("day_usd")
-    return f"today {savings.money(s.get('usd') or 0, s.get('prices') or 'catalog')}" + \
+    return f"today {_money(s.get('usd') or 0, s.get('prices') or 'catalog')}" + \
         (f" of {routes.money(cap)}" if cap is not None else "")
 
 
@@ -569,20 +587,35 @@ def _spent_today(r: dict) -> str | None:
     if not total and not on_api:
         return None
     # the `≈` alone says the basis: a "(catalog prices)" note after it said it twice (#1322)
-    return savings.money(total, s.get("prices") or "catalog")
+    return _money(total, s.get("prices") or "catalog")
+
+
+# a provider whose key runs tasks, said by its name alone (the unslop judge, 2026-12-04): "(key
+# stored)", "(key from $XAI_API_KEY)" and Zen's "(no key: its free models need none; /connect in
+# OpenCode adds one for the rest)" were how, not whether; only a provider that can't run says why
+RUNS_KEYS = ("stored", "ollama", "copilot")
+ZEN_FREE = "free models only"
+
+
+def _runs(p: dict) -> bool:
+    return p.get("key") in RUNS_KEYS or p.get("runs") is True
+
+
+def _zen_free(pid: str, p: dict) -> bool:
+    return pid == models.ZEN and p.get("key") == "none" and not str(p.get("why") or "").startswith("can't")
 
 
 def _connected_line(r: dict) -> str:
+    provs = {k: p for k, p in (r.get("providers") or {}).items() if isinstance(p, dict)}
     return "Connected: " + " · ".join(
-        f"{p.get('name')} (key stored)" if p.get("key") == "stored" else f"{p.get('name')} ({p.get('why') or p.get('key')})"
-        for p in (r.get("providers") or {}).values())
+        str(p.get("name")) if _runs(p) else f"{p.get('name')} ({ZEN_FREE})" if _zen_free(k, p)
+        else f"{p.get('name')} ({p.get('why') or p.get('key')})" for k, p in provs.items())
 
 
 def _progress_stops(after) -> list:
     if not after:
-        return [PROGRESS_OFF, ("on", "On", "A task past its typical length (20 min trivial, 45 significant, until "
-                               "3 of the size are timed on its model) gets a check, again at 2x and 4x, each "
-                               "with one recommendation, waking {who}.")]
+        return [PROGRESS_OFF, ("on", "On", "A task that runs past its usual length gets a check with one "
+                               "recommendation, which wakes {who}; again at twice and four times that length.")]
     return [PROGRESS_OFF, ("on", f"On, after {after:g} min",
                            f"A task past {after:g} min of active work gets a check and one recommendation, waking {{who}}.")]
 
@@ -606,7 +639,7 @@ def _decide_rows() -> list[dict]:
             lab, says = f"{lab} (recommended)", says + " Recommended: " + "; ".join(
                 f"{k}: {r}" for k, r in decide.RECOMMENDED.items()) + "."
         if v == value != "off" and why:
-            lab, says = f"{lab}, not set up", f"It asks nothing yet: {who} can set it up (Decision model runs on)."
+            lab, says = f"{lab}, not set up", f"Not set up yet: pick where it runs, below, and {who} sets it up."
         stops.append((v, lab, says))
     row = _choice("decide", "experimental", LABELS["decide"], stops, value)
     shown, no_gpu = found = decide.offered()
@@ -623,7 +656,7 @@ def _decide_rows() -> list[dict]:
     vrow = _choice("decide-via", "experimental", LABELS["decide-via"],
                    [(x, decide.VIA_WORDS[x], via_says[x] + tail) for x in shown], where)
     if where is None:
-        vrow["says"] = f"Where it runs: pick one, and {who} sets it up when it is on." + tail
+        vrow["says"] = f"Pick one, and {who} sets it up when the decision model is on." + tail
     if value != "off" and help:
         vrow["help"] = help
     return [row, vrow]
@@ -638,8 +671,8 @@ def _named(stops: list, who: str) -> list:
 # plugin's /workbench applies to its session; each session's own /models is the default. Claude
 # Code's driver is Claude Code: the row reads so where the OpenCode plugin isn't installed.
 DRIVER_SESSION = (routes.DRIVER_SESSION, "Each session's own (default)",
-                  "Each OpenCode session's driver is the model you pick in its /models; Workbench pins "
-                  f"none. Under Claude Code the driver is {driver.CLAUDE_CODE}.")
+                  "In OpenCode, each session's orchestrator agent runs on the model picked in its /models. "
+                  "Under Claude Code, the orchestrator agent is Claude.")
 DRIVER_CLAUDE = (f"{driver.CLAUDE_CODE}: Claude has the final say. Workbench inside OpenCode lets you "
                  "pick the driver from its /models.")
 
@@ -662,8 +695,9 @@ def _driver_row(r: dict, m: dict | None) -> dict:
     pin = r.get("driver") or routes.DRIVER_SESSION
     stops = [DRIVER_SESSION]
     for g in (m or {}).get("gpu") or []:
-        stops.append((g["id"], f"{g.get('label') or g['id']}{_window(g.get('window'))} · GPU",
-                      f"/workbench in OpenCode switches its session to {g['id']}, on this machine's GPU.", "GPU"))
+        name = g.get("label") or g["id"]
+        stops.append((g["id"], f"{name}{_window(g.get('window'), name)} · GPU",
+                      f"/workbench in OpenCode switches the session to {name}, on this machine's GPU.", "GPU"))
     api = {x["id"]: x for x in (m or {}).get("api") or [] if isinstance(x, dict) and x.get("id")}
     # its own pin and the roles' API models lead its In use group, as on the roles' rows: with
     # every catalog model listed a pin sank into its provider's group, and wb settings lost its
@@ -674,10 +708,10 @@ def _driver_row(r: dict, m: dict | None) -> dict:
     for mid, label, _, group in _api_stops("The driver", m, own, roles_api):
         x = api.get(mid) or {}
         who = x.get("provider_name") or x.get("provider") or mid.split("/", 1)[0]
-        stops.append((mid, label, f"/workbench in OpenCode switches its session to {mid}; that "
-                                  f"conversation, your code in it, goes to {who}.", group))
+        stops.append((mid, label, f"/workbench in OpenCode switches the session to {x.get('name') or mid}; "
+                                  f"the conversation, your code in it, goes to {who}.", group))
     if pin not in {s[0] for s in stops}:
-        stops.append((pin, pin, f"/workbench in OpenCode switches its session to {pin}."))
+        stops.append((pin, pin, f"/workbench in OpenCode switches the session to {pin}."))
     return _choice("driver", "shared", LABELS["driver"], stops, pin, other=True)
 
 
@@ -711,7 +745,7 @@ def _media_rows(m: dict | None) -> list[dict]:
         if len(engines) < 2:
             continue
         stops = [(e["name"], f"{e['name']}{'' if e.get('gpu') else ' · off this GPU'}",
-                  f"wb {cmd} runs {e['name']} unless --engine names another.") for e in engines]
+                  f"{e['name']} makes {_MEDIA_WORDS[kind]} unless a request names another engine.") for e in engines]
         out.append(_choice(f"media-{kind}", "gpu", label, stops, k.get("default") or engines[0]["name"]))
     return out
 
@@ -733,26 +767,27 @@ def _outbox_row(waiting: list[dict]) -> dict:
     return {"key": "outbox", "group": "asking", "label": LABELS["outbox"], "kind": "action",
             "text": "\n".join([f"{n} post{'' if n == 1 else 's'} waiting for GitHub:", *(upstream.line(r) for r in waiting)]),
             "brief": f"{n} waiting",
-            "choices": [{"value": "send", "label": "Send all", "says": "Posts them to GitHub now (wb upstream send)."},
-                        {"value": "drop", "label": "Drop all", "says": "Deletes them, unsent (wb upstream drop)."}]}
+            "choices": [{"value": "send", "label": "Send all", "says": "Posts them to GitHub now."},
+                        {"value": "drop", "label": "Drop all", "says": "Deletes them, unsent."}]}
 
 
 def _optimize_row(m: dict) -> dict:
     o = m.get("optimize") or {}
     if o.get("running"):
-        state = "measuring now"
+        state, short = "Measuring now.", "measuring"
     elif o.get("models"):
         n = o["models"]
-        when = f" on {datetime.fromtimestamp(o['done_at']).strftime('%Y-%m-%d')}" \
-            if isinstance(o.get("done_at"), (int, float)) else ""
-        state = f"measured {n} model{'' if n == 1 else 's'}{when}"
+        day = datetime.fromtimestamp(o["done_at"]).strftime("%Y-%m-%d") if isinstance(o.get("done_at"), (int, float)) else ""
+        state = f"Last measured {n} model{'' if n == 1 else 's'}{f' on {day}' if day else ''}."
+        short = f"measured {day}" if day else "measured"
     else:
-        state = "not run yet"
+        state, short = "Not measured yet.", "not measured"
     n = len(m.get("gpu") or [])
+    # the label said once: "Optimize: measured …" under the row's own Optimize (the unslop pass, 2026-12-04)
     return {"key": "optimize", "group": "gpu", "label": LABELS["optimize"], "kind": "action",
-            "text": f"Optimize: {state}", "brief": f"{n} model{'' if n == 1 else 's'}, {state}",
-            "choices": [{"value": "start", "label": "Measure now",
-                         "says": "Measures this machine for its models (wb optimize start)."}]}
+            "text": f"Measures how each model runs on this machine. {state}",
+            "brief": f"{n} model{'' if n == 1 else 's'}, {short}",
+            "choices": [{"value": "start", "label": "Measure now", "says": "Measures this machine's models now."}]}
 
 
 def _add_role_row() -> dict:
@@ -760,18 +795,23 @@ def _add_role_row() -> dict:
     (required: the orchestrator agent picks it by that), posted as one JSON string, `wb route add`;
     the role then has a card of its own. No Works as (#1652: the owner, "it shouldn't be in the UI")."""
     return {"key": "add-role", "group": "shared", "label": LABELS["add-role"], "kind": "form",
-            "text": "A role of your own: tasks for it go to the model you give it, GPU or API. It starts on "
-                    "the GPU with Skills on Auto, and the orchestrator agent calls it for what you say it's used for.",
+            # what a new role does before its model is picked, said plainly: "it starts on the GPU" read
+            # as ambiguous (the owner, on the README, 2026-12-04); routes.default_role is GPU, Auto
+            "text": "The orchestrator agent gives it the tasks its Used for describes. They run on this "
+                    "machine's GPU, on the model the router picks, until you choose its model on its card.",
+            # placeholders short enough to show whole in a field a third of the card wide (the unslop
+            # pass, 2026-12-04: "lowercase, as tes…"); `rule`, what a refused name is told
             "fields": [{"name": "name", "label": "Name", "kind": "text", "pattern": routes.CUSTOM_RE.pattern,
-                        "hint": "lowercase, as tests or docs-fr"},
-                       {"name": "label", "label": "Label", "kind": "text", "max": routes.LABEL_MAX},
+                        "hint": "e.g. docs-fr", "rule": "2 to 24 lowercase letters, digits or dashes"},
+                       {"name": "label", "label": "Label", "kind": "text", "max": routes.LABEL_MAX,
+                        "hint": "e.g. Docs (fr)"},
                        {"name": "about", "label": "Used for", "kind": "text", "max": routes.ABOUT_MAX,
-                        "hint": "what the orchestrator calls it for"}],
-            "choices": [{"value": "add", "label": "Add", "says": "Adds the role (wb route add)."}]}
+                        "hint": "e.g. French docs"}],
+            "choices": [{"value": "add", "label": "Add", "says": "Adds the role."}]}
 
 
-SKILLS_STOPS = [("auto", "Auto", "The orchestrator agent hands library skills to each task as it judges."),
-                ("mine", "Mine", "Only the skills you give this role, every task; the orchestrator adds none.")]
+SKILLS_STOPS = [("auto", "Auto", "The orchestrator agent picks skills from the library for each task."),
+                ("mine", "Mine", "Every task gets the skills you give this role, and no others.")]
 
 
 def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
@@ -779,12 +819,12 @@ def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
     place (`wb route <role> --generator`); None while there is no engine to pick (wb models --json's
     `media`). On the card while set, under More while not."""
     media = (m or {}).get("media") or {}
-    stops = [(routes.GENERATOR_NONE, "Chat model (GPU or API)", f"{label} runs as an agent on its GPU or API model.")]
-    stops += [(f"image:{e['name']}", f"{e['name']} (images)", f"{label} makes images with {e['name']} (wb image --role {name}).")
+    stops = [(routes.GENERATOR_NONE, "Chat model (GPU or API)", "Runs as a subagent on its GPU or API model.")]
+    stops += [(f"image:{e['name']}", f"{e['name']} (images)", f"Makes images with {e['name']}.")
               for e in (media.get("image") or {}).get("engines") or []]
-    stops += [(f"audio:{e['name']}", f"{e['name']} ({kind})", f"{label} makes {kind} with {e['name']} (wb audio --role {name}).")
+    stops += [(f"audio:{e['name']}", f"{e['name']} ({kind})", f"Makes {_MEDIA_WORDS[kind]} with {e['name']}.")
               for kind in ("speech", "sfx", "music") for e in (media.get(kind) or {}).get("engines") or []]
-    stops += [(f"video:{e['name']}", f"{e['name']} (video)", f"{label} makes video with {e['name']} (wb video --role {name}).")
+    stops += [(f"video:{e['name']}", f"{e['name']} (video)", f"Makes video with {e['name']}.")
               for e in (media.get("video") or {}).get("engines") or []]
     now = row.get("generator") or routes.GENERATOR_NONE
     if len(stops) == 1 and now == routes.GENERATOR_NONE:
@@ -802,26 +842,29 @@ def _describe_rows(name: str, label: str, row: dict) -> list[dict]:
     mode = "mine" if row.get("skills_mode") == "mine" else "auto"
     names = [n for n in row.get("skills") or [] if isinstance(n, str)]
     out = [{"key": f"usedfor-{name}", "group": name, "label": label_of(f"usedfor-{name}"), "kind": "form",
-            "text": "What the orchestrator agent calls this role for." if used else
-                    "No Used for yet: the orchestrator agent won't call this role until it has one.",
+            # one label (the card draws "Used for"), one help line, the field unlabelled under them and
+            # two lines tall: "Complex coding used for / What … for. / Used for" stacked three labels, and
+            # one line cut the value (the unslop pass, 2026-12-04)
+            "text": "The orchestrator agent gives this role the tasks this describes." if used else
+                    "Empty: the orchestrator agent gives this role no tasks until you describe them.",
             "fields": [{"name": "used_for", "label": "Used for", "kind": "text", "max": routes.ABOUT_MAX,
-                        "value": used}],
-            "choices": [{"value": "save", "label": "Save", "says": f"Sets it (wb route {name} --used-for)."}],
+                        "value": used, "lines": 2}],
+            "choices": [{"value": "save", "label": "Save", "says": "Saves it."}],
             "brief": used or "not set"}]
     c = _choice(f"skills-{name}", name, label_of(f"skills-{name}"),
                 SKILLS_STOPS, mode,
                 brief="Auto" if mode == "auto" else (", ".join(names) or "none"))
     if mode == "mine":
-        c["says"] = f"This role's skills: {', '.join(names)}." if names else \
-            "No skills on this role yet: upload one (More), or its tasks get none."
+        c["says"] = f"Every task gets {', '.join(names)}." if names else \
+            "No skills yet: upload one under More. Until then its tasks get none."
     out.append(c)
     out.append({"key": f"skillup-{name}", "group": name, "label": label_of(f"skillup-{name}"), "kind": "form",
                 "more": mode == "auto",
-                "text": "A SKILL.md of your own: checked and added to the skill library, and given to every task "
-                        "of this role (its Skills become Mine).",
+                "text": "Your own SKILL.md, checked and added to the skill library. Every task of this role "
+                        "gets it, and Skills switches to Mine.",
                 "fields": [{"name": "skill", "label": "SKILL.md", "kind": "file", "max": SKILL_UPLOAD_MAX,
                             "hint": "a SKILL.md with a name and a description"}],
-                "choices": [{"value": "upload", "label": "Upload", "says": f"Adds it (wb route {name} --skill-from)."}]})
+                "choices": [{"value": "upload", "label": "Upload", "says": "Adds it."}]})
     return out
 
 
@@ -836,9 +879,9 @@ def _follow_rows(r: dict | None) -> list[dict]:
         follows = w.get("follows")
         target = routes.LABELS.get(follows or routes.WORKFLOW[name], follows or routes.WORKFLOW[name])
         label = routes.WORKFLOW_LABELS[name]
-        stops = [(routes.FOLLOW, f"Follows {target}", f"{label} runs on {target}'s model (wb route {name} follow)."),
-                 (routes.OWN, "Its own model", f"{label} has a card of its own among the roles: its GPU or API model "
-                                               f"(wb route {name} own).")]
+        stops = [(routes.FOLLOW, f"Follows {target}", f"{label} runs on {target}'s model."),
+                 (routes.OWN, "Its own model", f"{label} gets a card of its own among the roles, to pick its GPU "
+                                               "or API model.")]
         out.append(_choice(f"follow-{name}", "workflows", label_of(f"follow-{name}"), stops,
                            routes.FOLLOW if follows else routes.OWN, more=bool(follows)))
     return out
@@ -856,19 +899,17 @@ def _learned_row(name: str, label: str, row: dict) -> dict | None:
     what = "added this role" if rec.get("added") else "changed this role's model"
     back = "Removes the role" if rec.get("added") else "Puts back the model it had before"
     return {"key": f"undo-{name}", "group": name, "label": label_of(f"undo-{name}"), "kind": "action",
-            "text": f"Learned {day}: the orchestrator {what}, on this evidence: {rec.get('why') or '?'}.",
+            "text": f"Learned {day}: the orchestrator agent {what}, on this evidence: {rec.get('why') or '?'}.",
             "brief": f"learned {day}",
             "choices": [{"value": "undo", "label": "Undo",
-                         "says": f"{back}, and How you work keeps your choice so it isn't learned again "
-                                 f"(wb route undo {name})."}]}
+                         "says": f"{back}, and How you work keeps your choice so it isn't learned again."}]}
 
 
 def _remove_row(name: str, label: str) -> dict:
     """A role of the user's own's Remove, under its card's More (#1625): `wb route remove`."""
     return {"key": f"remove-{name}", "group": name, "label": f"Remove {label}", "kind": "action", "more": True,
-            "text": f"Remove {label}: a role of your own.",
-            "choices": [{"value": "remove", "label": "Remove role",
-                         "says": "Removes the role; tasks already started keep their model (wb route remove)."}]}
+            "text": "Tasks already started keep their model.",
+            "choices": [{"value": "remove", "label": "Remove role", "says": "Removes the role."}]}
 
 
 def run_text(r: dict) -> str:
@@ -922,7 +963,7 @@ def _mine_rows() -> list[dict]:
     for kind, r in got:
         name, mark = r["name"], r.get("mark") or ""
         where = cards.roles_dir() / f"{name}.md" if kind == "card" else runs.flows_dir() / f"{name}.json"
-        text = f"Yours{', ' + mark if mark else ', your own'}" + (f": {r['description']}" if r.get("description") else "")
+        text = (f"Yours, {mark}" if mark else "Your own") + (f": {r['description']}" if r.get("description") else "")
         row = {"key": f"mine-{kind}-{name}", "group": "workflows", "label": f"{kind.title()} {name}",
                "kind": "action" if mark else "info", "text": text, "brief": f"{kind} {name}: {mark or 'yours'}",
                "ask": f"Help me change my {kind} {name} ({where}): ", "more": True}
@@ -948,6 +989,8 @@ def _build() -> dict:
         [(name, str(row.get("label") or name), row) for name, row in got.items()
          if name not in routes.ROLES and isinstance(row, dict) and row.get("custom")]
     api_name = {x.get("id"): x.get("name") for x in (m or {}).get("api") or [] if isinstance(x, dict)}
+    api_prov = {x.get("id"): x.get("provider_name") or x.get("provider") for x in (m or {}).get("api") or []
+                if isinstance(x, dict)}
     provs = (r or {}).get("providers") or {}
     # a key that runs tasks: a stored one, Ollama cloud's login, Copilot's sign-in, which the
     # keyhole holds as a key (#1191), or an exported one it can read (`runs`, #1189)
@@ -974,12 +1017,13 @@ def _build() -> dict:
                     **({} if any_api else {"hidden": True})})
         for name, label, row in roles:
             c = _choice(f"role-{name}", name, label_of(f"role-{name}"),
-                        _role_stops(label, row.get("api"), api_name.get(row.get("api")), no_gpu), row.get("via") or "gpu")
+                        _role_stops(label, row.get("api"), api_name.get(row.get("api")), no_gpu,
+                                    api_prov.get(row.get("api"))), row.get("via") or "gpu")
             # a role on an API model that can't run says why: with no key for its provider the
             # rows said it runs there, and nothing said it couldn't (#1529, 2026-11-26)
             st = row.get("api_status")
             if row.get("via") == "api" and isinstance(st, dict) and st.get("available") is False:
-                c["says"] = f"{label} can't run on {row.get('api')}: {st.get('why') or 'wb route says why'}."
+                c["says"] = f"Can't run on {api_name.get(row.get('api')) or row.get('api')}: {st.get('why') or 'wb route says why'}."
                 c["ask"] = True  # the fix is a terminal's: the page's Ask link hands it to the driver
             if gpu_only:
                 c["fixed"] = True  # its says alone: GPU_ONLY stands for its API choice
@@ -998,7 +1042,7 @@ def _build() -> dict:
             if learned := _learned_row(name, label, row):  # #1733: on its card, never only in the terminal
                 out.append(learned)
             if gen := routes.generator_of(name, {"roles": {name: row}}):  # #1652: the engine, not the side
-                c["says"] = f"{label} makes {routes.MAKES[gen[0]]} with {gen[1]} (wb {gen[0]} --role {name})."
+                c["says"] = f"Makes {routes.MAKES[gen[0]]} with {gen[1]}."
             out.extend(_describe_rows(name, label, row))
             if g := _gen_row(name, label, row, m):
                 out.append(g)
@@ -1019,7 +1063,7 @@ def _build() -> dict:
                        "on" if prog.get("on") is True else "off"))
     # Posting to GitHub (upstream.py, the owner, 2026-11-27): the user's click is their yes, as
     # their terminal is (the child isn't Claude); Claude's `wb settings set` of it is refused
-    out.append(_choice("upstream", "asking", LABELS["upstream"], upstream.STOPS, upstream.mode()))
+    out.append(_choice("upstream", "asking", LABELS["upstream"], _named(UPSTREAM_STOPS, who), upstream.mode()))
     if waiting := upstream.items():
         out.append(_outbox_row(waiting))
     # Keep tools up to date (toolupdates.py; the owner, 2026-12-02: "keeping them up to date
@@ -1048,7 +1092,10 @@ def _build() -> dict:
                                more=row.get("via") == "api"))
         for g in m["gpu"]:  # every discovered model: the pane's six-row cap went with the pane
             sizes = g.get("sizes") or []
-            out.append(_choice(f"size-{g['id']}", "gpu", f"{g.get('label') or g['id']} tasks", SIZES,
+            # each with its window, as the role's GPU list names it: only a model whose own name
+            # ended "(40K)" said one (the unslop judge, 2026-12-04)
+            name = g.get("label") or g["id"]
+            out.append(_choice(f"size-{g['id']}", "gpu", f"{name}{_window(g.get('window'), name)} tasks", SIZES,
                                sizes[0] if len(sizes) == 1 else "all", brief=""))
         out.append(_optimize_row(m))
     out.extend(_media_rows(m))
@@ -1071,9 +1118,9 @@ def _build() -> dict:
                      "brief": " · ".join(x for x in (", ".join(str(p.get("name")) for p in provs.values()
                                                                if isinstance(p, dict) and p.get("name")),
                                                      _spend_brief(r)) if x)}
-                if any(isinstance(p, dict) and p.get("key") not in ("stored", "ollama", "copilot") and p.get("runs") is not True
-                       for p in provs.values()):
-                    c["ask"] = True  # a provider with no key it can run on
+                # a provider with no key it can run on; Zen with none runs its free models, nothing to ask
+                if any(isinstance(p, dict) and not _runs(p) and not _zen_free(k, p) for k, p in provs.items()):
+                    c["ask"] = True
                 out.append(c)
             out.append(cap_row)
             for name, label, row in roles:
@@ -1083,7 +1130,9 @@ def _build() -> dict:
                 c = _choice(f"api-{name}", name, label_of(f"api-{name}"), stops, api or None, other=True,
                             more=row.get("via") != "api")  # on the card while the role runs on API (#1626)
                 if not api:
-                    c["says"] = f"{label} has no API model: it runs on the GPU."
+                    c["says"] = f"No API model yet: {label} runs on the GPU."
+                elif row.get("via") == "api":
+                    c["says"] = ""  # on the card under GPU|API, whose line names the provider: said once
                 out.append(c)
             # thinking is an API model's alone: a role with none got a switch that did nothing (the
             # web app's review, 2026-11-26), so its row comes with the model, as review-<role>'s does
@@ -1134,9 +1183,9 @@ def lang_stops() -> list:
 
 
 def _updates_stops(who: str) -> list:
-    return [("auto", "Automatically (default)", f"{who} updates the tools it uses (connections, skills, add-ons) and "
-             "tells you in one line; say undo to go back. A release under a week old, or one with a red flag, waits."),
-            ("ask", "Tell me first", f"{who} lists what's due once and updates on your yes."),
+    return [("auto", "Automatically (default)", f"{who} updates the tools it uses and tells you in one line; say "
+             "undo to go back. A release under a week old, or one with a known problem, waits."),
+            ("ask", "Tell me first", f"{who} lists what's due and updates when you say so."),
             ("off", "Off", f"{who} only tells you what's due.")]
 
 
@@ -1160,7 +1209,7 @@ def setup_rows() -> list[dict]:
     try:
         said = context.setup_said(context.agent_setup())
     except (OSError, RuntimeError) as e:
-        return [_note("setup-why", "setup", f"What your agents get can't be read: {e}")]
+        return [_note("setup-why", "setup", f"What subagents get can't be read: {e}")]
     from . import studio
     found = studio.read_found()
     who = story.DRIVERS[_driver_key(found.get("who") if isinstance(found, dict) else None)]["who"]  # Studio's driver: the line points there
@@ -1170,14 +1219,15 @@ def setup_rows() -> list[dict]:
               f"and what {who} hands a task from {said['library'] or 'the skill library'}"),
              ("setup-plugins", "Plugins", said["plugins"], "allowed: yours"),
              ("setup-runs", "Also running", said["runs"], "")]
-    out = [_info(key, "setup", label, f"{label}: {', '.join(got)}" + (f"; {tail}." if tail else ".")
+    out = [_info(key, "setup", label, f"{label}: {', '.join(got)}"
+                 + ((f", {tail}." if tail.startswith("and ") else f"; {tail}.") if tail else ".")
                  if got else f"{label}: {tail.removeprefix('and ')}.")
            for key, label, got, tail in lines if got or key in ("setup-instructions", "setup-skills")]
     if said["kept"]:
-        out.append(_info("setup-kept", "setup", "Kept from agents",
-                         f"Kept from agents: {kept_words(said['kept'])}. {who} itself can still use them: see Studio."))
-    out.append({**_info("setup-size", "setup", "Size", f"About {said['tokens'] / 1000:.1f}K tokens, with "
-                        "OpenCode's own prompt and tools, before a task's project files and spec."),
+        out.append(_info("setup-kept", "setup", "Kept from subagents",
+                         f"Kept from subagents: {kept_words(said['kept'])}. {who} itself still has them (Studio)."))
+    out.append({**_info("setup-size", "setup", "Size", f"A task starts at about {said['tokens'] / 1000:.1f}K "
+                        "tokens with OpenCode's own prompt and tools, before its project files and spec."),
                 "brief": f"about {said['tokens'] / 1000:.1f}K tokens"})
     # each global OpenCode skill, on or off for agents (#1463 P4): on by default
     try:
@@ -1186,8 +1236,8 @@ def setup_rows() -> list[dict]:
         off = set()
     for name in context.opencode_skills():
         out.append(_choice(f"ocskill-{name}", "setup", f"Skill {name}", [
-            ("on", "On (default)", f"Every agent's OpenCode lists {name}, one of your global OpenCode skills."),
-            ("off", "Off", f"Agents don't get {name}; your own OpenCode still does. For tasks started after this.")],
+            ("on", "On (default)", f"Every subagent gets {name}, one of your global OpenCode skills."),
+            ("off", "Off", f"Subagents don't get {name}; your own OpenCode still does. For tasks started after this.")],
             "off" if name in off else "on"))
     return out
 
@@ -1214,9 +1264,39 @@ STUDIO_USER_DROP = "studio.user-drop"  # a wb note's Drop, by its id (#1751)
 ASK_LEVEL_LABELS = {"never": "Never", "normal": "Normal (default)", "careful": "Careful", "custom": "Custom"}
 
 
-def _ask_levels() -> list:
+# the levels' words in the page's voice, the driver by name: studio.LEVEL_SAYS is the owner's, in the
+# driver's first person ("I ask only before…"), under a line that names it ("How often Claude stops to
+# ask"), so the card changed voice from one line to the next (the unslop judge, 2026-12-04)
+ASK_LEVEL_SAYS = {"never": "{who} never stops to ask: it tells you what it did.",
+                  "normal": "{who} asks only before posting to GitHub, merging, using a real person's likeness, "
+                            "or erasing something for good.",
+                  "careful": "{who} also asks before anything that spends, installs, changes a setting or runs "
+                             "long on the GPU."}
+# a topic's words on the card, where studio.TOPICS' (`wb studio asks`, the driver's) name commands,
+# flags and rows the page renamed ("wb patch send", "--model", "Agents", "the driver pin"; the unslop
+# judge, 2026-12-04); a topic not here is said as studio.TOPICS says it
+ASK_ABOUT = {
+    "github": "Posting to GitHub for you: issues, pull requests, comments, pushes, your local fixes, the outbox, "
+              "publishing media",
+    "spend": "Spending money: a role or a task on an API model, raising the API day cap or turning it off, deep "
+             "workflows on the API, paid services and media",
+    "roles": "Changing a role's model, thinking or fallback, Subagents, When the GPU is busy, or the orchestrator model",
+    "installs": "Installing or downloading tools, media engines or models",
+    "settings": "Changing a setting: a row on this page, Optimize's findings, deep workflows on or off",
+    "updates": "Updating the tools the orchestrator agent uses"}
+# a topic's line as Recent changes says it (the page's switch words, not How you work's keys)
+ASK_MODE_WORDS = {"never": "Don't ask", "always": "Ask", "default": "as the level sets"}
+
+
+def _ask_about(topic: str) -> str:
     from . import studio
-    return [(v, ASK_LEVEL_LABELS[v], studio.LEVEL_SAYS[v]) for v in studio.CHOICES]
+    return ASK_ABOUT.get(topic) or (studio.TOPICS.get(topic) or (topic,))[0]
+
+
+def _ask_levels(who: str = "Claude or OpenCode") -> list:
+    from . import studio
+    return [(v, ASK_LEVEL_LABELS[v], story.fill(ASK_LEVEL_SAYS[v], {"who": who}) if v in ASK_LEVEL_SAYS
+             else studio.LEVEL_SAYS[v]) for v in studio.CHOICES]
 
 
 def _ask_said(level: str, custom: bool) -> str:
@@ -1233,7 +1313,7 @@ ASK_UNDER = {"github": ("outbox",), "spend": ("studio.limit",)}
 # How you work's pointer in Studio: Asking first's lines live in its Asking section, the card in Settings
 ASKING_POINTER = "When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading."
 STUDIO_UNIT = "usd-request"  # the paid limit's unit: dollars a request ($ … a request), never a day
-STUDIO_POINTER_TEXT = "Pictures, sound and video: see Studio."
+STUDIO_POINTER_TEXT = "Pictures, sound and video have a view of their own."
 STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write: the page's are its own
 
 
@@ -1277,7 +1357,7 @@ def _limit_says(v: float | None, who: str) -> str:
     from . import studio
     if v is None:
         # drawn under the spend topic (the owner-approved review, 2026-12-04): its switch is the rest
-        return f"Off: no limit. Whether {who} asks before spending is the switch above."
+        return f"Off: the switch above decides whether {who} asks before spending."
     return f"{who} pays without asking up to {studio.money(v)} a request, on a service you named."
 
 
@@ -1360,7 +1440,7 @@ def asking_rows(driver: str | None = None) -> list[dict]:
     level, custom = studio.ask_level(), studio.is_custom(text)
     chosen = studio.CUSTOM if custom else level
     said = _ask_said(level, custom)
-    out = [_choice(STUDIO_LEVEL, "asking", label_of(STUDIO_LEVEL), _ask_levels(), chosen,
+    out = [_choice(STUDIO_LEVEL, "asking", label_of(STUDIO_LEVEL), _ask_levels(who), chosen,
                    about=ASK_LEVEL_ABOUT.format(who=who), brief=f"{label_of(STUDIO_LEVEL)}: {said}")]
     verdicts = studio.asks_all(text)
     on = [k for k, v in verdicts.items() if v["before"]]
@@ -1368,7 +1448,7 @@ def asking_rows(driver: str | None = None) -> list[dict]:
                         f"{studio.LEVEL_LABEL}: {said}. Asks before: {', '.join(on) or 'nothing'}."),
                 "kind": "asking", "value": None, "level": level, "custom": custom,
                 "drops": {lv: studio.preset_drops(lv, text) for lv in studio.LEVELS},
-                "levels": out[0]["choices"], "topics": [{"topic": k, **v} for k, v in verdicts.items()],
+                "levels": out[0]["choices"], "topics": [{"topic": k, **v, "about": _ask_about(k)} for k, v in verdicts.items()],
                 "unknown": studio.unknown_lines(text), "version": version,
                 "mirror": dict(ASK_MIRROR), "under": {k: list(v) for k, v in ASK_UNDER.items()},
                 "brief": f"{said} · asks before {len(on) or 'nothing'}", "who": who})
@@ -1712,7 +1792,7 @@ def apply(key: str, value, by: str = "web", via: str | None = None, said: str | 
         text = out.strip()
         result["said"] = text.splitlines()[0] if text else "nothing in yet"
         result["detail"] = text if len(text) <= RUN_DETAIL_CHARS else \
-            text[:RUN_DETAIL_CHARS] + f"\n… (cut: wb run report {argv[2]} has the rest)"
+            text[:RUN_DETAIL_CHARS] + f"\n… (cut at {RUN_DETAIL_CHARS:,} characters)"
     if ok and key in HELP and (note := HELP[key](argv[-1], result["said"])):
         result["help"] = note
     return result
@@ -1734,7 +1814,7 @@ def page_line(key: str, said: str, ok: bool = False) -> str:
     and its commands too (the web app's review, 2026-11-26)."""
     head, _, rest = key.partition("-")
     if ok:  # a role moved while Agents isn't Both: kept, applied once it is
-        return "Set Agents to Both for this to apply." if "once Agents is Both" in said else ""
+        return f"Set {LABELS['agents']} to Both for this to apply." if "once Agents is Both" in said else ""
     if head == "role" and rest in routes.LABELS and "has no API model" in said:
         return f"Pick {routes.LABELS[rest]}'s API model first: tap API, or under More."
     text = said.strip().removeprefix("wb: ").strip()
@@ -2069,7 +2149,20 @@ def changes(n: int = CHANGES_SHOWN) -> list[dict]:
     for r in reversed(store.read_jsonl_tail(chat.changes_path(), CHANGES_TAIL)):
         if not isinstance(r, dict) or not isinstance(r.get("ts"), (int, float)) or not isinstance(r.get("key"), str):
             continue
-        out.append({k: r.get(k) for k in ("ts", "key", "label", "from", "to", "by")})
+        c = {k: r.get(k) for k in ("ts", "key", "label", "from", "to", "by")}
+        # in the page's words (the unslop judge, 2026-12-04): a level stored before 2026-12-04 by the
+        # one it reads as ("low → medium" named levels the page no longer has), a topic's line by
+        # its switch, and a row logged as changed to the value it had (an older wb's: "DeepSeek V4.1
+        # Flash 1017 → DeepSeek V4.1 Flash 1017") left out, as record() now never writes one
+        if c["key"] == STUDIO_LEVEL:
+            from . import studio
+            c["from"], c["to"] = (studio.OLD_LEVELS.get(v, v) if isinstance(v, str) else v for v in (c["from"], c["to"]))
+        elif c["key"].startswith(STUDIO_ASK):
+            c["label"] = label_of(c["key"])
+            c["from"], c["to"] = (ASK_MODE_WORDS.get(v, v) if isinstance(v, str) else v for v in (c["from"], c["to"]))
+        if c["key"] != STUDIO_PAGE and c["from"] is not None and _same(c["from"], c["to"]):
+            continue
+        out.append(c)
         if r["key"] == STUDIO_PAGE and isinstance(r.get("said"), str):
             out[-1]["said"] = r["said"]  # "How you work saved: +3 −1 lines": Recent changes says the counts
         if len(out) >= n:

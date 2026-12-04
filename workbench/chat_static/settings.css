@@ -30,8 +30,10 @@
 .set-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .view-in .set-actions .plain:disabled { opacity: .55; cursor: default; }
 .view-in .set-retry { align-self: flex-start; margin-top: 8px; }
-/* a group's name over its rows' names: the serif of the page's own title */
+/* a group's name over its rows' names: the serif of the page's own title; the device cards below
+   (index.html's #settings) in it too, one face for every card title of the view (the unslop pass, 2026-12-04) */
 .view-in .set-card > h3, .view-in .set-changes > h3 { margin-bottom: 2px; font: 600 16px/1.3 var(--serif); letter-spacing: .01em; }
+.view-in #settings > .card > h3 { font: 600 16px/1.3 var(--serif); letter-spacing: .01em; }
 
 /* who changed a row, and the newest changes (#1355) */
 .view-in .set-changed { margin: 4px 0 0; color: var(--dim); }
@@ -80,8 +82,13 @@
 .set-fold > summary + .set-row { padding-top: 4px; }
 /* Add a role (#1625): its fields stacked on a phone, in a row wider */
 .set-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.set-says + .set-form { margin-top: 8px; }  /* its fields' names apart from the sentence above them */
 .set-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 140px; }
 .set-field .set-text, .set-field .set-select { width: 100%; box-sizing: border-box; }
+/* a field with `lines` (a role's Used for): its whole text shown, grown to fit where the browser can */
+.set-text.set-area { display: block; padding: 10px 12px; line-height: 1.4; resize: vertical; field-sizing: content; }
+/* its Save beside the box's top, as it sat beside the one-line field it replaced */
+.set-form:has(.set-area) { align-items: flex-start; }
 
 /* Asking first's card (#1720; Custom, #1747; in Settings since the owner-approved review, 2026-12-04): the
    level, then a row per topic, its switch or the Settings row that mirrors it, and why. Under a level
