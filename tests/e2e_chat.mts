@@ -1946,7 +1946,7 @@ async function run(engine: string, device?: string) {
     try {
       if (await page.locator('#newchat').count()) throw new Error('New chat drawn while off')  // off by default: nothing of it
       await stopServer()
-      startServer({ PATH: bin + ':' + env.PATH, WB_COMMANDS: join(home, 'commands.json') })
+      startServer({ PATH: bin + ':' + (process.env.PATH ?? ''), WB_COMMANDS: join(home, 'commands.json') })
       await until(async () => (await fetch(base)).status > 0)
       // Settings' New chat row, as its click posts it
       const set = await page.evaluate(async () => (await WB.post('/api/settings', { key: 'newchat', value: 'on' })).status)
