@@ -43,9 +43,9 @@ const devices: Record<string, object> = { [DESKTOP]: { viewport: { width: 1280, 
 const ctxFor = (device?: string) => device ? (devices[device] || pw.devices[device]) : {}
 
 let server!: ChildProcess  // started by run() before any use
-function startServer() {
+function startServer(more: Record<string, string> = {}) {  // more: New chat's fake claude first on PATH (#1713)
   server = spawn(join(ROOT, 'bin', 'wb'), ['chat', 'serve', '--port', String(PORT)],
-    { env, stdio: 'ignore' })
+    { env: { ...env, ...more }, stdio: 'ignore' })
 }
 async function stopServer() {
   server.kill('SIGTERM')
@@ -1915,6 +1915,56 @@ async function run(engine: string, device?: string) {
     }
     wb('chat', 'reply', '--text', 'Addressed done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Addressed done.')
+  })
+  await check('New chat, turned on in Settings: a project Workbench knows and a driver, Start, and the headless conversation opens with its first reply (#1713)', async () => {
+    // the server again with a fake `claude` first on its PATH (it prints claude -p's JSON result),
+    // so a headless turn never runs a real one; the project, a task's of the last 30 days
+    const repo = join(home, 'newchat-repo'), t = join(home, 'state/tasks/nc-task'), bin = join(home, 'nc-bin')
+    const threadsFile = join(home, 'state/chat/threads.jsonl')
+    mkdirSync(join(repo, '.git'), { recursive: true }); mkdirSync(t, { recursive: true }); mkdirSync(bin, { recursive: true })
+    writeFileSync(join(t, 'task.json'), JSON.stringify({ name: 'nc-task', repo, created_at: Date.now() / 1000 }))
+    writeFileSync(join(t, 'status.json'), JSON.stringify({ phase: 'accepted', updated_at: Date.now() / 1000 }))
+    writeFileSync(join(bin, 'claude'), [
+      '#!/usr/bin/env python3', 'import json, sys', 'a = sys.argv[1:]',
+      'sid = a[a.index("--session-id") + 1] if "--session-id" in a else a[a.index("--resume") + 1]',
+      'print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "session_id": sid,',
+      '                  "total_cost_usd": 0.02, "result": "New chat: the first reply.", "usage": {}}))', ''].join('\n'))
+    chmodSync(join(bin, 'claude'), 0o755)
+    const said = () => page.$$eval('#thread .row.claude .bubble', (bs: HTMLElement[]) => bs.map(b => b.textContent))
+    try {
+      if (await page.locator('#newchat').count()) throw new Error('New chat drawn while off')  // off by default: nothing of it
+      await stopServer()
+      startServer({ PATH: bin + ':' + env.PATH, WB_COMMANDS: join(home, 'commands.json') })
+      await until(async () => (await fetch(base)).status > 0)
+      // Settings' New chat row, as its click posts it
+      const set = await page.evaluate(async () => (await WB.post('/api/settings', { key: 'newchat', value: 'on' })).status)
+      if (set !== 200) throw new Error('Settings: ' + set)
+      await until(async () => await page.locator('#newchat').isVisible())
+      await page.click('#newchat')
+      await until(async () => await page.locator('#nc').isVisible() && (await page.inputValue('#nc-repo')) === repo)
+      if ((await page.inputValue('#nc-driver')) !== 'claude') throw new Error('driver ' + await page.inputValue('#nc-driver'))
+      if (!(await page.locator('#nc-start').isDisabled())) throw new Error('Start with no message')
+      await page.fill('#nc-text', 'Start the e2e work.')
+      await page.click('#nc-start')
+      await until(async () => (await page.evaluate(() => location.hash)).startsWith('#t/claude:') && await page.locator('#nc').isHidden())
+      await until(async () => (await said()).join() === 'New chat: the first reply.')
+        .catch(async () => { throw new Error('said: ' + (await said()).join()) })
+      if ((await page.locator('#thread .row.user .bubble').textContent()) !== 'Start the e2e work.') throw new Error('no first message')
+      const id = decodeURIComponent((await page.evaluate(() => location.hash)).slice(3))
+      await until(async () => /headless · \$0\.02/.test(await page.textContent(`#th-list .th[data-thread="${id}"] .th-sub`)))
+        .catch(async () => { throw new Error(await page.textContent(`#th-list .th[data-thread="${id}"] .th-sub`)) })
+    } finally {
+      await page.evaluate(async () => { await WB.post('/api/settings', { key: 'newchat', value: 'off' }) })
+      for (const d of [t, repo, bin, join(home, 'state/chat/headless')]) rmSync(d, { recursive: true, force: true })
+      rmSync(threadsFile, { force: true })
+      await stopServer()
+      startServer()
+      await until(async () => (await fetch(base)).status > 0)
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    await until(async () => await page.locator('#newchat').isHidden())
+    wb('chat', 'reply', '--text', 'New chat done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'New chat done.')
   })
   await check('jump-to-newest goes at once for a reader who prefers less motion (#1339)', async () => {
     // #1339 (2026-11-26): the one motion the stylesheet's reduce block can't reach, a smooth

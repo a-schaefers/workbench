@@ -113,11 +113,13 @@ runs the new scripts.
       `read shortlist images` for `/api/image`,
       `read tasks` for `/api/task`, `transcribe the user's voice clips` for
       `/api/transcribe/<id>`, `mute a conversation` for `/api/thread`, `use /api/withdraw` for
-      `/api/withdraw`). An endpoint added later is the user's alone unless this list
+      `/api/withdraw`, `start a conversation` for `GET
+      /api/thread/new`). An endpoint added later is the user's alone unless this list
       names it.
     - It never answers for the user: a prompt, a form, a consent or a Settings change is
       `403 {"error": "agent tokens can't answer for the user: …", "code": "agent_forbidden"}`,
-      checked apart from the allow-list. Today that is `POST /api/settings`, and any route whose
+      checked apart from the allow-list. Today that is `POST /api/settings`, `POST /api/thread/new`
+      (`a new conversation is the user's own click`), and any route whose
       first segment after `/api/` (or `/api/v1/`) is `answer`, `ask`, `form`, `consent`,
       `permission`, `question` or `approval` (singular or plural) or `replies`: `POST /api/ask`
       (workbench 2.6.3), and any one added later. A delegate's token (`wbu-`) is refused there too,
@@ -198,6 +200,9 @@ too (an unsupported method, a malformed request line):
 | 404 | `not_found` | no such path, message, upload, file, screenshot, take, open task, setting's listener or conversation (for an agent, also one not in its view) |
 | 409 | `conflict` | another sender's `cid` or upload id, something else where an upload goes, wb refusing a setting, or the GPU busy with a task (a transcription) |
 | 409 | `no_thread` | a scoped token's project where no conversation can take its message now, nor does the listener work there: try later |
+| 403 | `new_chat_off` | `POST /api/thread/new` while Settings' New chat is off (the default) |
+| 400 | `unknown_project` | `POST /api/thread/new` naming a project Workbench doesn't know (*GET /api/thread/new*) |
+| 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local) |
 | 410 | `expired` | a message never passed to the driver (unread past 6 hours: send it again), or a screenshot pruned with its task |
 | 411 | `length_required` | an upload without its `Content-Length` |
 | 413 | `too_large` | a body, file or message over its limit (or a request line or headers too long) |
@@ -437,9 +442,11 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   `opencode`, `terminal`, `agent`), or null: a page with Settings open reads them again when it moves.
 - `theme`: the web app's theme for every device, `opencode-dark` (the default), `claude-light` or
   `claude-dark` (Settings' Theme row, `wb chat theme`): an open page wears it when it moves.
+- `new_chat?`: `true` while Settings' New chat is on (`wb chat newchat on`, chat.json `new_chat`;
+  absent while off, the default): the page draws New chat (*POST /api/thread/new*).
 - `expire`: seconds a message waits before it is never passed on (21600).
 - `threads?` (workbench 2.6.3): the orchestrator conversations, only while two or more can take a
-  message (absent with one or none): `[{thread, title, repo, driver: "claude"|"opencode", status,
+  message, or one wb runs headless (absent with one, or none, that isn't): `[{thread, title, repo, driver: "claude"|"opencode", status,
   live, listens?, muted?, headless?, resume?, spend_usd?}]`, the live ones first, then by when each opened; one that can't take a
   message now is listed only while a row of its own is in `messages`. `title` is its own, else
   OpenCode's session title, else the repository's name and a short id; `status` what it waits on:
@@ -671,6 +678,26 @@ only the terminal offers it) or another shape; `404` for no such card. A Reject 
 session's other waiting asks (OpenCode's own). An agent's or a delegate's token: `403
 agent_forbidden`.
 
+### `GET /api/thread/new` (user only)
+What the page's New chat offers (workbench 2.6.3, #1713) → `{on, projects: [{repo, name}], drivers:
+[{driver: "claude"|"opencode", ok, why?}], driver}`. `on`: Settings' New chat. `projects`: the ones
+Workbench knows, the most recently used first (the live conversations', the tasks' of the last 30
+days, then commands.json's `repos`; each an existing directory, its repository; at most 50).
+`drivers`: each installed here, `ok` when a headless conversation can run on it, else `why` (OpenCode's
+orchestrator model local: no second orchestrator on the GPU). `driver`: the one picked first, Claude
+Code when both can, null for none.
+
+### `POST /api/thread/new` (user only)
+`{repo, driver, text, cid?}` (workbench 2.6.3, #1713): the user's New chat. Opens a headless
+conversation wb runs (*Where a send goes*, `headless`) in `repo`, one `GET /api/thread/new` lists
+(a subdirectory names its repository; never another path), on `driver`, with `text` as the user's
+first message, and starts its first turn → `{message, thread, routed: "headless", resume, state}`:
+the conversation is in the state's `threads` at once, with its `resume` and spend. A `cid` sent
+before answers with the conversation it opened, opening none. `403 new_chat_off` while Settings'
+New chat is off, `400 unknown_project`, `409 driver_unavailable` (with why); an agent token's is
+`403 agent_forbidden`, a delegate's goes as the user's (`via`). Later messages to it: `POST /api/send`
+with its `thread`.
+
 ### `POST /api/seen` (user only)
 `{ids: [up to 200 ids], endpoint?: this device's push URL}`: what a page showed, so no push is
 sent for it (to every device, or with `endpoint` to that one) → `{}`.
@@ -874,5 +901,6 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   (workbench 2.3) the user's state's `savings`, with its score, became `spend` (#1618: what the tasks
   spent, never a saving); only the user's token ever saw it; (workbench 2.6.3) `thread` on rows and
   receipts, `repo` and `thread` on `tasks` and the task sheet, and the state's `threads`, only with
-  two or more live conversations, and `POST /api/thread`; then `POST /api/send`'s `thread` (a
-  message sent to one conversation), `POST /api/withdraw` and a row's `withdrawn`.
+  two or more live conversations (or one wb runs headless), and `POST /api/thread`; then `POST /api/send`'s `thread` (a
+  message sent to one conversation), `POST /api/withdraw` and a row's `withdrawn`; `GET` and `POST
+  /api/thread/new` and the state's `new_chat` (#1713).

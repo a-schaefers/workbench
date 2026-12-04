@@ -7,7 +7,8 @@ schedule`'s. Now a token the user lets dispatch (`wb chat token add <name> --dis
 agent, never from a model's shell) that names a project with no live conversation opens one here
 (chat.headless_thread, from chat.route): a roster thread `headless`, `by` the token, with no `pid`
 (a host's registration always names its process: chat.dispatched), whose session id wb picks, so
-the thread exists before its first turn and `resume` opens it at once.
+the thread exists before its first turn and `resume` opens it at once. The web app's New chat
+(#1713, chat.new_chat) opens one the same way for the user, `by: "user"`, its first prompt saying so.
 
 - **One writer.** A thread's turns run one at a time, in one detached `python -m workbench.headless
   <thread>` (wb's own child, `turn.json` its pid and start), under the thread's `turn.lock`:
@@ -51,12 +52,14 @@ IDLE_HOURS = 24          # a headless thread no turn ran in this long takes no p
 ENV = "WB_HEADLESS"      # a headless turn's thread: `wb accept --merge` refuses under it
 TITLE = "from {name}"    # its roster title (the plan: "labelled from <agent>")
 FIRST = """\
-A headless workbench conversation in {repo}: {who} wrote the message(s) below through the web chat's \
-API, and nobody is at a terminal ({how}). {first} In it, follow the section *Headless: a \
-conversation an agent opened*. You may run wb commands and read files, nothing else; what isn't \
-allowed is refused, not asked.
+A headless workbench conversation in {repo}: {source}, and nobody is at a terminal ({how}). {first} \
+In it, follow the section *Headless: a conversation an agent opened*. You may run wb commands and \
+read files, nothing else; what isn't allowed is refused, not asked.
 
 """
+SOURCE = "{who} wrote the message(s) below through the web chat's API"
+# a conversation the user started from the web app's New chat (#1713): `by` the user
+SOURCE_WEB = "the user started it from the web app (New chat) and wrote the message(s) below"
 HOW = {"claude": "Claude Code runs headless: claude -p", "opencode": "OpenCode runs headless: opencode run"}
 FIRST_CLAUDE = "First read the /workbench skill, {skill}, and its reference/driving.md."
 B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
@@ -90,6 +93,12 @@ def opencode_model() -> str:
     return cfg["model"] if isinstance(cfg.get("model"), str) else ""
 
 
+def installed(driver: str) -> bool:
+    """Whether ``driver``'s binary is found here (the web app's New chat lists only those, #1713)."""
+    return bool(shutil.which("claude")) if driver == "claude" else \
+        bool(schedule._opencode_bin()) if driver == "opencode" else False
+
+
 def unavailable(driver: str) -> str:
     """Why a headless turn can't run on ``driver`` here, else "": its binary isn't found, or
     OpenCode's orchestrator model is unnamed or local (no second orchestrator on the GPU)."""
@@ -116,17 +125,18 @@ def _opencode_id() -> str:
         + "".join(secrets.choice(B62) for _ in range(14))
 
 
-def open_thread(repo: str, name: str, rec: dict) -> dict | None:
+def open_thread(repo: str, name: str, rec: dict, title: str | None = None) -> dict | None:
     """A new headless conversation in ``repo`` for token ``name`` (its chat-agents.json entry
-    ``rec``: `dispatch`, `driver`), as chat.threads folds it; None when its driver can't run here
-    (unavailable)."""
+    ``rec``: `dispatch`, `driver`), or for the user (``name`` "user", reserved: no token's; the web
+    app's New chat, #1713, ``title`` its first words), as chat.threads folds it; None when its
+    driver can't run here (unavailable)."""
     driver = rec.get("driver") if rec.get("driver") in DRIVERS else "claude"
     if unavailable(driver):
         return None
     session = str(uuid.uuid4()) if driver == "claude" else _opencode_id()
     tid = f"{driver}:{session}"
     chat._thread_row("open", tid, {"driver": driver, "session": session, "machine": store.machine(), "cwd": repo,
-                                   "repo": chat._repo(repo) or repo, "title": TITLE.format(name=name),
+                                   "repo": chat._repo(repo) or repo, "title": title or TITLE.format(name=name),
                                    "headless": True, "by": name})
     return chat.thread_record(tid)
 
@@ -247,7 +257,8 @@ def prompt(t: dict, msgs: list[dict], first: bool) -> str:
     who = ", ".join(dict.fromkeys(f"agent {m['from']}" if m.get("role") == "agent" else "the user" for m in msgs))
     lead = (schedule._opencode_first() if t["driver"] == "opencode"
             else FIRST_CLAUDE.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md"))
-    return FIRST.format(repo=chat._where(t), who=who, how=HOW[t["driver"]], first=lead) + body
+    source = SOURCE_WEB if t.get("by") == "user" else SOURCE.format(who=who)
+    return FIRST.format(repo=chat._where(t), source=source, how=HOW[t["driver"]], first=lead) + body
 
 
 def _argv(t: dict, text: str, resumed: bool, model: str) -> tuple[list[str], dict]:

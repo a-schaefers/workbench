@@ -484,7 +484,7 @@ class DocsMatchTheCode(unittest.TestCase):
                        if isinstance(n, ast.ClassDef) and n.name == "Handler")
         for fn in (n for n in handler.body if isinstance(n, ast.FunctionDef) and n.name.startswith("do_")):
             branches = {n.value for n in ast.walk(fn) if isinstance(n, ast.Constant)
-                        and isinstance(n.value, str) and re.fullmatch(r"/api/[a-z][a-z.-]*/?", n.value)}
+                        and isinstance(n.value, str) and re.fullmatch(r"/api/[a-z][a-z.-]*(?:/[a-z][a-z.-]*)?/?", n.value)}  # /api/thread/new: #1713
             self.assertEqual(sorted(branches), sorted(chat.ROUTES[fn.name[3:]]), fn.name)
 
     def test_the_openapi_file_is_whole_with_one_error_shape_bearer_auth_and_the_idempotency_key(self):

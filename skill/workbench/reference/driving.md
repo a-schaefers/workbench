@@ -229,6 +229,9 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
   <id> --text "…"` is for what they should know sooner. Their next messages are later turns of
   this same conversation, which the user can open in a terminal (`wb chat thread list` names its
   `resume`).
+- When the prompt says the user started it from the web app (New chat), the messages are the
+  user's own, read on the page; the rest holds: no dialog can be answered, so a gate still fails
+  closed, and `--merge` is still refused.
 
 ## The agent's context and handovers
 Rounds of a task continue one OpenCode session, so the agent keeps what it read.

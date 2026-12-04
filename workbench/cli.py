@@ -9076,6 +9076,27 @@ def chat_ask(a) -> None:
     print(row["id"] if row else "off")
 
 
+# The web app's New chat (#1713): a conversation started from the page runs headless at the
+# user's cost, so only the user turns it on, as only the user lets a token dispatch (#1710)
+NEWCHAT_REFUSED = ("wb chat newchat on: only the user turns New chat on, in the web app's Settings "
+                   "(Web app) or their own terminal")
+
+
+def chat_newchat(value: str | None) -> None:
+    """`wb chat newchat [on|off]`: say whether the web app offers New chat, or turn it on or off for
+    every device (chat.json `new_chat`, #1713); on is refused in a model's shell (NEWCHAT_REFUSED)."""
+    if value is not None:
+        if value not in ("on", "off"):
+            die(f"wb chat newchat {value}: on or off")
+        if value == "on" and store.under_model():
+            die(NEWCHAT_REFUSED)
+        try:
+            chat.set_new_chat(value == "on")
+        except chat.ConfigError as e:
+            die(str(e))
+    print("web app New chat: " + ("on" if chat.new_chat_on() else "off (default)"))
+
+
 def cmd_chat(a):
     """The web chat: the user's side door to Claude while away from the terminal."""
     if a.more and a.action not in ("listen", "ended"):
@@ -9084,6 +9105,10 @@ def cmd_chat(a):
         if a.verdict is not None:
             die("wb chat theme: one theme at most")
         return chat_theme(a.id)
+    if a.action == "newchat":  # the web app's New chat (#1713): Settings' New chat row runs this
+        if a.verdict is not None:
+            die("wb chat newchat: on or off")
+        return chat_newchat(a.id)
     if a.action == "answers":  # OpenCode's prompts answered from the web (#1708): Settings' row runs this
         if a.verdict is not None or a.id not in (None, "on", "off"):
             die("wb chat answers [on|off]")
@@ -12013,16 +12038,17 @@ def parser() -> argparse.ArgumentParser:
                        "the thread (log), receipts (ack, claim), what waits (pending), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
-                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the hosts' "
-                       "conversations (thread; thread list), whether it answers OpenCode's prompts (answers on|off) "
-                       "and the plugin's cards for them (ask; ask list)")
+                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the web app's New chat "
+                       "(newchat on|off), the hosts' conversations (thread; thread list), whether it answers OpenCode's "
+                       "prompts (answers on|off) and the plugin's cards for them (ask; ask list)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
-                                      "away", "back", "theme", "thread", "answers", "ask"], nargs="?",
+                                      "away", "back", "theme", "newchat", "thread", "answers", "ask"], nargs="?",
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
-                   "list, revoke, lend or unlend; theme: opencode-dark (default), claude-light or claude-dark; ended: the messages the "
+                   "list, revoke, lend or unlend; theme: opencode-dark (default), claude-light or claude-dark; newchat: on or off "
+                   "(default); ended: the messages the "
                    f"turn took; on: the port to keep (default {chat.PORT})")
     s.add_argument("verdict", nargs="?", help="token: the agent's name")
     s.add_argument("--as-user", action="store_true", help="token add: a token that speaks as you (wbu-), "

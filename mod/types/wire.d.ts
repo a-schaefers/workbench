@@ -197,12 +197,20 @@ export type ChatState = {
   driver?: DriverState | null; settings?: SettingsRev | null
   /** chat.theme (#1719): the web app's theme, opencode-dark (default), claude-light or claude-dark */
   theme?: string
-  /** the orchestrator conversations (#1703), absent with fewer than two that can take a message */
+  /** the orchestrator conversations (#1703), absent with fewer than two that can take a message
+   * and none wb runs headless (#1713) */
   threads?: ChatThread[]
+  /** chat.json `new_chat` (#1713): the page draws New chat; absent while off (the default) */
+  new_chat?: boolean
   /** OpenCode's prompts the web may answer (#1708), absent while Settings' Web app row has it off */
   asks?: AskCard[]
   /** chat.API_VERSION */
   api?: number
+}
+/** GET /api/thread/new (chat.new_chat_options, #1713): what the page's New chat offers */
+export type NewChatOptions = {
+  on: boolean; projects: { repo: string; name: string }[]
+  drivers: { driver: string; ok: boolean; why?: string }[]; driver: string | null
 }
 /** a state as the server sends it, whole or a patch's fields (`now`, its clock; `build`, its files) */
 export type Snapshot = Partial<Omit<ChatState, 'messages'>> & { messages?: ChatMsg[]; now?: number; build?: string }
