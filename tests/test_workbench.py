@@ -57633,6 +57633,29 @@ class RolesGrow(Base):
         self.hand({"day_usd": 5, "busy": "api", "roles": {"trivial": {"via": "gpu", "api": self.FLASH}}})
         self.assertEqual(roster.providers_used(routes.read()), {"deepseek"})
 
+    def test_a_learned_change_never_puts_a_gpu_role_back_on_the_api_id_its_row_kept(self):
+        # #1807's review: learned_refusal counted an API id as new only when it differed from the row's
+        # own, so a GPU role put back on the id it kept (by name or `api`) passed for a GPU-only user,
+        # and for one whose roles use another provider, with no dialog, and its code went to deepseek
+        rec = {"ts": 1.0, "why": "3 jobs", "was": {"via": "gpu", "gpu": routes.AUTO}, "added": False}
+        for row in ({"via": "gpu", "api": self.FLASH}, {"via": "gpu", "api": self.FLASH, "learned": rec}):
+            for to in (self.FLASH, "api"):
+                with self.subTest(row=row, to=to):
+                    self.hand({"day_usd": 5, "roles": {"trivial": row}})
+                    self.refused(3, "the user keeps to the GPU: a learned change never gives a role an API model "
+                                 f"({self.FLASH})", "route", "trivial", to, "--learned", "x")
+                    self.assertEqual(routes.effective_via(routes.read(), "trivial"), "gpu")
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "gpu", "api": self.FLASH},
+                                           "writing": {"via": "api", "api": self.HAIKU}}})
+        self.refused(3, f"{self.FLASH} is on deepseek, which none of the user's roles uses", "route", "trivial",
+                     self.FLASH, "--learned", "x")
+        self.assertEqual(routes.effective_via(routes.read(), "trivial"), "gpu")
+        # a provider a role already sends to is no new place: the same move goes through
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "gpu", "api": self.FLASH},
+                                           "writing": {"via": "api", "api": self.PRO}}})
+        self.ok("route", "trivial", self.FLASH, "--learned", "x")
+        self.assertEqual(routes.effective_via(routes.read(), "trivial"), "api")
+
     # --- money ---
 
     def test_a_learned_role_change_asks_at_careful_and_is_said_at_normal(self):

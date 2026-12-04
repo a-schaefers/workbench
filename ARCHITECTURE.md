@@ -5939,10 +5939,12 @@ thinking, skills, a deep workflow's role, the driver or a removal; `local_only` 
 outside `wb route` altogether. `roster.learned_refusal` (exit 3, nothing written) refuses besides: a
 role the user set (their `role <name>:` line in How you work, else a row stamped by the user with no
 `learned` record: `roster.user_set`, `set by you MM-DD`), a name their `no role:` line names, an
-online engine or an API model for a user on the GPU only (`roster.gpu_only`: Agents on GPU, or deep
+online engine or an API model a role newly sends code to (`roster.sends` after the change less before it:
+a new id, a GPU role put back on the API id its row kept, by name or `api`, or a fallback that newly
+applies; compared by id alone, the kept id passed with no dialog, #1807's review) for a user on the GPU only (`roster.gpu_only`: Agents on GPU, or deep
 workflows' run side `gpu`, or no role on the API while When the GPU is busy is `wait`; so a user with no
 API role and the run side `api` still counts as GPU-only), an API model on a provider none of their roles uses
-(`providers_used`: a role's API model and API fallback only where it runs on the API, `routes.effective_via`,
+(`providers_used`, the providers of every role's `roster.sends`: its API model and API fallback only where it runs on the API, `routes.effective_via`,
 and its API model where When the GPU is busy sends it there, `routes.busy_api`; a GPU role's kept API id
 sends nothing, so a user who put every role back on the GPU, the cap still set, stays GPU-only, #1807), and
 a change that would set or raise the day cap. An agent's call (`WB_TASK`, `store.caller_kind`) never
@@ -15396,7 +15398,8 @@ with its undo, undo removing it and writing `no role:`, undo restoring the row b
 refused with no record and from a driver without the user's words, a learned role removed writing `no role:`; a learned
 change never touching a role the user set or reversing their line, the user's words writing their line and dropping
 `learned`, a GPU-only user never given an API model or online engine (one whose roles went back to the GPU keeping
-their API ids too, in a learned change, `learn` and a proposed role's model: #1807), no new provider, never the cap, busy, Agents,
+their API ids too, in a learned change, `learn` and a proposed role's model, and a learned change putting a GPU
+role back on its own kept id: #1807), no new provider, never the cap, busy, Agents,
 fallback or thinking, no first day cap, asked at careful and said at normal, past the paid limit asked at every level;
 `learn` proposing the model with clearly more accepts and the cheaper one when level, needing three tasks on each,
 only recommending for a user-set role, leaving the router's pick to the router, counting a generator role's kept takes;

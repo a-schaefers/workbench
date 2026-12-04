@@ -173,24 +173,26 @@ def gpu_only(doc: dict) -> bool:
     return not providers_used(doc) and doc.get("busy", "wait") == "wait"
 
 
+def sends(doc: dict, role: str) -> set[str]:
+    """The API models ``role``'s code goes to on ``doc``: its API model and API fallback where its
+    tasks run on the API (routes.effective_via, routes.fallback_of), its API model where the busy
+    opt-in sends it there (routes.busy_api). A role on the GPU sends nothing to the API id its row
+    keeps (routes.change keeps it when the role goes back to the GPU, #1807)."""
+    row = doc["roles"].get(role)
+    if not isinstance(row, dict):
+        return set()
+    if routes.effective_via(doc, role) == "api":
+        mids = (row.get("api"), routes.fallback_of(doc, role))
+    else:
+        mids = (routes.busy_api(doc, role),)
+    return {m for m in mids if isinstance(m, str) and "/" in m and m != routes.FALLBACK_GPU}
+
+
 def providers_used(doc: dict) -> set[str]:
-    """The providers the user's roles already send code to: a role's API model where its tasks run on
-    the API (effective_via), with its API fallback, or where the busy opt-in sends it there
-    (busy_api). A role on the GPU sends nothing to the API id its row keeps (routes.change keeps it
-    when the role goes back to the GPU): counted, a user who put every role back on the GPU read as
-    using that provider, so a learned change moved a role onto it with no yes (#1807)."""
-    out = set()
-    for role, row in doc["roles"].items():
-        if not isinstance(row, dict):
-            continue
-        if routes.effective_via(doc, role) == "api":
-            mids = (row.get("api"), routes.fallback_of(doc, role))
-        else:
-            mids = (routes.busy_api(doc, role),)
-        for mid in mids:
-            if isinstance(mid, str) and "/" in mid and mid != routes.FALLBACK_GPU:
-                out.add(mid.split("/", 1)[0])
-    return out
+    """The providers the user's roles already send code to (sends). A GPU role's kept API id
+    counted, a user who put every role back on the GPU read as using that provider, so a learned
+    change moved a role onto it with no yes (#1807)."""
+    return {mid.split("/", 1)[0] for role in doc["roles"] for mid in sends(doc, role)}
 
 
 def learned_refusal(doc: dict, ch: routes.Change, role: str, lines: dict | None = None,
@@ -211,14 +213,15 @@ def learned_refusal(doc: dict, ch: routes.Change, role: str, lines: dict | None 
         return (f"the user has a line for {role} in How you work (role {role}: {lines['roles'][role]}): adding it is "
                 "theirs; recommend it in one line, and add it only on their words (--said)")
     newly = []
+    for r in ch.doc["roles"]:
+        # an API model a role newly sends code to: a new id, or the id its GPU row kept put back on the
+        # API (`wb route <role> api`, or its own id: compared by id alone, that passed for a GPU-only
+        # user with no dialog, #1807's review), or a fallback that newly applies
+        newly += sorted(sends(ch.doc, r) - sends(doc, r))
     for r in ch.roles:
         new, old = ch.doc["roles"].get(r), doc["roles"].get(r) or {}
         if not new:
             continue
-        for key in ("api", "fallback"):
-            mid = new.get(key)
-            if isinstance(mid, str) and "/" in mid and mid != old.get(key) and mid != routes.FALLBACK_GPU:
-                newly.append(mid)
         gen = new.get("generator")
         if gen and gen != old.get("generator") and online(gen) and gpu_only(doc):
             return (f"the user keeps to the GPU, and {gen} is an online engine: a learned change never sends their "
