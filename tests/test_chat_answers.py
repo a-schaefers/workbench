@@ -1,0 +1,221 @@
+"""OpenCode's prompts answered from the web (#1708, 2026-12-03; the threads plan's Authority): the
+OpenCode plugin's cards (`wb chat ask`, chat/asks.jsonl), the page's answer (POST /api/ask: the
+first answer wins, `always` withheld, the user's alone), the state's `asks` only while Settings'
+Web app row has it on (`wb chat answers`, chat.json `answers`, off by default), and how a card
+ends (the plugin's `--done`, or gone with its server). The plugin's side: opencode-plugin/test/
+answers.test.ts; the page's: workbench/chat_static/src/asks.ts."""
+import contextlib
+import http.client
+import io
+import json
+import os
+import subprocess
+import sys
+import threading
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
+
+from workbench import chat, settings, store  # noqa: E402
+from tests.test_workbench import Base, run_wb  # noqa: E402
+
+ME = os.getpid()
+OC = {"OPENCODE_SESSION_ID": "ses_root"}  # the plugin's wb child: as the asking conversation's session
+
+
+def fails(*argv) -> str:
+    """run_wb for a call that exits non-zero: what it said on stderr."""
+    err = io.StringIO()
+    with redirect_stderr(err), contextlib.suppress(SystemExit):
+        run_wb(*argv)
+    return err.getvalue()
+
+
+class Home(Base):
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")  # not the user's
+        for k in ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID", "WB_TASK"):
+            os.environ.pop(k, None)
+        chat.chat_dir()
+
+    def conf(self) -> Path:
+        return Path(os.environ["WB_CHAT_CONFIG"])
+
+    def card(self, kind="permission", **kw) -> str:
+        with mock.patch.dict(os.environ, OC):
+            args = ["chat", "ask", f"--ask={kind}", "--tool=shell", "--text=rm -rf build", "--pid", str(kw.pop("pid", ME))]
+            if kind == "question":
+                args.append("--questions=" + json.dumps(kw.pop("questions", [
+                    {"header": "Lib", "question": "Which library?", "multiple": False, "custom": True,
+                     "options": [{"label": "A", "description": "the old one"}, {"label": "B"}]},
+                    {"header": "Targets", "question": "Which?", "multiple": True, "custom": False,
+                     "options": [{"label": "x"}, {"label": "y"}]}])))
+            return run_wb(*args).strip()
+
+    def dead(self) -> int:
+        p = subprocess.Popen(["true"])
+        p.wait()
+        return p.pid
+
+
+class Cards(Home):
+    def test_with_answers_off_by_default_wb_chat_ask_writes_nothing_and_the_state_has_no_asks_1708(self):
+        self.assertEqual(run_wb("chat", "answers").strip(), "answering OpenCode's prompts from the web app: off (default)")
+        self.assertEqual(self.card(), "off")
+        self.assertFalse(chat.asks_path().exists())
+        self.assertNotIn("asks", chat.snapshot())                    # the GPU-only guarantee: no key at all
+
+    def test_wb_chat_answers_on_keeps_chat_jsons_other_keys_and_the_state_then_carries_the_card_1708(self):
+        self.conf().write_text(json.dumps({"hosts": ["box.example.org"], "theme": "claude-dark"}))
+        self.assertEqual(run_wb("chat", "answers", "on").strip(), "answering OpenCode's prompts from the web app: on")
+        self.assertEqual(json.loads(self.conf().read_text()), {"hosts": ["box.example.org"], "theme": "claude-dark", "answers": True})
+        self.assertEqual(chat.snapshot()["asks"], [])
+        cid = self.card()
+        self.assertRegex(cid, r"^\d{13}-[0-9a-f]{6}$")
+        card, = chat.snapshot()["asks"]
+        self.assertEqual({k: card[k] for k in ("id", "ask", "tool", "text", "state", "title")},
+                         {"id": cid, "ask": "permission", "tool": "shell", "text": "rm -rf build", "state": "open",
+                          "title": "OpenCode"})
+        self.assertIn("wb chat answers [on|off]", fails("chat", "answers", "maybe"))
+        run_wb("chat", "answers", "off")
+        self.assertNotIn("asks", chat.snapshot())
+
+    def test_the_first_answer_wins_and_always_is_withheld_from_the_web_1708(self):
+        chat.set_answers(True)
+        cid = self.card()
+        code, said = chat.ask_answer({"id": cid, "reply": "always"})
+        self.assertEqual((code, said["error"]), (400, chat.ALWAYS_WITHHELD))
+        self.assertEqual(chat.ask_answer({"id": cid, "reply": "once"}), (200, {"id": cid, "state": "answering"}))
+        self.assertEqual(chat.ask_answer({"id": cid, "reply": "reject"})[0], 409)   # a second tab's: too late
+        self.assertEqual(chat.snapshot()["asks"][0]["state"], "answering")
+        with mock.patch.dict(os.environ, OC):
+            self.assertEqual(run_wb("chat", "ask", "--done", cid, "--ended", "web", "--reply", "once").strip(), f"settled {cid}")
+        card, = chat.snapshot()["asks"]
+        self.assertEqual((card["state"], card["how"], card["reply"]), ("settled", "web", "once"))
+        rows = [json.loads(x)["kind"] for x in chat.asks_path().read_text().splitlines()]
+        self.assertEqual(rows, ["open", "answer", "settled"])         # one answer row: the first
+
+    def test_a_prompt_answered_at_the_terminal_first_refuses_the_webs_answer_saying_how_1708(self):
+        chat.set_answers(True)
+        cid = self.card()
+        self.assertTrue(chat.ask_settle(cid, "terminal", "once"))
+        code, said = chat.ask_answer({"id": cid, "reply": "once"})
+        self.assertEqual((code, said["how"]), (409, "terminal"))
+        self.assertFalse(chat.ask_settle(cid + "0", "web"))            # no such card
+
+    def test_a_question_is_answered_with_one_list_a_question_and_a_bad_shape_is_refused_1708(self):
+        chat.set_answers(True)
+        cid = self.card("question")
+        card, = chat.snapshot()["asks"]
+        self.assertEqual([q["header"] for q in card["questions"]], ["Lib", "Targets"])
+        self.assertEqual(card["questions"][0]["options"][0], {"label": "A", "description": "the old one"})
+        for bad in ({"id": cid, "reply": "once"},                         # a question takes answers
+                    {"id": cid, "answers": [["A"]]},                      # one list a question
+                    {"id": cid, "answers": [["A", "B"], ["x"]]},          # the first takes one
+                    {"id": cid, "answers": [["A"], [""]]},
+                    {"id": cid, "answers": [["A"], ["x"]], "more": 1}):
+            with self.subTest(bad=bad):
+                self.assertEqual(chat.ask_answer(bad)[0], 400)
+        self.assertEqual(chat.ask_answer({"id": cid, "answers": [["my own"], ["x", "y"]]})[0], 200)
+        self.assertEqual(chat.snapshot()["asks"][0]["answer"]["answers"], [["my own"], ["x", "y"]])
+
+    def test_a_card_whose_server_ended_reads_gone_and_a_settled_one_leaves_after_a_while_1708(self):
+        chat.set_answers(True)
+        cid = self.card(pid=ME)
+        with mock.patch.object(chat, "_alive", lambda pid, start=None: False):  # the service restarted (E6)
+            card, = chat.asks_view()
+            self.assertEqual((card["state"], card["how"]), ("settled", "gone"))
+            self.assertEqual(chat.ask_answer({"id": cid, "reply": "once"})[0], 409)
+        now = store.now()
+        with mock.patch.object(store, "now", lambda: now + chat.ASK_SHOWN_FOR + 1):
+            self.assertEqual(chat.asks_view(), [])
+
+    def test_wb_chat_ask_is_an_opencode_sessions_alone_with_its_own_servers_pid_1708(self):
+        chat.set_answers(True)
+        self.assertIn("the OpenCode plugin's, as its session",
+                      fails("chat", "ask", "--ask=permission", "--tool=shell", "--pid", str(ME)))
+        with mock.patch.dict(os.environ, {**OC, "WB_TASK": "t1"}):    # an agent's shell
+            self.assertIn("the OpenCode plugin's", fails("chat", "ask", "--ask=permission", "--tool=shell", "--pid", str(ME)))
+        with mock.patch.dict(os.environ, OC):
+            self.assertIn("isn't a process this wb runs under",
+                          fails("chat", "ask", "--ask=permission", "--tool=shell", "--pid", str(self.dead())))
+            self.assertIn("--ask permission|question", fails("chat", "ask", "--ask=plan", "--tool=x", "--pid", str(ME)))
+        self.assertFalse(chat.asks_path().exists())
+
+    def test_a_card_carries_its_conversations_name_and_directory_1708(self):
+        chat.set_answers(True)
+        chat.thread_register("opencode", "ses_root", ME, cwd=str(Path(self.tmp.name) / "proj"))
+        self.card()
+        card, = chat.asks_view()
+        self.assertEqual((card["thread"], card["where"]), ("opencode:ses_root", "proj"))
+        self.assertTrue(card["title"].startswith("proj · "), card["title"])
+
+
+class Route(Home):
+    """POST /api/ask and the state's `asks` over HTTP: the user's alone."""
+
+    def setUp(self):
+        super().setUp()
+        servers, _ = chat.make_servers(0)
+        self.srv = servers[0]
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.srv.RequestHandlerClass.hub.close()
+        super().tearDown()
+
+    def call(self, method, path, body=None, tok=None) -> tuple[int, dict]:
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request(method, path, json.dumps(body) if body is not None else None,
+                  {"Host": f"localhost:{self.port}", "Content-Type": "application/json",
+                   "Authorization": f"Bearer {tok or chat.token()}"})
+        r = c.getresponse()
+        out = (r.status, json.loads(r.read() or b"{}"))
+        c.close()
+        return out
+
+    def test_the_user_answers_a_card_and_an_agents_or_a_delegates_token_never_sees_or_answers_one_1708(self):
+        chat.set_answers(True)
+        cid = self.card()
+        agent, delegate = chat.agent_add("helper"), chat.agent_add("hermes", as_user=True)
+        for tok in (agent, delegate):
+            with self.subTest(tok=tok[:4]):
+                code, said = self.call("POST", "/api/ask", {"id": cid, "reply": "once"}, tok=tok)
+                self.assertEqual((code, said["code"]), (403, "agent_forbidden"))
+                self.assertNotIn("asks", self.call("GET", "/api/state", tok=tok)[1])
+        self.assertEqual([c["id"] for c in self.call("GET", "/api/state")[1]["asks"]], [cid])
+        self.assertEqual(self.call("POST", "/api/ask", {"id": cid, "reply": "once"}), (200, {"id": cid, "state": "answering"}))
+        self.assertEqual(self.call("POST", "/api/v1/ask", {"id": cid, "reply": "reject"})[0], 409)
+        self.assertEqual(self.call("POST", "/api/ask", {"id": "nope", "reply": "once"})[0], 404)
+        self.assertTrue(chat.user_only("POST", "/api/ask") and not chat.agent_may("POST", "/api/ask"))
+        run_wb("chat", "answers", "off")
+        self.assertEqual(self.call("POST", "/api/ask", {"id": cid, "reply": "once"})[0], 409)
+
+
+class Row(Home):
+    """Settings' Web app row (settings.py `web-answers`): `wb chat answers on|off`."""
+
+    def test_the_web_answers_row_reads_back_from_its_command_line_and_shows_with_the_opencode_plugin_1708(self):
+        self.assertEqual(settings.key_for(["chat", "answers", "on"]), ("web-answers", "on"))
+        with mock.patch.object(settings, "_opencode_path", lambda: False):
+            settings.drop()
+            row = {r["key"]: r for r in settings.rows(fresh=True)}["web-answers"]
+            self.assertEqual((row["group"], row["value"], row.get("hidden")), ("web", "off", True))
+        with mock.patch.object(settings, "_opencode_path", lambda: True):
+            settings.drop()
+            row = {r["key"]: r for r in settings.rows(fresh=True)}["web-answers"]
+            self.assertEqual((row["value"], row.get("hidden"), [c["value"] for c in row["choices"]]), ("off", None, ["off", "on"]))
+            self.assertEqual(settings._argv(row, "on"), ["chat", "answers", "on"])
+        settings.drop()
+
+
+if __name__ == "__main__":
+    unittest.main()

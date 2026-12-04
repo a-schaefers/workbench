@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/web.py: the web app's build from TypeScript (#1323). The sources are
 workbench/chat_static/src/*.ts; the browser loads the plain scripts built from them, committed
-beside index.html (app.js, stats.js, settings.js, studio.js, tour.js, sw.js), so users need no Node or compiler.
+beside index.html (app.js, stats.js, settings.js, studio.js, tour.js, asks.js, sw.js), so users need no Node or compiler.
 
   build             compile src/ (tsconfig.json, the pages; tsconfig.sw.json, the service worker)
                     with the pinned TypeScript and write each script with its "generated" header

@@ -1491,7 +1491,8 @@
         if (!quiet)
             save(K.thread, (s.messages || []).slice(-50)); // a patch without messages: no rewrite (#755)
         state = { messages: s.messages || [], push: s.push || {}, listener: s.listener || null, spend: s.spend || null, expire: s.expire || 0, uploads: s.uploads || null, tasks: s.tasks || [], runs: s.runs || [], commands: s.commands || [], dictate: !!s.dictate,
-            driver: s.driver || null, settings: s.settings || null, ...(s.threads ? { threads: s.threads } : {}) };
+            driver: s.driver || null, settings: s.settings || null, ...(s.threads ? { threads: s.threads } : {}),
+            ...(s.asks ? { asks: s.asks } : {}) }; // OpenCode's prompts' cards (#1708): asks.ts draws them
         drawTasks();
         drawRuns();
         drawMic();

@@ -9031,6 +9031,51 @@ def chat_theme(name: str | None) -> None:
     print(f"web app theme: {chat.THEMES[now]['label']}" + (" (default)" if now == chat.THEME_DEFAULT else ""))
 
 
+def chat_answers(on: str | None) -> None:
+    """`wb chat answers [on|off]`: say whether the web app answers OpenCode's prompts, or set it
+    (chat.json `answers`, off by default, #1708): on, each permission ask and question of an
+    OpenCode conversation the chat knows is a card there too, first answer wins."""
+    if on is not None:
+        try:
+            chat.set_answers(on == "on")
+        except chat.ConfigError as e:
+            die(str(e))
+    print("answering OpenCode's prompts from the web app: " + ("on" if chat.answers_on() else "off (default)"))
+
+
+def chat_ask(a) -> None:
+    """`wb chat ask`, the OpenCode plugin's (#1708): `--ask permission|question --tool <t> --text
+    <what> [--questions <json>] --pid <its server>` as the asking conversation's session posts a card
+    and prints its id (`off` while the web's answers are off: nothing written); `--done <id> --ended
+    web|terminal|cancelled|refused [--reply once|reject|answer]` settles one. `wb chat ask list`:
+    the cards not settled, one JSON line each. Only an OpenCode session's, never an agent's."""
+    if a.id == "list":
+        for c in chat.asks_open():
+            print(json.dumps(c))
+        return
+    if a.id is not None or a.verdict is not None:
+        die("wb chat ask: list, or flags only")
+    if store.caller_kind() != "opencode":
+        die("wb chat ask: the OpenCode plugin's, as its session")
+    if a.done:
+        if a.ended not in chat.ASK_HOW or (a.reply and a.reply not in (*chat.ASK_REPLIES, "answer")):
+            die(f"wb chat ask --done <id> --ended {'|'.join(chat.ASK_HOW)} [--reply once|reject|answer]")
+        if not chat.ask_settle(a.done, a.ended, a.reply):
+            die(f"wb chat ask --done: no ask {a.done}")
+        print("settled", a.done)
+        return
+    if a.ask_kind not in chat.ASK_KINDS or not a.tool:
+        die("wb chat ask needs --ask permission|question and --tool")
+    if not a.pid or a.pid not in store._lineage():
+        die(f"wb chat ask: --pid {a.pid or '?'} isn't a process this wb runs under")
+    try:
+        qs = json.loads(a.questions) if a.questions else None
+        row = chat.ask_open(a.ask_kind, a.tool, a.text or "", store.opencode_session(), a.pid, qs, a.thread)
+    except ValueError as e:
+        die(f"wb chat ask: {e}")
+    print(row["id"] if row else "off")
+
+
 def cmd_chat(a):
     """The web chat: the user's side door to Claude while away from the terminal."""
     if a.more and a.action not in ("listen", "ended"):
@@ -9039,6 +9084,12 @@ def cmd_chat(a):
         if a.verdict is not None:
             die("wb chat theme: one theme at most")
         return chat_theme(a.id)
+    if a.action == "answers":  # OpenCode's prompts answered from the web (#1708): Settings' row runs this
+        if a.verdict is not None or a.id not in (None, "on", "off"):
+            die("wb chat answers [on|off]")
+        return chat_answers(a.id)
+    if a.action == "ask":  # the OpenCode plugin's cards (#1708)
+        return chat_ask(a)
     asked = a.port
     if a.action == "on" and a.id is not None:  # wb chat on <port>: the user's from now on (#1616)
         try:
@@ -11959,11 +12010,12 @@ def parser() -> argparse.ArgumentParser:
                        "the thread (log), receipts (ack, claim), what waits (pending), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
-                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme), and the hosts' "
-                       "conversations (thread; thread list)")
+                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the hosts' "
+                       "conversations (thread; thread list), whether it answers OpenCode's prompts (answers on|off) "
+                       "and the plugin's cards for them (ask; ask list)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
-                                      "away", "back", "theme", "thread"], nargs="?",
+                                      "away", "back", "theme", "thread", "answers", "ask"], nargs="?",
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
@@ -12017,6 +12069,11 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)  # thread: no person at it
     s.add_argument("--standby", action="store_true", help=argparse.SUPPRESS)  # thread: workbench mode off
     s.add_argument("--close", action="store_true", help=argparse.SUPPRESS)  # thread: the conversation ended
+    # the OpenCode plugin's cards (#1708): a prompt the web may answer, and how it ended
+    s.add_argument("--ask", dest="ask_kind", help=argparse.SUPPRESS)  # ask: permission or question
+    s.add_argument("--questions", help=argparse.SUPPRESS)  # ask: a question form's questions, JSON
+    s.add_argument("--ended", help=argparse.SUPPRESS)  # ask --done: how it ended (chat.ASK_HOW)
+    s.add_argument("--reply", help=argparse.SUPPRESS)  # ask --done: what OpenCode took
     s.add_argument("--turn-answer", action="store_true", help="reply: the mod's: a turn's own answer, "
                    "posted for a web message the turn didn't reply to (an `auto` row, cut to "
                    f"{chat.TURN_ANSWER_MAX:,} characters)")

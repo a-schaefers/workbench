@@ -35,7 +35,9 @@ import re
 # doesn't hide: it says "with permissions granted", never "never asks"; OpenCode's `--auto`
 # approves what the rules don't deny); `reply` how the driver answers in the chat (the mod's
 # Bash, the OpenCode plugin's tool: opencode-plugin/chat.ts's REPLY_ID); `prompts` the kinds of
-# prompt it raises in its terminal (OpenCode has no plan dialog: Plan is an agent).
+# prompt it raises in its terminal (OpenCode has no plan dialog: Plan is an agent); `answered`
+# and `raised` where they are answered (OpenCode's permissions and questions on their cards too, with
+# Settings' Web app row on, #1708).
 # `orchestrator` the role's name in the web app's tour, the program by name and "your orchestrator"
 # when none is known, never a bare "Claude": the orchestrator may be anything (the owner's rule,
 # 2026-12-02); `orchestrator_intro` the same, said the first time, with what it is.
@@ -43,12 +45,17 @@ DRIVERS: dict[str, dict[str, str]] = {
     "claude-code": {"who": "Claude", "app": "Claude Code", "listen": "and run /workbench",
                     "grant": "claude --permission-mode auto", "reply": "`wb chat reply`",
                     "prompts": "a permission, an AskUserQuestion question, a plan, an MCP server's form",
+                    "answered": "only in the terminal, never in the chat", "raised": "here, never in the chat",
                     "orchestrator": "Claude Code", "orchestrator_intro": "Claude Code, your orchestrator in the terminal,"},
     "opencode": {"who": "OpenCode", "app": "OpenCode", "listen": "and type in a session on the Workbench agent (/workbench)", "grant": "opencode --auto",
                  "reply": "the workbench_chat_reply tool", "prompts": "a permission, a question, an MCP server's form",
+                 "answered": "in the terminal; with the user's Settings row Answer OpenCode's prompts here on, a "
+                             "permission or a question is a card in the chat too, the first answer wins (never Always)",
+                 "raised": "here (or on its card in the chat, when the user turned that on in Settings)",
                  "orchestrator": "OpenCode", "orchestrator_intro": "OpenCode, your orchestrator in the terminal,"},
     "any": {"who": "Claude or OpenCode", "app": "Claude Code or OpenCode", "listen": "and run /workbench", "grant": "",
             "reply": "`wb chat reply`", "prompts": "a permission, a question, a plan, an MCP server's form",
+            "answered": "in the terminal", "raised": "here",
             "orchestrator": "your orchestrator",
             "orchestrator_intro": "your orchestrator (Claude Code or OpenCode, in your terminal)"},
 }
@@ -125,7 +132,7 @@ TEXTS: dict[str, str] = {
     "refusal.plan": "Post the plan in the web chat and end your turn; approval is at the terminal.",
     "refusal.consent": "{Who} is waiting on a workbench dialog in the terminal: answer it there.",
     "skill.rule": "The terminal is primary: it is where you live (this machine, or over `ssh` + `tmux`), the work "
-                  "is asked for and reviewed here, and a prompt you raise is answered here, never in the chat; "
+                  "is asked for and reviewed here, and a prompt you raise is answered {raised}; "
                   "the web chat is a second lane for while the user is away, and most work still runs from it, "
                   "more so when they run you with permissions granted (`{grant}`). The settings live in the web "
                   "app's Settings (the link on the pane's modeline), the source of truth: what they say is what "
@@ -150,7 +157,7 @@ TEXTS: dict[str, str] = {
                      "what it does.",
     "tour.done": "That's it. Everything else explains itself as you go. Show this tour again any time from "
                  "Settings, under This device.",
-    "skill.prompts": "Your prompts ({prompts}) are answered only in the terminal, never in the chat: the terminal "
+    "skill.prompts": "Your prompts ({prompts}) are answered {answered}: the terminal "
                      "is where work gets done, the chat is for a message in a pinch. While one waits, the chat "
                      "shows one line at the top within seconds, \"{Who} is waiting for you in the terminal\" and "
                      "what it is (a permission's adds the way to run you with permissions granted, `{grant}`, to "

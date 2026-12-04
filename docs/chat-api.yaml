@@ -766,6 +766,61 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "415":
           $ref: "#/components/responses/JsonOnly"
+  /api/v1/ask:
+    post:
+      operationId: ask
+      tags: [user]
+      x-user-only: true
+      summary: >-
+        Answer one of the state's asks, an OpenCode permission ask or question form (2.6.3, #1708): the
+        first answer wins, the terminal's too; never always
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  description: the card's id, as the state's asks name it
+                reply:
+                  type: string
+                  enum: [once, reject]
+                  description: a permission's Allow once or Reject, or a question's dismissal (reject)
+                answers:
+                  type: array
+                  description: a question's answers, one list of labels (or typed text) a question, in order
+                  items:
+                    type: array
+                    items:
+                      type: string
+      responses:
+        "200":
+          description: taken; the OpenCode plugin hands it on and the card says how it ended
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, state]
+                properties:
+                  id:
+                    type: string
+                  state:
+                    type: string
+                    enum: [answering]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/thread:
     post:
       operationId: thread
@@ -1358,6 +1413,15 @@ components:
             absent with one or none
           items:
             $ref: "#/components/schemas/Thread"
+        asks:
+          type: array
+          description: >-
+            OpenCode's prompts the web may answer (2.6.3, #1708), only while Settings' Web app row has it
+            on: {id, ask, tool, text, questions?, thread?, title, where, state, answer?, how?, reply?, ts};
+            never in an agent's or a delegate's state
+          items:
+            type: object
+            additionalProperties: true
         now:
           type: number
       additionalProperties: true

@@ -6,7 +6,8 @@
 // through a `wb chat` command; the plugin reads only chat/open.json (what waits) and the size of
 // messages.jsonl, as the Claude Code mod reads them. The same outcomes as the mod's (ARCHITECTURE.md,
 // *The web chat listener*), OpenCode-native, with #1340's simplifications: no relay of any dialog
-// (the page's one line while one waits in the terminal), no handoff between sessions (the listener
+// (the page's one line while one waits in the terminal; with Settings' Web app row on, a permission
+// ask or question is a card the web answers through OpenCode's own reply path: answers.ts, #1708), no handoff between sessions (the listener
 // is the Workbench-agent session the user last typed in in a TUI, on the server that holds the
 // claim while a TUI shows it: #1695, #1696), no grace (a receipt
 // once OpenCode says the message was delivered: `session.inbox.delivered`), and the turn's own
@@ -24,6 +25,7 @@ import { AGENT } from './agent.ts'
 import type { ChatMsg, ChatOpen, ListenerClaim } from '../mod/types/wire.d.ts'
 import { sameWait, waitingFact, type Waiting } from '../mod/hooks/waiting.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
+import { opencodeApi, tail, WebAnswers, type PermissionReplies } from './answers.ts'
 
 export const POLL_MS = 2_000          // a look at chat/open.json (a file read, no wb run)
 export const CHECK_MS = 60_000        // `wb chat url --json`: on or off, as the mod's CHAT_CHECK_MS
@@ -102,6 +104,8 @@ export interface ChatContext {
     hook(name: 'execute.before', cb: (e: { tool: string; sessionID: string; input: unknown }) => unknown): Promise<unknown>
   }
   readonly event: { subscribe(options?: { types?: string[]; signal?: AbortSignal }): AsyncIterable<OcEvent> }
+  // plugin/src/promise/permission.ts: the web's answer to a permission ask goes through it (#1708)
+  readonly permission?: PermissionReplies
 }
 export interface ToolEditor {
   namespace(ns: { name: string; description: string }): void
@@ -201,6 +205,8 @@ export interface LaneDeps {
   readonly now: () => number
   readonly pid: number
   readonly home: string
+  // a file's last bytes (answers.ts's look at chat/asks.jsonl), else `read` whole
+  readonly tail?: (path: string, bytes: number) => string | undefined
 }
 
 export class ChatLane {
@@ -234,6 +240,8 @@ export class ChatLane {
   // the root sessions this server registered as the chat's threads (`wb chat thread`, #1702): on,
   // standby (left the Workbench agent), or failed (an older wb: not asked again)
   readonly threads = new Map<string, 'on' | 'standby' | 'refused'>()
+  // the prompts the web may answer (#1708, answers.ts): set by chat(), none in a lane made alone
+  answers: WebAnswers | undefined
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -437,6 +445,8 @@ export class ChatLane {
     this.polledAt = at
     await this.check()
     if (!this.on) return
+    // the prompts' cards (#1708): every registered conversation's, whoever holds the claim
+    await this.answers?.poll()
     // listener.json still ours? `wb chat off` and on again empty it between two checks: taken
     // again at once; another listener's claim is tried again at the next check (it may end)
     const claim = this.claim()
@@ -554,6 +564,7 @@ export class ChatLane {
     this.turns.delete(sid)
     if (t) await this.answered(sid, t)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
+    await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)
   }
 
@@ -651,17 +662,36 @@ export class ChatLane {
       case 'session.revert.staged': if (sid === this.listening) this.reverting = true; return
       case 'session.revert.cleared':
       case 'session.revert.committed': if (sid === this.listening) this.reverting = false; return
-      case 'permission.asked':
-        return this.dialogUp(`p:${String(d.id ?? '')}`, sid, 'permission', String(d.action ?? 'permission'),
-          Array.isArray(d.resources) ? d.resources.join(' ') : '')
-      case 'permission.replied': return this.dialogDone(`p:${String(d.requestID ?? '')}`, true)
+      case 'permission.asked': {
+        const what = Array.isArray(d.resources) ? d.resources.join(' ') : ''
+        await this.answers?.asked(`p:${String(d.id ?? '')}`, 'permission', sid, String(d.id ?? ''), String(d.action ?? 'permission'), what)
+        return this.dialogUp(`p:${String(d.id ?? '')}`, sid, 'permission', String(d.action ?? 'permission'), what)
+      }
+      // answered from the web (#1708), it's no sign the user is back at the terminal
+      case 'permission.replied': {
+        const key = `p:${String(d.requestID ?? '')}`
+        const web = await this.answers?.settled(key, String(d.reply ?? '')) ?? false
+        return this.dialogDone(key, !web)
+      }
       case 'form.created': {
         const form = (d.form ?? {}) as Row
+        if (formKind(form) === 'question') {
+          await this.answers?.asked(`f:${String(form.id ?? '')}`, 'question', String(form.sessionID ?? ''), String(form.id ?? ''),
+            'question', String(form.title ?? ''), form)
+        }
         return this.dialogUp(`f:${String(form.id ?? '')}`, String(form.sessionID ?? ''), formKind(form),
           formKind(form) === 'question' ? 'question' : 'form', String(form.title ?? ''))
       }
-      case 'form.replied': return this.dialogDone(`f:${String(d.id ?? '')}`, true)
-      case 'form.cancelled': return this.dialogDone(`f:${String(d.id ?? '')}`, false)
+      case 'form.replied': {
+        const key = `f:${String(d.id ?? '')}`
+        const web = await this.answers?.settled(key, 'answer') ?? false
+        return this.dialogDone(key, !web)
+      }
+      case 'form.cancelled': {
+        const key = `f:${String(d.id ?? '')}`
+        await this.answers?.settled(key, 'reject', true)
+        return this.dialogDone(key, false)
+      }
     }
   }
 }
@@ -812,8 +842,12 @@ export async function chat(ctx: ServerContext): Promise<(() => Promise<void>) | 
     run, home, pid: process.pid, now: () => Date.now(),
     read: path => { try { return readFileSync(path, 'utf8') } catch { return undefined } },
     size: path => statSync(path, { throwIfNoEntry: false })?.size ?? -1,
+    tail,
   }))
   const l = s.lane
+  // the web's answers to OpenCode's prompts (#1708): its own reply path, `opencode api` for a form
+  l.answers ??= new WebAnswers(l, opencodeApi())
+  l.answers.permission ??= c.permission
   const sessions = c.session
   s.apis.push(sessions)
   l.sessions = s.apis[0]
