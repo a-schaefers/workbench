@@ -1007,6 +1007,9 @@ STOP_REPLY = "(wb) Stopped: you took this conversation over in a terminal."
 # ... and what came while that turn ran (#1771): held for wb's next turn, which the stand-by never
 # starts, it went nowhere, and the reply above was all its sender's wait got
 STOP_HANDED = " What was sent since waits for that terminal: its answer comes from there."
+# ... or, on OpenCode's background service, where wb runs it still: the stopped turn's driver was the
+# one that would have taken it, so kill starts the next turn (#1771's second review)
+STOP_NEXT = " What was sent since is wb's next turn, which starts now."
 STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SIGKILL
 
 
@@ -1017,10 +1020,11 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
     unanswered, and their turn end; stood by (``hand_off``: `wb attach`'s, which stood it by), what
     came meanwhile goes to the hosts, the terminal's (#1771: the driver that would have handed it off
-    is gone), STOP_HANDED saying so, and the reply names them (`handed`: a wait on one goes on to
-    the terminal's answer). A tmux host it was starting is ended too (#1772), and one that
-    registered meanwhile leaves the thread stood by again (for ``holder``, stop's). Its tasks run
-    on. False when no turn ran."""
+    is gone), STOP_HANDED saying so; still wb's (OpenCode's background service), its next turn
+    starts (start), STOP_NEXT saying so; either way the reply names them (`handed`: a wait on one
+    goes on to the answer that turn gives). A tmux host it was starting is ended too (#1772), and
+    one that registered meanwhile leaves the thread stood by again (for ``holder``, stop's). Its
+    tasks run on. False when no turn ran."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
         cur = store.read_json(d / "turn.json", None)
@@ -1036,7 +1040,8 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         for g in groups:
             _killpg(g, signal.SIGKILL)
         t = chat.thread_record(tid) or {}
-        if cur.get("host") == "tmux" and t:
+        starting = cur.get("host") == "tmux" and bool(t)
+        if starting:
             # its driver was starting the tmux host (tmux_start), outside its own process group:
             # that session goes too, or a Claude Code nothing ends (recover keys on host.json, which
             # only a registration writes) would write the conversation beside the terminal's (#1772)
@@ -1051,21 +1056,31 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
                 t = chat.thread_record(tid) or t
         began = float(cur.get("turn_ts") or cur.get("ts") or store.now())
         ids = [i for i in cur.get("ids") or [] if isinstance(i, str)]
-        # stood by for a terminal: the caller's word, as a tmux host that registered meanwhile (and
-        # was just ended) is the roster's newest; else OpenCode's service, where wb runs it still
-        handed = waiting(tid) if t and (hand_off or not chat.dispatched(t)) else []
+        # what came while it ran, held for wb's next turn: stood by for a terminal (the caller's
+        # word, as a tmux host that registered meanwhile, and was just ended, is the roster's
+        # newest), the hosts'; else OpenCode's service, where wb runs it still: its next turn
+        # starts below, as the driver this ended would have (#1771's second review: it sat held,
+        # in no host's open.json and no turn's, until some later send started a driver)
+        later = waiting(tid) if t else []
+        handed = later if t and (hand_off or not chat.dispatched(t)) else []
+        said = STOP_REPLY + (STOP_HANDED if handed else STOP_NEXT if later else "")
+        later_ids = [m["id"] for m in later]
         if not any(float(r.get("ts") or 0) >= began for r in turns(tid)):  # its own end raced this one: said
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})
             msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
             if t and (owed := _owed(tid, msgs, began)):
-                chat.reply(STOP_REPLY + (STOP_HANDED if handed else ""), to=owed, auto=True, thread=tid,
-                           turn_by=t.get("session"), driver={"tool": t.get("driver")},
-                           handed=[m["id"] for m in handed])
+                # `handed`: the stop reply answers none of those, so it and this turn's end never
+                # make a wait on one done (chat.wait_state): that is the next turn's answer
+                chat.reply(said, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
+                           driver={"tool": t.get("driver")}, handed=later_ids)
             if ids:
                 chat.turn_ended(ids, by=t.get("session"), thread=tid)
         _hand_off(handed)
         (d / "turn.json").unlink(missing_ok=True)
+    if later and not handed:
+        with contextlib.suppress(OSError, ValueError):
+            start(tid)  # outside the lock, which start takes
     return True
 
 

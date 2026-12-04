@@ -1249,6 +1249,35 @@ class OpenCodeService(FakeDrivers):
         self.assertEqual(last["error"]["type"], "aborted")                      # interrupted on the service
         self.assertEqual([r["text"] for r in chat.wait_state(mid, "hermes")["replies"]], [headless.STOP_REPLY])
 
+    def test_stop_on_the_service_starts_wbs_next_turn_for_what_came_mid_turn_and_its_wait_ends_on_that_answer(self):
+        # #1771's second review: --stop killed the one driver that would run a message held mid-turn
+        # (the thread stays wb's on the service, so nothing handed it off): it sat in no host's
+        # open.json and no turn's, and the stop reply, with the stopped turn's end, made its wait done
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        os.environ["FAKE_SERVICE_TURN"] = "60"
+        tid, a = self.opened(tok)
+        deadline = time.time() + 20
+        while not self.prompts() and time.time() < deadline:
+            time.sleep(0.1)
+        got = self.send({"text": "and Y", "thread": tid}, tok)[1]
+        self.assertEqual(got["routed"], "headless")                              # held for wb's next turn
+        b = got["message"]["id"]
+        os.environ["FAKE_SERVICE_TURN"] = "3"                                    # the next turn's
+        with contextlib.chdir(self.app), contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["attach", "--stop", "--print"])
+        stop = [r for r in chat.thread_rows(tid) if r["from"] == "claude"]
+        self.assertEqual([(r["text"], r["re"], r.get("handed")) for r in stop],
+                         [(headless.STOP_REPLY + headless.STOP_NEXT, [a], [b])])
+        self.assertTrue(chat.wait_state(a, "hermes")["done"])                   # A: stopped, its wait over
+        self.assertFalse(chat.wait_state(b, "hermes")["done"])                  # B: never answered by the stop
+        self.assertTrue(chat.dispatched(chat.thread_record(tid)))               # still wb's, live
+        self.assertNotIn(b, chat.open_work()["messages"])
+        rows = self.settled(tid, 2)
+        self.assertEqual([(r["outcome"], r["ids"]) for r in rows], [("stopped", [a]), ("ran", [b])])
+        got = chat.wait_state(b, "hermes")
+        self.assertTrue(got["replies"][-1]["text"].startswith("answered: [message "), got["replies"])
+        self.assertTrue(got["done"])
+
     def test_a_project_with_its_own_opencode_config_or_no_service_runs_standalone(self):
         (Path(self.app) / "opencode.json").write_text("{}")
         self.assertEqual(headless.opencode_host(self.app), ("standalone", "the project has its own opencode.json"))

@@ -501,7 +501,8 @@ A long poll for the driver's replies after the message `after` (a message's or a
   - `done`: a turn has ended since the newest reply returned (one of the session that wrote it:
     its `turn_by`), or, with none, since `after` (for a message to the driver: the turn that took it).
     A reply whose `handed` names `after` (`wb attach --stop`'s: that message now waits for a
-    terminal) is returned but never counted: the wait goes on to the terminal's answer.
+    terminal, or for the driver's next turn) is returned but never counted: the wait goes on to
+    that turn's answer.
   - `waiting_on_user`: the driver is paused on the user: one of its dialogs waits in the
     terminal, and the phone was told of it. The work is waiting on the human, not stuck: keep
     waiting.
@@ -923,7 +924,7 @@ A **message** (`messages`, `replies`, `message`):
   it (the Claude Code session that wrote it, so the user's answer goes back to that session),
   `turn_by?` (on the listening session's reply: whose turn's end makes a wait on it `done`),
   `handed?` (on the reply to a turn stopped for a terminal: what was sent meanwhile, which waits
-  for that terminal; a wait on one of those is not done by it); on a
+  for that terminal or the driver's next turn; a wait on one of those is not done by it); on a
   row an OpenCode session wrote, `driver: {tool: "opencode", model?}` and `opencode_session?`
   (that session's id, for the plugin's check that a turn still owes the user an answer), never
   `session` or `claude_*`. A notice from OpenCode says `OpenCode is waiting for you in the
