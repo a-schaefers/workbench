@@ -685,10 +685,12 @@ class DocsFor20(unittest.TestCase):
         # "orchestrator agent vs subagents throughout" (lifting 2026-11-23's "agents, not subagents")
         readme = (ROOT / "README.md").read_text()
         pitch = readme.split("\n# ", 1)[1].split("\n\n")[1]
-        self.assertIn("An orchestrator agent plans and reviews the work", " ".join(pitch.split()))
-        self.assertIn("OpenCode subagents via API or GPU write the code", pitch)
+        # the owner's own words, 2026-12-04, the GitHub About too: "the lead agent" is the pitch's
+        # name for the orchestrator agent, and the pitch's alone
+        self.assertIn("The lead agent plans, reviews, and makes media", " ".join(pitch.split()))
+        self.assertIn("OpenCode subagents (local GPU or API) write, test, and execute the work", " ".join(pitch.split()))
         self.assertIn("OpenCode and Claude Code", pitch)
-        self.assertLess(len(pitch), 200)                     # it is the About text too
+        self.assertLess(len(pitch), 350)                     # it is the About text too: GitHub's limit
         # the model for the coding agents: connected in OpenCode, or local (facts, not wording:
         # the README's prose passes of 2026-11-27 rewrote the line twice)
         need = " ".join(next(l for l in readme.split("\n- ") if l.startswith("A model for the")).split())
@@ -703,7 +705,7 @@ class DocsFor20(unittest.TestCase):
         prose = re.sub(r"```.*?```", "", readme, flags=re.S)
         prose = " ".join(re.sub(r"\]\([^)]*\)|<[^>]*>", "", prose).split())
         # a product's own name aside: Hermes Agent, which can hand the orchestrator agent work (the owner, 2026-11-28)
-        prose = prose.replace("Hermes Agent", "Hermes")
+        prose = prose.replace("Hermes Agent", "Hermes").replace(" ".join(pitch.split()), "")
         bare = [m.group(0) for m in re.finditer(r"(?<!sub)(?<!orchestrator )\bagents?\b", prose, re.I)]
         self.assertEqual(bare, [])
         self.assertNotIn("orchestrator ", prose.replace("orchestrator agent", ""))

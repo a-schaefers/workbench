@@ -130,10 +130,17 @@ async function run(engine: string, device?: string) {
   // service worker was registered, in Chromium as in WebKit (#1223). And `e2e-lose` (a path): its
   // next POST reaches the server, whose whole answer the page then never hears, once. A route
   // did that for New chat's check (#1796), and in WebKit, the page under its service worker, never
-  // saw the POST: the start was answered, and the check waited on "didn't answer" (2026-12-04)
+  // saw the POST: the start was answered, and the check waited on "didn't answer" (2026-12-04).
+  // And the page's /api/active posts counted, made and still in flight, for the #959 check to start
+  // from none in flight and judge by its own count, never by page.json's time after a sleep
   await page.addInitScript(() => {
     const real = window.fetch
+    window._activePosts = 0; window._activeOpen = 0
     window.fetch = (u, o) => {
+      if (/\/api\/active$/.test(String(u))) {
+        window._activePosts++; window._activeOpen++
+        return real(u, o).finally(() => { window._activeOpen-- })
+      }
       let hold = false, lose = false
       try {
         hold = !!sessionStorage.getItem('e2e-hold') && /\/api\/(state|stream)$/.test(String(u))
@@ -582,19 +589,28 @@ async function run(engine: string, device?: string) {
       Object.defineProperty(document, 'hidden', { value: h, configurable: true })
       document.dispatchEvent(new Event('visibilitychange'))
     }, h)
-    await until(() => at() > 0)                                  // opened: in use
+    // What the page posts, counted from here, and none of its posts in flight before it starts
+    // (the server writes page.json before it answers): page.json's time alone, read 1.5 s apart,
+    // also moved for the last check's post landing during this one, and failed it on Chromium at
+    // random (runs 47267962971 and 47338502469, 2026-12-04: the Chromium-only slow-state reload
+    // refused the page's post, so the 30 s clock was off, and the back to Chat that ended the last
+    // check posted again). A post is made in the event's own listener, fetch called before
+    // post()'s first await, so the count is final once the event's evaluate returns: no sleep
+    const posts = () => page.evaluate(() => window._activePosts)
+    await until(async () => at() > 0 && await page.evaluate(() => window._activeOpen === 0))  // opened: in use
     const sw = join(home, 'state/chat/switch.json')
     const swWas = existsSync(sw) ? readFileSync(sw, 'utf8') : JSON.stringify({ on: true, v: 2 })
     writeFileSync(sw, JSON.stringify({ on: true, v: 2 }))
     try {
       let was = at()
+      const sent = await posts()
       await page.evaluate(() => { document._hasFocus = document.hasFocus; document.hasFocus = () => false })
       await show(true); await show(false)                        // on screen, but the terminal has the focus
       await page.evaluate(() => dispatchEvent(new Event('focus')))
-      await sleep(1500)
-      if (at() !== was) throw new Error('an unfocused page said it was in use')
+      if (await posts() !== sent || at() !== was) throw new Error('an unfocused page said it was in use')
       await page.evaluate(() => { document.hasFocus = document._hasFocus })
       await show(true); await show(false)                        // back on screen, in use
+      if (await posts() !== sent + 1) throw new Error(`back on screen posted ${await posts() - sent} times`)
       await until(() => at() > was)
       // this page is the computer's own (its Host is localhost): in use, never away (#1374); a
       // phone's Host is another, the server's tests' (WebChat)
@@ -604,11 +620,11 @@ async function run(engine: string, device?: string) {
       await show(true)
       await page.evaluate(() => { Object.defineProperty(document, 'hidden', { value: false, configurable: true }) })
       await page.evaluate(() => dispatchEvent(new Event('focus')))   // focused again
+      if (await posts() !== sent + 2) throw new Error(`focused again posted ${await posts() - sent - 1} times`)
       await until(() => at() > was)
       was = at()
       await page.locator('.thread').click({ position: { x: 5, y: 5 } })  // a tap within 30 s of that: no more
-      await sleep(1500)
-      if (at() !== was) throw new Error('reported again within 30 s')
+      if (await posts() !== sent + 2 || at() !== was) throw new Error('reported again within 30 s')
     } finally {
       // as the checks before left it, on by default (#1281): left off, every listener the checks
       // after it write listens to nobody, as the chat off says now (#1537, 2026-11-26)

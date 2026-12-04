@@ -639,6 +639,24 @@ def service_pid() -> int | None:
     return pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
 
 
+def service_gone(pid: int | None) -> bool:
+    """Whether the service that held an ask (its pid when carded) has gone: another one recorded,
+    or none running under that pid (a zombie too). A restart's turn ended on the dead service
+    before the new one recorded itself, so service.json still named the old pid and the ask read
+    as cancelled (E6; #1824's CI, 2026-12-04)."""
+    if service_pid() != pid:
+        return True
+    try:
+        os.kill(pid, 0)  # type: ignore[arg-type]
+    except ProcessLookupError:
+        return True
+    except (OSError, TypeError, ValueError):
+        return False
+    with contextlib.suppress(OSError, IndexError):
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    return False
+
+
 def opencode_host(repo: str) -> tuple[str, str]:
     """Where an OpenCode turn in ``repo`` runs: ("service", "") on the background service, else
     ("standalone", why): chat.json `opencode_host: standalone`, the project's own OpenCode config,
@@ -983,7 +1001,7 @@ class _ServiceAsks:
         for rid, a in list(self.open.items()):
             plugin = getattr(a, "plugin", "")
             if rid not in now:  # answered at a TUI or the plugin's card, or a restart dropped it (E6)
-                how = "gone" if service_pid() != a.pid else "web" if plugin and chat.ask_signed(plugin) else "terminal"
+                how = "gone" if service_gone(a.pid) else "web" if plugin and chat.ask_signed(plugin) else "terminal"
                 permit.close(a.card, how)
                 a.ended(how)
                 del self.open[rid]
@@ -1027,7 +1045,7 @@ class _ServiceAsks:
         restarted under them (E6: a turn that ended before the next look closed a dropped ask as
         cancelled, #1819's CI, 2026-12-04)."""
         for a in self.open.values():
-            how = "gone" if service_pid() != a.pid else "cancelled"
+            how = "gone" if service_gone(a.pid) else "cancelled"
             permit.close(a.card, how)
             a.ended(how)
         self.open.clear()

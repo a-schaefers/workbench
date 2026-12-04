@@ -92,7 +92,14 @@ fi
 # (owner-merge.yml arms it only when nobody has). A pull request that is
 # already mergeable cannot be armed: merge it outright. A refusal to arm is the
 # answer, never a plain merge in its place.
-mine=$(gh pr view "$n" --json isCrossRepository,headRefOid --jq '"\(.isCrossRepository) \(.headRefOid)"')
+# GitHub moves an open pull request's head a few seconds after the push: read
+# it again for up to a minute before refusing (twice on 2026-12-04, #1822 and
+# #1824 were refused at their old head right after the push)
+for _ in $(seq 12); do
+  mine=$(gh pr view "$n" --json isCrossRepository,headRefOid --jq '"\(.isCrossRepository) \(.headRefOid)"')
+  [ "$mine" = "false $head" ] && break
+  sleep 5
+done
 if [ "$mine" != "false $head" ]; then
   echo "ship.sh: #$n is not this repository's pull request at $head ($mine); refusing to merge it" >&2
   exit 1
