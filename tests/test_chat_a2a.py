@@ -1,0 +1,216 @@
+"""A2A, a second door onto the chat API (#1724's addition of 2026-12-04): the Agent Card at
+/.well-known/agent-card.json and the JSON-RPC endpoint POST /api/v1/a2a, each method the route it
+maps to with that route's checks (the token, the Origin check, AGENT_MAY, delegate_may). A2A 1.0's
+PascalCase methods answer in 1.0's shapes and 0.3's slash names in 0.3's. A stock client (a2a-sdk
+1.4.0, in a scratch venv) made the round trip by hand; these tests speak the wire themselves,
+standard library only, against a server on this test's own WB_HOME."""
+import http.client
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
+
+from workbench import chat, models, store  # noqa: E402
+from tests.test_workbench import Base  # noqa: E402
+
+
+class Door(Base):
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")  # not the user's
+        for k in ("CLAUDECODE", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID", "WB_TASK"):
+            os.environ.pop(k, None)
+        chat.chat_dir()
+        servers, _ = chat.make_servers(0)
+        self.srv = servers[0]
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.srv.RequestHandlerClass.hub.close()
+        super().tearDown()
+
+    def http(self, method, path, body=None, tok=None, headers=None) -> tuple[int, dict, str]:
+        """(status, JSON body, raw text) for one request; ``tok`` "" sends no token."""
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        h = {"Host": f"localhost:{self.port}", "Content-Type": "application/json", **(headers or {})}
+        if tok != "":
+            h["Authorization"] = f"Bearer {tok or chat.token()}"
+        c.request(method, path, json.dumps(body) if body is not None else None, h)
+        r = c.getresponse()
+        raw = r.read().decode()
+        c.close()
+        try:
+            got = json.loads(raw or "{}")
+        except ValueError:
+            got = {}
+        return r.status, got, raw
+
+    def rpc(self, method, params, tok=None, rid=1, headers=None) -> dict:
+        code, got, _ = self.http("POST", "/api/v1/a2a", {"jsonrpc": "2.0", "id": rid, "method": method,
+                                                          "params": params}, tok, headers)
+        self.assertEqual(code, 200, got)
+        self.assertEqual((got["jsonrpc"], got["id"]), ("2.0", rid))
+        return got
+
+    def msg(self, text, mid="m-1", **kw) -> dict:
+        return {"message": {"messageId": mid, "role": "ROLE_USER", "parts": [{"text": text}], **kw}}
+
+    def listening(self):
+        me = os.getpid()
+        store.write_json(chat.chat_dir() / "listener.json",
+                         {"session": "s1", "cwd": "/tmp", "pid": me, "start": models._started(me)})
+
+    def reply(self, rid, text, to, end=True):
+        """The driver: takes request ``rid``, replies to ``to``, and (``end``) ends its turn."""
+        chat.ack(rid, "s1")
+        chat.send(text, "claude", None, re=[rid], to=to)
+        if end:
+            chat.turn_ended([rid])
+
+
+class Card(Door):
+    def test_the_agent_card_needs_no_token_and_names_the_endpoint_bearer_auth_and_both_versions(self):
+        code, card, raw = self.http("GET", "/.well-known/agent-card.json", tok="")
+        self.assertEqual(code, 200)
+        end = f"http://localhost:{self.port}/api/v1/a2a"
+        self.assertEqual([(i["url"], i["protocolBinding"], i["protocolVersion"]) for i in card["supportedInterfaces"]],
+                         [(end, "JSONRPC", "1.0"), (end, "JSONRPC", "0.3")])
+        self.assertEqual((card["url"], card["preferredTransport"]), (end, "JSONRPC"))      # 0.3's fields beside
+        for k in ("name", "description", "version", "capabilities", "defaultInputModes", "defaultOutputModes", "skills"):
+            self.assertTrue(card[k], k)                                                       # 1.0's required fields
+        self.assertEqual(card["securitySchemes"]["bearer"]["httpAuthSecurityScheme"], {"scheme": "Bearer"})
+        self.assertEqual((card["securitySchemes"]["bearer"]["type"], card["security"]), ("http", [{"bearer": []}]))
+        self.assertTrue(card["capabilities"]["streaming"])
+        self.assertNotIn(chat.token(), raw)                                                  # nothing of the user's
+        code, _, _ = self.http("GET", "/.well-known/agent-card.json", tok="", headers={"Host": "evil.example:80"})
+        self.assertEqual(code, 403)                                                          # the Host check holds
+        _, d, _ = self.http("GET", "/api/connect")
+        self.assertEqual(d["a2a"], {"card": f"http://localhost:{self.port}/.well-known/agent-card.json",
+                                    "endpoint": end, "versions": ["1.0", "0.3"]})
+
+
+class Methods(Door):
+    def test_send_message_is_a_send_that_lands_once_per_message_id_and_get_task_follows_it_to_its_reply(self):
+        tok = chat.agent_add("hermes")
+        self.listening()
+        sent = self.rpc("SendMessage", self.msg("In /tmp/app: add --json", "mid-1"), tok)["result"]["task"]
+        rid = sent["id"]
+        self.assertEqual((sent["status"]["state"], sent["contextId"]), ("TASK_STATE_SUBMITTED", "workbench"))
+        self.assertEqual(sent["history"][0]["messageId"], "mid-1")                       # the sender's own id
+        row = next(m for m in chat.thread() if m["id"] == rid)
+        self.assertEqual((row["from"], row["role"], row["text"]), ("hermes", "agent", "In /tmp/app: add --json"))
+        again = self.rpc("SendMessage", self.msg("In /tmp/app: add --json", "mid-1"), tok)["result"]["task"]
+        self.assertEqual(again["id"], rid)                                               # a retry lands once
+        self.assertEqual(sum(1 for m in chat.thread() if m.get("from") == "hermes"), 1)
+        self.reply(rid, "On it", ["hermes"], end=False)
+        got = self.rpc("GetTask", {"id": rid}, tok)["result"]
+        self.assertEqual((got["status"]["state"], got["status"]["message"]["parts"][0]["text"]), ("TASK_STATE_WORKING", "On it"))
+        chat.send("Done: on branch json", "claude", None, re=[rid], to=["hermes"])
+        chat.turn_ended([rid])
+        got = self.rpc("GetTask", {"id": rid, "historyLength": 2}, tok)["result"]
+        self.assertEqual(got["status"]["state"], "TASK_STATE_COMPLETED")
+        self.assertEqual([m["role"] for m in got["history"]], ["ROLE_AGENT", "ROLE_AGENT"])
+        self.assertEqual(got["artifacts"][0]["parts"][0]["text"], "On it\n\nDone: on branch json")
+        self.assertEqual(got["metadata"]["workbench"]["status"], "done")
+
+    def test_an_agents_token_cancels_nothing_and_a_delegate_withdraws_a_request_nobody_has_taken(self):
+        agent, wbu = chat.agent_add("hermes"), chat.agent_add("helper", as_user=True)
+        rid = self.rpc("SendMessage", self.msg("x", "a-1"), agent)["result"]["task"]["id"]
+        err = self.rpc("CancelTask", {"id": rid}, agent)["error"]
+        self.assertEqual(err["code"], -32002)                                            # TaskNotCancelable
+        self.assertIn("only the user takes a request back", err["message"])              # by its route, before any withdraw
+        mine = self.rpc("SendMessage", self.msg("take this back", "u-1"), wbu)["result"]["task"]
+        self.assertEqual(next(m for m in chat.thread() if m["id"] == mine["id"])["via"], "helper")
+        gone = self.rpc("CancelTask", {"id": mine["id"]}, wbu)["result"]
+        self.assertEqual(gone["status"]["state"], "TASK_STATE_CANCELED")
+        self.assertEqual(self.rpc("CancelTask", {"id": mine["id"]}, wbu)["error"]["code"], -32002)
+
+    def test_a_task_outside_the_tokens_view_is_not_found(self):
+        a, b = chat.agent_add("hermes"), chat.agent_add("other")
+        rid = self.rpc("SendMessage", self.msg("mine", "a-1"), a)["result"]["task"]["id"]
+        self.assertEqual(self.rpc("GetTask", {"id": rid}, b)["error"]["code"], -32001)   # TaskNotFound
+        self.assertEqual(self.rpc("GetTask", {"id": "nope"}, a)["error"]["code"], -32001)
+
+    def test_only_text_one_request_and_the_versions_it_speaks_are_taken(self):
+        tok = chat.agent_add("hermes")
+        bad = self.msg("x")
+        bad["message"]["parts"].append({"url": "https://example.org/f", "mediaType": "text/plain"})
+        self.assertEqual(self.rpc("SendMessage", bad, tok)["error"]["code"], -32005)     # ContentTypeNotSupported
+        self.assertEqual(self.rpc("SendMessage", {"message": {"parts": []}}, tok)["error"]["code"], -32602)
+        self.assertEqual(self.rpc("ListTasks", {}, tok)["error"]["code"], -32004)        # UnsupportedOperation
+        self.assertEqual(self.rpc("nope", {}, tok)["error"]["code"], -32601)
+        got = self.rpc("GetTask", {"id": "x"}, tok, headers={"A2A-Version": "0.5"})["error"]
+        self.assertEqual((got["code"], got["data"]["supportedVersions"]), (-32009, ["1.0", "0.3"]))
+        code, got, _ = self.http("POST", "/api/v1/a2a", [{"jsonrpc": "2.0", "id": 1, "method": "GetTask"}], tok)
+        self.assertEqual((code, got["error"]["code"]), (200, -32600))                    # no batch
+
+    def test_the_0_3_names_answer_in_0_3_shapes(self):
+        tok = chat.agent_add("hermes")
+        self.listening()
+        msg = {"message": {"kind": "message", "messageId": "m-03", "role": "user",
+                           "parts": [{"kind": "text", "text": "status?"}]}}
+        task = self.rpc("message/send", msg, tok)["result"]
+        self.assertEqual((task["kind"], task["status"]["state"]), ("task", "submitted"))
+        self.assertEqual((task["history"][0]["kind"], task["history"][0]["role"]), ("message", "user"))
+        self.reply(task["id"], "all green", ["hermes"])
+        got = self.rpc("tasks/get", {"id": task["id"]}, tok)["result"]
+        self.assertEqual((got["status"]["state"], got["status"]["message"]["role"]), ("completed", "agent"))
+        self.assertEqual(got["status"]["message"]["parts"], [{"kind": "text", "text": "all green"}])
+
+    def test_the_stream_sends_the_task_each_reply_once_and_its_end(self):
+        tok = chat.agent_add("hermes")
+        self.listening()
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request("POST", "/api/v1/a2a", json.dumps({"jsonrpc": "2.0", "id": 7, "method": "SendStreamingMessage",
+                                                     "params": self.msg("go", "s-1")}),
+                  {"Host": f"localhost:{self.port}", "Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
+        r = c.getresponse()
+        self.assertEqual((r.status, r.getheader("Content-Type")), (200, "text/event-stream"))
+        events = []
+
+        def read():
+            for line in r:
+                if line.startswith(b"data: "):
+                    events.append(json.loads(line[6:])["result"])
+        t = threading.Thread(target=read, daemon=True)
+        t.start()
+        for _ in range(100):
+            if events:
+                break
+            time.sleep(0.05)
+        rid = events[0]["task"]["id"]
+        self.reply(rid, "On it", ["hermes"], end=False)
+        time.sleep(0.5)
+        chat.send("Done", "claude", None, re=[rid], to=["hermes"])
+        chat.turn_ended([rid])
+        t.join(20)
+        c.close()
+        said = [(e["statusUpdate"]["status"]["state"], e["statusUpdate"]["status"]["message"]["parts"][0]["text"])
+                for e in events[1:]]
+        self.assertEqual(said, [("TASK_STATE_WORKING", "On it"), ("TASK_STATE_COMPLETED", "Done")])
+
+
+class Checks(Door):
+    def test_a2a_takes_the_apis_checks_a_foreign_origin_no_token_a_revoked_one_and_a_foreign_host(self):
+        tok = chat.agent_add("hermes")
+        body = {"jsonrpc": "2.0", "id": 1, "method": "GetTask", "params": {"id": "x"}}
+        self.assertEqual(self.http("POST", "/api/v1/a2a", body, "")[0], 401)
+        code, got, _ = self.http("POST", "/api/v1/a2a", body, tok, {"Origin": "http://evil.example"})
+        self.assertEqual((code, got["code"]), (403, "foreign_origin"))
+        self.assertEqual(self.http("POST", "/api/v1/a2a", body, tok, {"Host": "evil.example"})[0], 403)
+        self.assertTrue(chat.agent_may("POST", "/api/a2a") and chat.delegate_may("POST", "/api/a2a"))
+        chat.agent_revoke("hermes")
+        self.assertEqual(self.http("POST", "/api/v1/a2a", body, tok)[1]["code"], "token_revoked")
+
+
+if __name__ == "__main__":
+    unittest.main()

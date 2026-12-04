@@ -26,8 +26,14 @@ the workbench repository, and `docs/chat-api.yaml` beside it is the same as Open
 - **A token that speaks as the user** (`wbu-…`, made only by the user: `wb chat token add <name>
   --as-user`, or the Connect page). With it you act for the user, not as a teammate: your messages
   are the user's (the driver reads them as the user's own, marked with your name), you see the
-  user's whole chat and Settings, and the MCP server adds `workbench_settings`. Use it only as the
-  user asked you to. It still can't make or revoke tokens, and it lifts none of the user's own
+  user's whole chat and Settings, and your yes is theirs. You can answer the prompts the driver
+  waits on in its terminal (a permission: allow once or reject; a question: its options), when the
+  user has turned on *Answer prompts here* in the web app's Settings; change a setting as their
+  click would; start a new conversation in a project (the web app's New chat, when it is on); and
+  take back a request no conversation has read yet. The MCP server adds `workbench_settings`,
+  `answer` and `ask_workbench`'s `new` for it (over HTTP: `POST /api/v1/ask`, `/api/v1/settings`,
+  `/api/v1/thread/new`, `/api/v1/withdraw`). Each answer is recorded with your name. Use it only as
+  the user asked you to. It still can't make or revoke tokens, and it lifts none of the user's own
   limits (a repo kept off API models, the day cap, a paid limit). Inside the very session that drives
   Workbench (its shell, or an MCP server in its own config) the client refuses it and sends nothing:
   the driver would answer its own asks; use an agent's token there. The rest of this skill describes
@@ -93,24 +99,25 @@ Do small, local edits yourself: a round trip costs more than they do.
 5. **Follow up** with a new message: a new `ask_workbench.py "<request>"`.
 
 **Over MCP instead.** If you take tools from an MCP client, the user can add
-`scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives an agent's token four tools (a token that speaks as the user, a fifth, `workbench_settings`):
+`scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives an agent's token three tools (a token that speaks as the user, five: `workbench_settings` and `answer` too):
 - `ask_workbench(text, repo?, thread?)`: sends one request and returns its id at once, and with
   `repo` (the project's absolute path) or `thread`, the conversation it went to (`thread`,
   `routed`, `resume`).
-- `get_reply(id)`: the driver's replies, which driver answered, and whether it is done, still
+- `get_reply(id)` (or `get_reply(thread)`: below): the driver's replies, which driver answered, and whether it is done, still
   working, waiting on the user's yes, replied (its reply came with nobody listening: that is
   the answer), queued (not read yet, nobody listening) or expired; `listening` says whether a
   driver listens now. A request already read stays still working with nobody listening until
   its reply comes. It holds up to `wait` seconds (20 by
   default).
 - `list_requests()`: your recent requests.
-- `thread_state(thread)`: where a conversation Workbench runs for you stands (`running`,
-  `waiting`, `interrupted`, `terminal`: the user took it over, or `done`), its tasks, and `say`.
+- `get_reply(thread)`: where a conversation Workbench runs for you stands (`running`,
+  `waiting`, `interrupted`, `terminal`: the user took it over, or `done`), its tasks, and `say`
+  (its name before, `thread_state`, still works).
 
 **Relay `say` as written.** A request that opened a conversation Workbench runs for you (or went
 on in one) answers with `state`, `attach` (the command that opens it at the user's computer, `cd
 <project> && wb attach`) and `say`: one sentence for the user, which names that command. Pass it
-on word for word; `ask_workbench.py --state <thread>` and `thread_state` give it again later.
+on word for word; `ask_workbench.py --state <thread>` and `get_reply(thread)` give it again later.
 
 Pass the same `key` again only to retry a send you aren't sure landed: it lands once, and the
 answer says it was not sent again. It works only with a chat on this machine (`localhost`,
@@ -126,6 +133,11 @@ For a client that reads an `mcpServers` map (Cursor, Gemini CLI):
 ```json
 "mcpServers": {"ask-workbench": {"command": "python3", "args": ["/path/to/scripts/mcp_server.py"], "env": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/<your name>"}}}
 ```
+
+**Over A2A.** An A2A client needs no script: Workbench's Agent Card is
+`<WORKBENCH_URL>/.well-known/agent-card.json` (no token), and its endpoint takes `SendMessage`,
+`SendStreamingMessage`, `GetTask` and `CancelTask` with your token as the bearer. A task is one
+request; send answers at once, so follow it with `GetTask` or the stream (the reference's *A2A*).
 
 Without the script, with curl: `POST /api/v1/send` `{"text": "…", "repo": "/abs/path"}` with an `Idempotency-Key:
 <a fresh UUID>` header (send again with the same key after a cut: never twice) returns the
@@ -162,7 +174,7 @@ Your token reads only your own conversation: your messages and the driver's repl
 the files you uploaded or that came with those replies. The user's own messages and the user's
 settings are not yours to read (404 or 403). `about` on a message is the user's alone (400).
 You never answer for the user: a prompt, a form, a consent or a Settings change is 403
-`agent_forbidden`, whatever your token. Ask the user instead.
+`agent_forbidden` to an agent's token. Ask the user instead.
 
 ## Etiquette
 - One request per message. Name the repository's path (as `--repo`, and in your words) and the goal.

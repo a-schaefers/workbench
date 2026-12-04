@@ -35109,10 +35109,10 @@ class ChatDelegates(Base):
         self.assertEqual([t["name"] for t in d["tools"]], [t["name"] for t in mcp.TOOLS])
         self.assertLessEqual(len(mcp.TOOLS), mcp.MAX_TOOLS)
         for t in mcp.TOOLS:                                  # each tool's routes served, and its tier may call them
-            tier = mcp.TIER.get(t["name"], "agent")
-            for m, r in mcp.TOOL_ROUTES[t["name"]]:
+            for m, r, *only in mcp.TOOL_ROUTES[t["name"]]:  # a route marked "user": a user-tier token's call alone
+                tier = "user" if only == ["user"] else mcp.TIER.get(t["name"], "agent")
                 self.assertIn((m, r), served, t["name"])
-                self.assertTrue(self.chat.agent_may(m, r) if tier == "agent" else not self.chat.owner_only(m, r),
+                self.assertTrue(self.chat.agent_may(m, r) if tier == "agent" else self.chat.delegate_may(m, r),
                                 (t["name"], m, r))
         self.assertEqual(d["url"], f"http://localhost:{self.port}")
 
@@ -35133,6 +35133,11 @@ class ChatDelegates(Base):
             first, second = r.stdout.split("}{", 1) if "}{" in r.stdout else (r.stdout, "")
             self.assertEqual(json.loads(first + "}")["caller"], {"tier": "user", "name": "hermes"})
             self.assertEqual(json.loads("{" + second)["message"]["via"], "hermes")
+            for k in ("a2a_card", "a2a_send"):                     # the A2A door's two lines (#1724)
+                r = subprocess.run(["sh", "-c", blocks[k]], env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, (k, r.stderr))
+                got = json.loads(r.stdout)
+                self.assertTrue(got["supportedInterfaces"] if k == "a2a_card" else got["result"]["task"]["id"], (k, got))
         r = subprocess.run([sys.executable, "-I", "-c", blocks["python"]], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("'tier': 'user'", r.stdout)
@@ -35229,9 +35234,10 @@ class AgentMcp(Base):
         self.assertIn("tools", init["capabilities"])
         rpc("notifications/initialized", notify=True)                    # no reply to a notification
         tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(set(tools), {"ask_workbench", "get_reply", "list_requests", "thread_state"})  # #1748
+        self.assertEqual(set(tools), {"ask_workbench", "get_reply", "list_requests"})  # thread_state: get_reply's (#1724)
         self.assertEqual(tools["ask_workbench"]["inputSchema"]["required"], ["text"])
-        self.assertEqual(tools["get_reply"]["inputSchema"]["required"], ["id"])
+        self.assertLessEqual({"id", "thread"}, set(tools["get_reply"]["inputSchema"]["properties"]))
+        self.assertNotIn("new", tools["ask_workbench"]["inputSchema"]["properties"])  # a user-tier token's alone
         self.assertEqual(rpc("ping")["result"], {})
         self.assertTrue(rpc.lines.empty())                               # the notification had none
         self.assertEqual(rpc("tools/call", {"name": "nope"})["error"]["code"], -32602)
@@ -35243,13 +35249,13 @@ class AgentMcp(Base):
         def names(rpc):
             return {t["name"] for t in rpc("tools/list")["result"]["tools"]}
         agent = self._server()
-        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests", "thread_state"})
+        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests"})
         self.assertEqual(agent("tools/call", {"name": "workbench_settings"})["error"]["code"], -32602)
+        self.assertEqual(agent("tools/call", {"name": "answer"})["error"]["code"], -32602)
         f = Path(self.tmp.name) / "hermes.token"
         f.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
         user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
-        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "thread_state",
-                                       "workbench_settings"})
+        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "workbench_settings", "answer"})
         got = user.tool("workbench_settings")
         self.assertFalse(got["isError"], got)
         self.assertIn("cap", {r["key"] for r in got["structuredContent"]["rows"]})
@@ -35259,6 +35265,43 @@ class AgentMcp(Base):
         mine = user.tool("list_requests")["structuredContent"]["requests"]
         self.assertEqual([r["id"] for r in mine], [sent["structuredContent"]["id"]])  # its own, by `via`
         self.assertEqual(self.chat.thread()[-1]["via"], "hermes")
+
+    def test_a_user_tier_token_answers_a_card_and_starts_a_new_chat_over_mcp_and_an_agents_does_neither(self):
+        # #1724: answer (the #1708/#1712 cards) and ask_workbench's `new` (#1713's New chat) for a
+        # token that speaks as the user; the chat records the answer by the token's name
+        self.chat.set_answers(True)
+        f = Path(self.tmp.name) / "hermes.token"
+        f.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
+        user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
+        self.assertEqual(user.tool("answer")["content"][0]["text"], "No prompt waits on the user.")
+        with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_root"}), contextlib.redirect_stderr(io.StringIO()):
+            cid = run_wb("chat", "ask", "--ask=permission", "--tool=shell", "--text=rm -rf build",
+                         "--pid", str(os.getpid())).strip()
+        listed = user.tool("answer")
+        self.assertEqual([c["id"] for c in listed["structuredContent"]["cards"]], [cid])
+        self.assertIn("rm -rf build", listed["content"][0]["text"])
+        self.assertTrue(user.tool("answer", id=cid, reply="always")["isError"])          # the terminal's alone
+        got = user.tool("answer", id=cid, reply="once")
+        self.assertFalse(got["isError"], got)
+        self.assertEqual(self.chat.asks_view()[0]["answer"]["via"], "hermes")
+        self.assertTrue(user.tool("answer", id=cid, reply="reject")["isError"])          # the first answer wins
+        made = {}
+
+        def new_chat(body, via=None):
+            made.update(body, via=via)
+            return 200, {"message": {"id": "m-new"}, "thread": "claude:s-new", "routed": "headless",
+                         "resume": "cd /p && claude --resume s-new"}
+        opts = {"on": True, "projects": [{"repo": "/p", "name": "p"}],
+                "drivers": [{"driver": "claude", "ok": True}], "driver": "claude"}
+        with mock.patch.object(self.chat, "new_chat", new_chat), mock.patch.object(self.chat, "new_chat_options", lambda: opts):
+            got = user.tool("ask_workbench", text="start the parser", repo="/p", new=True)
+            self.assertFalse(got["isError"], got)
+            self.assertEqual((made["repo"], made["driver"], made["text"], made["via"]), ("/p", "claude", "start the parser", "hermes"))
+            self.assertIn("to conversation claude:s-new (headless)", got["content"][0]["text"])
+            agent = self._server()
+            refused = agent.tool("ask_workbench", text="start one", repo="/p", new=True)
+            self.assertTrue(refused["isError"])
+            self.assertIn("speaks as the user", refused["content"][0]["text"])
 
     def _outside(self) -> int:
         """A live process that is no ancestor of the MCP server: a driver it runs outside."""

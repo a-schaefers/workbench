@@ -8,11 +8,15 @@ API and config as ask_workbench.py, for an agent that speaks MCP (#1138, #1366).
 Tools: ask_workbench(text, repo?, thread?) sends one request and returns its id at once (and
 the conversation it went to); get_reply(id) returns
 the driver's replies to it, which driver answered, and where it stands (done, still working,
-waiting on the user's yes, replied with no driver listening, queued, expired); list_requests()
-lists this agent's requests. With a token that speaks as the user (`wb chat token add <name>
---as-user`, `wbu-`), workbench_settings too: read the Settings, or change one as the user's click
-would. The tools listed follow the token's tier (TIER), at most five (each costs every client
-context); TOOL_ROUTES names the chat routes each calls (a test holds them to chat.py's).
+waiting on the user's yes, replied with no driver listening, queued, expired), and get_reply(thread)
+where a conversation Workbench runs for this token stands (`thread_state`, its name before, still
+answers); list_requests() lists this agent's requests. With a token that speaks as the user (`wb
+chat token add <name> --as-user`, `wbu-`): ask_workbench(new: true, repo, driver?) starts a new
+conversation in a project (the web app's New chat, #1713), workbench_settings reads the Settings or
+changes one as the user's click would, and answer() lists the prompts waiting on the user's yes
+and answer(id, reply | answers) answers one as the user (#1708, #1712). The tools listed follow
+the token's tier (TIER, USER_SCHEMA), at most five (each costs every client context);
+TOOL_ROUTES names the chat routes each calls (a test holds them to chat.py's).
 
 Environment, as ask_workbench.py: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090)
 and WORKBENCH_TOKEN (this agent's token, from `wb chat token add <name>`), or WORKBENCH_TOKEN_FILE
@@ -99,24 +103,18 @@ TOOLS = [
          "says whether a driver listens now (a request it took can still be answered without "
          "one). Holds up to `wait` seconds for news. A done request can get a later report when "
          "the driver handed the work to its own agents: its reply says so, and get_reply then "
-         "shows it."),
+         "shows it. With `thread` instead of `id`: where a conversation Workbench runs for you "
+         "stands (running, waiting, interrupted, terminal: the user took it over, or done), its "
+         "tasks, and `say`, one sentence for the user: relay it as written."),
      "inputSchema": {"type": "object", "properties": {
          "id": {"type": "string", "description": "the request's id"},
+         "thread": {"type": "string", "description": "instead of id: a conversation's id, from ask_workbench's answer"},
          "wait": {"type": "number", "description": (
              f"seconds to hold for a reply or the turn's end, 0 to {WAIT_MOST} (default "
-             f"{WAIT_DEFAULT}); more only if your client lets a tool call run that long")}},
-         "required": ["id"]}},
+             f"{WAIT_DEFAULT}); more only if your client lets a tool call run that long")}}}},
     {"name": "list_requests",
      "description": "This agent's recent requests to the driver: id, how far each got, its replies.",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "thread_state",
-     "description": (
-         "Where a conversation Workbench runs for you stands (its id from ask_workbench's "
-         "answer): running, waiting, interrupted, terminal (the user took it over) or done, its "
-         "tasks, and `say`: one sentence for the user, with how to open it at their computer. "
-         "Relay `say` as written."),
-     "inputSchema": {"type": "object", "properties": {
-         "thread": {"type": "string", "description": "the conversation's id"}}, "required": ["thread"]}},
     {"name": "workbench_settings",
      "description": (
          "Read Workbench's settings (no arguments), or change one (key and value) as the user's "
@@ -125,21 +123,45 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "key": {"type": "string", "description": "a setting's key, as the list shows it"},
          "value": {"type": ["string", "number", "null"], "description": "its new value: one of its choices"}}}},
+    {"name": "answer",
+     "description": (
+         "The prompts waiting on the user's yes in the driver's terminal (a permission, a question; "
+         "no arguments), or answer one (its id, with reply or answers) as the user would in the web "
+         "app: your token speaks as the user. Answer only as the user asked you to; the first "
+         "answer wins, the terminal's included."),
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "string", "description": "the prompt's id, as the list shows it"},
+         "reply": {"type": "string", "enum": ["once", "reject"], "description": (
+             "a permission: once (allow it this once) or reject; a question: reject dismisses it")},
+         "answers": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}, "description": (
+             "a question's answers: one list per question, of option labels or typed text")}}}},
 ]
 # Which tokens see each tool (#1724): "agent", any token; "user", only one that speaks as the user
-# (a delegate's `wbu-`, or the user's own). At most MAX_TOOLS in all.
-TIER = {"workbench_settings": "user"}
+# (a delegate's `wbu-`, or the user's own). At most MAX_TOOLS in all: get_reply took thread_state
+# in (#1748's), and ask_workbench a user-tier token's `new` (#1713's New chat), so the user tier's
+# five cover what it may do and an agent's three what it may.
+TIER = {"workbench_settings": "user", "answer": "user"}
 MAX_TOOLS = 5
-# The chat routes each tool calls: a test checks each is one chat.py serves and that its tier may
-TOOL_ROUTES = {"ask_workbench": (("GET", "/api/health"), ("POST", "/api/send")),
-               "get_reply": (("GET", "/api/wait"), ("GET", "/api/state")),
+# What a user-tier token's copy of a tool adds to its schema and description (tools())
+USER_SCHEMA = {"ask_workbench": ({
+    "new": {"type": "boolean", "description": (
+        "true: start a new conversation in `repo` (a project Workbench knows) with this request as "
+        "its first message, run headless, as the web app's New chat")},
+    "driver": {"type": "string", "enum": ["claude", "opencode"], "description": (
+        "with new: which driver runs it (default: the one New chat picks first)")}},
+    " With new: true and repo, it starts a new conversation there instead, as the user's New chat.")}
+# The chat routes each tool calls: a test checks each is one chat.py serves and that its tier may;
+# a third item "user" marks one called only for a user-tier token (ask_workbench's `new`)
+TOOL_ROUTES = {"ask_workbench": (("GET", "/api/health"), ("POST", "/api/send"),
+                                 ("GET", "/api/thread/new", "user"), ("POST", "/api/thread/new", "user")),
+               "get_reply": (("GET", "/api/wait"), ("GET", "/api/state"), ("GET", "/api/thread/state")),
                "list_requests": (("GET", "/api/health"), ("GET", "/api/state")),
-               "thread_state": (("GET", "/api/thread/state"),),
-               "workbench_settings": (("GET", "/api/settings"), ("POST", "/api/settings"))}
+               "workbench_settings": (("GET", "/api/settings"), ("POST", "/api/settings")),
+               "answer": (("GET", "/api/state"), ("POST", "/api/ask"))}
 SETTING_CHOICES = 12  # a setting's choices listed, then "…"
-# the tool's name before 2.2 (#1366): a client that kept it still reaches it, though only the new
-# name is listed
-ALIASES = {"ask_claude": "ask_workbench"}
+# a tool's name before (#1366's ask_claude, before 2.2; #1748's thread_state, folded into
+# get_reply): a client that kept it still reaches it, though only the new name is listed
+ALIASES = {"ask_claude": "ask_workbench", "thread_state": "get_reply"}
 
 
 class Refusal(Exception):
@@ -196,9 +218,20 @@ def tier() -> str:
 
 
 def tools() -> list[dict]:
-    """The tools this token's tier sees (TIER): an agent's never lists a user-tier one."""
+    """The tools this token's tier sees (TIER): an agent's never lists a user-tier one, nor what a
+    user-tier copy adds (USER_SCHEMA)."""
     mine = tier()
-    return [t for t in TOOLS if TIER.get(t["name"], "agent") == "agent" or mine == "user"]
+    out = []
+    for t in TOOLS:
+        if TIER.get(t["name"], "agent") == "user" and mine != "user":
+            continue
+        if mine == "user" and t["name"] in USER_SCHEMA:
+            extra, said = USER_SCHEMA[t["name"]]
+            schema = t["inputSchema"]
+            t = {**t, "description": t["description"] + said,
+                 "inputSchema": {**schema, "properties": {**schema["properties"], **extra}}}
+        out.append(t)
+    return out
 
 
 def call(method: str, path: str, body=None, headers=None, timeout: float = 30, answered=None):
@@ -272,6 +305,39 @@ def ask(text: str, key: str = "", repo: str = "", thread: str = "") -> dict:
         if n + 1 < SEND_TRIES:
             time.sleep(1 + n)
     raise Refusal(f"the chat didn't answer ({why}): try again with key {key}, so it is sent once")
+
+
+def new_chat(text: str, repo: str, driver: str = "", key: str = "") -> dict:
+    """ask_workbench's `new` (#1713's New chat, a user-tier token's alone): a headless conversation
+    started in project ``repo`` on ``driver`` (else the one New chat picks first), ``text`` its
+    first message; the same answer as ask(). ``key`` is its cid: a retry opens no second one."""
+    if tier() != "user":
+        raise Refusal("new is for a token that speaks as the user: an agent's request goes to a "
+                      "conversation with repo or thread")
+    if not text.strip():
+        raise Refusal("text is the request: 1 to 8000 characters")
+    if not repo or not os.path.isabs(os.path.expanduser(repo)):
+        raise Refusal("new needs repo: the project's absolute path")
+    if key and not KEY.fullmatch(key):
+        raise Refusal("key is 1 to 64 of A-Z a-z 0-9 . _ : -")
+    code, opts = call("GET", "/thread/new")
+    if code != 200:
+        raise Refusal(f"the chat answered {_error(opts, code)}")
+    if not opts.get("on"):
+        raise Refusal("New chat is off: the user turns it on in the web app's Settings, under Web app. Nothing was sent")
+    ok = {d.get("driver"): d for d in opts.get("drivers") or [] if isinstance(d, dict)}
+    driver = driver or opts.get("driver") or ""
+    if not ok.get(driver, {}).get("ok"):
+        why = (ok.get(driver) or {}).get("why") or "not installed here"
+        raise Refusal(f"{driver or 'no driver'} can't run a new conversation here ({why}). Nothing was sent")
+    key = key or str(uuid.uuid4())
+    code, got = call("POST", "/thread/new", {"repo": repo, "driver": driver, "text": text, "cid": key})
+    if code != 200:
+        raise Refusal(f"not started: {_error(got, code)}")
+    msg = got.get("message") or {}
+    return {"id": msg.get("id"), "key": key, "listening": False, "driver": client.who({"tool": driver}),
+            "replayed": False, "thread": got.get("thread"), "routed": got.get("routed") or "headless",
+            "resume": got.get("resume"), "new": True}
 
 
 def _wait(after: str, hold: float, until: str = "done") -> dict:
@@ -483,11 +549,54 @@ def settings(key, value) -> dict:
     return {"ok": bool(got.get("ok")), "said": got.get("page") or got.get("said") or got.get("error") or ""}
 
 
+def cards() -> dict:
+    """answer with no id: the prompts waiting on the user's yes, from the state's `asks` (only
+    while the web's answers are on): {cards: [{id, ask, tool, text, title, where, questions?}]}."""
+    code, got = call("GET", "/state")
+    if code != 200:
+        raise Refusal(f"the chat answered {_error(got, code)}")
+    if not isinstance(got.get("asks"), list):
+        raise Refusal("answering prompts from the web is off: the user turns it on in the web app's "
+                      "Settings, under Web app (wb chat answers on)")
+    out = []
+    for c in got["asks"]:
+        if not isinstance(c, dict) or c.get("state") != "open":
+            continue
+        qs = [{"question": q.get("question", ""), "multiple": bool(q.get("multiple")), "custom": bool(q.get("custom")),
+               "options": [o.get("label") for o in q.get("options") or [] if isinstance(o, dict)]}
+              for q in c.get("questions") or [] if isinstance(q, dict)]
+        out.append({k: c.get(k) for k in ("id", "ask", "tool", "text", "title", "where")}
+                   | ({"questions": qs} if qs else {}))
+    return {"cards": out}
+
+
+def answer(cid: str, reply, answers) -> dict:
+    """answer with an id: POST /ask as the user's answer (`reply` once|reject, or a question's
+    `answers`): {ok, id, state}. The chat records it as this token's (`via`)."""
+    if (reply is None) == (answers is None):
+        raise Refusal("answer takes reply (once or reject) or, for a question, answers; not both")
+    if reply is not None and reply not in ("once", "reject"):
+        raise Refusal("reply is once or reject (always stays the terminal's)")
+    if answers is not None and not (isinstance(answers, list) and all(
+            isinstance(a, list) and all(isinstance(x, str) for x in a) for a in answers)):
+        raise Refusal("answers is one list per question, of option labels or typed text")
+    code, got = call("POST", "/ask", {"id": cid, **({"reply": reply} if reply is not None else {"answers": answers})})
+    if code != 200:
+        raise Refusal(f"not answered: {_error(got, code)}")
+    return {"ok": True, "id": cid, "state": got.get("state", "answering")}
+
+
 def run_tool(name: str, args: dict) -> tuple[str, dict]:
     """(text, structured result) of one tool call; Refusal for one that can't go ahead."""
     if name == "ask_workbench":
-        got = ask(str(args.get("text", "")), str(args.get("key") or ""), str(args.get("repo") or ""),
-                  str(args.get("thread") or ""))
+        if args.get("new") is True:  # a user-tier token's New chat (#1713)
+            if args.get("thread"):
+                raise Refusal("new starts a conversation: name repo, not thread")
+            got = new_chat(str(args.get("text", "")), str(args.get("repo") or ""), str(args.get("driver") or ""),
+                           str(args.get("key") or ""))
+        else:
+            got = ask(str(args.get("text", "")), str(args.get("key") or ""), str(args.get("repo") or ""),
+                      str(args.get("thread") or ""))
         where = f"{got['driver'] or 'the driver'} is listening" if got["listening"] else "it waits in the queue"
         if got["thread"]:  # #1709: the conversation the chat routed it to
             where = (f"to conversation {got['thread']}" + (" (headless)" if got["routed"] == "headless" else "")
@@ -497,6 +606,16 @@ def run_tool(name: str, args: dict) -> tuple[str, dict]:
             where = f"once: key {got['key']} had sent it already, and it was not sent again"
         return (f"request {got['id']}: sent ({where}). Call get_reply with id {got['id']} for "
                 "the driver's answer: it can take minutes.", got)
+    if name == "get_reply" and args.get("thread") and not args.get("id"):  # #1748's thread_state, folded in
+        tid = str(args.get("thread") or "").strip()
+        if len(tid) > 128:
+            raise Refusal("thread is a conversation's id, from ask_workbench's answer")
+        code, got = call("GET", "/thread/state?" + urlencode({"thread": tid}))
+        if code == 404:
+            raise Refusal(f"no conversation {tid} of this token's")
+        if code != 200:
+            raise Refusal(f"the chat answered {code}: {got.get('error') or got}")
+        return f"{got['thread']}: {got['state']}\n\n{got.get('say') or ''}", got
     if name == "get_reply":
         try:
             wait = float(args.get("wait", WAIT_DEFAULT))
@@ -514,16 +633,6 @@ def run_tool(name: str, args: dict) -> tuple[str, dict]:
         lines = [f"{got['driver'] or 'The driver'} is listening." if got["listening"] else "No driver is listening."]
         lines += [f"{r['id']}  {r['status']}  {r['text']}" for r in got["requests"]] or ["No requests yet."]
         return "\n".join(lines), got
-    if name == "thread_state":
-        tid = str(args.get("thread") or "").strip()
-        if not tid or len(tid) > 128:
-            raise Refusal("thread is a conversation's id, from ask_workbench's answer")
-        code, got = client.call("GET", f"{API}/thread/state?" + urlencode({"thread": tid}))
-        if code == 404:
-            raise Refusal(f"no conversation {tid} of this token's")
-        if code != 200:
-            raise Refusal(f"the chat answered {code}: {got.get('error') or got}")
-        return f"{got['thread']}: {got['state']}\n\n{got.get('say') or ''}", got
     if name == "workbench_settings":
         got = settings(args.get("key"), args.get("value"))
         if "rows" in got:
@@ -531,6 +640,19 @@ def run_tool(name: str, args: dict) -> tuple[str, dict]:
                 f"  choices: {', '.join(map(str, r['choices']))}" if r.get("choices") else "")
                 for r in got["rows"]) or "No settings.", got
         return (("changed: " if got["ok"] else "not changed: ") + got["said"]), got
+    if name == "answer":
+        cid = str(args.get("id") or "").strip()
+        if not cid:
+            got = cards()
+            lines = []
+            for c in got["cards"]:
+                lines.append(f"{c['id']}  {c['ask']} {c['tool']}: {c['text']}  ({c['title']}"
+                             + (f", {c['where']}" if c.get("where") else "") + ")")
+                lines += [f"    {q['question']}  options: {', '.join(map(str, q['options'])) or '(typed)'}"
+                          + ("  (several)" if q["multiple"] else "") for q in c.get("questions") or []]
+            return "\n".join(lines) or "No prompt waits on the user.", got
+        got = answer(cid, args.get("reply"), args.get("answers"))
+        return f"answered {cid} as the user: the driver gets it now (the first answer wins).", got
     raise KeyError(name)
 
 

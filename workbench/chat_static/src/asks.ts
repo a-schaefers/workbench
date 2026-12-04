@@ -56,7 +56,7 @@
     const keep = new Set(show.map(c => c.id))
     for (const [id, d] of drawn) if (!keep.has(id)) { d.node.remove(); drawn.delete(id) }
     for (const c of show) {
-      const sig = JSON.stringify([c.state, c.how, c.reply, c.title, c.where])
+      const sig = JSON.stringify([c.state, c.how, c.reply, c.title, c.where, c.answer?.via])
       const had = drawn.get(c.id)
       if (had && had.sig === sig) { box!.appendChild(had.node); continue }
       const node = card(c)
@@ -78,8 +78,10 @@
     node.append(el('p', 'ask-where', `${c.title}${c.where ? ` · ${c.where}` : ''} · ` + (c.headless
       ? `nobody is at a terminal: unanswered by ${at(c.closes)}, it is refused.`
       : 'its terminal shows this too: the first answer wins.')))
+    // a token that speaks as the user answered it (#1724): said, so the user sees who gave the yes
+    const by = c.answer?.via ? ` Answered by ${c.answer.via} (as you).` : ''
     if (c.state === 'settled') {
-      node.append(el('p', 'ask-ended', (ENDED[c.how || 'gone'] || ENDED.gone!)(c)))
+      node.append(el('p', 'ask-ended', (ENDED[c.how || 'gone'] || ENDED.gone!)(c) + (c.how === 'web' ? by : '')))
       return node
     }
     const busy = c.state === 'answering'
@@ -94,7 +96,7 @@
       node.append(row, el('p', 'ask-note', (c.driver === 'claude' ? '' : "Reject also rejects this session's other waiting asks. ") +
         'Always is only in the terminal: it saves a rule for the project.'))
     }
-    if (busy) node.append(el('p', 'ask-ended', `Sending your answer to ${who(c)}…`))
+    if (busy) node.append(el('p', 'ask-ended', `Sending ${c.answer?.via ? `${c.answer.via}'s` : 'your'} answer to ${who(c)}…`))
     return node
   }
 

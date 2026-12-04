@@ -8256,8 +8256,11 @@ client; the server needs no browser.
   still read after them; or `WORKBENCH_TOKEN_FILE`, `TOKEN_FILE_VAR`, a file holding the token, `~`
   expanded, so a client's config names the file and never holds the secret, #1724: `client.token`;
   the MCP server's tools follow the token's tier, `TIER` (`client.tier`: `wba-` an agent's, else
-  the user's), at most `MAX_TOOLS` 5, `workbench_settings` a user-tier token's alone (read the
-  Settings rows, or set one as the page's click), each tool's chat routes `TOOL_ROUTES`, and a
+  the user's), at most `MAX_TOOLS` 5: an agent's three (`ask_workbench`, `get_reply`,
+  `list_requests`), a user-tier token's five, `workbench_settings` (read the Settings rows, or set
+  one as the page's click) and `answer` (the prompts waiting, or one answered as the user) its
+  alone, and its `ask_workbench` a `new` (`USER_SCHEMA`: #1713's New chat); each tool's chat routes
+  `TOOL_ROUTES` (a third item `user`: called only for a user-tier token), and a
   user-tier token's `list_requests` its own rows by `via`, from `/api/health`'s `caller`); `skill/agents/claude-workbench/` stays as a pointer (a SKILL.md saying
   it moved, and `ask_claude.py` and `mcp_server.py` that `runpy` the new scripts by path, so an
   install or MCP config made before 2.2 still runs; `ask_claude` still reaches `ask_workbench`,
@@ -8299,8 +8302,8 @@ client; the server needs no browser.
   are `chat.USER_ONLY`, today POST `/api/settings` (and `/api/v1/settings`), and every `/api/`
   route whose first segment is one of `chat.ANSWER_WORDS` (`answer`, `ask`, `form`, `consent`,
   `permission`, `question`, `approval`, singular or plural, and `replies`): POST `/api/ask` (#1708,
-  an OpenCode prompt's card answered; a delegate's token is refused there too, 403 `agent_forbidden`,
-  and its state carries no `asks`) is one, and one added later
+  an OpenCode prompt's card answered; a delegate's token answers there as the user, #1724's
+  Decision, its answer row stamped `via`, and its state carries `asks`) is one, and one added later
   under those names is closed to agents from its first day (`ChatSession` checks every `ROUTES`
   entry that is one). A message's `about` (what it answers: a shortlist's pick, a pair's side) is
   400 to an agent, as before (`agent messages can't carry about`). An unknown `/api/` path (off `chat.ROUTES`, #1138) is 401 without a token, 403 with an agent's, 404 with the user's. And 429 `{error, code: rate_limited, retry_after}` past
@@ -8348,7 +8351,11 @@ client; the server needs no browser.
   terminal. Revoked like an agent's (`token_revoked` knows both prefixes; a held wait or stream
   ends, `Handler._revoked`). There is no promote: revoke, then add again. Each token's `used` is
   stamped at its requests (`chat.note_used`, at most once a `USED_EVERY` 60 s, under the lock), and
-  `wb chat token list` says each one's tier, when made and when last used. `/api/health` says who
+  `wb chat token list` says each one's tier, when made and when last used. It answers the cards
+  (#1708, #1712) as the user: `chat.delegate_may` is every route but `OWNER_ONLY` (#1708 had kept
+  the answer routes from it while the tier was only planned), its state carries `asks`, and
+  `chat.ask_answer(via=)` stamps its answer row `via: <name>` (the card's `answer.via`; the page
+  says `Answered by <name> (as you)`), signed as the page's is. `/api/health` says who
   calls, `caller: {tier, name?, driver_pids?}`. The hosts' fence (#1707) covers it too: a `wbu-` string in a
   command, `chat-agents.json` (`AGENTS_FILE`: a file tool on it, a command naming it with its
   directory), `~/.workbench-tokens` (`TOKENS_DIR`, where the Connect page has the user keep a client's
@@ -8380,8 +8387,38 @@ client; the server needs no browser.
   (`chat.mcp_tools`, the script loaded by its path); its blocks are `chat.connect_blocks`
   (curl, Python, the environment, `claude mcp add`, OpenCode's `opencode.json` `mcp`, an
   `mcpServers` map, the skill's link and client line, wb, the mod's and the plugin's installs),
-  each reading the token from `WORKBENCH_TOKEN_FILE` (`chat.TOKEN_FILE_HINT`), never holding it.
-  A2A (the issue's later comment) is not built yet.
+  each reading the token from `WORKBENCH_TOKEN_FILE` (`chat.TOKEN_FILE_HINT`), never holding it;
+  and the A2A way (`a2a`: the card's URL, the endpoint, the versions; `a2a_card`, `a2a_send`: curl).
+- **A2A** (#1724's addition of 2026-12-04; the spec read at the source that day: A2A 1.0.0, and a
+  round trip made with the stock `a2a-sdk` 1.4.0 client, 1.0 and its 0.3 transport, streaming and
+  not, in a scratch venv): a second door onto the same API, so an A2A client finds Workbench and
+  hands it work with no code of its own. `GET /.well-known/agent-card.json` (`chat.A2A_CARD`,
+  `chat.a2a_card`, before the `/api/` gate: no token, nothing of the user's; the Host check holds)
+  is the Agent Card: the skill, the endpoint at the request's own Host (a proxy's
+  `X-Forwarded-Host` at its scheme), bearer auth, streaming, A2A 1.0's fields with 0.3's beside
+  them (`supportedInterfaces` 1.0 and 0.3; `url`, `preferredTransport`, `protocolVersion`, the
+  scheme's `type`, `security`), as the SDK serves its own. POST `/api/a2a` (`/api/v1/a2a`; in
+  `ROUTES` and `AGENT_MAY`, through `_gate` as any route) is JSON-RPC (`Handler._a2a`): 1.0's
+  PascalCase methods answered in 1.0's shapes, 0.3's slash names in 0.3's (`chat.a2a_v03`); an
+  `A2A-Version` other than 1.0 or 0.3 is -32009. Each method is allowed exactly when the route it
+  maps to is for the caller's tier (`A2A_ROUTE`: SendMessage and SendStreamingMessage POST
+  `/api/send`, GetTask and SubscribeToTask GET `/api/wait`, CancelTask POST `/api/withdraw`, so an
+  agent's token cancels nothing: -32002). SendMessage runs `_send_once`/`_send_message` itself
+  with `Handler.capture` set (`_send` keeps the answer instead of writing it): the text parts the
+  text (another part -32005, `a2a_inbound`), `messageId` the cid and the Idempotency-Key, the
+  `contextId` the `thread` when the token may name it (`chat.may_name`, route()'s checks without
+  its refusal), else `metadata.thread` or `metadata.repo`; it answers at once with the task as it
+  stands (the work takes minutes to hours). A task is one request (`chat.a2a_task`, read as the
+  MCP server's `get_reply` reads a request): SUBMITTED unread, WORKING, COMPLETED once the turn
+  that took it ended or a reply stood `A2A_ALONE` 10 s with nobody listening, FAILED expired,
+  CANCELED withdrawn; the newest reply (or `A2A_WAITING`) the status's message, the request and
+  its replies the history, the replies the `reply` artifact, `metadata.workbench` the MCP
+  server's word and `route_view`; its `contextId` the conversation (`A2A_CONTEXT` `workbench`:
+  none). The streaming methods (`Handler._a2a_stream`) hold in a `waits` slot on the hub: the
+  task, then a status update per new reply and per change of state, the last at its end (0.3's
+  `final`), looked at every `A2A_LOOK` 5 s without news and closed at `A2A_STREAM_MAX` an hour,
+  a revoke or a client gone. ListTasks, push configs and the extended card are -32004. Tested
+  by `tests/test_chat_a2a.py`.
 - **Send, then wait.** `wb chat reply` writes `re` (`--to`, else `chat.taken` for the listening
   session's own calls, `chat.caller_listens`: its `CLAUDE_PID` is listener.json's `parent`, a claim
   naming no `parent` (an older mod's) counting as yes, a caller with no `CLAUDE_PID` against one that
@@ -8519,8 +8556,15 @@ client; the server needs no browser.
     status (#1138, integrating the parts).
   - `list_requests {}`: the newest `LISTED` 20 of its own messages from `/api/state`, each with
     `N replies`, `received`, `queued` or `expired`, and which driver listens, if any.
-  - `thread_state {thread}` (#1748): `GET /api/v1/thread/state`, `<thread>: <state>` then its `say`;
-    404 a refusal, `no conversation <id> of this token's`.
+  - `get_reply {thread}` (#1748's `thread_state`, folded in by #1724 to keep the tools at five;
+    the old name an `ALIASES` entry, unlisted): `GET /api/v1/thread/state`, `<thread>: <state>`
+    then its `say`; 404 a refusal, `no conversation <id> of this token's`.
+  - `answer {id?, reply?, answers?}` (#1724, a user-tier token's): no `id`, the state's open
+    `asks` (`cards`; with the web's answers off, a refusal saying so); with one, `POST /api/ask`
+    as the user (`reply` once or reject, or a question's `answers`), a 409 a refusal.
+  - `ask_workbench {new: true, repo, driver?}` (#1724, a user-tier token's; `new_chat`): `GET
+    /api/thread/new` (off, or a driver that can't run: refused, nothing sent), then `POST
+    /api/thread/new` with `cid` the key; answered as a send to that conversation (headless).
 
   Local only, by design: `this_machine` takes `localhost`, `127.0.0.0/8` and `::1` (IPv4-mapped
   too) over http or https, where the chat listens (#1616); anything else (an address of this
@@ -10328,6 +10372,8 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
     scripts (`sw.js` among them), styles and icons, public in the repository.
   - `GET /manifest.webmanifest`: the shipped manifest; `?k=` puts a token in `start_url` only when
     it is the token already (constant time), so it tells a guesser nothing.
+  - `GET /.well-known/agent-card.json` (#1724, *A2A*): the Agent Card, the same for everyone but
+    for the Host it names: what Workbench is, its endpoint and that it wants a bearer token.
   - Every refusal (401, 403, 404, 501): a fixed line; and `X-Workbench-Chat` on every answer, an
     HMAC keyed by the token (`chat.identity`), which gives none of it away.
 - **The page's session** (#1707, 2026-12-03). The page's first request with the user's token
@@ -12764,8 +12810,9 @@ hook, `driver: "claude"` on the card).
   it before the claim's checks, so a registered thread whose server doesn't hold the claim gets cards
   too. A question's questions are its fields `q<n>` (`questionsOf`: header, question, `multiple` for a
   multiselect, `custom` for a typed answer, the options' labels).
-- **The answer** is POST `/api/ask` (`chat.ask_answer`), the user's alone (an agent's token and a
-  delegate's are 403 `agent_forbidden`: an answer is the user's yes, never another model's):
+- **The answer** is POST `/api/ask` (`chat.ask_answer`), the user's (an agent's token is 403
+  `agent_forbidden`: an answer is the user's yes; a delegate's answers as the user, #1724, its row
+  `via: <name>`):
   `{id, reply: once|reject}` for a permission, `{id, answers: [[label or typed text], …]}` (one list a
   question, at most one where it takes one) or `{id, reply: reject}` (dismiss) for a question. `always`
   is 400, `chat.ALWAYS_WITHHELD`: it saves a rule for the project, the terminal's to make. Under
@@ -12799,8 +12846,8 @@ hook, `driver: "claude"` on the card).
   each settled within `ASK_SHOWN_FOR` 5 min, oldest first, `{id, ask, tool, text, questions?,
   thread?, driver? (`claude`: a Claude Code permission's, #1712), title (its thread's,
   chat.thread_title; else OpenCode, or Claude Code by `chat.ASK_DRIVERS`), where (its repository's or
-  directory's name), state: open|answering|settled, answer?, how?, reply?, ts}`; a delegate's state
-  leaves it out. The page (`chat_static/src/asks.ts`, `#asks` over the composer) draws a card each: its
+  directory's name), state: open|answering|settled, answer? (`via`: a delegate's, #1724), how?,
+  reply?, ts}`; an agent's state leaves it out, a delegate's has it. The page (`chat_static/src/asks.ts`, `#asks` over the composer) draws a card each: its
   conversation and directory, that its terminal shows it too and the first answer wins, Allow once and
   Reject with "Reject also rejects this session's other waiting asks" (not on Claude Code's, whose
   Reject is that prompt's alone; its card names Claude Code, `who`) and that Always is the
@@ -13731,7 +13778,7 @@ $WB_HOME (~/.local/state/workbench)
                                  headless/service.lock (one start of OpenCode's background service at a time, headless.service_up, #1748)
                                  offsets.json ({key, at, threads: {<thread>: [offsets]}, ids: {<id>: offset}}: messages.jsonl's per-thread index, a cache; #1702)
                                  mutes.jsonl ({thread, muted, ts}: the page's Mute, POST /api/thread; a thread's newest row stands; #1703)
-                                 asks.jsonl asks.jsonl.lock (the prompts the web may answer, #1708, #1712: {kind: open, id, ask: permission|question, tool, text, questions?, session, pid, start, machine, driver?: claude, thread?, ts} the plugin's card, or the mod's (`driver: claude`, `pid` its Claude Code), wb chat ask; {kind: answer, id, reply: once|reject|answer, answers?, by: web, sig, ts} the page's (`sig`: chat.answer_sig; every reader folds only signed rows, chat._asks, #1776), POST /api/ask, the first a card's under the lock; {kind: settled, id, how: web|terminal|cancelled|refused|gone|unanswered, reply?, ts}, the first stands; an open row's headless: true and closes: a headless turn's ask, #1710, its Claude Code card a question too; an answer's sig covers a question's answers)
+                                 asks.jsonl asks.jsonl.lock (the prompts the web may answer, #1708, #1712: {kind: open, id, ask: permission|question, tool, text, questions?, session, pid, start, machine, driver?: claude, thread?, ts} the plugin's card, or the mod's (`driver: claude`, `pid` its Claude Code), wb chat ask; {kind: answer, id, reply: once|reject|answer, answers?, by: web, via?: <a delegate's name, #1724>, sig, ts} the page's (`sig`: chat.answer_sig; every reader folds only signed rows, chat._asks, #1776), POST /api/ask, the first a card's under the lock; {kind: settled, id, how: web|terminal|cancelled|refused|gone|unanswered, reply?, ts}, the first stands; an open row's headless: true and closes: a headless turn's ask, #1710, its Claude Code card a question too; an answer's sig covers a question's answers)
                                  idempotency.json idempotency.lock (POST /api/send's Idempotency-Key: caller and key's sha256 → {ts, req, id}; #1138)
                                  settings-rev.json ({ts, key, label, to, by, said?}: the newest Settings change, settings.record's stamp, the state's `settings`; #1355;
                                  `said` How you work's line counts, for the page's toast)
@@ -14756,8 +14803,13 @@ OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 turn's answer posted into its own conversation for both drivers' calls, never an agent's; never twice: the turn's
 `wb chat reply`, the host's `--turn-answer`, a retry; another conversation's reply meanwhile doesn't keep it out;
 anything key-shaped replaced while a commit hash stays, cut at `TURN_ANSWER_MAX`; no push, no wait's reply, in no
-agent's view, nor what a headless turn owes); `test_chat_answers.py` (#1708, OpenCode's prompts answered from the web: off by default with no `asks` in the state and nothing written; `wb chat answers` keeping chat.json's other keys; the first answer wins and `always` is 400; a terminal's settling refuses the web's; a question's answers' shape; gone with its server, a settled card leaving after `ASK_SHOWN_FOR`; `wb chat ask` never an agent's, with its own server's pid; a card's thread and directory; POST `/api/ask` the user's alone, an agent's and a delegate's 403 with no `asks` in their state; the Settings row read back from its command line, shown on either driver's path; #1712's `ClaudeCard`: a Claude Code card named so, a permission only, the web's signed answer read by `wb chat ask --wait`, an answer row without the server's mark no answer (`waiting`), `waiting` after its wait and `settled` once settled; #1776's `Forged`: a row appended by hand, unsigned or with a wrong mark, `none` to `--answer-of`, the card open and the user's own answer still first, a question's signed answers, `settled`, no card or an agent's call exit 1); `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
+agent's view, nor what a headless turn owes); `test_chat_answers.py` (#1708, OpenCode's prompts answered from the web: off by default with no `asks` in the state and nothing written; `wb chat answers` keeping chat.json's other keys; the first answer wins and `always` is 400; a terminal's settling refuses the web's; a question's answers' shape; gone with its server, a settled card leaving after `ASK_SHOWN_FOR`; `wb chat ask` never an agent's, with its own server's pid; a card's thread and directory; POST `/api/ask` the user's, an agent's 403 with no `asks` in its state, a delegate's answering as the user with `via` on the card (#1724); the Settings row read back from its command line, shown on either driver's path; #1712's `ClaudeCard`: a Claude Code card named so, a permission only, the web's signed answer read by `wb chat ask --wait`, an answer row without the server's mark no answer (`waiting`), `waiting` after its wait and `settled` once settled; #1776's `Forged`: a row appended by hand, unsigned or with a wrong mark, `none` to `--answer-of`, the card open and the user's own answer still first, a question's signed answers, `settled`, no card or an agent's call exit 1); `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
 `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `Addressed` (#1704: the plan's acceptance, two sessions answered in reverse order, each answer once in its own session and each reply in its own thread, for Claude/Claude, OpenCode/OpenCode on one server and Claude/OpenCode, with `Host`, a fake of both hosts' delivery through `wb`; `wb chat claim`'s fence, an older host's included; withdrawn, on its way, expired); `Owed` (#1705: an agent's message delivered `into` a busy turn owed until a reply to it, across a resume; nothing owed adds nothing to `wb status`, and the user's own message owed only while away; a task started for a message records it (`chat`, `asked_by`) and owes it past a compaction's and a /clear's first block and its review notice until an answer after the work ends; an adopter owes what the gone session's task recorded, never that session's own); `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
+`test_chat_a2a.py` (#1724's A2A door: the card with no token, both versions and bearer auth, the
+Host check; SendMessage once per messageId and GetTask to its reply and artifact; CancelTask never an
+agent's, a delegate's withdraw; another token's task not found; text parts only, ListTasks
+unsupported, an unknown version and a batch refused; 0.3's names in 0.3's shapes; a stream's
+task, each reply once and its end; the API's Origin, token, Host and revoke checks);
 `test_chat_route.py` (where a send goes, #1709: a project's one live conversation from the agent, the most recently active of several, the queue with none, the answer only on a token's send or one naming a place, a retry's answer the first's, `not_yours` until lent, a headless conversation opened `by` the token, a scoped token's default, `out_of_scope` and `no_thread`, `wb chat token add --repo`, `lend` and `unlend` (the user's alone); `Clients`: `ask_workbench.py --repo` and the MCP server's `repo`); `test_chat_newchat.py` (New chat, #1713, with `test_chat_headless.py`'s fake `claude` and every PATH directory holding a real `claude` or `opencode` left out but the system's, both names shadowed: off by default and absent from the state; the user's click opens a headless conversation in a known project, its prompt the web's, its first reply, listed with its resume and spend, a retried cid opening none; only a known project and a driver that can run, OpenCode with a local model refused with why; the projects' order; an agent's 403 and a delegate's `via`; `wb chat newchat`, refused on in a model's shell, and its Settings key); `test_chat_headless.py` (headless threads, #1710, with a fake `claude` on PATH that logs each call and `fake_opencode.py`, never a real driver: a dispatching token's send opens a Claude conversation, `--session-id` then `--resume`, `dontAsk`, held from open.json, answered `auto` and done, its spend and resume listed; a message mid-turn waits and one turn runs at a time; OpenCode's `--session` on the Workbench agent without `--auto`; a local orchestrator model never starts one; only a dispatching token, no agent joining another's, `--dispatch` the user's alone, `--merge` refused under `WB_HEADLESS`; a turn that can't run says why, and doctor's lines; `HeadlessGates`: a headless turn's plain accept never merges, Asking first's level never or a `never ask: merge` line, nor spends the first accept's offer, #1761; a headless turn, Claude's or OpenCode's, or a scheduled fire changes no role or cap, no setting, Asking line, paid limit, updates mode or Posting to GitHub mode (`wb upstream mode`), posts nothing straight from an unmarked scheduled driver, starts nothing on an API `--model`, the dry runs exiting 3, while the same session at the computer still changes the cap unasked, #1762; `Attach`, #1711: attach stands a headless one by and prints no command while its turn runs, then the command, a message after it the terminal's (open.json, never a turn), the resumed session's registration an `attach`, its spend still listed; every conversation's `resume` in `wb chat thread list`, the page's list and the API's state, attach's note while its Claude Code runs it; `without_real_drivers`: every PATH directory holding a real `claude` or `opencode` replaced by links to the rest, so only the fakes run; #1748's always on: `Lineage` (a token's send a day later carries its own conversation on; a thread attached and exited gets one `dispatch` row and none of its messages lost; a /clear or an in-process `/resume` in the terminal that attached it, or a process whose unregistered ledger begins with it, opens the user's own thread and the token's next send resumes its own session, #1774, while that terminal still runs too: one `dispatch` row, its project's send and one naming it run headless, never the user's to claim; a stand-by younger than `STANDBY_GRACE` holds; an `OPENCODE_SESSION_ID` alone is known through index.json and refused `--merge`; another session's `wb adopt` refused, the conversation's own id adopts), `NewProject` (made under `--new-under` with one commit and `created`, its first prompt's CLAUDE.md line; under a home kept in git, a missing name and an empty directory made, never ~, a scoped token's `name_the_project`, and a `--new-under` inside another repository refused, #1775; there, a deeper missing path, one elsewhere in ~, a directory with files and an empty one not directly under a root each 403 `not_allowed_here` with no conversation, and a made project's subdirectory naming it; a dispatching token with no `--new-under` refused a missing path or a directory of notes in that home, never ~, a project of its own there still run; 403 elsewhere, 400 for a bad name or none named, 409 without a git identity; `token set` and its refusal in a model's shell), `Recover` (a turn.json from another boot: one interrupted row, one reply, the turn ended and nothing re-run, the next prompt quoting the cut message; `already in use` retried with `--resume`; carry-on's one turn; `FAKE_CLAUDE_IN_USE` in the fake), `ThreadState` (a send's answer `running` with `attach` and `say`, the snapshot's `state` kept; GET /api/thread/state the owner's, the user's, a lent one's, 404 for another token and an unknown id; `/api/wait`'s `thread_state`; `interrupted` and its reply's `wb attach`; a new project's `say`), `WbAttach` (no id picks the project's conversation, none and several exit 2; `--print` ends `--resume <uuid>`; `--stop` ends a gated turn with one `stopped` row and one reply, its driver and claude gone; a
 message sent mid-turn handed to open.json by `--stop`, the reply saying so, no turn taking it, #1771; a running turn followed and exit 1; the stand-by
 held while attach follows a turn past `STANDBY_GRACE`, a send meanwhile `routed: thread` and no second turn, #1770; never an exec under CLAUDECODE, on a terminal this process registered as host first; the fork line at a registration and `wb status`'s line; an OpenCode thread's `-s` command), `OpenCodeService` (#1748's PR 4, against `fake_opencode.py`'s service in the test's own `XDG_STATE_HOME`, never a real one: the service started with no mark of wb, Claude Code or a driver, read from `/proc/<pid>/environ`; a turn in wb's session as the Workbench agent under DISPATCH_RULES, a second through `session.update`, the first prompt's `HOW["service"]`; an ask read as `waiting`, an aborted turn `interrupted`; typing in a TUI sets TAKEOVER_RULES `[]` with no fork line and wb takes it back once no beat shows it; a prompt typed mid-turn ends wb's turn at its own answer, `taken_over`, never the user's answer replied or billed, and `TAKEN_REPLY` with no answer of wb's before it, or with the user's typed just before wb's prompt; the next turn held until the user's typed turn ends, never joining it, and a driver cut while held never read as wb's (#1773); `wb attach` execs `opencode -s` with no stand-by, `--stop` interrupting; a project with its own config, or no service, `--standalone`; a refused prompt one `didn't run` reply; `recover` answering a finished turn and saying a cut one's question was lost), `TmuxHost` (#1748's PR 5, with `FAKE_TMUX` on PATH, which logs each call, refuses any socket but `-L wb`, starts `new-session`'s command with its `-c` and `-e`, and reads a pane from `FAKE_TMUX_DIR/<name>.pane` or `FAKE_TMUX_SCREEN`, and the fake `claude`'s interactive mode, which registers as its mod does unless `FAKE_TUI_REGISTER=0`: a dispatch runs in wb's own server with `--permission-mode default`, no prompt and no `send-keys`, its messages handed to open.json addressed and never acked by wb, `running` then `waiting` at a dialog in the pane, a second send `routed: thread`; attach joins it mid-turn, unsetting `TMUX`, and opens it here once idle, its session killed; a trust dialog in the pane kills the session and the turn runs `-p`; an untrusted project (one under a trusted directory too) or no tmux runs `-p` with no tmux call; a host that never registers is killed and the thread stays `-p`; #1772: attach during the host's start-up joins it there (`FAKE_TUI_DELAY` in the fake), a host that came up while attach or thread attach followed is joined, one whose mod took a message is busy though its pane looks idle, `--stop` during it kills the session and hands the batch to open.json, a start that fails after a stand-by runs no `-p` turn; a host that died with a turn it took is cut once, and an idle one ended); the fake `claude` prints stream-json, a tool call before its gate; `without_real_drivers` shadows a real `tmux` too, and `FakeDrivers` points `CLAUDE_CONFIG_DIR` at the test's own); `test_headless_asks.py` (asks with nobody at a terminal, #1710's last part, with its own fake `claude` that calls the `--mcp-config` server's tool as Claude Code does, `FAKE_ASK` its input, and `fake_opencode.py`'s service with `FAKE_SERVICE_OUTCOME=ask`, turns run in-process with `permit.ASK_WAIT` cut: `Asks` (an ask nobody answers settles `unanswered`, the thread's two rows, a refusal and the turn carrying on, a late answer `409 too_late`; under `fail` the turn ends at once with its why and reply; the user's Allow once and a question's answers in `updatedInput`; an unsigned answer refused, a Reject the user's no; only the user's token answers, and with answers off `dontAsk` as before; a token's `unattended` the user's alone, an open run the conversation started tightening it; `token set` applying `--unattended` beside `--new-under`; a conversation under `fail` never live in tmux;
@@ -15938,7 +15990,11 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   the doc's *Versions*. **What an agent token may do** → `chat.AGENT_MAY` (and `AGENT_CANT`'s wording) ↔ the doc's
   allow-list (`test_docs` checks each path and method) and docs/chat-api.yaml's `x-user-only` (every route outside
   it), the agents' skill; a new endpoint stays out of `AGENT_MAY` unless an agent needs it. **What an agent may read** →
-  `chat.in_view`, `chat.agent_snapshot`, `chat.agent_may_read`, the doc's *An agent's view*.
+  `chat.in_view`, `chat.agent_snapshot`, `chat.agent_may_read`, the doc's *An agent's view*. **A route an A2A
+  method maps to, or what `/api/wait`, `/api/send` and `/api/withdraw` answer** → `chat.A2A_ROUTE`, `chat.a2a_task`,
+  `Handler._a2a_send` (#1724), the doc's *A2A*; the card's fields → `chat.a2a_card`, the Connect page's A2A way.
+  **The MCP server's tools** (`TOOLS`, `TIER`, `USER_SCHEMA`, `TOOL_ROUTES`) → the Connect page (`chat.mcp_tools`), the
+  doc's *An MCP server*, the skill's *Over MCP instead*.
 - **settings-changes.jsonl's rows** (`settings.record`: `key`, `label`, `from`, `to`, `said`, `help`, `by`) → the mod's
   reader of it (#1283, which delivers `by: "web"` alone), *Files and formats*. **A Settings row's `wb route` call**
   (`settings._argv`) → `settings.dry_run` and the mod's `routeCalls` `--settings` (the dialog's dry run).

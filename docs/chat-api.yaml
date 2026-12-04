@@ -845,8 +845,9 @@ paths:
       x-user-only: true
       summary: >-
         Answer one of the state's asks, an OpenCode permission ask or question form (2.6.3, #1708): the
-        first answer wins, the terminal's too; never always. A headless conversation's ask closed
+        first answer wins, the terminal's too; never always. A headless conversation's ask closed. A delegate's token answers as the user,
         unanswered, or one past its closes, is 409 too_late (#1710)
+        recorded via its name (#1724)
       requestBody:
         required: true
         content:
@@ -894,6 +895,75 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+  /api/v1/a2a:
+    post:
+      operationId: a2a
+      tags: [agent, user]
+      summary: >-
+        A2A's JSON-RPC endpoint (#1724), a second door onto this API; its Agent Card is
+        GET /.well-known/agent-card.json, which needs no token (docs/chat-api.md, A2A)
+      description: >-
+        One JSON-RPC 2.0 request a call. A2A 1.0's SendMessage, SendStreamingMessage, GetTask,
+        CancelTask and SubscribeToTask answer in 1.0's shapes, 0.3's message/send, message/stream,
+        tasks/get, tasks/cancel and tasks/resubscribe in 0.3's. Each method is the route it maps to,
+        with that route's checks for the caller's token (SendMessage POST /send, GetTask GET /wait,
+        CancelTask POST /withdraw: never an agent token's). A task is one request; SendMessage
+        answers at once with it as it stands, and the streaming methods answer text/event-stream,
+        each event a JSON-RPC answer. JSON-RPC's errors come in a 200 (-32001 TaskNotFound, -32002
+        TaskNotCancelable, -32004 UnsupportedOperation, -32005 ContentTypeNotSupported, -32009
+        VersionNotSupported, -32602 a refusal of the route under it, with the API's status and code).
+      parameters:
+        - name: A2A-Version
+          in: header
+          required: false
+          description: 1.0 or 0.3; another is -32009, none goes by the method's name
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [jsonrpc, method]
+              properties:
+                jsonrpc:
+                  type: string
+                  enum: ["2.0"]
+                id:
+                  type: [string, integer, "null"]
+                method:
+                  type: string
+                params:
+                  type: object
+      responses:
+        "200":
+          description: a JSON-RPC answer (result or error), or for a streaming method its events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jsonrpc]
+                properties:
+                  jsonrpc:
+                    type: string
+                  id:
+                    type: [string, integer, "null"]
+                  result:
+                    type: object
+                  error:
+                    type: object
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/JsonOnly"
   /api/v1/thread:
     post:
       operationId: thread

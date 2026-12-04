@@ -164,7 +164,8 @@ export type ChatThread = {
  * or a Claude Code permission prompt (`driver: 'claude'`, #1712), the web may answer, only while
  * Settings' Web app row has it on. `state` open (answer it), answering
  * (the web's answer on its way to OpenCode) or settled (`how`: web, terminal, cancelled, refused,
- * gone or unanswered; `reply` what OpenCode took); a question's `questions` and its `answer` once given */
+ * gone or unanswered; `reply` what OpenCode took); a question's `questions` and its `answer` once given (`via`: the
+ * token that speaks as the user which gave it, #1724) */
 export type AskQuestion = { header: string; question: string; multiple: boolean; custom: boolean
   options: { label: string; description?: string }[] }
 export type AskCard = {
@@ -172,7 +173,7 @@ export type AskCard = {
   thread?: string; driver?: 'claude'; title: string; where: string; ts: number
   /** a headless turn's ask (#1710): no terminal behind it, refused unanswered at `closes` */
   headless?: boolean; closes?: number
-  state: 'open' | 'answering' | 'settled'; answer?: { reply?: string; answers?: string[][]; ts?: number }
+  state: 'open' | 'answering' | 'settled'; answer?: { reply?: string; answers?: string[][]; via?: string; ts?: number }
   how?: 'web' | 'terminal' | 'cancelled' | 'refused' | 'gone' | 'unanswered'; reply?: string
 }
 /** chat.open_runs: the runs strip's (runs.snapshot's rows, #1278): each stage's counts by state */
