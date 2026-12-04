@@ -228,6 +228,131 @@ class Threads(Base):
         sheet = chat.task_summary(store.Task("t1"))
         self.assertEqual((sheet["repo"], sheet["thread"]), ("/r", "claude:s2"))
 
+    # ---- the page's list (#1703) ----
+
+    def task(self, name, session, phase, via="gpu"):
+        t = store.Task(name)
+        t.dir.mkdir(parents=True, exist_ok=True)
+        store.write_json(t.dir / "task.json", {"name": name, "session": session, "repo": "/r", "model": "m", "via": via})
+        store.write_json(t.dir / "status.json", {"phase": phase})
+
+    def test_the_state_lists_the_conversations_only_while_two_can_take_a_message(self):
+        repo = Path(self.tmp.name) / "proj"
+        (repo / ".git").mkdir(parents=True)
+        self.claude("s1", events=self.proc(), cwd=str(repo))
+        self.assertNotIn("threads", chat.snapshot())                            # one: the page as before
+        self.claude("s2", pid=self.proc(), events=self.proc(), cwd=str(repo), title="the parser")
+        got = chat.snapshot()["threads"]
+        self.assertEqual([(t["thread"], t["title"], t["repo"], t["driver"], t["status"], t["live"]) for t in got],
+                         [("claude:s1", "proj · s1", str(repo), "claude", "you", True),
+                          ("claude:s2", "the parser", str(repo), "claude", "you", True)])
+        chat.send("from the first", "claude", thread="claude:s1")
+        chat.thread_mark("standby", "claude", "s1", ME)                         # can't take one: the list goes
+        self.assertNotIn("threads", chat.snapshot())
+        self.claude("s0", pid=self.proc(), events=self.proc())
+        chat.thread_mark("standby", "claude", "s0")                             # gone, and no row of its own: not listed
+        self.claude("s3", pid=self.proc(), events=self.proc())
+        got = chat.snapshot()["threads"]                                        # back: a gone one with rows listed last
+        self.assertEqual([(t["thread"], t["status"]) for t in got],
+                         [("claude:s2", "you"), ("claude:s3", "you"), ("claude:s1", "gone")])
+
+    def test_a_threads_status_is_a_dialog_first_then_work_then_a_queue_then_the_user(self):
+        ev = self.proc()
+        self.claude("s1", events=ev)
+        self.claude("s2", pid=self.proc(), events=self.proc())
+        status = lambda: {t["thread"]: t["status"] for t in chat.snapshot()["threads"]}  # noqa: E731
+        self.assertEqual(status(), {"claude:s1": "you", "claude:s2": "you"})
+        self.task("q", "s2", "queued", via="api")
+        self.assertEqual(status()["claude:s2"], "api")                          # its task waits for an API slot
+        self.task("q", "s2", "queued")
+        self.assertEqual(status()["claude:s2"], "gpu")
+        self.task("r", "s2", "running")
+        self.assertEqual(status()["claude:s2"], "working")                      # a task of its own runs
+        listens = lambda: {t["thread"]: t.get("listens") for t in chat.snapshot()["threads"]}  # noqa: E731
+        claim = {"session": "k", "cwd": "/r", "pid": self.proc(), "parent": ME, "busy": True}
+        store.write_json(chat.chat_dir() / "listener.json", claim)             # the mod's: its Claude Code
+        self.assertEqual(status()["claude:s1"], "working")                      # the listener mid-turn
+        self.assertEqual(listens(), {"claude:s1": True, "claude:s2": None})     # the mod's key named no thread
+        claim = {"session": "k", "cwd": "/r", "pid": ev, "busy": True}          # an older claim: its `wb events` alone
+        store.write_json(chat.chat_dir() / "listener.json", claim)
+        self.assertEqual(listens(), {"claude:s1": True, "claude:s2": None})
+        store.write_json(chat.chat_dir() / "page.json", {"at": store.now()})    # a page in use: notices go
+        nid = chat.notice("Bash", "rm -rf build", thread="claude:s2")["id"]
+        self.assertEqual(status()["claude:s2"], "terminal")                     # a dialog in its terminal first
+        chat.notice_done(nid, "claude:s2")
+        self.assertEqual(status()["claude:s2"], "working")
+        store.write_json(chat.chat_dir() / "listener.json", {**claim, "busy": False, "waiting": {
+            "kind": "permission", "tool": "Bash", "since": store.now() - 10}})
+        self.assertEqual(status()["claude:s1"], "terminal")                     # the listener's own wait
+
+    def test_a_thread_its_process_stood_by_never_listens_though_the_claim_names_that_process(self):
+        # the review of #1703 (2026-12-03): the mod's claim names a process, not a conversation, so
+        # a thread that process left by /resume matched it too and kept the page's composer open
+        ev = self.proc()
+        earlier = subprocess.Popen(["true"])
+        earlier.wait()
+        self.claude("d1", pid=earlier.pid)                                     # an older one, its process ended
+        self.claude("a1", events=ev)
+        chat.send("from a1", "claude", thread="claude:a1")                     # rows of its own: listed when gone
+        self.claude("s3", pid=self.proc(), events=self.proc())                  # another Claude Code: the list shows
+        self.claude("d1", events=ev)                                            # `/resume d1` here: a1 stands by
+        store.write_json(chat.chat_dir() / "listener.json", {"session": "k", "cwd": "/r", "pid": ev, "parent": ME})
+        got = {t["thread"]: (t["status"], t.get("listens")) for t in chat.snapshot()["threads"]}
+        self.assertEqual(got, {"claude:d1": ("you", True), "claude:s3": ("you", None), "claude:a1": ("gone", None)})
+
+    def test_the_push_reads_the_newest_row_no_page_showed_while_the_page_lists_conversations(self):
+        # the review of #1703 (2026-12-03): the page open on B reports only B's rows seen, so the
+        # newest row was B's, read, while the push was for A's
+        self.claude("s1", events=self.proc())
+        self.claude("s2", pid=self.proc(), events=self.proc())
+        a = chat.send("from one", "claude", thread="claude:s1")
+        b = chat.send("from two", "claude", thread="claude:s2")
+        self.assertEqual(chat.latest()["messages"][0]["id"], b["id"])          # none seen: the newest
+        chat.mark_seen([b["id"]], "page")
+        self.assertEqual(chat.latest()["messages"][0]["id"], a["id"])          # the one no page showed
+        chat.mark_seen([a["id"]], "page")
+        self.assertEqual(chat.latest()["messages"][0]["id"], b["id"])          # all seen: the newest, as before
+        chat.mark_seen([b["id"]], "page")
+        chat.thread_mark("standby", "claude", "s2")                             # one conversation: as before threads
+        chat.send("from one again", "claude", thread="claude:s1")              # not seen
+        d = chat.send("and again", "claude", thread="claude:s1")
+        chat.mark_seen([d["id"]], "page")
+        self.assertEqual(chat.latest()["messages"][0]["id"], d["id"])          # the newest, seen or not
+
+    def test_an_opencode_thread_is_named_by_its_sessions_title_on_the_beat(self):
+        chat.thread_register("opencode", "ses_abcdefgh", ME)
+        self.beat({"ses_abcdefgh": {"shown": True, "title": "Fix the parser"}})
+        t, = chat.threads()
+        self.assertEqual(chat.thread_title(t), "Fix the parser")
+        self.beat({"ses_abcdefgh": {"shown": True}})
+        self.assertEqual(chat.thread_title(t), f"{Path(os.getcwd()).name} · abcdef")  # no title yet
+        driver.write_beat({"pid": ME, "ts": time.time(), "sessions": {
+            "ses_a": {"title": "  two\nlines  "}, "ses_b": {"title": "x" * 300}, "ses_c": {"title": "\x07"}}})
+        self.assertEqual(store.beat_of(ME)["sessions"], {"ses_a": {"title": "two lines"}, "ses_b": {"title": "x" * 200},
+                                                          "ses_c": {}})
+
+    def test_a_muted_conversations_news_goes_to_no_push_and_only_while_the_page_lists_them(self):
+        self.claude("s1", events=self.proc())
+        self.claude("s2", pid=self.proc(), events=self.proc())
+        when = store.now()
+        with mock.patch.object(store, "now", lambda: when - 60):
+            loud = chat.send("from one", "claude", thread="claude:s1")
+            hushed = chat.send("from two", "claude", thread="claude:s2")
+        self.assertEqual(chat.news(when), [loud["id"], hushed["id"]])
+        self.assertTrue(chat.mute("claude:s2", True))
+        self.assertTrue(chat.mute("claude:s2", True))                           # again: nothing more written
+        self.assertEqual(len(store.read_jsonl(chat.chat_dir() / chat.MUTES)[0]), 1)
+        self.assertFalse(chat.mute("claude:nobody", True))                      # one the roster doesn't know
+        self.assertEqual(chat.news(when), [loud["id"]])
+        self.assertEqual(chat.latest()["messages"][0]["id"], loud["id"])       # the push's words: the other's
+        self.assertEqual([t.get("muted") for t in chat.snapshot()["threads"]], [None, True])
+        chat.thread_mark("standby", "claude", "s1", ME)                         # one left: the mute stands down
+        self.assertEqual(chat.news(when), [loud["id"], hushed["id"]])
+        self.assertEqual(chat.latest()["messages"][0]["id"], hushed["id"])
+        self.claude("s1", events=self.proc())
+        self.assertTrue(chat.mute("claude:s2", False))
+        self.assertEqual(chat.news(when), [loud["id"], hushed["id"]])
+
     # ---- history that doesn't fall out ----
 
     def test_the_index_finds_a_quiet_threads_rows_and_an_old_to_id_past_the_tail(self):
@@ -245,6 +370,45 @@ class Threads(Base):
         self.assertEqual((idx["ids"][old["id"]], list(idx["threads"])), (0, ["claude:quiet", "claude:busy"]))
         chat.send("one more", "claude", thread="claude:quiet")                  # caught up on the next ask
         self.assertEqual([r["text"] for r in chat.thread_rows("claude:quiet")], ["quiet reply", "one more"])
+
+
+class Mute(Base):
+    """POST /api/thread (#1703): the page's Mute, the user's alone."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")
+        servers, _ = chat.make_servers(0)
+        self.srv = servers[0]
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.srv.RequestHandlerClass.hub.close()
+        super().tearDown()
+
+    def post(self, body, tok=None) -> tuple[int, dict]:
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/api/thread", json.dumps(body), {"Host": f"localhost:{self.port}", "Content-Type": "application/json",
+                                                           "Authorization": f"Bearer {tok or chat.token()}"})
+        r = c.getresponse()
+        out = (r.status, json.loads(r.read() or b"{}"))
+        c.close()
+        return out
+
+    def test_post_api_thread_mutes_a_conversation_the_roster_knows_and_never_for_an_agent(self):
+        chat.thread_register("opencode", "ses_a", ME)
+        self.assertEqual(self.post({"thread": "opencode:ses_a", "muted": True}), (200, {"thread": "opencode:ses_a", "muted": True}))
+        self.assertEqual(chat.muted_threads(), {"opencode:ses_a"})
+        self.assertEqual(self.post({"thread": "opencode:ses_zz", "muted": True})[0], 404)
+        self.assertEqual(self.post({"thread": "opencode:ses_a", "muted": "yes"})[0], 400)
+        self.assertEqual(self.post({"thread": "opencode:ses_a", "muted": False, "more": 1})[0], 400)
+        code, said = self.post({"thread": "opencode:ses_a", "muted": False}, tok=chat.agent_add("helper"))
+        self.assertEqual((code, said["error"]), (403, "agent tokens can't mute a conversation"))
+        self.assertEqual(chat.muted_threads(), {"opencode:ses_a"})
 
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "chat_gpu_only.json"

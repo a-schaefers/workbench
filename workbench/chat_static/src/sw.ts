@@ -18,7 +18,7 @@ const cut = (t: string, n: number) => t.length > n ? t.slice(0, n - 1) + '…' :
 // Claude's message or a waiting line, as /api/latest gives it (chat.latest), and the listener
 interface Latest {
   now?: number; push?: { test?: number }
-  messages?: { from: string; text: string; ts?: number; what?: string; driver?: { tool: string } }[]
+  messages?: { from: string; text: string; ts?: number; what?: string; driver?: { tool: string }; thread?: string }[]
   listener?: { tool?: string; driver?: { tool: string } } | null
 }
 
@@ -30,7 +30,11 @@ const named = (d?: { tool: string } | null) => (d && NAMES[d.tool]) || ''
 const driver = (s: Latest) => named(s.listener && s.listener.driver)
   || (s.listener ? (s.listener.tool === 'opencode' ? 'OpenCode' : 'Claude') : 'Workbench')
 
-async function what(): Promise<{ title: string; body: string }> {
+// Where a click opens (#1703): the conversation a row came from (`#t/<id>`), which /api/latest
+// names only while the page lists two or more; else the chat, as before. Its own tag too, so one
+// conversation's notification never replaces another's
+interface Shown { title: string; body: string; thread?: string }
+async function what(): Promise<Shown> {
   const token = await key()
   // Claude's last word only: the whole state was up to a megabyte (#755)
   const r = await fetch('/api/latest', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
@@ -42,18 +46,20 @@ async function what(): Promise<{ title: string; body: string }> {
   const test = s.push && s.push.test
   if (test && now - test < 120 && test >= (last?.ts || 0)) return { title: 'Notifications work', body: `You'll hear from ${driver(s)} here while you're away.` }
   // the command as it is: plain() would drop the `*` of `rm -rf runs/*`
+  const at = last && last.thread ? { thread: last.thread } : {}
   if (last && last.from === 'notice') return { title: last.text,
-    body: cut(String(last.what || '').replace(/\s+/g, ' ').trim() || 'Answer it in the terminal.', 180) }
-  if (last) return { title: named(last.driver) || driver(s), body: cut(plain(last.text), 180) }
+    body: cut(String(last.what || '').replace(/\s+/g, ' ').trim() || 'Answer it in the terminal.', 180), ...at }
+  if (last) return { title: named(last.driver) || driver(s), body: cut(plain(last.text), 180), ...at }
   return { title: driver(s), body: 'Something new in the chat.' }
 }
 
 self.addEventListener('push', e => {
   e.waitUntil((async () => {
-    let n: { title: string; body: string }
+    let n: Shown
     try { n = await what() } catch { n = { title: 'Workbench', body: 'Something new in the chat.' } }
     await self.registration.showNotification(n.title, {
-      body: n.body, icon: '/icon-192.png', badge: '/badge-96.png', tag: 'wb-chat', renotify: true, data: { url: '/#chat' },
+      body: n.body, icon: '/icon-192.png', badge: '/badge-96.png', tag: n.thread ? 'wb-chat-' + n.thread : 'wb-chat',
+      renotify: true, data: { url: n.thread ? '/#t/' + n.thread : '/#chat' },
     } as NotificationOptions)  // renotify: lib.dom's options lack it, the browsers that take it read it
     // news the open page hasn't shown (a push is only for what no page saw): its line may be dead
     for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true })) c.postMessage({ kind: 'push' })
@@ -64,9 +70,11 @@ self.addEventListener('notificationclick', e => {
   e.notification.close()
   e.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-    // to the thread, whichever view the page was on (#1284)
+    // to the thread, whichever view the page was on (#1284); to its conversation's (#1703)
+    const data = e.notification.data as { url?: string } | null
+    const url = data && typeof data.url === 'string' && /^\/#(chat|t\/[\w:-]+)$/.test(data.url) ? data.url : '/#chat'
     const w = wins.find(c => new URL(c.url).origin === self.location.origin)
-    if (w) { w.postMessage({ kind: 'view', view: 'chat' }); return w.focus() }
-    return self.clients.openWindow('/#chat')
+    if (w) { w.postMessage({ kind: 'view', view: url.slice(2) }); return w.focus() }
+    return self.clients.openWindow(url)
   })())
 })

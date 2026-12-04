@@ -27,6 +27,7 @@ export const FIRST_BEAT_MS = 1_000  // the first soon after setup: a session's w
 // screen (the review of #1702, 2026-12-03). In memory only: a wb call only on a change.
 export const SHOWN_CHECK_MS = 1_000
 export const WB_TIMEOUT_MS = 30_000
+export const TITLE_MAX = 200  // a session title on the beat, cut here (wb's driver.TITLE_MAX)
 
 // OpenCode 2.4.1's shapes this module uses, structurally (host.d.ts's rule: no @opencode import):
 // schema/src/model.ts `Model.Ref`
@@ -38,6 +39,7 @@ interface SessionInfo {
   readonly model?: ModelRef
   readonly location?: { readonly directory?: string }
   readonly time?: { readonly updated?: number }  // epoch ms
+  readonly title?: string                         // OpenCode's own, generated after the first prompt
 }
 // client/src/promise/generated/types.ts `SessionsResponse`: core/src/session.ts `Session.list`
 // gives 50 rows a page by default, newest time_updated first, each next page anchored on the
@@ -65,7 +67,7 @@ export interface DriverHost {
   }
 }
 
-export interface Row { model?: string; variant?: string; dir?: string; used?: number; parent?: string; shown?: true }
+export interface Row { model?: string; variant?: string; dir?: string; used?: number; parent?: string; shown?: true; title?: string }
 export interface Beat { readonly pid: number; readonly store?: string; readonly ts: number; readonly sessions: Record<string, Row> }
 export interface Used { model: string; variant?: string; used: number }
 
@@ -146,8 +148,9 @@ export async function listAll(list: NonNullable<DriverHost['session']>['list'],
 }
 
 // The beat for one listing begun at ``ts`` (seconds): each session's selection, directory and
-// parent, its last primary request's model and time over it, and `shown` for one a TUI on this
-// server shows now (``shown``, chat.ts showingHere: its thread can take a message, #1702)
+// parent, its last primary request's model and time over it, `shown` for one a TUI on this
+// server shows now (``shown``, chat.ts showingHere: its thread can take a message, #1702), and its
+// title
 export function beatOf(pid: number, store: string | undefined, ts: number, rows: readonly SessionInfo[],
                        used: ReadonlyMap<string, Used>, shown: readonly string[] = []): Beat {
   const sessions: Record<string, Row> = {}
@@ -164,6 +167,9 @@ export function beatOf(pid: number, store: string | undefined, ts: number, rows:
     // #1477, 2026-11-26), as the wakes go to the root (notices.ts `root`)
     if (typeof info.parentID === 'string' && info.parentID) row.parent = info.parentID
     if (shown.includes(info.id)) row.shown = true
+    // its title: the web chat's name for its thread (#1703, 2026-12-03), read from this listing,
+    // so it costs no call of its own
+    if (typeof info.title === 'string' && info.title.trim()) row.title = info.title.trim().slice(0, TITLE_MAX)
     const u = used.get(info.id)
     if (u) {
       row.model = u.model

@@ -50,6 +50,13 @@ test('a session a TUI on this server shows now is `shown` in the beat, any other
   expect(beat.sessions).toEqual({ seen: { shown: true }, kid: { parent: 'seen' }, away: {} })
 })
 
+// #1703 (2026-12-03): the web chat names an OpenCode thread by its session's own title
+test('a session\'s title rides the beat, trimmed and cut, and an untitled one has none', () => {
+  const beat = beatOf(1, undefined, 0, [{ id: 'a', title: '  Fix the parser ' }, { id: 'b', title: '' }, { id: 'c' },
+    { id: 'd', title: 'x'.repeat(300) }], new Map())
+  expect(beat.sessions).toEqual({ a: { title: 'Fix the parser' }, b: {}, c: {}, d: { title: 'x'.repeat(200) } })
+})
+
 test('a change to the sessions a TUI shows now beats at once, and no change waits for the next beat (#1702)', async () => {
   // the review of #1702 (2026-12-03): a beat every 30 s kept a session the TUI had left `shown`
   // for up to 30 s more, two threads that can take a message for one screen

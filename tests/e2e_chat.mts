@@ -96,6 +96,7 @@ async function run(engine: string, device?: string) {
   writeFileSync(join(home, 'state/chat/receipts.jsonl'), '')
   writeFileSync(join(home, 'state/chat/listener.json'), '{}')
   rmSync(join(home, 'state/chat/open.json'), { force: true })  // the last engine's unread, rebuilt from the files
+  rmSync(join(home, 'state/chat/threads.jsonl'), { force: true })  // and its conversations (#1703)
   writeFileSync(join(home, 'state/results.jsonl'), '')
   const token = readFileSync(env.WB_CHAT_TOKEN, 'utf8').trim()
   startServer()
@@ -1756,6 +1757,105 @@ async function run(engine: string, device?: string) {
       writeFileSync(join(home, 'state/chat/listener.json'), '{}')
     }
   })
+  await check('two conversations that can take a message: a list of both, each one\'s rows alone, unread and mute per conversation, a deep link, and with one again the page as before (#1703)', async () => {
+    // a Claude Code process and its `wb events` child per conversation, as the mod registers them
+    // (chat.thread_register): here `sleep`s stand in, alive as long as the conversation can take a message
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), mutes = join(home, 'state/chat/mutes.jsonl')
+    const repo = join(home, 'threads-repo'), t = join(home, 'state/tasks/fix-beta')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => {
+      const [pid, events] = [live(), live()]
+      appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id, driver: 'claude', session: id, pid, events,
+        cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+      return { pid, events }
+    }
+    const chips = () => page.$$eval('#th-list .th', (bs: HTMLElement[]) => bs.map(b => [b.dataset.thread,
+      b.querySelector('.th-title')!.textContent, b.querySelector('.th-n')?.textContent || '', b.getAttribute('aria-selected')].join('|')))
+    const said = () => page.$$eval('#thread .row.claude .bubble', (bs: HTMLElement[]) => bs.map(b => b.textContent).filter(x => /^(Alpha|Beta) /.test(x!)))
+    try {
+      const a = open('e2e-alpha', 'Alpha work')
+      wb('chat', 'reply', '--text', 'Alpha says one.', '--thread', 'claude:e2e-alpha')
+      await until(async () => (await said()).includes('Alpha says one.'))
+      // one conversation: none of the list is made, and nothing names a thread (the GPU-only guarantee)
+      if (await page.locator('#threads, #th-ro').count()) throw new Error('a list with one conversation')
+      if ((await page.evaluate(() => document.title)) !== 'Chat · Workbench') throw new Error(await page.evaluate(() => document.title))
+      open('e2e-beta', 'Beta work')
+      wb('chat', 'reply', '--text', 'Beta says one.', '--thread', 'claude:e2e-beta')
+      await until(async () => (await chips()).join() === '|All||true,claude:e2e-alpha|Alpha work||false,claude:e2e-beta|Beta work||false')
+        .catch(async () => { throw new Error(JSON.stringify(await chips())) })
+      if (!(await page.locator('#threads').isVisible())) throw new Error('the list is hidden')
+      if ((await page.textContent('#th-list .th[data-thread="claude:e2e-beta"] .th-sub')) !== 'waiting for you · threads-repo · Claude')
+        throw new Error(await page.textContent('#th-list .th[data-thread="claude:e2e-beta"] .th-sub'))
+      if ((await said()).join() !== 'Alpha says one.,Beta says one.') throw new Error('All: ' + (await said()).join())  // All: today's stream
+      if (!(await page.locator('#composer').isVisible())) throw new Error('All has no box')
+      // Alpha's rows alone; nobody listens, so a message from here would go to none of them: read only
+      await page.click('#th-list .th[data-thread="claude:e2e-alpha"]')
+      await until(async () => (await said()).join() === 'Alpha says one.' && (await page.evaluate(() => location.hash)) === '#t/claude:e2e-alpha')
+      await until(async () => await page.locator('#th-ro').isVisible() && await page.locator('#composer').isHidden())
+      if (await page.locator('#thread .row.user').count()) throw new Error("the user's messages no conversation read, in Alpha's")
+      // Beta speaks while Alpha is shown: unread on Beta's chip and in the tab's title, Alpha's none
+      wb('chat', 'reply', '--text', 'Beta says two.', '--thread', 'claude:e2e-beta')
+      await until(async () => (await chips()).join() === '|All||false,claude:e2e-alpha|Alpha work||true,claude:e2e-beta|Beta work|1|false')
+        .catch(async () => { throw new Error(JSON.stringify(await chips())) })
+      if ((await said()).join() !== 'Alpha says one.') throw new Error('Alpha shows ' + (await said()).join())
+      await until(async () => (await page.evaluate(() => document.title)) === '(1) Chat · Workbench')
+      // the address alone, as a push's click opens it (sw.js's #t/<id>): Beta's rows, its unread
+      // cleared; then Alpha speaks, unseen while Beta is shown
+      await page.evaluate(() => { location.hash = 't/claude:e2e-beta' })
+      await until(async () => (await said()).join() === 'Beta says one.,Beta says two.')
+      wb('chat', 'reply', '--text', 'Alpha says two.', '--thread', 'claude:e2e-alpha')
+      await until(async () => (await chips()).join() === '|All||false,claude:e2e-alpha|Alpha work|1|false,claude:e2e-beta|Beta work||true')
+        .catch(async () => { throw new Error(JSON.stringify(await chips())) })
+      // Alpha listens: in its own view the box is back, and the line names it in Beta's
+      writeFileSync(join(home, 'state/chat/listener.json'), JSON.stringify({ session: 'k1', cwd: repo, pid: a.events, parent: a.pid, busy: false }))
+      await until(async () => (await page.textContent('#th-ro')).includes('the session listening (Alpha work)'))
+      await page.click('#th-list .th[data-thread="claude:e2e-alpha"]')
+      await until(async () => await page.locator('#composer').isVisible() && await page.locator('#th-ro').isHidden())
+      // Mute: the computer's, for pushes
+      await page.click('#th-mute')
+      await until(async () => existsSync(mutes) && readFileSync(mutes, 'utf8').includes('"thread": "claude:e2e-alpha", "muted": true'))
+      await until(async () => (await page.textContent('#th-mute')) === 'Unmute' && (await page.getAttribute('#th-mute', 'aria-pressed')) === 'true')
+      // a task of Beta's names its conversation on the strip (a desktop's whole line) and its repository and conversation on the sheet
+      mkdirSync(t, { recursive: true })
+      writeFileSync(join(t, 'task.json'), JSON.stringify({ name: 'fix-beta', model: 'qwen-x', session: 'e2e-beta', repo, created_at: Date.now() / 1000 }))
+      writeFileSync(join(t, 'status.json'), JSON.stringify({ phase: 'running', round: 1, updated_at: Date.now() / 1000 }))
+      wb('chat', 'reply', '--text', 'Beta started fix-beta.', '--thread', 'claude:e2e-beta')
+      await until(async () => (await page.textContent('#tasks')) === (desktop ? 'Running: fix-beta · Beta work · GPU qwen-x' : '1 running: fix-beta'))
+      await until(async () => (await page.textContent('#th-list .th[data-thread="claude:e2e-beta"] .th-sub')).startsWith('working · '))
+      await page.click('#tasks')
+      await until(async () => (await page.textContent('#ts-list .ts-row small')) === 'GPU qwen-x · in threads-repo · from Beta work')
+      await page.click('#tasks')
+      // one that can take a message again (Beta's Claude Code and its child ended; the listener
+      // let go, a write the streams wake on): no list, no read-only line, every row, as before
+      for (const p of procs.splice(2)) p.kill()
+      rmSync(t, { recursive: true, force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await until(async () => await page.locator('#threads').isHidden() && await page.locator('#composer').isVisible())
+      await until(async () => (await said()).join() === 'Alpha says one.,Beta says one.,Beta says two.,Alpha says two.,Beta started fix-beta.')
+      if (await page.locator('#th-ro').isVisible()) throw new Error('read only with one conversation')
+      // the threaded unread (Beta's last, unseen while Alpha was shown) goes with the list, and so
+      // does the address's conversation (the review, #1703, 2026-12-03)
+      await until(async () => (await page.evaluate(() => document.title)) === 'Chat · Workbench')
+        .catch(async () => { throw new Error(await page.evaluate(() => document.title)) })
+      if ((await page.evaluate(() => location.hash)) !== '#chat') throw new Error(await page.evaluate(() => location.hash))
+      // a second one live again: the list is back, and the page stays on All, its box shown, the
+      // conversation the address once named never chosen again behind the user's back
+      open('e2e-gamma', 'Gamma work')
+      await until(async () => await page.locator('#threads').isVisible())
+      if ((await chips())[0] !== '|All||true') throw new Error(JSON.stringify(await chips()))
+      if (!(await page.locator('#composer').isVisible()) || await page.locator('#th-ro').isVisible()) throw new Error('All lost its box')
+      if ((await said()).length !== 5) throw new Error('All: ' + (await said()).join())
+    } finally {
+      for (const p of procs.splice(0)) p.kill()
+      for (const f of [threadsFile, mutes]) rmSync(f, { force: true })
+      rmSync(t, { recursive: true, force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Threads done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Threads done.')
+  })
   await check('jump-to-newest goes at once for a reader who prefers less motion (#1339)', async () => {
     // #1339 (2026-11-26): the one motion the stylesheet's reduce block can't reach, a smooth
     // scroll of 2.5 s over a long thread
@@ -2088,6 +2188,33 @@ await check("a notification's click brings the thread: the open page told to sho
   wins = []
   await click()
   if (JSON.stringify(opened) !== '["/#chat"]') throw new Error(JSON.stringify(opened))
+})
+
+await check("a push from one of two conversations opens it (#t/<id>) under its own tag, and a url not the page's own opens the chat (#1703)", async () => {
+  const got = await swSays({ now: 300, push: {}, messages: [{ id: 'r6', ts: 260, from: 'claude', text: 'Done', thread: 'claude:s2' }] })
+  if (got.thread !== 'claude:s2') throw new Error(JSON.stringify(got))
+  if ((await swSays({ now: 300, push: {}, messages: [{ id: 'r7', ts: 260, from: 'claude', text: 'Done' }] })).thread !== undefined)
+    throw new Error('a thread with none')  // one conversation: as before
+  const on: Record<string, (e: any) => void> = {}, sent: unknown[] = [], opened: string[] = [], shown: any[] = []
+  let wins: unknown[] = [{ url: 'http://x/#chat', postMessage: (m: unknown) => sent.push(m), focus: async () => {} }]
+  const ctx = { self: { addEventListener: (ev: string, fn: (e: any) => void) => { on[ev] = fn }, location: { origin: 'http://x' },
+    registration: { showNotification: async (title: string, o: object) => { shown.push({ title, ...o }) } },
+    clients: { matchAll: async () => wins, openWindow: async (u: string) => { opened.push(u) } } },
+    caches: { open: async () => ({ match: async () => null }) },
+    fetch: async () => ({ ok: true, json: async () => ({ now: 300, push: {}, messages: [{ id: 'r8', ts: 260, from: 'claude', text: 'Hi', thread: 'opencode:ses_b' }] }) }),
+    URL, Date, Math, String }
+  runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/sw.js'), 'utf8'), ctx)
+  let p: unknown
+  on.push({ waitUntil: (x: unknown) => { p = x } }); await p
+  if (shown[0].tag !== 'wb-chat-opencode:ses_b' || shown[0].data.url !== '/#t/opencode:ses_b') throw new Error(JSON.stringify(shown))
+  sent.length = 0  // the push's own word to the open page ({kind: 'push'})
+  const click = async (data: unknown) => { let q; on.notificationclick({ notification: { close() {}, data }, waitUntil: (x: unknown) => { q = x } }); await q }
+  await click(shown[0].data)
+  await click({ url: 'https://elsewhere/#t/x' })
+  wins = []
+  await click(shown[0].data)
+  if (JSON.stringify(sent) !== '[{"kind":"view","view":"t/opencode:ses_b"},{"kind":"view","view":"chat"}]'
+      || JSON.stringify(opened) !== '["/#t/opencode:ses_b"]') throw new Error(JSON.stringify({ sent, opened }))
 })
 
 try {

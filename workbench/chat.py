@@ -182,7 +182,8 @@ AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user
               "/api/shot": "read screenshots", "/api/audio": "read audio takes",
               "/api/image": "read shortlist images",
               "/api/transcribe/": "transcribe the user's voice clips",  # #1203
-              "/api/task": "read tasks"}  # a task's diff and report are the user's work (#1201)
+              "/api/task": "read tasks",  # a task's diff and report are the user's work (#1201)
+              "/api/thread": "mute a conversation"}  # #1703
 
 
 def _covers(rule: str, path: str) -> bool:
@@ -1084,14 +1085,18 @@ _no_key: set[str] = set()
 
 
 def snapshot() -> dict:
-    shown = threads_shown()  # the threads' stamps, only with two that can take a message (#1702)
+    roster = threads()
+    # the threads' stamps and list, only with two that can take a message (#1702, #1703)
+    shown = sum(1 for t in roster if t["live"]) >= 2
     rows, lst = thread(stamps=shown), listener()
+    tasks = open_tasks(shown)
     return {"api": API_VERSION, "messages": rows, "listener": listener_view(lst), "driver": driver_state(lst, rows),
             "push": {"key": _push_key_or_none(), "test": (store.read_json(chat_dir() / "push-test.json", None)
                                                  or {}).get("ts")},
             "spend": week_spend(), "uploads": upload_limits(), "build": build(), "expire": MESSAGE_EXPIRE,
-            "tasks": open_tasks(shown), "runs": open_runs(), "commands": flow_commands(), "dictate": dictate_ready(),
+            "tasks": tasks, "runs": open_runs(), "commands": flow_commands(), "dictate": dictate_ready(),
             "settings": settings_rev(), "theme": theme(),  # #1719: an open page follows a change
+            **({"threads": thread_list(roster, lst, rows, tasks)} if shown else {}),
             "now": store.now()}
 
 
@@ -1382,8 +1387,21 @@ def latest() -> dict:
     # a notice whose dialog settled in the terminal is no news (#959)
     answered = {r.get("id") for r in store.read_jsonl_tail(chat_dir() / "receipts.jsonl", LATEST_BYTES)
                 if r.get("how") == "answered"}
-    last = next((r for r in reversed(rows) if r.get("from") in NEWS and _for_user(r) and r.get("id") not in answered), None)
-    last = last if not last or threads_shown() else unstamped(last)  # #1702
+    shown = threads_shown()
+    # a muted conversation's news is no push's (#1703), only while the page lists conversations
+    quiet = muted_threads() if shown else set()
+    news_rows = (r for r in reversed(rows) if r.get("from") in NEWS and _for_user(r) and r.get("id") not in answered
+                 and r.get("thread") not in quiet)
+    if shown:
+        # the newest row no page showed: a page open on one conversation reports only that one's
+        # rows seen, so the newest row may be another's already read while the push is for one not
+        # (the review, #1703, 2026-12-03); with one conversation the page shows every row, as before
+        news_rows = list(news_rows)
+        done = _seen()
+        last = next((r for r in news_rows if r.get("id") not in done), news_rows[0] if news_rows else None)
+    else:
+        last = next(news_rows, None)
+    last = last if not last or shown else unstamped(last)  # #1702
     return {"now": store.now(), "messages": [last] if last else [], "listener": listener_view(listener()),
             "push": {"test": (store.read_json(chat_dir() / "push-test.json", None) or {}).get("ts")}}
 
@@ -1537,7 +1555,11 @@ def news(now: float | None = None) -> list[str]:
     not yet shown or pushed."""
     now = now or store.now()
     done = _seen()
-    items = [(m["id"], m["ts"]) for m in thread() if m.get("from") in NEWS and _for_user(m)]
+    # a row carries `thread` only while the page lists conversations (thread's stamps), and only
+    # then can one be muted (#1703): with one, every push goes as before
+    rows = thread()
+    quiet = muted_threads() if any("thread" in m for m in rows) else set()
+    items = [(m["id"], m["ts"]) for m in rows if m.get("from") in NEWS and _for_user(m) and m.get("thread") not in quiet]
     return [i for i, ts in items if now - PUSH_WINDOW < ts <= now - PUSH_DELAY and i not in done]
 
 
@@ -2411,6 +2433,104 @@ def thread_mark(kind: str, driver: str, session: str, pid: int | None = None) ->
     return tid
 
 
+# The page's list of conversations (#1703, 2026-12-03): with two or more that can take a message,
+# the state's `threads`, each `{thread, title, repo, driver, status, live, listens?, muted?}`, the
+# live ones first, then by when each opened; a thread that can't take a message now is listed
+# only while a row of its is in the state's messages, so its history can still be opened. Its
+# `status`, the one thing it waits on, first that holds: `terminal` (a dialog waits there: a notice
+# of its own still open, or the listener's claim waiting), `working` (the listener mid-turn, or a
+# task of its own running), `gpu` or `api` (a task of its own queued for the GPU or an API slot),
+# `you` (nothing running: its next move is the user's); `gone` for one that can't take a message.
+THREAD_STATUS = ("terminal", "working", "gpu", "api", "you", "gone")
+TITLE_MAX = 200
+MUTES = "mutes.jsonl"  # chat/: `{thread, muted, ts}`, the page's Mute; a thread's newest row stands
+
+
+def row_thread(r: dict) -> str:
+    """The conversation a row belongs to: its own `thread`, else (the user's or an agent's
+    message) the receiving conversation's, its receipt's; "" for none."""
+    t = r.get("thread") or ((r.get("received") or {}).get("thread") if isinstance(r.get("received"), dict) else "")
+    return t if isinstance(t, str) else ""
+
+
+def _listens_in(t: dict, lst: dict | None) -> bool:
+    """Whether listener claim ``lst`` is thread ``t``'s: the Claude Code mod's names its process
+    (`parent`) and its `wb events` child (`pid`), never the conversation (its session is the mod's
+    own key); OpenCode's names the server and the session."""
+    if not lst or t.get("machine") not in (None, store.machine()):
+        return False
+    if t["driver"] == "opencode":
+        return lst.get("tool") == "opencode" and lst.get("pid") == t.get("pid") and lst.get("session") in t["sessions"]
+    return lst.get("tool") != "opencode" and (
+        (isinstance(lst.get("parent"), int) and lst["parent"] == t.get("pid"))
+        or (bool(t.get("events")) and lst.get("pid") == t.get("events")))
+
+
+def thread_title(t: dict) -> str:
+    """A thread's name on the page: the title it registered, else OpenCode's own session title
+    (its server's beat), else the repository's name (or the directory's) and a short id."""
+    title = t.get("title") or ""
+    if not title and t["driver"] == "opencode":
+        row = ((store.beat_of(t.get("pid")) or {}).get("sessions") or {}).get(t.get("session"))
+        title = row.get("title") if isinstance(row, dict) and isinstance(row.get("title"), str) else ""
+    if title:
+        return title[:TITLE_MAX]
+    name = Path(t.get("repo") or t.get("cwd") or "").name or story.DRIVERS[story.driver_of(t["driver"])]["who"]
+    return f"{name} · {t['thread'].partition(':')[2].removeprefix('ses_')[:6]}"
+
+
+def thread_list(roster: list[dict], lst: dict | None, rows: list[dict], tasks: list[dict]) -> list[dict]:
+    """The state's `threads` (above): ``roster`` as `threads()` folds it, ``lst`` the listener,
+    ``rows`` the state's messages, ``tasks`` its open tasks (with their `thread`)."""
+    now, quiet = store.now(), muted_threads()
+    had = {row_thread(r) for r in rows} - {""}
+    # a dialog still up in that conversation's terminal: a notice the terminal hasn't settled (the
+    # thread leaves a settled one out) and not stale (one whose session died with it up, ASK_STALE)
+    asking = {r["thread"] for r in rows if r.get("from") == "notice" and isinstance(r.get("thread"), str)
+              and now - (r.get("ts") or 0) < ASK_STALE}
+    out = []
+    for t in roster:
+        if not t.get("live") and t["thread"] not in had:
+            continue
+        # only a thread that can take a message listens: the claim names a process, and a thread
+        # that process stood by (an in-process /resume) or a dead one whose pid came back matches it
+        # too, which kept the composer in a conversation nothing reads (the review, #1703, 2026-12-03)
+        listens = bool(t.get("live")) and _listens_in(t, lst)
+        mine = [k for k in tasks if k.get("thread") == t["thread"]]
+        queued = next((k for k in mine if k.get("phase") == "queued"), None)
+        status = ("gone" if not t.get("live")
+                  else "terminal" if t["thread"] in asking or (listens and _waiting_fact(lst))
+                  else "working" if (listens and lst.get("busy")) or any(k.get("phase") in ("running", "testing") for k in mine)
+                  else ("api" if queued.get("via") == "api" else "gpu") if queued
+                  else "you")
+        out.append({"thread": t["thread"], "title": thread_title(t), "repo": str(t.get("repo") or ""),
+                    "driver": t["driver"], "status": status, "live": bool(t.get("live")),
+                    **({"listens": True} if listens else {}), **({"muted": True} if t["thread"] in quiet else {})})
+    order = {t["thread"]: (not t.get("live"), t.get("opened") or 0) for t in roster}
+    return sorted(out, key=lambda x: order[x["thread"]])
+
+
+def muted_threads() -> set[str]:
+    """The conversations the page muted (chat/mutes.jsonl: a thread's newest row stands)."""
+    on: dict[str, bool] = {}
+    for r in store.read_jsonl(chat_dir() / MUTES)[0]:
+        if isinstance(r, dict) and isinstance(r.get("thread"), str) and isinstance(r.get("muted"), bool):
+            on[r["thread"]] = r["muted"]
+    return {t for t, m in on.items() if m}
+
+
+def mute(tid: str, muted: bool) -> bool:
+    """The page's Mute (POST /api/thread): no push for thread ``tid``'s news while ``muted``, nor
+    its unread in the page's title. Through store.append_jsonl, no lock of its own. False for a
+    thread the roster doesn't know."""
+    if not (isinstance(tid, str) and store.THREAD_RE.fullmatch(tid)) or not isinstance(muted, bool) \
+            or tid not in {r["thread"] for r in store.thread_rows()}:
+        return False
+    if (tid in muted_threads()) != muted:
+        store.append_jsonl(chat_dir() / MUTES, {"thread": tid, "muted": muted, "ts": store.now()})
+    return True
+
+
 def writer_thread() -> str:
     """The thread of the conversation writing a row from this process (#1702): Claude Code's Bash
     by its CLAUDE_CODE_SESSION_ID (else any id its process's ledger holds), an OpenCode session's
@@ -3199,7 +3319,8 @@ ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api
                   "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
                   "/api/top"),
           "PUT": ("/api/upload/",),
-          "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/")}
+          "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
+                   "/api/thread")}
 
 
 def routed(method: str, path: str) -> bool:
@@ -4079,6 +4200,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "seen is {ids: [up to 200 ids], endpoint?: this device's push URL}"})
             mark_seen(ids, "page", endpoint)
             return self._json(200, {})
+        if self.path == "/api/thread":  # a conversation muted or not (#1703): no push for its news
+            tid, muted = body.get("thread"), body.get("muted")
+            if set(body) != {"thread", "muted"} or not isinstance(muted, bool) or not isinstance(tid, str):
+                return self._json(400, {"error": "thread is {thread: <id>, muted: true|false}"})
+            if not mute(tid, muted):
+                return self._json(404, {"error": f"no conversation {tid[:80]}"})
+            return self._json(200, {"thread": tid, "muted": muted})
         if self.path == "/api/active":  # a page on screen and in use: the user is on this device (#959)
             if body:
                 return self._json(400, {"error": "active is {}"})

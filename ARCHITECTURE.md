@@ -4078,10 +4078,12 @@ plugin can only fail to ask, never open a gate (`store.under_model`, *The gate*)
   server, and with one shared file any of them, beating its own pid and none of the service's
   sessions, made a live session's task read as gone, so another session nearby took it, its
   notice and `wb adopt` (the #1309 review, 2026-11-25; #693/#696's kind). Each beat, rewritten
-  every 30 s, is `{tool: "opencode", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, dir?, used?, parent?, shown?}}}`
+  every 30 s, is `{tool: "opencode", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, dir?, used?, parent?, shown?, title?}}}`
   (`parent`: a subagent's session's `parentID`, #1477; `shown: true`, a session a TUI on that server
   shows now, `chat.ts` `showingHere` (`ChatLane.onScreen`, `SHOWN_NOW_MS`): its thread can take a
-  message, `chat._thread_live`, #1702; a change to those sessions beats at once, `SHOWN_CHECK_MS`)
+  message, `chat._thread_live`, #1702; a change to those sessions beats at once, `SHOWN_CHECK_MS`;
+  `title`, OpenCode's own session title, one line cut at `TITLE_MAX` 200: the web chat's name for its
+  thread, `chat.thread_title`, #1703)
   (`pid` the name's; a file not of that shape, or of another machine's tag or `machine`, is left
   out; one of this machine's whose pid has exited is removed: `store.heartbeats`). **Which sessions
   are live** (#1296 row 3, "the session no longer exists"): `store` is the server's database (an
@@ -7759,7 +7761,7 @@ client; the server needs no browser.
   named there (#1280: the deny-lists it replaced, `AGENT_DENIED` and `AGENT_UNREAD`, left every new
   one open to agents). Every other path is 403 `agent tokens can't use <path>` (`chat.agent_refusal`),
   or the old wording where there was one (`AGENT_CANT`, wording only: `/api/push`, `/api/active`,
-  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/transcribe/` (#1203), `/api/task` (#1201)); an unknown `/api/` path (off `chat.ROUTES`, #1138) is 401 without a token, 403 with an agent's, 404 with the user's. And 429 `{error, code: rate_limited, retry_after}` past
+  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/transcribe/` (#1203), `/api/task` (#1201), `/api/thread` (#1703)); an unknown `/api/` path (off `chat.ROUTES`, #1138) is 401 without a token, 403 with an agent's, 404 with the user's. And 429 `{error, code: rate_limited, retry_after}` past
   `AGENT_SENDS_PER_MIN` 30 sends in any 60 s (`chat.RateLimit`, per agent, in the server's memory).
   No switch of its own: answered while the server runs and a token exists. With the chat off no
   session listens, so `/api/health` says `listening: false` and a message waits, unread, until one
@@ -8076,7 +8078,8 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   (*Other agents*), else 401 "bad or missing token: open the link from `wb chat url`".
 - `GET /api/health` → `{api, listening}`; `GET /api/wait` (*Other agents*).
 - `GET /api/latest` (`chat.latest`): for a push: Claude's last message or an open notice (from
-  the last `LATEST_BYTES` 1 MiB; a settled notice skipped), `listener` (`chat.listener_view`: its
+  the last `LATEST_BYTES` 1 MiB; a settled notice skipped; with the page's list of threads, the
+  newest no page showed, #1703), `listener` (`chat.listener_view`: its
   `driver` titles a push whose row names none, #1319), `push`: the snapshot's shape, which
   `sw.ts` reads.
 - `GET /api/state`: `{api, messages (the last 200 from `THREAD_BYTES` 4 MiB, user rows with
@@ -8193,7 +8196,8 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
 - The user's token only, as the admin endpoints: `POST /api/active` `{}` (`chat.active`: `page.json`, and `away.json`
   while on and the Host isn't localhost, 127.* or ::1: `Handler._desk`, #1374); `POST /api/seen` `{ids: ≤ 200, endpoint?}`; `POST /api/push` `{endpoint, on}` (only
   `https`:443 at `webpush.PUSH_HOSTS`, so the token can't make this machine post anywhere) or
-  `{test: true}` → `{sent, ok, hint, reasons}`.
+  `{test: true}` → `{sent, ok, hint, reasons}`; `POST /api/thread` `{thread, muted}` → `{thread, muted}`, 404 for a thread
+  the roster doesn't know (`chat.mute`, #1703: *Threads*, the page's list).
 
 **The page** (`chat_static/`; no inline script, for the CSP). The token comes from the fragment (or
 `?token=`) into `localStorage` `wb-chat-token` and leaves the address bar before anything else reads the hash (other keys: `wb-chat-thread`, the
@@ -8262,7 +8266,7 @@ off localhost the page isn't a secure context: own ids, `copyText` (#745), no in
 **The shell** (#1284; the owner, 2026-11-24: merecatholicity.com's three buttons at the foot; Studio the
 fourth, 2026-12-02). Four views (`VIEWS`), `<section id="view-chat">` (the strip `#tasks`, `#hint`, `main#scroll`,
 `#jump`, `#about`, `#tray`, `#composer`), `#view-stats`, `#view-studio` and `#view-settings`; `body[data-view]`
-shows one. The hash is the route: `#chat`, `#stats`, `#studio`, `#settings`, anything else (none too) the chat; `hashchange` switches (`setView`;
+shows one. The hash is the route: `#chat`, `#stats`, `#studio`, `#settings`, `#t/<thread>` (the chat on one thread, with two or more: *Threads*, #1703), anything else (none too) the chat; `hashchange` switches (`setView`;
 a tab's press sets the hash, `go`), so Back walks them and a reload keeps its view. `<nav
 id="tabbar" aria-label="Primary">` holds four `button.tab[data-view]` (Studio's a palette), each a 24 px stroke icon
 over an 11 px `.tab-lbl`; the current one has `aria-current="page"`, colour and a 1 px lift, and the
@@ -8444,7 +8448,8 @@ against RFC 6979 and openssl), so nothing written passes through a push service:
 `/api/latest` with the key from Cache Storage (`wb-chat` `/key`, deleted before each write for
 WebKit) and shows the newest unstale open dialog unless Claude's latest message or notice is newer
 (#538; a notice's text as the title and its command as is, since `plain` drops `*`; "Notifications
-work" for a test), tagged `wb-chat`. Turning notifications on subscribes with the VAPID key, again
+work" for a test), tagged `wb-chat` (a thread's row, only while the page lists threads: `wb-chat-<thread>`, its click
+opening `#t/<thread>`, #1703). Turning notifications on subscribes with the VAPID key, again
 when it changed. A page posts what it showed to `/api/seen`: for every device while in use
 (visible, focused, an input within `USING_MS` 2 min), else with its `endpoint` if subscribed (#537).
 A reply only to agents (`to` without `"user"`, `chat._for_user`) is no news: neither pushed nor
@@ -8520,8 +8525,8 @@ as its alias.
 
 A thread is one orchestrator conversation (#1702, 2026-12-03; the plan, #1694). The chat was one
 conversation per machine with one listener, and no row named the session, project or conversation
-it came from. This step records threads and nothing visible changes: the page, the routing and
-every reply stay as they were.
+it came from. #1702 records threads; #1703 shows them, read only, once two or more can take a
+message (*The page's list*, below). The routing and sending stay as they were.
 
 **The roster.** `chat/threads.jsonl`, appended through `store.append_jsonl` (no lock of its own):
 `{kind: open|alias|attach|standby|close, thread, driver, session, pid, start, machine, cwd, repo,
@@ -8587,11 +8592,49 @@ wb named its thread. A task's notice in `notify.jsonl` carries the thread of its
 **The GPU-only guarantee** (#1694). With at most one live thread, every API reply reads byte for
 byte as before threads: `chat.thread`, `wait_state`'s replies and `latest` drop `thread`
 (`chat.unstamped`, a receipt's too), and the tasks and the task sheet leave out `repo` and
-`thread`. The stamps are served only while `threads_shown` (additive fields; the API stays 1).
+`thread`. The stamps are served only while `threads_shown` (additive fields; the API stays 1),
+and so is the state's `threads` list; the page makes none of its list's elements until one
+comes (`#threads`, `#th-ro`), and a muted thread holds back no push while it doesn't.
 The legacy routing is untouched: listener.json's claim, `answersTo`, `HANDOFF_MS`,
 `ELSEWHERE_NOTE` and the prompt's words, pinned by `test_chat_threads.GpuOnly` (golden:
 `tests/fixtures/chat_gpu_only.json`, the replies of the wb before threads to the same exchange)
 and the mod's `#1702` tests (a stamped row's handoff). `wb status` says nothing of threads.
+
+**The page's list** (#1703, 2026-12-03). With two or more live threads `GET /api/state` (and the
+stream) adds `threads` (`chat.thread_list`): `[{thread, title, repo, driver, status, live,
+listens?, muted?}]`, the live ones first, then by when each opened; a thread that can't take a
+message is listed (`gone`) only while a row of its own is in the state's messages. `title`: the
+registered one, else OpenCode's session title from its server's beat (the plugin's `beatOf` reads
+it from the listing it already makes, so no call of its own; `driver.write_beat` keeps one line,
+`driver.TITLE_MAX` 200), else the repository's (or directory's) name and a short id
+(`chat.thread_title`). `status` (`THREAD_STATUS`), the first that holds: `terminal` (a notice of its
+own still open and under `ASK_STALE`, or the listener's claim `waiting`), `working` (the listener's
+claim `busy`, or a task of its own `running` or `testing`), `gpu` or `api` (a task of its own
+`queued`, by its `via`), `you`; `gone` for one not live. `listens`: a live thread whose
+listener's claim is its own (`chat._listens_in`: the mod's by `parent`, its Claude Code, or `pid`,
+its `wb events` child; OpenCode's by server and session); never a `gone` one, which a claim naming
+its process (a thread that process stood by, a pid come back) matched too. A user's or an agent's message belongs to the thread its
+receipt names (`chat.row_thread`).
+The page (`app.ts`, *The page*) draws a row of chips over the chat, All first (today's one stream),
+then each thread: its title, its unread count, and its status, repository and driver. A tap opens
+`#t/<id>` (Back walks them; `#chat` is All; the Chat tab goes back to the thread it showed): that
+thread's rows alone (`inView`), and while it listens the messages on their way to it. Read only:
+in a thread that doesn't listen the box gives way to a line (`#th-ro`) naming the one a message
+from here goes to, with Show all. Unread is per device and per thread: a reply of a thread's not
+in this device's `seen` (the rows drawn here), so opening one thread marks only its own rows seen;
+a first visit sees the whole backlog; the tab's title adds every unmuted thread's unread. When the
+list goes (one thread left) the title drops that count and the address's thread goes too (`#chat`,
+`history.replaceState`), so a second live thread later finds the page on All, not filtered behind
+the user's back. The page
+reports seen (`POST /api/seen`) only the rows of the view shown. **Mute** (`POST /api/thread`
+`{thread, muted}`, `chat.mute`, the user's token only) appends to `chat/mutes.jsonl` through
+`store.append_jsonl` (a thread's newest row stands, `chat.muted_threads`): its news goes to no push
+(`chat.news`) and isn't what a push says (`chat.latest`), only while the list shows; then, too, a
+push says the newest news row no page showed (not in seen.jsonl's every-device set), else the
+newest, since a page reports seen only the shown thread's rows. A push names its
+thread: the worker opens `/#t/<id>` under its own tag (`wb-chat-<id>`), so one thread's notification
+never replaces another's. The task strip names each task's thread (the whole line only), the
+task sheet its repository and thread (`repo`, `thread` on `tasks` and `/api/task`).
 
 **History that doesn't fall out.** `chat/offsets.json` beside open.json, `{key: [dev, inode], at,
 threads: {<thread>: [byte offsets]}, ids: {<id of a message to the driver>: offset}}`, is a cache
@@ -11764,7 +11807,7 @@ $WB_HOME (~/.local/state/workbench)
   notify.jsonl                   notices that need Claude, all tasks (the runner writes them; `thread`: its task.json session's, #1702)
   notify.old.jsonl               handled notices older than ARCHIVE_DAYS, moved by gc (_rotate_notices); past NOTIFY_OLD_MAX its newest half kept
   claude-sessions/<pid>          "<ts> <session id>" lines after a "start <its start>" line (#787): sessions a Claude Code process ran wb in (spend.sessions, cli._caller)
-  drivers/opencode-<machine_tag>-<pid>.json   one per OpenCode server, the workbench plugin's server part's every 30 s through wb driver beat (#1309, #1316, driver.write_beat): {tool: "opencode", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, dir?, used?, parent?, shown?}}}, `parent` a subagent's lead (store.opencode_root, #1477), `shown` a TUI on it shows the session now (#1702), `model` the session's last primary request's or its selection, `used` that request's time (epoch s; store.driver_models, #1317), `store` the server's database, `sessions` every session in it when the listing began (`ts`), no `store` when it can't list them all (*The heartbeat*); store.beat_path, read by store.heartbeats (which removes this machine's files whose pid exited), store.driver_server
+  drivers/opencode-<machine_tag>-<pid>.json   one per OpenCode server, the workbench plugin's server part's every 30 s through wb driver beat (#1309, #1316, driver.write_beat): {tool: "opencode", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, dir?, used?, parent?, shown?, title?}}}, `parent` a subagent's lead (store.opencode_root, #1477), `shown` a TUI on it shows the session now (#1702), `title` OpenCode's session title (the web chat's thread name, #1703), `model` the session's last primary request's or its selection, `used` that request's time (epoch s; store.driver_models, #1317), `store` the server's database, `sessions` every session in it when the listing began (`ts`), no `store` when it can't list them all (*The heartbeat*); store.beat_path, read by store.heartbeats (which removes this machine's files whose pid exited), store.driver_server
   drivers/said.json              {<note key>: ts}: the driver's notes said once (wb driver --once, driver.once; the newest SAID_KEEP 400, *The driver*)
   gc.json                        the last gc: {at, archived, notices, rules, runtime, scratch, starts, uploads, branches, refs, …}
   archive/<task>/                a task closed and untouched for ARCHIVE_DAYS (30), moved by gc
@@ -11923,6 +11966,7 @@ $WB_HOME (~/.local/state/workbench)
                                  turns.jsonl ({ids, ended, by, thread?}: the mod's turn ends, wb chat ended; #1042)
                                  threads.jsonl ({kind: open|alias|attach|standby|close, thread, driver, session, pid, start, machine, cwd, repo, events?, events_start?, follows?, title?, headless?, by?, ts}: the threads, wb chat thread; #1702)
                                  offsets.json ({key, at, threads: {<thread>: [offsets]}, ids: {<id>: offset}}: messages.jsonl's per-thread index, a cache; #1702)
+                                 mutes.jsonl ({thread, muted, ts}: the page's Mute, POST /api/thread; a thread's newest row stands; #1703)
                                  idempotency.json idempotency.lock (POST /api/send's Idempotency-Key: caller and key's sha256 → {ts, req, id}; #1138)
                                  settings-rev.json ({ts, key, label, to, by, said?}: the newest Settings change, settings.record's stamp, the state's `settings`; #1355;
                                  `said` How you work's line counts, for the page's toast)
@@ -12881,7 +12925,7 @@ OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 `test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, the polling watcher, the launchers; `Completion`: the scripts and the man page against the parser walked, bash driven, zsh and fish parsed and fish's `complete -C` when on PATH, `wb complete` through `bin/wb`, groff's render when on PATH, setup's four files under a temp HOME);
 `test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd, #1281, #1342, #1343);
 `test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
-`test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
+`test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
 `test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, a dropped claim a Claude Code one stands after (#1696), `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
 round-tripping a `coding` change and its settings-changes.jsonl row, probe turned on without `probe` carrying `help`,
@@ -13243,7 +13287,13 @@ microphone) and a voice memo picked over plain http each landing as words in the
 banner, a clip that meets a GPU lease held by another process (a real 409) kept until it is let go, and one past a
 proxy's HTML 502 (a routed context, its service worker blocked) asked again (#1203, `WB_AUDIO` the test's; the
 env's `WB_GPU_DIR`, `WB_FAKE_MODELS`, `WB_OPENCODE_CONFIG` and `WB_MODELS` too, so a GPU listener's turn never
-unloads the user's models); and `sw.js` in a node `vm` (`swSays`) for a push's text, and for a notification's click (to the chat). Each wait is `until` on its condition
+unloads the user's models); two threads (#1703: `sleep`s as each one's Claude Code and `wb events`, its rows
+written to threads.jsonl): with one, no list and nothing of it in the page; with two, All and each thread's chip,
+each thread's rows alone, read only where it doesn't listen and the box back where it does, a reply unread on its
+own chip and in the title while another is shown, `#t/<id>` as a push opens it, Mute through the server, the task
+strip's thread and the sheet's repository and thread, then one again and the page as before; and `sw.js` in a node
+`vm` (`swSays`) for a push's text, and for a notification's click (to the chat; a thread's `#t/<id>` and its own
+tag). Each wait is `until` on its condition
 (20 s by default), never a fixed sleep: a sleep is only a claim that something does not happen or a span the
 page's own clock must pass, as a different check failed on each slow CI runner (#1223). The server's thread is
 held back by the page's own `fetch` while sessionStorage has `e2e-hold` (Playwright's routes stopped holding
@@ -13983,6 +14033,11 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **A thread's liveness** (#1702): the plugin's `ChatLane.onScreen` (`SHOWN_NOW_MS`, `arrivedAt`) → `showingHere` → the beat's
   `shown` (`driver.ts` `beatOf`, `SHOWN_CHECK_MS`; `driver.write_beat` keeps only `true`) ↔ `chat._thread_live`; the mod's
   `keepThread` (`THREAD_SAID`, `olderWb`) ↔ `cli.chat_thread`'s output and argparse's `invalid choice`.
+- **The page's list of threads** (#1703): `chat.thread_list`'s fields and `THREAD_STATUS` ↔ `mod/types/wire.d.ts`
+  `ChatThread` ↔ `app.ts`'s `drawThreads` (`TH_STATUS`'s words) and `inView` (`chat.row_thread`'s rule) ↔ docs/chat-api.md
+  and chat-api.yaml's `Thread`; the beat's `title` (`driver.ts` `beatOf` ↔ `driver.write_beat`, `TITLE_MAX` in both) →
+  `chat.thread_title`; the push's `#t/<id>` (sw.ts `data.url`, its check in `notificationclick`) ↔ `app.ts`'s `setView`; `chat.muted_threads`
+  ↔ `chat.news` and `chat.latest`; `e2e_chat.mts`'s two-thread check.
 - **The web chat on OpenCode** (#1319): an OpenCode listener.json (`tool: "opencode"`, `chat.hold`) → `chat.listener`
   (`_server_listens`, `store.beat_of`), the mod's `claimStands` (its pid and `start`, which it judges as any claim's), `chat.ts`'s
   `poll` (`claim()`); `chat.ts`'s `chatPrompt`, `attachedLines`, `agentOf` ↔ the mod's; `inboxId` ↔ OpenCode's

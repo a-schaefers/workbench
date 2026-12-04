@@ -31,6 +31,7 @@ SAID = "said.json"   # in $WB_HOME/drivers/: {note key: when it was said}
 SAID_KEEP = 400      # the newest kept: a key per model (and repo), so a few at most a month
 CLAUDE_CODE = "Claude Code (fixed)"
 MODEL_MAX = 256      # an OpenCode id longer than this isn't one the plugin should hand in
+TITLE_MAX = 200     # a session title on a beat, cut here (#1703: the web chat names a thread by it)
 SKILL = Path(__file__).resolve().parent.parent / "skill" / "workbench" / "SKILL.md"
 BYTES_PER_TOKEN = 4  # a rough guess, as the procedure's size is said: about, never exactly
 # What a Workbench session's every request carries beside SKILL.md: OpenCode's own prompt and
@@ -45,7 +46,7 @@ def _num(v) -> bool:
 
 def write_beat(doc) -> Path:
     """`wb driver beat`: the plugin's heartbeat (stdin's JSON: {pid, store?, ts, sessions: {<id>:
-    {model?, variant?, dir?, used?, parent?, shown?}}}) as `drivers/opencode-<machine_tag>-<pid>.json`, this
+    {model?, variant?, dir?, used?, parent?, shown?, title?}}}) as `drivers/opencode-<machine_tag>-<pid>.json`, this
     machine's `machine` added and every row checked, an odd one dropped. ValueError when the
     beat can't be one: `pid` must be this call's own OpenCode server, a process it runs under
     (store._lineage), so no other process's beat is ever written, nor one for a pid that isn't
@@ -80,6 +81,11 @@ def write_beat(doc) -> Path:
         # a TUI on this server shows it now (#1696's window): its thread can take a message (#1702)
         if row.get("shown") is True:
             out["shown"] = True
+        # OpenCode's own title, the web chat's name for its thread (#1703): one line, no control
+        # characters, cut at TITLE_MAX
+        if isinstance(t := row.get("title"), str) and (t := " ".join(t.split())[:TITLE_MAX]) \
+                and t.isprintable():
+            out["title"] = t
         rows[sid] = out
     st = doc.get("store")
     beat = {"tool": "opencode", "pid": pid, "machine": store.machine(),

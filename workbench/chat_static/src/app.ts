@@ -214,6 +214,7 @@
     rich(f.el, f.text)
     say(f.text)
     seen.add(id); save(K.seen, [...seen].slice(-500))
+    if (threadsOn()) drawThreads()  // its conversation's unread (#1703)
   }
   const finishAll = () => { for (const id of [...flows.keys()]) finishFlow(id); toEnd() }
 
@@ -383,12 +384,15 @@
     return t.via === 'api' ? `API · ${name}` : `GPU ${name}`
   }
   const taskNote = (t: OnModel) => taskOn(t) + (t.via === 'api' && t.provider_name ? ` · ${t.provider_name}` : '')
+  // with conversations, whose a task is (#1703): its conversation, else its repository; the
+  // server names them only then, so with one the strip reads as before
+  const taskFrom = (t: { repo?: string; thread?: string }) => t.thread ? ` · ${threadLabel(t.thread)}` : t.repo ? ` · ${repoName(t.repo)}` : ''
   function tasksLine(tasks?: OpenTask[]) {
     const all = ranked(tasks)
     if (!all.length) return ''
     // every open task on one model: said once, at the end, not after each name
     const one = all.every(t => t.via === all[0]!.via && t.model === all[0]!.model)
-    const named = all.slice(0, TASKS_SHOWN).map(t => `${t.name}${RUNNING.includes(t.phase) ? '' : ` (${t.phase})`}${one ? '' : ` · ${taskOn(t)}`}`)
+    const named = all.slice(0, TASKS_SHOWN).map(t => `${t.name}${RUNNING.includes(t.phase) ? '' : ` (${t.phase})`}${one ? '' : ` · ${taskOn(t)}`}${taskFrom(t)}`)
     if (all.length > TASKS_SHOWN) named.push(`+${all.length - TASKS_SHOWN} more`)
     const n = (r: number) => all.filter(t => rank(t) === r).length
     const counts = [[n(0), 'running'], [n(1), `waiting on ${driverName()}`], [n(2), 'queued']].filter(([c]) => c)
@@ -515,7 +519,7 @@
     const rows = ranked(state.tasks).map(t => {
       const row = btn('ts-row', null, () => { tsTask = t.name; tsPart = 'summary'; tsDiff = null; drawTaskSheet(); $('ts-back').focus() })
       row.dataset.task = t.name
-      row.append(mk('b', '', t.name), mk('span', 'ts-phase', ' · ' + t.phase), mk('small', '', taskNote(t)))
+      row.append(mk('b', '', t.name), mk('span', 'ts-phase', ' · ' + t.phase), mk('small', '', taskNote(t) + taskWhere(t)))
       return row
     })
     list.replaceChildren(...rows)
@@ -603,8 +607,11 @@
   // the tests' PASS or FAIL: chat.report_lead), the rest under "Full report". It showed only
   // `opencode exited 1 (see <path>/runner.log)`, with Reply below the fold. Never runner.log's
   // tail: OpenCode's raw stderr, which Claude reads when asked "Why did it fail?"
+  // the sheet's: its repository and its conversation, both, when the server names them (#1703)
+  const taskWhere = (t: { repo?: string; thread?: string }) => (t.repo ? ` · in ${repoName(t.repo)}` : '') + (t.thread ? ` · from ${threadLabel(t.thread)}` : '')
   function drawSummary(j: TaskPart) {
     const out: HTMLElement[] = [mk('p', '', `${j.phase} · round ${j.round}${j.step! > 1 ? ` · step ${j.step}` : ''} · ${taskNote(j)}`)]
+    if (j.repo || j.thread) out.push(mk('p', 'ts-dim', [j.repo ? 'In ' + j.repo.replace(/^\/home\/[^/]+/, '~') : '', j.thread ? 'from ' + threadLabel(j.thread) : ''].filter(Boolean).join(', ')))
     const times = [j.created_at && `started ${agoSecs(j.now - j.created_at)} ago`, j.updated_at && `last change ${agoSecs(j.now - j.updated_at)} ago`].filter(Boolean)
     if (times.length) out.push(mk('p', 'ts-dim', times.join(' · ')))
     // `last` only when it says more than what happened does: `opencode exited 1` under "The agent
@@ -664,8 +671,132 @@
     return out
   }
 
+  // ---- the conversations (#1703, 2026-12-03): with two or more that can take a message, the
+  // server's `threads` (chat.thread_list) lists them over the chat, each with its status and the
+  // rows of its own not yet seen here, and a tap shows its rows alone (the address's #t/<id>, so a
+  // push opens its own); All is the one stream as before. With one or none the server sends no
+  // `threads` and none of this is made: the page is as it was (the GPU-only guarantee, #1694).
+  // Read only: what the box sends goes where it always went, the session listening, so in another
+  // conversation the box gives way to a line that says so (addressed sending is the next step).
+  // Unread is this device's `seen` (the rows drawn here), so opening one conversation marks only
+  // its own rows seen; Mute is the computer's (POST /api/thread): no push for its news.
+  let thView = ''  // the conversation the address names ('' for All)
+  const threadsOn = () => Array.isArray(state.threads) && state.threads.length > 0
+  const threadOf = (id: string) => (state.threads || []).find(t => t.thread === id) || null
+  const openThread = () => thView && threadsOn() && threadOf(thView) ? thView : ''
+  // a row's conversation: its own, else (the user's or an agent's message) the one whose receipt it has
+  const rowThread = (m: Msg) => m.thread || (m.received && m.received.thread) || ''
+  // the rows shown: All's every one; a conversation's its own, and while it listens the messages
+  // still on their way to it (sent here, not yet read: they go to whichever session listens)
+  function inView<T extends Msg>(list: T[]): T[] {
+    const open = openThread()
+    if (!open) return list
+    const listens = !!threadOf(open)!.listens
+    return list.filter(m => rowThread(m) === open
+      || (listens && (m.from === 'user' || m.role === 'agent') && !rowThread(m) && !m.received && !m.expired))
+  }
+  const unreadIn = (id: string) => state.messages.filter(m => m.from === 'claude' && m.role !== 'agent' && forUser(m)
+    && rowThread(m) === id && !seen.has(m.id)).length
+  // the title's count with conversations: the rows of each unmuted one not seen here
+  const threadsUnread = () => threadsOn() ? state.threads!.filter(t => !t.muted).reduce((n, t) => n + unreadIn(t.thread), 0) : 0
+  const TH_STATUS: Record<string, string> = { terminal: 'waiting in the terminal', working: 'working', gpu: 'waiting for the GPU',
+    api: 'waiting for an API slot', you: 'waiting for you', gone: "can't take a message now" }
+  const repoName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || ''
+  const threadLabel = (id: string) => (threadOf(id) || { title: '' }).title || id.split(':').pop()!.replace(/^ses_/, '').slice(0, 6)
+  const toThread = (id: string) => go(id ? 't/' + id : 'chat')
+  let thNav: HTMLElement | null = null, thKey = '', roOn = false
+  function threadsDom() {  // made the first time two conversations can take a message, never before
+    thNav = mk('nav', 'threads'); thNav.id = 'threads'; thNav.setAttribute('aria-label', 'Conversations')
+    const list = mk('div', 'th-list'); list.id = 'th-list'; list.setAttribute('role', 'tablist')
+    list.addEventListener('keydown', e => {
+      const chips = [...list.querySelectorAll<HTMLElement>('.th')], was = document.activeElement
+      roving(e, chips)
+      if (document.activeElement !== was && chips.includes(document.activeElement as HTMLElement)) (document.activeElement as HTMLElement).click()
+    })
+    const head = mk('div', 'th-head'); head.id = 'th-head'
+    const mute = btn('th-mute', 'Mute', () => {
+      const t = threadOf(openThread())
+      if (!t) return
+      const to = !t.muted
+      t.muted = to; thKey = ''; drawThreads()
+      post('/api/thread', { thread: t.thread, muted: to }).then(r => { if (!r.ok) throw new Error() })
+        .catch(() => { const now = threadOf(t.thread); if (now) { now.muted = !to; thKey = ''; drawThreads() } toast("Not changed: the computer didn't take it.", { error: true }) })
+    })
+    mute.id = 'th-mute'
+    head.append(mk('span', 'th-head-text'), mute)
+    thNav.append(list, head)
+    $('view-chat').insertBefore(thNav, $('runs'))
+    const ro = mk('div', 'th-ro'); ro.id = 'th-ro'; ro.hidden = true
+    ro.append(mk('span', 'th-ro-text'), btn('th-all', 'Show all', () => toThread('')))
+    $('view-chat').insertBefore(ro, $('composer'))
+  }
+  function drawThreads() {
+    const on = threadsOn()
+    // the list gone (one conversation left, the server's word): the address's conversation goes
+    // with it, or a second one live again later filtered the page to it, the box hidden mid-draft
+    // (the review, #1703, 2026-12-03). Only on the server's state, never the cached rows' first draw
+    if (!on && thView && live) { thView = ''; if (location.hash.startsWith('#t/')) history.replaceState(null, '', '#chat') }
+    if (!on && !thNav) return  // one conversation, or none: nothing of this is made
+    if (!thNav) threadsDom()
+    const open = openThread(), all = state.threads || []
+    const key = JSON.stringify([on, open, all, all.map(t => unreadIn(t.thread))])
+    drawReadOnly()
+    if (key === thKey) return
+    thKey = key
+    thNav!.hidden = !on
+    document.body.classList.toggle('threaded', on)
+    drawTitle()  // the threaded count goes with the list too (the review, #1703)
+    if (!on) return
+    const list = $('th-list'), had = list.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.thread : null
+    const chip = (id: string, label: string, parts: HTMLElement[], aria: string) => {
+      const b = btn('th' + (id ? '' : ' th-every'), null, () => toThread(id))
+      b.dataset.thread = id; b.setAttribute('role', 'tab')
+      b.setAttribute('aria-selected', String(id === open)); b.tabIndex = id === open ? 0 : -1
+      b.setAttribute('aria-label', aria)
+      b.append(mk('span', 'th-title', label), ...parts)
+      return b
+    }
+    const chips = [chip('', 'All', [], 'All conversations')]
+    for (const t of all) {
+      const n = unreadIn(t.thread), driver = DRIVER_NAMES[t.driver] || t.driver
+      const parts = [mk('span', 'th-sub', [TH_STATUS[t.status] || t.status, repoName(t.repo), driver, t.muted ? 'muted' : ''].filter(Boolean).join(' · '))]
+      if (n && !t.muted) parts.unshift(mk('span', 'th-n', n > 99 ? '99+' : String(n)))
+      const c = chip(t.thread, t.title, parts, `${t.title}, ${TH_STATUS[t.status] || t.status}, ${driver}${t.repo ? ' in ' + repoName(t.repo) : ''}${n && !t.muted ? `, ${n} unread` : ''}${t.muted ? ', muted' : ''}`)
+      c.classList.add('st-' + t.status)
+      chips.push(c)
+    }
+    list.replaceChildren(...chips)
+    if (had != null) chips.find(c => c.dataset.thread === had)?.focus()
+    const head = $('th-head'), t = threadOf(open)
+    head.hidden = !t
+    if (t) {
+      head.querySelector('.th-head-text')!.textContent = [t.repo.replace(/^\/home\/[^/]+/, '~'), DRIVER_NAMES[t.driver] || t.driver,
+        TH_STATUS[t.status] || t.status].filter(Boolean).join(' · ')
+      const m = $('th-mute')
+      m.textContent = t.muted ? 'Unmute' : 'Mute'; m.setAttribute('aria-pressed', String(!!t.muted))
+      m.setAttribute('aria-label', (t.muted ? 'Unmute ' : 'Mute ') + t.title + ': ' + (t.muted ? 'its news is pushed again' : 'no notifications for its news'))
+    }
+  }
+  // another conversation than the one listening shown: the box gives way to a line saying where a
+  // message from here would go, and All, where it goes as it always did
+  function drawReadOnly() {
+    const open = openThread(), t = threadOf(open)
+    const ro = !!t && !t.listens, keyed = !document.querySelector('.keyless')
+    const box = $('th-ro')
+    if (box) {
+      box.hidden = !ro || !keyed
+      const to = (state.threads || []).find(x => x.listens)
+      box.querySelector('.th-ro-text')!.textContent = `Reading ${t ? t.title : ''}. A message from here goes to the session listening (${to ? to.title : 'none now'}), not to this conversation: write it from All.`
+    }
+    // enforced while it holds: a key given again showed the box (keyless)
+    if (keyed && (ro || ro !== roOn)) $('composer').hidden = ro
+    roOn = ro
+  }
+
   function render() {
-    const list = items()
+    const all = items(), list = inView(all)
+    // a first visit with conversations: the backlog is seen, every conversation's, not only the shown one's (#1703)
+    if (firstVisit && threadsOn()) { for (const m of all) if (m.from === 'claude') seen.add(m.id); save(K.seen, [...seen].slice(-500)) }
     $('intro').hidden = list.length > 0
     drawHint()
     const want: { key: string; day?: string; m?: Msg; same?: boolean | null }[] = []
@@ -706,8 +837,9 @@
     drawPresence()
     sweepSoon()
     toEnd()
-    if (list.length) firstVisit = false
+    if (all.length) firstVisit = false
     drawnAt = performance.now()
+    drawThreads()  // the rows just drawn are seen: each conversation's unread
   }
 
   // ---- wb shot's pairs (#99): images behind the token, so fetched with it, shown as blobs ----
@@ -901,7 +1033,10 @@
   let working: HTMLElement | null = null, workTimer = 0
   function drawWorking(list: Msg[], anchor: HTMLElement) {
     const last = [...list].reverse().find(m => !m.local)
+    // only for the listener's rows: another conversation shown isn't the one at work (#1703)
+    const shown = openThread()
     const on = last && (last.from === 'user' || last.role === 'agent') && last.received && state.listener && state.listener.busy
+      && (!shown || !!threadOf(shown)!.listens)
     if (!on) { if (working) { working.remove(); working = null; clearInterval(workTimer); workTimer = 0 } return }
     if (!working) {
       working = document.createElement('div'); working.className = 'working'
@@ -1027,7 +1162,7 @@
     live = true; reachable = true
     if (!quiet) save(K.thread, (s.messages || []).slice(-50))  // a patch without messages: no rewrite (#755)
     state = { messages: s.messages || [], push: s.push || {}, listener: s.listener || null, spend: s.spend || null, expire: s.expire || 0, uploads: s.uploads || null, tasks: s.tasks || [], runs: s.runs || [], commands: s.commands || [], dictate: !!s.dictate,
-      driver: s.driver || null, settings: s.settings || null }
+      driver: s.driver || null, settings: s.settings || null, ...(s.threads ? { threads: s.threads } : {}) }
     drawTasks(); drawRuns(); drawMic(); drawStory()
     drawShown()
     if (state.push.key && !pushSynced) { pushSynced = true; syncPush() }
@@ -2011,7 +2146,8 @@
     const using = document.hasFocus() && Date.now() - lastInput < USING_MS
     if (!using && !pushEndpoint) return
     const how = using ? 'all' : 'own'
-    const ids = state.messages.filter(m => m.from === 'claude' || m.from === 'notice').slice(-20).map(m => m.id)
+    // with conversations, only the shown one's: opening one tells the computer nothing of another's (#1703)
+    const ids = inView(state.messages.filter(m => m.from === 'claude' || m.from === 'notice')).slice(-20).map(m => m.id)
       .filter(i => !reported.has('all:' + i) && !reported.has(how + ':' + i))
     if (!ids.length) return
     ids.forEach(i => reported.add(how + ':' + i))
@@ -2090,10 +2226,16 @@
   // user couldn't tell which view they were in; each view has its hidden <h1> too, and the nav's
   // current tab is aria-current="page"
   const VIEW_TITLES: Record<string, string> = { chat: 'Chat', stats: 'Stats', studio: 'Studio', settings: 'Settings' }
-  function drawTitle() { document.title = `${unread ? `(${unread}) ` : ''}${VIEW_TITLES[curView || 'chat']} · Workbench` }
+  // with conversations (#1703), the unmuted ones' rows not seen here count too
+  function drawTitle() { const n = unread + threadsUnread(); document.title = `${n ? `(${n}) ` : ''}${VIEW_TITLES[curView || 'chat']} · Workbench` }
   let chatTop = 0
   function setView(name: string) {
+    // #t/<id>: the Chat view on that conversation (#1703); #chat: All
+    const th = /^t\/(.+)$/.exec(name), had = thView
+    if (th) { try { thView = decodeURIComponent(th[1]!) } catch { thView = th[1]! } name = 'chat' }
+    else if (name === 'chat') thView = ''
     if (!VIEWS.includes(name)) name = 'chat'
+    if (thView !== had && curView === 'chat' && name === 'chat') { follow = true; render(); toEnd(true) }
     if (name === curView) return
     const was = curView
     if (was === 'chat') { chatTop = scroller.scrollTop; leftAt = live ? now() : null }
@@ -2105,6 +2247,7 @@
     drawTitle()
     if (name === 'chat') {
       leftAt = null
+      if (thView !== had) { follow = true; render() }  // a push's #t/<id> from another view (#1703)
       // shown again: at the newest line if it was following, else where the reader left it
       if (follow) toEnd(true)
       else { scroller.scrollTop = chatTop; lastTop = scroller.scrollTop; lastHeight = scroller.scrollHeight; jump.hidden = nearEnd() }
@@ -2116,11 +2259,12 @@
     emit('view', name)
   }
   const go = (name: string) => {  // through the hash, so Back comes here again
-    name = VIEWS.includes(name) ? name : 'chat'
+    name = VIEWS.includes(name) || /^t\/./.test(name) ? name : 'chat'
     if (location.hash !== '#' + name) location.hash = name
     else setView(name)
   }
-  for (const b of tabs) b.addEventListener('click', () => go(b.dataset.view as string))
+  // the Chat tab back to the conversation it showed (#1703)
+  for (const b of tabs) b.addEventListener('click', () => go(b.dataset.view === 'chat' && openThread() ? 't/' + openThread() : b.dataset.view as string))
   addEventListener('hashchange', () => setView(location.hash.slice(1)))
   document.addEventListener('visibilitychange', () => { if (document.hidden) modHide(curView); else modShow(curView) })
   // A group's arrow keys (a radio group, a tab list): the focus moves to the next or previous one,
