@@ -128,12 +128,17 @@ export class Upstream {
   }
 
   // Posting to GitHub's mode (upstream.json beside routes.json): never a form mid-work but in `ask`;
-  // as wb reads it (upstream.effective_mode, the mod's upstreamMode): daily is `auto` where Asking
-  // first doesn't ask about github (Never: "not even before GitHub posts", #1720, 2026-12-04)
+  // as wb reads it (upstream.effective_mode, the mod's upstreamMode): never as set; else `auto` where
+  // Asking first doesn't ask about github (Never: "not even before GitHub posts", #1720, 2026-12-04),
+  // and Automatic is `ask` where it does: an "always ask: github" line written past `wb studio ask`
+  // left the file at auto, and posts went out unasked (#1763, 2026-12-04); wb unable to say: the file's
   private async mode(env: Env, session: string): Promise<string> {
     const m = upstreamMode(this.d.read(upstreamFile(places(env, process.cwd()))))
-    if (m !== 'daily' || !this.d.github) return m
-    return (await this.d.github(session).catch(() => null)) === false ? 'auto' : m
+    if (m === 'never' || !this.d.github) return m
+    const ask = await this.d.github(session).catch(() => null)
+    if (ask === null) return m
+    if (!ask) return 'auto'
+    return m === 'auto' ? 'ask' : m
   }
 
   // The daily form (upstream.ask; the mod's dailyUpstream): at the user's typed prompt, once a day,

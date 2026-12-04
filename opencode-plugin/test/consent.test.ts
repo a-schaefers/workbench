@@ -692,6 +692,29 @@ test('#1720: away, an asked change opens no form: one line in the web chat, and 
   }
 })
 
+test('#1758: a coding choice the verdict contradicts is the user\'s Asking line over it, which wins at the gate', async () => {
+  // a hand-typed "always ask: coding" over Let it decide let the driver edit unasked while wb said it asked
+  const home = scratch()
+  try {
+    mkdirSync(join(home, 'tasks', 't1', 'worktree'), { recursive: true })
+    writeFileSync(join(home, 'tasks', 't1', 'task.json'), '{}')
+    const file = join(home, 'tasks', 't1', 'worktree', 'a.py')
+    const mode = (m: string) => writeFileSync(join(home, 'coding.json'), JSON.stringify({ mode: m }))
+    const run = async (d: GateDeps) => { const e = ev('edit', [file]); await new Gates(d).evaluate(e); return e }
+    let asked = 0
+    const d = (v: Verdicts | null) => gateDeps(home, 'yes', { asks: async () => v, asker: { ask: async () => { asked++; return 'yes' } } })
+    mode('decide')
+    expect([(await run(d(VERDICTS('coding')))).effect, asked]).toEqual(['ask', 1])   // "always ask: coding": asked
+    expect([(await run(d(null))).effect, asked]).toEqual(['ask', 1])                // wb can't say: the file's, decide
+    mode('ask')
+    expect([(await run(d(VERDICTS()))).effect, asked]).toEqual(['ask', 1])          // "never ask: coding": decides
+    mode('only')
+    expect((await run(d(VERDICTS('coding')))).message).toBe(ONLY('t1'))           // agreeing: Only when I say stays
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('#1720: with no coding choice the coding gate follows the verdict, and don\'t ask again writes the user\'s line', async () => {
   const home = scratch()
   try {

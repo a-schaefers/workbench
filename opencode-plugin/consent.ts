@@ -655,9 +655,11 @@ export class Gates {
     const task = taskOfPath(abs, p.home) || taskOfPath(this.d.real(abs), this.d.real(p.home))
     if (!task || !existsTask(this.d.read, p.home, task)) return ''
     // none chosen is Asking first's `coding` verdict, as cli.coding_mode reads it (#1720): "Ask me
-    // first" at careful, or with "always ask: coding" in How you work
+    // first" at careful, or with "always ask: coding" in How you work; a choice the verdict
+    // contradicts is the user's line over it, which wins (studio.row_as_read, #1758)
     const chosen = codingMode(this.d.read(join(p.home, 'coding.json')), true)
-    const mode = chosen || ((this.d.asks ? await this.d.asks(session) : null)?.coding?.ask ? 'ask' : 'decide')
+    const v = (this.d.asks ? await this.d.asks(session) : null)?.coding
+    const mode = !v || (chosen && (chosen !== 'decide') === v.ask) ? chosen || 'decide' : v.ask ? 'ask' : 'decide'
     if (mode === 'decide') return ''
     if (!this.d.coding) return NO_KERNEL(task)
     const file = join(p.home, 'tasks', task, 'coding.json')

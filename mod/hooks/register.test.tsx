@@ -4718,6 +4718,32 @@ test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily 
   expect([w.asked, w.ups]).toEqual([[], []])
 })
 
+test('#1763: an "always ask: github" line over Automatic asks before a post, as wb reads the mode', async ($, on) => {
+  // upstream.json auto with the user's line typed into How you work past wb studio ask: wb said it
+  // asked (upstream.effective_mode: ask) while the mod let gh issue create go out unasked
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  await $.session.start({ cwd: SOURCE, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const call = async (e: Record<string, unknown>) => ((await $.tool.call(e as any)) as any).deny as string | undefined
+  const issue = { tool: 'Bash', command: 'gh issue create -R a-schaefers/workbench --title t --body-file b.md' }
+  const verdict = (ask: boolean) => JSON.stringify({ github: { ask, why: ask ? 'your line in How you work: always ask' : 'your line in How you work: never ask' } })
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'auto' })
+  w.asks = verdict(true)
+  expect(await call(issue)).toBeTruthy()                            // asked, and "Don't send"
+  expect(w.asked.length).toBe(1)
+  expect(w.asked[0]).toContain('gh issue create -R a-schaefers/workbench')
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'auto', at: 'wb cannot say' })  // the verdict's cache reads the file's size
+  w.asks = ''
+  expect(await call(issue)).toBeUndefined()                         // wb can't say: the file's auto
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'ask', at: 'never ask: github' })
+  w.asks = verdict(false)
+  expect(await call(issue)).toBeUndefined()                         // a "never ask" line over a hand-set ask: auto
+  expect(w.asked.length).toBe(1)
+})
+
 test('Posting to GitHub: only the user writes upstream.json and the daily yes, never a file tool or a command', async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}
@@ -8186,6 +8212,41 @@ for (const [what, told, said] of [['said at an earlier load is not said again', 
     expect(JSON.parse(files['/wb/update-told.json']!).said).toBe(NEWS3)
   })
 }
+
+test('#1758: a coding choice the verdict contradicts is the user\'s Asking line over it, which wins at the gate', async ($, on) => {
+  // a hand-typed "always ask: coding" over Let it decide let the driver edit unasked while wb said it asked
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const ts = 1_800_000_000
+  const files: Record<string, string> = {
+    '/wb/tasks/fix-it/task.json': JSON.stringify({ name: 'fix-it', model: 'm', created_at: ts }),
+    '/wb/tasks/fix-it/status.json': JSON.stringify({ phase: 'review', round: 1, updated_at: ts }),
+    '/wb/coding.json': JSON.stringify({ mode: 'decide' }),
+    '/home/u/.config/workbench/studio/how-you-work.md': '## Asking\n- always ask: coding\n',
+  }
+  fakeTasks(on, files)
+  let verdicts = VERDICTS('github', 'delete', 'coding')
+  on('process.run', (_: any, e: any) => {
+    if (e.argv[1] === 'studio' && e.argv[2] === 'asks') return { value: { exitCode: 0, stdout: JSON.stringify(verdicts), stderr: '' } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  const asked: string[] = []
+  on('tool.call', (_: any, e: any) => {
+    if (e.tool !== 'AskUserQuestion') return { result: {}, text: '' }
+    const q = e.questions[0]
+    asked.push(q.question)
+    return { result: { questions: e.questions, answers: { [q.question]: 'Allow' } }, text: '' }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const edit = () => $.tool.call({ tool: 'Edit', file_path: '/wb/tasks/fix-it/worktree/a.py', old_string: 'a', new_string: 'b' } as any) as Promise<any>
+  await edit()
+  expect(asked).toEqual(["Let Claude edit fix-it's code now?"])   // the line over Let it decide: asked
+  verdicts = VERDICTS('github', 'delete')                          // "never ask: coding" over Ask me first
+  files['/wb/coding.json'] = JSON.stringify({ mode: 'ask' })
+  files['/home/u/.config/workbench/studio/how-you-work.md'] = '## Asking\n- never ask: coding\n'
+  expect((await edit()).deny).toBeUndefined()
+  expect(asked.length).toBe(1)                                     // decides, unasked
+})
 
 test('#1720: with no coding choice the coding gate follows Asking first, and "don\'t ask again" writes the user\'s line', async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })

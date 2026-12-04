@@ -213,10 +213,11 @@ def coding_said(mode: str, who: str | None = None) -> tuple[str, str]:
 
 def coding_mode() -> str:
     """coding.json's `mode` as chosen; none chosen is Asking first's `coding` verdict: ask at Careful,
-    else decide (#1720's review, 2026-12-03: the old High said "asks" while this said decide)."""
+    else decide (#1720's review, 2026-12-03: the old High said "asks" while this said decide). A
+    choice is read with the user's Asking line over it (studio.row_as_read, #1758)."""
     mode = (store.read_json(store.home() / "coding.json", {}) or {}).get("mode")
     if mode in CODING:
-        return mode
+        return studio.row_as_read("coding", mode)
     return "ask" if studio.asks("coding")[0] else "decide"
 
 

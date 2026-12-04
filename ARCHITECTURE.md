@@ -7063,11 +7063,19 @@ ladder (`story.py` `studio.precedence`).
   limit: Asking first decides)`). The rows whose gates read them before the gates read `asks`: a
   `github`, `coding` or `updates` line written by `set_ask` writes its row through (`never` → `auto`,
   `decide`, `auto`; `always` → `ask`, a row already asking kept, `only` and `off` too; `default` removes
-  the row's choice, upstream.json's and coding.json's file when nothing else is in it), and a row set
-  later (`wb upstream mode`, `wb coding <mode>`, `wb studio updates`) drops a line saying the opposite
-  (`studio.settle_line`, said in one line before the row's own): the newer choice decides. A row never
-  chosen follows the level where Python reads it: `studio.updates_mode()` and `cli.coding_mode()` are
-  `ask` at careful. Hard rules sit outside it and never move with the level (never is about questions to
+  the row's choice, upstream.json's and coding.json's file when nothing else is in it); so does a whole-page
+  write (`studio.write_page`: `wb studio page --set-file`, the web app's Save) for each such line it sets or
+  turns to `never` or `always` (#1758: a line turned in the page's editor left the row saying the
+  opposite, and its gate acted on that), its `How you work saved: …` line naming the rows it changed in
+  parentheses; a line it removes leaves the row, which then decides. A row set later (`wb upstream mode`,
+  `wb coding <mode>`, `wb studio updates`) drops a line saying the opposite (`studio.settle_line`, said in
+  one line before the row's own): the newer choice decides. Every reader puts a line over its row as
+  `asks` does, so one written past wb (the file edited by hand) still wins at the gate:
+  `studio.row_as_read` (what `_write_through` would write, read without writing) in `studio.updates_mode()`
+  and `cli.coding_mode()`, `upstream.effective_mode()` for posts, and on the hosts a choice the `coding`
+  or `github` verdict contradicts read as the verdict says (the mod's `codingMode` and `upstreamMode`, the
+  plugin's coding gate and `Upstream.mode`, #1763). A row never chosen follows the level where Python reads it: `studio.updates_mode()` and
+  `cli.coding_mode()` are `ask` at careful. Hard rules sit outside it and never move with the level (never is about questions to
   the user): an agent's call (`WB_TASK`) never gets the user's authority at any level (`routes.asked`
   waits for the dialog, `upstream.add` refuses, every Asking write is refused), nor does a turn nobody at
   the computer answers for (`store.unattended`: `WB_HEADLESS`, a headless conversation another agent or
@@ -13130,7 +13138,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb lessons` / `wb lessons close <id…> -m "…"` | `--task`, `--all` | Open lessons, recurring first (12 unless `--all`). |
 | `wb notes` / `add "…"` / `drop N…` | | `notes.md`: at most 20 `- ` lines of 300 characters. |
 | `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asking: {level, custom, limit, inputs, asks: {<topic>: {ask, why, how}}}}`; `inputs` `studio.ask_inputs()`, `limit` the paid limit or null) | *The studio*: first `Asking first: <level> · asks before: <topics that ask, offers and merge left out>` (`studio.asking_line`, #1720), then looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` (`; its Asking section alone, the rest not written` when that is all it holds) and the page (or `How you work: not written`), `<Driver>'s notes (N):` (`studio.driver_name`) and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day). |
-| `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`), or `How you work unchanged`. A Settings write (`studio.page`). |
+| `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`; an Asking line it set or turned for `github`, `coding` or `updates` writes its Settings row through, named after it: `(Settings › Keep tools up to date: tell me first)`), or `How you work unchanged`. A Settings write (`studio.page`). |
 | `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; `0,50` too; rounded to cents, at least $0.01 and at most `LIMIT_MAX` $100,000; a thousands comma, `1,000`, refused; else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |
 | `wb studio updates [auto\|ask\|off]` | | Prints or sets how the driver keeps the tools it uses up to date (studio.json's `tool_updates`, `studio.updates_mode`; missing or odd is `auto`): `Keep tools up to date: tell me first, was automatically`; another value exit 2. A Settings write (`tool-updates`), no dialog. *Keeping tools up to date*. |
 | `wb studio level [never\|normal\|careful\|custom]` | | Prints or sets Asking first (studio.json's `ask_level`, `studio.ask_level`; missing or odd is `normal`, an old stored `low` or `medium` reads as `normal` and `high` as `careful`): `Asking first: careful, was normal`; the old names are taken and written as their new ones (`wb studio level high` sets `careful`). `custom` (#1747) unlocks every topic from the level it was on, nothing else written (`Asking first: custom (from careful), was careful`); a level over Custom resets every topic, its one line naming what it dropped (`Asking first: normal, was custom (from careful); dropped never ask: spend, Settings › Posting to GitHub: Automatic`, `studio.choose_level`); another value exit 2; an agent's shell (`WB_TASK`) refused, exit 1. A Settings write (`studio.level`), no dialog, no `--said`: a setting, as `wb studio limit` and `wb coding` are. *The studio*, Asking first. |
@@ -14086,9 +14094,11 @@ through `upstream.effective_mode()` (#1720): Asking first's `github` read in, a 
 `studio.set_ask` writes through as `auto`) sending at once, an `always ask` line holding an `auto` back as `ask`,
 Never staying never; Asking first's level `never` makes the default `daily` (or no file) `auto` too, each post said
 in one line (#1720, 2026-12-04). The hosts read it the same: the mod's `upstreamMode` and the OpenCode plugin's
-`Upstream.mode` take upstream.json's `daily` as `auto` where the `github` verdict (`wb studio asks --json`: the
-mod's `askVerdicts`, the plugin's `UpstreamDeps.github` from consent.ts's `asks`) doesn't ask, and keep the
-file's mode when wb can't say; any other mode stands as written. A post the user asked for this turn goes with `wb upstream send <id> --now`, the host's dialog
+`Upstream.mode` keep `never` as written, take any other mode as `auto` where the `github` verdict (`wb studio asks
+--json`: the mod's `askVerdicts`, the plugin's `UpstreamDeps.github` from consent.ts's `asks`) doesn't ask, and
+`auto` as `ask` where it does (#1763, 2026-12-04: an `always ask: github` line typed into How you work past `wb
+studio ask` left the file at auto, and the hosts posted unasked while wb said it asked), and keep the file's mode
+when wb can't say. A post the user asked for this turn goes with `wb upstream send <id> --now`, the host's dialog
 asked at once (its yes the same `upstream-ok.json`; a No leaves it queued, exit 0); `queued_line` names it in daily
 mode. An agent posts nothing (`WB_TASK`). The mode is the user's word: their terminal, Settings, or the driver on
 their words (`wb upstream mode` under a model, #1720, logged `by` it; the nagcheck: "stop asking me about GitHub
@@ -15095,7 +15105,7 @@ doc needs its own `!/` line).
   metavar, docs/chat-api.md's `studio.level`, the mod's and the plugin's tests' verdict stubs; **the Asking section's
   grammar** (`ASK_LINE`, `parse_ask_line`, `with_ask_line`) → *Files and formats* and anything that edits How you work (the
   driver's merges keep the section, `_rules` refusing one that doesn't); **the migration** (`MAPPED`, `_THROUGH`,
-  `_settings_override`, `_write_through`, `settle_line`, `preset_drops`) → upstream.json's, coding.json's and `tool_updates`' values,
+  `_settings_override`, `_write_through`, `row_as_read`, `settle_line`, `preset_drops`) → `write_page`'s write-through, upstream.json's, coding.json's and `tool_updates`' values,
   `wb upstream mode`, `wb coding` and `wb studio updates` (each settles the line), and `studio.ask_inputs()` (a host's
   cache refreshes on each file a verdict reads); **`HOW`, `NOT_BEFORE`** → the asks-before line, the card's summary,
   wire.d.ts's `AskTopic`. **The skill's quote** (`story.py`'s `skill.asks`, reference/creative.md's
