@@ -1225,6 +1225,93 @@ class OpenCodeService(FakeDrivers):
                 self.assertIn(headless.QUESTION_LOST, said)
             self.assertFalse((d / "turn.json").exists())
 
+    def test_a_prompt_typed_mid_turn_takes_it_over_and_its_answer_is_never_wbs_reply_nor_its_spend(self):
+        # #1773: the user's `opencode -s` prompt during wb's running turn ran in the same session; wb
+        # waited for the session to idle and posted the newest answer, the user's, to the agent, billed
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        os.environ["FAKE_SERVICE_TURN"] = "2"
+        tid, mid = self.opened(tok, "what is 2+2")
+        sid = tid.partition(":")[2]
+        deadline = time.time() + 20
+        while not self.prompts() and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.3)                                                         # wb's answer is under way
+        with mock.patch.dict(os.environ, {"FAKE_SERVICE_TURN": "60"}):          # the user's runs on long after
+            headless._svc("session.prompt", {"text": "summarise my private notes"}, sessionID=sid)  # the TUI's: unmarked
+        row = self.settled(tid)[0]
+        self.assertTrue(row["taken_over"])
+        self.assertEqual((row["outcome"], row["usd"], row["opencode"]["steps"]), ("ran", 0.0012, 1))   # wb's alone
+        self.assertIn(sid, headless._svc("session.active").get("data") or {})  # ended at wb's answer, not the user's
+        replies = [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
+        self.assertEqual(len(replies), 1)
+        self.assertTrue(replies[0].startswith("answered: [message "), replies)
+        self.assertNotIn("private notes", replies[0])
+        user = [m for m in self.session(sid)["messages"] if m["type"] == "assistant"][-1]
+        self.assertNotIn("error", user)                                         # the user's turn never interrupted
+
+    def test_the_next_turn_waits_out_the_users_typed_turn_and_never_joins_it(self):
+        # #1773's review: turn 1 ended at wb's answer while the user's typed turn ran on, the thread still
+        # wb's (the plugin's chat off: no registration), and turn 2's prompt joined the user's turn
+        # (steer): its answer, the user's private one, went to the agent, and its steps to the thread
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        os.environ["FAKE_SERVICE_TURN"] = "2"
+        tid, _ = self.opened(tok, "what is 2+2")
+        sid = tid.partition(":")[2]
+        deadline = time.time() + 20
+        while not self.prompts() and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        with mock.patch.dict(os.environ, {"FAKE_SERVICE_TURN": "7"}):           # the user's runs on past turn 1
+            headless._svc("session.prompt", {"text": "summarise my private notes"}, sessionID=sid)
+        self.assertTrue(self.settled(tid)[0]["taken_over"])
+        self.assertIn(sid, headless._svc("session.active").get("data") or {})  # the user's still runs
+        self.assertTrue(chat.dispatched(chat.thread_record(tid)))
+        mid = self.send({"text": "and 3+3", "thread": tid}, tok)[1]["message"]["id"]   # at once
+        row = self.settled(tid, 2)[-1]
+        self.assertEqual((row["outcome"], row["usd"], row["opencode"]["steps"], "taken_over" in row),
+                         ("ran", 0.0012, 1, False))                             # its own step alone
+        replies = [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
+        self.assertEqual(len(replies), 1)
+        self.assertNotIn("private notes", replies[0])
+        self.assertTrue(replies[0].startswith("answered: [message "), replies[0])
+        msgs = self.session(sid)["messages"]
+        users = [m for m in msgs if m["type"] == "user"]
+        self.assertEqual([m["metadata"] for m in users], [{"wb": True}, {}, {"wb": True}])
+        ran = [m for m in msgs if m["type"] == "assistant"]
+        self.assertGreaterEqual(users[2]["time"]["created"], ran[1]["done_at"])  # prompted once the user's ended
+        self.assertFalse(any(m.get("interrupted") for m in ran))                # the user's never interrupted
+
+    def test_a_prompt_typed_just_before_wbs_prompt_lands_is_the_users_turn_and_wb_replies_taken_reply(self):
+        # #1773's review: one typed between the session reading idle and wb's prompt is in the turn's
+        # messages (since is taken before that read), and wb's prompt joined its turn
+        msgs = [{"type": "user", "id": "u1", "text": "the user's", "time": {"created": 100}},
+                {"type": "user", "id": "u2", "text": "wb's", "metadata": {"wb": True}, "time": {"created": 101}},
+                {"type": "assistant", "id": "a3", "time": {"created": 102, "completed": 900}, "cost": 0.5,
+                 "content": [{"type": "text", "text": "the user's answer"}]}]
+        with mock.patch.object(headless, "_svc", lambda *a, **k: {"data": msgs[::-1]}):
+            got = headless.service_outcome("ses_x", 100)
+        self.assertEqual((got["outcome"], got["text"], got["taken_over"], got.get("usd")),
+                         ("ran", headless.TAKEN_REPLY, True, None))
+        # a driver cut while held (no since_ms) left nothing of wb's on the service: never read as its
+        with mock.patch.object(headless, "_svc", lambda *a, **k: self.fail("read the service")):
+            self.assertEqual(headless._service_settle({"session": "ses_x"}, {"host": "service"}), {})
+
+    def test_a_service_turn_taken_over_before_wbs_prompt_had_an_answer_replies_taken_reply(self):
+        # #1773: what follows the typed prompt is the user's, even with nothing of wb's before it
+        msgs = [{"type": "user", "id": "u1", "text": "wb's", "metadata": {"wb": True}, "time": {"created": 100}},
+                {"type": "user", "id": "u2", "text": "the user's", "time": {"created": 101}},
+                {"type": "assistant", "id": "a3", "time": {"created": 102, "completed": 900}, "cost": 0.5,
+                 "content": [{"type": "text", "text": "the user's answer"}]}]
+        older = {"type": "user", "id": "u0", "text": "before", "time": {"created": 50}}
+        with mock.patch.object(headless, "_svc", lambda *a, **k: {"data": [older, *msgs][::-1]}):
+            got = headless.service_outcome("ses_x", 100)
+        self.assertEqual((got["outcome"], got["text"], got["taken_over"], got.get("usd")),
+                         ("ran", headless.TAKEN_REPLY, True, None))
+        plain = [msgs[0], {**msgs[2], "content": [{"type": "text", "text": "wb's answer"}]}]
+        with mock.patch.object(headless, "_svc", lambda *a, **k: {"data": [older, *plain][::-1]}):
+            got = headless.service_outcome("ses_x", 100)                         # nothing typed: as before
+        self.assertEqual((got["text"], got["usd"], "taken_over" in got), ("wb's answer", 0.5, False))
+
 
 class TmuxHost(FakeDrivers):
     """Claude live in tmux (#1748's PR 5): with `wb chat live on`, tmux found and the project trusted,

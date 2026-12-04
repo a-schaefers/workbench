@@ -270,9 +270,10 @@ if os.environ.get("FAKE_CATALOG_FAIL") and (args[:2] == ["api", "model.list"]
 # `service status` prints its URL or `stopped` (exit 0, as E10); `service stop`. `api session.*`
 # against it, on FAKE_SERVICE/sessions.json: create (wb's id, agent, model, location, title,
 # metadata, permissions), get, update (permissions: null stored as []), prompt (a user message,
-# then an assistant one finished FAKE_SERVICE_TURN seconds later, 0.6; each prompt logged to
+# then an assistant one finished FAKE_SERVICE_TURN seconds later, 0.6; into a running turn, as
+# 2.4.1's steer, one that answers every prompt that turn took and ends no sooner; each logged to
 # FAKE_SERVICE/prompts.jsonl with the session's rules then), active ({sid: {type: running}} until
-# then), message.list (order desc, type assistant), permission.list and form.list (an ask pending
+# then), message.list (order desc; every type, or `type`'s alone), permission.list and form.list (an ask pending
 # while FAKE_SERVICE_OUTCOME=ask runs), interrupt (the turn ends `aborted`). FAKE_SERVICE_OUTCOME:
 # ok (an answer, `cost` 0.0012), aborted, error, ask. FAKE_SERVICE_FAIL=<op>: that op exits 1.
 SVC = os.environ.get("FAKE_SERVICE") or ""
@@ -322,7 +323,7 @@ def svc_view(sess: dict) -> dict:
             m["content"] = []
         elif m["type"] == "assistant":
             m["time"] = {**m["time"], "completed": m.get("done_at")}
-        m.pop("done_at", None), m.pop("interrupted", None)
+        m.pop("done_at", None), m.pop("interrupted", None), m.pop("asked", None)
         out.append(m)
     return {**sess, "messages": out}
 
@@ -366,11 +367,17 @@ def svc_api(op: str, params: dict, data) -> None:
             sess["messages"].append({"id": f"msg_u{len(sess['messages'])}", "type": "user", "text": data.get("text"),
                                      "metadata": data.get("metadata") or {}, "time": {"created": now}})
             said = (data.get("text") or "").strip().splitlines()[-1:] or [""]
+            # into a running turn, a prompt joins it (2.4.1's default delivery, steer: #1773's review):
+            # the turn's next step answers every prompt it took and ends no sooner than it would have
+            busy = [m for m in sess["messages"] if m["type"] == "assistant" and m.get("done_at", 0) > now
+                    and not m.get("interrupted")]
+            asked = [*(busy[-1].get("asked") or []), said[0][:80]] if busy else [said[0][:80]]
             m = {"id": f"msg_a{len(sess['messages'])}", "type": "assistant", "agent": sess.get("agent"),
-                 "time": {"created": now + 1}, "done_at": done, "finish": "stop", "cost": 0.0012,
+                 "time": {"created": now + 1}, "done_at": max([done, *(b["done_at"] for b in busy)]),
+                 "finish": "stop", "cost": 0.0012, "asked": asked,
                  "tokens": {"input": 120, "output": 30, "reasoning": 5, "cache": {"read": 7000, "write": 0}},
                  "content": [{"type": "tool", "name": "shell", "state": {"status": "completed"}},
-                             {"type": "text", "text": f"answered: {said[0][:80]}"}]}
+                             {"type": "text", "text": "answered: " + " / ".join(asked)}]}
             if outcome == "aborted":
                 m.update(finish="error", error={"type": "aborted", "message": "Step interrupted"})
             elif outcome == "error":

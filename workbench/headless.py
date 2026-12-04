@@ -528,6 +528,8 @@ TAKEOVER_RULES: list[dict] = []
 SERVICE_SCRUB = (ENV, "WB_ACTOR", "WB_SCHEDULE", "WB_TASK", "WB_RUN", "OPENCODE_CONFIG_CONTENT",
                  "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_PROJECT_CONFIG_OFF")
 QUESTION_LOST = "Its question at the computer was lost with it."
+# a service turn the user took over by typing before wb's prompt had an answer (#1773)
+TAKEN_REPLY = "(wb) The user took this conversation over in OpenCode before it answered."
 
 
 class ServiceError(RuntimeError):
@@ -683,22 +685,27 @@ def _session_exists(sid: str) -> bool:
 
 
 def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
-    """One turn on the service: the session made with DISPATCH_RULES (or its rules set to them:
-    a takeover left TAKEOVER_RULES; session.update applies from the next turn on), the prompt
-    marked wb's (`metadata.wb`, so the plugin never reads it as typed), and its end waited for.
-    ServiceError when the service refuses; on the way out (`wb attach --stop`) the turn is
-    interrupted there too."""
+    """One turn on the service: held while the session runs a turn of the user's (_service_hold),
+    the session made with DISPATCH_RULES (or its rules set to them: a takeover left
+    TAKEOVER_RULES; session.update applies from the next turn on), the prompt marked wb's
+    (`metadata.wb`, so the plugin never reads it as typed), and its end waited for. ServiceError
+    when the service refuses; on the way out (`wb attach --stop`) the turn is interrupted there
+    too, once wb's prompt is in (never the user's while held)."""
     tid, sid, repo = t["thread"], t["session"], chat._where(t)
     rules = dispatch_rules()
-    if resumed or _session_exists(sid):
+    _mark(tid, host="service")  # wb attach joins it live while held too (on_service)
+    exists = resumed or _session_exists(sid)
+    since = _service_hold(sid) if exists else int(time.time() * 1000)
+    if since is None:
+        return {"why": f"the user's own turn in OpenCode still ran after {TURN_HOURS} h"}
+    if exists:
         _svc("session.update", {"permissions": rules}, sessionID=sid)
     else:
         _svc("session.create", {"id": sid, "agent": schedule.FIRE_AGENT,
                                 **({"model": _model_ref(model)} if model else {}),
                                 "location": {"directory": repo}, "title": t.get("title") or "",
                                 "metadata": {"wb_thread": tid}, "permissions": rules})
-    since = int(time.time() * 1000)
-    _mark(tid, host="service", since_ms=since)
+    _mark(tid, since_ms=since)
     _svc("session.prompt", {"text": text, "metadata": {"wb": True}}, sessionID=sid)
     try:
         return _service_wait(tid, sid, since)
@@ -706,6 +713,24 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
         with contextlib.suppress(ServiceError, ValueError, OSError):
             _svc("session.interrupt", sessionID=sid)
         raise
+
+
+def _service_hold(sid: str) -> int | None:
+    """When wb may prompt session ``sid`` (ms, read before it was seen idle): once it runs no turn.
+    A turn running there now is the user's (typed in `opencode -s` after wb's last turn ended at its
+    own answer, #1773, with the plugin's chat off or the TUI since closed, so the thread is still
+    wb's): a prompt into it joins it (OpenCode 2.4.1 delivers one into a running turn as `steer`),
+    and its steps and answer would read as wb's. So wb waits it out, never interrupting it; None
+    past TURN_HOURS. The time is taken before the read, so a prompt typed after it is in the turn's
+    messages (service_outcome's cut)."""
+    deadline = time.monotonic() + TURN_HOURS * 3600
+    while True:
+        since = int(time.time() * 1000)
+        if sid not in (_svc("session.active").get("data") or {}):
+            return since
+        if time.monotonic() > deadline:
+            return None
+        time.sleep(POLL_S)
 
 
 def _service_wait(tid: str, sid: str, since: int) -> dict:
@@ -727,6 +752,10 @@ def _service_wait(tid: str, sid: str, since: int) -> dict:
                 return {"why": "OpenCode's service ran no turn for the prompt"}
         else:
             quiet = None
+            # typed in a TUI (#1773): wb's turn ends with its own prompt's answer, never waits on
+            # (or, past TURN_HOURS, interrupts) the user's
+            if (got := service_outcome(sid, since)) is not None and got.get("taken_over"):
+                return got
         if time.monotonic() > deadline:
             _svc("session.interrupt", sessionID=sid)
             return {"why": f"stopped after {TURN_HOURS} h"}
@@ -741,16 +770,29 @@ def _pending(sid: str) -> int:
     return n
 
 
+def _typed(m: dict) -> bool:
+    """A user message typed in a TUI: unmarked, as the plugin's typedByUser reads a prompt (wb's
+    carries `metadata.wb`, the plugin's own deliveries their `source`)."""
+    return m.get("type") == "user" and not m.get("metadata")
+
+
 def service_outcome(sid: str, since: int) -> dict | None:
     """A service turn's row fields and final text (`text`) from session ``sid``'s assistant
-    messages since ``since`` (ms), newest first: `opencode` {steps, input, output, cache_read,
-    cache_write, usd} and `outcome` ran; an `aborted` error (an interrupt, a restart) `interrupted`,
-    another error its message as `why`. None while it has none, or its newest isn't finished."""
-    got = _svc("session.message.list", sessionID=sid, order="desc", limit="100", type="assistant").get("data") or []
-    mine = [m for m in got if isinstance(m, dict) and m.get("type", "assistant") == "assistant"
-            and float((m.get("time") or {}).get("created") or 0) >= since]
+    messages since ``since`` (ms) that answer wb's prompt, newest first: `opencode` {steps, input,
+    output, cache_read, cache_write, usd} and `outcome` ran; an `aborted` error (an interrupt, a
+    restart) `interrupted`, another error its message as `why`. A prompt typed in a TUI since
+    (#1773: the user took it over; one typed just before wb's, its turn joined by wb's prompt) ends
+    them: what answers it is the user's, never wb's reply nor its thread's spend; the row says
+    `taken_over`, and with no text of wb's, TAKEN_REPLY. None while it has none, or its newest
+    isn't finished."""
+    got = _svc("session.message.list", sessionID=sid, order="desc", limit="200").get("data") or []
+    at = lambda m: float((m.get("time") or {}).get("created") or 0)  # noqa: E731
+    msgs = sorted((m for m in got if isinstance(m, dict) and at(m) >= since), key=at)
+    cut = next((i for i, m in enumerate(msgs) if _typed(m)), None)  # never wb's own (metadata.wb)
+    mine = [m for m in msgs[:cut] if m.get("type", "assistant") == "assistant"][::-1]
     if not mine:
-        return None
+        return None if cut is None else {"opencode": {"steps": 0}, "session": sid, "outcome": "ran",
+                                         "taken_over": True, "text": TAKEN_REPLY}
     last = mine[0]
     err = last.get("error") if isinstance(last.get("error"), dict) else None
     if not err and not (last.get("time") or {}).get("completed"):
@@ -778,8 +820,10 @@ def service_outcome(sid: str, since: int) -> dict | None:
     said = next(([c["text"] for c in m.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"
                   and isinstance(c.get("text"), str) and c["text"].strip()] for m in mine
                  if any(isinstance(c, dict) and c.get("type") == "text" for c in m.get("content") or [])), [])
-    if said:
-        row["text"] = "\n".join(said)
+    if cut is not None:
+        row["taken_over"] = True
+    if said or cut is not None:
+        row["text"] = "\n".join(said) or TAKEN_REPLY
     return row
 
 
@@ -813,10 +857,13 @@ def _service_settle(t: dict, cur: dict) -> dict | None:
     service outlived wb), else its outcome (service_outcome; {} when it has none, or the service
     can't say: a restart took both)."""
     sid = t["session"]
+    if not cur.get("since_ms"):
+        return {}  # held (_service_hold) or cut before wb's prompt: nothing on the service is wb's
     try:
-        if sid in (_svc("session.active").get("data") or {}):
-            return None
-        return service_outcome(sid, int(cur.get("since_ms") or 0)) or {}
+        since = int(cur["since_ms"])
+        if sid in (_svc("session.active").get("data") or {}):  # the user's turn after a takeover: not wb's (#1773)
+            return got if (got := service_outcome(sid, since)) and got.get("taken_over") else None
+        return service_outcome(sid, since) or {}
     except ServiceError:
         return {}
 
