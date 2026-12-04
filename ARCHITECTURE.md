@@ -1859,7 +1859,8 @@ a pass over `FROZEN_SECS` (60 s) was a freeze and counts as nothing; `ask_mcp.Wa
   or a key, setup or refused stop, ends it `stuck` with `cause` `provider`, `infra`
   `provider` (a bench replay scores `error`), and `provider_remedy` under the STOPPED line (`wb
   feedback <task> --text "carry on"` once the provider allows, a round that counts no review, #1153, and `routes.off_api`'s command, `wb route <role> gpu` (the user's
-  to take: no "(the user's yes)" in the line since #1720) or under Agents API `wb route all gpu`, when the task has a role and its next tasks aren't off API already, #1218; top up or wait for the plan's reset; for a refused key, store it
+  to take: no "(the user's yes)" in the line since #1720), under Agents API `wb route all gpu` (`wb route all both|gpu`
+  when the role's own side is the GPU and no busy opt-in sends it back), or for a busy opt-in's task `wb route busy wait`, when the task has a role and its next tasks aren't off API already, #1218; top up or wait for the plan's reset; for a refused key, store it
   again (`` `opencode auth login <provider>` in a terminal, or the variable it came from ``, #1189),
   or for an Ollama cloud model (`runner.ollama_cloud`, the cached catalog's `cloud`)
   `ollama signin`, its login being this machine's Ollama's, never a key (#1389), each the remedy alone (#1322 dropped "the provider's stop, not the agent's:"); for `setup`,
@@ -3919,11 +3920,11 @@ through `ask_mcp.answer_once`: the open check and `write_answer` in one step und
 "<id> was already answered (or closed with NO_ANSWER)", exit 1, status `answered` untouched (#938:
 apart, a late answer overwrote `NO_ANSWER` and counted as answered).
 
-**Granting.** `wb allow <task> "<pattern>"… [--path DIR…] [--port N…] [--always]` adds to
+**Granting.** `wb allow <task> "<pattern>"… [--path DIR…] [--port N…] [--always] [--text "…"]` adds to
 `rules/<task>/grants.json` (`context.grant`), and with `--always` to `commands.json`
 (`context.allow_always` via `store.edit_config`: locked, through a symlink, mode kept, #495;
-refuses a malformed file). It answers a pending question "Your reviewer allowed … Run it again now
-and carry on." and, if the agent runs, queues it as a `--now` note: rules are read when OpenCode starts.
+refuses a malformed file). It answers a pending question "Your reviewer allowed … for this task (`from
+now on` with `--always`). Run it again now and carry on.", `--text`'s words after it, and, if the agent runs, queues it as a `--now` note: rules are read when OpenCode starts.
 
 **Notes.** `wb steer <task> --text "…"` (queued, running, testing or asking, live runner) is
 delivered when the current run ends, before the tests. `--now` wakes the runner (`_steer_bell`),
@@ -3971,7 +3972,8 @@ no check came, and a 1.5-minute typical made every 1.5 minutes a wake). The web 
 always: it costs nothing, and the `recording` switch that could turn it off guarded nothing (#1322; a
 `recording` key in stats.json is ignored). A `round_end {secs, how, guard?}` event (`how`:
 `done`, `stuck`, `handover`, `interrupted`, `failed`; `runner._round_end`); the stopping guard named
-(`repeat`, `errors`, `no_edit`, `round`, `silence`, `think`, `handovers`, `spend`) and counted in status
+(`repeat`, `errors`, `no_edit`, `round`, `silence`, `think`, `handovers`, `spend`, and the provider's,
+`runner.PROVIDER_GUARDS`: `rate_limited`, `outage`, `quota`, `auth`, `setup`, `refused`) and counted in status
 `guards`; speed samples with time to first token (`router.speed_samples`) in status `speeds`; and
 `results.for_stats` in the row (`started_at`, `load_secs`, `setup_secs`, `nudges`, `asks` by kind,
 `answered`, `guards`, median `speed`, `gpu_w` `{mean, peak}` from status `gpu_w_*`, each only when
@@ -4047,7 +4049,7 @@ Local models work in a small context window, and so, in its own way, does the dr
 **The agent's.** Rounds continue one OpenCode session until the runner hands it to a fresh one
 (*The runner, inside*); OpenCode's compaction sits at least a step's growth past the handover
 point (#644). Reports show the fill (`agent context: 19.4K of 32K (60%)`). `--fresh` (on `wb
-feedback`/`wb next`) forces a fresh session; `--keep-context` keeps it. Context carries over only
+feedback`/`wb next`) forces a fresh session; `--keep-context` (`wb feedback`) keeps it even when it is getting full. Context carries over only
 within a task's worktree.
 
 **The slice** (`router.slice`). The first guess is three files and about 150 new lines on 32K,
