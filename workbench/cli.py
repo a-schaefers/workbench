@@ -4571,18 +4571,26 @@ def cmd_settings(a):
         rows = settings.rows(fresh=True)
         print(json.dumps(rows) if a.json else "\n".join(settings_lines(rows)))
         return
+    said = a.said if a.said is None or a.said.strip() else die("--said is the user's own words", 2)
+    # #1733's second review: busy and an Undo became wb route busy|undo, which a model's call runs
+    # only on the user's words, and wb settings set had no way to pass them: the user's own ask
+    # was refused. Said here in this command's own words, before anything runs
     # a setting is the user's (#1762): never another agent's request or a backlog's text
     if refused := user_decides("a setting changes", f"wb settings set {a.key} {a.value}"):
         die(refused, 3)
     try:
+        if store.under_model() and said is None and (a.key == "busy" or a.key.startswith("undo-")):
+            settings._argv(settings._row(a.key), a.value)  # a key or value it doesn't take: that refusal first
+            die(f"{a.key} changes only on the user's words: wb settings set {a.key} {a.value} --said "
+                "\"<their words>\"", 2)
         if a.dry_run:  # the mod's dialog: what the change's wb route --dry-run --json says
-            code, out, err = settings.dry_run(a.key, a.value)
+            code, out, err = settings.dry_run(a.key, a.value, said=said)
             print(out, end="")
             print(err, end="", file=sys.stderr)
             if code:
                 sys.exit(code)
             return
-        done = settings.apply(a.key, a.value, by="claude")
+        done = settings.apply(a.key, a.value, by="claude", said=said)
     except KeyError:
         die(f"no setting {a.key!r}: wb settings lists them", 2)
     except ValueError as e:
@@ -5317,6 +5325,8 @@ def _route_custom(a) -> None:
         except routes.RoutesError as e:
             die(str(e), 3)
 
+    stale = _lines_after([name])
+
     def removed(ch) -> None:
         # a learned role the user removes is never proposed again (#1733): their terminal or the web,
         # or a driver on their words (--said)
@@ -5326,6 +5336,8 @@ def _route_custom(a) -> None:
                 and name not in ch.doc["roles"]):
             said = studio.set_role_line("no-role", name, name, where=_said_where("removed"))
             _say(said and f"Added to How you work: {said}")
+            return
+        stale(ch)  # their own role gone: its `role <name>:` line goes with it (#1733's second review)
 
     _route_apply(a, argv, _learned_change(a, name, changed),
                  after=_said_after(a, [name]) if a.what == "add" else removed)
@@ -5560,14 +5572,51 @@ def _route_roster_checks(a) -> None:
 
 def _said_where(verb: str) -> str:
     """A Roles line's note when no words came with it: where it was done (#1733)."""
-    return f"{verb} in Settings" if store.web_child() else f"{verb} in the terminal"
+    if store.web_child():
+        return f"{verb} in Settings"
+    return f"{verb} on the user's ask" if store.under_model() else f"{verb} in the terminal"
+
+
+def _lines_after(roles: list):
+    """A change without --said or --learned keeps How you work's Roles lines true (#1733's second
+    review): a role whose model this change moved, or that it removed, had its `role <name>:` line
+    left saying the old model (or a role gone), and that stale line then refused the second half of a
+    later learned proposal (a role added, its engine refused as "the user set" it). A line is
+    rewritten to the new model (the newer choice decides; a change made in the terminal, in Settings
+    or on the user's ask is theirs) or dropped with its role; a line whose role's model this change
+    didn't move is the user's text, kept byte for byte."""
+    try:
+        was = {r: roster.side_text(row) for r, row in routes.read()["roles"].items() if r in roles}
+    except routes.RoutesError:
+        was = {}
+
+    def after(ch: routes.Change) -> None:
+        if not roles:
+            return
+        try:
+            doc = routes.read()
+        except routes.RoutesError:
+            doc = ch.doc
+        have = studio.role_lines()["roles"]
+        for r in roles:
+            if r not in have:
+                continue
+            row = doc["roles"].get(r)
+            if row is None:
+                studio.set_role_line("role", r, None)
+                print(f"Removed from How you work: role {r}: {have[r]} (the role is gone)")
+            elif (now := roster.side_text(row)) != was.get(r) and now != have[r]:
+                said = studio.set_role_line("role", r, now, where=_said_where("changed"))
+                _say(said and f"Changed in How you work: {said} (the newer choice decides)")
+    return after
 
 
 def _said_after(a, roles: list):
     """--said's after (#1733): each of ``roles``' line in How you work, `role <name>: <its model>`, or
-    `no role: <name>` for one gone; None without --said."""
+    `no role: <name>` for one gone. Without --said, _lines_after (a --learned change: None, as one
+    never reaches a role the user has a line for: roster.learned_refusal)."""
     if a.said is None:
-        return None
+        return None if getattr(a, "learned", None) is not None else _lines_after(roles)
 
     def after(ch: routes.Change) -> None:
         try:
@@ -5674,14 +5723,18 @@ def _route_seen(a) -> None:
     roster.record_seen(kind, what, a.makes)
     rows = roster.seen_rows(kind)
     makes = a.makes or next((r.get("makes") for r in reversed(rows) if r.get("makes") in roster.MAKES), None)
-    engines, runnable = None, ""
+    engines, runnable, api = None, "", None
     if makes:
         engines = _ready_engines(makes)
         if not engines:
             runnable = f"no {makes} engine here can run (wb {makes} --list)"
     elif not models.discover():
-        runnable = "no GPU model here, and a role starts on the GPU"
-    print(roster.seen_line(kind, doc, rows, studio.role_lines(), runnable, engines))
+        # #1733's second review: with no GPU model, a user whose roles are on API gets the role on
+        # the API model their roles already use; a GPU-only user, none
+        api = roster.api_for_new(doc, ok=lambda mid: not _can_run_target(mid))
+        if not api:
+            runnable = "no GPU model here, and a role starts on the GPU"
+    print(roster.seen_line(kind, doc, rows, studio.role_lines(), runnable, engines, api))
 
 
 def _can_run_target(target: str) -> str:
@@ -13328,6 +13381,8 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--dry-run", action="store_true", help="the change as JSON, whether it needs the "
                    "mod's dialog, and its approval; nothing written (the mod's dialog reads it)")
     x.add_argument("--json", action="store_true", help="with --dry-run: JSON (it always is)")
+    x.add_argument("--said", metavar="WORDS", help="the user's words, passed to the row's wb route as its "
+                   "--said: busy and undo-<role> need them from a model's call (#1733), a role's rows take them")
     s = sub.add_parser("stop",help="stop a running task (wb resume or wb feedback continues it)")
     s.add_argument("name", nargs="?")
     s.add_argument("--all", action="store_true", help="every running agent")

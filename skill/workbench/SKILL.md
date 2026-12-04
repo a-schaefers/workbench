@@ -335,8 +335,9 @@ provider's stops keep the user's tasks waiting, and run it only when they ask.
 by you or an engine), run `wb route seen <kind> --what "<the job in a few words>"` (`--makes
 image|audio|video` when an engine made it), `<kind>` the name you would give its role, the same one
 each time. On the third in a week its line prints the `wb route add <kind> … --learned …` to run
-(and its engine's `--generator`): run it, then say in one line what you added and its undo (`wb
-route undo <kind>`); a role starts on the GPU. Each week's model check and an accept that tips a
+(and its engine's `--generator`, or with no GPU model here the API model your roles use): run
+each, then say in one line what you added and its undo (`wb route undo <kind>`); a role starts on
+the GPU. Each week's model check and an accept that tips a
 role's record (`note: … wb route learn`) bring `wb route learn`: each role's own record, a line per
 model change it argues for (accepts, kept takes, then what an accepted task costs), with the
 command to run (`--learned` and its evidence): run each, and say each in one line with its undo. A
@@ -368,7 +369,8 @@ real tasks with `--model` (ones you'd review closely anyway).
 its choices and what each does). When they are unsure about an option, explain it from `wb
 settings`. Change one when they ask for that change, never on your own: their ask is the yes. `wb
 settings set <key> <value>` applies it as the web app does and prints wb's line: say it in one
-line. For a setting that needs more to work, a note: set that up too, and say what you did in one
+line. Their words go with it as `--said "<their words>"`: `busy` and an `undo-<role>` need them, a
+role's rows take them (wb route's `--said`). For a setting that needs more to work, a note: set that up too, and say what you did in one
 line (asked first only where Asking first asks before `installs`). One ask covers the change asked
 for and nothing more. Never change a setting unasked, and after a no don't bring it up again. The
 exception is what you learn about the user: Studio's How you work, your notes and a project's

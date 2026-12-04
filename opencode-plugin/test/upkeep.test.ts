@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import * as core from '../../mod/hooks/core.ts'
 import { ChatLane, lane } from '../chat.ts'
-import { autoCeiling, AWAY_NOTE, blocksOf, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, routesSaid, Upkeep,
+import { autoCeiling, AWAY_NOTE, blocksOf, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, ROUTES_NOTE, routesSaid, Upkeep,
   TASKS_NOTE, upkeep, WAKE_OFF_NOTE, WORKFLOWS_RULE, type Io, type UpkeepHost } from '../upkeep.ts'
 import { CLAUDE_CODE } from '../../mod/hooks/story.ts'
 
@@ -456,6 +456,15 @@ test("the roles block is said for a role picked by its Used for or Skills on the
   const u = new Upkeep(core, host, w.io, HOME)
   await u.context({ sessionID: 's1', agent: 'workbench', system: [] })
   expect(values['workbench-routes']?.startsWith("Roles (the user's, `wb route`):\n" + said + '\nPick each task\'s role (--role) by its "used for"')).toBe(true)
+})
+
+test('the roles\' note lets the driver run the --learned changes wb prints, and no other change of its own (#1733)', () => {
+  // #1733's second review: it once said "never on your own initiative" beside the skill's exception,
+  // so the driver only recommended the changes wb route seen and wb route learn print
+  const note = ROUTES_NOTE('trivial  GPU (the router picks)')
+  expect(note.includes('never on your own initiative')).toBe(false)
+  expect(note.includes('on your own only the --learned changes `wb route seen` and `wb route learn` print')).toBe(true)
+  expect(note.includes('when the user asks (their words are the yes)')).toBe(true)
 })
 
 test("a session's open tasks are those wb start recorded for it, active or waiting on it, never a bench replay", () => {

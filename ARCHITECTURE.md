@@ -5897,8 +5897,9 @@ thinking, skills, a deep workflow's role, the driver or a removal; `local_only` 
 outside `wb route` altogether. `roster.learned_refusal` (exit 3, nothing written) refuses besides: a
 role the user set (their `role <name>:` line in How you work, else a row stamped by the user with no
 `learned` record: `roster.user_set`, `set by you MM-DD`), a name their `no role:` line names, an
-online engine or an API model for a user on the GPU only (`roster.gpu_only`: Agents on GPU, or no API
-role and no API run side), an API model on a provider none of their roles uses (`providers_used`), and
+online engine or an API model for a user on the GPU only (`roster.gpu_only`: Agents on GPU, or deep
+workflows' run side `gpu`, or no role with an API model or an API fallback while When the GPU is busy is
+`wait`; so a user with no API role and the run side `api` still counts as GPU-only), an API model on a provider none of their roles uses (`providers_used`), and
 a change that would set or raise the day cap. An agent's call (`WB_TASK`, `store.caller_kind`) never
 tallies, adds, learns, undoes or removes a role, nor passes `--said` (`roster.AGENT_REFUSED`, exit 3).
 A learned change is gated as the user's own is, by Asking first (`roles`; `spend` where it newly
@@ -5917,8 +5918,15 @@ at `PROPOSE_AT` 3 in `PROPOSE_DAYS` 7 `…, no role fits (<the last three jobs>)
 MM-DD, no role fitted'`, with `then wb route <kind> --generator <makes>:<engine> --learned …` naming
 the engines that can run (`cli._ready_engines`) when the jobs made files, `; then say it in one line
 with its undo (wb route undo <kind>)`. None is proposed for a kind the user's `no role:` line names,
-past `CUSTOM_MAX`, or when nothing here can run it (no engine of its kind; no GPU model: a role starts
-on the GPU): `none proposed; tell the user in one line`. Its dry run writes nothing.
+past `CUSTOM_MAX`, or when nothing here can run it (no engine of its kind; no GPU model for a GPU-only
+user, as a role starts on the GPU): `none proposed; tell the user in one line`. With no GPU model and the
+user's roles on API (not `gpu_only`), the code or prose role is proposed on the API model their roles
+already use (`roster.api_for_new`: `significant`'s, then a role on API before one with an API model kept,
+one the catalog still has): `then wb route <kind> <provider/model> --learned …` after the add (#1733's
+second review: a laptop whose roles were all API was told `none proposed` on every third job). A kind
+whose `role <name>:` line How you work has, with no such role, is recommended, never added
+(`learned_refusal` refuses the add too: its engine would have been refused as the user's, a role left half
+made). Its dry run writes nothing.
 
 *Learned from outcomes.* `wb route learn [--json]` (`roster.learn`, nothing written; `--json`
 `{proposals: [{role, frm, to, kind, command, line}], roles, rows}`) reads each role's own rows over
@@ -5949,7 +5957,14 @@ role's record (`routes.stamp`). The user's words stick: `--said "<their words>"`
 `wb route remove`, `undo` or `busy` writes their line in How you work's Roles section (*The studio*),
 which `learned_refusal` reads and never reverses. **The busy GPU only on their words**: a driver's
 `wb route busy` without `--said` is exit 2, so `api` is never turned on from a guess; from the
-terminal or Settings, a busy change drops a line that says the other.
+terminal or Settings, a busy change drops a line that says the other. A role's line stays true the same
+way (`cli._lines_after`, #1733's second review: a line for a role the user later moved or removed was
+left saying the old model, and refused the second half of a later proposal): a change without `--said`
+or `--learned` that moves a role's model rewrites its `role <name>:` line to the new one (`Changed in How
+you work: …`, noted `changed in the terminal`, `in Settings` or `on the user's ask`), and one that
+removes the role drops it (`Removed from How you work: …`); a line whose role's model the change didn't
+move is the user's text, kept byte for byte. `wb settings set busy|undo-<role>` passes the words as
+`--said` (`settings.with_said`).
 
 *Measured on the real roster's shape* (#1733, 2026-12-04, the follow-up to #1722's role study): a local
 27B orchestrator-sized model (temperature 0, no thinking) read `wb route`'s own listing and named one role per
@@ -7283,9 +7298,10 @@ ladder (`story.py` `studio.precedence`).
   (`studio.user_decides`, #1762: at never every ask drops, GitHub's and merging's too). **The Roles section** (#1733, *Roles that grow with use*), `## Roles` to the next
   heading (`studio.ROLES_SECTION`, `studio._section`, the Asking section's reader), is the user's corrections to
   their roles: `- role <name>: <its model>` (`roster.side_text`: `API <id>`, `GPU <id>`, `GPU (the router picks)`,
-  `generator: <kind>:<engine>`), `- no role: <name>`, `- GPU busy: api|wait`, each with an optional `(<the user's
-  words>)` or `(YYYY-MM-DD: <where>)` (`studio.ROLE_LINE`, `parse_role_line`, `role_lines` → `{roles, no_role,
-  busy, notes}`). Written only by wb route (`studio.set_role_line`, `with_role_line`: a `role` line replaces the
+  `generator image:<engine>`, `audio:` and `video:` alike), `- no role: <name>`, `- GPU busy: api|wait`, each with an
+  optional note, the last parenthesis opened by a date (`studio.ROLE_NOTE`): `(YYYY-MM-DD: "<the user's words>")`
+  or `(YYYY-MM-DD: <where>)`, so `GPU (the router picks)` keeps its own (it was once read as `GPU`, #1733's second
+  review) (`studio.ROLE_LINE`, `parse_role_line`, `role_lines` → `{roles, no_role, busy, notes}`). Written only by wb route (`studio.set_role_line`, `with_role_line`: a `role` line replaces the
   name's `no role` line and back, the section made and dropped as Asking's, CRLF kept); its rules count in
   `studio._rules`, so a driver's whole-page write that changes one is refused too. Logged as `studio.ask-<topic>` (`Asking first: <topic>`, from and to
   `default`/`never`/`always`, with the page's new `version`), which the page row's `edited` counts too.
@@ -10539,8 +10555,9 @@ driver's GPU ones, and the row's own value wherever it is) and a count of the re
 lines and version and how to write it, never its text, what was found its counts and age, the notes and How it will
 choose their counts;
 `--json`, the rows). `wb settings set
-<key> <value>` (`cli.cmd_settings`) runs `settings.apply(key, value, by="claude")`, the one writer
-the web app uses too, and prints wb's line and the row's `help` when it came back; its child logs
+<key> <value> [--said WORDS]` (`cli.cmd_settings`) runs `settings.apply(key, value, by="claude",
+said=…)`, the one writer the web app uses too (`--said`, the user's words, goes on to the row's `wb route`,
+`settings.with_said`: a model's `busy` and `undo-<role>` run only with them, as `wb route busy` and `undo` do, #1733), and prints wb's line and the row's `help` when it came back; its child logs
 the change (*One log writer*: `by` `claude` under `CLAUDECODE=1`, `opencode` from an
 OpenCode driver, #1309, `agent` under `WB_TASK`, #1310, else `terminal`), so the
 web app and the other session see it; the mod tells Claude only of `by: "web"` rows. Exit 2 for no
@@ -11561,12 +11578,15 @@ orchestrator picks by its Used for or Skills (`readRoutes`' `picks`: a user's ow
 Mine, a generator, #1652; a GPU pin alone adds none; none of these is the plain default, which says nothing: a
 user's own role on the GPU's automatic model with no cap once said an empty summary, 2026-11-28): `Roles (the user's, wb route): <summary>. Day cap $5. Pick each task's role
 (--role) by what it is used for; a role marked [skills: …] gets the user's own skills, so pass it no --skill (#1652).
-Change a role, or start a task on an API model, when the user asks (their words are the yes), never on your own
-initiative, and say wb's change line in one line; `wb studio asks` lists the topics they want asked first.`
-(`ROUTES_RULE`; `No day cap yet.` without one).
-Roles are settings, and Claude never changes one unasked (the owner's locked rule, 2026-11-24): #1322 tried `Run it when
+Change a role, or start a task on an API model, when the user asks (their words are the yes); on your own only the
+--learned changes `wb route seen` and `wb route learn` print, each said in one line with its undo; say wb's change line
+in one line; `wb studio asks` lists the topics they want asked first.` (`ROUTES_RULE`; `No day cap yet.` without one;
+the OpenCode plugin's `ROUTES_NOTE`, `upkeep.ts`, says the same).
+Roles are settings, and Claude never changes one unasked (the owner's rule, 2026-11-24): #1322 tried `Run it when
 it is the right call`, and it went back. #1720 kept that and dropped `recommend only`: the user's request is the yes,
-and Claude asked in the chat before the dialog asked again. The `/workbench` skill's text carries it the same way (`unsaid`).
+and Claude asked in the chat before the dialog asked again. #1733 made the one exception, wb's own (*Roles that grow
+with use*): the rule still said `never on your own initiative` beside the skill's exception, and the driver only
+recommended what it was told to run (#1733's second review). The `/workbench` skill's text carries it the same way (`unsaid`).
 
 **Tests** (`register.test.tsx`: an in-memory filesystem, a fake `wb events`; `statHeld`, a path
 whose stat comes back late; `SURFACES`, the four the kit mounts on: the empty pane, the Tasks tab's
@@ -13704,7 +13724,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb steer <task> --text "…" \| --message <file>` | `--now`, `--step` (opens with `runner.STEP_NOTE`: a `smaller` intervention after a progress check, else a `hint`; delivered, status `step_note`: no auto-fix or self-review until Claude's next wb feedback or wb next, #1300) | Queued/running/testing/asking with a live runner only. steer.jsonl, delivered when the run ends, before the tests; `--now` at once. |
 | `wb note <task> --text "…"` | | A `captain` event. |
 | `wb splash [on\|off]` | | `$WB_HOME/splash.json`: the pane's opening (#963). |
-| `wb settings [set KEY VALUE \| offers \| help KEY]` | `--json`; `set`: `--dry-run`, `--json`; `offers`: `--if-due`, `--json`; `help`: `--json` | The web app's Settings rows (*The admin table (settings.py)*, *Claude's writes*, #1287): every row by group with its choices (`cli.settings_lines`); `set` runs `settings.apply(by="claude")` (a role's row gated as `wb route` is, the mod's dialog reading `--dry-run --json`), prints wb's line and the row's `help`, appends to settings-changes.jsonl; exit 2 no such key or value, 3 wb refused. `offers` (#1334, the OpenCode plugin's, *Background jobs on OpenCode*): `settings.offers`, the settings-changes.jsonl rows `by: "web"` newer than settings-offered.json's mark, a note under `OFFER_MAX_AGE_S` (an hour) old, an offer however old while it is its key's newest row (#1557; `OFFER_AS` counts `decide-via` as `decide`, #1722) and, past the hour, while `settings.help_now` still gives its key a note (else retired, the mark past it), `{"offers": [{ts, key, label, text, toast}], "notes": [{ts, key, text}]}` (a row with `help` an offer, `change_said` and its help; the rest notes, but `SAID_ELSEWHERE`'s keys), plain the texts; `--if-due` records the newest as said under its lock. `help KEY` (#1557's review, the mod's `helpStill`): `settings.help_now`, the note `HELP` gives the key as it stands now (probe's row's `help`, from `wb experiment`'s line), or nothing; `--json` `{"key", "help": note or null}`. |
+| `wb settings [set KEY VALUE \| offers \| help KEY]` | `--json`; `set`: `--dry-run`, `--json`, `--said WORDS` (the user's words, `settings.with_said`: the row's `wb route` gets them as its `--said`; `busy` and `undo-<role>` need them from a model's call, exit 2 without, #1733's second review; a row that isn't a role's, busy, a removal or an Undo exits 2 with them); `offers`: `--if-due`, `--json`; `help`: `--json` | The web app's Settings rows (*The admin table (settings.py)*, *Claude's writes*, #1287): every row by group with its choices (`cli.settings_lines`); `set` runs `settings.apply(by="claude")` (a role's row gated as `wb route` is, the mod's dialog reading `--dry-run --json`), prints wb's line and the row's `help`, appends to settings-changes.jsonl; exit 2 no such key or value, 3 wb refused. `offers` (#1334, the OpenCode plugin's, *Background jobs on OpenCode*): `settings.offers`, the settings-changes.jsonl rows `by: "web"` newer than settings-offered.json's mark, a note under `OFFER_MAX_AGE_S` (an hour) old, an offer however old while it is its key's newest row (#1557; `OFFER_AS` counts `decide-via` as `decide`, #1722) and, past the hour, while `settings.help_now` still gives its key a note (else retired, the mark past it), `{"offers": [{ts, key, label, text, toast}], "notes": [{ts, key, text}]}` (a row with `help` an offer, `change_said` and its help; the rest notes, but `SAID_ELSEWHERE`'s keys), plain the texts; `--if-due` records the newest as said under its lock. `help KEY` (#1557's review, the mod's `helpStill`): `settings.help_now`, the note `HELP` gives the key as it stands now (probe's row's `help`, from `wb experiment`'s line), or nothing; `--json` `{"key", "help": note or null}`. |
 | `wb experiment [<name> [on\|off]]` | | *Experiments* (`cli.experiment_lines`, `context.EXPERIMENTS`, use over `USE_RECENT` 5 rows, `cli.use_recent`); sets `experiments.json` for later tasks; old probe levels `context.OLD_LEVELS` mean on; `; on is recommended` while `context.PROBE_RECOMMENDED`. |
 | `wb deepmode [on\|off]`, `wb workflows [on\|off]`; `wb deepmode side [roles\|gpu\|api]` (#1627) | `--rule` (prints `runs.DEEPCODE_RULE`, the rule a host adds when the user types `deepcode`); `--moved` (once: a 2.1 `mode: on` written as deepmode off and the story's `moved.deepmode` printed, else nothing; the hosts' once a load, #1507) | *Dynamic workflows (deepmode)* (#1041, #1278): `$WB_HOME/workflows.json`; off by default. One command under two names. |
 | `wb run start <run> --flow <name> \| --plan <file>` | `--param K=V…`, `--args TEXT` (a flow's slash command's line as typed: `runs.parse_args`, its one param whole, else `k=v` words), `--dry-run`, `--repo DIR` (.: any directory in the repo, read from its top, and each item's `wb start --repo` is DIR, so its package is found, run.json `package_dir`, #1494), `--base REF` (HEAD), `--budget-usd USD` (the flow's, else today's cap left), `--budget-min MIN`, `--overnight` (needs `--budget-usd`), `--context TEXT`, `--context-file FILE` (kept whole in run.json; past `runs.CUTS` 4,000 characters a line says each spec's `{context}` carries the first 4,000, and the spec says the cut, #1519), `--trial`, `--no-claude-md`, `--unattended refuse\|fail` (what an ask nobody answers on the web app does in a conversation wb runs that started it: run.json `unattended`, default the flow's, else refuse; a repo's flow only tightens it, #1710) | *Deep workflows*: a repo's flow (`--plan` in a git working tree or a `.workbench/flows/`) refused by key, or clamped and said in one `repo flow: …` line (*A repo's flow may only tighten*); refuses a bad or taken name (`runs.taken`: a run's or a task's, archived too), a flow `runs.validate` refuses, a missing or mistyped param (a `choices` one not among them; a `files` one matching nothing committed at the base, or over `runs.FILES_MAX` 1,000), a stage on an API role with no day cap (`meter.no_cap`), and with exit 3 `stage <id>: ` and wb start's own line for a stage (or escalate) role on API whose model can't be found (`runs.role_cant_run`: no API model, or one the catalog doesn't list, a missing key named, `models.unlisted_why`; read fresh, so a cold hosted.json never says a working API role is the GPU's, #1532), before any file; writes `runs/<run>/`, spawns the driver, prints `run <run>: flow <name> (shipped|user|repo)`, the stages' roles, the estimate (`runs.estimate`), the budget, `note: the repo has uncommitted changes; every item starts from <base> without them` when tracked files are changed (`--untracked-files=no`, wb start's own note, which the driver drops, #1570), `stop: wb run stop <run>` and that its notices wake the session as a task's (without the mod or the plugin, `wb wait <run>` in the background). `--dry-run` (#1295) stops after the cap check and the budget, before any file: a line per stage (its card or code, role and side, where its items come from, those `unless_exists` skips), each items stage's first spec cut at `runs.DRY_SPEC_CUT` 1,500 characters, and the estimate (`runs.dry_run`), then the uncommitted-changes note too (#1570); exit 0, or 1 on a refusal (3 for a role that can't run). |
@@ -14166,8 +14186,9 @@ $WB_HOME (~/.local/state/workbench)
                                  `- always ask: <topic>`, an optional `(<note>)`, one topic a line (studio.TOPICS' keys, any
                                  case, spaces or underscores as dashes, trailing punctuation off; another kept, shown, ignored),
                                  written by wb studio ask, a driver's whole-page write keeping them, #1720; and the `## Roles` section,
-                                 `- role <name>: <its model>`, `- no role: <name>`, `- GPU busy: api|wait`, an optional `(<the user's words>)`
-                                 or `(YYYY-MM-DD: <where>)` (studio.ROLE_LINE, studio.role_lines), written by wb route's --said, undo and remove,
+                                 `- role <name>: <its model>`, `- no role: <name>`, `- GPU busy: api|wait`, an optional `(YYYY-MM-DD: "<the
+                                 user's words>")` or `(YYYY-MM-DD: <where>)` (studio.ROLE_LINE, studio.ROLE_NOTE, studio.role_lines), written by wb
+                                 route's --said, undo and remove, rewritten or dropped by a later change of the role's model (cli._lines_after),
                                  kept as the Asking lines are, never reversed by a learned change, #1733; the page removed
                                  when a toggle leaves it empty), studio.json {"ask_paid_over_usd": null|N,
                                  "tool_updates": "auto"|"ask"|"off", "ask_level": "never"|"normal"|"careful",

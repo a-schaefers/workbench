@@ -6800,6 +6800,10 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
   // #1720: the user's request is the yes; "recommend only" had Claude ask in chat before the dialog asked again
   expect(ROUTES_RULE).not.toContain('recommend only')
   expect(ROUTES_RULE).toContain('when the user asks (their words are the yes)')
+  // #1733's second review: the rule beside the roles once said "never on your own initiative", so the
+  // driver only recommended the --learned changes the skill says to run
+  expect(ROUTES_RULE).not.toContain('never on your own initiative')
+  expect(ROUTES_RULE).toContain('on your own only the --learned changes `wb route seen` and `wb route learn` print')
   await clock.advance(POLLED)
   const before = rows.length
   // a change between polls, however made (here a hand edit): one row, then nothing more

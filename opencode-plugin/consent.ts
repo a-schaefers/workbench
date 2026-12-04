@@ -442,17 +442,23 @@ export function tools(d: Deps) {
       name: 'settings_set',
       description: 'Set one Settings row (wb settings set <key> <value>), when the user asks. A row that changes ' +
         'a role asks the user in a form first only when they asked to be asked (`wb studio asks`); the others ' +
-        'apply at once.',
+        'apply at once. busy and undo-<role> need the user\'s words (`said`); a role\'s rows take them.',
       input: {
         type: 'object',
-        properties: { key: { type: 'string' }, value: { type: 'string' } },
+        properties: {
+          key: { type: 'string' }, value: { type: 'string' },
+          // #1733's second review: busy and an Undo run on the user's words, which this tool couldn't pass
+          said: { type: 'string', description: 'the user\'s words asking for it (wb settings set --said)' },
+        },
         required: ['key', 'value'], additionalProperties: false,
       },
       options: opts,
       execute: async (input: unknown, ctx: { sessionID: string; signal?: AbortSignal }) => {
         const key = String((input as Row)?.key ?? ''), value = String((input as Row)?.value ?? '')
-        return gated(d, ctx.sessionID, ctx.signal, ['settings', 'set', key, value, '--dry-run', '--json'],
-          ['settings', 'set', key, value], 'not changed')
+        const said = (input as Row)?.said
+        const words = typeof said === 'string' && said.trim() ? ['--said', said] : []
+        return gated(d, ctx.sessionID, ctx.signal, ['settings', 'set', key, value, ...words, '--dry-run', '--json'],
+          ['settings', 'set', key, value, ...words], 'not changed')
       },
     },
     {

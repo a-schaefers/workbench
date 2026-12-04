@@ -959,6 +959,42 @@ class LearnedRoles(Rows):
         self.assertIn(f"- no role: sprite-edit ({time.strftime('%Y-%m-%d')}: undone in Settings)", studio.page()[0])
 
 
+    def test_a_drivers_settings_set_of_busy_or_an_undo_passes_the_users_words_and_is_refused_without_them(self):
+        # #1733's second review: busy and undo-<role> became wb route busy|undo, which a model's call
+        # runs only on the user's words, and wb settings set had no way to pass them, so the user's
+        # own ask ("don't make me wait for the GPU") exited 3 and busy stayed wait
+        from workbench import studio
+        self.learned()
+        claude = mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_PID": str(os.getpid()),
+                                              "CLAUDE_CODE_SESSION_ID": "s-1"})
+        for key, value in (("busy", "api"), ("undo-trivial", "undo")):
+            err = io.StringIO()
+            with claude, redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                tw.run_wb("settings", "set", key, value)
+            self.assertEqual(e.exception.code, 2, key)
+            self.assertIn(f"wb settings set {key} {value} --said", err.getvalue())
+        self.assertEqual(routes.read().get("busy", "wait"), "wait")              # nothing ran
+        with claude:
+            out = tw.run_wb("settings", "set", "busy", "api", "--said", "don't make me wait for the GPU")
+        self.assertEqual(routes.read()["busy"], "api", out)
+        self.assertIn("- GPU busy: api", studio.page()[0])
+        self.assertIn("don't make me wait for the GPU", studio.page()[0])
+        with claude:
+            tw.run_wb("settings", "set", "undo-trivial", "undo", "--said", "undo that")
+        self.assertIsNone(routes.read()["roles"]["trivial"].get("learned"))
+        self.assertIn("- role trivial: GPU (the router picks)", studio.page()[0])
+        # the words go to the row's own wb route, in the dry run too, and only where it writes the user's line
+        self.assertEqual(settings.with_said(["route", "busy", "api"], "w"), ["route", "busy", "api", "--said", "w"])
+        self.assertEqual(settings.with_said(["route", "busy", "api"], None), ["route", "busy", "api"])
+        for argv in (["route", "cap", "5"], ["route", "all", "gpu"], ["coding", "ask"]):
+            with self.assertRaises(ValueError):
+                settings.with_said(argv, "w")
+        err = io.StringIO()
+        with claude, redirect_stderr(err), self.assertRaises(SystemExit) as e:
+            tw.run_wb("settings", "set", "coding", "ask", "--said", "ask me")
+        self.assertEqual(e.exception.code, 2)
+
+
 class ClaudeSets(Rows):
     """wb settings (#1287): Claude explains the rows and, when the user asks for it in the
     conversation, changes one through settings.apply, as the web app does; the owner, 2026-11-24:

@@ -5,9 +5,10 @@ Three parts, each a wb route command the skill tells the orchestrator to run, an
 it may not do (cli.cmd_route; the skill is never the only guard):
 - `wb route seen <kind> --what "<one line>"`: a job no role's Used for fitted. roles-seen.jsonl
   ($WB_HOME) tallies it; at PROPOSE_AT sightings in PROPOSE_DAYS the line proposes the role, a
-  `wb route add … --learned "<evidence>"` on the GPU (the router picks: nothing spends), unless the
-  user said no role for it (How you work's Roles section), the user's roles are at CUSTOM_MAX, or no
-  model or engine here could run it.
+  `wb route add … --learned "<evidence>"` on the GPU (the router picks: nothing spends), or with no
+  GPU model here on the API model the user's roles already use (api_for_new), unless the user said
+  no role for it (How you work's Roles section), the user's roles are at CUSTOM_MAX, or no model or
+  engine here could run it.
 - `wb route learn`: each role's model from its own record (results.jsonl rows carrying `role`,
   LEARN_DAYS back): accepts against discards per model, a generator role's kept takes per engine,
   and what an accepted task costs. A move needs LEARN_MIN tasks on each model and a clear gap
@@ -87,17 +88,39 @@ def record_seen(kind: str, what: str, makes: str | None = None) -> dict:
     return store.append_jsonl(seen_path(), row)
 
 
+def api_for_new(doc: dict, ok: Callable[[str], bool] = lambda mid: True) -> str | None:
+    """The API model a proposed role for code or prose starts on where it can't start on the GPU (no
+    GPU model here, #1733's second review: a laptop whose roles are all API was told "none proposed"
+    on every third job, forever): the one the user's roles already run on, `significant`'s first (the
+    weekly check's pick for their work), then a role on API before one with an API model kept, in
+    the roles' order; never for a GPU-only user, never a model ``ok`` refuses (gone from the
+    catalog). None for none."""
+    if gpu_only(doc):
+        return None
+    order = sorted((r for r in routes.roles_of(doc) if not routes.is_workflow(r, doc)),
+                   key=lambda r: (r != "significant", routes.effective_via(doc, r) != "api"))
+    for r in order:
+        mid = doc["roles"][r].get("api")
+        if isinstance(mid, str) and "/" in mid and ok(mid):
+            return mid
+    return None
+
+
 def seen_line(kind: str, doc: dict, rows: list[dict], lines: dict, runnable: str,
-              engines: list[str] | None = None) -> str:
+              engines: list[str] | None = None, api: str | None = None) -> str:
     """wb route seen's one line for ``kind``, its ``rows`` (this one included). ``runnable``: why
     nothing here could run the kind ("" when something can); ``engines``: a media kind's ready
-    engines (None for code or prose)."""
+    engines (None for code or prose); ``api``: the API model a code or prose role starts on where
+    there is no GPU model (api_for_new)."""
     n = len(rows)
     head = f"{kind}: {n} in {PROPOSE_DAYS} days"
     if kind in lines["no_role"]:
         return f"{head}, and the user said no role for it (How you work): start it on the role that fits best"
     if n < PROPOSE_AT:
         return head
+    if kind in lines["roles"]:  # their line for a role not there: adding it is theirs (learned_refusal)
+        return (f"{head}, and How you work has the user's line for it (role {kind}: {lines['roles'][kind]}): "
+                f"recommend adding it in one line; it is added on their words")
     if sum(1 for row in doc["roles"].values() if row.get("custom")) >= routes.CUSTOM_MAX:
         return f"{head}: the user's roles are at {routes.CUSTOM_MAX}, the most: none proposed"
     if runnable:
@@ -112,6 +135,9 @@ def seen_line(kind: str, doc: dict, rows: list[dict], lines: dict, runnable: str
         ref = {"image": "images.md", "audio": "audio.md", "video": "video.md"}.get(mk, f"{mk}.md")  # the skill's reference
         add += (f", then wb route {kind} --generator {mk}:<the engine {ref} would pick: "
                 f"{', '.join(engines)}> --learned {shlex.quote(evidence)}")
+    elif api:
+        add += f", then wb route {kind} {api} --learned {shlex.quote(evidence)} (no GPU model here: the API model " \
+               "the user's roles already use)"
     return (f"{head}, no role fits ({'; '.join(whats)}): {add}; then say it in one line with its undo "
             f"(wb route undo {kind})")
 
@@ -168,6 +194,11 @@ def learned_refusal(doc: dict, ch: routes.Change, role: str, lines: dict | None 
                     "line, and change it only on their words (--said)")
     elif role in lines["no_role"]:
         return f"the user said no role {role} (How you work): never proposed again; start it on the role that fits best"
+    elif role in lines["roles"]:
+        # their line for a role not there: a learned add went through, then its model or engine was
+        # refused as theirs, a role left half made (#1733's second review)
+        return (f"the user has a line for {role} in How you work (role {role}: {lines['roles'][role]}): adding it is "
+                "theirs; recommend it in one line, and add it only on their words (--said)")
     newly = []
     for r in ch.roles:
         new, old = ch.doc["roles"].get(r), doc["roles"].get(r) or {}

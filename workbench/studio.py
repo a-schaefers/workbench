@@ -851,6 +851,10 @@ ROLES_HEAD = "## Roles"
 ROLES_SECTION = re.compile(r"^##\s+roles\s*:?\s*$", re.I)
 ROLE_LINE = re.compile(r"^\s*[-*]\s*(?:role\s+([a-z][a-z0-9-]{1,23})|(no)\s+role|(gpu)\s+busy)\s*:\s*(.*?)\s*$", re.I)
 ROLE_KINDS = ("role", "no-role", "busy")
+# a Roles line's note: the last parenthesis, opened by the date wb writes (_said_note, set_role_line),
+# so a model said with its own parenthesis keeps it: `GPU (the router picks) (2026-12-04: …)` once
+# read as `GPU`, and a role's line never matched what wb route writes for it (#1733's second review)
+ROLE_NOTE = re.compile(r"^(.*?)\s*\((\d{4}-\d{2}-\d{2}[^()]*)\)$")
 
 
 def parse_role_line(line: str) -> dict | None:
@@ -860,7 +864,7 @@ def parse_role_line(line: str) -> dict | None:
     if not m:
         return None
     rest, note = m.group(4), ""
-    if n := _NOTE.match(rest):
+    if n := ROLE_NOTE.match(rest):
         rest, note = n.group(1), n.group(2).strip()
     rest = rest.strip()
     if m.group(1):

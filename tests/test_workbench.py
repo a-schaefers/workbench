@@ -56353,6 +56353,75 @@ class RolesGrow(Base):
         self.ok("route", "add", "mine", "--label", "Mine", "--used-for", "x")
         self.assertNotIn("How you work", self.ok("route", "remove", "mine"))
 
+    def test_a_roles_line_follows_the_users_later_change_and_goes_with_the_role_they_remove(self):
+        # #1733's second review: --said wrote `role trivial: API <pro>`, the user then put trivial on
+        # flash from their terminal, and How you work still said pro; a removed role's line stayed too
+        self.on_flash()
+        self.ok("route", "trivial", self.PRO, "--said", "use pro")
+        out = self.ok("route", "trivial", self.FLASH)
+        self.assertIn(f"Changed in How you work: role trivial: API {self.FLASH} (the newer choice decides)", out)
+        self.assertIn(f"- role trivial: API {self.FLASH} ({time.strftime('%Y-%m-%d')}: changed in the terminal)",
+                      self.page())
+        self.assertNotIn(self.PRO, self.page())
+        # a change that doesn't move the role's model keeps the user's own words byte for byte
+        from workbench import studio
+        studio.set_role_line("role", "trivial", "the cheap one", said="keep it cheap")
+        page = self.page()
+        self.ok("route", "trivial", "--used-for", "small fixes")
+        self.assertEqual(self.page(), page)
+        self.ok("route", "add", "sprites", "--label", "Sprites", "--used-for", "2D sprites", "--said", "add a sprites role")
+        self.assertIn("- role sprites: GPU (the router picks)", self.page())
+        out = self.ok("route", "remove", "sprites")
+        self.assertIn("Removed from How you work: role sprites: GPU (the router picks) (the role is gone)", out)
+        self.assertNotIn("role sprites", self.page())
+
+    def test_a_role_the_user_removed_can_be_proposed_again_and_its_engine_set_both_halves(self):
+        # #1733's second review: the stale line made the proposal's second half (its engine) exit 3 as
+        # "the user set sprites", a role added with no engine for the work it was proposed for
+        os.environ["WB_IMAGES"] = str(Path(self.tmp.name) / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"pix": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        self.ok("route", "add", "sprites", "--label", "Sprites", "--used-for", "2D sprites", "--said", "add a sprites role")
+        self.ok("route", "remove", "sprites")
+        for what in ("a knight", "a slime", "a door"):
+            out = self.ok("route", "seen", "sprites", "--what", what, "--makes", "image")
+        self.assertIn("wb route add sprites", out)
+        os.environ["CLAUDECODE"] = "1"
+        self.ok("route", "add", "sprites", "--label", "Sprites", "--used-for", "2D sprites", "--learned", "3 jobs")
+        self.ok("route", "sprites", "--generator", "image:pix", "--learned", "3 jobs")
+        self.assertEqual(routes.read()["roles"]["sprites"]["generator"], "image:pix")
+
+    def test_a_kind_the_user_has_a_line_for_is_recommended_never_half_added(self):
+        from workbench import studio
+        studio.set_role_line("role", "sprites", "generator image:pix", said="sprites go to pix")
+        for what in ("a knight", "a slime", "a door"):
+            out = self.ok("route", "seen", "sprites", "--what", what)
+        self.assertIn("How you work has the user's line for it (role sprites: generator image:pix): recommend", out)
+        self.assertNotIn("wb route add", out)
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(3, "the user has a line for sprites in How you work", "route", "add", "sprites", "--label", "S",
+                     "--used-for", "2D sprites", "--learned", "3 jobs")
+        self.assertNotIn("sprites", routes.read()["roles"])
+
+    def test_with_no_gpu_model_a_users_api_roles_give_a_proposed_role_their_api_model(self):
+        # #1733's second review: a laptop whose roles are all API was told "none proposed" on every
+        # third job, forever; a GPU-only user with no GPU model still gets none
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "api", "api": self.FLASH},
+                                           "significant": {"via": "api", "api": self.PRO}}})
+        with mock.patch.object(cli.models, "discover", return_value={}):
+            for what in ("draft the changelog", "draft the release notes", "draft the FAQ"):
+                out = self.ok("route", "seen", "drafts", "--what", what)
+            self.assertIn(f"then wb route drafts {self.PRO} --learned '3 drafts jobs since", out)
+            os.environ["CLAUDECODE"] = "1"
+            self.ok("route", "add", "drafts", "--label", "Drafts", "--used-for", "drafting docs", "--learned", "3 jobs")
+            self.ok("route", "drafts", self.PRO, "--learned", "3 jobs")
+            row = routes.read()["roles"]["drafts"]
+            self.assertEqual((routes.effective_via(routes.read(), "drafts"), row["api"]), ("api", self.PRO))
+            del os.environ["CLAUDECODE"]
+            self.hand({"roles": {}})
+            for what in ("a", "b", "c"):
+                out = self.ok("route", "seen", "notes", "--what", what)
+            self.assertIn("no GPU model here, and a role starts on the GPU: none proposed", out)
+
     # --- the user's choices stick ---
 
     def test_a_learned_change_never_touches_a_role_the_user_set(self):
@@ -56624,6 +56693,9 @@ class RolesGrow(Base):
         self.assertIn("keep 3D on the GPU\r\n- GPU busy: API.\r\n- role photo-edit: GPU (the router picks) "
                       "(2026-12-05: undone)\r\n\r\n## Asking", again)
         self.assertNotIn("no role: photo-edit", again)
+        # a model said with its own parenthesis keeps it: the note is the dated one (#1733's second review)
+        self.assertEqual(studio.role_lines(again)["roles"]["photo-edit"], "GPU (the router picks)")
+        self.assertEqual(studio.role_lines(again)["notes"][("role", "photo-edit")], "2026-12-05: undone")
         self.assertEqual(studio.overrides(again), studio.overrides(text))   # the Asking section as it was
         gone = studio.with_role_line(studio.with_role_line(studio.with_role_line(
             "Short.\n", "busy", "", "api"), "busy", "", None), "busy", "", None)

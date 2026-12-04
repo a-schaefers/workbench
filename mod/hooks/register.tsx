@@ -1330,13 +1330,17 @@ const ROUTES_EDIT = 'workbench: not edited: roles change through wb route (wb ro
 // a route change (a role's `wb settings set` row too, #1287) in an interpreter's code that runs
 // commands (`spawns`): refused, as one can't be shown
 const ROUTE_TEXT = new RegExp(String.raw`(?:\bwb|-m${W}workbench[\w.]*)${W}(?:route\b|settings${W}set\b|start\b[^\n]*[\s'",]--m)`, 'i')
-// Said with the roles. Roles are settings, and Claude never changes one unasked (the owner's locked
-// rule, 2026-11-24): #1322 tried "Run it when it is the right call", and it went back. The user's
+// Said with the roles. Roles are settings, and Claude never changes one unasked (the owner's rule,
+// 2026-11-24): #1322 tried "Run it when it is the right call", and it went back. The user's
 // request is the yes (#1720, 2026-12-03: "recommend only" had Claude ask in chat, then the dialog
-// asked again)
+// asked again). #1733 (2026-12-04) made one exception, wb's own: the --learned changes wb route
+// seen and wb route learn print, each said with its undo; this rule once still said "never on
+// your own initiative" beside the skill's exception, so the driver only recommended them (#1733's
+// second review)
 export const ROUTES_RULE = 'Pick each task\'s role (--role) by what it is used for; a role marked [skills: …] gets ' +
   'the user\'s own skills, so pass it no --skill (#1652). Change a role, or start a task on an API model, when the ' +
-  'user asks (their words are the yes), never on your own initiative, and say wb\'s change line in one line; ' +
+  'user asks (their words are the yes); on your own only the --learned changes `wb route seen` and `wb route learn` ' +
+  'print, each said in one line with its undo; say wb\'s change line in one line; ' +
   '`wb studio asks` lists the topics they want asked first.'
 
 // Each wb route and each wb start with a --model (any abbreviation: --m…) in a command line, as

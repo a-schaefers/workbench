@@ -88,8 +88,8 @@ export const WORKFLOWS_RULE = 'Dynamic workflows are on (the user\'s choice; `wb
 export const ROUTES_NOTE = (routes: string) => `Roles (the user's, \`wb route\`):\n${routes}\n` +
   'Pick each task\'s role (--role) by its "used for"; a role with "skills: only …" or "skills: none" gets the user\'s ' +
   'own skills, so pass it no --skill (#1652). Change a role, or start a task on an API model, when the user asks (their words ' +
-  'are the yes), never on your own initiative, and say wb\'s change line in one line; `wb studio asks` lists the topics they ' +
-  'want asked first (#1720).'
+  'are the yes); on your own only the --learned changes `wb route seen` and `wb route learn` print, each said in one line ' +
+  'with its undo (#1733); say wb\'s change line in one line; `wb studio asks` lists the topics they want asked first (#1720).'
 // The mod's AWAY_NOTE and WAKE_OFF_NOTE in OpenCode's words: the web chat's tool, the plugin's
 // `wake` option (notices.ts), the TUI's toasts
 export const AWAY_NOTE =

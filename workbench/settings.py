@@ -1663,17 +1663,32 @@ def _uploaded(role: str, text) -> Path:
     return at / "SKILL.md"
 
 
-def apply(key: str, value, by: str = "web", via: str | None = None) -> dict:
+def with_said(argv: list[str], said: str | None) -> list[str]:
+    """``argv`` with the user's words (`wb settings set … --said`, #1733's second review) as its wb
+    route's --said: a role's row, busy, a removal or an Undo. ValueError for a row whose wb call
+    writes no line of the user's (the cap, the Agents switch, the driver, any row not a route's)."""
+    if said is None:
+        return argv
+    if argv[0] != "route" or argv[1] in ("cap", "all", "driver"):
+        if (tmp := _page_file(argv)) is not None:
+            tmp.unlink(missing_ok=True)  # How you work's text, written for a call that won't run
+        raise ValueError("--said goes with a role's row, busy, a removal or an Undo (they write the user's line "
+                         "in How you work)")
+    return [*argv, "--said", said]
+
+
+def apply(key: str, value, by: str = "web", via: str | None = None, said: str | None = None) -> dict:
     """Set ``key`` to ``value`` through its wb command: {"ok", "said", "help"?, "detail"?, "page"?}
     (`page`: a refusal in the page's words, or a note to a change that went through: page_line)
     (`detail`: a run's Summary, its report, cut at RUN_DETAIL_CHARS). KeyError for no
     such row, ValueError for a value it doesn't take (nothing runs for either); `ok` false is wb's
     refusal, `said` its line. `help`, when the value chosen needs Claude's help to work (HELP).
     `by` (BY): "web", the user's click, never gated; "claude", run as its caller (child_env).
-    ``via``: the delegate whose token asked (#1724), named on the logged row."""
+    ``via``: the delegate whose token asked (#1724), named on the logged row. ``said``: the
+    user's words, a driver's (with_said)."""
     if by not in BY:
         raise ValueError(f"by is one of {', '.join(BY)}")
-    argv = _argv(_row(key), value)
+    argv = with_said(_argv(_row(key), value), said)
     with _WRITE:
         try:
             code, out, err = _call(argv, WRITE_TIMEOUT_S, by, via)
@@ -1728,13 +1743,13 @@ def page_line(key: str, said: str, ok: bool = False) -> str:
     return f"{label_of(key)} wasn't changed: {text}." if text else f"{label_of(key)} wasn't changed."
 
 
-def dry_run(key: str, value) -> tuple[int, str, str]:
-    """What apply(key, value, by="claude") would ask the mod's dialog: for a row whose wb call is
-    a `wb route`, that call's `--dry-run --json` (exit code, stdout, stderr), else no gate
-    (`{"change": "", "gate": false}`). The mod shows its `change` and, on the user's Allow,
+def dry_run(key: str, value, said: str | None = None) -> tuple[int, str, str]:
+    """What apply(key, value, by="claude", said=said) would ask the mod's dialog: for a row whose
+    wb call is a `wb route`, that call's `--dry-run --json` (exit code, stdout, stderr), else no
+    gate (`{"change": "", "gate": false}`). The mod shows its `change` and, on the user's Allow,
     writes its `approval` to route-ok.json, which the real call then takes (#1287). KeyError and
     ValueError as apply's."""
-    argv = _argv(_row(key), value)
+    argv = with_said(_argv(_row(key), value), said)
     if argv[0] != "route":
         if (tmp := _page_file(argv)) is not None:
             tmp.unlink(missing_ok=True)  # How you work's text, written for a call that won't run
