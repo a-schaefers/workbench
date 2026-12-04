@@ -6,7 +6,10 @@
 // form in a conversation this server registered as a chat thread (the listening session's, or one
 // `wb chat thread` took: ChatLane.threads) becomes a card in the web app too (`wb chat ask`), once it
 // has been up CARD_AFTER_MS (an autoaccept answers sooner). The page's answer lands in
-// chat/asks.jsonl, which the poll reads; this hands it to OpenCode through its own reply path: a
+// chat/asks.jsonl, signed by the server under the user's web app key (#1712); the poll sees a row
+// there and asks wb for the card's signed answer (`wb chat ask --answer-of`), never trusting the
+// row itself: a model's shell can append one by hand, and took Allow once so (#1776, 2026-12-04).
+// The plugin never reads the key (#1707). This hands it to OpenCode through its own reply path: a
 // permission through `ctx.permission.reply` (else `opencode api`), a question form through `opencode
 // api` (the plugin's context has no form domain), never `always` (the page never offers it: it saves
 // a project rule). wb never answers OpenCode and never holds its service password; `opencode api`
@@ -61,6 +64,7 @@ type Card = {
   id: string                   // wb's card id once posted; 'off' (the web's answers off), 'none' (refused)
   posting: boolean
   relay?: Promise<void>        // the web's answer on its way to OpenCode
+  rows?: number                // the answer rows for it wb was asked about (#1776): asked again only on a new one
   relayed?: { reply: string; ok: boolean; at: number }
 }
 
@@ -124,10 +128,13 @@ export class WebAnswers {
     }
     const waiting = [...this.cards.values()].filter(c => /^\d+-[0-9a-f]+$/.test(c.id) && !c.relay)
     if (waiting.length) {
-      const answers = this.answers()
+      const rows = this.answers()
       for (const c of waiting) {
-        const a = answers.get(c.id)
-        if (a) c.relay = this.relay(c, a)
+        const n = rows.get(c.id) ?? 0
+        if (n <= (c.rows ?? 0)) continue
+        const { said, answer } = await this.signed(c)
+        if (said) c.rows = n                       // else wb didn't answer: asked again next poll
+        if (answer && !c.relay && this.cards.get(c.key) === c) c.relay = this.relay(c, answer)
       }
     }
     for (const c of [...this.cards.values()]) {
@@ -151,18 +158,33 @@ export class WebAnswers {
     }
   }
 
-  // chat/asks.jsonl's `answer` rows (chat.ask_answer: the first a card's), by card id
-  answers(): Map<string, Row> {
+  // chat/asks.jsonl's `answer` rows, counted by card id: only a sign that one may be answered, as
+  // anyone's shell may append one (#1776); wb says whether the server signed it (signed)
+  answers(): Map<string, number> {
     const path = this.lane.path('asks.jsonl')
     const text = this.lane.deps.tail?.(path, TAIL_BYTES) ?? this.lane.deps.read(path)?.slice(-TAIL_BYTES) ?? ''
-    const out = new Map<string, Row>()
+    const out = new Map<string, number>()
     for (const line of text.split('\n')) {
       try {
         const r = JSON.parse(line)
-        if (r && r.kind === 'answer' && typeof r.id === 'string' && !out.has(r.id)) out.set(r.id, r)
+        if (r && r.kind === 'answer' && typeof r.id === 'string') out.set(r.id, (out.get(r.id) ?? 0) + 1)
       } catch { /* a cut first line, or one being written */ }
     }
     return out
+  }
+
+  // The card's answer the server signed (`wb chat ask --answer-of`, chat.ask_answered: `{reply,
+  // answers?}`), else none: `none` (no signed row: one written by hand answers nothing) or
+  // `settled`. `said` false: wb didn't answer
+  async signed(c: Card): Promise<{ said: boolean; answer?: Row }> {
+    const { ok, out } = await this.lane.deps.run(['chat', 'ask', `--answer-of=${c.id}`], { session: c.root })
+    if (!ok) return { said: false }
+    try {
+      const a = JSON.parse((out.split('\n').pop() || '').trim())
+      return { said: true, ...(a && typeof a === 'object' && typeof a.reply === 'string' ? { answer: a as Row } : {}) }
+    } catch {
+      return { said: true }  // none, or settled
+    }
   }
 
   // The web's answer handed to OpenCode, through its own reply path

@@ -9438,8 +9438,9 @@ def chat_ask(a) -> None:
     asking conversation's session posts a card and prints its id (`off` while the web's answers are
     off: nothing written); the mod's, a permission, names its Claude Code (`--pid`) and session
     (`--session`); `--wait=<id>` waits up to chat.ASK_WAIT_S for the web's answer (the mod's hook:
-    once, reject, settled, unsigned, off or waiting, chat.ask_wait); `--done <id> --ended
-    web|terminal|cancelled|refused [--reply once|reject|answer]` settles one. `wb chat ask list`:
+    once, reject, settled, off or waiting, chat.ask_wait); `--answer-of=<id>` looks once (the
+    OpenCode plugin's, #1776: the signed answer as JSON, `none` or `settled`, chat.ask_answered);
+    `--done <id> --ended web|terminal|cancelled|refused [--reply once|reject|answer]` settles one. `wb chat ask list`:
     the cards not settled, one JSON line each. Never an agent's."""
     if a.id == "list":
         for c in chat.asks_open():
@@ -9456,6 +9457,13 @@ def chat_ask(a) -> None:
             print(chat.ask_wait(a.wait))
         except KeyError:
             die(f"wb chat ask --wait: no ask {a.wait[:64]}")
+        return
+    if a.answer_of:
+        try:
+            got = chat.ask_answered(a.answer_of)
+        except KeyError:
+            die(f"wb chat ask --answer-of: no ask {a.answer_of[:64]}")
+        print(got if isinstance(got, str) else json.dumps(got))
         return
     if a.done:
         if a.ended not in chat.ASK_HOW or (a.reply and a.reply not in (*chat.ASK_REPLIES, "answer")):
@@ -9839,6 +9847,10 @@ def chat_attach(tid: str | None, wait: float | None) -> None:
     if not _attach_take_over(t, headless.ATTACH_WAIT if wait is None else wait, "wb chat thread attach",
                       "run this again once it ends"):
         _other_host_note(t)
+    if name := headless.tmux_hosted(chat.thread_record(tid)):  # came up while it waited (#1772)
+        print(TMUX_DETACH)
+        print(shlex.join(headless.tmux_attach_argv(name)))
+        return
     print(cmd)
 
 
@@ -9857,26 +9869,31 @@ def _attach_take_over(t: dict, wait: float | None, who: str, then: str, stop: bo
     from . import headless
     if not _wb_side(t):
         return False
-    tid = t["thread"]
-    headless.stop(tid, 0)
-    if headless.running(tid):
-        if stop:
-            headless.kill(tid)
-            print(f"{tid}: its turn is stopped; what it was asked waits here")
-        else:
-            try:
-                if follow:
-                    headless.follow(tid, wait)
-                else:
-                    deadline = None if wait is None else time.monotonic() + max(0.0, wait)
-                    while headless.running(tid) and (deadline is None or time.monotonic() < deadline):
-                        time.sleep(0.1)
-            except KeyboardInterrupt:
-                die(f"{who}: its turn runs on; wb attach --stop ends it now")
-    if (began := headless.turn_began(tid)) is not None:
-        by = time.strftime("%H:%M", time.localtime(began + headless.TURN_HOURS * 3600))
-        die(f"{who}: wb starts no more turns in {tid}, but its turn has run {_ago(time.time() - began)} "
-            f"(stopped by {by} at the latest): {then}")
+    tid, me = t["thread"], os.getpid()
+    # this process holds the stand-by while it waits, however long the turn runs (#1770); once the
+    # wait is over, by any way, the terminal has STANDBY_GRACE from then (headless.release)
+    headless.stop(tid, 0, holder=me)
+    try:
+        if headless.running(tid):
+            if stop:
+                headless.kill(tid, hand_off=True, holder=me)
+                print(f"{tid}: its turn is stopped; what it was asked waits here")
+            else:
+                try:
+                    if follow:
+                        headless.follow(tid, wait)
+                    else:
+                        deadline = None if wait is None else time.monotonic() + max(0.0, wait)
+                        while headless.running(tid) and (deadline is None or time.monotonic() < deadline):
+                            time.sleep(0.1)
+                except KeyboardInterrupt:
+                    die(f"{who}: its turn runs on; wb attach --stop ends it now")
+        if (began := headless.turn_began(tid)) is not None:
+            by = time.strftime("%H:%M", time.localtime(began + headless.TURN_HOURS * 3600))
+            die(f"{who}: wb starts no more turns in {tid}, but its turn has run {_ago(time.time() - began)} "
+                f"(stopped by {by} at the latest): {then}")
+    finally:
+        headless.release(tid, me)
     print(f"{tid}: wb runs no more turns in it; a message to it now waits for this terminal")
     return True
 
@@ -9943,17 +9960,26 @@ def cmd_attach(a):
     # joined there (or its session ended and opened here); any other is taken over as PR 3's
     if t.get("dispatch") and headless.on_service(t):  # OpenCode's background service: live (PR 4)
         return _attach_live(t, how, here, a.stop)
+    wait = a.wait if a.wait is not None else (None if here else headless.ATTACH_WAIT)
+    if not a.stop and headless.tmux_starting(t["thread"]):
+        # its tmux host is starting (#1772): that Claude Code hosts it once it registers, so this
+        # joins it there, never a second `claude --resume` beside it; `--stop` ends it (kill)
+        t = _tmux_started(t, wait)
     if name := headless.tmux_hosted(t):
         if _attach_tmux(t, name, a, here):
             return
         t = chat.thread_record(t["thread"]) or t  # its tmux host ended: wb's again, opened here
     elif a.live:
         die(f"wb attach --live: {t['thread']} doesn't run in tmux (wb chat live on runs Claude's there)")
-    wait = a.wait if a.wait is not None else (None if here else headless.ATTACH_WAIT)
     taken = _attach_take_over(t, wait, "wb attach", "wb attach --stop ends it now, or run this again once it ends",
                        stop=a.stop, follow=True)
     if not taken:
         _other_host_note(t)
+    t = chat.thread_record(t["thread"]) or t
+    if name := headless.tmux_hosted(t):  # a tmux host that came up while it followed (#1772)
+        if _attach_tmux(t, name, a, here):
+            return
+        t = chat.thread_record(t["thread"]) or t
     cwd, argv = how
     # a project wb made, or any Claude Code hasn't been told to trust (E19: one under a trusted
     # directory still asks), opens at its trust dialog
@@ -10012,13 +10038,38 @@ TMUX_NESTED = ("--  this terminal runs in tmux already: wb's session opens insid
 TMUX_DETACH = "--  detaching (prefix d) leaves it running; wb attach joins it again"
 
 
+TMUX_STARTING = "{tid}: its Claude Code is starting in tmux; it opens there once it has"
+
+
+def _tmux_started(t: dict, wait: float | None) -> dict:
+    """Wait up to ``wait`` s (None: no limit) for the tmux host thread ``t``'s driver is starting
+    (#1772): the thread as it is then, hosted there or (it failed) running as -p. Still starting,
+    or Ctrl-C: dies, nothing opened."""
+    from . import headless
+    tid = t["thread"]
+    print(TMUX_STARTING.format(tid=tid))
+    deadline = None if wait is None else time.monotonic() + max(0.0, wait)
+    try:
+        while headless.tmux_starting(tid) and (deadline is None or time.monotonic() < deadline):
+            time.sleep(0.1)
+    except KeyboardInterrupt:
+        die("wb attach: its Claude Code starts on in tmux; wb attach joins it there")
+    if headless.tmux_starting(tid):
+        die("wb attach: its Claude Code is still starting in tmux: run this again in a moment, or wb attach --stop")
+    return chat.thread_record(tid) or t
+
+
 def _attach_tmux(t: dict, name: str, a, here: bool) -> bool:
     """`wb attach` on a conversation its tmux host runs: True once joined there (or its command
     printed); False once that host is ended (`--own`, `--stop`, or idle with nobody attached), the
     conversation the caller's to open in this terminal."""
     from . import headless
     view, users = headless.screen(headless.pane_text(name)), headless.attached(name)
-    if a.live or (not a.own and not a.stop and (view in ("running", "waiting") or users)):
+    # what its mod has yet to answer, handed to it or taken (recover's test too): busy, whatever the
+    # pane shows. Joined as it registers (#1772), it shows its idle prompt: the driver handed the
+    # batch over, and the mod takes it at its next poll
+    owes = headless.host_owes(t["thread"], float(headless.host_record(t["thread"]).get("ts") or 0))
+    if a.live or (not a.own and not a.stop and (view in ("running", "waiting") or users or owes)):
         argv = headless.tmux_attach_argv(name)
         if not here:
             print(shlex.join(argv))
@@ -10034,7 +10085,9 @@ def _attach_tmux(t: dict, name: str, a, here: bool) -> bool:
         return True
     if users:
         die(f"wb attach: {users} terminal(s) are attached to its tmux session: detach there first, or wb attach --live")
-    headless.tmux_stop(t, "taken over in a terminal" if a.stop else "")
+    # what it took since (by --stop or --own, or just now: a take between the look above and this)
+    # is answered as a stopped turn's, or the wait on it would never end (the #1772 review)
+    headless.tmux_stop(t, "taken over in a terminal")
     print(f"{t['thread']}: its tmux session ended; it opens in this terminal")
     return False
 
@@ -13007,6 +13060,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--questions", help=argparse.SUPPRESS)  # ask: a question form's questions, JSON
     s.add_argument("--ended", help=argparse.SUPPRESS)  # ask --done: how it ended (chat.ASK_HOW)
     s.add_argument("--reply", help=argparse.SUPPRESS)  # ask --done: what OpenCode took
+    s.add_argument("--answer-of", help=argparse.SUPPRESS)  # ask: the plugin's look at its card's signed answer (#1776)
     # one --wait for both (#1711, #1712 added one each): thread attach's seconds, ask's id
     s.add_argument("--wait", metavar="S", help="thread attach: seconds to wait for a headless "
                    "conversation's running turn to end (default 90)")

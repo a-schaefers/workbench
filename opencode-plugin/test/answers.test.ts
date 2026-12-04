@@ -4,7 +4,8 @@ import { CARD_AFTER_MS, RELAY_WAIT_MS, WebAnswers, formAnswer, opencodeApi, ques
 
 // OpenCode's prompts answered from the web (#1708), under OpenCode's own Bun: the chat lane and its
 // WebAnswers against a fake wb, a fake session API, a fake `ctx.permission` and a fake `opencode
-// api`. wb's side of each call (`wb chat ask`, POST /api/ask): tests/test_chat_answers.py.
+// api`. wb's side of each call (`wb chat ask`, POST /api/ask, `--answer-of`'s signed answer, #1776):
+// tests/test_chat_answers.py.
 
 type Row = Record<string, unknown>
 
@@ -17,6 +18,7 @@ function world() {
     'chat url --json': { ok: true, out: '{"state": "up", "url": "http://localhost:8090/#t"}' },
     'chat away': { ok: true, out: 'here' },
     'chat ask --ask': { ok: true, out: '1800000000100-a5c001' },
+    'chat ask --answer-of': { ok: true, out: 'none' },            // no answer the server signed
   }
   const sessions: Record<string, { id: string; parentID?: string; agent?: string }> = {
     ses_root: { id: 'ses_root', agent: 'workbench' }, ses_child: { id: 'ses_child', parentID: 'ses_root' },
@@ -26,7 +28,7 @@ function world() {
   const lane = new ChatLane({
     run: async (args, opts = {}) => {
       calls.push(`${args.join(' ')}${opts.session ? ` @${opts.session}` : ''}`)
-      const key = Object.keys(answers).find(k => args.join(' ').startsWith(k))
+      const key = Object.keys(answers).filter(k => args.join(' ').startsWith(k)).sort((a, b) => b.length - a.length)[0]
       return key ? answers[key] as { ok: boolean; out: string } : { ok: true, out: '' }
     },
     read: path => files[path.replace('/wb/chat/', '')],
@@ -54,8 +56,13 @@ function world() {
   return {
     lane, calls, replies, api, files, answers, oc, perm,
     tick: (ms: number) => { clock += ms; for (const sid of ['ses_root', 'ses_two']) lane.shown(sid) },
-    // the page's answer, as chat.ask_answer appends it
+    // the page's answer, as chat.ask_answer appends it, signed: wb's `--answer-of` then says it
     web: (id: string, body: Row) => {
+      files['asks.jsonl'] = (files['asks.jsonl'] ?? '') + JSON.stringify({ kind: 'answer', id, by: 'web', sig: 'f'.repeat(64), ts: 1, ...body }) + '\n'
+      answers[`chat ask --answer-of=${id}`] = { ok: true, out: JSON.stringify({ reply: body.reply, ...(body.answers ? { answers: body.answers } : {}) }) }
+    },
+    // a row a model's shell appended by hand: wb finds no signed answer (chat.ask_answered's `none`)
+    forged: (id: string, body: Row) => {
       files['asks.jsonl'] = (files['asks.jsonl'] ?? '') + JSON.stringify({ kind: 'answer', id, by: 'web', ts: 1, ...body }) + '\n'
     },
     asked: (id: string, sessionID = 'ses_child', action = 'shell', resources = ['rm -rf build']) =>
@@ -91,6 +98,32 @@ test('a permission ask up two seconds is a card as its conversation, and the web
   await w.replied('per_1', 'once')
   expect(w.calls).toEqual(['chat ask --done 1800000000100-a5c001 --ended web --reply once @ses_root'])
   expect(w.calls.includes('chat back @ses_root')).toBe(false)       // the web's yes: the user is still away
+})
+
+test('an answer row a shell appended by hand is never Allow once: only the answer wb finds signed is handed on (#1776)', async () => {
+  const w = await listening()
+  await w.asked('per_1')
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  w.calls.length = 0
+  w.forged('1800000000100-a5c001', { reply: 'once' })              // unsigned, or signed with a made-up mark
+  await w.lane.poll()
+  expect(w.calls).toEqual(['chat ask --answer-of=1800000000100-a5c001 @ses_root'])  // wb judges the mark, never the plugin
+  expect(w.replies).toEqual([])
+  await w.lane.poll()
+  expect(w.calls.length).toBe(1)                                    // asked again only on a new row
+  w.answers['chat ask --answer-of'] = { ok: false, out: 'wb: not now' }
+  w.forged('1800000000100-a5c001', { reply: 'once' })
+  w.calls.length = 0
+  await w.lane.poll()
+  w.answers['chat ask --answer-of'] = { ok: true, out: 'none' }
+  await w.lane.poll()                                               // wb didn't answer: asked again
+  expect(w.calls).toEqual(['chat ask --answer-of=1800000000100-a5c001 @ses_root',
+    'chat ask --answer-of=1800000000100-a5c001 @ses_root'])
+  expect(w.replies).toEqual([])
+  w.web('1800000000100-a5c001', { reply: 'reject' })                // the user's own answer still goes through
+  await w.lane.poll()
+  expect(w.replies).toEqual([{ sessionID: 'ses_child', requestID: 'per_1', decision: 'reject' }])
 })
 
 test('a prompt answered at the terminal first settles its card so, and that answer is the user back (#1708)', async () => {

@@ -8,10 +8,12 @@ import http.client
 import io
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr
@@ -39,6 +41,7 @@ FAKE_CLAUDE = textwrap.dedent(f"""\
         with open(os.environ["FAKE_CLAUDE_LOG"], "a") as f:
             f.write(json.dumps({{"tui": a, "cwd": os.getcwd(), "pid": os.getpid(),
                                 "env": {{k: os.environ.get(k) for k in ("WB_HEADLESS", "PWD", "TMUX")}}}}) + "\\n")
+        time.sleep(float(os.environ.get("FAKE_TUI_DELAY") or 0))  # a Claude Code slow to start (#1772)
         if os.environ.get("FAKE_TUI_REGISTER", "1") == "1":
             sys.path.insert(0, {str(Path(__file__).resolve().parent.parent)!r})
             from workbench import cli
@@ -486,6 +489,76 @@ class Lineage(FakeDrivers):
         self.assertEqual(roster_kinds(tid), ["open", "attach", "dispatch"])     # one hand-back row
         self.assertIsNone(chat.thread_record(tid).get("pid"))
 
+    def test_a_clear_or_resume_in_the_terminal_that_took_a_tokens_conversation_never_hands_it_the_users_new_one(self):
+        # #1774 (2026-12-04): the user's /clear (or in-process /resume) in the Claude Code that
+        # attached the token's conversation was aliased into it, `dispatch` kept, so the token's
+        # next send ran `claude -p --resume <the user's own session>` with the agent's message
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok)
+        sid = tid.partition(":")[2]
+        term, events = (subprocess.Popen(["sleep", "300"]) for _ in range(2))
+        self.addCleanup(term.kill), self.addCleanup(events.kill)
+        self.assertEqual(chat.thread_register("claude", sid, term.pid, events=events.pid, cwd=self.app), (tid, "attach"))
+        mine = "0b5e7c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b"                          # the user's /clear in that terminal
+        new, kind = chat.thread_register("claude", mine, term.pid, events=events.pid, cwd=self.app)
+        self.assertEqual((new, kind), (f"claude:{mine}", "open"))              # a thread of its own, never an alias
+        self.assertNotIn("dispatch", chat.thread_record(new))
+        t = chat.thread_record(tid)
+        self.assertEqual((t["session"], t["state"], t.get("pid")), (sid, "on", None))   # wb's again, no host
+        older = "1c2d3e4f-5a6b-4c7d-8e9f-a0b1c2d3e4f5"                         # then a /resume to an older one of the user's
+        self.assertEqual(chat.thread_register("claude", older, term.pid, events=events.pid, cwd=self.app)[0], new)
+        term.kill(), term.wait(), events.kill(), events.wait()                  # the terminal closed
+        self.assertIsNone(chat.thread_state_for(new, "hermes"))                # never reported as the token's
+        back = self.send({"text": "carry on", "repo": self.app}, tok)[1]
+        self.assertEqual((back["thread"], back["routed"]), (tid, "headless"))
+        self.settled(tid, 2)
+        argv = self.calls()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], sid)                # its own conversation, resumed
+        self.assertEqual(chat.thread_record(tid)["session"], sid)
+
+    def test_a_tokens_conversation_the_terminal_left_is_wbs_again_while_that_terminal_still_runs(self):
+        # #1774's second review (2026-12-04): only stood by, the token's thread kept the terminal's
+        # pid, so while that Claude Code ran (now in the user's new conversation) a send naming
+        # the thread waited there for good, said "taken over at the computer", and one naming the
+        # project went to the user's new conversation, answered from it
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok)
+        sid = tid.partition(":")[2]
+        term, events = self.proc(), self.proc()
+        self.assertEqual(chat.thread_register("claude", sid, term, events=events, cwd=self.app), (tid, "attach"))
+        mine = "3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7"                          # the user's /clear, the terminal still open
+        self.assertEqual(chat.thread_register("claude", mine, term, events=events, cwd=self.app),
+                         (f"claude:{mine}", "open"))
+        t = chat.thread_record(tid)
+        self.assertEqual((t["state"], t.get("pid"), chat.live_host(t), chat.dispatched(t)), ("on", None, False, True))
+        self.assertEqual(roster_kinds(tid), ["open", "attach", "standby", "dispatch"])
+        self.assertNotIn("Taken over", chat.thread_state_for(tid, "hermes")["say"])
+        got = self.send({"text": "status?", "repo": self.app}, tok)[1]       # its project: its own, never the user's
+        self.assertEqual((got["thread"], got["routed"]), (tid, "headless"))
+        self.settled(tid, 2)
+        back = self.send({"text": "and now", "thread": tid}, tok)[1]         # named: run, never held for the terminal
+        self.assertEqual((back["thread"], back["routed"]), (tid, "headless"))
+        self.settled(tid, 3)
+        for c in self.calls()[1:]:
+            self.assertEqual(c["argv"][c["argv"].index("--resume") + 1], sid)
+        with self.assertRaises(chat.ClaimRefused):                             # never the user's conversation's to take
+            chat.claim(back["message"]["id"], "listener", f"claude:{mine}")
+        self.assertEqual(roster_kinds(tid), ["open", "attach", "standby", "dispatch"])   # one hand-back row
+
+    def test_a_process_that_resumed_a_tokens_conversation_unregistered_opens_its_next_one_as_its_own(self):
+        # #1774: `claude --resume <its id>` with workbench mode off leaves it first in the
+        # process's ledger, never registered; the mode on after a /clear took the ledger's first
+        # as the thread to attach, and the new session became the token's conversation
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok)
+        sid, term = tid.partition(":")[2], self.proc()
+        store.note_claude_session(sid, str(term))                              # the ledger's first, the token's
+        mine = "2d3e4f5a-6b7c-4d8e-9fa0-b1c2d3e4f5a6"
+        self.assertEqual(chat.thread_register("claude", mine, term, events=self.proc(), cwd=self.app),
+                         (f"claude:{mine}", "open"))
+        t = chat.thread_record(tid)
+        self.assertEqual((t["session"], t.get("pid"), chat.dispatched(t)), (sid, None, True))
+
     def test_a_standby_younger_than_the_grace_holds_the_thread_for_its_terminal(self):
         tok = chat.agent_add("hermes", dispatch="claude")
         tid, _ = self.opened(tok)
@@ -590,6 +663,89 @@ class NewProject(FakeDrivers):
             code, got = self.send({"text": "go", "repo": str(self.root / "y")}, tok)
         self.assertEqual((code, got.get("code")), (409, "cannot_create"))
         self.assertIn("user.name", got["error"])
+
+    def test_a_new_project_under_a_home_kept_in_git_is_made_never_the_home_itself(self):
+        # #1775 (2026-12-04): named_repo walked up from the missing ~/repos/newproj to ~'s .git,
+        # so ~ "existed", nothing was made, and the token's conversation opened in the home
+        home = Path(self.tmp.name) / "home"
+        (home / "repos").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(home)], check=True)
+        ident = {f"GIT_{w}_{k}": v for w in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "T"), ("EMAIL", "t@localhost"))}
+        with mock.patch.dict(os.environ, {"HOME": str(home), **ident}):
+            tok = chat.agent_add("hermes", dispatch="claude", new_under=["~/repos"])
+            code, got = self.send({"text": "build X", "repo": "~/repos/newproj"}, tok)
+            want = home / "repos" / "newproj"
+            self.assertEqual((code, got["routed"], got.get("created")), (200, "headless", True))
+            self.assertTrue((want / ".git").is_dir())
+            t = chat.thread_record(got["thread"])
+            self.assertEqual((t["repo"], t["cwd"]), (str(want), str(want)))
+            self.settled(got["thread"])
+            self.assertTrue(self.calls()[0]["argv"][-1].startswith(f"A headless workbench conversation in {want}"))
+            (home / "repos" / "empty").mkdir()                                 # an empty directory there too
+            code, got = self.send({"text": "go", "repo": str(home / "repos" / "empty")}, tok)
+            self.assertEqual((code, got.get("created")), (200, True))
+            self.assertTrue((home / "repos" / "empty" / ".git").is_dir())
+            self.settled(got["thread"])
+            scoped = chat.agent_add("scoped", repos=["~/repos"], dispatch="claude", new_under=["~/repos"])
+            code, got = self.send({"text": "go"}, scoped)
+            self.assertEqual((code, got.get("code")), (400, "name_the_project"))   # never ~ out of scope
+        mono = Path(self.tmp.name) / "mono"
+        (mono / "work").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(mono)], check=True)
+        with self.assertRaisesRegex(ValueError, f"in the git repository {mono}"):   # wb init makes nothing there
+            chat.agent_add("inmono", dispatch="claude", new_under=[str(mono / "work")])
+
+    def test_no_path_under_a_home_kept_in_git_opens_a_dispatch_in_the_home(self):
+        # #1775's review (2026-12-04): only a path directly under a new_under was read before the
+        # walk up, so ~/repos/newproj/sub and ~/repos/notes (files, no repository) still named ~
+        # and the token's conversation opened in the home; each is refused now, nothing opened
+        home = Path(self.tmp.name) / "home"
+        (home / "repos" / "notes").mkdir(parents=True)
+        (home / "repos" / "notes" / "todo.txt").write_text("x\n")
+        (home / "repos" / "a" / "b").mkdir(parents=True)                       # empty, but not directly under
+        subprocess.run(["git", "init", "-q", str(home)], check=True)
+        ident = {f"GIT_{w}_{k}": v for w in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "T"), ("EMAIL", "t@localhost"))}
+        with mock.patch.dict(os.environ, {"HOME": str(home), **ident}):
+            tok = chat.agent_add("hermes", dispatch="claude", new_under=["~/repos"])
+            for where in ("~/repos/newproj/sub", "~/elsewhere/x", "~/repos/notes", "~/repos/a/b"):
+                code, got = self.send({"text": "build X", "repo": where}, tok)
+                self.assertEqual((code, got.get("code")), (403, "not_allowed_here"), where)
+                self.assertIn(str(Path(where).expanduser()), got["error"])
+            self.assertEqual(chat.threads(live=False), [])                     # no conversation, in ~ or anywhere
+            self.assertFalse((home / "repos" / "newproj").exists() or (home / "repos" / "notes" / ".git").exists())
+            code, got = self.send({"text": "go", "repo": "~/repos/made"}, tok)
+            self.assertEqual((code, got.get("created")), (200, True))
+            self.settled(got["thread"])
+            (home / "repos" / "made" / "src").mkdir()
+            code, again = self.send({"text": "more", "repo": "~/repos/made/src"}, tok)   # a subdirectory names its project
+            self.assertEqual((code, again["thread"]), (200, got["thread"]))
+            self.assertEqual(chat.thread_record(got["thread"])["repo"], str(home / "repos" / "made"))
+            self.settled(got["thread"], 2)
+
+    def test_a_dispatching_token_with_no_new_under_never_opens_a_conversation_in_a_home_kept_in_git(self):
+        # #1775's second review (2026-12-04): only a token with new_under read the walk up first,
+        # so a typo or a missing project from one without it named ~ (the dotfiles repository):
+        # 200, its headless conversation opened in the home; with a home not kept in git, 403
+        home = Path(self.tmp.name) / "home"
+        (home / "notes").mkdir(parents=True)
+        (home / "notes" / "todo.txt").write_text("x\n")
+        (home / "repos" / "real").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(home)], check=True)
+        subprocess.run(["git", "init", "-q", str(home / "repos" / "real")], check=True)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            tok = chat.agent_add("hermes", dispatch="claude")
+            code, got = self.send({"text": "build X", "repo": "~/repos/newproj"}, tok)
+            self.assertEqual((code, got.get("code")), (403, "not_allowed_here"))
+            self.assertIn("this token may create no project", got["error"])
+            code, got = self.send({"text": "build X", "repo": "~/notes"}, tok)
+            self.assertEqual((code, got.get("code")), (403, "not_allowed_here"))
+            self.assertNotIn("directly under", got["error"])
+            self.assertEqual(chat.threads(live=False), [])                     # nothing opened, in ~ or anywhere
+            self.assertFalse((home / "repos" / "newproj").exists())
+            code, got = self.send({"text": "go", "repo": "~/repos/real"}, tok)  # a project of its own still runs
+            self.assertEqual((code, got["routed"]), (200, "headless"))
+            self.assertEqual(chat.thread_record(got["thread"])["repo"], str(home / "repos" / "real"))
+            self.settled(got["thread"])
 
     def test_token_set_names_where_and_a_models_shell_never_does(self):
         tok = chat.agent_add("hermes", dispatch="claude")
@@ -849,6 +1005,48 @@ class WbAttach(FakeDrivers):
             self.assertFalse(chat._alive(pid, None), pid)                     # the driver and its claude ended
         self.assertEqual(len(self.calls()), 0)                                 # it never finished
 
+    def test_stop_hands_what_came_mid_turn_to_the_terminal_and_the_stop_reply_says_it_waits_there(self):
+        # #1771: a message held for wb's next turn while --stop ended this one went nowhere (the
+        # driver that hands off was killed), and its sender's wait ended on the stop reply alone
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, a = self.opened(tok, gate=True)
+        code, b = self.send({"text": "and Y", "thread": tid}, tok)
+        self.assertEqual(b["routed"], "headless")                              # held for wb's next turn
+        b = b["message"]["id"]
+        self.assertNotIn(b, chat.open_work()["messages"])
+        with self.here():
+            out, err, code = self.attach("--stop", "--print")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"{tid}: its turn is stopped; what it was asked waits here", out)
+        self.assertIn(b, chat.open_work()["messages"])                         # the terminal's mod delivers it
+        self.assertEqual(chat.open_work()["messages"][b]["thread"], tid)
+        self.assertEqual([(r["outcome"], r["ids"]) for r in headless.turns(tid)], [("stopped", [a])])
+        said = [r for r in chat.thread_rows(tid) if r["from"] == "claude"]
+        self.assertEqual([(r["text"], r["re"]) for r in said], [(headless.STOP_REPLY + headless.STOP_HANDED, [a])])
+        self.assertEqual(len(self.calls()), 0)                                 # no wb turn took it
+        self.assertFalse(headless.running(tid))
+        self.assertEqual(said[0]["handed"], [b])
+
+    def test_a_wait_on_what_stop_handed_to_the_terminal_goes_on_until_the_terminal_answers_it(self):
+        # #1771 (the review of its first fix): the stop reply to A, and the stopped turn's end, made
+        # the agent's wait on B done before anything had answered B
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, a = self.opened(tok, gate=True)
+        b = self.send({"text": "and Y", "thread": tid}, tok)[1]["message"]["id"]
+        with self.here():
+            self.assertEqual(self.attach("--stop", "--print")[2], 0)
+        self.assertTrue(chat.wait_state(a, "hermes")["done"])                   # A: stopped, its wait over
+        got = chat.wait_state(b, "hermes")
+        self.assertEqual([r["text"] for r in got["replies"]], [headless.STOP_REPLY + headless.STOP_HANDED])
+        self.assertFalse(got["done"])                                          # B: shown it waits, still waited on
+        sid = tid.partition(":")[2]
+        chat.ack(b, sid, "now", tid)                                           # the terminal's turn takes it
+        chat.reply("Done: Y.", to=[b], thread=tid, turn_by=sid)
+        self.assertFalse(chat.wait_state(b, "hermes")["done"])
+        chat.turn_ended([b], by=sid, thread=tid)
+        got = chat.wait_state(b, "hermes")
+        self.assertEqual((got["replies"][-1]["text"], got["done"]), ("Done: Y.", True))
+
     def test_a_running_turn_is_followed_and_still_running_says_how_to_stop_it(self):
         tok = chat.agent_add("hermes", dispatch="claude")
         tid, _ = self.opened(tok, gate=True)
@@ -862,6 +1060,39 @@ class WbAttach(FakeDrivers):
         self.assertNotIn("--resume", out)                                       # no command while wb writes
         Path(os.environ.pop("FAKE_CLAUDE_GATE")).write_text("")
         self.settled(tid)
+
+    def test_the_stand_by_holds_while_attach_follows_a_turn_past_the_grace_and_what_came_meanwhile_waits_for_the_terminal(self):
+        # #1770: the stand-by lapsed at STANDBY_GRACE while wb attach still followed the turn, so the
+        # agent's send was held for wb again and ran in a second -p turn the user never asked for
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok, gate=True)
+        gate = Path(os.environ.pop("FAKE_CLAUDE_GATE"))
+        got: dict = {}
+
+        def attach():
+            got["out"], got["err"], got["code"] = self.attach(tid, "--print", "--wait", "60")
+        th = threading.Thread(target=attach)
+        with mock.patch.object(chat, "STANDBY_GRACE", 0):                      # its 120 s have passed
+            th.start()
+            try:
+                deadline = time.time() + 10
+                while (chat.thread_record(tid) or {}).get("state") != "standby" and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(chat.dispatched(chat.thread_record(tid)))    # held while it follows
+                code, two = self.send({"text": "two", "thread": tid}, tok)
+                self.assertEqual((code, two["routed"]), (200, "thread"))       # the terminal's, never rehosted
+                self.assertIn(two["message"]["id"], chat.open_work()["messages"])
+            finally:
+                gate.touch()
+                th.join(60)
+            self.settled(tid)
+            self.assertEqual(got["code"], 0, got["err"])
+            self.assertTrue(got["out"].rstrip().endswith(f"--resume {tid.partition(':')[2]}"), got["out"])
+            self.assertEqual(len(headless.turns(tid)), 1)                      # no second turn of wb's
+            self.assertEqual(len(self.calls()), 1)
+            self.assertIn(two["message"]["id"], chat.open_work()["messages"])  # for the terminal's mod
+            self.assertNotIn("attaching", chat.thread_record(tid))
+            self.assertTrue(chat.dispatched(chat.thread_record(tid)))         # held only while it waited
 
     def test_it_never_execs_in_a_models_shell_and_on_a_terminal_registers_itself_as_the_host_first(self):
         tok = chat.agent_add("hermes", dispatch="claude")
@@ -1072,6 +1303,35 @@ class OpenCodeService(FakeDrivers):
         self.assertEqual(last["error"]["type"], "aborted")                      # interrupted on the service
         self.assertEqual([r["text"] for r in chat.wait_state(mid, "hermes")["replies"]], [headless.STOP_REPLY])
 
+    def test_stop_on_the_service_starts_wbs_next_turn_for_what_came_mid_turn_and_its_wait_ends_on_that_answer(self):
+        # #1771's second review: --stop killed the one driver that would run a message held mid-turn
+        # (the thread stays wb's on the service, so nothing handed it off): it sat in no host's
+        # open.json and no turn's, and the stop reply, with the stopped turn's end, made its wait done
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        os.environ["FAKE_SERVICE_TURN"] = "60"
+        tid, a = self.opened(tok)
+        deadline = time.time() + 20
+        while not self.prompts() and time.time() < deadline:
+            time.sleep(0.1)
+        got = self.send({"text": "and Y", "thread": tid}, tok)[1]
+        self.assertEqual(got["routed"], "headless")                              # held for wb's next turn
+        b = got["message"]["id"]
+        os.environ["FAKE_SERVICE_TURN"] = "3"                                    # the next turn's
+        with contextlib.chdir(self.app), contextlib.redirect_stdout(io.StringIO()):
+            cli.main(["attach", "--stop", "--print"])
+        stop = [r for r in chat.thread_rows(tid) if r["from"] == "claude"]
+        self.assertEqual([(r["text"], r["re"], r.get("handed")) for r in stop],
+                         [(headless.STOP_REPLY + headless.STOP_NEXT, [a], [b])])
+        self.assertTrue(chat.wait_state(a, "hermes")["done"])                   # A: stopped, its wait over
+        self.assertFalse(chat.wait_state(b, "hermes")["done"])                  # B: never answered by the stop
+        self.assertTrue(chat.dispatched(chat.thread_record(tid)))               # still wb's, live
+        self.assertNotIn(b, chat.open_work()["messages"])
+        rows = self.settled(tid, 2)
+        self.assertEqual([(r["outcome"], r["ids"]) for r in rows], [("stopped", [a]), ("ran", [b])])
+        got = chat.wait_state(b, "hermes")
+        self.assertTrue(got["replies"][-1]["text"].startswith("answered: [message "), got["replies"])
+        self.assertTrue(got["done"])
+
     def test_a_project_with_its_own_opencode_config_or_no_service_runs_standalone(self):
         (Path(self.app) / "opencode.json").write_text("{}")
         self.assertEqual(headless.opencode_host(self.app), ("standalone", "the project has its own opencode.json"))
@@ -1125,6 +1385,108 @@ class OpenCodeService(FakeDrivers):
                 self.assertEqual(last["outcome"], "interrupted")
                 self.assertIn(headless.QUESTION_LOST, said)
             self.assertFalse((d / "turn.json").exists())
+
+    def test_a_prompt_typed_mid_turn_takes_it_over_and_its_answer_is_never_wbs_reply_nor_its_spend(self):
+        # #1773: the user's `opencode -s` prompt during wb's running turn ran in the same session; wb
+        # waited for the session to idle and posted the newest answer, the user's, to the agent, billed
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        os.environ["FAKE_SERVICE_TURN"] = "2"
+        tid, mid = self.opened(tok, "what is 2+2")
+        sid = tid.partition(":")[2]
+        deadline = time.time() + 20
+        while not self.prompts() and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.3)                                                         # wb's answer is under way
+        with mock.patch.dict(os.environ, {"FAKE_SERVICE_TURN": "60"}):          # the user's runs on long after
+            headless._svc("session.prompt", {"text": "summarise my private notes"}, sessionID=sid)  # the TUI's: unmarked
+        row = self.settled(tid)[0]
+        self.assertTrue(row["taken_over"])
+        self.assertEqual((row["outcome"], row["usd"], row["opencode"]["steps"]), ("ran", 0.0012, 1))   # wb's alone
+        self.assertIn(sid, headless._svc("session.active").get("data") or {})  # ended at wb's answer, not the user's
+        replies = [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
+        self.assertEqual(len(replies), 1)
+        self.assertTrue(replies[0].startswith("answered: [message "), replies)
+        self.assertNotIn("private notes", replies[0])
+        user = [m for m in self.session(sid)["messages"] if m["type"] == "assistant"][-1]
+        self.assertNotIn("error", user)                                         # the user's turn never interrupted
+
+    def test_the_next_turn_waits_out_the_users_typed_turn_and_never_joins_it(self):
+        # #1773's review: turn 1 ended at wb's answer while the user's typed turn ran on, the thread still
+        # wb's (the plugin's chat off: no registration), and turn 2's prompt joined the user's turn
+        # (steer): its answer, the user's private one, went to the agent, and its steps to the thread
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        os.environ["FAKE_SERVICE_TURN"] = "2"
+        tid, _ = self.opened(tok, "what is 2+2")
+        sid = tid.partition(":")[2]
+        deadline = time.time() + 20
+        while not self.prompts() and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        with mock.patch.dict(os.environ, {"FAKE_SERVICE_TURN": "7"}):           # the user's runs on past turn 1
+            headless._svc("session.prompt", {"text": "summarise my private notes"}, sessionID=sid)
+        self.assertTrue(self.settled(tid)[0]["taken_over"])
+        self.assertIn(sid, headless._svc("session.active").get("data") or {})  # the user's still runs
+        self.assertTrue(chat.dispatched(chat.thread_record(tid)))
+        mid = self.send({"text": "and 3+3", "thread": tid}, tok)[1]["message"]["id"]   # at once
+        row = self.settled(tid, 2)[-1]
+        self.assertEqual((row["outcome"], row["usd"], row["opencode"]["steps"], "taken_over" in row),
+                         ("ran", 0.0012, 1, False))                             # its own step alone
+        replies = [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
+        self.assertEqual(len(replies), 1)
+        self.assertNotIn("private notes", replies[0])
+        self.assertTrue(replies[0].startswith("answered: [message "), replies[0])
+        msgs = self.session(sid)["messages"]
+        users = [m for m in msgs if m["type"] == "user"]
+        self.assertEqual([m["metadata"] for m in users], [{"wb": True}, {}, {"wb": True}])
+        ran = [m for m in msgs if m["type"] == "assistant"]
+        self.assertGreaterEqual(users[2]["time"]["created"], ran[1]["done_at"])  # prompted once the user's ended
+        self.assertFalse(any(m.get("interrupted") for m in ran))                # the user's never interrupted
+
+    def test_a_prompt_typed_just_before_wbs_prompt_lands_is_the_users_turn_and_wb_replies_taken_reply(self):
+        # #1773's review: one typed between the session reading idle and wb's prompt is in the turn's
+        # messages (since is taken before that read), and wb's prompt joined its turn
+        msgs = [{"type": "user", "id": "u1", "text": "the user's", "time": {"created": 100}},
+                {"type": "user", "id": "u2", "text": "wb's", "metadata": {"wb": True}, "time": {"created": 101}},
+                {"type": "assistant", "id": "a3", "time": {"created": 102, "completed": 900}, "cost": 0.5,
+                 "content": [{"type": "text", "text": "the user's answer"}]}]
+        with mock.patch.object(headless, "_svc", lambda *a, **k: {"data": msgs[::-1]}):
+            got = headless.service_outcome("ses_x", 100)
+        self.assertEqual((got["outcome"], got["text"], got["taken_over"], got.get("usd")),
+                         ("ran", headless.TAKEN_REPLY, True, None))
+        # a driver cut while held (no since_ms) left nothing of wb's on the service: never read as its
+        with mock.patch.object(headless, "_svc", lambda *a, **k: self.fail("read the service")):
+            self.assertEqual(headless._service_settle({"session": "ses_x"}, {"host": "service"}), {})
+
+    def test_a_service_turn_taken_over_before_wbs_prompt_had_an_answer_replies_taken_reply(self):
+        # #1773: what follows the typed prompt is the user's, even with nothing of wb's before it
+        msgs = [{"type": "user", "id": "u1", "text": "wb's", "metadata": {"wb": True}, "time": {"created": 100}},
+                {"type": "user", "id": "u2", "text": "the user's", "time": {"created": 101}},
+                {"type": "assistant", "id": "a3", "time": {"created": 102, "completed": 900}, "cost": 0.5,
+                 "content": [{"type": "text", "text": "the user's answer"}]}]
+        older = {"type": "user", "id": "u0", "text": "before", "time": {"created": 50}}
+        with mock.patch.object(headless, "_svc", lambda *a, **k: {"data": [older, *msgs][::-1]}):
+            got = headless.service_outcome("ses_x", 100)
+        self.assertEqual((got["outcome"], got["text"], got["taken_over"], got.get("usd")),
+                         ("ran", headless.TAKEN_REPLY, True, None))
+        plain = [msgs[0], {**msgs[2], "content": [{"type": "text", "text": "wb's answer"}]}]
+        with mock.patch.object(headless, "_svc", lambda *a, **k: {"data": [older, *plain][::-1]}):
+            got = headless.service_outcome("ses_x", 100)                         # nothing typed: as before
+        self.assertEqual((got["text"], got["usd"], "taken_over" in got), ("wb's answer", 0.5, False))
+
+    def test_a_typed_prompt_and_its_step_in_the_same_millisecond_cut_before_the_step(self):
+        # #1773's second review: the list comes newest first, ties by id descending; a sort on
+        # time.created alone kept the user's step ahead of the typed prompt that started it, so the
+        # user's answer was wb's reply and billed to its thread
+        msgs = [{"type": "user", "id": "u1", "text": "wb's", "metadata": {"wb": True}, "time": {"created": 100}},
+                {"type": "assistant", "id": "a2", "time": {"created": 101, "completed": 150}, "cost": 0.1,
+                 "content": [{"type": "text", "text": "wb's answer"}]},
+                {"type": "user", "id": "u3", "text": "summarise my private notes", "time": {"created": 200}},
+                {"type": "assistant", "id": "a4", "time": {"created": 200, "completed": 900}, "cost": 0.9,
+                 "content": [{"type": "text", "text": "answer to private notes"}]}]
+        with mock.patch.object(headless, "_svc", lambda *a, **k: {"data": msgs[::-1]}):
+            got = headless.service_outcome("ses_x", 100)
+        self.assertEqual((got["outcome"], got["taken_over"], got["opencode"]["steps"], got["usd"], got["text"]),
+                         ("ran", True, 1, 0.1, "wb's answer"))
 
 
 class TmuxHost(FakeDrivers):
@@ -1235,6 +1597,8 @@ class TmuxHost(FakeDrivers):
             tty.isatty.return_value = True
             cli.main(["attach"])                                               # in the user's own tmux too
         self.assertEqual(ran, [([str(self.bin / "tmux"), "-L", "wb", "attach-session", "-t", f"=wb-{sid}"], False)])
+        chat.ack(got["message"]["id"], sid, "now", tid)                       # its mod took the batch and answered
+        chat.turn_ended([got["message"]["id"]], by=sid, thread=tid)
         pane.write_text("❯ \n  ⏸ manual mode on · ? for shortcuts\n")              # idle: opened in this terminal
         with contextlib.chdir(self.app):
             out, _, code = self.attach("--print")
@@ -1290,6 +1654,209 @@ class TmuxHost(FakeDrivers):
         self.assertEqual(headless.host_record(t["thread"])["host"], "print")
         self.assertEqual(headless.claude_host(t), "print")
         self.assertTrue(headless.tmux_line()[0])                              # found and on: ok
+
+    def starting(self, delay: str, tok: str | None = None) -> tuple[str, str]:
+        """A dispatch whose tmux host is still starting (its Claude Code registers ``delay`` s in)."""
+        os.environ["FAKE_TUI_DELAY"] = delay
+        got = self.send({"text": "go", "repo": self.app}, tok or chat.agent_add("hermes", dispatch="claude"))[1]
+        tid = got["thread"]
+        deadline = time.time() + 30
+        while not headless.tmux_starting(tid) and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(headless.tmux_starting(tid))
+        self.assertEqual(headless.tmux_hosted(chat.thread_record(tid)), "")   # host.json not written yet
+        return tid, got["message"]["id"]
+
+    def tuis(self) -> list[dict]:
+        return [json.loads(x) for x in self.log.read_text().splitlines() if '"tui"' in x] if self.log.exists() else []
+
+    def test_attach_while_the_tmux_host_starts_joins_it_there_and_never_resumes_a_second_claude_beside_it(self):
+        # #1772: attach during the host's start-up took the -p path, followed the driver, and once
+        # the pane registered exec'd `claude --resume` beside the live tmux Claude Code: two writers.
+        # Its review: the pane shows its idle prompt as it registers (the mod takes the batch the
+        # driver handed it at its next poll), and the first fix ended that session there
+        os.environ["FAKE_TMUX_SCREEN"] = "❯ \n  ⏸ manual mode on · ? for shortcuts\n"
+        tid, mid = self.starting("1.5")
+        sid = tid.partition(":")[2]
+        with contextlib.chdir(self.app):
+            out, err, code = self.attach("--print")
+        lines = out.splitlines()
+        self.assertEqual(code, 0, err)
+        self.assertIn(cli.TMUX_STARTING.format(tid=tid), lines)
+        self.assertEqual(lines[-1], f"{self.bin / 'tmux'} -L wb attach-session -t =wb-{sid}")
+        self.assertNotIn("--resume", out)
+        h = self.hosted(tid)
+        self.assertTrue(chat._alive(h["pid"], h["start"]))                     # the one writer, alive
+        self.assertEqual((len(self.tuis()), self.calls()), (1, []))            # one Claude Code, no -p turn
+        self.assertIn(mid, chat.open_work()["messages"])                       # its mod delivers the batch
+        chat.ack(mid, "key", "now", tid)                                      # it took it; its turn not begun
+        with contextlib.chdir(self.app):
+            out, err, code = self.attach("--print")
+        self.assertEqual((code, out.splitlines()[-1]), (0, lines[-1]), err)   # busy: joined, never ended
+        self.assertTrue(chat._alive(h["pid"], h["start"]))
+
+    def test_a_tmux_host_that_comes_up_while_attach_follows_is_joined_and_thread_attach_names_it(self):
+        # #1772: the driver took the live branch after attach's first look; re-read once the wait ends
+        os.environ["FAKE_TMUX_SCREEN"] = "✻ Cultivating… (3s)\n  ⏸ manual mode on · esc to interrupt\n"
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.starting("1.0", tok)
+        sid = tid.partition(":")[2]
+        join = shlex.join(headless.tmux_attach_argv(f"wb-{sid}"))
+        with mock.patch.object(headless, "tmux_starting", lambda _tid: False):   # its first look missed it
+            out, err, code = said("chat", "thread", "attach", tid)
+        self.assertEqual((code, out.splitlines()[-1]), (0, join), err)
+        self.assertNotIn("--resume", out)
+        self.assertEqual((len(self.tuis()), self.calls()), (1, []))
+        headless.tmux_stop(chat.thread_record(tid))                           # ended: the next send starts another
+        self.assertEqual(self.starting("1.0", tok)[0], tid)
+        with mock.patch.object(headless, "tmux_starting", lambda _tid: False), contextlib.chdir(self.app):
+            out, err, code = self.attach("--print")
+        self.assertEqual((code, out.splitlines()[-1]), (0, join), err)        # wb attach re-reads it too
+        self.assertNotIn("--resume", out)
+        self.assertEqual((len(self.tuis()), self.calls()), (2, []))
+
+    def test_stop_while_the_tmux_host_starts_ends_its_session_and_hands_the_batch_to_the_terminal(self):
+        # #1772: --stop killed the driver inside tmux_start, so host.json never came and the session
+        # outlived it, a Claude Code nothing ended, and the batch, never taken, stayed held
+        os.environ["FAKE_TUI_REGISTER"] = "0"
+        tid, mid = self.starting("0")
+        sid = tid.partition(":")[2]
+        deadline = time.time() + 10
+        while not self.tuis() and time.time() < deadline:
+            time.sleep(0.02)
+        pane = self.tuis()[0]["pid"]
+        driver = store.read_json(headless.thread_dir(tid) / "turn.json", {})["pid"]
+        with contextlib.chdir(self.app):
+            out, err, code = self.attach("--stop", "--print")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[-1], f"cd {self.app} && claude --permission-mode default --resume {sid}")
+        self.assertIn(["-L", "wb", "kill-session", "-t", f"=wb-{sid}"], self.tmux_calls())
+        for pid in (pane, driver):
+            deadline = time.time() + 5
+            while chat._alive(pid, None) and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(chat._alive(pid, None), pid)                     # its Claude Code and driver ended
+        self.assertEqual((headless.host_record(tid), headless.running(tid)), ({}, False))
+        self.assertIn(mid, chat.open_work()["messages"])                       # the terminal's mod delivers it
+        self.assertEqual(self.calls(), [])                                    # never run as -p
+
+    def test_a_message_its_mod_takes_as_idle_attach_ends_the_session_is_answered_as_stopped(self):
+        # the #1772 review: a take between _attach_tmux's look (nothing owed) and its kill-session
+        # was ended by no one, so the agent's wait on it never ended
+        tok = chat.agent_add("hermes", dispatch="claude")
+        got = self.send({"text": "go", "repo": self.app}, tok)[1]
+        tid, first = got["thread"], got["message"]["id"]
+        sid = tid.partition(":")[2]
+        self.hosted(tid)
+        chat.ack(first, sid, "now", tid)
+        chat.turn_ended([first], by=sid, thread=tid)                          # answered: the pane is idle
+        late = []
+        real = headless.tmux_stop
+
+        def taken_meanwhile(t, why="", **kw):
+            m = self.send({"text": "and?", "repo": self.app}, tok)[1]["message"]["id"]
+            chat.ack(m, sid, "now", tid)                                       # its mod took it just now
+            late.append(m)
+            return real(t, why, **kw)
+        with contextlib.chdir(self.app), mock.patch.object(headless, "tmux_stop", taken_meanwhile):
+            out, err, code = self.attach("--print")
+        self.assertEqual((code, out.splitlines()[-1]),
+                         (0, f"cd {self.app} && claude --permission-mode default --resume {sid}"), err)
+        st = chat.wait_state(late[0], "hermes")
+        self.assertEqual(([r["text"] for r in st["replies"]], st["done"]), ([headless.STOP_REPLY], True))
+        self.assertEqual(headless.turns(tid)[-1]["outcome"], "stopped")
+
+    def test_stop_as_the_starting_pane_registers_leaves_the_thread_stood_by_for_the_terminal(self):
+        # the #1772 review: the pane's registration, after the stand-by, was the roster's newest row;
+        # once kill ended that pane the thread read as wb's again, release left it so (the row has a
+        # pid), and the next agent message ran a -p turn beside the terminal
+        with mock.patch.object(headless, "unavailable", lambda d: ""):
+            t = headless.open_thread(self.app, "hermes", {"dispatch": True, "driver": "claude"})
+        tid, sid = t["thread"], t["session"]
+        m = chat.send("go", "hermes", role="agent", thread=tid, held=True)
+        driver = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.addCleanup(driver.kill)
+        store.write_json(headless.thread_dir(tid) / "turn.json",
+                         {"pid": driver.pid, "start": chat._started(driver.pid), "ts": store.now(),
+                          "pgid": driver.pid, "host": "tmux"})
+        name = headless.tmux_name(t)
+        headless._tmux("new-session", "-d", "-s", name, "-c", self.app, "--",
+                       sys.executable, "-c", "import time; time.sleep(60)")
+        pane = json.loads((self.tmux / f"{name}.json").read_text())["pid"]
+        real = headless.kill
+
+        def registers_first(tid_, **kw):
+            chat.thread_register("claude", sid, pane, cwd=self.app)           # its mod, after the stand-by
+            return real(tid_, **kw)
+        with mock.patch.object(headless, "kill", registers_first), contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(cli._attach_take_over(chat.thread_record(tid), 0, "wb attach", "again", stop=True))
+        driver.wait(10)
+        deadline = time.time() + 5
+        while chat._alive(pane, None) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(chat._alive(pane, None))                              # its Claude Code ended
+        rec = chat.thread_record(tid)
+        self.assertEqual((rec["state"], rec.get("pid"), rec.get("attaching")), ("standby", None, None))
+        self.assertFalse(chat.dispatched(rec))                                 # the terminal's, not wb's
+        self.assertTrue(headless._stood_by(rec))
+        self.assertIn(m["id"], chat.open_work()["messages"])                   # the terminal's mod delivers it
+
+    def test_stop_as_the_starting_pane_registers_answers_what_its_mod_took_as_stopped(self):
+        # the #1772 second review: the pane registered, its mod took C (a `now` receipt), then kill
+        # ended it; no turn row listed C (the live branch's turn.json has no ids) and no host.json let
+        # recover cut it, so the agent's wait on C never became done
+        with mock.patch.object(headless, "unavailable", lambda d: ""):
+            t = headless.open_thread(self.app, "hermes", {"dispatch": True, "driver": "claude"})
+        tid, sid = t["thread"], t["session"]
+        m = chat.send("go", "hermes", role="agent", thread=tid, held=True)
+        driver = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.addCleanup(driver.kill)
+        store.write_json(headless.thread_dir(tid) / "turn.json",
+                         {"pid": driver.pid, "start": chat._started(driver.pid), "ts": store.now(),
+                          "pgid": driver.pid, "host": "tmux"})
+        name = headless.tmux_name(t)
+        headless._tmux("new-session", "-d", "-s", name, "-c", self.app, "--",
+                       sys.executable, "-c", "import time; time.sleep(60)")
+        pane = json.loads((self.tmux / f"{name}.json").read_text())["pid"]
+        real, took = headless.kill, []
+
+        def registers_and_takes(tid_, **kw):
+            chat.thread_register("claude", sid, pane, cwd=self.app)           # its mod, after the stand-by
+            c = chat.send("and C", "hermes", role="agent", thread=tid)
+            chat.ack(c["id"], sid, "now", tid)                                 # ... which takes C
+            took.append(c["id"])
+            return real(tid_, **kw)
+        with mock.patch.object(headless, "kill", registers_and_takes), contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(cli._attach_take_over(chat.thread_record(tid), 0, "wb attach", "again", stop=True))
+        driver.wait(10)
+        c = took[0]
+        self.assertEqual([(r["outcome"], r["ids"]) for r in headless.turns(tid) if r["ids"]], [("stopped", [c])])
+        self.assertEqual(headless._taken_open(tid), {})
+        st = chat.wait_state(c, "hermes")
+        self.assertEqual(([r["text"] for r in st["replies"]], st["done"]),
+                         ([headless.STOP_REPLY + headless.STOP_HANDED], True))
+        self.assertEqual(st["replies"][0]["handed"], [m["id"]])
+        self.assertIn(m["id"], chat.open_work()["messages"])                   # the batch: the terminal's
+        self.assertFalse(chat.wait_state(m["id"], "hermes")["done"])           # never done by C's stop
+
+    def test_a_host_that_fails_to_start_after_a_stand_by_hands_the_batch_to_the_terminal_and_runs_no_print_turn(self):
+        # #1772: the driver's -p fallback took the batch even when an attach had stood the thread by
+        with mock.patch.object(headless, "unavailable", lambda d: ""):
+            t = headless.open_thread(self.app, "hermes", {"dispatch": True, "driver": "claude"})
+        tid = t["thread"]
+        m = chat.send("go", "hermes", role="agent", thread=tid, held=True)
+        store.write_json(headless.thread_dir(tid) / "turn.json",
+                         {"pid": os.getpid(), "start": chat._started(os.getpid()), "ts": store.now()})
+
+        def failed(t, msgs):
+            headless.stop(tid, 0)                                              # an attach, while it starts
+            return "its Claude Code didn't register"
+        with mock.patch.object(headless, "tmux_start", failed), mock.patch.object(headless, "turn") as turn:
+            self.assertEqual(headless.drive(tid), 0)
+        turn.assert_not_called()
+        self.assertIn(m["id"], chat.open_work()["messages"])
+        self.assertIsNone(chat.message(m["id"]).get("received"))              # wb took nothing for it
+        self.assertFalse((headless.thread_dir(tid) / "turn.json").exists())
 
     def test_a_host_gone_with_a_turn_it_took_is_cut_once_and_an_idle_one_is_ended(self):
         tok = chat.agent_add("hermes", dispatch="claude")

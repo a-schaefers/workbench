@@ -528,6 +528,8 @@ TAKEOVER_RULES: list[dict] = []
 SERVICE_SCRUB = (ENV, "WB_ACTOR", "WB_SCHEDULE", "WB_TASK", "WB_RUN", "OPENCODE_CONFIG_CONTENT",
                  "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_PROJECT_CONFIG_OFF")
 QUESTION_LOST = "Its question at the computer was lost with it."
+# a service turn the user took over by typing before wb's prompt had an answer (#1773)
+TAKEN_REPLY = "(wb) The user took this conversation over in OpenCode before it answered."
 
 
 class ServiceError(RuntimeError):
@@ -683,22 +685,27 @@ def _session_exists(sid: str) -> bool:
 
 
 def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
-    """One turn on the service: the session made with DISPATCH_RULES (or its rules set to them:
-    a takeover left TAKEOVER_RULES; session.update applies from the next turn on), the prompt
-    marked wb's (`metadata.wb`, so the plugin never reads it as typed), and its end waited for.
-    ServiceError when the service refuses; on the way out (`wb attach --stop`) the turn is
-    interrupted there too."""
+    """One turn on the service: held while the session runs a turn of the user's (_service_hold),
+    the session made with DISPATCH_RULES (or its rules set to them: a takeover left
+    TAKEOVER_RULES; session.update applies from the next turn on), the prompt marked wb's
+    (`metadata.wb`, so the plugin never reads it as typed), and its end waited for. ServiceError
+    when the service refuses; on the way out (`wb attach --stop`) the turn is interrupted there
+    too, once wb's prompt is in (never the user's while held)."""
     tid, sid, repo = t["thread"], t["session"], chat._where(t)
     rules = dispatch_rules()
-    if resumed or _session_exists(sid):
+    _mark(tid, host="service")  # wb attach joins it live while held too (on_service)
+    exists = resumed or _session_exists(sid)
+    since = _service_hold(sid) if exists else int(time.time() * 1000)
+    if since is None:
+        return {"why": f"the user's own turn in OpenCode still ran after {TURN_HOURS} h"}
+    if exists:
         _svc("session.update", {"permissions": rules}, sessionID=sid)
     else:
         _svc("session.create", {"id": sid, "agent": schedule.FIRE_AGENT,
                                 **({"model": _model_ref(model)} if model else {}),
                                 "location": {"directory": repo}, "title": t.get("title") or "",
                                 "metadata": {"wb_thread": tid}, "permissions": rules})
-    since = int(time.time() * 1000)
-    _mark(tid, host="service", since_ms=since)
+    _mark(tid, since_ms=since)
     _svc("session.prompt", {"text": text, "metadata": {"wb": True}}, sessionID=sid)
     try:
         return _service_wait(tid, sid, since)
@@ -706,6 +713,24 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
         with contextlib.suppress(ServiceError, ValueError, OSError):
             _svc("session.interrupt", sessionID=sid)
         raise
+
+
+def _service_hold(sid: str) -> int | None:
+    """When wb may prompt session ``sid`` (ms, read before it was seen idle): once it runs no turn.
+    A turn running there now is the user's (typed in `opencode -s` after wb's last turn ended at its
+    own answer, #1773, with the plugin's chat off or the TUI since closed, so the thread is still
+    wb's): a prompt into it joins it (OpenCode 2.4.1 delivers one into a running turn as `steer`),
+    and its steps and answer would read as wb's. So wb waits it out, never interrupting it; None
+    past TURN_HOURS. The time is taken before the read, so a prompt typed after it is in the turn's
+    messages (service_outcome's cut)."""
+    deadline = time.monotonic() + TURN_HOURS * 3600
+    while True:
+        since = int(time.time() * 1000)
+        if sid not in (_svc("session.active").get("data") or {}):
+            return since
+        if time.monotonic() > deadline:
+            return None
+        time.sleep(POLL_S)
 
 
 def _service_wait(tid: str, sid: str, since: int) -> dict:
@@ -727,6 +752,10 @@ def _service_wait(tid: str, sid: str, since: int) -> dict:
                 return {"why": "OpenCode's service ran no turn for the prompt"}
         else:
             quiet = None
+            # typed in a TUI (#1773): wb's turn ends with its own prompt's answer, never waits on
+            # (or, past TURN_HOURS, interrupts) the user's
+            if (got := service_outcome(sid, since)) is not None and got.get("taken_over"):
+                return got
         if time.monotonic() > deadline:
             _svc("session.interrupt", sessionID=sid)
             return {"why": f"stopped after {TURN_HOURS} h"}
@@ -741,16 +770,32 @@ def _pending(sid: str) -> int:
     return n
 
 
+def _typed(m: dict) -> bool:
+    """A user message typed in a TUI: unmarked, as the plugin's typedByUser reads a prompt (wb's
+    carries `metadata.wb`, the plugin's own deliveries their `source`)."""
+    return m.get("type") == "user" and not m.get("metadata")
+
+
 def service_outcome(sid: str, since: int) -> dict | None:
     """A service turn's row fields and final text (`text`) from session ``sid``'s assistant
-    messages since ``since`` (ms), newest first: `opencode` {steps, input, output, cache_read,
-    cache_write, usd} and `outcome` ran; an `aborted` error (an interrupt, a restart) `interrupted`,
-    another error its message as `why`. None while it has none, or its newest isn't finished."""
-    got = _svc("session.message.list", sessionID=sid, order="desc", limit="100", type="assistant").get("data") or []
-    mine = [m for m in got if isinstance(m, dict) and m.get("type", "assistant") == "assistant"
-            and float((m.get("time") or {}).get("created") or 0) >= since]
+    messages since ``since`` (ms) that answer wb's prompt, newest first: `opencode` {steps, input,
+    output, cache_read, cache_write, usd} and `outcome` ran; an `aborted` error (an interrupt, a
+    restart) `interrupted`, another error its message as `why`. A prompt typed in a TUI since
+    (#1773: the user took it over; one typed just before wb's, its turn joined by wb's prompt) ends
+    them: what answers it is the user's, never wb's reply nor its thread's spend; the row says
+    `taken_over`, and with no text of wb's, TAKEN_REPLY. None while it has none, or its newest
+    isn't finished."""
+    got = _svc("session.message.list", sessionID=sid, order="desc", limit="200").get("data") or []
+    at = lambda m: float((m.get("time") or {}).get("created") or 0)  # noqa: E731
+    # the list is newest first (created, then id, descending): reversed before the stable sort, so
+    # a typed prompt and the step OpenCode starts for it in the same ms stay prompt-then-step
+    # (#1773's second review: the step sorted first was billed to wb's thread as its reply)
+    msgs = sorted((m for m in reversed(got) if isinstance(m, dict) and at(m) >= since), key=at)
+    cut = next((i for i, m in enumerate(msgs) if _typed(m)), None)  # never wb's own (metadata.wb)
+    mine = [m for m in msgs[:cut] if m.get("type", "assistant") == "assistant"][::-1]
     if not mine:
-        return None
+        return None if cut is None else {"opencode": {"steps": 0}, "session": sid, "outcome": "ran",
+                                         "taken_over": True, "text": TAKEN_REPLY}
     last = mine[0]
     err = last.get("error") if isinstance(last.get("error"), dict) else None
     if not err and not (last.get("time") or {}).get("completed"):
@@ -778,8 +823,10 @@ def service_outcome(sid: str, since: int) -> dict | None:
     said = next(([c["text"] for c in m.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"
                   and isinstance(c.get("text"), str) and c["text"].strip()] for m in mine
                  if any(isinstance(c, dict) and c.get("type") == "text" for c in m.get("content") or [])), [])
-    if said:
-        row["text"] = "\n".join(said)
+    if cut is not None:
+        row["taken_over"] = True
+    if said or cut is not None:
+        row["text"] = "\n".join(said) or TAKEN_REPLY
     return row
 
 
@@ -813,10 +860,13 @@ def _service_settle(t: dict, cur: dict) -> dict | None:
     service outlived wb), else its outcome (service_outcome; {} when it has none, or the service
     can't say: a restart took both)."""
     sid = t["session"]
+    if not cur.get("since_ms"):
+        return {}  # held (_service_hold) or cut before wb's prompt: nothing on the service is wb's
     try:
-        if sid in (_svc("session.active").get("data") or {}):
-            return None
-        return service_outcome(sid, int(cur.get("since_ms") or 0)) or {}
+        since = int(cur["since_ms"])
+        if sid in (_svc("session.active").get("data") or {}):  # the user's turn after a takeover: not wb's (#1773)
+            return got if (got := service_outcome(sid, since)) and got.get("taken_over") else None
+        return service_outcome(sid, since) or {}
     except ServiceError:
         return {}
 
@@ -914,17 +964,30 @@ def turn_began(tid: str) -> float | None:
     return max([float(cur.get("ts") or 0), *ends])
 
 
-def stop(tid: str, wait: float = ATTACH_WAIT) -> float | None:
+def _standby(t: dict, holder: int | None = None) -> None:
+    chat._thread_row("standby", t["thread"], {k: t.get(k) for k in chat.THREAD_FIELDS if k != "follows"}
+                     | {"driver": t["driver"]}
+                     | ({"attaching": {"pid": holder, "start": chat._started(holder)}} if holder else {}))
+
+
+def _stood_by(t: dict | None) -> bool:
+    """Whether thread ``t`` is one wb runs, stood by for a terminal none has registered from yet."""
+    return isinstance(t, dict) and t.get("state") == "standby" and not t.get("pid") \
+        and bool(t.get("dispatch") or t.get("headless"))
+
+
+def stop(tid: str, wait: float = ATTACH_WAIT, holder: int | None = None) -> float | None:
     """Stop wb's turns in thread ``tid`` for a terminal to take it over (#1711): no turn starts
     after this, what waits goes to the hosts, and a running turn is waited for up to ``wait``
-    seconds. None once no turn runs, else when the one still running began."""
+    seconds. ``holder``: the process that waits (`wb attach`'s own), which holds the stand-by for
+    as long as it runs, past STANDBY_GRACE (#1770; release ends it). None once no turn runs, else
+    when the one still running began."""
     d = thread_dir(tid)
     d.mkdir(parents=True, exist_ok=True)
     with store.locked(d / "turn.lock"):  # the driver reads the thread under it before each turn
         t = chat.thread_record(tid)
-        if chat.dispatched(t):
-            chat._thread_row("standby", tid, {k: t.get(k) for k in chat.THREAD_FIELDS if k != "follows"}
-                             | {"driver": t["driver"]})
+        if chat.dispatched(t) or (holder and _stood_by(t) and not chat.attaching(t)):
+            _standby(t, holder)
         if not running(tid):  # one held and never taken (its start failed): the driver hands off the rest
             _hand_off(waiting(tid))
     deadline = time.monotonic() + max(0.0, wait)
@@ -933,15 +996,38 @@ def stop(tid: str, wait: float = ATTACH_WAIT) -> float | None:
     return turn_began(tid)
 
 
+def release(tid: str, holder: int) -> None:
+    """The wait of ``holder`` (stop's) is over (#1770): a fresh stand-by row without it, so the
+    terminal still gets STANDBY_GRACE from now to register; nothing once another row came since."""
+    d = thread_dir(tid)
+    with store.locked(d / "turn.lock"):
+        t = chat.thread_record(tid)
+        if _stood_by(t) and (t.get("attaching") or {}).get("pid") == holder:
+            _standby(t)
+
+
 STOP_REPLY = "(wb) Stopped: you took this conversation over in a terminal."
+# ... and what came while that turn ran (#1771): held for wb's next turn, which the stand-by never
+# starts, it went nowhere, and the reply above was all its sender's wait got
+STOP_HANDED = " What was sent since waits for that terminal: its answer comes from there."
+# ... or, on OpenCode's background service, where wb runs it still: the stopped turn's driver was the
+# one that would have taken it, so kill starts the next turn (#1771's second review)
+STOP_NEXT = " What was sent since is wb's next turn, which starts now."
 STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SIGKILL
 
 
-def kill(tid: str, why: str = "taken over in a terminal") -> bool:
+def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False,
+         holder: int | None = None) -> bool:
     """`wb attach --stop` (#1748): end the turn running in thread ``tid`` now. Its driver and the
     driver's turn (turn.json `pgid`, `child`) get SIGTERM, then SIGKILL past STOP_GRACE; then, as
     recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
-    unanswered, and their turn end. Its tasks run on. False when no turn ran."""
+    unanswered, and their turn end; stood by (``hand_off``: `wb attach`'s, which stood it by), what
+    came meanwhile goes to the hosts, the terminal's (#1771: the driver that would have handed it off
+    is gone), STOP_HANDED saying so; still wb's (OpenCode's background service), its next turn
+    starts (start), STOP_NEXT saying so; either way the reply names them (`handed`: a wait on one
+    goes on to the answer that turn gives). A tmux host it was starting is ended too (#1772), what
+    its mod took answered as stopped (_end_owed), and one that registered meanwhile leaves the
+    thread stood by again (for ``holder``, stop's). Its tasks run on. False when no turn ran."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
         cur = store.read_json(d / "turn.json", None)
@@ -957,19 +1043,90 @@ def kill(tid: str, why: str = "taken over in a terminal") -> bool:
         for g in groups:
             _killpg(g, signal.SIGKILL)
         t = chat.thread_record(tid) or {}
+        starting = cur.get("host") == "tmux" and bool(t)
+        if starting:
+            # its driver was starting the tmux host (tmux_start), outside its own process group:
+            # that session goes too, or a Claude Code nothing ends (recover keys on host.json, which
+            # only a registration writes) would write the conversation beside the terminal's (#1772)
+            if _end_starting(t, float(cur.get("ts") or 0)) and hand_off:
+                # its Claude Code registered (after the stand-by, or just before it, so none was
+                # written) and is gone: the thread read as wb's again, release left it so (the row
+                # has a pid), and the next send ran a -p turn beside the terminal (the #1772 review)
+                chat._thread_row("dispatch", tid, {k: t.get(k) for k in chat.THREAD_FIELDS
+                                                   if k not in ("follows", *chat.HOST_FIELDS)}
+                                 | {"driver": t["driver"], "headless": True})
+                _standby(chat.thread_record(tid), holder)
+                t = chat.thread_record(tid) or t
         began = float(cur.get("turn_ts") or cur.get("ts") or store.now())
         ids = [i for i in cur.get("ids") or [] if isinstance(i, str)]
+        # what came while it ran, held for wb's next turn: stood by for a terminal (the caller's
+        # word, as a tmux host that registered meanwhile, and was just ended, is the roster's
+        # newest), the hosts'; else OpenCode's service, where wb runs it still: its next turn
+        # starts below, as the driver this ended would have (#1771's second review: it sat held,
+        # in no host's open.json and no turn's, until some later send started a driver)
+        later = waiting(tid) if t else []
+        handed = later if t and (hand_off or not chat.dispatched(t)) else []
+        said = STOP_REPLY + (STOP_HANDED if handed else STOP_NEXT if later else "")
+        later_ids = [m["id"] for m in later]
+        if starting:
+            # what the starting pane's mod took (a `now` receipt) before kill ended it: no turn row
+            # lists it (the live branch's turn.json has no ids) and no host.json lets recover cut
+            # it, so it is ended here, as tmux_stop's (the #1772 second review)
+            _end_owed(t, float(cur.get("ts") or 0), "stopped", why, lambda _: said, handed=later_ids)
         if not any(float(r.get("ts") or 0) >= began for r in turns(tid)):  # its own end raced this one: said
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})
             msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
             if t and (owed := _owed(tid, msgs, began)):
-                chat.reply(STOP_REPLY, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
-                           driver={"tool": t.get("driver")})
+                # `handed`: the stop reply answers none of those, so it and this turn's end never
+                # make a wait on one done (chat.wait_state): that is the next turn's answer
+                chat.reply(said, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
+                           driver={"tool": t.get("driver")}, handed=later_ids)
             if ids:
                 chat.turn_ended(ids, by=t.get("session"), thread=tid)
+        _hand_off(handed)
         (d / "turn.json").unlink(missing_ok=True)
+    if later and not handed:
+        with contextlib.suppress(OSError, ValueError):
+            start(tid)  # outside the lock, which start takes
     return True
+
+
+def tmux_starting(tid: str) -> bool:
+    """Whether thread ``tid``'s driver is starting its tmux host now (turn.json `host: tmux`, the
+    driver alive): its Claude Code may register any moment, and then hosts it (#1772)."""
+    cur = store.read_json(thread_dir(tid) / "turn.json", None)
+    return isinstance(cur, dict) and cur.get("host") == "tmux" and chat._alive(cur.get("pid"), cur.get("start"))
+
+
+def _end_starting(t: dict, since: float, wait: float = STOP_GRACE) -> bool:
+    """End the tmux host thread ``t``'s driver was starting (since ``since``; kill's): its session
+    by name, its Claude Code past ``wait`` (host.json's, or the pane's that registered before the
+    driver could write it), and host.json. True when its Claude Code had registered (the roster's
+    newest row since ``since``) and is gone now."""
+    tid, name, h = t["thread"], tmux_name(t), host_record(t["thread"])
+    procs = [(h.get("pid"), h.get("start"))] if h.get("host") == "tmux" and h.get("name") == name else []
+    if tmux_alive(name):
+        p = _tmux("display-message", "-p", "-t", f"={name}:", "#{pane_pid}")
+        pane = (p.stdout.strip() if p and p.returncode == 0 else "")
+        _tmux("kill-session", "-t", f"={name}")
+    else:
+        pane = ""
+    rec = chat.thread_record(tid) or {}
+    reg = (rec["pid"], rec.get("start")) if rec.get("pid") and rec.get("state") == "on" \
+        and float(rec.get("ts") or 0) >= since else None
+    if reg and (str(reg[0]) == pane or reg in procs):
+        procs.append(reg)
+    deadline = time.monotonic() + max(0.0, wait)
+    while any(chat._alive(*x) for x in procs) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    for x in procs:
+        if chat._alive(*x):
+            with contextlib.suppress(OSError):
+                os.kill(x[0], signal.SIGKILL)
+    if procs:
+        (thread_dir(tid) / HOST).unlink(missing_ok=True)
+    return bool(reg) and not chat._alive(*reg)
 
 
 def _group_alive(pgid: int) -> bool:
@@ -1286,6 +1443,16 @@ def _taken_open(tid: str, since: float = 0.0) -> dict[str, float]:
             and r.get("thread") == tid and float(r.get("ts") or 0) >= since and i not in ended}
 
 
+def host_owes(tid: str, since: float) -> list[str]:
+    """What thread ``tid``'s tmux host (registered at ``since``) has yet to answer: what waits for
+    its mod in open.json (handed to it, never taken yet: the driver hands its batch over the moment
+    the pane registers, and the mod takes it at its next poll), then what it took (a `now` receipt
+    since ``since``) that no ended turn lists. Read in that order, a message taken in between is
+    in the second."""
+    handed = [i for i, r in chat.open_work()["messages"].items() if isinstance(r, dict) and r.get("thread") == tid]
+    return list(dict.fromkeys([*handed, *_taken_open(tid, since)]))
+
+
 def tmux_stop(t: dict, why: str = "", wait: float = STOP_GRACE) -> bool:
     """End thread ``t``'s tmux host (ours alone: its session, by name, on wb's socket) and wait up
     to ``wait`` s for its Claude Code to exit. ``why`` (`wb attach --stop`): what it took and hadn't
@@ -1307,10 +1474,10 @@ def tmux_stop(t: dict, why: str = "", wait: float = STOP_GRACE) -> bool:
     return True
 
 
-def _end_owed(t: dict, since: float, outcome: str, why: str, said) -> list[str]:
+def _end_owed(t: dict, since: float, outcome: str, why: str, said, handed: list[str] = ()) -> list[str]:
     """A gone tmux host's turn, ended as wb ends a -p one: what it took since ``since`` and never
     ended gets a turns.jsonl row (``outcome``), ``said(began)`` as the reply to what it left
-    unanswered, and its end."""
+    unanswered (naming ``handed``, what it doesn't answer: kill's), and its end."""
     tid = t["thread"]
     taken = _taken_open(tid, since)
     if not taken:
@@ -1320,7 +1487,8 @@ def _end_owed(t: dict, since: float, outcome: str, why: str, said) -> list[str]:
                                                          "outcome": outcome, "why": why, "end": store.now()})
     msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
     if owed := _owed(tid, msgs, began):
-        chat.reply(said(began), to=owed, auto=True, thread=tid, turn_by=t.get("session"), driver={"tool": "claude"})
+        chat.reply(said(began), to=owed, auto=True, thread=tid, turn_by=t.get("session"), driver={"tool": "claude"},
+                   **({"handed": list(handed)} if handed else {}))
     chat.turn_ended(ids, by=t.get("session"), thread=tid)
     return ids
 
@@ -1402,6 +1570,9 @@ def drive(tid: str) -> int:
                     (d / "turn.json").unlink(missing_ok=True)
                     return 0
                 t, msgs = chat.thread_record(tid), waiting(tid)  # this batch runs as -p after all
+                if msgs and not chat.dispatched(t):  # stood by meanwhile (#1772: wb attach): the terminal's
+                    _hand_off(msgs)
+                    msgs = []
                 for m in msgs:
                     chat.ack(m["id"], t["session"], "now", tid)
                 store.write_json(d / "turn.json", {**cur, "ids": [m["id"] for m in msgs], "turn_ts": store.now()})

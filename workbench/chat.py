@@ -342,6 +342,9 @@ def _new_under_roots(dirs) -> list[str]:
             raise ValueError(f"--new-under {str(d)[:80]}: an existing directory, by its absolute path")
         if Path.home().resolve().is_relative_to(p):
             raise ValueError(f"--new-under {p}: a directory under your home, where projects live (e.g. ~/repos)")
+        if r := _own_repo(p):  # cli.init_repo makes no project inside another (#1775)
+            raise ValueError(f"--new-under {p}: in the git repository {r}; name a directory outside "
+                             "any repository, where each new project is a repository of its own")
         if p not in out:
             out.append(p)
     if len(out) > NEW_UNDER_MAX:
@@ -381,7 +384,7 @@ def creatable(want: str, rec: dict | None) -> str:
     `new_under`, its name CREATE_NAME's), else the refusal's code: `exists` (a directory with
     files: not a new project), `not_allowed_here`, `bad_name`."""
     p = Path(want)
-    if p.exists() and not (p.is_dir() and not _repo(want) and not any(p.iterdir())):
+    if p.exists() and not (p.is_dir() and not _own_repo(want) and not any(p.iterdir())):
         return "exists"
     if not CREATE_NAME.fullmatch(p.name) or p.name in (".", ".."):
         return "bad_name"
@@ -1475,8 +1478,11 @@ def wait_state(after: str, caller: str) -> dict | None:
         # never passed on: a wait on it held to its timeout, again and again, and the agent's
         # client waited out its whole deadline for an answer that could not come (#1138)
         return {"replies": [], "done": False, "expired": True}
-    # done since the last row the caller now has: its newest reply's turn, else the message's
-    me, turns = (replies or rows[at:at + 1])[-1], _turns()
+    # done since the last row the caller now has: its newest reply's turn, else the message's. A
+    # reply that says this message waits for a terminal (`handed`: wb attach --stop's, #1771)
+    # answers it nothing: its wait goes on to that terminal's turn, never done by the stop's end
+    mine = [r for r in replies if after not in (r.get("handed") or ())]
+    me, turns = (mine or rows[at:at + 1])[-1], _turns()
     # a reply's: a turn of the session that wrote it (`turn_by`; an older or another session's
     # row has none: any), never another session's turn ending meanwhile (#1303)
     by = me.get("turn_by")
@@ -2201,6 +2207,10 @@ def notice_done(msg_id: str, thread: str | None = None) -> bool:
 # card as web or terminal by how the call went. The web's answer row carries `sig`, an HMAC of its
 # id and reply under the user's web app key (answer_sig), which no orchestrator reads (#1707): the
 # hook takes an answer only with it, so a row a model's shell appended by hand answers nothing.
+# Every reader folds only signed rows (_asks, #1776, 2026-12-04): the OpenCode plugin took an
+# unsigned row from the file as the user's Allow once, and the page then 409'd the user's own
+# answer; now such a row is no answer anywhere, the card stays open, and the plugin asks wb
+# (`wb chat ask --answer-of`, ask_answered) rather than reading the row itself.
 ASKS = "asks.jsonl"
 ASK_KINDS = ("permission", "question")
 ASK_REPLIES = ("once", "reject")  # never "always": it saves a project rule, the terminal's to make
@@ -2271,18 +2281,26 @@ def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=
     return store.append_jsonl(asks_path(), row)
 
 
-def answer_sig(ask_id: str, reply: str) -> str:
+def answer_sig(ask_id: str, reply: str, key: str | None = None) -> str:
     """The web's answer's mark (#1712): HMAC-SHA256 of the card's id and the reply under the user's
-    web app key, which only the server and the user hold."""
-    return hmac.new(token().encode(), f"{ask_id}\n{reply}".encode(), hashlib.sha256).hexdigest()
+    web app key (``key``, else read), which only the server and the user hold."""
+    return hmac.new((key or token()).encode(), f"{ask_id}\n{reply}".encode(), hashlib.sha256).hexdigest()
+
+
+def _signed(r: dict, key: str) -> bool:
+    """An `answer` row the server wrote (#1712, #1776): its `sig` is answer_sig of its id and reply
+    under ``key`` (the user's web app key). A row a model's shell appended by hand is not."""
+    reply, sig = r.get("reply"), r.get("sig")
+    return reply in (*ASK_REPLIES, "answer") and isinstance(sig, str) \
+        and hmac.compare_digest(sig, answer_sig(r["id"], reply, key))
 
 
 def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
     """The mod's hook, waiting on its card (`wb chat ask --wait=<id>`, #1712): the web's answer,
     `once` or `reject`, while the card isn't settled; `settled` once it is (or gone: its Claude Code
-    ended); `unsigned` for an answer row without the server's mark (answer_sig: not the user's);
-    `off` with web answers off; `waiting` after ``timeout`` seconds with none of these. Woken by
-    the chat directory's changes. KeyError: no such card."""
+    ended); `off` with web answers off; `waiting` after ``timeout`` seconds with none of these. An
+    answer row without the server's mark (answer_sig: not the user's) is no answer (_asks, #1776):
+    the wait goes on. Woken by the chat directory's changes. KeyError: no such card."""
     deadline = time.monotonic() + timeout
     w = Watcher(chat_dir())  # before the first look, so an answer between the two isn't missed
     try:
@@ -2293,12 +2311,8 @@ def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
                 raise KeyError(ask_id)
             if "settled" in c or _ask_gone(c, store.now()):
                 return "settled"
-            if "answer" in c:
-                got = next(r for r in rows if isinstance(r, dict) and r.get("id") == ask_id and r.get("kind") == "answer")
-                reply = got.get("reply")
-                ok = reply in ASK_REPLIES and isinstance(got.get("sig"), str) \
-                    and hmac.compare_digest(got["sig"], answer_sig(ask_id, reply))
-                return reply if ok else "unsigned"
+            if "answer" in c and c["answer"].get("reply") in ASK_REPLIES:
+                return c["answer"]["reply"]
             if not answers_on():
                 return "off"
             left = deadline - time.monotonic()
@@ -2310,16 +2324,18 @@ def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
 
 
 def _asks(rows: list[dict]) -> dict[str, dict]:
-    """The cards as their rows fold, by id: the `open` row, with `answer` (the web's, the first)
-    and `settled` ({how, reply?, ts}) once there."""
+    """The cards as their rows fold, by id: the `open` row, with `answer` (the web's, the first
+    the server signed: _signed, #1776) and `settled` ({how, reply?, ts}) once there."""
     cards: dict[str, dict] = {}
+    key = None
     for r in rows:
         if not isinstance(r, dict) or not isinstance(r.get("id"), str):
             continue
         if r.get("kind") == "open":
             cards.setdefault(r["id"], dict(r))
         elif (c := cards.get(r["id"])) is not None and r.get("kind") == "answer":
-            c.setdefault("answer", {k: r[k] for k in ("reply", "answers", "ts") if k in r})
+            if "answer" not in c and _signed(r, key := key or token()):
+                c["answer"] = {k: r[k] for k in ("reply", "answers", "ts") if k in r}
         elif c is not None and r.get("kind") == "settled":
             c.setdefault("settled", {k: r[k] for k in ("how", "reply", "ts") if k in r})
     return cards
@@ -2334,6 +2350,21 @@ def _ask_gone(c: dict, now: float) -> bool:
     if now - float(c.get("ts") or 0) > ASK_OPEN_MAX:
         return True
     return c.get("machine") == store.machine() and not _alive(c.get("pid"), c.get("start"))
+
+
+def ask_answered(ask_id: str) -> dict | str:
+    """The OpenCode plugin's look at its card (`wb chat ask --answer-of=<id>`, #1776): the web's
+    answer the server signed, `{reply, answers?}`, while the card isn't settled; `settled` once it
+    is (or gone); `none` while there is none (a row appended by hand is none). The plugin never
+    reads the key the mark needs (#1707). KeyError: no such card."""
+    c = _asks(store.read_jsonl_tail(asks_path(), ASK_TAIL)).get(ask_id)
+    if c is None:
+        raise KeyError(ask_id)
+    if "settled" in c or _ask_gone(c, store.now()):
+        return "settled"
+    if "answer" not in c:
+        return "none"
+    return {k: c["answer"][k] for k in ("reply", "answers") if k in c["answer"]}
 
 
 def ask_settle(ask_id: str, how: str, reply: str | None = None) -> bool:
@@ -2385,7 +2416,7 @@ def ask_answer(body: dict) -> tuple[int, dict]:
             return 400, {"error": "a question is answered with answers, or reject to dismiss it"}
         row = {"kind": "answer", "id": ask_id, "reply": reply or "answer",
                **({"answers": answers} if answers is not None else {}), "by": "web",
-               "sig": answer_sig(ask_id, reply or "answer"), "ts": store.now()}  # the mod takes it only signed (#1712)
+               "sig": answer_sig(ask_id, reply or "answer"), "ts": store.now()}  # taken only signed (#1712, #1776)
         store.append_locked(path, row)
     return 200, {"id": ask_id, "state": "answering"}
 
@@ -3118,6 +3149,9 @@ HOST_FIELDS = ("pid", "start", "events", "events_start")
 # A thread `wb chat thread attach` stood by (no pid: no terminal has registered yet) is held for
 # the terminal this long; after it, with no host, wb runs it again (#1748: the resume still launching)
 STANDBY_GRACE = 120
+# ... and for as long as the `wb attach` that stood it by still waits for wb's turn to end, its row's
+# `attaching` {pid, start}: a turn followed past STANDBY_GRACE let the stand-by lapse under it, and the
+# messages sent meanwhile ran in wb's next turn instead of the terminal's (#1770, 2026-12-04)
 
 
 def _repo(cwd: str) -> str:
@@ -3130,6 +3164,13 @@ def _repo(cwd: str) -> str:
         if (p / ".git").exists():
             return str(p)
     return ""
+
+
+def _own_repo(path: str) -> str:
+    """_repo, but a home kept in git (dotfiles, `git init` in ~) is no repository of a path
+    below it, as cli.init_repo's #684 rule has it: "" there (#1775, 2026-12-04)."""
+    r = _repo(path)
+    return "" if r and r != os.path.realpath(path) and Path.home().resolve().is_relative_to(r) else r
 
 
 def threads(live: bool = True) -> list[dict]:
@@ -3152,6 +3193,10 @@ def threads(live: bool = True) -> list[dict]:
             for k in (*PROCESS_FIELDS, *(HOST_FIELDS if r["kind"] == "dispatch" else ())):
                 t.pop(k, None)
         t.update({k: r[k] for k in THREAD_FIELDS if k in r})
+        if r["kind"] == "standby" and isinstance(r.get("attaching"), dict):  # its own row's alone (#1770)
+            t["attaching"] = r["attaching"]
+        else:
+            t.pop("attaching", None)
         t["state"] = {"standby": "standby", "close": "closed"}.get(r["kind"], "on")
         t["ts"] = r.get("ts")
     out = list(recs.values())
@@ -3237,15 +3282,15 @@ def unstamped(row: dict) -> dict:
     return out
 
 
-def _thread_row(kind: str, tid: str, fields: dict, recs: dict | None = None) -> dict:
+def _thread_row(kind: str, tid: str, fields: dict, recs: dict | None = None, after: float | None = None) -> dict:
     """Append a row of thread ``tid``'s. Given ``recs`` (the roster before it), a Claude Code
     process's registration stands by every other thread still on in that process: one process runs
     one conversation, and an in-process /resume to an older thread left the one it came from on,
     two live threads for one session (the review of #1702, 2026-12-03). An OpenCode server hosts
-    many: never."""
+    many: never. ``after``: a time its `ts` is made later than (store.append_jsonl's)."""
     row = store.append_jsonl(chat_dir() / THREADS, {"kind": kind, "thread": tid,
                                                    **{k: v for k, v in fields.items() if v not in (None, "", False)},
-                                                   "ts": store.now()})
+                                                   "ts": store.now()}, after=after)
     if recs and fields.get("driver") == "claude":
         for o in recs.values():
             if o["thread"] != tid and o["driver"] == "claude" and o.get("state") == "on" \
@@ -3287,11 +3332,22 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
         # an earlier session of this process's (its ledger) is a thread this process runs: /clear.
         # The newest first: after a /resume inside the process its current thread is the resumed
         # one, never the ledger's first (the review of #1702, 2026-12-03)
+        own = None
         for s in reversed(mine):
             o = recs.get(store.thread_of(s, rows))
             if s != session and o and o["driver"] == driver and o.get("pid") == pid and o.get("start") == start:
+                if o.get("dispatch"):
+                    # a conversation wb opened for a token, taken over here (wb attach): the
+                    # user's /clear or in-process /resume after it is the user's own, never the
+                    # token's, or its next send resumed the user's conversation headless (#1774,
+                    # 2026-12-04). wb can't tell the two apart: either is a thread of its own, and
+                    # the token's is wb's again at once (_handed_back), so its next send runs its own
+                    own = o
+                    break
                 return o["thread"], _thread_row("alias", o["thread"], fields, recs)["kind"]
         tid = f"{driver}:{(mine or [session])[0]}"
+        if own or (recs.get(tid) or {}).get("dispatch"):
+            tid = f"{driver}:{session}"  # the ledger's first is the token's thread itself (#1774)
         if f := store.thread_of(follows, rows) if follows else "":
             fields["follows"] = f
         if tid in recs and _owned_elsewhere(recs[tid], pid, start):
@@ -3300,7 +3356,10 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
             # the thread's pid flapped between the two at each /clear (the review, 2026-12-03)
             tid = f"{driver}:{session}"
         # the ledger's first id already a thread (resumed here before the mode was on): it goes on
-        return tid, _thread_row("attach" if tid in recs else "open", tid, fields, recs)["kind"]
+        row = _thread_row("attach" if tid in recs else "open", tid, fields, recs)
+        if own:
+            _handed_back(own, row["ts"])
+        return tid, row["kind"]
     if not same or t.get("state") != "on" or (driver == "claude" and t.get("events") != fields.get("events")):
         # another process (`claude --resume`: it takes the thread, its newest process), back in
         # the mode, a new child
@@ -3308,6 +3367,21 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
     if t.get("session") != session:
         return tid, _thread_row("alias", tid, fields, recs)["kind"]
     return tid, "same"
+
+
+def _handed_back(o: dict, after: float) -> None:
+    """Token thread ``o``, which the terminal that registered a conversation of the user's has
+    left (#1774), as wb's again: a `dispatch` row with no host (as headless.redispatch writes),
+    later than that registration's. Only stood by, its host's process still ran, so while that
+    terminal stayed open a send naming it waited there for a conversation it no longer shows, and
+    one naming its project went to the user's new one (the second review, 2026-12-04). A thread
+    wb's own tmux host runs keeps that host, whose pane the user is in now: its next turn waits
+    for that Claude Code to exit, as one in a terminal did. A closed one stays closed."""
+    from . import headless
+    if o.get("state") == "closed" or headless.tmux_hosted(o):
+        return
+    _thread_row("dispatch", o["thread"], {k: o.get(k) for k in THREAD_FIELDS if k not in ("follows", *HOST_FIELDS)}
+                | {"driver": o["driver"], "headless": True}, after=after)
 
 
 def _owned_elsewhere(t: dict, pid: int, start) -> bool:
@@ -3641,10 +3715,18 @@ def thread_record(tid) -> dict | None:
     return next((x for x in threads(live=False) if x["thread"] == tid), None) if isinstance(tid, str) and tid else None
 
 
+def attaching(t: dict | None) -> bool:
+    """Whether the `wb attach` (or `wb chat thread attach`) that stood thread ``t`` by still runs,
+    waiting for wb's turn to end (its stand-by row's `attaching`, #1770)."""
+    a = t.get("attaching") if isinstance(t, dict) and t.get("state") == "standby" else None
+    return isinstance(a, dict) and _alive(a.get("pid"), a.get("start"))
+
+
 def live_host(t: dict | None) -> bool:
     """Whether a process other than wb's turns hosts thread ``t`` (#1748): its registered process
     runs (a Claude Code, an OpenCode server; another machine's can't be judged, so it does), or `wb
-    chat thread attach` stood it by within STANDBY_GRACE and no terminal has registered yet."""
+    chat thread attach` stood it by within STANDBY_GRACE, or while the `wb attach` that did still
+    waits (attaching, #1770), and no terminal has registered yet."""
     if not isinstance(t, dict):
         return False
     if t.get("pid"):
@@ -3659,7 +3741,7 @@ def live_host(t: dict | None) -> bool:
                 # the user holds this one while a TUI shows it, as the shown-now window says
                 return _opencode_shown(t, listener())
         return True
-    return t.get("state") == "standby" and time.time() - float(t.get("ts") or 0) < STANDBY_GRACE
+    return t.get("state") == "standby" and (time.time() - float(t.get("ts") or 0) < STANDBY_GRACE or attaching(t))
 
 
 def dispatched(t: dict | None) -> bool:
@@ -3876,11 +3958,11 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
             return queue
         if len(scopes) > 1:
             raise RouteRefused(400, "this token reaches several repositories: name one with repo")
-        if token_roots(rec) and not _repo(scopes[0]):  # a directory of projects (#1748): which one?
+        if token_roots(rec) and not _own_repo(scopes[0]):  # a directory of projects (#1748): which one?
             raise RouteRefused(400, f"this token reaches {scopes[0]}, a directory of projects: name one with repo "
                                     "(a new one is made there)", "name_the_project")
         repo = scopes[0]
-    want = named_repo(repo)
+    want = _dispatch_repo(repo, rec) or named_repo(repo)
     if scopes and not _within(want, scopes):
         raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
     # a headless conversation another token's request opened is never an agent's to join: each
@@ -3911,6 +3993,32 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
         raise RouteRefused(409, f"no conversation in {want} can take a message now: try later, or ask the "
                                 "user to open one there", "no_thread")
     return {**queue, "repo": want}
+
+
+def _dispatch_repo(repo, rec: dict | None) -> str:
+    """The project a send names from a token that may dispatch (`dispatch`, #1748), when
+    named_repo's walk up ends at a home kept in git: the path itself when it is one to make
+    (missing, which _make_project makes, or refuses for a token with no `new_under`, or an empty
+    directory directly under a `new_under`, creatable), else RouteRefused (403 `not_allowed_here`),
+    never ~; "" for any other token or walk (named_repo's answer stands). The walk named ~ from a
+    new project's missing path, so nothing was made and the token's work opened in the home (#1775,
+    2026-12-04); from ~/repos/new/sub or a directory of notes under a root it still did while only
+    a path directly under one was read first (its review); and from a typo or a missing project of
+    a token with no `new_under` it still did while only a token with one was read (the second
+    review): a conversation wb opened there would read ~ as its project in every later step (the
+    roster, wb attach), so none is."""
+    if not (isinstance(rec, dict) and rec.get("dispatch") is True):
+        return ""
+    named = named_repo(repo)  # its refusals first: a path not absolute, too long
+    p = os.path.realpath(Path(repo).expanduser())
+    if named == p or _own_repo(p):
+        return ""  # no walk up, or one that ended at a repository of the path's own
+    if not os.path.exists(p) or creatable(p, rec) == "":
+        return p
+    roots = token_roots(rec)
+    raise RouteRefused(403, f"{p} is in no git repository but your home's: this token works in a project of "
+                            "its own" + (f", one there is or a new one directly under {', '.join(roots)}" if roots
+                                         else ", one there is"), "not_allowed_here")
 
 
 def named_repo_or_none(path) -> str | None:
