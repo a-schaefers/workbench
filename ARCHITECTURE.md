@@ -14746,8 +14746,9 @@ terminal of their own; there the user typing it is the yes. CONTRIBUTING.md is t
   printed no pull request URL; no ident found: no `prepared` row and no reflog for `pr/<slug>`; a branch sent before
   `wb patch send` kept `sent` rows; or one sent by hand), the rebase drops what it can see (`landed`) and `retire_landed`
   removes the `pr/<slug>` branch, its worktree and its body file (`_landed_pr`: every commit since the cut, the
-  branch's first reflog entry, is upstream's, merged as is, by patch id, or by author, date and subject; nothing
-  committed yet is never landed).
+  branch's first reflog entry, is upstream's, merged as is, by patch id (`git cherry`), or by contents, every path
+  the branch changed reading upstream as at its tip; never by author, date and subject alone, which an amend keeps:
+  a review fix amended after the merge was deleted with its branch, #1788; nothing committed yet is never landed).
 - **`patches.json`** (`note_install`): the clone install and its upstream's owner/repo (`_owner_repo` of the tracked
   remote's URL; null off GitHub), for the mod's gate; `prepared` and `sent`, wb's own (`note_sent`).
 - The GitHub plugin for Claude Code is not needed for any of it; its tools that write to upstream pass the same gate.
@@ -16189,7 +16190,7 @@ doc needs its own `!/` line).
   upstream any more`), `wb patch
   list`'s ` (no test)` and `NO_TEST_SEND` → `reference/patching.md`, CONTRIBUTING.md, the LocalPatches tests.
   **The ident `sent` matches by** (`_ident`, `_ident_row`: author, email, author date, subject) → `rebase_patches`'s
-  `landed`, `_landed_pr`, which read the same fields.
+  `landed`, which reads the same fields (`_landed_pr` no longer does: contents, not the ident, #1788).
 - **A file read from the task directory, or one the ask server writes** → the lane's part only `worktree/`, `ask/` and
   `opencode/` (OpenCode's own home, read by wb only through `opencode session export`/`list` run in the task's lane,
   `transcript.stores`, parsed as data), checked by the runner (`ask_mcp.relay`): nothing the agent writes steers code

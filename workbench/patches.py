@@ -1948,9 +1948,12 @@ def _worktrees(root) -> dict:
 
 def _landed_pr(root, slug, up) -> bool:
     """Whether every commit pr/<slug> added since wb patch upstream cut it is upstream's (``up``):
-    merged as it was, rebased (same author, date and subject, as `rebase_patches` tells), or
-    squashed into the same diff. The cut is the branch's first reflog entry; with no reflog,
-    or nothing committed yet (a cherry-pick still in conflict), it hasn't landed."""
+    merged as it was, cherry-picked or rebased cleanly (the same patch id, `git cherry`), or its
+    contents there however they got there (squashed, a conflict resolved): every path the
+    branch changed reads in ``up`` as at its tip. Author, date and subject alone prove nothing:
+    an amend keeps all three, and a review fix amended after the merge was taken as landed and
+    its branch deleted with it (#1788, 2026-12-04). The cut is the branch's first reflog entry;
+    with no reflog, or nothing committed yet (a cherry-pick still in conflict), it hasn't landed."""
     pr = f"refs/heads/pr/{slug}"
     if not up or not _out(root, "rev-parse", "-q", "--verify", up, check=False):
         return False
@@ -1966,8 +1969,10 @@ def _landed_pr(root, slug, up) -> bool:
     cherry = _out(root, "cherry", up, pr, cut, check=False).splitlines()
     if cherry and all(r.startswith("-") for r in cherry):
         return True
-    theirs = set(_ident_rows(root, f"{cut}..{up}"))
-    return all(row in theirs for row in mine)
+    paths = [os.fsdecode(p) for p in _git(root, "diff", "--name-only", "-z", "--no-renames", cut, pr,
+                                          check=False).stdout.split(b"\0") if p]
+    return bool(paths) and _git(root, "--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-textconv",
+                                "--no-renames", up, pr, "--", *paths, check=False).returncode == 0
 
 
 def _carried(root, slug, row, remote) -> bool | None:

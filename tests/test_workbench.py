@@ -28979,6 +28979,26 @@ class LocalPatches(Base):
         self.assertEqual(patches.retire_landed(self.copy), [])
         self.assertIn("pr/mine", self.g(self.copy, "branch", "--list", "pr/*"))
 
+    def test_an_amend_after_the_merge_keeping_author_date_and_subject_keeps_its_branch_until_upstream_has_it(self):
+        # #1788 (Astra's review, 2026-12-04): a review fix amended onto pr/<slug> after its commit
+        # merged kept the author, date and subject, which _landed_pr took as proof it landed: wb
+        # update removed the worktree and branch -D took the only copy of the fix
+        wt, _ = self.prepared()
+        self.g(self.origin, "fetch", "-q", str(self.copy), "pr/fix-thing")
+        self.g(self.origin, "cherry-pick", "FETCH_HEAD")        # upstream merged it
+        (wt / "mine.txt").write_text("mine\nreview fix\n")
+        self.g(wt, "commit", "-qa", "--amend", "--no-edit")
+        amended = self.g(wt, "rev-parse", "HEAD")
+        out = self.wb("update")
+        self.assertIn("landed upstream, dropped from local: fix the thing", out)
+        self.assertNotIn("removed pr/fix-thing", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "refs/heads/pr/fix-thing"), amended)
+        self.assertEqual((wt / "mine.txt").read_text(), "mine\nreview fix\n")
+        # once upstream's contents are the fix's too, however it got there, the branch goes
+        self.commit(self.origin, "mine.txt", "mine\nreview fix\n", "the review fix")
+        self.assertIn("landed upstream, removed pr/fix-thing, its worktree and its body file", self.wb("update"))
+        self.assertFalse(wt.exists())
+
     # --- what became of the user's pull request, and wb patch check (#1005, 2026-11-22): a
     # squashed, reworded or edited merge left the local patch in place, to conflict or double up
 
