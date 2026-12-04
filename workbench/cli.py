@@ -4537,7 +4537,9 @@ def cmd_splash(a):
 # assistant to the web panel, in case a user gets confused about the options"; "We trust Claude")
 SETTINGS_GROUPS = {**routes.LABELS, "shared": "Shared", "web": "Web app", "gpu": "GPU", "api": "API", "terminal": "Terminal",
                    "experimental": "Experimental", "studio": "Studio", "asking": "Asking first"}
-SETTINGS_SET = "wb settings set <key> <value> changes one, when the user asks for that change"
+SETTINGS_SET = ("wb settings set <key> <value> changes one, when the user asks for that change or as you learn how "
+                "they want Workbench to run (said in a line with its way back; spend, limits, GitHub posting and "
+                "Asking first only on their word)")
 
 
 def settings_lines(rows: list[dict]) -> list[str]:
@@ -5391,9 +5393,14 @@ def _route_custom(a) -> None:
         if not a.label or a.about is None:
             die("wb route add <name> takes --label (its name in Settings) and --used-for (what the orchestrator "
                 "agent calls it for)")
-        argv = ["route", "add", name, "--label", a.label, "--used-for", a.about, *(["--like", a.like] if a.like else [])]
+        # --generator with add: dropped without a word until 2026-12-04 (the owner's VidLab role came
+        # out a chat role on the GPU), so it is checked and set here as `wb route <role> --generator` does
+        if a.generator is not None and a.generator != routes.GENERATOR_NONE and (why := _generator_why(a.generator)):
+            die(why, 3)
+        argv = ["route", "add", name, "--label", a.label, "--used-for", a.about, *(["--like", a.like] if a.like else []),
+                *(["--generator", a.generator] if a.generator not in (None, routes.GENERATOR_NONE) else [])]
     else:
-        if a.label or a.like or a.about is not None:
+        if a.label or a.like or a.about is not None or a.generator is not None:
             die("wb route remove <name> takes the name alone")
         argv = ["route", "remove", name]
 
@@ -5402,7 +5409,8 @@ def _route_custom(a) -> None:
     def changed(doc) -> routes.Change:
         before["row"] = copy.deepcopy(doc["roles"].get(name))
         try:
-            return routes.add_change(doc, name, a.label, a.about, a.like) if a.what == "add" \
+            return routes.add_change(doc, name, a.label, a.about, a.like,
+                                     None if a.generator == routes.GENERATOR_NONE else a.generator) if a.what == "add" \
                 else routes.remove_change(doc, name)
         except routes.RoutesError as e:
             die(str(e), 3)
@@ -13496,7 +13504,7 @@ def parser() -> argparse.ArgumentParser:
                    help="on or off; probe's on means large files only (wb experiment says what it does)")
     s.set_defaults(f=cmd_experiment)
     s = sub.add_parser("settings", help="the web app's Settings: list every row and its choices, or "
-                       "`set` one when the user asks for that change")
+                       "`set` one when the user asks, or as you learn them (SKILL.md)")
     s.add_argument("--json", action="store_true", help="the rows as JSON (the web app's)")
     s.set_defaults(f=cmd_settings, action=None, dry_run=False)
     sp = s.add_subparsers(dest="action", metavar="set|offers|help")
@@ -13509,7 +13517,7 @@ def parser() -> argparse.ArgumentParser:
                       "but not set up), or nothing (the mod's check of an old offer)")
     x.add_argument("key", metavar="KEY", help="a row's key, as wb settings lists it")
     x.add_argument("--json", action="store_true", help='{"key": KEY, "help": the note or null}')
-    x = sp.add_parser("set", help="change one row, when the user asks for that change")
+    x = sp.add_parser("set", help="change one row: on the user's ask, or as you learn them (SKILL.md)")
     x.add_argument("key", metavar="KEY", help="a row's key, as wb settings lists it")
     x.add_argument("value", metavar="VALUE", help="one of its choices; a number or off for a number "
                    "row; any exact API model id where the row says so")

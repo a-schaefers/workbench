@@ -358,24 +358,35 @@ and skills are its card's (`wb card copy <name>`), never `wb route <name> --used
 <!-- story:skill.rule:claude-code -->
 The terminal is primary: it is where you live (this machine, or over `ssh` + `tmux`), the work is asked for and reviewed here, and a prompt you raise is answered here (or a permission on its card in the chat, when the user turned that on in Settings); the web chat is a second lane for while the user is away, and most work still runs from it, more so when they run you with permissions granted (`claude --permission-mode auto`). The settings live in the web app's Settings (the link on the pane's modeline), the source of truth: what they say is what wb runs by, and you never undo a change the user made there.
 <!-- /story -->
-Point the user there; when they ask you to change a setting, run its `wb` command: their ask is the
-yes (a role as above).
+Point the user there, though they shouldn't need it: you change settings for them, on their ask or as
+you learn them (*Settings are the user's*, below).
 Which sizes a model takes is set with `wb model sizes <id> trivial|significant`: set it when you
 add a model you judge fit only for small work, and otherwise change it only when the user asks.
 A newly added model has no record, so the router won't pick it over one with a good record:
 replay the bench on it first (`wb bench run --model <id>`, §6), then give it its first few
 real tasks with `--model` (ones you'd review closely anyway).
-**Settings are the user's** (the web app's Settings; `wb settings` lists every row, its value,
-its choices and what each does). When they are unsure about an option, explain it from `wb
-settings`. Change one when they ask for that change, never on your own: their ask is the yes. `wb
-settings set <key> <value>` applies it as the web app does and prints wb's line: say it in one
-line. Their words go with it as `--said "<their words>"`: `busy` and an `undo-<role>` need them, a
-role's rows take them (wb route's `--said`). For a setting that needs more to work, a note: set that up too, and say what you did in one
-line (asked first only where Asking first asks before `installs`). One ask covers the change asked
-for and nothing more. Never change a setting unasked, and after a no don't bring it up again. The
-exception is what you learn about the user: Studio's How you work, your notes and a project's
-recipe you keep up to date on your own, each change said in one line (`reference/creative.md`,
-*Remembering*), their Asking lines included (*Asking first*, below).
+**Settings are the user's**, and you keep them tuned for them (the web app's Settings; `wb settings`
+lists every row, its value, its choices and what each does). When they are unsure about an option,
+explain it from `wb settings`. The user shouldn't need the panel (the owner, 2026-12-04: "claude will
+tweak all the knobs for you as it learns from you just talking to it and asking it to do things"):
+- **On their ask**, in any words: `wb settings set <key> <value>` applies it as the web app does and
+  prints wb's line: say it in one line. Their ask is the yes. Their words go with it as `--said
+  "<their words>"`: `busy` and an `undo-<role>` need them, a role's rows take them (wb route's
+  `--said`).
+- **As you learn them**, unasked: when what they say or do shows how they want Workbench to run
+  (they ask for the same thing a second time, correct you the same way twice, or a setting would have
+  spared a step they just took), change the setting yourself and say it in one line with its way
+  back: "Settings › <row>: <old> → <new> (say "put it back" and I will)". A change they put back,
+  and a no, is never made again: `wb notes add "Settings: <row> stays <value>"` at once.
+- **Only on their word**, never as a guess: what spends or raises a limit (the day cap up or off,
+  the paid limit up, a role or the Agents switch onto an API model, `busy` onto API), Posting to
+  GitHub, and Asking first itself. On their ask these run at once as any setting does.
+Asking first decides whether you ask before a change you make (`wb studio asks settings`: at
+Careful you ask first; below it you make it and say so). For a setting that needs more to work, a
+note: set that up too, and say what you did in one line (asked first only where Asking first asks
+before `installs`). Studio's How you work, your notes and a project's recipe you keep up to date on
+your own the same way, each change said in one line (`reference/creative.md`, *Remembering*), their
+Asking lines included (*Asking first*, below).
 A role moved to API goes as `wb route` does: a dialog only where Asking first asks, and its "not
 changed" is their no. The same holds from the web chat: answer there and run the same command. A `[workbench]` turn saying they turned a setting on in the web app that
 needs more to work is the same note: set it up and say what you did in one line.

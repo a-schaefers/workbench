@@ -1146,7 +1146,8 @@ def change(doc: dict, role: str | None, via: str | None = None, gpu: str | None 
     return _change(doc, day_usd=DAY_USD_SUGGEST, **args)
 
 
-def add_change(doc: dict, name: str, label: str, about: str | None, like: str | None = None) -> Change:
+def add_change(doc: dict, name: str, label: str, about: str | None, like: str | None = None,
+               generator: str | None = None) -> Change:
     """`wb route add <name> --label … --used-for …` (#1625, #1652): a role of the user's own, on the
     GPU with the router picking, thinking off and Skills auto, so nothing spends and no yes is
     taken; its side, models and skills are then set as a built-in's. RoutesError for a name taken,
@@ -1160,10 +1161,14 @@ def add_change(doc: dict, name: str, label: str, about: str | None, like: str | 
     new = copy.deepcopy(doc)
     # --like (#1625), taken this release as #1652's mapping: writing pins writing's handbook, the
     # others nothing; no like is written
+    if generator is not None and not GENERATOR_RE.match(generator):
+        raise RoutesError(f"a generator is image:<engine>, audio:<engine>, video:<engine> or none, not {generator!r}")
     new["roles"][name] = {**default_role(), "custom": True, "label": label.strip(), "about": about.strip(),
-                          **({"handbook": "writing"} if like == "writing" else {})}
-    return Change(new, f"{name}: added, {label.strip()}, used for {about.strip()}, on the GPU (the router picks)",
-                  False, [name])
+                          **({"handbook": "writing"} if like == "writing" else {}),
+                          **({"generator": generator} if generator else {})}
+    kind, _, engine = (generator or "").partition(":")
+    where = f"makes {MAKES[kind]} with {engine} (a generator, no agent)" if generator else "on the GPU (the router picks)"
+    return Change(new, f"{name}: added, {label.strip()}, used for {about.strip()}, {where}", False, [name])
 
 
 def describe_change(doc: dict, role: str, about: str | None = None, mode: str | None = None,

@@ -54231,6 +54231,22 @@ class RoleResolution(Base):
             routes.read()
         self.assertIn("trivial's generator is image:<engine>, audio:<engine> or video:<engine>", str(e.exception))
 
+    def test_route_add_with_a_generator_makes_a_generator_role_in_one_command(self):
+        # 2026-12-04: the owner's `wb route add vidlab-art … --generator image:vidlab-grok` printed
+        # "on the GPU (the router picks)" and made a chat role: add dropped --generator without a word
+        os.environ["WB_IMAGES"] = str(Path(self.tmp.name) / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        code, _, err = self.wb("route", "add", "art", "--label", "Art", "--used-for", "game art", "--generator", "image:nope")
+        self.assertEqual(code, 3)
+        self.assertIn("no image engine 'nope'", err)
+        self.assertNotIn("art", routes.read()["roles"])                      # refused: nothing added
+        code, out, err = self.wb("route", "add", "art", "--label", "Art", "--used-for", "game art", "--generator", "image:sketch")
+        self.assertEqual(code, 0, err)
+        self.assertIn("art: added, Art, used for game art, makes images with sketch (a generator, no agent)", out)
+        self.assertEqual(routes.generator_of("art"), ("image", "sketch"))
+        code, _, err = self.wb("route", "remove", "art", "--generator", "image:sketch")
+        self.assertEqual(code, 1)                                            # remove takes the name alone
+
     def test_a_roles_model_can_be_a_video_engine_called_by_wb_video_role_1652(self):
         # #1652 (the owner, 2026-11-28): "video is one more generator kind": a role such as a movie
         # maker whose model is a video engine of the user's (videos.json), no agent loop

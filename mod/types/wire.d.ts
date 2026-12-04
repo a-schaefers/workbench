@@ -302,10 +302,12 @@ export type SettingRow = {
 export type SettingChange = { ts: number; key: string; label: string; from?: unknown; to?: unknown; by: string; said?: string }
 /** $WB_HOME/studio/found.json (studio.discover): what the driver can use, as `wb studio` found it in its own shell */
 export type StudioItem = { name: string; group: 'pictures' | '3d' | 'sound' | 'video' | 'other'
-  how: ('connected' | 'command' | 'howto' | 'generator' | 'app')[]; online?: boolean; paid?: boolean; files_to?: string
-  only_in?: string; missing?: boolean; new?: boolean }
+  how: ('connected' | 'command' | 'howto' | 'service' | 'generator' | 'app')[]; online?: boolean; paid?: boolean; files_to?: string
+  only_in?: string; missing?: boolean; new?: boolean
+  /** a service's how-to (studio.service_of): the API key variable's name, never its value, and whether this shell has it set */
+  key?: string; key_set?: boolean }
 export type StudioFound = { v: 1; ts: number; who: string; where: string; cwd: string; sees_images: boolean | null
-  counts: { apps: number; connected: number; commands: number; generators: number; howtos: number }
+  counts: { apps: number; connected: number; commands: number; generators: number; howtos: number; services?: number }
   items: StudioItem[]; howtos_other: number; recipes: { path: string; seen: number }[]
   choose: string[]; choose_ts: number | null }
 /** one topic of Asking first (studio.asks_all, #1720): whether the driver asks before it and why, `line` the
