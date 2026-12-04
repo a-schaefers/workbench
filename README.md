@@ -114,7 +114,7 @@ Open Claude Code in your project, choose the strongest Claude model for the orch
 
 ## Architecture
 
-<p align="center"><img src="docs/architecture.svg" alt="The developer talks to the orchestrator agent (Claude Code or OpenCode), which plans, writes specifications and reviews. A task router sends each task to API subagents (low-cost cloud models, spending limits) or local subagents (GPU-hosted models, hardware-aware routing). They implement, test and retry in isolated worktrees, then the work goes to review, approval and merge." width="480"></p>
+<p align="center"><img src="docs/architecture-roles.svg" alt="The developer talks to the orchestrator agent (Claude Code or OpenCode), which plans, writes specifications and reviews. A task router sends each task to API subagents (any provider's models, a model per role) or local subagents (GPU-hosted models, hardware-aware routing). They implement, test and retry in isolated worktrees, then the work goes to review, approval and merge." width="480"></p>
 
 ## Using it
 
@@ -124,39 +124,58 @@ Workbench panel, has the same chat beside the subagents' tasks, your stats and s
 New chat in its Settings and it can also start a conversation in one of your projects with no
 terminal open; you can open that conversation in a terminal later.
 
-## Models and cost
+## Models and roles
 
-Workbench is free and open source. A task on your GPU uses its electricity, and your provider
-bills the subagents' API use. The web app's Stats show what the week's tasks spent: the GPU's
-energy, the API dollars and, when Claude Code is the orchestrator agent, its tokens (OpenCode's
-aren't measured).
+The orchestrator agent runs on the strongest model you have, in Claude Code or OpenCode. The
+subagents run on any model OpenCode can reach: API models from any provider, local models on your
+GPUs, or an OpenAI-compatible server elsewhere on your network. Workbench mixes them freely and
+runs many subagents in parallel, each in its own copy of the project.
 
-Workbench sorts the subagents' work into large steps, small steps and writing such as docs, and lets
-you give each of these [roles](ARCHITECTURE.md#roles-which-model-a-kind-of-work-goes-to) its own
-model. The three most common setups:
+### Roles
 
-- **All local:** OpenCode with a strong local thinking model as the orchestrator agent, and local
-  models for the subagents. Nothing leaves your machine and nothing is billed per token, but the
-  GPU must hold both models at once.
-- **All API:** a premium model as the orchestrator agent, such as Claude Opus in Claude Code, and a
-  low-cost API model for the subagents. No GPU needed.
-- **Hybrid:** a premium orchestrator agent, with the subagents' work split between your GPU and an
-  API model. Users split two ways:
-  - **The GPU takes the large steps,** where most of the API spend would otherwise go. A strong
-    local model such as Qwen 3.8 27B or larger suits it.
-  - **A fast API model takes the large steps,** such as DeepSeek V4.1 Flash or better, and the GPU
-    keeps the small steps and writing.
+No single model is the best choice for every kind of work. Hard engineering, small edits, prose and
+media each have models that do them best, and the best choice changes as new models come out.
+[Roles](ARCHITECTURE.md#roles-which-model-a-kind-of-work-goes-to) let you decide which model does which kind of work. Each kind of work the orchestrator agent hands
+to a subagent goes to a role, and each role has its own model, on your GPU or from an API provider,
+with its own fallback. Workbench tracks results per role, so it learns which model does each kind
+of work well.
 
-  Either way, if you allow it (Settings, *When the GPU is busy*; off by default), the API model takes
-  the GPU's steps while it's busy instead of making them wait.
+Three roles are built in:
+- **Complex coding:** features, fixes across files, refactors, anything with tests to get right.
+- **Trivial coding:** small mechanical changes, such as a rename, a one-line fix or a comment.
+- **English writing:** documentation, README sections, release notes and messages.
+
+The orchestrator agent picks a role by its **Used for** description, which you can rewrite for any
+role. You can also limit a role to skills you choose.
+
+To add a role, use **Add a role** in Settings, or ask the orchestrator agent. A new role needs a
+name and a Used for description; it starts on your GPU, and you can then give it any model. A role
+can also make media instead of code: give it one of your image, audio or video engines, and work
+such as sprite edits or sound effects goes there.
+
+Deep workflows have roles of their own (Finder, Verifier, Judge, Fixer, Reviewer, Builder, Chooser
+and Critic). Each uses a built-in role's model until you give it one.
+
+### Setups
+
+- **All local:** a strong local model as the orchestrator agent in OpenCode, and local models for
+  the subagents. Nothing leaves your machines.
+- **All API:** a frontier model as the orchestrator agent, such as Claude Opus in Claude Code, and
+  API models for the subagents. No GPU needed.
+- **Hybrid:** an API model as the orchestrator agent, with the roles split between your GPUs and API
+  models: for example, Complex coding on a large local model and English writing on an API model,
+  or the reverse. If you allow it (Settings, *When the GPU is busy*), an API model takes the GPU's
+  work while the GPU is busy.
 
 On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
 from your results which local model suits each kind of work. Once a week it checks for better ones.
-Ollama has the fullest support. Any OpenAI-compatible server [works
-too](ARCHITECTURE.md#running-your-own-server), even one on another machine.
+Ollama has the fullest support, and any OpenAI-compatible server [works
+too](ARCHITECTURE.md#running-your-own-server), on this machine or another. A GitHub Copilot sign-in
+works for the subagents too.
 
-A GitHub Copilot sign-in works for the subagents too. Paid API usage counts against one daily
-[spending cap](ARCHITECTURE.md#spend-what-an-api-task-costs) in dollars, across all providers.
+The web app's Stats show what each week's tasks used: GPU energy, API spend and, under Claude Code,
+the orchestrator agent's tokens. You can set a daily [limit on API
+spend](ARCHITECTURE.md#spend-what-an-api-task-costs) across all providers.
 
 ## Safety and privacy
 
@@ -197,27 +216,37 @@ and makes the token each program uses.
 
 ![The Connect page: a check of a token, three programs' tokens with Revoke buttons, and setup steps to copy](docs/connect-page.png)
 
-Each program gets a token of its own, made on the page or with `wb chat token add <name>`, and you
-can revoke it there at any time. A token is one of two kinds:
-- **A program's token:** the program can send requests and read the orchestrator agent's replies,
-  but its requests never count as your yes: work on the roles you set up runs, but what Workbench
-  asks you first (by default, posting to GitHub, merging, erasing your files for good and using a
-  real person's face or voice) waits for you.
-- **A token that speaks as you** (`--as-user`, or "speaks as you" on the page): its messages count
-  as yours, and it can change Settings. Only you can make one, never the orchestrator agent.
+### Access and approval
 
-With `--dispatch`, a token's request to a project with no session open starts a conversation
-there with no terminal: the orchestrator agent works on it, refuses anything that needs your yes,
-and replies to the program, with a sentence for it to pass on: what is happening and the command
-that opens the conversation at your computer. To take it over, run `wb attach` in that project:
-it shows what the orchestrator agent is doing, waits for it to finish (or `--stop` ends it), then
-opens the conversation in your terminal. Once you close it, the program's next request carries
-it on. Only you can
-allow this, and it never starts when the orchestrator agent runs on your GPU.
+Workbench gives two levels of access to programs that connect to it:
+- **Program tokens** are for other programs and AI tools. A program with one can send
+  requests and read the replies in its own conversations. The orchestrator agent handles those
+  requests the way it handles yours, using the models and roles you have configured. A program token
+  cannot approve anything on your behalf, change Settings, or read your other conversations. It
+  works only from this machine.
+- **User tokens** ("speaks as you" on the Connect page) carry your authority. Messages sent with
+  one are treated as yours, and the token can approve actions and change Settings. Only you can
+  create one. The orchestrator agent is never given one, so it can never approve its own requests.
 
-`wb chat token add <name> --dispatch --new-under ~/repos` sets this up in one step: the web app
-starts with the machine from then on, a program's request can start a new project under
-`~/repos`, and a conversation a restart cut off says so and goes on at the next request.
+Some actions always need your approval. You choose which in Settings, under Asking first. By
+default they are posting to GitHub, merging into your branches, permanently deleting files, and
+using a real person's face or voice. When work started by a program token reaches one of these
+actions, it pauses until you approve or decline it, in your terminal or in the web app.
+
+You can revoke any token on the Connect page at any time.
+
+### Conversations started by other programs
+
+You can let a program token open work in a project where no session is running ("dispatch"). The
+orchestrator agent then works without a terminal. If it reaches an action that needs your
+approval, you get a card in the web app, and an action left unanswered is declined. To take over
+such a conversation, run `wb attach` in the project. You see what the orchestrator agent is doing,
+and once its current step finishes, the conversation opens in your terminal. Dispatch is off
+unless you turn it on, and it never runs when the orchestrator agent uses your GPU.
+
+When you turn on dispatch for a token, you can also let its requests start new projects in a
+folder you choose. The web app then starts with the machine, and a conversation cut off by a
+restart continues at the program's next request.
 
 The ways in:
 - **AI tools such as Hermes Agent:** the [ask-workbench skill](skill/agents/ask-workbench/SKILL.md)
