@@ -1500,6 +1500,39 @@ class ToolUpdates(Base):
                 cli.main(["upstream", "health", "mytool"])
             self.assertEqual(e.exception.code, 1)                       # exit 1: the driver reverts
 
+    def test_a_skill_cloned_into_a_folder_named_for_its_program_never_runs_that_program(self):
+        # the second review of #1759 (2026-12-04): any clone of the name ran the command on PATH, so a
+        # skill cloned into ~/clones/tmux ran /usr/bin/tmux, which exits 1 to --version and --help;
+        # the name read unhealthy and the driver reverted a good update. A command beside a clone is
+        # run only when its file is in that clone or outdated listed it as a command.
+        tmp = Path(self.tmp.name)
+        pack = tmp / "clones" / "tmux"
+        pack.mkdir(parents=True)
+        (pack / "SKILL.md").write_text("---\nname: tmux\ndescription: Drive tmux.\n---\n")
+        self.g(pack, "init", "-q")
+        self.g(pack, "add", "-A")
+        self.g(pack, "commit", "-qm", "tmux skill")
+        (self.claude / "skills" / "tmux").symlink_to(pack)
+        bindir = tmp / "bin"
+        bindir.mkdir()
+        (bindir / "tmux").write_text("#!/bin/sh\necho 'usage: tmux [-V]' >&2\nexit 1\n")
+        (bindir / "tmux").chmod(0o755)
+        head = self.g(pack, "rev-parse", "--short=7", "HEAD")
+        with mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}"}), \
+                mock.patch.object(toolupdates, "HEALTH_SECS", 2.0), \
+                mock.patch.object(upstream, "_ask_github", return_value={"commits": 0}):
+            self.outdated()
+            self.assertNotIn("tmux", toolupdates.read_cache().get("commands") or [])
+            self.assertEqual(toolupdates.health("tmux", self.project),
+                             (["healthy: tmux (skill): SKILL.md parses",
+                               f"healthy: tmux (clone, git): {head} checked out, nothing unmerged; skill tmux parses"],
+                              True))
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    cli.main(["upstream", "health", "tmux"])
+                except SystemExit as e:
+                    self.assertIn(e.code, (0, None))
+
     def test_a_command_beside_a_skill_of_its_name_is_checked_only_when_outdated_lists_it(self):
         # the review of #1759: a skill named like a system command (cut) never runs it, but one the
         # tools list names as a command is the driver's to update, and a broken one fails the name

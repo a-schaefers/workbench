@@ -2029,6 +2029,12 @@ def _server_health(name: str, servers: list[tuple[str, dict]]) -> tuple[list[str
     return out, ok
 
 
+def _inside(exe: str, d) -> bool:
+    """The command's real file is in that folder (a link from ~/bin into a clone counts)."""
+    real, top = os.path.realpath(exe), os.path.realpath(str(d))
+    return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
+
+
 def _command_health(name: str, exe: str) -> tuple[list[str], bool]:
     for flag in ("--version", "--help"):
         r = _run([exe, flag], HEALTH_SECS)
@@ -2042,8 +2048,8 @@ def health(name: str, cwd: Path | None = None) -> tuple[list[str], bool]:
     """`wb upstream health <name>`: every thing of that name here is checked, and one unhealthy
     makes it unhealthy: each connected server (both drivers'), the skill, each clone of that
     folder name the last outdated named or `wb upstream track` keeps, a library skill, an app the last outdated named
-    (from its files, never run), and the command on PATH: alone, beside a clone, or when the last
-    outdated listed it as a command; never beside an app (an app is never run). Every name
+    (from its files, never run), and the command on PATH: alone, when its file is in a clone of
+    that name, or when the last outdated listed it as a command; never beside an app (an app is never run). Every name
     outdated lists is one of these (#1759). The first that matched used to return alone, so a
     broken command named like a tracked clone read healthy and kept a bad update (the review of
     #1759, 2026-12-04)."""
@@ -2080,9 +2086,12 @@ def health(name: str, cwd: Path | None = None) -> tuple[list[str], bool]:
     app = (cache.get("apps") or {}).get(name) if isinstance(cache.get("apps"), dict) else None
     if isinstance(app, dict):
         checks.append(lambda: _app_health(name, app))
-    # the command beside another thing of its name only when it is one of the tools too, or that
-    # thing is a clone (often the command's own source): a skill named cut never runs coreutils'
-    elif (exe := shutil.which(name)) and (not checks or clones or name in (cache.get("commands") or [])):
+    # the command beside another thing of its name only when it is one of the tools too, or it
+    # resolves into a clone of that name (the clone is its source): a skill named cut never runs
+    # coreutils', and a skill cloned into ~/clones/tmux never runs /usr/bin/tmux, which answers
+    # neither --version nor --help with 0 and read the name unhealthy (the second review of #1759)
+    elif (exe := shutil.which(name)) and (not checks or name in (cache.get("commands") or [])
+                                          or any(_inside(exe, c["dir"]) for c in clones)):
         checks.append(lambda: _command_health(name, exe))
     if not checks:
         raise ToolError(f"{name}: no connected server, skill, clone, app or command by that name here")
