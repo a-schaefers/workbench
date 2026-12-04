@@ -869,11 +869,11 @@ paths:
       tags: [user]
       x-user-only: true
       summary: >-
-        Answer one of the state's asks, an OpenCode permission ask or question form (2.6.3, #1708): the
-        first answer wins, the terminal's too; never always. A headless conversation's ask closed. A delegate's token answers as the user,
-        unanswered, or one past its closes, is 409 too_late (#1710)
-        recorded via its name (#1724). Allow once on a card marked cut, too long to show in full, is
-        409 too_long, nothing written (#1813)
+        Answer one of the state's asks, an OpenCode or Claude Code permission or question (2.6.3, #1708,
+        #1712): the first answer wins, the terminal's too; never always. A headless conversation's ask
+        closed unanswered, or one past its closes, is 409 too_late (#1710). A delegate's token answers
+        as the user, recorded via its name (#1724). Allow once on a card marked cut, too long to show
+        in full, is 409 too_long, nothing written (#1813)
       requestBody:
         required: true
         content:
@@ -899,7 +899,7 @@ paths:
                       type: string
       responses:
         "200":
-          description: taken; the OpenCode plugin hands it on and the card says how it ended
+          description: taken; the OpenCode plugin (a Claude Code card's, the mod's hook; a headless turn's, its wait) hands it on and the card says how it ended
           content:
             application/json:
               schema:

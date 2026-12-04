@@ -176,10 +176,11 @@ run it as a backlog. Each task still gets the same review it would by day.
 - Review each wake as usual: accept, feedback, or discard. Accept without `--merge`: nothing
   reaches the user's branches unattended. Leave a hard call for the morning (`wb note`) rather
   than guessing.
-- The user stays away while a task of this session's is open, a backlog's or not. No prompt is
-  answered in the web chat: one still waits in the terminal, and the chat shows at once the line
-  that you wait there; a question (AskUserQuestion) or a plan (ExitPlanMode) is refused instead,
-  so ask in the chat (`wb chat reply`) and end your turn (*The web chat*).
+- The user stays away while a task of this session's is open, a backlog's or not. A permission
+  waits in the terminal (and on its card in the chat too, when the user turned *Answer prompts
+  here* on in Settings: the first answer wins), and the chat shows the line that you wait there;
+  a question (AskUserQuestion) or a plan (ExitPlanMode) is refused instead, so ask in the chat
+  (`wb chat reply`) and end your turn (*The web chat*).
 - Each task keeps the machine from idle-sleeping while it runs (macOS, Linux, WSL2 through
   Windows' powershell.exe), and for half an hour after it stops for your review. A closed lid
   still sleeps it; on WSL2 without interop nothing can:
@@ -237,7 +238,8 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
   any Asking first level, so say in your answer that the user decides it, and nothing merges here: `wb accept --merge` is refused, and a plain accept leaves
   the branch, whatever Asking first says. Accept without it; the user merges.
 - Start and drive the tasks within your turn, as *Headless: a scheduled run* does (a spec on
-  stdin, `wb wait` until each needs you), and review and accept them before you end it.
+  stdin, `wb wait` until each needs you), and review and accept them before you end it. Only this
+  conversation's tasks and runs are yours (`wb adopt` takes no other): leave every other alone.
 - Your last words go back to whoever wrote, as your reply to their messages; `wb chat reply --to
   <id> --text "…"` is for what they should know sooner. Their next messages are later turns of
   this same conversation, which the user can take over in a terminal (`cd <project> && wb
@@ -255,7 +257,7 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
   answers in time, so don't reach for one. A restart's cut shows in your own history, not quoted.
 
 In a session of your own, `wb status` (and /workbench) may say `A conversation from <agent> runs
-here`: wb runs that one for the agent, and its tasks are its own (`wb adopt` refuses them). Leave
+here`: wb runs that one for the agent, and its tasks and runs are its own (`wb adopt` refuses them). Leave
 them to it; to step into that conversation the user runs `wb attach` in a terminal of their own.
 - When the prompt says the user started it from the web app (New chat), the messages are the
   user's own, read on the page; the rest holds: no dialog can be answered, so a gate still fails

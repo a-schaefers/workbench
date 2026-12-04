@@ -136,8 +136,9 @@ For a client that reads an `mcpServers` map (Cursor, Gemini CLI):
 
 **Over A2A.** An A2A client needs no script: Workbench's Agent Card is
 `<WORKBENCH_URL>/.well-known/agent-card.json` (no token), and its endpoint takes `SendMessage`,
-`SendStreamingMessage`, `GetTask` and `CancelTask` with your token as the bearer. A task is one
-request; send answers at once, so follow it with `GetTask` or the stream (the reference's *A2A*).
+`SendStreamingMessage`, `GetTask`, `SubscribeToTask` and `CancelTask` (and A2A 0.3's names for
+them) with your token as the bearer. A task is one request; send answers at once, so follow it
+with `GetTask` or the stream (the reference's *A2A*). `CancelTask` is refused to an agent's token.
 
 Without the script, with curl: `POST /api/v1/send` `{"text": "…", "repo": "/abs/path"}` with an `Idempotency-Key:
 <a fresh UUID>` header (send again with the same key after a cut: never twice) returns the
@@ -163,8 +164,12 @@ lines, it also asks before spending, role changes, installs and the like.
 What only the user decides (a role, a setting, the day cap, spending past what they set) the
 driver changes only on the user's own word, never yours.
 
-You can't answer those for the user, and you can't answer the driver's permission dialogs: they
-are answered in its terminal, by the user alone (the web page only says one waits). When a reply
+You can't answer those for the user, and you can't answer the driver's permission dialogs: the
+user alone answers them, in its terminal, or in the web app when they turned on *Answer prompts
+here* in its Settings. In a conversation Workbench runs for you nobody is at a terminal: with that
+setting on, an ask waits there up to 10 minutes and is then refused; with it off, at once. The
+driver carries on without it and says what it skipped (or, where the user set your token so, the
+turn ends there). When a reply
 says the driver is waiting on the user, or `/api/wait` says `"waiting_on_user": true`
 (`ask_workbench.py` prints "waiting on the user" once), the work is paused on the human, not
 stuck: wait, or carry on with other work.
