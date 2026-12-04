@@ -600,11 +600,25 @@ class TearDown(Base):
     def test_wb_routes_catalog_read_is_a_writer_left_until_it_has_written_its_cache(self):
         # #1225's review (2026-11-24): `wb route --json` with no catalog cache starts a detached
         # read (cli._read_catalog_later), neither a runner nor a thread; it wrote state/hosted.json
-        # ~50 ms after the directory went, making it again, so remove_tmp waits for it too
+        # ~50 ms after the directory went, making it again, so remove_tmp waits for it too.
+        # The read is held on a FIFO until the test has looked: unheld, it could end before the
+        # look on a loaded runner, and the test failed though writers_left was right (nightly run
+        # 47361350863, WSL, 2026-12-04). The test's end is O_RDWR, open at once, never inherited.
+        hold = Path(self.tmp.name) / "serve.hold"
+        os.mkfifo(hold)
+        held = [os.open(hold, os.O_RDWR)]
+
+        def let_go():  # once: a closed fd's number may be another's by the cleanups
+            while held:
+                os.close(held.pop())
+        self.addCleanup(let_go)  # a failed look still lets the read end before remove_tmp waits
+        os.environ["FAKE_SERVE_HOLD"] = str(hold)
         hosted = runner.models.hosted_path()
         self.assertFalse(hosted.exists())
         json.loads(run_wb("route", "--json"))
         self.assertTrue(any("hosted_doc" in argv for _, argv in writers_left(self.tmp.name)))
+        self.assertFalse(hosted.exists())  # still reading: it writes only once let go
+        let_go()  # EOF for the fake's server: the read goes on and writes its cache
         self.assertEqual(wait_writers(self.tmp.name, 20), [])
         self.assertTrue(hosted.exists())  # it had written when the wait said it was done
 
@@ -10210,6 +10224,146 @@ class Steering(Base):
         self.assertIn("resumed t-s1", out)
         self.assertIn("resumed t-s2", out)
 
+    def lose_a_stop(self):
+        """A SIGTERM under the runner's _on_term, raised inside a finalizer (Popen.__del__'s
+        place): Python drops the Stopped and runner._unraisable records it in LOST."""
+        class Finalized:
+            def __del__(self):
+                signal.raise_signal(signal.SIGTERM)  # _on_term runs here, inside the finalizer
+
+        if not getattr(self, "_lost_cleanups", False):
+            self._lost_cleanups = True
+            self.addCleanup(runner.LOST.clear)
+            self.addCleanup(runner.SIGNALLED.clear)
+            self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        self.assertIs(sys.unraisablehook, runner._unraisable)  # a runner's, from its import
+        signal.signal(signal.SIGTERM, runner._on_term)  # as main() does
+        said = io.StringIO()
+        with mock.patch.dict(runner.CURRENT, clear=True), redirect_stderr(said):
+            Finalized()  # dropped at once: the Stopped never reaches this frame
+        self.assertIn("runner.Stopped", said.getvalue())  # still said, in runner.log
+        self.assertEqual(len(runner.LOST), 1)
+
+    def test_a_stop_python_drops_in_a_finalizer_still_stops_the_runner_at_its_next_safe_point(self):
+        # nightly 46097721995, check (1), 2026-11-28: the shutdown's SIGTERM reached t-s2's runner
+        # inside Popen.__del__ after a git call; Python printed _on_term's Stopped as "Exception
+        # ignored" and dropped it, SIGTERM was ignored from then on, and the runner started its
+        # round and ran it for good, never stuck
+        self.start("t-lost", "ok", "--no-base-check")
+        wait_phase("t-lost", {"review"})
+        task = store.Task("t-lost")
+        lose_a_stop = self.lose_a_stop
+
+        lose_a_stop()
+        with self.assertRaises(runner.Stopped):
+            runner.stop_if_lost()
+        runner.stop_if_lost()  # raised once: an unwinding stop is never raised again
+
+        # the round's agent never starts after a lost stop: the check after its last git call
+        lose_a_stop()
+        spawned = []
+        real = subprocess.Popen
+
+        def spy(argv, *a, **kw):
+            spawned.append(list(argv) if isinstance(argv, (list, tuple)) else [argv])
+            return real(argv, *a, **kw)
+        with mock.patch.object(runner.subprocess, "Popen", spy), self.assertRaises(runner.Stopped):
+            runner.run_round(task, 1)
+        self.assertTrue(spawned)  # its git calls ran
+        self.assertFalse([a for a in spawned if context.AGENT in a], "the agent started")
+        self.assertEqual(runner.LOST, [])
+
+        # nor do the tests run on: their wait raises it, and the run is ended
+        lose_a_stop()
+        began = time.monotonic()
+        with self.assertRaises(runner.Stopped):
+            runner.run_in_lane(task, "sleep 30", 60)
+        self.assertLess(time.monotonic() - began, 15)
+
+        # nor a queue's wait (the GPU lease's, a provider's slot): it raises before blocking
+        from workbench import watch
+        lose_a_stop()
+        began = time.monotonic()
+        with watch.Watcher(task.dir) as w, self.assertRaises(runner.Stopped):
+            w.wait(30)
+        self.assertLess(time.monotonic() - began, 15)
+
+    def test_a_lost_stop_is_raised_in_the_main_thread_only_never_in_a_thread_that_would_die_alone(self):
+        # its review, 2026-12-04: the steer bell (a daemon thread) waits in Watcher.wait, whose
+        # CHECKS run stop_if_lost; raised there, the Stopped ended the bell alone and cleared LOST,
+        # and the main thread never stopped: the agent ran on
+        from workbench import watch
+        self.lose_a_stop()
+        got = []
+
+        def bell():
+            try:
+                runner.stop_if_lost()
+                with watch.Watcher(store.home()) as w:
+                    w.wait(0)
+                got.append("returned")
+            except runner.Stopped:
+                got.append("raised")
+        t = threading.Thread(target=bell, daemon=True)
+        t.start()
+        t.join(10)
+        self.assertEqual(got, ["returned"])
+        self.assertEqual(len(runner.LOST), 1)  # kept for the main thread
+        with self.assertRaises(runner.Stopped):
+            runner.stop_if_lost()
+        self.assertEqual(runner.LOST, [])
+
+    def test_a_stop_lost_as_the_agent_starts_or_between_rounds_ends_the_round_or_starts_none(self):
+        # nightly 46097721995's t-s2: its agent started as the signal came. Lost just after the
+        # agent's Popen, the round's loop raises it on its first pass (the steer bell's thread
+        # leaves it to the main one), and the agent is stopped with the runner
+        self.start("t-lost2", "ok", "--no-base-check")
+        wait_phase("t-lost2", {"review"})
+        task = store.Task("t-lost2")
+        real = subprocess.Popen
+        agents = []
+
+        def spy(argv, *a, **kw):
+            proc = real(argv, *a, **kw)
+            if isinstance(argv, (list, tuple)) and context.AGENT in argv:
+                agents.append(proc)
+                self.addCleanup(proc.wait, 10)
+                self.addCleanup(proc.kill)
+                self.lose_a_stop()  # as the agent starts
+            return proc
+        with mock.patch.object(runner.subprocess, "Popen", spy), self.assertRaises(runner.Stopped):
+            runner.run_round(task, 1)
+        self.assertEqual(len(agents), 1)
+        self.assertEqual(runner.LOST, [])
+
+        # Lost between rounds (a git call after the tests): the head of the next round raises it,
+        # before the round's load, status or agent
+        from workbench import models
+        m = models.Model(id="fake/m", provider="fake", name="m", base_url="http://127.0.0.1:9/v1",
+                         engine="ollama", label="fake/m")
+        rounds = []
+
+        def a_round(*a, **kw):
+            rounds.append(a)
+            raise AssertionError("a round started after the lost stop")
+
+        def lost_before_the_loop(*a):  # _cap_wait: no spend stop to wait behind
+            self.lose_a_stop()
+            return False
+        with mock.patch.object(runner, "_credit_move", return_value=None), \
+                mock.patch.object(runner.models, "lease_for", return_value=nullcontext(object())), \
+                mock.patch.object(runner, "cards_now", return_value={}), \
+                mock.patch.object(runner, "_load", return_value=0), \
+                mock.patch.object(runner, "_loaded"), mock.patch.object(runner.tuning, "tune"), \
+                mock.patch.object(runner, "_agents_gpu", return_value=False), \
+                mock.patch.object(runner, "_cap_wait", side_effect=lost_before_the_loop), \
+                mock.patch.object(runner, "_end_agent"), \
+                mock.patch.object(runner, "run_round", side_effect=a_round), \
+                self.assertRaises(runner.Stopped):
+            runner._leased(task, m, lambda msg: None)
+        self.assertEqual(rounds, [], "a round started")
+        self.assertEqual(runner.LOST, [])
+
     def test_a_task_the_quit_stopped_is_parked_out_of_wb_status_until_it_is_picked_up(self):
         # #541: /workbench-quit left t1 stuck, "awaiting review" in the status line and offered to
         # every new conversation in the repo, against the quit
@@ -14794,16 +14948,22 @@ class Lane(Base):
         self.start("t-lp", "hang")
         deadline = time.time() + 20
         while store.Task("t-lp").status.get("phase") != "running" and time.time() < deadline:
-            time.sleep(0.2)
+            time.sleep(POLL)
         task = store.Task("t-lp")
         want = Path(self.tmp.name) / "assets" / "shared"
         got = {}
         t = threading.Thread(target=lambda: got.update(a=ask_mcp.ask(
             task, "the spec says to write the atlas there", path=str(want))))
         t.start()
-        while not task.status.get("asking") and t.is_alive():
-            time.sleep(0.1)
-        note = store.read_jsonl(store.home() / "notify.jsonl")[0][-1]["text"]
+        # the notice, not status.asking: relay sets the phase before it raises the notice (so a
+        # reader of the notice sees the task asking), and nightly 47361350863 (2026-12-04) read
+        # notify.jsonl between the two and found it empty
+        questions = lambda: [r for r in store.read_jsonl(store.home() / "notify.jsonl")[0]  # noqa: E731
+                             if r["task"] == "t-lp" and r["kind"] == "question"]
+        while not questions() and t.is_alive():
+            time.sleep(POLL)
+        self.assertTrue(questions(), f"no question notice: {got}")
+        note = questions()[-1]["text"]
         self.assertIn(f"wb allow t-lp --path {want}", note)
         run_wb("allow", "t-lp", "--path", str(want))
         t.join(10)

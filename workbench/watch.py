@@ -170,10 +170,17 @@ class Watcher:
                     self.add(path)
                 changed.append(path)
 
+    # Run before every wait, so it raises before blocking: the runner's stop_if_lost, a SIGTERM's
+    # stop that a finalizer swallowed while a runner queued for the GPU or a provider's slot (in
+    # the main thread only: another thread's wait, the steer bell's, returns from it at once)
+    CHECKS: list = []
+
     def wait(self, timeout: float | None = None, settle: float = 0.02) -> list[Path]:
         """Block until something changes (then gather the burst for `settle` seconds), or until
         the timeout. Without inotify it looks every POLL_S and returns within a second, so
         callers also re-check what no file says."""
+        for check in Watcher.CHECKS:
+            check()
         if self.native and not self.polled:
             ready, _, _ = select.select([self.fd], [], [], timeout)
             if not ready:
