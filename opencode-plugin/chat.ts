@@ -228,7 +228,7 @@ export class ChatLane {
   arrivedAt = -Infinity         // the newest say of a session no TUI showed now (onScreen)
   // the root sessions this server registered as the chat's threads (`wb chat thread`, #1702): on,
   // standby (left the Workbench agent), or failed (an older wb: not asked again)
-  readonly threads = new Map<string, 'on' | 'standby' | 'failed'>()
+  readonly threads = new Map<string, 'on' | 'standby' | 'refused'>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -401,12 +401,12 @@ export class ChatLane {
   // only, as the claim: wb's calls are the driver's tokens' cost too, so never one per poll.
   async thread(root: string, prev: string) {
     const was = this.threads.get(root)
-    if (!this.on || was === 'on' || was === 'failed') return
+    if (!this.on || was === 'on' || was === 'refused') return
     const made = !was && prev && prev !== root
       ? (await this.sessions?.get({ sessionID: root }).catch(() => undefined))?.time?.created : undefined
     const follows = typeof made === 'number' && this.deps.now() - made < FOLLOWS_MS ? ['--follows', prev] : []
     const { ok } = await this.deps.run(['chat', 'thread', '--pid', String(this.deps.pid), ...follows], { session: root })
-    this.threads.set(root, ok ? 'on' : 'failed')
+    this.threads.set(root, ok ? 'on' : 'refused')
   }
 
   // The session's agent switched (`session.agent.selected`): the listening one leaving Workbench
