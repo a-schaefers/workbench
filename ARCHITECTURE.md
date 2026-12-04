@@ -8547,7 +8547,7 @@ client; the server needs no browser.
   mod claimed before 2.2, and a claim with `parent` is the mod's at once, no beat read);
   `chat.listener_view` adds it to the listener every API answer carries (`/api/state` and the
   stream, `/api/wait`, `/api/send`), and `/api/health` says `driver` while one listens (not when
-  none does: `{api, listening}` as before). `chat.send` stamps each of Claude's rows with its
+  none does, as before 2.2). `chat.send` stamps each of Claude's rows with its
   writer, `driver` (`chat.writer_driver`: `claude` under `CLAUDECODE`, `opencode` with
   `OPENCODE_SESSION_ID` and its session's model from the live beat, `store.driver_server`; none for
   a terminal or an agent's shell); `from` stays `"claude"` (the API's name, any driver's).
@@ -8564,18 +8564,18 @@ client; the server needs no browser.
   `Handler.agent`; an agent token from a peer that isn't this machine (`Handler._from_this_machine`: a `127.*` or `::1` peer with none of `chat.FORWARDED`'s headers, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `Via`, `True-Client-IP`, `Cf-Connecting-Ip`, `Tailscale-User-Login`: behind a tunnel or proxy every peer is 127.0.0.1, #1616; an `ssh -L` forward adds none, so it still looks local) is 403 `not_local` (``agent tokens work only from this machine, at the address `wb chat url` prints``), as agents are this machine's own (owner, 2026-11-23), while the user's token still works through any tunnel; a held wait or open stream checks again at every wake (`Handler._revoked`:
   both went on reading its replies after a revoke, the #1042 review). An agent's token is on an
   allow-list, `AGENT_MAY` (`(method, path)` pairs, a trailing `/` matching by prefix: GET `/api/health`,
-  `/api/wait`, `/api/state`, `/api/stream`, `/api/upload/`, `/api/file/`; PUT `/api/upload/`; POST
-  `/api/send`; `chat.agent_may`), checked for every `/api/` request before its path's own handler
+  `/api/wait`, `/api/state`, `/api/stream`, `/api/upload/`, `/api/file/`, `/api/thread/state` (#1748); PUT `/api/upload/`; POST
+  `/api/send`, `/api/a2a` (*A2A*); `chat.agent_may`), checked for every `/api/` request before its path's own handler
   (`Handler._gate`: another page's 403 `foreign_origin`, the token's 401, then 403 `agent_forbidden`), so an endpoint added later is the user's alone until
   named there (#1280: the deny-lists it replaced, `AGENT_DENIED` and `AGENT_UNREAD`, left every new
   one open to agents). Every other path is 403 `agent tokens can't use <path>` (`chat.agent_refusal`),
   or the old wording where there was one (`AGENT_CANT`, wording only: `/api/push`, `/api/active`,
-  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/transcribe/` (#1203), `/api/task` (#1201), `/api/thread` (#1703)).
+  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/transcribe/` (#1203), `/api/task` (#1201), `/api/thread` (#1703), `/api/thread/new` (#1713)).
   **What only the user answers** (#1707, 2026-12-03): a prompt, a form, a consent and a Settings
   change are 403 `agent_forbidden` ("agent tokens can't answer for the user: …") to an agent's
   token, checked in `Handler._gate` before and apart from `AGENT_MAY` (`chat.user_only`, and
   `chat.agent_may` is false on them), so an entry added there by mistake never opens one. They
-  are `chat.USER_ONLY`, today POST `/api/settings` (and `/api/v1/settings`), and every `/api/`
+  are `chat.USER_ONLY`, today POST `/api/settings` (and `/api/v1/settings`) and POST `/api/thread/new` (*New chat*), and every `/api/`
   route whose first segment is one of `chat.ANSWER_WORDS` (`answer`, `ask`, `form`, `consent`,
   `permission`, `question`, `approval`, singular or plural, and `replies`): POST `/api/ask` (#1708,
   an OpenCode prompt's card answered; a delegate's token answers there as the user, #1724's
@@ -8760,7 +8760,7 @@ client; the server needs no browser.
   returns when that turns true during the wait (once: true at its start, it holds). `wb chat reply
   --to user` addresses the user's thread whatever the turn took: a consent question during an
   agent's request went to that agent alone, pushed to no phone (the review). `GET /api/health`:
-  `{api, listening, driver?}` (`driver` only while one listens, #1366). `/api/state` carries `api` (`API_VERSION` 1). A wait on a message to Claude
+  `{api, listening, driver?, caller}` (`driver` only while one listens, #1366; `caller`, #1724). `/api/state` carries `api` (`API_VERSION` 1). A wait on a message to Claude
   unread past `MESSAGE_EXPIRE`, with no reply, is 410 `expired` at once (`chat.wait_state`'s
   `expired`, read through `chat.expired`): it was held to its timeout again and again, and
   `ask_workbench.py` waited out its whole deadline for an answer that could not come (#1138); the
@@ -8782,7 +8782,8 @@ client; the server needs no browser.
   `{error, code, …}` (`Handler._json` adds `code` from `ERROR_CODES` by status unless the answer
   names its own: `token_revoked`, `not_local`, `unknown_host`, `agent_forbidden`,
   `bad_idempotency_key`, `foreign_origin` (*CSRF and origin*), and `not_audio` for `/api/transcribe/`'s 415 (the upload's type, not the
-  request's), `ERRORS_SAID`); `error` stays the text, as `app.ts` and `ask_workbench.py`
+  request's); `ERRORS_SAID` lists them all, the routing's, a new project's (*Always on*), New chat's and
+  the asks' too, each in its section); `error` stays the text, as `app.ts` and `ask_workbench.py`
   show it as is. `Handler.send_error` answers http.server's own refusals (501 for another method,
   a malformed request line) in that shape: they were HTML. A revoked agent token's sha256 moves to
   `chat-agents.json`'s `revoked` (the newest `REVOKED_KEPT` 200; `chat.token_revoked`), so its
@@ -8813,8 +8814,9 @@ client; the server needs no browser.
   `ask_workbench.py`. The same config (`WORKBENCH_URL`, `WORKBENCH_TOKEN` from its environment, or
   the old names) and `client.call` (`ask_workbench.py`, loaded by path). It calls only the versioned paths (`API` `/api/v1`, every
   path below under it): it is new with them in 2.1, and a chat without them (its `/health` 404s)
-  is refused as one to update, nothing sent. Three tools, each answering text and `structuredContent`:
-  - `ask_workbench {text, key?}`: `GET /api/health` first (not listening: refused, nothing sent, as
+  is refused as one to update, nothing sent. An agent's token gets three tools, a user-tier token's
+  five (`TIER`), each answering text and `structuredContent`:
+  - `ask_workbench {text, repo?, thread?, key?}` (`repo`, `thread`: *Where a send goes*): `GET /api/health` first (not listening: refused, nothing sent, as
     `ask_workbench.py`), then `POST /api/send` with `cid` and an `Idempotency-Key` header both the
     key (`key`, `KEY` 1 to 64 of `A-Za-z0-9._:-`, or a new uuid4), sent again under it up to
     `SEND_TRIES` 3 on a reset or 502 to 504; a 429 is refused naming `retry_after` and the key,
@@ -8853,6 +8855,10 @@ client; the server needs no browser.
   - `get_reply {thread}` (#1748's `thread_state`, folded in by #1724 to keep the tools at five;
     the old name an `ALIASES` entry, unlisted): `GET /api/v1/thread/state`, `<thread>: <state>`
     then its `say`; 404 a refusal, `no conversation <id> of this token's`.
+  - `workbench_settings {key?, value?}` (#1724, a user-tier token's; `settings`): no `key`, `GET
+    /api/settings`'s rows (`{key, label, value, choices?}`, `info` and `note` rows left out, the
+    first `SETTING_CHOICES` 12 choices); with one, `POST /api/settings` as the page's click,
+    `{ok, said}`.
   - `answer {id?, reply?, answers?}` (#1724, a user-tier token's): no `id`, the state's open
     `asks` (`cards`; with the web's answers off, a refusal saying so); with one, `POST /api/ask`
     as the user (`reply` once or reject, or a question's `answers`), a 409 a refusal.
@@ -9003,7 +9009,9 @@ written over (`chat.ConfigError`: a trailing comma read as `{}` lost the `hosts`
 app's language for every device (`auto`, the default, or a code of `chat.LANGS` with a catalog; another value reads as
 `auto`, `chat.lang`; written by `wb chat lang`, `chat.set_lang`, as the theme is: *The page's language*); `hosts`, extra names to
 answer to (`*`: any), a list of strings (a string is one item; anything else is
-`chat.ConfigError`, exit 78, #534). An old `bind` is ignored, never migrated (#1616). It listens on
+`chat.ConfigError`, exit 78, #534); the switches, each in its section: `answers` (*OpenCode's prompts answered from the web*),
+`mirror` (*The mirror*), `new_chat` (*New chat*), `boot`, `resume_after_restart` and `opencode_host` (*Always on*,
+*Live on OpenCode's background service*), `claude_host` (*Live in tmux*). An old `bind` is ignored, never migrated (#1616). It listens on
 `127.0.0.1` alone (`chat.BIND`; the owner, 2026-11-27, #1616: a tunnel or proxy, `ssh -L`, or
 whatever the user runs points at localhost, and listening on another address gave plain http,
 so push and the home-screen app never worked there; `wb chat reach`, the Settings row, the phone link
@@ -9038,7 +9046,7 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
 - The API wants `Authorization: Bearer <token>` (constant time), the user's or an agent's
   (*Other agents*), or with no `Authorization` header the page's session cookie with its `X-WB-Session` proof
   (*CSRF and origin*, #1764), else 401 "bad or missing token: open the link from `wb chat url`".
-- `GET /api/health` → `{api, listening}`; `GET /api/wait` (*Other agents*).
+- `GET /api/health` → `{api, listening, driver?, caller}` (`driver` while one listens; `caller`, *A delegate's token*); `GET /api/wait` (*Other agents*).
 - `GET /api/install` (`chat.OWNER_ONLY`) → `{key}`: an install key for the manifest's link (*The page's session*).
 - `GET /api/latest` (`chat.latest`): for a push: Claude's last message or an open notice (from
   the last `LATEST_BYTES` 1 MiB; a settled notice skipped; with the page's list of threads, the
@@ -9682,7 +9690,8 @@ entry, None for the user's own) decides at send time, raising `chat.RouteRefused
 code)`: `thread`, that conversation, any the roster knows for the user, the page or a delegate, an
 agent's only one its request opened (`by: <name>`, `chat._created`; `schedule` joined
 `AGENT_RESERVED`, so no token is a fire's `by`) or the user lent it (`threads`, `chat.token_lend`,
-`wb chat token lend`), else 403 `not_yours`, an unknown one 404; `repo`, the one live thread whose
+`wb chat token lend <name> --thread <id>`, refused in a model's shell, `cli.LEND_REFUSED`; `unlend` takes it
+back), else 403 `not_yours`, an unknown one 404; `repo`, the one live thread whose
 repository (`_where`: `repo`, else its `cwd`) it is, the most recently active of several
 (`chat._active_at`: its newest stamped row's `ts` through the offsets index, else its roster's,
 then when it opened, then its id; a headless conversation wb runs only for the user, a delegate,
@@ -9878,7 +9887,8 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     `…/form/<id>/reply {answer}` or `DELETE …/form/<id>` (`_svc_call`); unanswered at ASK_WAIT,
     `reject` with the refusal as its `message`, and under `fail` `session.interrupt` and the turn's
     end. An ask gone without wb's reply was answered at a TUI (`terminal`), or a service restart
-    dropped it (`gone`: the service's pid changed). A service unreachable mid-turn ends the turn only
+    dropped it (`gone`: the service's pid changed, read again for the asks still carded when the turn
+    ends, `_ServiceAsks.finish`: one dropped just before the turn's end had read as `cancelled`). A service unreachable mid-turn ends the turn only
     past `RESTART_S` (30 s). `--standalone` turns keep the deny-first rules: no client is there to ask.
 
 **The way back** (#1711, 2026-12-03). Only a headless conversation's send answer and list named the
@@ -10384,8 +10394,8 @@ conversation, and the hosts honour it:
 
 **The mirror** (#1706, 2026-12-03; the plan's "the chat stops being a side venue"). The chat showed
 only what the orchestrator remembered to send with `wb chat reply`; in a large context it often
-forgot, and the user read the chat as a side venue. With the user's switch on (`wb chat mirror on`,
-Settings' Web app row *Show the terminal's answers here*, chat.json `mirror`; **off by default**,
+forgot, and the user read the chat as a side venue. With the user's switch on (`wb chat mirror on`, refused in a model's shell,
+`cli.MIRROR_REFUSED`; Settings' Web app row *Show the terminal's answers here*, chat.json `mirror`; **off by default**,
 so the GPU-only chat stays byte for byte as it was, the golden test included), each main-loop turn's
 final text goes into its conversation at the turn's end. The hosts learn the switch from their
 minute's `wb chat url --json` (`mirror: true`) and call `wb chat mirror --text <answer> --after
@@ -10460,7 +10470,7 @@ still helps with one when the user asks (the owner, 2026-11-24). Every row the p
 entry in `workbench/settings.py`, under the pane's old key and making its old `wb` call, so a new
 setting touches only Python. The chat server draws from it (#1280); nothing in it serves HTTP.
 
-- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `asking`, Asking first, its own card after the role cards (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns), `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `web`, `terminal`, `experimental`: display order (`web`, the web app's own look, titled Web app, #1719); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`).
+- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `asking`, Asking first, its own card after the role cards (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns), `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `web`, `terminal`, `experimental`: display order (`web`, the web app's own look, titled Web app, #1719); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`, and Asking first's `asking`).
 - `studio_rows(driver=None)`: the `studio` group alone, read in-process from its small files, never a child and never cached (`GET /api/settings?group=studio` is this; *The Studio view*); `asking_rows(driver=None)`, Asking first's three studio rows (`ASKING_KEYS`: `studio.level`, `studio.asks`, `studio.limit`), read the same way, which `rows()` adds to the table; `annotate(rows)` puts each key's `changed` on them, as `rows()` does.
 - `rows(fresh=False) -> list[dict]`: every row, kept `ROWS_CACHE_S` 10 s (`fresh` reads again);
   `reads(fresh=False)`, the same cache's `{routes, models}` (`wb route --json`, `wb models --json`,
@@ -10486,7 +10496,7 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
 - `record(before, key, value, done, by)`: the change's row of `settings-changes.jsonl`, and
   chat/settings-rev.json's stamp of it; None, nothing written, for a `choice` or `number` set to
   the value it had (#1355), or a key in `NOT_RECORDED` (`run-`: a run's Stop or Summary changes no
-  setting; its Stop is a notice, and `key_for` names no run command). An `action` row (Optimize's Measure now)
+  setting; its Stop is a notice, and `key_for` names no run command; `mine-`; `outbox`, a Send or Drop). An `action` row (Optimize's Measure now)
   is logged with `from` null, as pressed, and Recent changes draws it `Optimize: started` (it was logged
   `Optimize: off → start` from a value that never was, the web app's review, 2026-11-26). A `number` row first set
   (the paid limit, the day cap) is from null too, but was off: Recent changes draws it `off → $2 a request`
@@ -10515,7 +10525,7 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   `changed`), and the stamp (*The Settings view (settings.ts)*, who changed what).
 
 **A row** is JSON-safe: `key`, `group`, `label`, `kind` (`choice`, `number`, `info`, `action`, `note`, `form`:
-Add a role's, its `fields` posted as one JSON string, #1625; or the Studio's `page`, `found`, `learned`, `choose`, *The studio rows* below), `card` (a role of the user's own's row: its card's
+Add a role's, its `fields` posted as one JSON string, #1625; or the Studio's `page`, `found`, `learned`, `choose`, *The studio rows* below; `asking`, `studio.asks`'), `card` (a role of the user's own's row: its card's
 title, the role's label), `more` (true: drawn under its card's More, a role's
 model for the side it isn't on, and thinking, #1553; the side it runs on has its model on the card, #1626), `hidden` (true: the page doesn't draw it while it can do nothing; `wb
 settings` lists it still), `fixed` (true: a choice the page draws as its `says` alone), `ask` (a row with a
@@ -10598,8 +10608,8 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   on API or any is spent (`_spent_today`: `API tasks stop for the day at $5 of spend: ≈$0.12 so far today.`, #1339;
   no `api-spend` row of its own since);
   `progress` → `wb progress on|off` (On names an `--after` threshold).
-  No *web* group: its one row,
-  the web app's reach, went with #1616 (the web app listens on localhost alone). No `record`, `live`,
+  The *web* group's first row,
+  the web app's reach, went with #1616 (the web app listens on localhost alone); its rows now are *web*'s, below. No `record`, `live`,
   `every` or `price` row: #1322 took Stats recording, Live view, Live refresh and the electricity
   price from the pane's Settings (recording is always on; `wb stats set` and `wb spend --price`
   keep the rest).
@@ -10607,7 +10617,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   its level a row in *shared*, the limit in How you work's card, and Posting to GitHub, Orchestrator coding and
   Keep tools up to date rows in *shared* beside it, the same facts twice): `coding` → `wb coding
   only|ask|decide`; `upstream`, Posting to GitHub → `wb upstream mode auto|daily|never`, and `outbox` while a post
-  waits; `tool-updates`, *Keep tools up to date*
+  waits (`settings._outbox_row`, an action: Send all → `wb upstream send`, Drop all → `wb upstream drop`); `tool-updates`, *Keep tools up to date*
   (`settings._updates_stops`, each `says` naming the driver: Automatically (default), Tell me first, Off) → `wb studio
   updates auto|ask|off`, studio.json's (*Keeping tools up to date*); `studio.level`, **Asking first** (#1720, the
   owner's three stops and words, 2026-12-04, `settings._ask_levels` from `studio.LEVEL_SAYS`: Never, "I never stop
@@ -10782,8 +10792,8 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   page?: <the refusal in the page's words, settings.page_line>, clash?, rows}` when wb refused (`clash`: How
   you work moved on since the Save's base, the page as it is now); a 200 carries
   `page` too when there is a note. `rows` are read again after the write (apply dropped the cache); a
-  studio-group key's are the studio rows alone (`settings.studio_only`: a `studio.` key but `studio.level`, whose
-  row is in Agents and roles, so its write answers with every row: Settings draws them whole).
+  studio-group key's are the studio rows alone (`settings.studio_only`: a `studio.` key but Asking first's,
+  `ASKING_KEYS`, whose rows are Settings' Asking first card, so their writes answer with every row: Settings draws them whole).
 - **The record.** A change that went through is `{ts, key, label, from (the row's value
   before), to (its value after), said, help?, by: "web"}` in `$WB_HOME/settings-changes.jsonl`
   (`chat.CHANGES`, `chat.changes_path`, `store.append_jsonl`), which the row's wb child logs
@@ -10806,7 +10816,7 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   viewer starts (`join`) and that kills the child `TOP_LINGER_S` 15 s after the last viewer leaves
   (`leave`; a tab switched back within it finds it running). A child that ends by itself (or can't
   start) is `down`, and tried again after `TOP_RETRY_S` 30 s, doubling to `TOP_RETRY_MAX_S` 10 min, the
-  backoff reset by a tick (the pane's `TOP_RETRY_MS`, `RETRY_MAX_MS`). Its viewers wait on its own
+  backoff reset by a tick (the Live view's own retries: `stats.ts`'s `TOP_RETRY_MS`, 5 s to 60 s). Its viewers wait on its own
   condition, woken by the child's lines, never on the `Hub`; `wb top` also ends once its parent goes.
 - **CSRF and origin.** A web page in the user's browser can never act on Workbench (the owner,
   #1724, 2026-12-03). The token rides an `Authorization: Bearer` header, the page's session a
@@ -10939,7 +10949,7 @@ alone, and a generic renderer: a new setting touches only Python.
   coding", `writing` "English writing" (`routes.LABELS`' words), its `role-<role>` row on top with no label of
   its own (a row whose label is its card's name is drawn without it) and its `more` rows under a closed
   `details.set-more` "More"; then `asking` "Asking first" (below), `shared` "Agents and roles", `gpu` "GPU", `api` "API", `setup` "What your agents get",
-  `workflows` "Deep workflows", `terminal` "Terminal", `experimental` "Experimental"; a group the table adds later follows, under
+  `workflows` "Deep workflows", `web` "Web app", `terminal` "Terminal", `experimental` "Experimental"; a group the table adds later follows, under
   its key, but a group another view draws (`ELSEWHERE`: `studio`, *The Studio view*) has no card. An `info` row with a
   `view` (`studio-pointer`) has an `Open <its label>` link to that view's hash. **Folded** (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications and
   Spend today 4,000 to 5,000 px down): `asking`, `gpu`, `api`, `setup`, `workflows`, `terminal`, `experimental` and
