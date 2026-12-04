@@ -913,7 +913,13 @@ cache kept where it came), the output at least what streamed (the characters und
 running provider figure in it is partial, so never that), shown `≈`. Erring high: every input token
 at the input price, cache reads too. The end's own last write failing is no cut (its usage was
 booked just before), and a request still in the provider's queue (keep-alives only, `queued`) never
-ran, so books nothing. **Cut by the runner's exit** (#1349, 2026-11-24): a handler writes to
+ran, so books nothing. **An answer with no usage at all** (#1778's second review, 2026-12-04): a
+Chat Completions stream sent without `stream_options.include_usage` gets no usage chunk from OpenAI or
+Azure, so an agent's own loop of them at the keyhole's port reached `[DONE]` with nothing booked (10
+sent on with the key past a $1 cap, today $0.00); now a whole answer whose body carried no usage
+(`Handler.flush_usage(last=True)`, `Handler.booked` unset) books the same estimate, marked `cut`
+(`Handler.out_so_far`: what streamed), never for `/messages/count_tokens` (`keyhole.COUNT_TOKENS_PATH`:
+free, and answered with no usage) nor for an answer with no event at all. **Cut by the runner's exit** (#1349, 2026-11-24): a handler writes to
 OpenCode only when the provider's next chunk comes, and DeepInfra sends none while it writes a tool
 call, so on `wb stop`, `wb discard` and `wb stop --all` the runner closed the keyhole and exited
 (the handlers are daemon threads) with that request never booked. Now each request is in flight
@@ -1055,7 +1061,10 @@ was $3.15 at $3/M); at bytes / 4 a 10 MiB image was 3.5M tokens, $10.49 at $3/M,
 `generationConfig.maxOutputTokens` or Converse's `inferenceConfig.maxTokens` (`meter.max_output`, #1192;
 the nested ones under either spelling, `keyhole.nested`, as Google's JSON API reads a field's snake_case name
 too: `generation_config.max_output_tokens` was priced at the layer's cap, #1778's review; the largest when a
-body names more than one), else `models.API_OUTPUT`, at the output price). Negative: refused the same way, and status
+body names more than one), else the model's own output limit, its entry's before the layer capped it
+(`extra.catalog_limit.output`, which the provider answers up to: at the layer's `models.API_OUTPUT` three
+uncapped requests at once each held 32K and each answered 128K, $3.84 on a $1 cap, #1778's second review),
+else `models.API_OUTPUT`, at the output price). Negative: refused the same way, and status
 `api_stop` `{guard: spend, worst, text}` stops the round on the next tick; its text leads with `STOP`
 at the cap, else `meter.NEAR` (`too near the day's API spend cap for its next request: ≈$4.80 of $5
 today, and its next request could cost up to $0.33`, #1150). **Requests in flight** (#1778): each
@@ -1069,7 +1078,8 @@ none of the others, and an agent's own parallel requests to the keyhole's port o
 them. A request whose room fits only once one in flight lands (`keyhole.IN_FLIGHT`) waits for that
 landing, never refused for it (OpenCode's own parallel requests near the cap would otherwise stop
 the round), then asks the whole room again. So one task never passes the cap by more than what its
-answers cost over their worst; parallel tasks, which don't see each other's requests in flight,
+answers cost over their worst (a body naming a cap above the model's own is priced at it, so above
+what it can cost); parallel tasks, which don't see each other's requests in flight,
 overshoot by at most what each has in flight. What the meter can't see is refused before the room
 (`keyhole.unmetered`, 400 `keyhole: <what> is refused: the day's API spend cap can't see what it
 spends`, logged once): a `background` request (the Responses API answers it `queued` with no usage

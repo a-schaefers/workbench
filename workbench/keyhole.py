@@ -108,6 +108,7 @@ def login(provider: str) -> str:
 # The paths OpenCode 2.3.2 posts a model request to, at the end of the path under the base (the
 # spike, #1009): OpenAI chat and responses, Anthropic's messages and its token count.
 MODEL_PATHS = ("/chat/completions", "/responses", "/messages", "/messages/count_tokens")
+COUNT_TOKENS_PATH = "/messages/count_tokens"  # free, and answered with no usage: no estimate
 # The path-model protocols' (#1192): Gemini's (protocols/gemini.ts: the model in the path, SSE
 # pinned by `?alt=sse`; OpenCode 2.3.2 posts no `:countTokens` nor `:generateContent`, so neither
 # is let through) and Bedrock Converse's (bedrock-converse.ts: `encodeURIComponent(modelId)`).
@@ -1142,7 +1143,7 @@ def _handler(kh: Keyhole):
         reserve = 0.0  # its worst case in dollars, held against the room while in flight (#1778)
         used, ended, sse, tokens = None, False, False, 0
         said = deltas = streamed = 0
-        started = queued = False
+        started = queued = booked = False  # booked: some usage of this answer went to kh.usage
 
         def log_message(self, *args):  # nothing about a request reaches runner.log
             pass
@@ -1157,7 +1158,7 @@ def _handler(kh: Keyhole):
                 self.reserve = reserve
                 self.used, self.ended, self.sse, self.tokens = {}, False, False, tokens
                 self.said = self.deltas = self.streamed = 0
-                self.started = self.queued = False
+                self.started = self.queued = self.booked = False
                 self.flight = True
                 kh._flying.add(self)
             return True
@@ -1213,14 +1214,18 @@ def _handler(kh: Keyhole):
                 if self.settled:
                     return
                 if self.flight and not self.ended and not (self.queued and not self.started):
-                    out = (max(self.deltas, -(-self.said // 4)) if self.sse
-                           else -(-self.streamed // 4))
-                    self.used = _cut_usage(self.used, self.tokens, out)
+                    self.used = _cut_usage(self.used, self.tokens, self.out_so_far())
                     self.ended = True  # its cut booked: never a second
                 self.settled = closing
                 used, self.used = self.used, {}
                 if used:
+                    self.booked = True
                     kh.usage(used)
+
+        def out_so_far(self) -> int:
+            """This answer's output as streamed so far, in tokens at least: its deltas'
+            characters / 4, at least one a delta (SSE); a body that isn't SSE, its bytes / 4."""
+            return max(self.deltas, -(-self.said // 4)) if self.sse else -(-self.streamed // 4)
 
         def handle(self):
             try:
@@ -1659,7 +1664,7 @@ def _handler(kh: Keyhole):
                 # usage that came after the end's marker, or with none (a non-SSE body): booked
                 # before the last byte (#1019); with a marker it went at the marker (data_line)
                 self.ended = True  # a last write that fails is no cut: the whole answer came
-                self.flush_usage()
+                self.flush_usage(last=True)
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
             except (OSError, http.client.HTTPException):
@@ -1690,10 +1695,24 @@ def _handler(kh: Keyhole):
                 buf = buf[total:]
             return buf
 
-        def flush_usage(self):
+        def flush_usage(self, last: bool = False):
+            """This answer's usage so far to kh.usage. ``last``: its whole body has come; one
+            that carried no usage at all is booked as _cut_usage's estimate (its input as the
+            room counts it, what streamed), as a cut is. A Chat Completions stream sent without
+            `stream_options.include_usage` gets no usage chunk from OpenAI or Azure, so an
+            agent's own loop of them at the keyhole's port reached [DONE] with nothing booked:
+            10 sent on with the key past a $1 cap, today $0.00 (#1778's second review,
+            2026-12-04). Never for count_tokens, which is free and answers with no usage, nor
+            for an answer with no event at all (a queue's keep-alives alone ran nothing)."""
             with kh._booking:  # never alongside book_cut, nor after kh.close() booked it (#1349)
                 used, self.used = self.used, {}
-                if used and not self.settled:
+                if self.settled:
+                    return
+                if not used and last and not self.booked and self.started \
+                        and self.route("POST") != COUNT_TOKENS_PATH:
+                    used = _cut_usage({}, self.tokens, self.out_so_far())
+                if used:
+                    self.booked = True
                     kh.usage(used)
 
         def data_line(self, ln: bytes) -> bytes:

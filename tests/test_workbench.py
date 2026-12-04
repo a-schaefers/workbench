@@ -49486,6 +49486,72 @@ class ApiSpendKeyhole(_KeyholeTest):
         self.assertEqual(codes, {1: 200, 2: 200})
         self.assertEqual(len(self.up.seen), 2)
 
+    def test_a_whole_chat_stream_that_carried_no_usage_is_booked_from_what_streamed_and_the_cap_holds(self):
+        # #1778's second review (2026-12-04): a Chat Completions stream sent without
+        # stream_options.include_usage gets no usage chunk from OpenAI or Azure, so it reached
+        # [DONE] with nothing booked; an agent looping one at the keyhole's port sent 10 on with
+        # the key past a $1 cap ($0.60 worst each), and today() said $0.00
+        from workbench import meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 1, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 0, "output": 10}]}
+        mt = meter.Meter(self.task, m)
+        mt.begin(1)
+        usage = []
+        kh = self.keyhole(m, room=mt.room, worst=mt.worst,
+                          on_usage=lambda u: (mt.on_usage(u), usage.append(u)))
+        delta = {"model": m.name, "choices": [{"index": 0, "delta": {"content": "x" * 10_000}}]}
+        self.up.mode, self.up.status, self.up.ctype = "raw", 200, "text/event-stream"
+        self.up.pieces = [f"data: {json.dumps(delta)}\n\n".encode()] * 10 + [b"data: [DONE]\n\n"]
+        body = {"model": m.name, "stream": True, "max_tokens": 60000}
+        codes = [self.post(kh, body=body)[0] for _ in range(10)]
+        self.assertEqual(codes, [200, 200] + [400] * 8)         # $0.25 each streamed, then no room
+        self.assertEqual(len(self.up.seen), 2)
+        self.assertEqual([(u["completion_tokens"], u["cut"]) for u in usage], [(25_000, True)] * 2)
+        self.assertAlmostEqual(meter.today()["usd"], 0.5)
+        # count_tokens is free and answers with no usage: nothing booked for it
+        ant = self.keyhole(self.model("anthropic", "claude-haiku-5-5", "/v1", "anthropic"),
+                           on_usage=usage.append)
+        self.up.ctype, self.up.pieces = "application/json", [b'{"input_tokens": 12}']
+        self.assertEqual(self.post(ant, "/messages/count_tokens", {"model": ant.model.name})[0], 200)
+        self.assertEqual(len(usage), 2)
+
+    def test_parallel_requests_naming_no_output_cap_each_hold_the_models_own_output_limit(self):
+        # #1778's second review (2026-12-04): a body with no max_tokens was priced at the layer's
+        # 32K (models.API_OUTPUT), and the provider answers it up to the model's own limit: three
+        # at once each held $0.33 of a $1 cap, went out together and could spend 3 x 64K. Priced
+        # at the entry's own limit ($0.64), the second and third wait on the first, then find no room
+        from workbench import meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 1, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 0, "output": 10}], "limit": {"context": 200_000, "output": 32768}}
+        m.extra = {"catalog_limit": {"context": 200_000, "output": 64_000}}
+        self.assertEqual(meter.max_output({"messages": []}, m), 64_000)
+        self.assertEqual(meter.max_output({"max_tokens": 100}, m), 100)  # a cap named is the cap
+        self.assertEqual(meter.max_output({"messages": []}, self.model()), self.models.API_OUTPUT)
+        mt = meter.Meter(self.task, m)
+        mt.begin(1)
+        kh = self.keyhole(m, **mt.hooks())
+        self.up.mode, self.up.status, self.up.ctype, self.up.head = "raw", 200, "text/event-stream", 1
+        self.up.pieces = [b'data: {"model": "m", "usage": {"prompt_tokens": 1, "completion_tokens": 64000}}\n\n',
+                          b"data: [DONE]\n\n"]
+        codes = {}
+
+        def send(i):
+            codes[i] = self.post(kh, body={"model": m.name, "stream": True})[0]
+        threads = [threading.Thread(target=send, args=(i,)) for i in range(3)]
+        for t in threads:
+            t.start()
+            time.sleep(0.2)
+        time.sleep(0.3)
+        meanwhile = len(self.up.seen)
+        for t in threads:
+            t.join(15)
+        self.assertEqual(meanwhile, 1)                          # never sent while the first flew
+        self.assertEqual(sorted(codes.values()), [200, 400, 400])
+        self.assertEqual(len(self.up.seen), 1)
+        self.assertAlmostEqual(meter.today()["usd"], 0.64)
+
     def test_a_cut_request_carrying_an_image_books_its_input_as_the_room_counts_it_not_its_base64(self):
         # #1474 (the #1373 audit, 2026-11-26): a cut's input was the body's bytes / 4, so one 3 MiB
         # image's base64 booked 1M input tokens, $3.15 at $3/M, on the day cap at every wb stop,
@@ -49609,8 +49675,8 @@ class ApiSpendKeyhole(_KeyholeTest):
         handler = kh._server.RequestHandlerClass
         real = handler.flush_usage
 
-        def flush_then_hang_up(h):
-            real(h)
+        def flush_then_hang_up(h, **kw):
+            real(h, **kw)
             if usage and not h.connection._closed:
                 h.connection.shutdown(socket.SHUT_WR)           # the last write now fails
         with mock.patch.object(handler, "flush_usage", flush_then_hang_up):

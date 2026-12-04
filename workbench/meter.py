@@ -309,18 +309,23 @@ def usage_tokens(u: dict) -> dict:
             "out": outp - think, "reasoning": think}
 
 
-def max_output(body) -> int | float:
+def max_output(body, m=None) -> int | float:
     """A request's output cap, wherever its API puts it: top-level `max_tokens` and the like,
     Gemini's `generationConfig.maxOutputTokens` (or its snake_case spelling, which Google reads
     too: `keyhole.nested`, #1778's review), Converse's `inferenceConfig.maxTokens` (#1192); the
-    largest when a body names more than one; models.API_OUTPUT (the layer's cap) when it names
-    none."""
-    if not isinstance(body, dict):
-        return models.API_OUTPUT
-    caps = [v for v in [body.get(k) for k in ("max_tokens", "max_completion_tokens", "max_output_tokens")]
-            + keyhole.nested(body, "generationConfig", "maxOutputTokens")
-            + keyhole.nested(body, "inferenceConfig", "maxTokens") if _num(v)]
-    return max(caps) if caps else models.API_OUTPUT
+    largest when a body names more than one. A body naming none is answered up to the model's
+    own output limit, not the layer's cap: model ``m``'s entry before the layer capped it
+    (`extra.catalog_limit.output`), else models.API_OUTPUT. At the layer's 32K, parallel
+    uncapped requests each held 32K against the room and each answered up to 128K: a $1 cap
+    with three at once spent $3.84 (#1778's second review, 2026-12-04)."""
+    caps = [] if not isinstance(body, dict) else [
+        v for v in [body.get(k) for k in ("max_tokens", "max_completion_tokens", "max_output_tokens")]
+        + keyhole.nested(body, "generationConfig", "maxOutputTokens")
+        + keyhole.nested(body, "inferenceConfig", "maxTokens") if _num(v)]
+    if caps:
+        return max(caps)
+    own = (getattr(m, "extra", None) or {}).get("catalog_limit")
+    return (_n(own.get("output")) if isinstance(own, dict) else 0) or models.API_OUTPUT
 
 
 def _total(tok: dict) -> int:
@@ -790,7 +795,7 @@ class Meter:
     def _dearest(self, body, size: int) -> float:
         """A request at its worst: its input (body_tokens) and max output at the dearest tier."""
         top = self.prices[-1]
-        out = max_output(body)
+        out = max_output(body, self.m)
         return (body_tokens(body, size) * top["input"] + out * max(top["output"], top["reasoning"])) / 1e6
 
     def worst(self, body, size: int) -> float:
