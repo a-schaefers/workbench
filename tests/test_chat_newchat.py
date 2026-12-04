@@ -83,7 +83,7 @@ class NewChat(Served):
                                                           "text": "Add  --json\nto the CLI", "cid": "c-1"})
         self.assertEqual(code, 200, got)
         tid, sid = got["thread"], got["thread"].partition(":")[2]
-        self.assertEqual((got["routed"], got["resume"]), ("headless", f"cd {self.app} && claude --resume {sid}"))
+        self.assertEqual((got["routed"], got["resume"]), ("headless", f"cd {self.app} && wb attach"))  # wb runs it: attach, never a second writer (#1748)
         t = chat.thread_record(tid)
         self.assertEqual((t["headless"], t["by"], t["title"], t["repo"], t.get("pid")),
                          (True, "user", "Add --json to the CLI", self.app, None))

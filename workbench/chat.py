@@ -3551,11 +3551,6 @@ SAY = {"running": "Working on it in {where}{tasks}. At your computer: {attach}",
 SAY_NEW = "New project {where}. "
 
 
-def _tilde(path: str) -> str:
-    home = str(Path.home())
-    return "~" + path[len(home):] if path == home or path.startswith(home.rstrip("/") + "/") else path
-
-
 def thread_state(t: dict) -> dict:
     """Thread ``t``'s state for the agent that sent to it (#1748): `{thread, state, host: wb|terminal,
     live, tmux?, created?, attach, say, since, tasks: [{name, phase}], spend_usd}`. `say`: one

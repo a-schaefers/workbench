@@ -9021,7 +9021,7 @@ def cmd_init(a):
     first headless turn writes it)."""
     sign = not a.no_sign
     text = None
-    if a.claude_md is not None:
+    if getattr(a, "claude_md", None) is not None:  # wb try's own call names none
         text = _claude_md_text(a.claude_md)
         sign = sign and not _headless_caller()  # a headless turn: no key to unlock, as the project's first commit (#1226)
     try:
@@ -9800,7 +9800,7 @@ def chat_attach(tid: str | None, wait: float | None) -> None:
         print(TMUX_DETACH)
         print(shlex.join(headless.tmux_attach_argv(name)))
         return
-    if not _take_over(t, headless.ATTACH_WAIT if wait is None else wait, "wb chat thread attach",
+    if not _attach_take_over(t, headless.ATTACH_WAIT if wait is None else wait, "wb chat thread attach",
                       "run this again once it ends"):
         _other_host_note(t)
     print(cmd)
@@ -9813,7 +9813,7 @@ def _wb_side(t: dict) -> bool:
         or (bool(t.get("dispatch")) and t.get("state") == "standby" and not t.get("pid"))
 
 
-def _take_over(t: dict, wait: float | None, who: str, then: str, stop: bool = False, follow: bool = False) -> bool:
+def _attach_take_over(t: dict, wait: float | None, who: str, then: str, stop: bool = False, follow: bool = False) -> bool:
     """Stand wb's turns in thread ``t`` by for a terminal (#1711, #1748): none starts after this,
     what waits goes to the terminal, and the running one is stopped (``stop``) or waited for up to
     ``wait`` seconds (None: until it ends), its steps shown (``follow``). Still running: dies,
@@ -9914,7 +9914,7 @@ def cmd_attach(a):
     elif a.live:
         die(f"wb attach --live: {t['thread']} doesn't run in tmux (wb chat live on runs Claude's there)")
     wait = a.wait if a.wait is not None else (None if here else headless.ATTACH_WAIT)
-    taken = _take_over(t, wait, "wb attach", "wb attach --stop ends it now, or run this again once it ends",
+    taken = _attach_take_over(t, wait, "wb attach", "wb attach --stop ends it now, or run this again once it ends",
                        stop=a.stop, follow=True)
     if not taken:
         _other_host_note(t)

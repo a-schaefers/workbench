@@ -9358,7 +9358,7 @@ steps in at the computer with one command, tmux or not.
   agent, else the one there is; two or more at the first step that finds any, or none, exit 2 with a
   numbered list on stderr). It prints `headless.status_line` (`app · from hermes · working 14 min
   (now: Bash wb wait t-ab12) · 2 tasks: t-ab12 coding, t-cd34 testing`), then takes wb's side over
-  (`cli._take_over`, which `wb chat thread attach` shares): a stand-by (`headless.stop(tid, 0)`), and
+  (`cli._attach_take_over`, which `wb chat thread attach` shares): a stand-by (`headless.stop(tid, 0)`), and
   a running turn followed to its end (`headless.follow`, its steps shown; `--wait S`, default none on
   a terminal, else `ATTACH_WAIT`; Ctrl-C leaves it running: `wb attach --stop ends it now`, exit 1),
   or ended now with `--stop` (`headless.kill`: SIGTERM to turn.json's `pgid` and `child`, SIGKILL past
