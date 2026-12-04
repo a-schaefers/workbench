@@ -53255,6 +53255,42 @@ class ApiStats(Base):
         self.assertNotIn("fallback_paid", free)
         self.assertEqual((savings.paid(free), savings.api_totals([free])["tasks"]), ("", 0))
 
+    def test_a_task_moved_to_a_plan_fallback_keeps_what_its_paid_rounds_spent(self):
+        # #1811 (2026-12-04): a paid API role's fallback on a plan provider (OpenCode Go here).
+        # runner._fallback_move left task.json on the plan model and its meter's status api
+        # {usd: None, plan}, so the close read `source: plan` before any figure: wb accept said
+        # plan usage, and wb spend and Stats counted $0 where the ledger had booked $0.42
+        from workbench import meter, results, savings, spend, stats
+        now = store.now()
+        moved = {"model": "opencode-go/kimi-k2", "provider": "opencode-go", "fallback": True,
+                 "fallback_from": "deepinfra/deepseek-v4"}
+        plan = {"api": {"usd": None, "plan": "opencode-go"}}
+        t = self.api_task("t-planfb", plan, **moved)
+        self.booked(0.30, now - 60, task="t-planfb", provider="deepinfra")
+        self.booked(0.12, now - 30, task="t-planfb", provider="deepinfra")
+        store.append_jsonl(meter.ledger_path(), {                  # the plan model's round: no dollars
+            "ts": now - 10, "day": meter.day(now - 10), "kind": "step", "task": "t-planfb", "round": 2,
+            "provider": "opencode-go", "model": moved["model"], "usd": None, "source": "opencode"})
+        bare = self.api_task("t-planfree", plan, **moved)           # moved before it paid anything
+        with mock.patch.object(spend, "usage_by_step", return_value=(self.USAGE, [])):
+            row, free = results.record(t, "accepted"), results.record(bare, "accepted")
+        self.assertEqual((row["kind"], row["provider"], row["api"]["source"]), ("api", "opencode-go", "plan"))
+        self.assertEqual(row["fallback_paid"], {"cost": 0.42, "prices": "catalog", "provider": "deepinfra"})
+        self.assertEqual(savings.paid(row), "paid ≈$0.42 (before the fallback), then plan usage (opencode-go)")
+        a = savings.api_totals([row])
+        self.assertEqual((a["tasks"], a["cost"], a["plan"]), (1, 0.42, 0))     # a paid task, once
+        self.assertEqual(a["by_provider"]["deepinfra"]["cost"], 0.42)
+        self.assertEqual(a["by_provider"]["opencode-go"].get("plan"), 1)
+        self.assertEqual(a["claude"], spend.weighted(self.USAGE))              # the API side's, once
+        self.assertTrue(savings.api_summary(a).startswith("api: 1 task(s) · ≈$0.42"), savings.api_summary(a))
+        self.assertEqual(stats._api_period(a)["cost"], 0.42)                   # Stats' period cell
+        self.assertNotIn("fallback_paid", free)                                # plan usage only
+        self.assertEqual(savings.paid(free), "plan usage (opencode-go)")
+        self.assertEqual((savings.api_totals([free])["plan"], savings.api_totals([free])["cost"]), (1, 0.0))
+        # a paid fallback's meter sums the task's every ledger row: its cost has them, nothing added
+        paid_fb = self.api_row(cost=0.5, provider="deepseek", fallback=True, fallback_paid={"cost": 0.42})
+        self.assertEqual(savings.api_totals([paid_fb])["cost"], 0.5)
+
     def test_a_task_with_two_sessions_records_the_sum_of_both_sessions_cost(self):
         from workbench import results
         os.environ["FAKE_COST"] = "0.21"

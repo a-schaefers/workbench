@@ -207,17 +207,25 @@ def _with_route(task: store.Task, row: dict) -> dict:
         row.pop("gpu_wh", None)
         row.pop("remote_gpu", None)
         row["api"] = api_usage(task)
+        # a paid API model's rounds before a plan fallback (an OpenCode Go or Ollama cloud model,
+        # #1196): the close reads the plan model's `source: plan`, $0, and wb accept, wb spend and
+        # Stats left out the dollars the ledger and the day cap had counted (#1811, 2026-12-04).
+        # A paid fallback's meter sums every ledger row of the task: its `cost` has them already
+        if spec.get("fallback") and (row["api"] or {}).get("source") == "plan" \
+                and (paid := fallback_paid(task)) is not None:
+            row["fallback_paid"] = paid
     elif spec.get("fallback") and (paid := fallback_paid(task)) is not None:
         row["fallback_paid"] = paid
     return row
 
 
 def fallback_paid(task: store.Task) -> dict | None:
-    """What a task moved to its role's GPU fallback (#1196) paid on its API model first, for its
-    row's `fallback_paid`: {cost, prices, provider}, from the day ledger (keyed by task; nothing
-    updates the status meter past the move), or None when it booked no dollars. The row is the GPU
-    model's (`kind` gpu, no `api`), so wb accept said no "paid" and wb spend and Stats left the
-    money out (#1523, 2026-11-26)."""
+    """What a task moved to its role's GPU or plan fallback (#1196) paid on its API model first,
+    for its row's `fallback_paid`: {cost, prices, provider}, from the day ledger (keyed by task;
+    nothing updates the status meter past the move, and a plan's rows book no dollars), or None when
+    it booked none. The row is the fallback's: a GPU one (`kind` gpu, no `api`, #1523, 2026-11-26)
+    or a plan's (`api.source` plan, #1811), so wb accept said no "paid" and wb spend and Stats left
+    the money out."""
     rows = [r for r in meter._task_rows(task.name) if r["usd"]]
     if not (cost := round(sum(r["usd"] for r in rows), 6)):
         return None
