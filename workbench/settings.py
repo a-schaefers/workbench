@@ -44,6 +44,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -754,14 +755,17 @@ def _media_rows(m: dict | None) -> list[dict]:
         engines = (k or {}).get("engines") or []
         if len(engines) < 2:
             continue
-        stops = [(e["name"], f"{e['name']}{'' if e.get('gpu') else ' · off this GPU'}",
-                  f"{e['name']} makes {_MEDIA_WORDS[kind]} unless a request names another engine.") for e in engines]
+        # by its label and marks as a role's Engine row has it (_engines): "vidlab-grok · off this GPU"
+        # here was "Grok Imagine (VidLab) · online" there, one engine with two names (the UX review,
+        # 2026-12-04); "off this GPU" only for a local engine on another GPU
+        stops = [(e["name"], f"{_engine_name(e)}{_engine_mark(e) or ('' if e.get('gpu') else ' · off this GPU')}",
+                  f"{_engine_name(e)} makes {_MEDIA_WORDS[kind]} unless a request names another engine.") for e in engines]
         out.append(_choice(f"media-{kind}", "media", label, stops, k.get("default") or engines[0]["name"]))
     return out
 
 
 def media_defaults(media: dict | None = None) -> list[dict]:
-    """Each media kind's default engine as Settings › GPU's row has it (#1751: Studio's What <who>
+    """Each media kind's default engine as Settings › Studio and media's row has it (#1751: Studio's What <who>
     can use marks it, read-only, linking to that row): [{kind, label, name, key}], a kind only while
     its row is drawn (_media_rows: two engines or more; one alone is no choice). ``media`` is `wb
     models --json`'s; None reads the engine files here (cli._media_json: small files, in-process)."""
@@ -893,6 +897,16 @@ DOES = [("write", "Writes", "A subagent: it writes code or prose on its GPU or A
 _GEN_KINDS = {"image": ("image",), "audio": ("speech", "sfx", "music"), "video": ("video",)}
 
 
+def _engine_name(e: dict) -> str:
+    """An engine as the page names it: its `label`, else its name."""
+    return e.get("label") or e["name"]
+
+
+def _engine_mark(e: dict) -> str:
+    """An online engine's mark after its name (media.listed's `online` and `paid`), else ""."""
+    return " · paid, online" if e.get("paid") else " · online" if e.get("online") else ""
+
+
 def _engines(m: dict | None) -> dict[str, list[tuple[str, str]]]:
     """Each generator kind's engines as a role's engine picker lists them: {kind: [(engine, label)]},
     an online one marked (`· paid, online`, or `· online`: media.listed), an audio one by what it
@@ -904,9 +918,8 @@ def _engines(m: dict | None) -> dict[str, list[tuple[str, str]]]:
             for e in (media.get(sub) or {}).get("engines") or []:
                 if not isinstance(e, dict) or not isinstance(e.get("name"), str):
                     continue
-                mark = " · paid, online" if e.get("paid") else " · online" if e.get("online") else ""
                 what = f" ({_MEDIA_WORDS[sub]})" if kind == "audio" else ""
-                out.setdefault(kind, []).append((e["name"], f"{e.get('label') or e['name']}{what}{mark}"))
+                out.setdefault(kind, []).append((e["name"], f"{_engine_name(e)}{what}{_engine_mark(e)}"))
     return out
 
 
@@ -931,7 +944,8 @@ def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
     kinds = {routes.GENERATOR_NONE: None}
     for kind, have in engines.items():
         for engine, shown in have:
-            stops.append((f"{kind}:{engine}", shown, f"Makes {routes.MAKES[kind]} with {shown.split(' (')[0].split(' · ')[0]}."))
+            # the whole name: split at " (" cut "Grok Imagine (VidLab)" to "Grok Imagine" (the UX review, 2026-12-04)
+            stops.append((f"{kind}:{engine}", shown, f"Makes {routes.MAKES[kind]} with {shown}."))
             kinds[f"{kind}:{engine}"] = kind
     now = row.get("generator") or routes.GENERATOR_NONE
     if len(stops) == 1 and now == routes.GENERATOR_NONE:
@@ -947,6 +961,9 @@ def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
         c["hidden"] = True  # writes: What it does stands for it (wb settings still lists it)
     else:
         c["only"] = now.partition(":")[0]
+        # What it does, right above, says "Makes images with <engine>." already: the same sentence
+        # twice, the second shorter (the UX review, 2026-12-04); a pick's own sentence still shows
+        c["says"] = ""
     return c
 
 
@@ -1099,14 +1116,21 @@ def _role_rows(name: str, label: str, row: dict, ctx: dict) -> list[dict]:
     if not flow and (learned := _learned_row(name, label, row)):  # #1733: on its card, never only in the terminal
         out.append(learned)
     both = {"api": "when the GPU is busy", "gpu": "preferred"} if runs == "both" else {}
+    # Runs on is the role's own choice, but Every role on (the Agents switch) holds every role on one
+    # side: the picker for the side it really runs on is drawn whatever its own choice (the
+    # correctness review, 2026-12-04: GPU only hid a role-on-API's GPU model, API only an on-GPU
+    # role's API model, thinking and self-review, all reachable under More before)
+    use = r.get("use")
+    gpu_on = ["gpu", "both", *(["api"] if use == "gpu" else [])]
+    api_on = ["api", "both", *(["gpu"] if use == "api" else [])]
     if m is not None and m.get("gpu"):
         gpu = row.get("gpu") or routes.AUTO
         out.append(_choice(f"gpu-{name}", name, label_of(f"gpu-{name}"), _gpu_stops(label, m["gpu"], gpu), gpu,
-                           on=["gpu", "both"], **({"aside": both["gpu"]} if both else {}), **off))
+                           on=gpu_on, **({"aside": both["gpu"]} if both else {}), **off))
     if ctx["api_rows"]:
         others = [x.get("api") for n, _, x in ctx["roles"] if n != name and x.get("api")]
         a = _choice(f"api-{name}", name, label_of(f"api-{name}"), _api_stops(label, m, api or "", others), api or None,
-                    other=True, on=["api", "both"], **({"aside": both["api"]} if both else {}), **off)
+                    other=True, on=api_on, **({"aside": both["api"]} if both else {}), **off)
         # the model's name is the picker's and its provider Runs on's sentence: said once (the unslop pass)
         a["says"] = "" if api else "No API model yet."
         out.append(a)
@@ -1119,10 +1143,10 @@ def _role_rows(name: str, label: str, row: dict, ctx: dict) -> list[dict]:
     if ctx["api_rows"] and api:
         out.append(_choice(f"think-{name}", name, label_of(f"think-{name}"),
                            _think_stops({"api": None, "thinking": "off", **row}), row.get("thinking") or "off",
-                           more=True, on=["api", "both"], **off))
+                           more=True, on=api_on, **off))
         out.append(_choice(f"review-{name}", name, label_of(f"review-{name}"), _named(REVIEW, who),
-                           row.get("thinking_review") or "off", more=True, on=["api", "both"], **off))
-        out.append(_fallback_row(name, label, row, m, **off))
+                           row.get("thinking_review") or "off", more=True, on=api_on, **off))
+        out.append(_fallback_row(name, label, row, m, **off, **({"on": ["api", "gpu", "both"]} if use == "api" else {})))
     if row.get("custom"):
         out.append(_remove_row(name, label))
     return out
@@ -1143,7 +1167,7 @@ def _fallback_row(name: str, label: str, row: dict, m: dict | None, **extra) -> 
             for v, lab, _, g in _api_stops(label, m, now if now not in (routes.FALLBACK_OFF, routes.FALLBACK_GPU) else "", [])
             if v != row.get("api")]
     return _choice(f"fallback-{name}", name, label_of(f"fallback-{name}"), [*FALLBACK_STOPS, *apis], now,
-                   other=True, more=True, on=["api"], caption="Fallback", **extra)
+                   other=True, more=True, caption="Fallback", **{"on": ["api"], **extra})
 
 
 def run_text(r: dict) -> str:
@@ -1427,7 +1451,7 @@ def setup_rows() -> list[dict]:
 # --set-file <tmp> --base <version>`, refused over a newer page, HTTP 409 with the page as it is
 # now), the paid limit (a `number` in dollars a request, through `wb studio limit`), what the driver
 # can use (`found`: found.json as `wb studio` wrote it from the driver's own shell, never probed
-# here, with `defaults`, each media kind's engine Settings › GPU has as the default, #1751), its
+# here, with `defaults`, each media kind's engine Settings › Studio and media has as the default, #1751), its
 # notes (`learned`: the driver's tool facts, each one's Drop the `studio.drop` action's choice, the
 # click the yes, `wb studio learn --drop <id>`; and `user_notes`, wb notes, Asking's answers to
 # offers and every declined one, each Drop the `studio.user-drop` action's, `wb notes drop <id>`,
@@ -1965,6 +1989,8 @@ def apply(key: str, value, by: str = "web", via: str | None = None, said: str | 
     if by not in BY:
         raise ValueError(f"by is one of {', '.join(BY)}")
     calls = [with_said(a, said) for a in _argvs(_row(key), value)]
+    if by == "claude" and store.under_model():
+        _one_call(key, calls)
     argv, lines = calls[0], []
     with _WRITE:
         try:
@@ -1978,13 +2004,21 @@ def apply(key: str, value, by: str = "web", via: str | None = None, said: str | 
             if (tmp := _page_file(argv)) is not None:
                 tmp.unlink(missing_ok=True)
     ok = code == 0
-    # several calls' lines in one (Add a role's add and its side); a refusal after the add says both
-    result = {"ok": ok, "said": " ".join(lines) if ok else lines[-1] if len(lines) == 1 else f"{lines[0]} But: {lines[-1]}"}
+    # several calls' lines in one (Add a role's add and its side); a refusal after the add says both.
+    # The add went through, so the change did: ok, and the page told the side wasn't set. Said as
+    # "Add a role wasn't changed", the page kept the form, whose name was then taken, and one more
+    # click added "<name>-2" (the correctness review, 2026-12-04)
+    half = not ok and len(lines) > 1
+    result = {"ok": ok or half, "said": " ".join(lines) if ok else lines[-1] if len(lines) == 1 else f"{lines[0]} But: {lines[-1]}"}
     if key == STUDIO_PAGE and code == CLASH:  # changed since the Save's base: the page as it is now
         from . import studio
         text, version = studio.page()
         result["clash"] = {"text": text, "version": version, "edited": _newest_change(STUDIO_PAGE)}
-    if line := page_line(key, result["said"], ok):
+    if half:
+        why = _page_words(lines[-1])
+        added = calls[0][calls[0].index("--label") + 1]
+        result["page"] = f"{added} was added, but its Runs on and model weren't set{f': {why}' if why else ''}. Set it on its card."
+    elif line := page_line(key, result["said"], ok):
         result["page"] = line
     if ok and argv[0] in ("card", "flow") and argv[1] == "diff":  # Customize's Diff, drawn under the row
         text = out.strip()
@@ -2019,11 +2053,38 @@ def page_line(key: str, said: str, ok: bool = False) -> str:
         return (f"This applies once {LABELS['agents']} (Models and spending, under More) is back to As each role "
                 "says." if "once Agents is Both" in said else "")
     if head == "role" and rest in routes.LABELS and "has no API model" in said:
-        return f"Pick {routes.LABELS[rest]}'s API model first: tap API, or under More."
+        return f"Pick {routes.LABELS[rest]}'s API model first: tap API or Both and pick it in the list."
+    text = _page_words(said)
+    return f"{label_of(key)} wasn't changed: {text}." if text else f"{label_of(key)} wasn't changed."
+
+
+def _page_words(said: str) -> str:
+    """wb's line in the page's words: no `wb:`, cut at the first command, the roles by their labels."""
     text = said.strip().removeprefix("wb: ").strip()
     text = _COMMAND.split(text, 1)[0].strip(" :;,.")
-    text = _ROLE_WORD.sub(lambda r: routes.LABELS[r.group(1)], text)
-    return f"{label_of(key)} wasn't changed: {text}." if text else f"{label_of(key)} wasn't changed."
+    return _ROLE_WORD.sub(lambda r: routes.LABELS[r.group(1)], text)
+
+
+def needs_said(key: str, value) -> bool:
+    """Whether a model's `wb settings set key value` needs the user's words (--said, #1733): busy,
+    an Undo, and a role's Runs on: Both (its own busy rule to api: the correctness review,
+    2026-12-04). KeyError and ValueError for a key or value the row doesn't take, that refusal first."""
+    if key == "busy" or key.startswith("undo-"):
+        _argv(_row(key), value)
+        return True
+    # a role's Runs on alone (How you work's Save writes a file for its call: never made here; Add
+    # a role with a side is refused by _one_call, naming its two commands)
+    return key.startswith("role-") and "--busy" in (x := _argv(_row(key), value)) and x[x.index("--busy") + 1] == "api"
+
+
+def _one_call(key: str, calls: list[list[str]]) -> None:
+    """A model's `wb settings set` makes one wb call: Add a role with a side set makes two, and the
+    dialog (dry_run) is asked of the first alone, the add, which takes none, so the side's call was
+    refused by the gate and the role left half set up (the correctness review, 2026-12-04).
+    ValueError naming the two commands to run instead, each with its own dialog."""
+    if key == "add-role" and len(calls) > 1:
+        raise ValueError("a role added with its side set is two changes: run "
+                         f"{shlex.join(['wb', *calls[0]])}, then {shlex.join(['wb', *calls[1]])}")
 
 
 def dry_run(key: str, value, said: str | None = None) -> tuple[int, str, str]:
@@ -2032,6 +2093,7 @@ def dry_run(key: str, value, said: str | None = None) -> tuple[int, str, str]:
     gate (`{"change": "", "gate": false}`). The mod shows its `change` and, on the user's Allow,
     writes its `approval` to route-ok.json, which the real call then takes (#1287). KeyError and
     ValueError as apply's."""
+    _one_call(key, _argvs(_row(key), value))
     argv = with_said(_argv(_row(key), value), said)
     if argv[0] != "route":
         if (tmp := _page_file(argv)) is not None:

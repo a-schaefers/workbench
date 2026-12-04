@@ -4665,8 +4665,7 @@ def cmd_settings(a):
     if refused := user_decides("a setting changes", f"wb settings set {a.key} {a.value}"):
         die(refused, 3)
     try:
-        if store.under_model() and said is None and (a.key == "busy" or a.key.startswith("undo-")):
-            settings._argv(settings._row(a.key), a.value)  # a key or value it doesn't take: that refusal first
+        if store.under_model() and said is None and settings.needs_said(a.key, a.value):
             die(f"{a.key} changes only on the user's words: wb settings set {a.key} {a.value} --said "
                 "\"<their words>\"", 2)
         if a.dry_run:  # the mod's dialog: what the change's wb route --dry-run --json says
@@ -5286,6 +5285,13 @@ def cmd_route(a):
         use = target  # the Agents switch: no role's own via changes (#1016)
     elif what in roles:
         role = what
+        # a role's own busy rule to api is wb route busy api for one role: the same spend, so a
+        # driver sets it only on the user's words too (#1733; the correctness review, 2026-12-04:
+        # role by role, every role could be put on Both with no words of theirs)
+        if a.role_busy == "api" and store.under_model() and not (a.said or "").strip() \
+                and getattr(a, "learned", None) is None:  # a learned one: NOT_LEARNED's refusal, exit 3
+            die(f"the busy-GPU fallback changes only on the user's words: wb route {role} "
+                f"{'gpu ' if target == 'gpu' else ''}--busy api --said \"<their words>\"", 2)
         if target in ("gpu", "api"):
             via = target
         elif target is not None:

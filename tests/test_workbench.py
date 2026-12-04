@@ -56066,15 +56066,21 @@ class SettingsRoles(Base):
         self.assertEqual(self.wb("route", "busy", "--busy", "api")[0], 2)      # one role's, not the default's
         self.set_role("trivial", "--api", "deepseek/deepseek-flash", "--day-usd", "5")
         os.environ["CLAUDECODE"] = "1"
-        asked = json.loads(self.wb("route", "--dry-run", "--json", "trivial", "gpu", "--busy", "api")[1])
+        # a driver's, as wb route busy api, only on the user's words (#1733; the correctness review,
+        # 2026-12-04: role by role it put every role on Both with none)
+        code, _, err = self.wb("route", "trivial", "gpu", "--busy", "api")
+        self.assertEqual(code, 2)
+        self.assertIn("only on the user's words: wb route trivial gpu --busy api --said", err)
+        said = ("--said", "use the API when the GPU is busy")
+        asked = json.loads(self.wb("route", "--dry-run", "--json", "trivial", "gpu", "--busy", "api", *said)[1])
         self.assertEqual((asked["gate"], asked["approval"]["argv"]), (True, ["route", "trivial", "gpu", "--busy", "api"]))
         self.assertIn("trivial: when the GPU is busy: wait → its API model", asked["change"])
         self.assertIn("when the GPU is busy, trivial starts on its API model (your code goes to DeepSeek", asked["change"])
-        code, _, err = self.wb("route", "trivial", "gpu", "--busy", "api")
+        code, _, err = self.wb("route", "trivial", "gpu", "--busy", "api", *said)
         self.assertEqual(code, 3)                                              # no yes: unchanged
         self.assertNotIn("busy", routes.read()["roles"]["trivial"])
         store.write_json(self.ok, {**asked["approval"], "at": time.time(), "by": "pane"})
-        code, out, err = self.wb("route", "trivial", "gpu", "--busy", "api")
+        code, out, err = self.wb("route", "trivial", "gpu", "--busy", "api", *said)
         self.assertEqual(code, 0, err)
         doc = routes.read()
         self.assertEqual((doc["roles"]["trivial"]["busy"], doc["busy"], routes.role_runs(doc, "trivial")), ("api", "wait", "both"))
@@ -56083,6 +56089,20 @@ class SettingsRoles(Base):
         self.assertFalse(back["gate"])                                        # nothing newly spends
         code, _, err = self.wb("route", "trivial", "--busy", "wait")
         self.assertEqual((code, routes.read()["roles"]["trivial"]["busy"]), (0, "wait"), err)
+
+    def test_busy_wait_names_the_roles_whose_own_rule_keeps_their_api_model_and_a_rule_that_changes_nothing_writes_nothing(self):
+        # the correctness review (2026-12-04): `wb route busy wait` read "→ wait" while trivial's own
+        # api rule kept it spending, and `--busy wait` on a role already waiting said "wait → wait"
+        doc = routes.normalize({"busy": "api", "roles": {"trivial": {"api": "deepseek/deepseek-flash", "busy": "api"},
+                                                         "significant": {"api": "deepseek/deepseek-flash"}}})
+        ch = routes.change(doc, None, busy="wait")
+        self.assertEqual(ch.line, "When the GPU is busy: the role's API model → wait (queue, as before); trivial keeps "
+                                  "its own: its API model (wb route trivial --busy wait)")
+        self.assertEqual(routes.busy_api(ch.doc, "trivial"), "deepseek/deepseek-flash")
+        waiting = routes.normalize({"roles": {"trivial": {"api": "deepseek/deepseek-flash"}}})
+        ch = routes.change(waiting, "trivial", role_busy="wait")
+        self.assertEqual((ch.line, ch.roles), ("", []))                         # wait already: no change
+        self.assertNotIn("busy", ch.doc["roles"]["trivial"])
 
     def test_wb_route_cap_off_works_with_roles_on_api_and_their_tasks_spend_with_no_daily_limit_1624(self):
         # #1624 (the owner, 2026-11-27: "what if i was rich and didnt care?"): the cap was refused

@@ -372,8 +372,8 @@ explain it from `wb settings`. The user shouldn't need the panel (the owner, 202
 tweak all the knobs for you as it learns from you just talking to it and asking it to do things"):
 - **On their ask**, in any words: `wb settings set <key> <value>` applies it as the web app does and
   prints wb's line: say it in one line. Their ask is the yes. Their words go with it as `--said
-  "<their words>"`: `busy` and an `undo-<role>` need them, a role's rows take them (wb route's
-  `--said`).
+  "<their words>"`: `busy`, an `undo-<role>` and a role's Runs on: Both need them, a role's rows take
+  them (wb route's `--said`). Add a role with its Runs on set is two commands, which wb names.
 - **As you learn them**, unasked: when what they say or do shows how they want Workbench to run
   (they ask for the same thing a second time, correct you the same way twice, or a setting would have
   spared a step they just took), change the setting yourself and say it in one line with its way

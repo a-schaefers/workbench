@@ -889,7 +889,12 @@ def _busy_part(doc: dict, new: dict, cap, free: Callable[[str], bool] = lambda m
     if was == now:
         return "", False
     if now == "wait":
-        return "When the GPU is busy: the role's API model → wait (queue, as before)", False
+        # a role whose own rule is api keeps spending: said, as this line is what the user approves
+        # and what is logged (the correctness review, 2026-12-04: it read "→ wait" while trivial
+        # still started on its API model)
+        keep = [r for r in roles_of(new) if new["roles"][r].get("busy") == "api" and new["roles"][r].get("api")]
+        kept = "".join(f"; {r} keeps its own: its API model (wb route {r} --busy wait)" for r in keep)
+        return f"When the GPU is busy: the role's API model → wait (queue, as before){kept}", False
     has = [r for r in roles_of(new) if new["roles"][r].get("api") and new["roles"][r].get("busy") != "wait"]
     if cap is None and _priced(has, new, free):
         raise _NoCap()
@@ -1104,10 +1109,12 @@ def _role_part(r: str, old: dict, row: dict, cap, who: Callable[[str], str],
     if row.get("order") and old.get("order") != row["order"] and not (moved and on_api):
         clauses.append(f"backends {', '.join(old.get('order') or ['none'])} → {', '.join(row['order'])}")
         gated = True  # where the code goes, within OpenRouter (#1021)
-    if old.get("busy") != row.get("busy"):
+    was_b, now_b = busy_of(doc_of(new, r, old), r), busy_of(after, r)
+    if old.get("busy") != row.get("busy") and was_b != now_b:
         # its own busy-GPU rule (2026-12-04): said here so the role's row is written; the start it
-        # newly sends to API is _busy_newly's clause, with the yes and the cap
-        was_b, now_b = busy_of(doc_of(new, r, old), r), busy_of(after, r)
+        # newly sends to API is _busy_newly's clause, with the yes and the cap. Only when what it
+        # does changes: --busy wait on a role already waiting by the default wrote the row and said
+        # "wait → wait" (the correctness review, 2026-12-04)
         clauses.append(f"when the GPU is busy: {'its API model' if was_b == 'api' else 'wait'} → "
                        f"{'its API model' if now_b == 'api' else 'wait'}")
     more, g = _fallback_part(old, row, cap, who, thinks, free)

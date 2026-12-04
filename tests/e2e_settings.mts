@@ -194,6 +194,9 @@ export async function check(page: any, ctx: E2eCtx) {
       if (sections.map((x: string) => x.split(':')[0] + ':' + x.split(':')[2]).join() !== listed.join()
           || !listed.length || sections.some((x: string) => !x.split(':')[1].startsWith('settings-'))) throw new Error(JSON.stringify({ sections, listed }))
       for (const want of ['roles', 'models', 'asking', 'web']) if (!listed.some((x: string) => x.startsWith(want + ':'))) throw new Error(`no ${want}: ${listed.join()}`)
+      // one line under the bar: the first section's own made two, 13 px apart (the UX review, 2026-12-04)
+      const first = await page.evaluate(() => getComputedStyle(document.querySelector('#settings-rows .set-section')!).borderTopStyle)
+      if (first !== 'none') throw new Error('the first section draws a line under the bar\'s: ' + first)
       for (const id of [listed[listed.length - 2].split(':')[0], 'models', 'roles']) {
         await page.locator(`#settings-bar .set-jump[data-section="${id}"]`).click()
         await until(() => page.evaluate((id: string) => {
@@ -871,20 +874,26 @@ export async function check(page: any, ctx: E2eCtx) {
       const add = form.locator('button.plain')
       const state = () => form.evaluate((f: HTMLElement) => ({
         add: (f.querySelector('button.plain') as HTMLButtonElement).disabled,
+        // what it waits for, named under it, and drawn as waiting (the UX review, 2026-12-04: it looked
+        // and clicked as enabled, and said nothing)
+        waits: (f.querySelector('.set-waits') as HTMLElement).hidden ? '' : f.querySelector('.set-waits')!.textContent,
+        dim: getComputedStyle(f.querySelector('button.plain')!).opacity !== '1',
         name: f.querySelector('.set-name code')?.textContent,
         shown: [...f.querySelectorAll<HTMLElement>('.set-field')].filter(l => !l.hidden).map(l => l.querySelector('[data-field]')!.getAttribute('data-field')).join(),
         optional: [...f.querySelectorAll<HTMLElement>('.set-field > span')].map(s => s.textContent).filter(t => t!.endsWith('(optional)')).join() }))
       let s = await state()
       // the required two first and the Add button waiting for them; the side's own fields say "(optional)"
-      if (!s.add || s.shown !== 'label,about,does,via,gpu' || s.optional !== 'Its name (optional),Runs on (optional),GPU model (optional)') throw new Error(JSON.stringify(s))
+      if (!s.add || s.shown !== 'label,about,does,via,gpu' || s.optional !== 'Its name (optional),Runs on (optional),GPU model (optional)'
+          || s.waits !== 'Needed first: Label, Used for.' || !s.dim) throw new Error(JSON.stringify(s))
       await form.locator('[data-field="label"]').fill('Docs (fr)')
       s = await state()
-      if (!s.add || s.name !== 'docs-fr-2') throw new Error('label alone: ' + JSON.stringify(s))  // docs-fr taken: routes.name_from's -2
+      if (!s.add || s.name !== 'docs-fr-2' || s.waits !== 'Needed first: Used for.') throw new Error('label alone: ' + JSON.stringify(s))  // docs-fr taken: routes.name_from's -2
       await form.locator('[data-field="about"]').fill('French docs')
-      if ((await state()).add) throw new Error('Add still waits with both given')
+      s = await state()
+      if (s.add || s.waits || s.dim) throw new Error('Add still waits with both given: ' + JSON.stringify(s))
       await form.locator('[data-field="via"][data-value="api"]').click()
       s = await state()
-      if (!s.add || s.shown !== 'label,about,does,via,api') throw new Error('API with no model: ' + JSON.stringify(s))
+      if (!s.add || s.shown !== 'label,about,does,via,api' || s.waits !== 'Needed first: API model.') throw new Error('API with no model: ' + JSON.stringify(s))
       await form.locator('select[data-field="api"]').selectOption('prov/a')
       if ((await state()).add) throw new Error('Add waits with its API model picked')
       // its name changed: a refused one says the rule, nothing sent
@@ -899,6 +908,8 @@ export async function check(page: any, ctx: E2eCtx) {
           JSON.stringify({ label: 'Docs (fr)', about: 'French docs', name: 'tests', does: 'write', via: 'api', api: 'prov/a' })) throw new Error(JSON.stringify(posts))
       // sent: the form empty again, its draft gone; Makes images shows its engine, needed, and nothing of the side
       await until(async () => (await form.locator('input[data-field="label"]').inputValue()) === '')
+      // its toast by the row's label, never the fields' JSON (2026-12-04)
+      await until(async () => (await toast()) === 'Add a role: done.').catch(async () => { throw new Error('toast: ' + await toast()) })
       await form.locator('[data-field="does"][data-value="image"]').click()
       s = await state()
       if (s.shown !== 'label,about,does,engine-image' || !s.add) throw new Error('Makes images: ' + JSON.stringify(s))

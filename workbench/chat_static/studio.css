@@ -85,7 +85,7 @@
   .sd-tags { display: inline; }
 }
 .view-in .sd-recipes, .view-in .sd-body p.sd-after { margin-top: 12px; }
-/* a kind's default engine (#1751): read-only here, a link to Settings › GPU's row that sets it */
+/* a kind's default engine (#1751): read-only here, a link to Settings › Studio and media's row that sets it */
 .view-in .sd-default { display: inline; min-height: 0; margin: 0; padding: 4px 0; border: 0; background: none; color: var(--accent-text);
   font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .view-in .sd-default:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; border-radius: 4px; }

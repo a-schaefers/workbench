@@ -245,7 +245,7 @@ class AdminSet(Base):
         # #1563 and the web app's review (2026-11-26): the page toasted wb's stdout
         rows = [{"key": "role-trivial", "label": "Trivial coding", "kind": "choice", "value": "gpu"}]
         done = {"ok": False, "said": "wb: trivial has no API model yet: wb route trivial <provider/model>",
-                "page": "Pick Trivial coding's API model first: tap API, or under More."}
+                "page": "Pick Trivial coding's API model first: tap API or Both and pick it in the list."}
         with mock.patch.object(settings, "rows", return_value=rows), mock.patch.object(settings, "apply", return_value=done):
             self.assertEqual(chat.admin_set("role-trivial", "api"),
                              (409, {"ok": False, "error": done["said"], "rows": rows, "page": done["page"]}))

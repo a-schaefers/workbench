@@ -224,7 +224,9 @@
             return body.said ? t(body.said) : t('Done.');
         if (before.kind === 'asking')
             return sentence(body.said ? t(body.said) : t('Done')); // a topic's line: wb's one line says it
-        const parts = [before.kind === 'action' ? `${t(before.label)}: ${body.said ? t(body.said) : t('done')}` : `${t(before.label)}: ${valueLabel(before, value)}`];
+        // a form's value is its fields as one JSON string: "Add a role: {"label":…}" said it (2026-12-04)
+        const parts = [before.kind === 'action' ? `${t(before.label)}: ${body.said ? t(body.said) : t('done')}`
+                : before.kind === 'form' ? `${t(before.label)}: ${t('done')}` : `${t(before.label)}: ${valueLabel(before, value)}`];
         if (after && after.says && after.says !== before.says)
             parts.push(t(after.says));
         if (body.page)
@@ -602,6 +604,9 @@
         const drawn = [];
         const first = (row.choices ?? [])[0]?.label;
         const b = el('button', 'plain', first ? t(first) : t('Add'));
+        // what the button waits for, named under it: disabled alone it looked and clicked as enabled and
+        // said nothing (the UX review, 2026-12-04)
+        const waits = para('small set-says set-waits', '');
         let nameLine = null, nameCode = null;
         const refresh = () => {
             for (const [f, lab] of drawn)
@@ -610,7 +615,13 @@
                 nameLine.hidden = opened();
                 nameCode.textContent = made() || t('made from the label');
             }
-            b.disabled = !!pending(row.key) || !!missing();
+            const need = fields.filter(f => showing(f) && !f.optional && !value(f));
+            // the name only once there is a label it can't be made from: with none, Label is what's needed
+            if (namer && val(namer.from).trim() && !value(namer) && !need.includes(namer))
+                need.push(namer);
+            b.disabled = !!pending(row.key) || need.length > 0;
+            waits.textContent = need.length ? t('Needed first: {fields}.', { fields: need.map(f => t(f.label)).join(', ') }) : '';
+            waits.hidden = !need.length || fields.length < 2; // a lone field's box is what it waits for
         };
         const set = (name, v) => { d[name] = v; refresh(); };
         for (const f of fields) {
@@ -748,7 +759,7 @@
             send(row.key, JSON.stringify(v));
         });
         refresh();
-        line.append(b);
+        line.append(b, waits);
         box.append(line, why);
     }
     function action(row, box) {

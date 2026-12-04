@@ -19,7 +19,8 @@
 }
 .set-page > .set-changes { margin-bottom: 12px; }
 .set-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
-.set-section:first-of-type { margin-top: 0; }
+/* the first section's own line under the bar's made two, 13 px apart (the UX review, 2026-12-04) */
+.set-section:first-of-type { margin-top: 0; border-top: 0; padding-top: 0; }
 .view-in .set-h2 { margin: 0 0 12px; font: 600 20px/1.25 var(--serif); letter-spacing: .01em; }
 .set-aside { color: var(--dim); font-weight: 400; font-size: 13px; }
 .set-aside::before { content: '\00B7\00A0'; }
@@ -52,7 +53,7 @@
 .view-in .plain.set-off { min-width: 64px; }
 .view-in .plain.set-off[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .set-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.view-in .set-actions .plain:disabled { opacity: .55; cursor: default; }
+.view-in .set-actions .plain:disabled, .view-in .set-form .plain:disabled { opacity: .55; cursor: default; }
 .view-in .set-retry { align-self: flex-start; margin-top: 8px; }
 /* a group's name over its rows' names: the serif of the page's own title; the device cards below
    (index.html's #settings) in it too, one face for every card title of the view (the unslop pass, 2026-12-04) */
@@ -110,7 +111,7 @@
 .set-form.set-stack .set-field { flex: none; }
 .set-form.set-stack > .plain { align-self: flex-start; }
 .set-field .seg.set-seg { margin: 2px 0 0; }
-.set-field[hidden], .set-name[hidden], .set-field .set-says[hidden] { display: none; }
+.set-field[hidden], .set-name[hidden], .set-field .set-says[hidden], .set-waits[hidden] { display: none; }
 .set-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .view-in .set-name .set-ask { min-height: 32px; }
 /* Add a role (#1625): its fields stacked on a phone, in a row wider */

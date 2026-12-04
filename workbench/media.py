@@ -336,11 +336,14 @@ def online(e: dict) -> str:
 def listed(name: str, e: dict) -> dict:
     """An engine as `wb models --json`'s media lists it (images|audio|videos.choices): its name,
     whether it needs this GPU (on_gpu), its `label` when it has one, and `online` and `paid` (an
-    online engine with a key of its own) so Settings marks a service where a role picks its engine
-    (2026-12-04: the owner's "Art on VidLab" role showed nothing of where its art was made)."""
+    online engine marked `"paid": true`, the documented way, or with a key of its own and no
+    `"paid": false`) so Settings marks a service where a role picks its engine (2026-12-04: the
+    owner's "Art on VidLab" role showed nothing of where its art was made, and an engine set up as
+    the docs say, `paid` and no `key`, was still shown as only online)."""
     away = bool(online(e))
+    paid = e.get("paid") is True or (e.get("paid") is not False and bool(e.get("key")))
     return {"name": name, "gpu": on_gpu(e), **({"label": e["label"]} if isinstance(e.get("label"), str) and e["label"].strip() else {}),
-            "online": away, "paid": away and bool(e.get("key"))}
+            "online": away, "paid": away and paid}
 
 
 def online_mark(e: dict) -> str:
