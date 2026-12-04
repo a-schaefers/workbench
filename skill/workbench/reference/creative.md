@@ -211,6 +211,16 @@ They cost money and send the user's material off the machine.
 - An engine of `wb image|audio|video` on such a service is marked `online` in its `--list`, and
   wb keeps these rules for it: one candidate unless `--n` asks, refused in a `local_only` repo,
   its cost left for you to say.
+- **A service as an engine** (`wb services`): one entry in `~/.config/workbench/services.json`
+  (`$WB_SERVICES`) per service, `{"label": "…", "key": "<ITS_API_KEY variable>", "models": "<argv>",
+  "command": "<argv>", "timeout": <s>, "notes": "…"}`. `models` prints a JSON list of `{"id", "kind"
+  (image, video, audio, or speech, sfx, music), "label", "price" ("$0.04", "$0.10/s")}` from the
+  service's own list; `command` makes one take, `{model}`, `{out}` and the kind's placeholders
+  (`{prompt}`, `{width}`, `{height}`, `{seed}`, `{seconds}`, `{voice}`, `{lyrics}`), writing the file
+  to `{out}` and failing with the service's own words. The adapter is yours to write from its how-to
+  or docs, beside services.json; never a key in it or in its output. `wb services refresh <name>`
+  lists its models, and every one is then `<service>/<model>` in `wb image|audio|video --list`
+  (online, paid, its price), refreshed daily by itself; `wb services` says what is wrong.
 - **A plan's web-only generations** (Claude Code only): some services give a plan's unlimited or
   free generations only on their own website, never through their API, MCP server or CLI
   (Higgsfield's, for one). In a Claude Code session started with its Chrome extension

@@ -237,18 +237,22 @@ class Studio(tw.Base):
     PIXELFORGE = ("---\nname: pixelforge\ndescription: >\n  One API for AI images and video.\n---\n"
                   "Send each request with `Authorization: Bearer $PIXELFORGE_API_KEY`.\n")
 
-    def test_a_howto_naming_an_api_key_is_a_service_in_the_group_its_description_says_and_counted(self):
+    # in Online services, apart from the local tools, since 2026-12-04; `makes` the group its
+    # description says
+    def test_a_howto_naming_an_api_key_is_an_online_service_making_what_its_description_says_and_counted(self):
         self.skill("pixelforge", self.PIXELFORGE)
         self.skill("write-release-notes", "---\nname: w\ndescription: release notes\n---\n")
         with mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
             doc = self.look()
         items = {it["name"]: it for it in doc["items"]}
         svc = items["pixelforge"]
-        self.assertEqual((svc["group"], svc["how"], svc["key"], svc["key_set"]),
-                         ("pictures", ["service"], "PIXELFORGE_API_KEY", True))
+        self.assertEqual((svc["group"], svc["how"], svc["key"], svc["key_set"], svc["makes"], svc["engine"]),
+                         ("services", ["service"], "PIXELFORGE_API_KEY", True, ["pictures"], False))
         self.assertEqual((doc["counts"]["services"], doc["counts"]["howtos"], doc["howtos_other"]), (1, 2, 1))
-        self.assertEqual(studio._tags(svc), "service")
-        self.assertIn("· 1 services", studio.report(doc, True)[1])
+        self.assertEqual(studio._tags(svc), "service, not set up as an engine yet: ask Claude to add it")
+        self.assertIn("· 1 online services Claude can use", studio.report(doc, True)[1])
+        groups = [line for line in studio.report(doc, True) if line.startswith("  ") and "(" in line.split(":")[0]]
+        self.assertTrue(groups[-1].startswith("  Online services (1): pixelforge ("), groups)  # last, apart
 
     def test_an_engine_sharing_a_word_with_a_service_stays_its_own_and_only_its_exact_name_joins_it(self):
         # the owner, 2026-12-04: an engine named "vidlab-grok" (another maker's model run on a
@@ -259,7 +263,7 @@ class Studio(tw.Base):
         with mock.patch.dict(os.environ, WB_IMAGES=str(images), PIXELFORGE_API_KEY="set"):
             items = {it["name"]: it for it in self.look()["items"]}
             self.assertEqual(items["pixelforge-grok"]["how"], ["generator"])
-            self.assertEqual(items["pixelforge"]["how"], ["service"])
+            self.assertEqual((items["pixelforge"]["how"], items["pixelforge"]["group"]), (["service"], "services"))
             images.write_text(json.dumps({"pixelforge": {"command": "true {out}"}}))
             items = {it["name"]: it for it in self.look()["items"]}
         self.assertEqual(items["pixelforge"]["how"], ["howto", "generator"])   # its exact name: one tool
@@ -268,8 +272,8 @@ class Studio(tw.Base):
         self.skill("pixelforge", self.PIXELFORGE.replace("images and video", "sound effects"))
         with mock.patch.dict(os.environ, {"PIXELFORGE_API_KEY": ""}):
             svc = {it["name"]: it for it in self.look()["items"]}["pixelforge"]
-        self.assertEqual((svc["group"], svc["key_set"]), ("sound", False))
-        self.assertEqual(studio._tags(svc), "service, no key in this shell")
+        self.assertEqual((svc["group"], svc["makes"], svc["key_set"]), ("services", ["sound"], False))
+        self.assertEqual(studio._tags(svc), "service, no key in this shell, not set up as an engine yet: ask Claude to add it")
 
     def test_a_howto_naming_no_api_key_stays_a_plain_howto_and_one_pairing_a_tool_joins_it(self):
         self.skill("pixelforge", "---\nname: pixelforge\ndescription: images\n---\nUse $PIXELFORGE_TOKEN.\n")
@@ -291,9 +295,9 @@ class Studio(tw.Base):
         items = {it["name"]: it for it in doc["items"]}
         svc = items["pixelforge"]
         self.assertEqual((svc["group"], svc["how"], svc["key"], svc["key_set"]),
-                         ("pictures", ["service"], "PIXELFORGE_API_KEY", True))
+                         ("services", ["service"], "PIXELFORGE_API_KEY", True))
         self.assertNotIn("missing", svc)
-        self.assertEqual(studio._tags(svc), "service")
+        self.assertEqual(studio._tags(svc), "service, not set up as an engine yet: ask Claude to add it")
         self.assertEqual(items["write-release-notes"]["how"], ["howto"])
         self.assertNotIn("missing", items["write-release-notes"])
         self.assertEqual(doc["counts"]["services"], 1)
@@ -306,6 +310,56 @@ class Studio(tw.Base):
         self.assertEqual((svc["key"], svc["key_set"]), ("PIXELFORGE_API_KEY", False))
         self.assertEqual(studio._own_key("svc", ["A_API_KEY", "B_API_KEY", "B_API_KEY"]), "B_API_KEY")
         self.assertEqual(studio._own_key("svc", ["A_API_KEY", "B_API_KEY"]), "A_API_KEY")
+
+    # The owner, 2026-12-04: a service added to services.json "adds as a thing in the what Claude can
+    # use … in a separate category of studio from the local tools"
+    def test_a_services_json_service_and_its_howto_are_one_online_service_and_a_roles_model_is_marked(self):
+        tmp = Path(self.tmp.name)
+        adapter = tmp / "pf.py"
+        adapter.write_text("import json, sys\nprint(json.dumps([{'id': 'flux-x', 'kind': 'image'}, "
+                           "{'id': 'clip-1', 'kind': 'video'}, {'id': 'clip-2', 'kind': 'video'}]))\n")
+        Path(os.environ["WB_SERVICES"]).write_text(json.dumps({"pixelforge": {
+            "label": "PixelForge", "models": f"{sys.executable} {adapter}", "command": f"{adapter} {{model}} {{out}}"}}))
+        Path(os.environ["WB_ROUTES"]).write_text(json.dumps({"roles": {"art": {
+            "custom": True, "label": "Art", "about": "concept art", "generator": "image:pixelforge/flux-x"}}}))
+        from workbench import services
+        services.refresh()
+        self.skill("pixelforge", self.PIXELFORGE)
+        with mock.patch.dict(os.environ, WB_IMAGES=str(tmp / "images.json"), WB_AUDIO=str(tmp / "audio.json"),
+                             PIXELFORGE_API_KEY=""):
+            doc = self.look()
+        found = [it for it in doc["items"] if it["name"] == "pixelforge"]
+        self.assertEqual(len(found), 1)   # one item: the entry and its how-to, merged on the exact name
+        svc = found[0]
+        self.assertEqual((svc["group"], svc["how"], svc["engine"], svc["models"], svc["makes"], svc["key"]),
+                         ("services", ["howto", "service"], True, {"image": 1, "video": 2}, ["pictures", "video"],
+                          "PIXELFORGE_API_KEY"))
+        self.assertEqual(svc["used"], [{"role": "art", "kind": "image", "model": "flux-x", "listed": True}])
+        self.assertEqual(doc["items"][-1]["group"], "services")   # after the local tools
+        self.assertNotIn("pixelforge/flux-x", [it["name"] for it in doc["items"]])  # never "missing"
+        self.assertEqual(doc["counts"]["services"], 1)
+        self.assertEqual(studio._tags(svc), "how-to, service, no key in this shell, 1 image + 2 video models, "
+                                            "role art uses flux-x, online, paid")
+
+    # The review, 2026-12-04: a how-to named otherwise than its services.json entry ("pixelforge-api")
+    # showed as a second service "not set up as an engine yet", and a service never listed said nothing
+    def test_a_howto_sharing_a_services_key_joins_it_and_a_service_never_listed_says_what_to_run(self):
+        Path(os.environ["WB_SERVICES"]).write_text(json.dumps({"pixelforge": {
+            "label": "PixelForge", "key": "PIXELFORGE_API_KEY", "models": "pf-adapter models",
+            "command": "pf-adapter gen {model} {out}"}}))
+        self.skill("pixelforge-api", self.PIXELFORGE)
+        tmp = Path(self.tmp.name)
+        with mock.patch.dict(os.environ, WB_IMAGES=str(tmp / "images.json"), WB_AUDIO=str(tmp / "audio.json"),
+                             PIXELFORGE_API_KEY=""):
+            doc = self.look("Pictures go through `pixelforge-api`.\n")
+        svcs = [it for it in doc["items"] if it["group"] == "services"]
+        self.assertEqual([it["name"] for it in svcs], ["pixelforge"])   # one service, set up already
+        svc = svcs[0]
+        self.assertEqual((svc["how"], svc["engine"], svc["listed"]), (["howto", "service"], True, False))
+        self.assertNotIn("pixelforge-api", [it["name"] for it in doc["items"]])  # nor "not found here"
+        self.assertEqual(studio._tags(svc), "how-to, service, no key in this shell, "
+                                            "no models listed yet: wb services refresh, online, paid")
+        self.assertEqual(doc["howtos_other"], 0)
 
     def test_a_services_key_value_is_never_in_found_json(self):
         self.skill("pixelforge", self.PIXELFORGE)

@@ -312,6 +312,8 @@ def online(e: dict) -> str:
     if "online" in e:
         if e["online"] is not True:
             return ""
+        if is_service(e):  # a services.json service's model: the service, by its name (2026-12-04)
+            return e["service"]
         try:
             return urlparse(str(e.get("url") or "")).hostname or "a service online"
         except ValueError:
@@ -331,6 +333,33 @@ def online(e: dict) -> str:
         if "." not in host or host.endswith(LAN_SUFFIXES):
             return ""
     return "" if boxes(e) or shares_gpu(host) else host
+
+
+def is_service(e: dict | None) -> bool:
+    """Whether an engine is an online service's model (services.entry, 2026-12-04), not an entry of
+    the user's engine files."""
+    return bool(e) and isinstance(e.get("service"), str) and bool(e.get("service_model"))
+
+
+def choice(name: str, e: dict) -> dict:
+    """One engine of a kind's choices (`wb models --json`'s media, Settings' pickers): its name and
+    whether it needs this GPU; a service's model adds its service, label, price and online."""
+    out = {"name": name, "gpu": on_gpu(e)}
+    if is_service(e):
+        out.update(service=e["service"], label=e.get("label") or name, online=True, paid=True)
+        if e.get("price"):
+            out["price"] = e["price"]
+    return out
+
+
+def have_said(have: dict[str, dict], most: int = 12) -> str:
+    """The engines named in a refusal's "(have: …)": the user's own, then as many services' models as
+    fit, the rest counted (a service lists hundreds)."""
+    own = [k for k, e in have.items() if not is_service(e)]
+    svc = [k for k, e in have.items() if is_service(e)]
+    shown = own + svc[:max(0, most - len(own))]
+    rest = len(have) - len(shown)
+    return ", ".join(shown) + (f" and {rest} more: --list shows them" if rest > 0 else "")
 
 
 def online_mark(e: dict) -> str:

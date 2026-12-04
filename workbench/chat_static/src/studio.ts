@@ -25,7 +25,9 @@
   const OPEN_KEY = 'wb-studio-open', DRAFT_KEY = 'wb-studio-draft'
   const PAGE = 'studio.page', DROP = 'studio.drop', USER_DROP = 'studio.user-drop'
   const GROUPS: [string, string, string][] = [['pictures', t('Pictures'), t('Pictures')], ['3d', '3D', '3D'],
-    ['sound', t('Sound and music'), t('Sound')], ['video', t('Video'), t('Video')], ['other', t('Other'), t('Other')]]
+    ['sound', t('Sound and music'), t('Sound')], ['video', t('Video'), t('Video')], ['other', t('Other'), t('Other')],
+    // the online services the driver can use, a category apart from the local tools, last (the owner, 2026-12-04)
+    ['services', t('Online services'), t('Services')]]
   const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe'])  // the lane's two: enough for cuts, not for drawing
   // who changed How you work, as settings-changes.jsonl's `by` says it, in the page's second person
   // what goes to the driver (ASK, the asks' texts) stays in English: the page's words alone are translated
@@ -483,6 +485,21 @@
       else out.push({ t: TAGS[h] ?? h })
     }
     if (it.how.includes('service') && it.key_set === false) out.push({ t: t('no key in this shell') })
+    // a service's models by kind (services.json's, its cached list), and each one a role makes with, marked
+    const models = it.models ?? {}
+    if (models.image) out.push({ t: tn('{count} image model|{count} image models', models.image) })
+    if (models.audio) out.push({ t: tn('{count} audio model|{count} audio models', models.audio) })
+    if (models.video) out.push({ t: tn('{count} video model|{count} video models', models.video) })
+    // a role whose model the service no longer lists can't run (wb route says so): a warning, never the
+    // working role's accent (the review, 2026-12-04)
+    for (const u of it.used ?? []) out.push(u.listed === false
+      ? { t: t('role {role} uses {model}, no longer listed', { role: u.role, model: u.model }), cls: 'sd-warn' }
+      : { t: t('role {role} uses {model}', { role: u.role, model: u.model }), cls: 'sd-new' })
+    if (it.error) out.push({ t: t('its last model list failed') })
+    // services.json's service with no models yet: what to run, not only in wb services (the review, 2026-12-04)
+    if (it.engine && !models.image && !models.audio && !models.video)
+      out.push({ t: it.listed ? t('no models in its list') : t('no models listed yet: wb services refresh') })
+    if (it.engine === false) out.push({ t: t('not set up as an engine yet: ask {who} to add it', { who: who() }) })
     if (it.missing) out.push({ t: t('named in How you work, not found here') })
     if (it.online) out.push({ t: t('online') })
     if (it.paid) out.push({ t: t('paid') })
@@ -503,12 +520,19 @@
     b.title = t('Set in Settings › GPU › {row}', { row: t(d.label) })
     return b
   }
+  const ofService = (it: StudioItem, d: MediaDefault) => !!it.engine && d.name.startsWith(it.name + '/')
   function itemRow(it: StudioItem, defaults: MediaDefault[]) {
     const li = el('li', 'sd-item')
-    li.append(el('span', 'sd-name', it.name))
+    const name = el('span', 'sd-name', it.label || it.name)
+    if (it.label) name.title = it.name
+    li.append(name)
     const said = el('span', 'small sd-tags')
     tags(it).forEach((x, i) => { if (i) said.append(' · '); said.append(x.cls ? el('span', x.cls, x.t) : x.t) })
-    for (const d of defaults) if (d.name === it.name) { if (said.childNodes.length) said.append(' · '); said.append(defaultMark(d)) }
+    for (const d of defaults) {
+      if (d.name === it.name) { if (said.childNodes.length) said.append(' · '); said.append(defaultMark(d)) }
+      // a service's model the user named a default: on its service's row, the model before the mark (2026-12-04)
+      else if (ofService(it, d)) { if (said.childNodes.length) said.append(' · '); said.append(`${d.name.slice(it.name.length + 1)}: `, defaultMark(d)) }
+    }
     li.append(said)
     return li
   }
@@ -547,7 +571,7 @@
       const dl = el('ul', 'small sd-legend-list')
       for (const [tag, d] of [[t('connected'), t('{who} drives it directly', { who: w })], [t('command'), t('{who} runs it', { who: w })],
         [t('how-to'), t('instructions {who} follows', { who: w })],
-        [t('service'), t('an online service {who} reaches through a how-to and its API key', { who: w })],
+        [t('service'), t('an online service {who} can use: its models, or a how-to and its API key', { who: w })],
         [t('generator'), t('makes files, on this computer or online')], [t('app'), t('installed for you to work in')],
         [t('online') + ' · ' + t('files go to {where}', { where: '…' }), t('runs on that service')], [t('new'), t('found in the latest look')]]) {
         const li = el('li'); li.append(el('b', '', tag), `: ${d}`); dl.append(li)
@@ -565,7 +589,7 @@
         first = false
         const s = el('summary')
         s.append(el('span', 'sd-gname', name), el('span', 'sd-gcount', String(items.length)),
-          el('span', 'small sd-gnames', items.slice(0, 3).map(i => i.name).join(', ') + (items.length > 3 ? ' …' : '')))
+          el('span', 'small sd-gnames', items.slice(0, 3).map(i => i.label || i.name).join(', ') + (items.length > 3 ? ' …' : '')))
         box.append(s)
         const list = el('ul', 'sd-items')
         items.slice(0, GROUP_SHOWN).forEach(it => list.append(itemRow(it, defaults)))
@@ -581,7 +605,7 @@
         body.append(box)
       }
       // a default this look didn't find (an engine added since): said with its link all the same
-      const unseen = defaults.filter(d => !f.items.some(it => it.name === d.name))
+      const unseen = defaults.filter(d => !f.items.some(it => it.name === d.name || ofService(it, d)))
       if (unseen.length) {
         const p = el('p', 'small sd-dim sd-defaults sd-after')
         unseen.forEach((d, i) => { if (i) p.append(' · '); p.append(`${d.name}: `, defaultMark(d)) })

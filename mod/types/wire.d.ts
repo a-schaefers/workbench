@@ -301,11 +301,18 @@ export type SettingRow = {
  * ("How you work saved: +3 −1 lines") */
 export type SettingChange = { ts: number; key: string; label: string; from?: unknown; to?: unknown; by: string; said?: string }
 /** $WB_HOME/studio/found.json (studio.discover): what the driver can use, as `wb studio` found it in its own shell */
-export type StudioItem = { name: string; group: 'pictures' | '3d' | 'sound' | 'video' | 'other'
+export type StudioItem = { name: string; group: 'pictures' | '3d' | 'sound' | 'video' | 'other' | 'services'
   how: ('connected' | 'command' | 'howto' | 'service' | 'generator' | 'app')[]; online?: boolean; paid?: boolean; files_to?: string
   only_in?: string; missing?: boolean; new?: boolean
   /** a service's how-to (studio.service_of): the API key variable's name, never its value, and whether this shell has it set */
-  key?: string; key_set?: boolean }
+  key?: string; key_set?: boolean
+  /** an online service (group `services`, 2026-12-04): `engine` true for services.json's (its models are engines of
+   * wb image|audio|video), false for a how-to alone; `label` its name; `models` its cached models by kind; `makes` the
+   * groups those are; `used` each role making with one of its models; `error` its last model list's failure */
+  engine?: boolean; label?: string; models?: { image?: number; audio?: number; video?: number }; makes?: string[]
+  used?: { role: string; kind: string; model: string; listed?: boolean }[]; error?: string
+  /** services.json's service: whether its models command has succeeded once (none yet: `wb services refresh`) */
+  listed?: boolean }
 export type StudioFound = { v: 1; ts: number; who: string; where: string; cwd: string; sees_images: boolean | null
   counts: { apps: number; connected: number; commands: number; generators: number; howtos: number; services?: number }
   items: StudioItem[]; howtos_other: number; recipes: { path: string; seen: number }[]
@@ -370,8 +377,11 @@ export type RouteJson = {
 }
 
 /** One media kind in `wb models --json`'s media (#1047): its default (null with no engine) and its
- * engines in file order, `gpu` false for one off this GPU (media.on_gpu). */
-export type MediaJson = { default: string | null; engines: { name: string; gpu: boolean }[] }
+ * engines in file order, `gpu` false for one off this GPU (media.on_gpu); then each online service's
+ * model ("<service>/<model>", media.choice, 2026-12-04) with its service, label, price, `online` and
+ * `paid` (never the default unless named). */
+export type MediaJson = { default: string | null; engines: { name: string; gpu: boolean; service?: string; label?: string
+  online?: boolean; paid?: boolean; price?: string }[] }
 
 /** `wb models --json` (#1023): the GPU models (cards: the numbers its Ollama sees, null unknown),
  * the API models wb can run (stored keys only), those tasks ran on, optimize's state. */
