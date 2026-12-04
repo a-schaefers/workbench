@@ -1419,6 +1419,21 @@ class OpenCodeService(FakeDrivers):
             got = headless.service_outcome("ses_x", 100)                         # nothing typed: as before
         self.assertEqual((got["text"], got["usd"], "taken_over" in got), ("wb's answer", 0.5, False))
 
+    def test_a_typed_prompt_and_its_step_in_the_same_millisecond_cut_before_the_step(self):
+        # #1773's second review: the list comes newest first, ties by id descending; a sort on
+        # time.created alone kept the user's step ahead of the typed prompt that started it, so the
+        # user's answer was wb's reply and billed to its thread
+        msgs = [{"type": "user", "id": "u1", "text": "wb's", "metadata": {"wb": True}, "time": {"created": 100}},
+                {"type": "assistant", "id": "a2", "time": {"created": 101, "completed": 150}, "cost": 0.1,
+                 "content": [{"type": "text", "text": "wb's answer"}]},
+                {"type": "user", "id": "u3", "text": "summarise my private notes", "time": {"created": 200}},
+                {"type": "assistant", "id": "a4", "time": {"created": 200, "completed": 900}, "cost": 0.9,
+                 "content": [{"type": "text", "text": "answer to private notes"}]}]
+        with mock.patch.object(headless, "_svc", lambda *a, **k: {"data": msgs[::-1]}):
+            got = headless.service_outcome("ses_x", 100)
+        self.assertEqual((got["outcome"], got["taken_over"], got["opencode"]["steps"], got["usd"], got["text"]),
+                         ("ran", True, 1, 0.1, "wb's answer"))
+
 
 class TmuxHost(FakeDrivers):
     """Claude live in tmux (#1748's PR 5): with `wb chat live on`, tmux found and the project trusted,

@@ -787,7 +787,10 @@ def service_outcome(sid: str, since: int) -> dict | None:
     isn't finished."""
     got = _svc("session.message.list", sessionID=sid, order="desc", limit="200").get("data") or []
     at = lambda m: float((m.get("time") or {}).get("created") or 0)  # noqa: E731
-    msgs = sorted((m for m in got if isinstance(m, dict) and at(m) >= since), key=at)
+    # the list is newest first (created, then id, descending): reversed before the stable sort, so
+    # a typed prompt and the step OpenCode starts for it in the same ms stay prompt-then-step
+    # (#1773's second review: the step sorted first was billed to wb's thread as its reply)
+    msgs = sorted((m for m in reversed(got) if isinstance(m, dict) and at(m) >= since), key=at)
     cut = next((i for i, m in enumerate(msgs) if _typed(m)), None)  # never wb's own (metadata.wb)
     mine = [m for m in msgs[:cut] if m.get("type", "assistant") == "assistant"][::-1]
     if not mine:

@@ -9477,7 +9477,9 @@ the user takes it over by typing, no stand-by and no tmux.
   `session.active` every `POLL_S` 2 s, and turn.json `asking` while `session.permission.list` or `session.form.list`
   holds one (`headless.asking`; `chat.thread_state` reads it as `waiting`). Once inactive,
   `headless.service_outcome(sid, since)` reads the session's messages since (`session.message.list`,
-  every type, by `time.created`; V2 messages carry no `parentID`) and keeps the assistant ones that
+  every type, by `time.created`, a tie in OpenCode's own order: the list comes newest first, so it is
+  reversed before the stable sort, and a typed prompt and the step it starts in the same ms stay in
+  that order; V2 messages carry no `parentID`) and keeps the assistant ones that
   answer wb's prompt: its text, `opencode` usage and `usd`; `error.type: "aborted"` is `interrupted`
   (`interrupted in OpenCode`), another error its message; no answer `QUIET_S` 30 s after, or past
   `TURN_HOURS`, ends it. A user message typed since (`headless._typed`: unmarked, as the plugin's
