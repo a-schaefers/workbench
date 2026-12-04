@@ -9,8 +9,8 @@ const STORY_DRIVERS: Record<string, Record<string, string>> = {
     "grant": "claude --permission-mode auto",
     "reply": "`wb chat reply`",
     "prompts": "a permission, an AskUserQuestion question, a plan, an MCP server's form",
-    "answered": "only in the terminal, never in the chat",
-    "raised": "here, never in the chat",
+    "answered": "in the terminal; with the user's Settings row Answer prompts here on, a permission is a card in the chat too, the first answer wins (never Always)",
+    "raised": "here (or a permission on its card in the chat, when the user turned that on in Settings)",
     "orchestrator": "Claude Code",
     "orchestrator_intro": "Claude Code, your orchestrator in the terminal,"
   },
@@ -21,7 +21,7 @@ const STORY_DRIVERS: Record<string, Record<string, string>> = {
     "grant": "opencode --auto",
     "reply": "the workbench_chat_reply tool",
     "prompts": "a permission, a question, an MCP server's form",
-    "answered": "in the terminal; with the user's Settings row Answer OpenCode's prompts here on, a permission or a question is a card in the chat too, the first answer wins (never Always)",
+    "answered": "in the terminal; with the user's Settings row Answer prompts here on, a permission or a question is a card in the chat too, the first answer wins (never Always)",
     "raised": "here (or on its card in the chat, when the user turned that on in Settings)",
     "orchestrator": "OpenCode",
     "orchestrator_intro": "OpenCode, your orchestrator in the terminal,"

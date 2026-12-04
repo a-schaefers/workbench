@@ -169,12 +169,14 @@ DECIDE = [("off", "Off (default)", DECIDE_SAYS),
           ("suggest", "Suggest", "Shows its ranking: the top image take first, findings it reads as "
            "duplicates or out of scope set aside, named, never dropped unsaid. " + DECIDE_SAYS)]
 
-# OpenCode's prompts answered from the web (#1708, the threads plan's Authority): `wb chat answers
-# on|off`, chat.json `answers`, off by default; drawn while the OpenCode plugin is installed (or it is on)
-ANSWERS = [("off", "Off (default)", "OpenCode's permission asks and questions are answered in the terminal; "
+# Prompts answered from the web (#1708, the threads plan's Authority; Claude Code's permissions too,
+# #1712, on probe E1): `wb chat answers on|off`, chat.json `answers`, off by default; drawn on either
+# driver's path (Claude Code's is every install's)
+ANSWERS = [("off", "Off (default)", "Permission prompts (and OpenCode's questions) are answered in the terminal; "
             "the chat says one waits."),
-           ("on", "On", "Each permission ask and question of an OpenCode conversation is a card in the chat too, "
-            "with Allow once and Reject (Always stays the terminal's); the first answer, here or there, wins.")]
+           ("on", "On", "A permission prompt that waits two seconds is a card in the chat too, with Allow once and "
+            "Reject (Always stays the terminal's), and so is an OpenCode question; the first answer, here or "
+            "there, wins.")]
 # Each turn's answer mirrored into the chat (#1706): `wb chat mirror on|off`, chat.json `mirror`, off by default
 MIRROR = [("off", "Off (default)", "The chat shows what the driver sends it with wb chat reply, and a turn's "
            "answer to a message from here."),
@@ -322,7 +324,7 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
           "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme", "newchat": "New chat",
-          "web-answers": "Answer OpenCode's prompts here",
+          "web-answers": "Answer prompts here",
           "web-mirror": "Show the terminal's answers here",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date", "decide": "Decision model",
@@ -1049,8 +1051,7 @@ def _build() -> dict:
     out.append(_choice("newchat", "web", LABELS["newchat"], NEWCHAT, "on" if chat.new_chat_on() else "off"))
     out += _decide_rows()
     answers = "on" if chat.answers_on() else "off"
-    out.append(_choice("web-answers", "web", LABELS["web-answers"], ANSWERS, answers,
-                       **({} if answers == "on" or _opencode_path() else {"hidden": True})))
+    out.append(_choice("web-answers", "web", LABELS["web-answers"], ANSWERS, answers))
     out.append(_choice("web-mirror", "web", LABELS["web-mirror"], MIRROR, "on" if chat.mirror_on() else "off"))
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())

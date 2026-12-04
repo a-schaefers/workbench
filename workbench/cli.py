@@ -9234,15 +9234,17 @@ def chat_theme(name: str | None) -> None:
 
 
 def chat_answers(on: str | None) -> None:
-    """`wb chat answers [on|off]`: say whether the web app answers OpenCode's prompts, or set it
-    (chat.json `answers`, off by default, #1708): on, each permission ask and question of an
-    OpenCode conversation the chat knows is a card there too, first answer wins."""
+    """`wb chat answers [on|off]`: say whether the web app answers prompts, or set it (chat.json
+    `answers`, off by default, #1708): on, each permission ask and question of an OpenCode
+    conversation the chat knows, and each permission prompt of a Claude Code session at its terminal
+    (#1712), is a card there too, first answer wins. A model may turn it on: only the user's key
+    answers a card (the server's mark on the answer, chat.answer_sig)."""
     if on is not None:
         try:
             chat.set_answers(on == "on")
         except chat.ConfigError as e:
             die(str(e))
-    print("answering OpenCode's prompts from the web app: " + ("on" if chat.answers_on() else "off (default)"))
+    print("answering prompts from the web app: " + ("on" if chat.answers_on() else "off (default)"))
 
 
 # The mirror (#1706) puts the terminal's answers on the user's phone and pushes nothing: the user's
@@ -9277,19 +9279,30 @@ def chat_mirror(a) -> None:
 
 
 def chat_ask(a) -> None:
-    """`wb chat ask`, the OpenCode plugin's (#1708): `--ask permission|question --tool <t> --text
-    <what> [--questions <json>] --pid <its server>` as the asking conversation's session posts a card
-    and prints its id (`off` while the web's answers are off: nothing written); `--done <id> --ended
+    """`wb chat ask`, the OpenCode plugin's (#1708) and the Claude Code mod's (#1712): `--ask
+    permission|question --tool <t> --text <what> [--questions <json>] --pid <its server>` as the
+    asking conversation's session posts a card and prints its id (`off` while the web's answers are
+    off: nothing written); the mod's, a permission, names its Claude Code (`--pid`) and session
+    (`--session`); `--wait=<id>` waits up to chat.ASK_WAIT_S for the web's answer (the mod's hook:
+    once, reject, settled, unsigned, off or waiting, chat.ask_wait); `--done <id> --ended
     web|terminal|cancelled|refused [--reply once|reject|answer]` settles one. `wb chat ask list`:
-    the cards not settled, one JSON line each. Only an OpenCode session's, never an agent's."""
+    the cards not settled, one JSON line each. Never an agent's."""
     if a.id == "list":
         for c in chat.asks_open():
             print(json.dumps(c))
         return
     if a.id is not None or a.verdict is not None:
         die("wb chat ask: list, or flags only")
-    if store.caller_kind() != "opencode":
-        die("wb chat ask: the OpenCode plugin's, as its session")
+    if store.caller_kind() == "agent":
+        die("wb chat ask: a driver's, never an agent's")
+    oc = store.opencode_session()
+    driver = "opencode" if oc and not a.session else "claude"  # the mod names its session (#1712)
+    if a.wait:
+        try:
+            print(chat.ask_wait(a.wait))
+        except KeyError:
+            die(f"wb chat ask --wait: no ask {a.wait[:64]}")
+        return
     if a.done:
         if a.ended not in chat.ASK_HOW or (a.reply and a.reply not in (*chat.ASK_REPLIES, "answer")):
             die(f"wb chat ask --done <id> --ended {'|'.join(chat.ASK_HOW)} [--reply once|reject|answer]")
@@ -9301,9 +9314,12 @@ def chat_ask(a) -> None:
         die("wb chat ask needs --ask permission|question and --tool")
     if not a.pid or a.pid not in store._lineage():
         die(f"wb chat ask: --pid {a.pid or '?'} isn't a process this wb runs under")
+    session = a.session or oc or os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    if not session:
+        die("wb chat ask: a driver's, as its session (the OpenCode plugin's, or the mod's --session)")
     try:
         qs = json.loads(a.questions) if a.questions else None
-        row = chat.ask_open(a.ask_kind, a.tool, a.text or "", store.opencode_session(), a.pid, qs, a.thread)
+        row = chat.ask_open(a.ask_kind, a.tool, a.text or "", session, a.pid, qs, a.thread, driver)
     except ValueError as e:
         die(f"wb chat ask: {e}")
     print(row["id"] if row else "off")
@@ -12351,7 +12367,7 @@ def parser() -> argparse.ArgumentParser:
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
                        "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the web app's New chat "
-                       "(newchat on|off), the hosts' conversations (thread; thread list), whether it answers OpenCode's "
+                       "(newchat on|off), the hosts' conversations (thread; thread list), whether it answers "
                        "prompts (answers on|off) and the plugin's cards for them (ask; ask list), whether each turn's answer shows "
                        "there too (mirror on|off)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
@@ -12416,6 +12432,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--questions", help=argparse.SUPPRESS)  # ask: a question form's questions, JSON
     s.add_argument("--ended", help=argparse.SUPPRESS)  # ask --done: how it ended (chat.ASK_HOW)
     s.add_argument("--reply", help=argparse.SUPPRESS)  # ask --done: what OpenCode took
+    s.add_argument("--wait", metavar="ID", help=argparse.SUPPRESS)  # ask: the mod's hook, the web's answer (#1712)
     # the hosts' mirror of a turn's answer (#1706): messages.jsonl's size when it began, and its id
     s.add_argument("--after", type=int, help=argparse.SUPPRESS)  # mirror: the turn's start, in bytes
     s.add_argument("--turn", help=argparse.SUPPRESS)  # mirror: the turn's id (Claude's turnId, OpenCode's message)

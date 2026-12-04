@@ -2710,7 +2710,9 @@ async function measureIfDue($: any) {
 // an away setting answered permissions for an away user (#1350).
 const NOTICE_AFTER_MS = 30_000
 const DIALOG_KIND: Record<string, string> = { ExitPlanMode: 'plan', AskUserQuestion: 'question' }
-type TermDialog = { tool: string; agent: string; input: Record<string, unknown>; at: number; due: number; kind: string; text: string; id: string; sending: boolean; done: boolean }
+// `card`: a permission's card on the page, its id, once posted (webAnswer, #1712); `web`: the page's
+// answer to it, given to Claude Code, until the call ends and says whether it took
+type TermDialog = { tool: string; agent: string; input: Record<string, unknown>; at: number; due: number; kind: string; text: string; id: string; sending: boolean; done: boolean; card?: string; web?: WebReply }
 
 // Whether the tool.call input `e` is the call the dialog's `input` asked about: every argument both
 // carry is the same, and they share one unless the call has none of its own (the engine adds some
@@ -2749,21 +2751,116 @@ async function awayRefusal($: any, tool: string): Promise<string> {
 }
 
 // A dialog came up in the terminal: noted, in the session the chat listens to (workbench mode,
-// the web chat on), for its line on the page
-async function dialogUp($: any, kind: string, tool: string, agent: string, input: unknown, text: string) {
+// the web chat on), for its line on the page; the note, or undefined for none
+async function dialogUp($: any, kind: string, tool: string, agent: string, input: unknown, text: string): Promise<TermDialog | undefined> {
   const st = await read($, chat)
-  if (!st.delegating || !webOn(st)) return
+  if (!st.delegating || !webOn(st)) return undefined
   const at = await $.clock.now(), isAway = await away($, st)
   const args = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
-  mem.termDialogs.push({ tool, agent, input: args, at, due: at + (isAway ? 0 : NOTICE_AFTER_MS), kind, text, id: '', sending: false, done: false })
+  const d: TermDialog = { tool, agent, input: args, at, due: at + (isAway ? 0 : NOTICE_AFTER_MS), kind, text, id: '', sending: false, done: false }
+  mem.termDialogs.push(d)
   if (isAway) void termNotices($, at)
+  return d
+}
+
+// The dialogs the terminal still waits on: not one the page answered, whose call runs on
+const upHere = () => mem.termDialogs.filter(d => !d.web)
+
+// Answering a permission prompt from the web (#1712). Probe E1 (#1701, Claude Code 2.1.332): the
+// terminal's dialog is drawn while a PermissionRequest hook still runs, and the first answer wins:
+// the terminal's goes through at once and the hook's later one is ignored; the hook's allow while
+// the dialog is up closes it and runs the call. The relay #1350 removed raced the same way (#1042:
+// "whichever answers first settles it"). So while the user's Settings let the web answer
+// (chat.json `answers`, off by default, `wb chat answers`), a permission's hook, once its dialog
+// has been up CARD_AFTER_MS (an auto-accept never makes a card), posts a card on the page (`wb
+// chat ask`, the cards OpenCode's prompts have, #1708: Allow once or Reject, never always) and
+// waits for its answer in `wb chat ask --wait` calls of ASK_WAIT_S each (a `$` call stops the
+// hook's budget, `$.clock.sleep` doesn't), the terminal's dialog live meanwhile. It stops as soon
+// as the dialog settles here (termDialogDone), the card can't go (`off`, refused), it settles
+// elsewhere, or the hook's signal aborts (an interrupt). The page's answer goes to Claude Code as
+// the hook's decision, allow with no `updatedPermissions` (the web never grants a rule); whether
+// it took is known only when the call ends (a terminal answer before it is no event: E1, and the
+// hook's signal doesn't abort), so the card is settled then: `web` when the call went as the page
+// said, else `terminal`, so it never claims a reject for a call that ran. Only a terminal session
+// with a person at it (E1's case): never a `-p` run (#1709's headless threads have their own
+// prompt tool), never a plan or a question. A web answer is no input at the terminal: it never
+// brings the user back.
+type WebReply = 'once' | 'reject'
+type PermissionDecision = { behavior: 'allow' } | { behavior: 'deny'; message: string }
+const CARD_AFTER_MS = 2_000 // the OpenCode plugin's (#1708), WAITING_AFTER_MS: an auto-accept's never a card
+const ASK_WAIT_S = 10       // `wb chat ask --wait`'s own (chat.ASK_WAIT_S)
+const WEB_REJECTED = 'The user rejected this from the web chat. Ask them there (wb chat reply) what to do instead.'
+const CARD_ID = /^\d+-[0-9a-f]+$/
+
+// chat.json: $WB_CHAT_CONFIG, else ~/.config/workbench/chat.json (chat.config_path)
+async function chatConfigPath($: any): Promise<string> {
+  const home = await routesHome($)
+  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
+  const given = await $.env.get('WB_CHAT_CONFIG').catch(() => '')
+  return given ? absolutePath(given, home, cwd) : `${home}/.config/workbench/chat.json`
+}
+
+// Whether this session's permission prompts may be answered from the web: the user's setting
+// (chat.answers_on), in a terminal with a person at it, the Claude Code process known (the card's)
+async function webAnswers($: any): Promise<boolean> {
+  if (!mem.person || !mem.surfaces.has('terminal') || !mem.claudePid) return false
+  return (await readJson<{ answers: boolean }>($, await chatConfigPath($))).answers === true
+}
+
+// The hook's card and its wait: the decision the page gave, or undefined (the terminal's, or none)
+async function webAnswer($: any, d: TermDialog, signal?: AbortSignal): Promise<PermissionDecision | undefined> {
+  try {
+    await $.clock.sleep(CARD_AFTER_MS, { signal })
+  } catch {
+    return undefined // interrupted
+  }
+  if (d.done || signal?.aborted) return undefined
+  // the session named, so wb knows the card is Claude Code's (`driver: claude`), not an OpenCode one's
+  const session = await $.session.id().catch(() => '')
+  if (!session || d.done || signal?.aborted) return undefined
+  const posted = await runWb($, ['chat', 'ask', '--ask=permission', `--tool=${d.tool}`, `--text=${d.text}`,
+    '--pid', String(mem.claudePid), '--session', session, ...threadArgs()], 15_000)
+  const id = (posted.out.split('\n').pop() || '').trim()
+  if (!posted.ok || !CARD_ID.test(id)) return undefined // off since, or refused: the terminal's alone
+  d.card = id
+  if (d.done) { void settleCard($, d, 'terminal'); return undefined } // settled here while it went
+  while (!d.done && !signal?.aborted) {
+    const w = await runWb($, ['chat', 'ask', `--wait=${id}`], (ASK_WAIT_S + 20) * 1000)
+    if (w.aborted || !w.ok) return undefined
+    const got = (w.out.split('\n').pop() || '').trim()
+    if (got === 'once' || got === 'reject') {
+      if (d.done) return undefined // the terminal first: its settling said so
+      d.web = got
+      clearLine($, d)
+      return got === 'once' ? { behavior: 'allow' } : { behavior: 'deny', message: WEB_REJECTED }
+    }
+    if (got !== 'waiting') return undefined // settled elsewhere (gone), or off
+  }
+  return undefined
+}
+
+// The card says how its prompt ended (`wb chat ask --done`): `web` with the reply the page gave,
+// `terminal`, or `cancelled` (the turn ended under it)
+async function settleCard($: any, d: TermDialog, how: 'web' | 'terminal' | 'cancelled') {
+  if (!d.card) return
+  const { ok, out } = await runWb($, ['chat', 'ask', '--done', d.card, '--ended', how,
+    ...(how === 'web' && d.web ? ['--reply', d.web] : [])], 15_000)
+  if (!ok) warnOnce($, 'chat-ask-done', `the web chat wasn't told how a prompt here ended (${brief(out)})`)
+}
+
+// The page answered: its waiting line clears now, not when the call ends
+function clearLine($: any, d: TermDialog) {
+  if (!d.id || d.id === 'none' || d.sending) return
+  const line = { ...d }
+  d.id = 'none'
+  void noticeDone($, line)
 }
 
 // The poll's tick: a dialog still up past its due time gets its line, unless another line of
 // this session's is still open
 async function termNotices($: any, now: number) {
-  if (mem.termDialogs.some(d => d.sending || (d.id && !d.done))) return
-  const d = mem.termDialogs.find(d => !d.done && !d.id && now >= d.due)
+  if (upHere().some(d => d.sending || (d.id && !d.done))) return
+  const d = upHere().find(d => !d.done && !d.id && now >= d.due)
   if (!d) return
   d.sending = true
   try {
@@ -2786,11 +2883,16 @@ async function noticeDone($: any, d: TermDialog) {
 
 // A dialog that came up at the terminal is over (its call went on, its form was answered, or the
 // turn ended): the user answered it there, so they are back (#1350; a phone used while it was
-// up, the line tapped, no longer counts as the device last used, #959), and its line clears
-async function termDialogDone($: any, d: TermDialog) {
+// up, the line tapped, no longer counts as the device last used, #959), and its line clears.
+// ``denied``: how its call ended, when it did (undefined: the turn ended under it). One the page
+// answered (#1712) was the web's if the call went as the page said, and then never brings the
+// user back; a call that went the other way was the terminal's answer, given first.
+async function termDialogDone($: any, d: TermDialog, denied?: boolean) {
   d.done = true
   mem.termDialogs = mem.termDialogs.filter(x => x !== d)
-  await back($)
+  const webs = !!d.web && denied !== undefined && denied === (d.web === 'reject')
+  if (d.card) void settleCard($, d, webs ? 'web' : denied === undefined ? 'cancelled' : 'terminal')
+  if (!webs) await back($)
   if (!d.sending) void noticeDone($, d)
 }
 
@@ -3107,7 +3209,7 @@ async function claimStands($: any, claim: ListenerClaim, self: string, now: numb
 
 async function listen($: any, now: number) {
   const st = await read($, chat)
-  const waiting = waitingFact(mem.termDialogs, now) // the dialog the page says Claude waits on (#1355)
+  const waiting = waitingFact(upHere(), now) // the dialog the page says Claude waits on (#1355)
   mem.waitSaid = waiting // said, or not this session's to say: either way the tick needn't poll again for it
   if (!st.delegating || !webOn(st)) return
   const dir = `${mem.root}/chat`
@@ -3682,7 +3784,7 @@ function startEars($: any) {
     if (mem.termDialogs.length) void termNotices($, now)
     // the page's state line within a tick of a dialog's two seconds (#1355): the claim says the
     // wait, and the idle poll is 30 s apart
-    const waitMoved = !sameWait(waitingFact(mem.termDialogs, now), mem.waitSaid)
+    const waitMoved = !sameWait(waitingFact(upHere(), now), mem.waitSaid)
     if (!mem.eventsPid || mem.hasActive || mem.queued.length || waitMoved || now - mem.lastPoll > SAFETY_MS) void poll($)
   })
   $.clock.every(CHAT_CHECK_MS, () => { void chatLink($) }) // the web app's link (#1283)
@@ -4028,18 +4130,21 @@ export const register: Register = (on, options) => {
       if (kept.tasks.length) await noteCall($, kept.tasks, kept.row, at, name, denied ? 'denied' : 'over').catch(() => {})
       const agent = e.agentId ?? ''
       const d = mem.termDialogs.find(d => d.tool === e.tool && d.agent === agent && sameCall(d.input, e as Row))
-      if (d) await termDialogDone($, d)
+      if (d) await termDialogDone($, d, denied)
     }
   })
 
   // A dialog in the terminal gets the page's waiting line (dialogUp, #1350): the moment it would
-  // come up. A settings hook's own answer stands, and shows no dialog.
+  // come up. A settings hook's own answer stands, and shows no dialog. A permission, while the
+  // user's Settings let the web answer, gets a card on the page too and waits for its answer, the
+  // terminal's dialog live meanwhile: the first answer wins (webAnswer, #1712)
   on('classic.PermissionRequest', async ($, e, next) => {
     const r = await next(e)
     if (r.decision) return r
     const kind = DIALOG_KIND[e.tool_name] ?? 'permission'
-    await dialogUp($, kind, e.tool_name, (e as any).agent_id ?? '', e.tool_input, kind === 'permission' ? askText(e.tool_input) : '')
-    return r
+    const d = await dialogUp($, kind, e.tool_name, (e as any).agent_id ?? '', e.tool_input, kind === 'permission' ? askText(e.tool_input) : '')
+    const decision = d && kind === 'permission' && (await webAnswers($)) ? await webAnswer($, d, next.signal) : undefined
+    return decision ? { ...r, decision } : r
   })
 
   // An MCP server's form (an elicitation) waits in the terminal too, until its answer (#1350)

@@ -156,15 +156,16 @@ export type ChatThread = {
   /** a headless conversation wb runs (#1710): the command that opens it, and what its turns cost */
   headless?: boolean; resume?: string | null; spend_usd?: number
 }
-/** one of the state's `asks` (chat.asks_view, #1708): an OpenCode permission ask or question form
- * the web may answer, only while Settings' Web app row has it on. `state` open (answer it), answering
+/** one of the state's `asks` (chat.asks_view, #1708): an OpenCode permission ask or question form,
+ * or a Claude Code permission prompt (`driver: 'claude'`, #1712), the web may answer, only while
+ * Settings' Web app row has it on. `state` open (answer it), answering
  * (the web's answer on its way to OpenCode) or settled (`how`: web, terminal, cancelled, refused or
  * gone; `reply` what OpenCode took); a question's `questions` and its `answer` once given */
 export type AskQuestion = { header: string; question: string; multiple: boolean; custom: boolean
   options: { label: string; description?: string }[] }
 export type AskCard = {
   id: string; ask: 'permission' | 'question'; tool: string; text: string; questions?: AskQuestion[]
-  thread?: string; title: string; where: string; ts: number
+  thread?: string; driver?: 'claude'; title: string; where: string; ts: number
   state: 'open' | 'answering' | 'settled'; answer?: { reply?: string; answers?: string[][]; ts?: number }
   how?: 'web' | 'terminal' | 'cancelled' | 'refused' | 'gone'; reply?: string
 }
@@ -205,7 +206,7 @@ export type ChatState = {
   threads?: ChatThread[]
   /** chat.json `new_chat` (#1713): the page draws New chat; absent while off (the default) */
   new_chat?: boolean
-  /** OpenCode's prompts the web may answer (#1708), absent while Settings' Web app row has it off */
+  /** the prompts the web may answer (#1708, #1712), absent while Settings' Web app row has it off */
   asks?: AskCard[]
   /** chat.API_VERSION */
   api?: number
