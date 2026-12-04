@@ -28423,7 +28423,11 @@ class LocalPatches(Base):
         self.assertEqual((noted["source"], noted["upstream"]), (str(self.copy), "a-schaefers/workbench"))
         self.assertEqual(noted["prepared"], {"fix-thing": {
             "author": "t", "email": "t@t", "subject": "fix the thing",
-            "date": int(self.g(self.copy, "log", "-1", "--format=%at", fix))}})   # what wb update drops later
+            "date": int(self.g(self.copy, "log", "-1", "--format=%at", fix)),
+            "local": self.g(self.copy, "rev-parse", fix),                       # #1788: the commit picked,
+            "patch_id": subprocess.run(["git", "patch-id", "--stable"],                 # and its patch-id
+                                       input=self.g(self.copy, "show", fix), capture_output=True,
+                                       text=True).stdout.split()[0]}})                 # what wb update drops later
         self.assertIn("already prepared", self.wb("patch", "upstream", fix, "--name", "fix-thing"))
         self.assertIn("lowercase letters", self.wb("patch", "upstream", fix, "--name", "Fix_It"))
 
