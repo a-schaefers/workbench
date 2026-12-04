@@ -13598,8 +13598,14 @@ the repo gone, OpenCode unusable, end the item as its own failure (its stage's `
 as `wb resume --all` leaves them (`cli.INTERRUPTED`). No refused resume, the driver's or `wb run resume`'s
 (`runs._resume_held`, one path for both), drops or nulls the item: it stays held where it stopped, journal `held`
 (`by`, `code`, `why`), until a resume that runs it (journal `resumed`, `ok` true, the only row that ends `wb run
-stop`'s hold). Refused with exit 3 (the cap, local-only, Agents on the GPU) the run pauses, or under
-`--overnight` with the cap's `meter.RESETS` the item is tried again each pass, so past midnight it goes on; refused
+stop`'s hold). Each resume is journalled first, `resuming` (`by`), before its `wb resume`, and the `resumed` or
+`held` after it settles it (`runs._settled`); one with neither, its driver dead around the call, counts as `resumed`
+only if the task's events hold a `resumed` event since (`_resume_reached`): journalled after, a resume a driver
+made and then died left it uncounted, and a second stop from outside was resumed again, a paid round, where it is
+Claude's checkpoint (#1801, 2026-12-04). Refused with exit 3 (the cap, local-only, Agents on the GPU) the run pauses, or under
+`--overnight` with the cap's `meter.RESETS` the item is tried again past midnight or a raised cap, so it goes on (the
+cap's `held` carries its `day`, `cap` and the task's `model`, and while they hold a pass runs no `wb resume` and
+writes nothing, which would wake the driver at once, as `_refix_held` holds a refix); refused
 otherwise it is Claude's item checkpoint, tried again only by `wb run resume`. `wb run resume`'s refusal at the cap
 ended `wb run stop`'s hold, so the next tick took a report item as null, its paid work dropped, and escalated a code
 item to the dearer role; the driver's other refusals were the item's null (#1623). While the run is open a held code
@@ -13608,7 +13614,12 @@ read as null, a code item the cap stopped mid-round under
 `--overnight` ended the run in the pass that held it (#1581). A second stop from outside after the driver's resume (a spend stop aside) is a checkpoint,
 Claude's, its work kept; while the run isn't `running` the item waits for `wb run resume`. It takes each report item that ended (`_take`: its object to `outputs/`,
 through `keep`, then `wb accept`; a refix `wb feedback --text` with the `must_fix` list, at most `max`, the review
-`superseded`, held as a start is, *Budgets*, and at the day cap: wb feedback's exit 3 with `meter.RESETS` writes
+`superseded`, journalled first as an item is (`refix`, with the review's `key` and the coder's `round`, before wb
+feedback; `refix_cancelled` takes it back when wb feedback fails, `runs._refixes`): journalled after, a driver that
+died between the two left the review with no refix counted, and once the coder's round reached review it sent the
+same must_fix again, a paid round past `max`, the first never reviewed (#1801, 2026-12-04); the review taken up
+again with its refix journalled ends `superseded` if the coder's round moved past it (`_refix_fed`), else the row
+is cancelled and the refix sent now. Held as a start is, *Budgets*, and at the day cap: wb feedback's exit 3 with `meter.RESETS` writes
 no output and accepts nothing, journal `refix_held` with its `day`, `cap` and the code task's `model`, on which
 `runs._refix_held` holds the review each pass without running wb feedback or writing, as `_cap_held` holds a start;
 the run paused (`run_paused`), or under `--overnight` running and tried again past midnight or a raised cap; the
@@ -13959,8 +13970,8 @@ $WB_HOME (~/.local/state/workbench)
                                  repo (the top), package_dir? (the directory started from, under it: each item's --repo, #1494), subdir? (with package_dir: the package its items get, `cli._package` from it, null for a plain subdirectory; the run's directory scope, `runs._run_near`), base, base_ref, base_branch (`gitops.start_branch`: each item's, #1541), cwd, budget_usd, budget_min, overnight, trial, no_claude_md, side (routes.run_side at its start, #1627), created, driver {python, machine},
                                  session? (Claude Code's, or an OpenCode driver's with session_kind: opencode, #1309), claude_pid?, claude_start?, skip?, unattended (refuse|fail, #1710), headless_thread? (a conversation wb runs started it)}; status.json {phase running|checkpoint|paused|stopped|review|closed|failed,
                                  why, cause? (item: a checkpoint an item's null raised, runs._going), pid, start, machine, spawned, stages {<id>: {done, running, null, filtered, not_run}}, spent_usd, gpu_min,
-                                 budget_usd, budget_min, updated_at}; journal.jsonl ({ts, kind start|item|retry|output|null|not_run|refix|refix_held|escalate|escalated|fed|amend|notice|stopped|resumed|reaped|decide_off|decide_busy,
-                                 stage?, key?, n?, task?, state?, why?, src?, round?, by? (resumed: driver|resume), skip? (stopped: wb run amend --skip's stage), ok?, day?, cap?, model? (retry: runs._cap_held; refix_held: runs._refix_held)}); inbox/<stage>-feed (wb run feed's list); outputs/<stage>-<n>.json
+                                 budget_usd, budget_min, updated_at}; journal.jsonl ({ts, kind start|item|retry|output|null|not_run|refix|refix_cancelled|refix_held|escalate|escalated|fed|amend|notice|stopped|resuming|resumed|held|reaped|decide_off|decide_busy,
+                                 stage?, key? (refix, refix_cancelled: the review's), n?, task?, state?, why?, src?, round?, count? (refix), by? (resuming, resumed, held: driver|resume), code? (held), skip? (stopped: wb run amend --skip's stage), ok?, day?, cap?, model? (retry: runs._cap_held; refix_held: runs._refix_held; held at the cap: runs._resume_held)}); inbox/<stage>-feed (wb run feed's list); outputs/<stage>-<n>.json
                                  {key, input, result, task}; specs/<stage>-<n>.md (each item's spec); schemas/<stage>-<n>.json (a batch's schema, runs.batch_schema); notify.jsonl (its items' notices, the driver's);
                                  result.json (runs.report_of at the end); acked (its notices taken); driver.log
   runs/.archive/<run>/           a run closed ARCHIVE_DAYS, moved by gc (runs.archive)
