@@ -1395,6 +1395,15 @@ components:
         muted:
           type: boolean
           description: muted on the page (POST /thread): no push for its news
+        headless:
+          type: boolean
+          description: a headless conversation wb runs for a token that may dispatch (workbench 2.6.3, #1710)
+        resume:
+          type: string
+          description: a headless one's command that opens it in a terminal
+        spend_usd:
+          type: number
+          description: what a headless one's turns cost, as its driver priced them (spend, outside the day cap)
       additionalProperties: true
     Wait:
       type: object

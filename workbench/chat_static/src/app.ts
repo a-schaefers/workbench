@@ -759,7 +759,9 @@
     const chips = [chip('', 'All', [], 'All conversations')]
     for (const t of all) {
       const n = unreadIn(t.thread), driver = DRIVER_NAMES[t.driver] || t.driver
-      const parts = [mk('span', 'th-sub', [TH_STATUS[t.status] || t.status, repoName(t.repo), driver, t.muted ? 'muted' : ''].filter(Boolean).join(' · '))]
+      // a headless one (#1710): said so, with what its turns cost (spend, outside the day cap)
+      const spent = t.headless ? ['headless', t.spend_usd ? '$' + t.spend_usd.toFixed(2) : ''] : []
+      const parts = [mk('span', 'th-sub', [TH_STATUS[t.status] || t.status, repoName(t.repo), driver, ...spent, t.muted ? 'muted' : ''].filter(Boolean).join(' · '))]
       if (n && !t.muted) parts.unshift(mk('span', 'th-n', n > 99 ? '99+' : String(n)))
       const c = chip(t.thread, t.title, parts, `${t.title}, ${TH_STATUS[t.status] || t.status}, ${driver}${t.repo ? ' in ' + repoName(t.repo) : ''}${n && !t.muted ? `, ${n} unread` : ''}${t.muted ? ', muted' : ''}`)
       c.classList.add('st-' + t.status)

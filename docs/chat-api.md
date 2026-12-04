@@ -437,13 +437,15 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
 - `expire`: seconds a message waits before it is never passed on (21600).
 - `threads?` (workbench 2.6.3): the orchestrator conversations, only while two or more can take a
   message (absent with one or none): `[{thread, title, repo, driver: "claude"|"opencode", status,
-  live, listens?, muted?}]`, the live ones first, then by when each opened; one that can't take a
+  live, listens?, muted?, headless?, resume?, spend_usd?}]`, the live ones first, then by when each opened; one that can't take a
   message now is listed only while a row of its own is in `messages`. `title` is its own, else
   OpenCode's session title, else the repository's name and a short id; `status` what it waits on:
-  `terminal` (a dialog in its terminal), `working` (it works, or a task of its own runs), `gpu` or
+  `terminal` (a dialog in its terminal), `working` (it works, a headless turn runs, or a task of its own runs), `gpu` or
   `api` (a task of its own is queued for the GPU or an API slot), `you`, or `gone` (it can't take
   a message now). `listens`: the listener is this conversation (an unaddressed message goes to
-  it), never one `gone`; `muted`: muted with `POST /api/thread`. A user's or agent's message belongs to the
+  it), never one `gone`; `muted`: muted with `POST /api/thread`; `headless`, `resume`, `spend_usd`:
+  a headless conversation wb runs (below), the command that opens it in a terminal, and what its
+  turns cost (spend, outside the day cap). A user's or agent's message belongs to the
   conversation its receipt names (`received.thread`).
 - `now`: the server's time (seconds).
 
@@ -525,8 +527,13 @@ A message names its project or conversation, or neither (#1709). Decided when it
   conversation that can't take a message now keeps it until it can (or it expires, as any message).
 - **`repo`**: the one conversation in that repository that can take a message now; of several,
   the most recently active (its newest row, else when it last registered); none, whichever
-  session listens, as before (`routed: "listener"`). A token that may start a headless
-  conversation (a later version) gets one there instead (`routed: "headless"`).
+  session listens, as before (`routed: "listener"`). A token the user lets dispatch (`wb chat
+  token add <name> --dispatch`, workbench 2.6.3) gets a headless conversation there instead
+  (`routed: "headless"`): wb runs the driver (Claude Code's `claude -p`, or OpenCode's `opencode
+  run`) one turn at a time in that project, a message sent mid-turn waits for the next, and the
+  turn's last words come back as its reply, then `done`. Its asks are refused, never approved; it
+  never merges. Its next sends to that project go on in it, and no other agent joins it. Not when
+  the orchestrator model is local, nor when its driver isn't on the machine: the queue, as before.
 - **Neither**: whichever session listens, as before.
 - **A token scoped to repositories** (`--repo`): naming none sends to its one (`400` when it has
   several), a project outside them is `403 out_of_scope`, and with nothing in its project to take

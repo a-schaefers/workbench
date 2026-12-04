@@ -197,6 +197,11 @@ can revoke it there at any time. A token is one of two kinds:
 - **A token that speaks as you** (`--as-user`, or "speaks as you" on the page): its messages count
   as yours, and it can change Settings. Only you can make one, never the orchestrator agent.
 
+With `--dispatch`, a token's request to a project with no session open starts a conversation
+there with no terminal: the orchestrator agent works on it, refuses anything that needs your yes,
+and replies to the program. You can open that conversation in a terminal later. Only you can
+allow this, and it never starts when the orchestrator agent runs on your GPU.
+
 The ways in:
 - **AI tools such as Hermes Agent:** the [ask-workbench skill](skill/agents/ask-workbench/SKILL.md)
   gives the tool a script that sends a request and waits for the report.

@@ -147,6 +147,8 @@ export type OpenTask = { name: string; phase: string; model?: string; label?: st
 export type ChatThread = {
   thread: string; title: string; repo: string; driver: string
   status: 'terminal' | 'working' | 'gpu' | 'api' | 'you' | 'gone'; live: boolean; listens?: boolean; muted?: boolean
+  /** a headless conversation wb runs (#1710): the command that opens it, and what its turns cost */
+  headless?: boolean; resume?: string | null; spend_usd?: number
 }
 /** chat.open_runs: the runs strip's (runs.snapshot's rows, #1278): each stage's counts by state */
 export type OpenRun = {
