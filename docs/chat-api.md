@@ -736,21 +736,32 @@ closed (its `text` the run's flow, phase, stage counts and spend; its choices `s
 
 `GET /api/settings?group=studio` is the Studio view's rows alone, read in-process (any other `group` is 400):
 `studio.page` (`kind: page`: `value` How you work's text, `version` (sha256 of its bytes, 12 hex; `""` for no page),
-`lines`, `max` (8,000 bytes), `ts` (the file's mtime), `edited: {ts, by}|null` (its newest recorded change));
-`studio.limit` (`number`, `unit: usd-request`, null for Off: no limit); `studio.found` (`kind:
+`lines`, `max` (8,000 bytes), `ts` (the file's mtime), `edited: {ts, by}|null` (its newest recorded change), and
+the view's `intro`, `precedence`, `pointer` (Asking first is in Settings) and `who`: the driver they name, the
+state's `driver` when one is known); `studio.found` (`kind:
 found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds); `studio.learned` (`kind:
 learned`: `notes: [{id, ts, text}]`, newest first) and, with any, `studio.drop` (an action, a `Drop` choice per
 note, its value the note's id); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
-`ts`; `stale`: the page changed after them); `studio.level` (`choice`, group `shared`: Asking first, `never`,
-`normal` (the default) or `careful`; a stored old `low` or `medium` reads as `normal`, `high` as `careful`); `studio.asks` (`kind: asking`, Asking first's card: `text`, `level`, `levels` its three
+`ts`; `stale`: the page changed after them).
+
+Asking first's rows are in the full table, group `asking` (Settings' card after the role cards, since the
+owner-approved Studio vs Settings review of 2026-12-04; with `coding`, `upstream`, `outbox` and `tool-updates`,
+the rows its card draws in place of a topic's switch or under it): `studio.level` (`choice`: Asking first, `never`,
+`normal` (the default), `careful` or `custom` (every topic set by the user, starting from the level it was on;
+choosing a level again drops the user's lines and the Settings choices off that level, #1747); a stored old `low`
+or `medium` reads as `normal`, `high` as `careful`); `studio.asks` (`kind: asking`, Asking first's card: `text`,
+`level` (under Custom its base), `custom`, `drops` (`{never, normal, careful}`: what choosing each would drop now,
+as `wb studio level` says it, for the card's inline confirm), `levels` its four
 choices, `topics: [{topic, ask, why, how, before, line, about}]` (`how`: `every`, `once`, `branch`, `mention` (an offer said in one line, never waited on) or `no`; `before`:
 named in "asks before"; `line`: `never`, `always` or `default`, the user's line in How you work), `unknown` (the
-Asking section's lines naming no topic, as written), `version` (the page's), `intro`, `precedence`,
-`who`: the driver they name, the state's `driver` when one is known).
+Asking section's lines naming no topic, as written), `version` (the page's), `who`, `mirror` (`{github:
+"upstream", coding: "coding", updates: "tool-updates"}`: the row drawn as that topic's control) and `under`
+(`{github: ["outbox"], spend: ["studio.limit"]}`: the rows drawn under that topic)); `studio.limit` (`number`,
+`unit: usd-request`, null for Off: no limit).
 `found`, `learned` and `choose` take no value. `studio.limit` takes dollars (`2`, `0.50`, `0,50`) or null; a
 thousands comma (`1,000`) is a 400. `studio.asks` takes `{topic, mode, base}` as one JSON string (`mode`:
 `default`, `never` or `always`; `base` the page version read): the topic's line in How you work, a 409 when the
-page changed since `base`.
+page changed since `base`; a `never` or `always` under a level makes it Custom from that level in the same write.
 
 ### `POST /api/settings` (user only)
 `{key, value}` (`value`: a string, a number, or null for a number row's off), JSON only (else 415
@@ -773,7 +784,7 @@ How you work's value is one JSON string, `{"text": <the page>, "base": <the vers
 (`wb studio page --set-file … --base …`; an empty text empties the page). A Save from a base that is no longer
 the page's version is refused, nothing written: 409 with `"clash": {"text", "version", "edited"}`, the page as it
 is now; saving over it is the same POST with that `version` as the base. A studio-group key's `rows` are the studio
-rows alone; `studio.level` (Asking first, in Agents and roles) answers with every row. Its recorded change says line counts (`from`/`to` `"6 lines"`, `"not written"` for no page, `said` `How you work saved: +3 −1
+rows alone; Asking first's (`studio.level`, `studio.asks`, `studio.limit`, group `asking`) answer with every row. Its recorded change says line counts (`from`/`to` `"6 lines"`, `"not written"` for no page, `said` `How you work saved: +3 −1
 lines`), never the text, and the state's `settings` carries that `said`.
 
 A change that went through is recorded (`settings-changes.jsonl` in the state directory: `{ts,

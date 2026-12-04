@@ -26,7 +26,7 @@ source: `(your page)`, `(your limit)`, `(found)`, `(note <id>)`, `(recipe)` or `
 **What asks first.** `wb studio`'s first line, `Asking first: <level> · asks before: <topics>`, is the
 user's own (Settings' Asking first and their lines in How you work's Asking section; `wb studio
 asks` says why for each topic): ask first about those topics and nothing else. At the default it
-reads as Studio's Asking first card shows it:
+reads as Settings' Asking first card shows it:
 
 <!-- story:skill.asks:claude-code -->
 > At Asking first's default, Normal, Claude asks you first before:
@@ -35,7 +35,7 @@ reads as Studio's Asking first card shows it:
 > - Using a real person's face or voice, once per person
 > - Erasing your own files, models or local patches for good
 >
-> Spending, installs, settings and long graphics card jobs are asked at Careful, or past a paid limit you set; at Never nothing is asked and each act is said in one line; your own lines in How you work's Asking section beat the level. It keeps How you work up to date as it learns you, and tells you each change.
+> Spending, installs, settings and long graphics card jobs are asked at Careful, or past a paid limit you set; at Never nothing is asked and each act is said in one line; under Custom you set each topic yourself, and your own lines in How you work's Asking section beat the level. It keeps How you work up to date as it learns you, and tells you each change.
 <!-- /story -->
 
 Those topics are the consult's triggers, plus one of yours alone: an input you can't infer. Anything

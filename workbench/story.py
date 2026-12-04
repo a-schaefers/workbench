@@ -140,8 +140,10 @@ TEXTS: dict[str, str] = {
                   "more so when they run you with permissions granted (`{grant}`). The settings live in the web "
                   "app's Settings (the link on the pane's modeline), the source of truth: what they say is what "
                   "wb runs by, and you never undo a change the user made there.",
+    # what {who} finds and learns (the owner-approved Studio vs Settings review, 2026-12-04): the
+    # choices from a set or a number, Asking first and the paid limit with them, are Settings'
     "studio.intro": "Pictures, sound, video and 3D, made by {who} with the tools on this computer and the "
-                    "services you choose.",
+                    "services you choose, and what {who} has learned about how you work.",
     "studio.precedence": "When these disagree: what you say in the chat wins, then the project's recipe, then "
                          "How you work, then {who}'s notes.",
     "tour.welcome": "Workbench is a harness: {orchestrator_intro} hands work to agents running on your graphics "
@@ -153,10 +155,11 @@ TEXTS: dict[str, str] = {
                  "too, on your phone as well.",
     "tour.stats": "What's running right now, and what was spent: API dollars, graphics card energy and "
                   "{orchestrator}'s tokens.",
+    # when it asks first is Settings' since the owner-approved Studio vs Settings review (2026-12-04)
     "tour.studio": "Pictures, sound, video and 3D. Here you'll find notes on how you like your work done (kept up to "
-                   "date by {orchestrator} as it learns you), the tools it can use, and when it asks you first.",
-    "tour.settings": "Choose which models do the work for each role (on your graphics card or by API), the daily "
-                     "spending cap, and the rest. What you set here is what {orchestrator} follows. Each row says "
+                   "date by {orchestrator} as it learns you) and the tools it can use.",
+    "tour.settings": "Choose which models do the work for each role (on your graphics card or by API), when "
+                     "{orchestrator} asks you first, the daily spending cap, and the rest. What you set here is what {orchestrator} follows. Each row says "
                      "what it does.",
     "tour.done": "That's it. Everything else explains itself as you go. Show this tour again any time from "
                  "Settings, under This device.",
@@ -182,9 +185,9 @@ _ASKS = {
     # How you work is the driver's to keep as it learns the user, each change said in a line (the
     # owner, 2026-12-02: "i'd prefer this stuff is automatically updated by claude/orchestrators")
     "never": "Spending, installs, settings and long graphics card jobs are asked at Careful, or past a paid limit "
-             "you set; at Never nothing is asked and each act is said in one line; your own lines in How you "
-             "work's Asking section beat the level. It keeps How you work up to date as it learns you, and tells "
-             "you each change.",
+             "you set; at Never nothing is asked and each act is said in one line; under Custom you set each "
+             "topic yourself, and your own lines in How you work's Asking section beat the level. It keeps How "
+             "you work up to date as it learns you, and tells you each change.",
 }
 TEXTS["skill.asks"] = "\n".join(["> " + _ASKS["head"],
                                  *(f"> - {_ASKS[k]}" for k in ("github", "merge", "person", "delete")),

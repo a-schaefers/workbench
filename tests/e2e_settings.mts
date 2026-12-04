@@ -7,7 +7,7 @@
 // that endpoint is in the server (it answers 404), a stand-in routes the page's calls to the
 // same table in Python, settings.rows() and settings.apply() on this run's WB_HOME, with #1280's
 // shapes and statuses, so a click still runs the real wb and writes the real file.
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -151,28 +151,29 @@ export async function check(page: any, ctx: E2eCtx) {
     return got
   }
   // the folded cards open, so a check reaches their rows on a phone too (their own check is below)
-  const FOLDED = ['gpu', 'api', 'setup', 'workflows', 'terminal', 'experimental', 'changes']
+  const FOLDED = ['asking', 'gpu', 'api', 'setup', 'workflows', 'terminal', 'experimental', 'changes']
   const openAll = () => page.evaluate((keys: string[]) => {
     try { localStorage.setItem('wb-settings-open', JSON.stringify(Object.fromEntries(keys.map(k => [k, true])))) } catch {}
   }, FOLDED)
   await openAll()
   try {
-    await ctx.check('Settings lists the admin rows above the device cards, a card per role first, its GPU model under More, then "Agents and roles" (#1553)', async () => {
+    await ctx.check('Settings lists the admin rows above the device cards, a card per role first, its GPU model under More, then Asking first and "Agents and roles" (#1553)', async () => {
       await reshow()
       await until(async () => (await page.locator('#settings-rows .set-card[data-group]').count()) > 0)
         .catch(async () => { throw new Error('no rows: ' + await view().textContent()) })
       const got = await page.evaluate(() => ({
         groups: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card')].map(c => c.dataset.group + ':' + c.querySelector('h3')!.textContent),
         above: !!(document.getElementById('settings-rows')!.compareDocumentPosition(document.getElementById('settings')!) & Node.DOCUMENT_POSITION_FOLLOWING),
-        coding: !!document.querySelector('#settings-rows .set-card[data-group="shared"] .set-row[data-key="coding"] [role="radio"]'),
+        // Orchestrator coding is Asking first's coding topic (the owner-approved Studio vs Settings review, 2026-12-04)
+        coding: !!document.querySelector('#settings-rows .set-card[data-group="asking"] .set-topic[data-topic="coding"] .set-row[data-key="coding"] [role="radio"]'),
         // the role's own row unlabelled (its card says it), its models, thinking and (on Auto) skill upload (#1652) under a closed More
         // and its generator while it has none (049770ec: the check had not learnt it, 2026-12-03)
         role: !!document.querySelector('#settings-rows .set-card[data-group="significant"] > .set-row[data-key="role-significant"] [role="radio"]')
           && !document.querySelector('.set-row[data-key="role-significant"] .set-label'),
         more: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card[data-group="significant"] details.set-more:not([open]) .set-row')].map(r => r.dataset.key) }))
-      if (got.groups.slice(0, 4).join() !== 'significant:Complex coding,trivial:Trivial coding,writing:English writing,shared:Agents and roles'
+      if (got.groups.slice(0, 5).join() !== 'significant:Complex coding,trivial:Trivial coding,writing:English writing,asking:Asking first,shared:Agents and roles'
         || !got.coding || !got.above || !got.role || got.more.some((k: string) => !/^(gpu|api|think|review|skillup|gen)-significant$/.test(k))) throw new Error(JSON.stringify(got))
-      const order = ['significant', 'trivial', 'writing', 'shared', 'gpu', 'api', 'setup', 'workflows', 'web', 'terminal', 'experimental']  // settings.GROUPS (the roles: #1553; web: #1719)
+      const order = ['significant', 'trivial', 'writing', 'asking', 'shared', 'gpu', 'api', 'setup', 'workflows', 'web', 'terminal', 'experimental']  // settings.GROUPS (the roles: #1553; web: #1719; asking: the review, 2026-12-04)
       const idx = got.groups.map((g: string) => order.indexOf(g.split(':')[0]))
       if (idx.some((v: number, i: number) => v < 0 || (i && v <= idx[i - 1]))) throw new Error('the groups out of order: ' + got.groups.join())
     })
@@ -191,6 +192,89 @@ export async function check(page: any, ctx: E2eCtx) {
       if (!ctx.wb('coding').startsWith('Orchestrator coding: Ask me first.')) throw new Error('wb coding disagrees: ' + ctx.wb('coding'))
       await row('coding').locator('[role="radio"][data-value="decide"]').click()  // as it was
       await until(() => mode() === 'decide')
+    })
+
+    const askCard = '#settings-rows .set-card[data-group="asking"]'
+    const py = (code: string) => execFileSync(process.env.PYTHON || 'python3', ['-c', code], { cwd: ROOT, env, encoding: 'utf8' })
+    const page_ = () => JSON.parse(py('import json; from workbench import studio; print(json.dumps(studio.page()[0]))')) as string
+    await ctx.check('Asking first: a grayed switch clicked is Custom from the level and that click, and a level again says what it drops first (#1747)', async () => {
+      // #1747 (the owner, 2026-12-04): under a level each topic's one switch is the level's, grayed; a
+      // click on one unlocks the card from that level and writes the topic's line, in one write; a level
+      // chosen over lines first says inline what it drops. In Settings since the owner-approved Studio vs
+      // Settings review (2026-12-04). The devices share one page: Normal first
+      unmock()
+      py('from workbench import studio; studio.choose_level("normal")')
+      await reshow()
+      await until(async () => await page.locator(askCard).isVisible())
+      const topic = `${askCard} .set-topic[data-topic="gpu-time"]`
+      const sw = `${topic} [role=switch]`
+      const level = () => page.locator(`${askCard} .set-row[data-key="studio.level"] [role=radio][aria-checked=true]`).textContent()
+      await until(async () => (await level()) === 'Normal')
+      if ((await page.locator(`${askCard} .set-topic`).count()) !== 13) throw new Error('not every topic shown')
+      const state = () => page.locator(sw).evaluate((b: HTMLElement) => [b.textContent, b.getAttribute('aria-checked'), b.classList.contains('set-locked')].join('|'))
+      await until(async () => (await state()) === "Don't ask|false|true")
+      await page.click(sw)
+      await until(async () => /^- always ask: gpu-time\b/m.test(page_()))
+      await until(async () => (await state()) === 'Ask|true|false')
+      await until(async () => (await level()) === 'Custom')
+      const sum = () => page.locator(`${askCard} > summary .set-sum`).textContent()
+      await until(async () => /^Custom \(from Normal\) · asks before /.test(await sum() || '')).catch(async () => { throw new Error('the summary: ' + await sum()) })
+      // back to Normal: the confirm names the line, inline (never a browser dialog), and Keep changes nothing
+      let dialog = ''
+      const onDialog = (d: any) => { dialog = d.message(); d.dismiss() }
+      page.on('dialog', onDialog)
+      await page.locator(`${askCard} [role=radio]`, { hasText: 'Normal' }).click()
+      const drops = `${askCard} .set-drops`
+      await until(async () => await page.locator(drops).isVisible())
+      page.off('dialog', onDialog)
+      if (dialog) throw new Error('a browser dialog: ' + dialog)
+      if (!(await page.locator(drops).textContent() || '').includes('always ask: gpu-time')) throw new Error('the drops: ' + await page.locator(drops).textContent())
+      await page.locator(`${drops} button`, { hasText: 'Keep Custom' }).click()
+      await until(async () => (await page.locator(drops).count()) === 0)
+      if (!/ask: gpu-time\b/.test(page_())) throw new Error('Keep dropped the line')
+      await page.locator(`${askCard} [role=radio]`, { hasText: 'Normal' }).click()
+      await page.locator(`${drops} button`, { hasText: 'Switch to Normal' }).click()
+      await until(async () => !/ask: gpu-time\b/.test(page_()))
+      await until(async () => (await state()) === "Don't ask|false|true")
+    })
+
+    await ctx.check('Asking first draws Posting to GitHub, Orchestrator coding and tool updates as their topics\' controls, the paid limit under spend; one under a level is Custom from it and that choice', async () => {
+      // the owner-approved Studio vs Settings review (2026-12-04): one control per fact, each mirrored
+      // Settings row in its topic's place, no switch beside it; Waiting to post and the limit drawn under
+      unmock()
+      py('from workbench import studio; studio.choose_level("normal")')
+      await reshow()
+      await until(async () => await page.locator(askCard).isVisible())
+      const got = await page.evaluate((card: string) => Object.fromEntries(['github', 'coding', 'updates', 'spend'].map(t => {
+        const li = document.querySelector<HTMLElement>(`${card} .set-topic[data-topic="${t}"]`)!
+        return [t, { sw: li.querySelectorAll('[role=switch]').length, rows: [...li.querySelectorAll<HTMLElement>('.set-row')].map(r => r.dataset.key).join(),
+                     locked: li.querySelector('.set-mirror')?.classList.contains('set-locked') ?? null }]
+      })), askCard)
+      const want = { github: { sw: 0, rows: 'upstream', locked: true }, coding: { sw: 0, rows: 'coding', locked: true },
+                     updates: { sw: 0, rows: 'tool-updates', locked: true }, spend: { sw: 1, rows: 'studio.limit', locked: null } }
+      if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(JSON.stringify(got))
+      // no row drawn twice: Agents and roles holds none of them
+      if (await page.locator('#settings-rows .set-card[data-group="shared"] .set-row[data-key="coding"], #settings-rows .set-row[data-key="studio.level"]').count() !== 1)
+        throw new Error('a row drawn twice')
+      const coding = `${askCard} .set-topic[data-topic="coding"] .set-row[data-key="coding"]`
+      const mode = () => ctx.wb('coding')
+      const was = await page.locator(`${coding} [aria-checked="true"]`).getAttribute('data-value')
+      const other = was === 'ask' ? 'decide' : 'ask'
+      await page.locator(`${coding} [role="radio"][data-value="${other}"]`).click()
+      const level = () => page.locator(`${askCard} .set-row[data-key="studio.level"] [role=radio][aria-checked=true]`).textContent()
+      await until(async () => (await level()) === 'Custom').catch(async () => { throw new Error('level: ' + await level()) })
+      await until(async () => (await page.locator(`${coding} [aria-checked="true"]`).getAttribute('data-value')) === other)
+      await until(() => mode().startsWith(other === 'ask' ? 'Orchestrator coding: Ask me first.' : 'Orchestrator coding: Let'))
+      // the chained choice's answer drawn (its toast): the level's rows came before it, without its drop
+      await until(async () => (await toast()).startsWith('Orchestrator coding: ')).catch(async () => { throw new Error('toast: ' + await toast()) })
+      if (await page.locator(`${askCard} .set-topic[data-topic="coding"] .set-mirror.set-locked`).count()) throw new Error('still grayed under Custom')
+      // a level again sets the topic back with the rest
+      await page.locator(`${askCard} [role=radio]`, { hasText: 'Normal' }).click()
+      const drops = `${askCard} .set-drops`
+      await until(async () => await page.locator(drops).isVisible())
+      await page.locator(`${drops} button`, { hasText: 'Switch to Normal' }).click()
+      await until(async () => (await level()) === 'Normal')
+      await until(async () => (await page.locator(`${coding} [aria-checked="true"]`).getAttribute('data-value')) === 'decide')
     })
 
     await ctx.check('choosing Theme → Claude light wears it at once, before wb answers, writes chat.json, and the page is served in it; OpenCode dark again (#1719)', async () => {

@@ -123,8 +123,8 @@ class ChatAdmin(Base):
         from workbench import studio
         code, got = self.call("/api/settings?group=studio", token=self.user)
         self.assertEqual(code, 200, got)
-        # the studio's rows alone, with Asking first's level, which studio_rows serves under Agents and roles (#1720)
-        self.assertEqual({r["key"] for r in got["rows"] if r["group"] != "studio"}, {settings.STUDIO_LEVEL})
+        # the studio's rows alone: Asking first is Settings' own card (the owner-approved review, 2026-12-04)
+        self.assertEqual({r["group"] for r in got["rows"]}, {"studio"})
         self.assertEqual(self.row(got["rows"], "studio.page")["version"], "")
         self.assertEqual(self.call("/api/settings?group=coding", token=self.user)[0], 400)
         studio.studio_dir().mkdir(parents=True, exist_ok=True)
@@ -260,16 +260,18 @@ class AdminSet(Base):
             code, r = chat.admin_set("probe", "on")
         self.assertEqual((code, r["help"], r["said"]), (200, "Offer to set it up.", "probe: on, but not set up"))
 
-    def test_asking_firsts_level_answers_with_every_row_and_a_studio_cards_with_its_groups_alone(self):
-        # the core's review (2026-12-03): the level's row is in Agents and roles, and Settings draws
-        # the answer's rows whole, so studio_rows alone left it a table of one row
-        every = [{"key": "coding", "group": "shared"}, {"key": settings.STUDIO_LEVEL, "group": "shared"}]
-        studio_only = [{"key": settings.STUDIO_ASKS, "group": "studio"}]
+    def test_asking_firsts_writes_answer_with_every_row_and_a_studio_cards_with_its_groups_alone(self):
+        # the core's review (2026-12-03): Settings draws the answer's rows whole, so studio_rows alone
+        # left it a table of one row; Asking first is Settings' own card, the paid limit in it (the
+        # owner-approved Studio vs Settings review, 2026-12-04)
+        every = [{"key": "coding", "group": "asking"}, {"key": settings.STUDIO_LEVEL, "group": "asking"}]
+        studio_only = [{"key": settings.STUDIO_PAGE, "group": "studio"}]
         with mock.patch.object(settings, "rows", return_value=every), \
                 mock.patch.object(settings, "studio_rows", return_value=studio_only), \
                 mock.patch.object(settings, "apply", return_value={"ok": True, "said": "Asking first: careful"}):
-            self.assertEqual(chat.admin_set(settings.STUDIO_LEVEL, "careful")[1]["rows"], every)
-            self.assertEqual(chat.admin_set(settings.STUDIO_LIMIT, "2")[1]["rows"], studio_only)
+            for key in (settings.STUDIO_LEVEL, settings.STUDIO_LIMIT, settings.STUDIO_ASKS):
+                self.assertEqual(chat.admin_set(key, "careful")[1]["rows"], every, key)
+            self.assertEqual(chat.admin_set(settings.STUDIO_DROP, "abc")[1]["rows"], studio_only)
 
 
 class RunsOnThePage(Base):

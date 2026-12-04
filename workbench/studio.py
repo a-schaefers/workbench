@@ -330,11 +330,19 @@ LEVEL_DEFAULT = "normal"
 # the levels before 2026-12-04, read as the new ones (studio.json is never rewritten just for this)
 OLD_LEVELS = {"low": "normal", "medium": "normal", "high": "careful"}
 LEVEL_LABEL = "Asking first"
+# Custom (the owner's redesign, 2026-12-04, #1747): every topic's switch unlocked, starting from the
+# level it was chosen on. Stored as `ask_level` staying that level (the base) and `ask_custom: true`;
+# each switch the user sets is its line in How you work's Asking section, so the gates read nothing
+# new (a line beats the level, as it always did), and a topic with no line (one a later version
+# adds) follows the base. Choosing a level again drops the lines (set_ask_level, preset_drops)
+CUSTOM = "custom"
+CHOICES = (*LEVELS, CUSTOM)  # what `wb studio level` and Settings' row take
 LEVEL_SAYS = {
     "never": "I never stop to ask; I tell you what I did.",
     "normal": "I ask only before posting to GitHub, merging, using a real person's likeness, or erasing something "
               "for good.",
-    "careful": "I also ask before anything that spends, installs, changes a setting or runs long on the GPU."}
+    "careful": "I also ask before anything that spends, installs, changes a setting or runs long on the GPU.",
+    "custom": "You set each topic yourself; one you haven't set follows the level you started from."}
 # a topic the level doesn't ask about at never, said: the act happens and is told (the owner's Never)
 NEVER_WHY = "done and said in one line"
 MENTION = "a one-line mention, never a question"
@@ -412,14 +420,86 @@ def ask_level() -> str:
 
 
 def set_ask_level(v: str) -> None:
-    """studio.json's `ask_level` written as ``v``, an old name written as its new one (level_of)."""
+    """studio.json's `ask_level` written as ``v``, an old name written as its new one (level_of): the
+    level alone, under Custom its base (choose_level is the user's choice, which resets)."""
     if (new := level_of(v)) is None:
         raise ValueError(f"{v!r}: {'|'.join(LEVELS)}")
-    v = new
     with _lock():
         doc = store.read_json(config_path(), {}) or {}
         doc = doc if isinstance(doc, dict) else {}
+        store.write_json(config_path(), {**doc, "ask_level": new})
+
+
+def choose_level(v: str) -> list[str]:
+    """Asking first chosen as ``v`` (`wb studio level`, Settings' row, the card; #1747): `custom`
+    writes `ask_custom: true` and keeps the level as its base, every line as it is; a level (an old
+    name taken as its new one, level_of) resets every topic to it: the lines and the Settings choices
+    preset_drops names are dropped, `ask_custom` removed and `ask_level` written. What was dropped,
+    in preset_drops' words ([] for `custom`). Under the studio lock: the page, the rows and
+    studio.json in one write's time."""
+    if v == CUSTOM:
+        with _lock():
+            doc = store.read_json(config_path(), {}) or {}
+            doc = doc if isinstance(doc, dict) else {}
+            if doc.get("ask_custom") is not True:
+                store.write_json(config_path(), {**doc, "ask_custom": True})
+        return []
+    if (new := level_of(v)) is None:
+        raise ValueError(f"{v!r}: {'|'.join(CHOICES)}")
+    v = new
+    with _lock():
+        text = (page_bytes() or b"").decode("utf-8", errors="replace")
+        dropped = preset_drops(v, text)
+        lines = overrides(text)
+        for k in lines:
+            text = with_ask_line(text, k, "default")
+        if lines:
+            _put_page(text)
+        i = LEVELS.index(v)
+        for topic in MAPPED:
+            if (got := _settings_override(topic)) is not None and got[0] != TOPICS[topic][1][i]:
+                _write_through(topic, "default")
+        doc = store.read_json(config_path(), {}) or {}  # read after: _write_through may write tool_updates
+        doc = doc if isinstance(doc, dict) else {}
+        doc.pop("ask_custom", None)
         store.write_json(config_path(), {**doc, "ask_level": v})
+    return dropped
+
+
+def custom_flag() -> bool:
+    """studio.json's `ask_custom`: true only as written (#1747)."""
+    doc = store.read_json(config_path(), {}) or {}
+    return isinstance(doc, dict) and doc.get("ask_custom") is True
+
+
+def is_custom(text: str | None = None) -> bool:
+    """Whether Asking first is Custom: `ask_custom`, or any line of the user's for a known topic in
+    How you work (#1747: a line made before Custom, or typed by hand, is a topic set by the user, and
+    a preset drawn over it would show a locked switch the line contradicts)."""
+    return custom_flag() or bool(overrides(text))
+
+
+def level_said(text: str | None = None) -> str:
+    """The level as `wb studio` says it: `normal`, or `custom (from normal)` (#1747)."""
+    lv = ask_level()
+    return f"{CUSTOM} (from {lv})" if is_custom(text) else lv
+
+
+def preset_drops(level: str, text: str | None = None) -> list[str]:
+    """What choosing ``level`` (a preset) drops now, in order (#1747): every known topic's line in How
+    you work's Asking section (`never ask: github`), then each Settings row choice (studio.MAPPED)
+    whose verdict differs from the preset's, which would leave that topic off it (`Settings › Posting
+    to GitHub: Automatic`). A row that agrees stays: `Only when I say` at careful. The card's inline
+    confirm lists them; `wb studio level` says them."""
+    if (lv := level_of(level)) is None:
+        raise ValueError(f"{level!r}: {'|'.join(LEVELS)}")
+    text = page()[0] if text is None else text
+    out = [f"{v['mode']} ask: {k}" for k, v in overrides(text).items()]
+    i = LEVELS.index(lv)
+    for topic in MAPPED:
+        if (got := _settings_override(topic)) is not None and got[0] != TOPICS[topic][1][i]:
+            out.append(got[1])
+    return out
 
 
 def _split(text: str) -> list[str]:
@@ -647,7 +727,7 @@ def asking_line(verdicts: dict[str, dict] | None = None) -> str:
     """`wb studio`'s line near its top: "Asking first: normal · asks before: github, delete, real-person"."""
     verdicts = asks_all() if verdicts is None else verdicts
     on = [k for k, v in verdicts.items() if v["before"]]
-    return f"{LEVEL_LABEL}: {ask_level()} · asks before: {', '.join(on) if on else 'nothing'}"
+    return f"{LEVEL_LABEL}: {level_said()} · asks before: {', '.join(on) if on else 'nothing'}"
 
 
 def _said_note(said: str | None) -> str:
@@ -702,11 +782,14 @@ def _put_page(text: str) -> None:
         store.replace_bytes(page_path(), data)
 
 
-def set_ask(topic: str, mode: str, said: str | None = None, base: str | None = None) -> tuple[str, str, str]:
+def set_ask(topic: str, mode: str, said: str | None = None,
+            base: str | None = None) -> tuple[str, str, str, bool]:
     """Write ``topic``'s line (never, always) or remove it (default) in How you work's Asking
     section, nothing else on the page touched, and a MAPPED topic's Settings row through
-    (_write_through): (old version, new version, what changed in Settings or ""), the versions
-    equal when the page didn't change. ``base``, when given, is the version the writer read:
+    (_write_through): (old version, new version, what changed in Settings or "", whether Asking
+    first became Custom), the versions equal when the page didn't change. A never or always line
+    under a level switches to Custom from it, in the same write (#1747: the card's grayed switch,
+    the driver's "don't ask me about X"); a default never does. ``base``, when given, is the version the writer read:
     Clash(base, now) when the page moved on, as write_page's. KeyError for an unknown topic,
     ValueError for a mode or a page past PAGE_MAX. Under the studio lock."""
     if topic not in TOPICS:
@@ -719,11 +802,16 @@ def set_ask(topic: str, mode: str, said: str | None = None, base: str | None = N
         if base is not None and now != base:
             raise Clash(base, now)
         text = (old or b"").decode("utf-8", errors="replace")
+        became = mode != "default" and not is_custom(text)
         if not (line_mode(topic, text) == mode == "default"):
             _put_page(with_ask_line(text, topic, mode, _said_note(said) if mode != "default" else ""))
         setting = _write_through(topic, mode)
+        if mode != "default" and not custom_flag():
+            doc = store.read_json(config_path(), {}) or {}
+            doc = doc if isinstance(doc, dict) else {}
+            store.write_json(config_path(), {**doc, "ask_custom": True})
         new = version_of(page_bytes())
-    return now, new, setting
+    return now, new, setting, became
 
 
 def view_texts(driver: str = "any") -> dict:
@@ -1417,7 +1505,7 @@ def cmd_studio(a) -> None:
             print(json.dumps({"found": doc, "written": written,
                               "page": {"version": ver, "lines": line_count(text), "text": text},
                               "notes": list(reversed(rows)), "recipe": str(rec) if rec else None,
-                              "asking": {"level": ask_level(), "limit": limit(),
+                              "asking": {"level": ask_level(), "custom": is_custom(text), "limit": limit(),
                                          "inputs": [str(p) for p in ask_inputs()],
                                          "asks": {k: {"ask": v["ask"], "why": v["why"], "how": v["how"]}
                                                   for k, v in verdicts.items()}}},
@@ -1566,7 +1654,7 @@ def _cmd_asking(a, sub: str) -> None:
             print(json.dumps({k: {"ask": v["ask"], "why": v["why"], "how": v["how"], "line": v["line"]}
                               for k, v in shown.items()}, ensure_ascii=False))
             return
-        out = [] if a.topic else [f"{LEVEL_LABEL}: {ask_level()}"]
+        out = [] if a.topic else [f"{LEVEL_LABEL}: {level_said()}"]
         word = {True: "asks", False: "doesn't ask"}
         out += [f"{k}: {word[v['ask']]} ({v['why']})" for k, v in shown.items()]
         if not a.topic and (odd := unknown_lines()):
@@ -1575,15 +1663,22 @@ def _cmd_asking(a, sub: str) -> None:
         return
     if sub == "level":
         if a.value is None:
-            print(f"{LEVEL_LABEL}: {ask_level()}")
+            print(f"{LEVEL_LABEL}: {level_said()}")
             return
         if store.caller_kind() == "agent":
             die(AGENT_REFUSED)
-        if (value := level_of(a.value)) is None:  # an old name (low, medium, high) taken as its new one
-            die(f"wb studio level {'|'.join(LEVELS)}", 2)
-        was = ask_level()
-        set_ask_level(value)
-        print(f"{LEVEL_LABEL}: {value}" + ("" if was == value else f", was {was}"))
+        # an old name (low, medium, high) taken as its new one; custom unlocks every topic (#1747)
+        if (value := CUSTOM if a.value == CUSTOM else level_of(a.value)) is None:
+            die(f"wb studio level {'|'.join(CHOICES)}", 2)
+        was = level_said()
+        try:
+            dropped = choose_level(value)
+        except ValueError as e:
+            die(str(e))
+        now = level_said()
+        # one line, the drops in it: Settings' toast and the log's `said` are wb's last line
+        print(f"{LEVEL_LABEL}: {now}" + ("" if was == now else f", was {was}")
+              + (f"; dropped {', '.join(dropped)}" if dropped else ""))
         return
     # sub == "ask"
     if store.caller_kind() == "agent":
@@ -1602,7 +1697,7 @@ def _cmd_asking(a, sub: str) -> None:
         die(f'--said "<the user\'s words>": How you work\'s Asking lines change only on what the user said', 2)
     base = None if a.base is None else ("" if a.base.strip().lower() in ("", "none") else a.base.strip())
     try:
-        old, new, setting = set_ask(a.topic, a.mode, said, base)
+        old, new, setting, became = set_ask(a.topic, a.mode, said, base)
     except Clash as e:
         b, now = e.args
         die(f"How you work changed since version {b or 'not written'} (now {now or 'not written'}): "
@@ -1611,11 +1706,13 @@ def _cmd_asking(a, sub: str) -> None:
         die(str(e))
     said_line = ("" if old == new else f"Removed from How you work: {was} ask about {a.topic}" if a.mode == "default"
                  else f"Added to How you work: {a.mode} ask about {a.topic}")
+    # a line under a level made it Custom from that level, said in the same line (#1747)
+    custom = f"; {LEVEL_LABEL}: {level_said()}" if became else ""
     if said_line or setting:
-        print(f"{said_line} ({setting})" if said_line and setting else said_line or setting)
+        print((f"{said_line} ({setting})" if said_line and setting else said_line or setting) + custom)
     else:
         print(f"How you work unchanged: {a.topic} " + (f"already {a.mode} ask" if a.mode != "default"
-                                                        else f"follows {LEVEL_LABEL} ({ask_level()})"))
+                                                        else f"follows {LEVEL_LABEL} ({ask_level()})") + custom)
 
 
 # --- wb studio check -------------------------------------------------------------------------------

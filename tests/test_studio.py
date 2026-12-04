@@ -806,20 +806,101 @@ class AskingFirst(tw.Base):
         studio.write_page("I make sprites.\nKeep my originals.\n", "")
         os.environ["CLAUDECODE"] = "1"
         code, out, err = self.wb("studio", "ask", "spend", "never", "--said", "stop asking me about money")
-        self.assertEqual((code, out, err), (0, "Added to How you work: never ask about spend\n", ""))
+        # under a level a line makes it Custom from that level, said in the same line (#1747)
+        self.assertEqual((code, out, err), (0, "Added to How you work: never ask about spend; "
+                                               "Asking first: custom (from normal)\n", ""))
         text = studio.page()[0]
         self.assertTrue(text.startswith("I make sprites.\nKeep my originals.\n\n## Asking\n- never ask: spend ("), text)
         self.assertIn('"stop asking me about money")', text)
         [row] = self.changes()
         self.assertEqual((row["key"], row["label"], row["from"], row["to"], row["by"], row["said"], row["version"]),
                          ("studio.ask-spend", "Asking first: spend", "default", "never", "claude",
-                          "Added to How you work: never ask about spend", studio.page()[1]))
+                          "Added to How you work: never ask about spend; Asking first: custom (from normal)",
+                          studio.page()[1]))
         self.assertEqual(self.wb("studio", "ask", "spend", "default", "--said", "ask me about money again")[1],
                          "Removed from How you work: never ask about spend\n")
         self.assertEqual(studio.page()[0], "I make sprites.\nKeep my originals.\n")
         self.assertEqual(self.wb("studio", "ask", "spend", "default")[1],
                          "How you work unchanged: spend follows Asking first (normal)\n")
         self.assertEqual(len(self.changes()), 2)  # the no-op logs nothing
+
+    def test_custom_unlocks_every_topic_from_the_level_it_was_on_and_reads_as_that_level(self):
+        # #1747 (the owner, 2026-12-04): "if you choose high and then custom then you'd unlock the
+        # individual sliders while starting from a high position"; ask_level stays the base
+        studio.set_ask_level("careful")
+        before = studio.asks_all()
+        self.assertEqual(self.wb("studio", "level", "custom")[1], "Asking first: custom (from careful), was careful\n")
+        self.assertEqual(json.loads(studio.config_path().read_text()), {"ask_level": "careful", "ask_custom": True})
+        self.assertTrue(studio.is_custom())
+        self.assertEqual(studio.asks_all(), before)                  # nothing moved: every switch where careful had it
+        self.assertEqual(studio.page(), ("", ""))                    # and no line written for it
+        self.assertEqual(self.wb("studio", "level"), (0, "Asking first: custom (from careful)\n", ""))
+        self.assertTrue(studio.asking_line().startswith("Asking first: custom (from careful) · asks before: "))
+        self.assertEqual(self.wb("studio", "level", "custom")[1], "Asking first: custom (from careful)\n")
+        # a switch is its line, beating the base as a line always did; a topic with none follows the base
+        self.wb("studio", "ask", "spend", "never")
+        self.assertIs(studio.asks("spend")[0], False)
+        self.assertTrue(studio.asks("spend")[1].startswith("your line in How you work: never ask"))
+        self.assertEqual(studio.asks("roles"), (True, "careful level"))
+        self.assertEqual(self.wb("studio", "ask", "spend", "default")[1], "Removed from How you work: never ask about spend\n")
+        self.assertTrue(studio.is_custom())                          # a default keeps Custom
+        self.assertEqual([r["key"] for r in self.changes()], ["studio.level", "studio.ask-spend", "studio.ask-spend"])
+        self.assertEqual((self.changes()[0]["from"], self.changes()[0]["to"]), ("careful", "custom"))
+
+    def test_a_line_under_a_level_switches_to_custom_from_it_in_the_same_write(self):
+        # #1747: the card's grayed switch and the driver's "don't ask me about X" both unlock the grid
+        studio.set_ask_level("never")
+        os.environ["CLAUDECODE"] = "1"
+        code, out, _ = self.wb("studio", "ask", "installs", "always", "--said", "always ask me before installs")
+        self.assertEqual((code, out), (0, "Added to How you work: always ask about installs; "
+                                          "Asking first: custom (from never)\n"))
+        self.assertEqual(json.loads(studio.config_path().read_text()), {"ask_level": "never", "ask_custom": True})
+        self.assertEqual(studio.asks("installs")[0], True)
+        self.assertEqual(studio.asks("github")[0], False)            # the rest still at never
+        # already Custom: the next line says nothing more
+        self.assertEqual(self.wb("studio", "ask", "spend", "always", "--said", "ask me about money")[1],
+                         "Added to How you work: always ask about spend\n")
+        # a line made before Custom (or typed by hand) is Custom too: a locked switch would contradict it
+        store.write_json(studio.config_path(), {"ask_level": "normal"})
+        self.assertTrue(studio.is_custom())
+        self.assertEqual(settings.current(settings.STUDIO_LEVEL), "custom")
+        studio.write_page("Mine.\n\n## Asking\n- never ask: frobnicate\n", studio.page()[1])  # not a topic: no
+        self.assertFalse(studio.is_custom())
+        self.assertEqual(settings.current(settings.STUDIO_LEVEL), "normal")
+        # an agent's call unlocks nothing
+        os.environ["WB_TASK"] = "a-task"
+        self.assertEqual(self.wb("studio", "level", "custom")[0], 1)
+        self.assertFalse(studio.is_custom())
+
+    def test_choosing_a_level_again_resets_every_topic_and_says_what_it_dropped(self):
+        # #1747: "choosing a preset again resets every topic to it and clears the Asking lines"; the
+        # Settings choice a line wrote through goes with it, one agreeing with the level stays
+        from workbench import upstream
+        studio.write_page("I make sprites.\n\n## Asking\n- never ask: frobnicate\nKeep this.\n", "")
+        self.wb("studio", "ask", "github", "never")                  # Posting to GitHub: Automatic too
+        self.wb("studio", "ask", "spend", "always")
+        store.write_json(store.home() / "coding.json", {"mode": "only", "ts": 1})  # asks, as careful does
+        self.assertEqual(studio.preset_drops("careful"), ["never ask: github", "always ask: spend",
+                                                          "Settings › Posting to GitHub: Automatic"])
+        self.assertEqual(studio.preset_drops("never"), ["never ask: github", "always ask: spend",
+                                                        "Settings › Orchestrator coding: Only when I say"])
+        code, out, _ = self.wb("studio", "level", "careful")
+        self.assertEqual((code, out), (0, "Asking first: careful, was custom (from normal); dropped never ask: github, "
+                                          "always ask: spend, Settings › Posting to GitHub: Automatic\n"))
+        # the user's other text in the section stays, an unknown line too (it decides nothing)
+        self.assertEqual(studio.page()[0], "I make sprites.\n\n## Asking\n- never ask: frobnicate\nKeep this.\n")
+        self.assertEqual(json.loads(studio.config_path().read_text()), {"ask_level": "careful"})
+        self.assertEqual(upstream.mode(), upstream.DEFAULT)
+        self.assertEqual(cli.coding_mode(), "only")                  # agreed with careful: kept
+        self.assertFalse(studio.is_custom())
+        self.assertTrue(all(v["why"].startswith("careful level") or k == "coding"
+                            for k, v in studio.asks_all().items()))
+        # nothing to drop: the line alone
+        self.assertEqual(self.wb("studio", "level", "normal")[1], "Asking first: normal, was careful; dropped "
+                                                                  "Settings › Orchestrator coding: Only when I say\n")
+        self.assertEqual(self.wb("studio", "level", "normal")[1], "Asking first: normal\n")
+        self.assertEqual(self.changes()[-1]["said"], "Asking first: normal, was careful; dropped "
+                                                     "Settings › Orchestrator coding: Only when I say")
 
     def test_a_drivers_line_needs_the_users_words_and_an_agent_is_refused(self):
         os.environ["CLAUDECODE"] = "1"
@@ -875,7 +956,8 @@ class AskingFirst(tw.Base):
         # Asking first". The row is what today's gates read, so the line writes it through
         from workbench import upstream
         self.assertEqual(self.wb("studio", "ask", "github", "never")[1],
-                         "Added to How you work: never ask about github (Settings › Posting to GitHub: Automatic)\n")
+                         "Added to How you work: never ask about github (Settings › Posting to GitHub: Automatic); "
+                         "Asking first: custom (from normal)\n")
         self.assertEqual(upstream.mode(), "auto")
         self.wb("studio", "ask", "github", "always")
         self.assertEqual(upstream.mode(), "ask")
@@ -942,7 +1024,8 @@ class AskingFirst(tw.Base):
         self.assertEqual(studio.unknown_lines(), ["GitHub posts", "gpu-time — fine by me"])
         self.assertEqual(self.wb("studio", "asks")[1].splitlines()[-1],
                          "In How you work, not a topic (ignored): GitHub posts, gpu-time — fine by me")
-        self.assertEqual(settings.studio_rows()[-1]["unknown"], ["GitHub posts", "gpu-time — fine by me"])
+        self.assertEqual(next(r for r in settings.asking_rows() if r["key"] == settings.STUDIO_ASKS)["unknown"],
+                         ["GitHub posts", "gpu-time — fine by me"])
         # a toggle rewrites the forgiven line in the grammar, the shown ones as written
         studio.set_ask("github", "always")
         self.assertIn("- never ask: GitHub posts\n", studio.page()[0])

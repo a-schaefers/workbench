@@ -4360,7 +4360,7 @@ def cmd_splash(a):
 # through the same writer the web app uses (the owner, 2026-11-24: "claude is an interactive
 # assistant to the web panel, in case a user gets confused about the options"; "We trust Claude")
 SETTINGS_GROUPS = {**routes.LABELS, "shared": "Shared", "web": "Web app", "gpu": "GPU", "api": "API", "terminal": "Terminal",
-                   "experimental": "Experimental", "studio": "Studio"}
+                   "experimental": "Experimental", "studio": "Studio", "asking": "Asking first"}
 SETTINGS_SET = "wb settings set <key> <value> changes one, when the user asks for that change"
 
 
@@ -4420,7 +4420,7 @@ def settings_lines(rows: list[dict]) -> list[str]:
             out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('choose') or [])} lines"
                        + (", before the last change to How you work" if r.get("stale") else ""))
             continue
-        if kind == "asking":  # Studio's Asking first card (#1720): its topics' lines are wb studio ask's
+        if kind == "asking":  # Settings' Asking first card (#1720): its topics' lines are wb studio ask's
             out.append(f"  {r['key']}: {r['text']} (wb studio asks says why; wb studio ask <topic> "
                        "never|always|default --said \"<the user's words>\" writes a topic's line)")
             continue
@@ -11694,12 +11694,13 @@ def parser() -> argparse.ArgumentParser:
                       "auto (default: updates them and says so), ask (one question first), off (reports only)")
     x.add_argument("value", nargs="?", metavar="auto|ask|off")
     # Asking first (#1720): the level, a topic's line in How you work, and every topic's verdict
-    x = ss.add_parser("level", help="print or set Asking first: never, normal (default) or careful "
-                      "(the old low and medium are normal, high is careful)")
-    x.add_argument("value", nargs="?", metavar="never|normal|careful")
+    x = ss.add_parser("level", help="print or set Asking first: never, normal (default) or careful, each "
+                      "resetting every topic to it (the lines it drops said), or custom: each topic set by its line, "
+                      "starting from the level it was on (the old low and medium are normal, high is careful)")
+    x.add_argument("value", nargs="?", metavar="never|normal|careful|custom")
     x = ss.add_parser("ask", help="write a topic's line in How you work's Asking section: never or always "
-                      "ask, or default (the line removed: the level decides); github, coding and updates write "
-                      "their Settings row through")
+                      "ask (under a level, Asking first becomes custom from it), or default (the line removed: the "
+                      "level decides); github, coding and updates write their Settings row through")
     x.add_argument("topic")
     x.add_argument("mode", metavar="never|always|default")
     x.add_argument("--said", metavar="WORDS", help="the user's own words, kept in the line's note "

@@ -371,10 +371,12 @@ class Decide(Base):
         self.use("record")
         self.assertEqual(settings.current("decide"), "record")
 
-    def test_the_settings_page_holds_the_decide_row(self):
+    def test_the_settings_page_holds_the_decide_rows_under_experimental(self):
         built = settings._build()
         self.assertIn("decide", [r.get("key") for r in built["rows"]])
         self.assertIn("decide-via", [r.get("key") for r in built["rows"]])
+        # the owner-approved Studio vs Settings review (2026-12-04): an experiment, never the web app's look
+        self.assertEqual({r["group"] for r in built["rows"] if r["key"].startswith("decide")}, {"experimental"})
 
     # --- setting it up (the owner, 2026-12-03, on #1722: a Recommended label, a turnkey setup) ------
 

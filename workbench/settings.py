@@ -61,9 +61,13 @@ from . import chat, cli, context, driver, ocplugin, progress, routes, runs, savi
 # app's Settings skips and its own view draws: a group here so they share the one write path, the
 # rev and settings-changes.jsonl
 # `web`: the web app's own look, one choice for every device (#1719)
-GROUPS = (*routes.ROLES, "shared", "gpu", "api", "setup", "studio", "workflows", "web", "terminal", "experimental")
+# `asking`: Asking first's card (#1720), after the role cards (the owner-approved Studio vs Settings
+# review, 2026-12-04: it governs GitHub, merges, roles and settings, far more than media): the
+# level, every topic, the rows that mirror a topic (ASK_MIRROR) and the paid limit (asking_rows)
+GROUPS = (*routes.ROLES, "asking", "shared", "gpu", "api", "setup", "studio", "workflows", "web", "terminal",
+          "experimental")
 # form: Add a role's fields, #1625; page, found, learned, choose: the studio's (studio_rows)
-# asking: Studio's Asking first card (#1720), its topics' lines written through it
+# asking: Asking first's card (#1720), its topics' lines written through it
 KINDS = ("choice", "number", "info", "action", "note", "form", "page", "found", "learned", "choose", "asking")
 ACTOR = "WB_ACTOR"  # env var; "web" stamps a role change by="web" (cli._route_apply)
 ROWS_CACHE_S = 10  # the pane's ROLES_CACHE_MS
@@ -559,7 +563,7 @@ def _decide_rows() -> list[dict]:
     try:
         cfg = decide.config()
     except decide.DecideError as e:
-        return [_note("decide-why", "web", f"{LABELS['decide']} can't be read: {e}")]
+        return [_note("decide-why", "experimental", f"{LABELS['decide']} can't be read: {e}")]
     value = cfg.get("mode", "off")
     who = story.DRIVERS[_driver_key()]["who"]
     why = decide.missing(cfg)
@@ -571,7 +575,7 @@ def _decide_rows() -> list[dict]:
         if v == value != "off" and why:
             lab, says = f"{lab}, not set up", f"It asks nothing yet: {who} can set it up (Decision model runs on)."
         stops.append((v, lab, says))
-    row = _choice("decide", "web", LABELS["decide"], stops, value)
+    row = _choice("decide", "experimental", LABELS["decide"], stops, value)
     shown, no_gpu = found = decide.offered()
     help = _decide_help(found=found)  # Runs on's Ask alone: one note, never two buttons for it (the review)
     where = decide.via(cfg)
@@ -583,7 +587,7 @@ def _decide_rows() -> list[dict]:
                        "key in your own terminal; it never passes through the page.",
                 "tureen": "Your tureen decide asks for it, on the host and model tureen is set to.",
                 "url": f"A decision server of yours: {who} asks for its URL."}
-    vrow = _choice("decide-via", "web", LABELS["decide-via"],
+    vrow = _choice("decide-via", "experimental", LABELS["decide-via"],
                    [(x, decide.VIA_WORDS[x], via_says[x] + tail) for x in shown], where)
     if where is None:
         vrow["says"] = f"Where it runs: pick one, and {who} sets it up when it is on." + tail
@@ -682,7 +686,7 @@ def _media_rows(m: dict | None) -> list[dict]:
 def _outbox_row(waiting: list[dict]) -> dict:
     """The posts waiting for the user (upstream.py), with Send all and Drop all."""
     n = len(waiting)
-    return {"key": "outbox", "group": "shared", "label": LABELS["outbox"], "kind": "action",
+    return {"key": "outbox", "group": "asking", "label": LABELS["outbox"], "kind": "action",
             "text": "\n".join([f"{n} post{'' if n == 1 else 's'} waiting for GitHub:", *(upstream.line(r) for r in waiting)]),
             "brief": f"{n} waiting",
             "choices": [{"value": "send", "label": "Send all", "says": "Posts them to GitHub now (wb upstream send)."},
@@ -936,7 +940,7 @@ def _build() -> dict:
         out.append(_add_role_row())
     if r is not None:
         out.append(_driver_row(r, m))
-    out.append(_choice("coding", "shared", LABELS["coding"], _named(CODING, who), cli.coding_mode()))
+    out.append(_choice("coding", "asking", LABELS["coding"], _named(CODING, who), cli.coding_mode()))
     out.append(_choice("workflows", "workflows", LABELS["workflows"], _named(WORKFLOWS, who), cli.workflows_mode()))
     out.append(_choice("deep-side", "workflows", LABELS["deep-side"], DEEP_SIDES, routes.run_side()))
     out.extend(_follow_rows(r))
@@ -950,7 +954,7 @@ def _build() -> dict:
                        "on" if prog.get("on") is True else "off"))
     # Posting to GitHub (upstream.py, the owner, 2026-11-27): the user's click is their yes, as
     # their terminal is (the child isn't Claude); Claude's `wb settings set` of it is refused
-    out.append(_choice("upstream", "shared", LABELS["upstream"], upstream.STOPS, upstream.mode()))
+    out.append(_choice("upstream", "asking", LABELS["upstream"], upstream.STOPS, upstream.mode()))
     if waiting := upstream.items():
         out.append(_outbox_row(waiting))
     # Keep tools up to date (toolupdates.py; the owner, 2026-12-02: "keeping them up to date
@@ -960,7 +964,7 @@ def _build() -> dict:
     from . import studio
     found = studio.read_found()
     looked = found.get("who") if isinstance(found, dict) else None
-    out.append(_choice("tool-updates", "shared", LABELS["tool-updates"],
+    out.append(_choice("tool-updates", "asking", LABELS["tool-updates"],
                        _updates_stops(story.DRIVERS[_driver_key(looked)]["who"]), studio.updates_mode()))
 
     # gpu
@@ -1033,6 +1037,7 @@ def _build() -> dict:
     # pictures, sound and video have a view of their own (Studio), whose rows these are; Agents and
     # roles points there, the page's link (`view`) opening it (the UX panel's spec, 2026-12-02)
     out.append({**_info(STUDIO_POINTER, "shared", "Studio", STUDIO_POINTER_TEXT), "view": "studio"})
+    out += asking_rows()
     out += studio_rows()
     out.append(_choice("theme", "web", LABELS["theme"], THEME, chat.theme()))
     out.append(_choice("newchat", "web", LABELS["newchat"], NEWCHAT, "on" if chat.new_chat_on() else "off"))
@@ -1107,16 +1112,29 @@ def setup_rows() -> list[dict]:
 # Read from small files in-process, never a child: GET /api/settings?group=studio is this alone
 STUDIO_FOUND, STUDIO_NOTES, STUDIO_CHOOSE = "studio.found", "studio.learned", "studio.choose"
 STUDIO_DROP, STUDIO_ASKS, STUDIO_POINTER = "studio.drop", "studio.asks", "studio-pointer"
-# Asking first's three stops (#1720, the owner's, 2026-12-04): Never, Normal, Careful, and his words, studio.LEVEL_SAYS
-ASK_LEVEL_LABELS = {"never": "Never", "normal": "Normal (default)", "careful": "Careful"}
+# Asking first's stops (#1720, the owner's, 2026-12-04): Never, Normal, Careful, and his words, studio.LEVEL_SAYS;
+# Custom (#1747), every topic's switch unlocked from the level it was on
+ASK_LEVEL_LABELS = {"never": "Never", "normal": "Normal (default)", "careful": "Careful", "custom": "Custom"}
 
 
 def _ask_levels() -> list:
     from . import studio
-    return [(v, ASK_LEVEL_LABELS[v], studio.LEVEL_SAYS[v]) for v in studio.LEVELS]
+    return [(v, ASK_LEVEL_LABELS[v], studio.LEVEL_SAYS[v]) for v in studio.CHOICES]
 
 
-ASK_LEVEL_ABOUT = "How often the orchestrator stops to ask you before it acts."
+def _ask_said(level: str, custom: bool) -> str:
+    """The level in the card's and the row's words: `Normal`, or `Custom (from Normal)` (#1747)."""
+    name = ASK_LEVEL_LABELS[level].removesuffix(" (default)")
+    return f"Custom (from {name})" if custom else name
+
+
+ASK_LEVEL_ABOUT = "How often {who} stops to ask you before it acts."
+# the Settings rows that mirror a topic (studio.MAPPED), drawn in the card as that topic's control in
+# place of its switch (their stops say more), and the rows drawn under a topic beside its control
+ASK_MIRROR = {"github": "upstream", "coding": "coding", "updates": "tool-updates"}
+ASK_UNDER = {"github": ("outbox",), "spend": ("studio.limit",)}
+# How you work's pointer in Studio: Asking first's lines live in its Asking section, the card in Settings
+ASKING_POINTER = "Asking first is in Settings: its lines are kept in How you work's Asking section."
 STUDIO_UNIT = "usd-request"  # the paid limit's unit: dollars a request ($ … a request), never a day
 STUDIO_POINTER_TEXT = "Pictures, sound and video: see Studio."
 STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write: the page's are its own
@@ -1161,7 +1179,8 @@ def _newest_change(key: str) -> dict | None:
 def _limit_says(v: float | None, who: str) -> str:
     from . import studio
     if v is None:
-        return f"Off: no limit. Whether {who} asks before spending is Asking first's (asked at Careful)."
+        # drawn under the spend topic (the owner-approved review, 2026-12-04): its switch is the rest
+        return f"Off: no limit. Whether {who} asks before spending is the switch above."
     return f"{who} pays without asking up to {studio.money(v)} a request, on a service you named."
 
 
@@ -1177,7 +1196,6 @@ def studio_rows(driver: str | None = None) -> list[dict]:
             mtime = studio.page_path().stat().st_mtime
         except OSError:
             mtime = None
-        lim = studio.limit()
         found = studio.read_found()
         notes = list(reversed(studio.notes()))  # newest first, as the view and `wb studio learned` list them
     except OSError as e:
@@ -1186,10 +1204,13 @@ def studio_rows(driver: str | None = None) -> list[dict]:
     who = story.DRIVERS.get(driver, story.DRIVERS["any"])["who"]
     lines = studio.line_count(text)
     edited = _newest_change(STUDIO_PAGE)
+    view = studio.view_texts(driver)
+    # the view's own words ride on its first row: its opening line, the footer and the driver they name
     out.append({"key": STUDIO_PAGE, "group": "studio", "label": label_of(STUDIO_PAGE), "kind": "page",
                 "value": text, "version": version, "lines": lines, "max": studio.PAGE_MAX, "ts": mtime,
-                "edited": edited, "brief": studio.lines_word(lines) if version else "not written"})
-    out.append(_number(STUDIO_LIMIT, "studio", label_of(STUDIO_LIMIT), lim, STUDIO_UNIT, _limit_says(lim, who)))
+                "edited": edited, "brief": studio.lines_word(lines) if version else "not written",
+                "intro": view["intro"], "precedence": view["precedence"], "who": who,
+                "pointer": ASKING_POINTER})
     now = store.now()
     out.append({"key": STUDIO_FOUND, "group": "studio", "label": f"What {who} can use", "kind": "found",
                 "value": None, "found": found,
@@ -1208,23 +1229,44 @@ def studio_rows(driver: str | None = None) -> list[dict]:
                 # the page changed after the lines were written: the view says so beside their age
                 "stale": bool(version and isinstance(choose_ts, (int, float)) and changed_at is not None
                               and changed_at > choose_ts + 1)})
-    # Asking first (#1720): the level, a Settings row of its own (Agents and roles, beside Posting to
-    # GitHub), and Studio's card, every topic's verdict from studio.asks with its toggle (default,
-    # never, always), which writes the topic's line in How you work through `wb studio ask`
-    level = studio.ask_level()
-    out.append(_choice(STUDIO_LEVEL, "shared", label_of(STUDIO_LEVEL), _ask_levels(), level,
-                       about=ASK_LEVEL_ABOUT))
-    view = studio.view_texts(driver)
+    return out
+
+
+def asking_rows(driver: str | None = None) -> list[dict]:
+    """Asking first's card (#1720), Settings' `asking` group after the role cards (the owner-approved
+    Studio vs Settings review, 2026-12-04): the level (`studio.level`, Never / Normal / Careful /
+    Custom, #1747), every topic's verdict with its switch (`studio.asks`), and the paid limit
+    (`studio.limit`, drawn under `spend`: a threshold for when to ask). The rows that mirror a
+    topic (ASK_MIRROR: Posting to GitHub, Orchestrator coding, Keep tools up to date) are made with
+    the rest of the table in this group, and the card draws each as its topic's control. Read from
+    small files in-process; a file that can't be read is a `note` row."""
+    from . import story, studio
+    try:
+        text, version = studio.page()
+        lim = studio.limit()
+        found = studio.read_found()
+    except OSError as e:
+        return [_note("asking-why", "asking", f"Asking first can't be read: {e}")]
+    driver = driver or _driver_key(found.get("who") if isinstance(found, dict) else None)
+    who = story.DRIVERS.get(driver, story.DRIVERS["any"])["who"]
+    # Custom (#1747): `level` stays the base preset, `custom` says the switches are unlocked, and
+    # `drops` is what choosing each preset would drop now (the card's inline confirm lists it)
+    level, custom = studio.ask_level(), studio.is_custom(text)
+    chosen = studio.CUSTOM if custom else level
+    said = _ask_said(level, custom)
+    out = [_choice(STUDIO_LEVEL, "asking", label_of(STUDIO_LEVEL), _ask_levels(), chosen,
+                   about=ASK_LEVEL_ABOUT.format(who=who), brief=f"{label_of(STUDIO_LEVEL)}: {said}")]
     verdicts = studio.asks_all(text)
-    asking = [{"topic": k, **v} for k, v in verdicts.items()]
     on = [k for k, v in verdicts.items() if v["before"]]
-    odd = studio.unknown_lines(text)
-    out.append({**_info(STUDIO_ASKS, "studio", studio.LEVEL_LABEL,
-                        f"{studio.LEVEL_LABEL}: {level}. Asks before: {', '.join(on) or 'nothing'}."),
-                "kind": "asking", "value": None, "level": level,
-                "levels": _choice(STUDIO_LEVEL, "shared", "", _ask_levels(), level)["choices"],
-                "topics": asking, "unknown": odd, "version": version, "brief": f"{level} · {len(on)} asked",
-                "intro": view["intro"], "precedence": view["precedence"], "who": who})
+    out.append({**_info(STUDIO_ASKS, "asking", studio.LEVEL_LABEL,
+                        f"{studio.LEVEL_LABEL}: {said}. Asks before: {', '.join(on) or 'nothing'}."),
+                "kind": "asking", "value": None, "level": level, "custom": custom,
+                "drops": {lv: studio.preset_drops(lv, text) for lv in studio.LEVELS},
+                "levels": out[0]["choices"], "topics": [{"topic": k, **v} for k, v in verdicts.items()],
+                "unknown": studio.unknown_lines(text), "version": version,
+                "mirror": dict(ASK_MIRROR), "under": {k: list(v) for k, v in ASK_UNDER.items()},
+                "brief": f"{said} · asks before {len(on) or 'nothing'}", "who": who})
+    out.append(_number(STUDIO_LIMIT, "asking", label_of(STUDIO_LIMIT), lim, STUDIO_UNIT, _limit_says(lim, who)))
     return out
 
 
@@ -1463,17 +1505,22 @@ def _said(argv: list[str], ok: bool, out: str, err: str) -> str:
     return said or ("done" if ok else "wb refused, and said nothing")
 
 
+# the `studio.` keys Settings draws (Asking first's card, its `asking` group): a write of one answers
+# with every row, as Settings draws the answer whole (studio_rows alone emptied its table: the
+# core's review, 2026-12-03)
+ASKING_KEYS = ("studio.level", "studio.asks", "studio.limit")  # STUDIO_LEVEL, STUDIO_ASKS, STUDIO_LIMIT
+
+
 def studio_only(key: str) -> bool:
     """Whether a write of ``key`` is answered with studio_rows alone (the Studio view's, read
-    in-process): a `studio.` row in the studio group. Asking first's level is in Agents and roles,
-    and Settings draws the answer's rows whole: studio_rows alone emptied its table (the core's
-    review, 2026-12-03)."""
-    return key.startswith("studio.") and key != STUDIO_LEVEL
+    in-process): a `studio.` row in the studio group, never Asking first's (ASKING_KEYS)."""
+    return key.startswith("studio.") and key not in ASKING_KEYS
 
 
 def _row(key: str) -> dict:
-    # a studio row read now, as studio_rows is cheap: never the whole table's children for a Save
-    rows = studio_rows() if key.startswith("studio.") else _fresh(False)["rows"]
+    # a studio or Asking first row read now, as both are cheap: never the whole table's children for a Save
+    rows = (asking_rows() if key in ASKING_KEYS else studio_rows()) if key.startswith("studio.") \
+        else _fresh(False)["rows"]
     row = next((x for x in rows if x["key"] == key), None)
     if row is None:
         raise KeyError(key)
@@ -1739,7 +1786,8 @@ def current(key: str):
             if key.startswith(STUDIO_ASK):
                 return studio.line_mode(key.removeprefix(STUDIO_ASK))
             return studio.page_facts() if key == STUDIO_PAGE else studio.limit() if key == STUDIO_LIMIT \
-                else studio.ask_level() if key == STUDIO_LEVEL else studio.updates_mode()
+                else (studio.CUSTOM if studio.is_custom() else studio.ask_level()) if key == STUDIO_LEVEL \
+                else studio.updates_mode()
         if key == "add-role":  # the user's own roles as they stand (#1625): an add moves it
             # the user's own (a deep workflow's with a model of its own isn't one, #1652)
             return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
