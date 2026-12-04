@@ -20,7 +20,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import chat, cli, headless, models, routes, ocplugin, store, studio  # noqa: E402
+from workbench import chat, cli, headless, models, routes, ocplugin, store, studio, upstream  # noqa: E402
 from tests.test_chat_route import Served, fails  # noqa: E402
 from tests.test_workbench import (OPENCODE_CONFIG, ROLE_AUTH, ROLE_CATALOG, Base, run_wb,  # noqa: E402
                                   wait_phase)
@@ -1392,11 +1392,13 @@ class HeadlessGates(Base):
                 self.assertEqual(json.loads(self.routes.read_text()),
                                  {"v": 1, "day_usd": 5, "roles": {"trivial": {"via": "gpu", "api": "deepseek/deepseek-flash"}}})
                 for argv in (("studio", "level", "never"), ("studio", "ask", "spend", "never", "--said", "ok"),
-                             ("studio", "limit", "100"), ("studio", "updates", "auto")):
+                             ("studio", "limit", "100"), ("studio", "updates", "auto"),
+                             ("upstream", "mode", "auto"), ("upstream", "mode", "never")):
                     code, _, err = self.wb(env, *argv)
                     self.assertNotEqual(code, 0, (argv, err))
                     self.assertIn("the user decides", err)
                 self.assertEqual((studio.level_said(), studio.asks("spend")[0], studio.limit()), ("normal", False, None))
+                self.assertEqual((upstream.mode(), upstream.effective_mode()), ("daily", "daily"))  # the review
                 m = models.Model(id="deepseek/deepseek-flash", provider="deepseek", name="deepseek-flash",
                                  base_url="https://api.example/v1", engine="api", label="DeepSeek (API)",
                                  kind="api", key="stored")
@@ -1414,6 +1416,22 @@ class HeadlessGates(Base):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(self.routes.read_text())["day_usd"], 8)
         self.assertEqual(self.wb({"CLAUDECODE": "1"}, "studio", "level", "careful")[0], 0)
+
+    def test_a_scheduled_fire_whose_driver_sets_no_mark_posts_nothing_to_github_straight_away(self):
+        # #1762's review (2026-12-04): an unmarked driver reads as a terminal, which always sent at once
+        body = Path(self.tmp.name) / "body.md"
+        body.write_text("a bug")
+        with mock.patch.object(upstream, "gh", side_effect=AssertionError("posted to GitHub")):
+            code, out, err = self.wb({"WB_SCHEDULE": "night"}, "upstream", "post", "issue", "--title", "T",
+                                     "--body-file", str(body), "--repo", "o/r")
+        self.assertEqual(code, 0, err)
+        self.assertIn("queued, not posted yet", out)
+        ids = [r["id"] for r in upstream.items()]
+        self.assertEqual(len(ids), 1)
+        with mock.patch.dict(os.environ, {"WB_SCHEDULE": "night"}):
+            self.assertIn("the posts wait for the user", upstream.may_send(ids))
+        self.assertEqual(upstream.may_send(ids), "")             # the user at their terminal still sends
+        self.assertEqual(self.wb({}, "upstream", "mode", "auto")[0], 0)   # and still turns auto on
 
 
 if __name__ == "__main__":

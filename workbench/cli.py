@@ -11420,6 +11420,11 @@ def cmd_upstream(a):
             if not a.args:
                 print(upstream.mode_line())
             elif len(a.args) == 1:
+                # never from a turn nobody at the computer answers for (#1762, the review, 2026-12-04):
+                # auto there let another agent's request post to GitHub as the user, nobody asked;
+                # `wb settings set github` refused already, and it is only a wrapper for this call
+                if refused := user_decides("Posting to GitHub changes", f"wb upstream mode {a.args[0]}"):
+                    die(refused, 3)
                 said = upstream.set_mode(a.args[0])
                 # a line in How you work that says the opposite goes: the newer choice decides (#1720)
                 if gone := studio.settle_line("github", a.args[0] != "auto"):
@@ -11447,7 +11452,7 @@ def cmd_upstream(a):
                 row = upstream.add(kind, a.repo or upstream.default_repo(), a.body_file, title=a.title,
                                    number=int(a.args[1]) if kind == "comment" else None)
             # the outbox: never a dialog mid-work; one the user asked for goes on with send --now
-            if store.under_model() and upstream.effective_mode() != "auto":
+            if (store.under_model() or store.unattended()) and upstream.effective_mode() != "auto":
                 print(upstream.queued_line(row))
             else:
                 print("\n".join(upstream.send([row["id"]], _send_queued_pr)))
