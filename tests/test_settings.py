@@ -978,6 +978,12 @@ class OneWriter(Rows):
         for r in rows:
             if r["kind"] in ("form", "page"):  # its value is its fields as JSON: ..._agents_and_roles_adds_one_1625
                 continue
+            if r["kind"] == "asking":  # Asking first's card: a topic's toggle, {topic, mode, base} as JSON (#1720)
+                for mode in ("never", "always", "default"):
+                    with self.subTest(key=r["key"], mode=mode):
+                        self.assertEqual(settings.key_for(["studio", "ask", "github", mode, "--base", "v"]),
+                                         ("studio.ask-github", mode))
+                continue
             if r["key"] == settings.STUDIO_DROP:  # a note dropped: no setting, never logged (StudioRows)
                 continue
             values = ["6"] if r["kind"] == "number" else [c["value"] for c in r["choices"]]
