@@ -6640,7 +6640,9 @@ name; archives, NUL bytes, invalid UTF-8 high; media skipped only when it looks 
 "image" is scanned, 2026-11-16); invisible characters (`scan.hidden_chars`, which a repo's flow's check
 shares: *Deep workflows*) critical with a bidi or tag character, else high; 200+ blanks then code critical outside prose (a possessive quantifier: Python 3.11+).
 `verdict`: dangerous / caution / clean; an update counts only `new_findings` (same file, rule and
-stripped line). `content_hash` is display only. A safe critical finding (a rustup `curl … | sh`
+`key`, a hash of the whole stripped line and the match, as many times as the library's copy has it;
+`text` is only its 120-character excerpt, once the key, so a `| sh` appended past it got in: #1818).
+Both sides are scanned fresh, so an unchanged reviewed line needs no new `--reviewed`. `content_hash` is display only. A safe critical finding (a rustup `curl … | sh`
 line) passes with `--reviewed <rule>` (that rule's critical findings become warnings; a rule with no
 finding is a warning), recorded in the commit under "Reviewed (the scan's critical findings, judged
 safe):", but never `scan.UNREVIEWABLE` (links out, binaries, invisible characters, padded code, NUL

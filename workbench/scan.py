@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from collections import Counter
 from pathlib import Path
 
 SECRET = r"\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)S?\b"
@@ -159,9 +160,15 @@ MEDIA = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".ttf", ".otf
 ORDER = {"critical": 0, "high": 1}
 
 
-def finding(rule, severity, file, line, text, why) -> dict:
+def finding(rule, severity, file, line, text, why, whole: str | None = None, match: str = "") -> dict:
+    """`text` is cut to 120 characters for display; `key` is what `new_findings` compares: a hash
+    of the whole stripped line (`whole`, else `text`) and what the rule matched. Until #1818 the
+    cut text was the key, so a `| sh` appended past character 120 of a reviewed line was the same
+    finding and an update let it in with no word (#1737's round 3)."""
+    whole = (text if whole is None else whole).strip()
+    key = hashlib.sha256(f"{whole}\0{match}".encode("utf-8", "surrogatepass")).hexdigest()
     return {"rule": rule, "severity": severity, "file": file, "line": line,
-            "text": text.strip()[:120], "why": why}
+            "text": text.strip()[:120], "why": why, "key": key}
 
 
 def files(path: Path) -> list[tuple[str, Path]]:
@@ -279,7 +286,7 @@ def scan_text(text: str, rel: str = "SKILL.md", prose: bool = True) -> list[dict
                 continue
             n = body.count("\n", 0, m.start()) + 1
             out.append(finding(rule, soft or severity, rel, n,
-                               lines[n - 1] if n <= len(lines) else "", why))
+                               lines[n - 1] if n <= len(lines) else "", why, match=m.group()))
     for n, line in enumerate(lines, 1):
         if n == 1:
             line = line.removeprefix("\ufeff")  # a byte-order mark opening a file is ordinary
@@ -288,17 +295,28 @@ def scan_text(text: str, rel: str = "SKILL.md", prose: bool = True) -> list[dict
             names = ", ".join(INVISIBLE.get(c) or f"U+{ord(c):04X}" for c in hidden)
             worst = any(c in BIDI or 0xE0000 <= ord(c) <= 0xE007F for c in hidden)
             out.append(finding("invisible_text", "critical" if worst else "high", rel, n,
-                               names, "invisible characters can hide instructions"))
+                               names, "invisible characters can hide instructions", whole=line))
         if not prose and (m := PADDED.search(line)) and re.search(r"[A-Za-z_$][\w$]{2,}", line[m.end():]):
             out.append(finding("padded_code", "critical", rel, n, line[m.end():],
-                               "code hidden after a long run of blanks (off-screen in editors)"))
+                               "code hidden after a long run of blanks (off-screen in editors)",
+                               whole=line))
     return out
 
 
 def new_findings(after: list[dict], before: list[dict]) -> list[dict]:
-    """The findings an edit brought in: the same file, rule and line text counts as the same one."""
-    seen = {(f["file"], f["rule"], f["text"]) for f in before}
-    return [f for f in after if (f["file"], f["rule"], f["text"]) not in seen]
+    """The findings an edit brought in: the same file, rule and `key` (the whole line, not its
+    120-character excerpt: #1818) counts as the same one, as many times as it was there, so a
+    reviewed line copied to a second place is new too. Both sides are scanned fresh (the library's
+    copy is `before`), so no stored key needs migrating: an unchanged line matches itself."""
+    seen = Counter((f["file"], f["rule"], f["key"]) for f in before)
+    out = []
+    for f in after:
+        k = (f["file"], f["rule"], f["key"])
+        if seen[k]:
+            seen[k] -= 1
+        else:
+            out.append(f)
+    return out
 
 
 def verdict(found: list[dict]) -> str:
