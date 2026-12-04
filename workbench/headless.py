@@ -572,9 +572,10 @@ TAKEOVER_RULES: list[dict] = []
 # (E10: the user's own service had CLAUDECODE, CLAUDE_CODE_SESSION_ID, CLAUDE_PID and AI_AGENT)
 SERVICE_SCRUB = (ENV, "WB_ACTOR", "WB_SCHEDULE", "WB_TASK", "WB_RUN", "OPENCODE_CONFIG_CONTENT",
                  "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_PROJECT_CONFIG_OFF")
-QUESTION_LOST = "Its question at the computer was lost with it."
+QUESTION_LOST = "The question it was asking at the computer was lost too."
 # a service turn the user took over by typing before wb's prompt had an answer (#1773)
-TAKEN_REPLY = "(wb) The user took this conversation over in OpenCode before it answered."
+# wb's own replies say "Workbench" where they said "(wb)" (the owner's unslop request, 2026-12-04)
+TAKEN_REPLY = "Workbench: the user took this conversation over in OpenCode before it answered."
 
 
 class ServiceError(RuntimeError):
@@ -1244,7 +1245,7 @@ def _close(t: dict, row: dict, answers: list[dict], began: float, journal: bool 
         row.update(outcome="error", why=failed.get("why") or "an ask nobody answered", unattended="fail")
         text = ""
     said = text.strip() if row["outcome"] == "ran" else FAIL_REPLY.format(why=row["why"]) if failed else \
-        f"(wb) This headless conversation's turn didn't run: {row.get('why') or 'no answer'}."
+        f"Workbench couldn't run the turn: {row.get('why') or 'no answer'}."
     end = {"row": {**row, "end": store.now()}, "said": said, "answers": [m["id"] for m in answers],
            "ended": row["ids"] or [m["id"] for m in answers]}
     if journal:
@@ -1278,7 +1279,7 @@ def _row_since(d: Path, since: float, ids: list) -> dict | None:
                  and float(r.get("ts") or 0) >= since and r.get("ids") == ids), None)
 
 
-FAIL_REPLY = "(wb) This headless conversation's turn ended: {why}."  # unattended: fail (#1710)
+FAIL_REPLY = "Workbench ended the turn: {why}."  # unattended: fail (#1710)
 
 
 def _hand_off(msgs: list[dict]) -> None:
@@ -1349,13 +1350,13 @@ def release(tid: str, holder: int) -> None:
             _standby(t)
 
 
-STOP_REPLY = "(wb) Stopped: you took this conversation over in a terminal."
+STOP_REPLY = "Workbench stopped the turn: the conversation was taken over in a terminal."
 # ... and what came while that turn ran (#1771): held for wb's next turn, which the stand-by never
 # starts, it went nowhere, and the reply above was all its sender's wait got
-STOP_HANDED = " What was sent since waits for that terminal: its answer comes from there."
+STOP_HANDED = " Messages sent since then wait for that terminal, which answers them."
 # ... or, on OpenCode's background service, where wb runs it still: the stopped turn's driver was the
 # one that would have taken it, so kill starts the next turn (#1771's second review)
-STOP_NEXT = " What was sent since is wb's next turn, which starts now."
+STOP_NEXT = " Messages sent since then start Workbench's next turn now."
 STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SIGKILL
 
 
@@ -1948,9 +1949,9 @@ def _take(d: Path, cur: dict, t: dict, msgs: list[dict]) -> None:
 # the turn's end; nothing re-runs by itself, unless chat.json `resume_after_restart` (Settings'
 # "Carry on after a restart") starts the next turn, which quotes the cut one (interrupted.json).
 RECOVER_S = 60  # the chat server looks this often (chat.serve's thread)
-CUT_REPLY = ("(wb) Cut off by a {what}: the turn that began at {at}{doing} never finished, and nothing "
-             "re-ran. {next} (At the computer, {attach} continues it.)")
-CARRY_ON = "It carries on now, from what it had been asked."
+CUT_REPLY = ("Workbench: a {what} cut off the turn that began at {at}{doing}. {next} "
+             "At the computer, {attach} continues it.")
+CARRY_ON = "A new turn carries on now with what it was asked."
 CARRY_LATER = "Send anything to carry on."
 
 

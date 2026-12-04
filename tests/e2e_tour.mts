@@ -31,7 +31,7 @@ export async function check(_page: any, ctx: E2eCtx) {
   // a reload that leaves it gone: the page's first state come, then a while for a tour that would show
   const staysGone = async (p: any, why: string) => {
     await p.reload({ waitUntil: 'load' })
-    await until(async () => (await p.textContent('#presence-text')) !== 'connecting…')
+    await until(async () => (await p.textContent('#presence-text')) !== 'Connecting…')
     await sleep(500)
     if (await shown(p)) throw new Error(why)
   }

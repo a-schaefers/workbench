@@ -660,7 +660,7 @@ A message names its project or conversation, or neither (#1709). Decided when it
   (or, with the token's `--unattended fail`, the turn ends, its reply saying why). It
   never merges. Its next sends to that project go on in it, however long after, and no other agent
   joins it; when the user took it over in a terminal and closed it, wb runs it again (workbench
-  2.6.3, #1748). A turn a restart cut is answered once, `(wb) Cut off by a restart: …`, and goes on
+  2.6.3, #1748). A turn a restart cut is answered once, `Workbench: a restart cut off the turn …`, and goes on
   at the next send (or at once, when the user turned that on). Not when the orchestrator model is
   local, nor when its driver isn't on the machine: the queue, as before.
 - **A new project**: a dispatching token the user let make projects (`--new-under <dir>`) may name
@@ -809,8 +809,8 @@ inbox), and `… is not waiting …` once it was read, expired or withdrawn.
 OpenCode plugin hands it to OpenCode (a Claude Code card's, the workbench mod's hook to Claude
 Code; a headless turn's, the wait wb runs beside that turn), and the card's `how` says how it ended. The first answer
 wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone (a headless
-conversation's ask past its `closes`, settled or not yet: `409 too_late`, `Too late: nobody answered by HH:MM, so it was
-refused. Nothing was allowed.`), `409 too_long` for `reply: "once"` on a card marked `cut` (its
+conversation's ask past its `closes`, settled or not yet: `409 too_late`, `Too late: nobody answered this by HH:MM, so it
+was declined.`), `409 too_long` for `reply: "once"` on a card marked `cut` (its
 text ran past 2,000 characters, cut there ending `…`: a yes from here covers only what the card
 showed, #1813; Reject still goes through), and `409` while
 the Web app row has answering off; `400` for `reply: "always"` (it saves a rule for the project:
