@@ -579,10 +579,13 @@ def book_left(task) -> float:
     the keyhole's close() booked a request in flight, from the runner's finally, which SIGKILL,
     the OOM killer and a power loss skip: the provider billed it, and the ledger, the day cap's
     room, a run's --budget-usd and wb spend said $0, so a run resumed the item at once with room
-    it didn't have (#1801, 2026-12-04). From cli.reap, drive before the next round's meter and
-    the run driver before it resumes an item, each once the runner is dead. A note is claimed by
-    a rename first, so two of them never both book it; one still in the provider's queue never
-    ran and isn't billed, as book_cut has it."""
+    it didn't have (#1801, 2026-12-04). From cli.reap, cli._stop_runner (wb stop's SIGKILL, wb
+    discard, takeover, update --stop, a bench's preemption), drive before the next round's meter
+    and the run driver before it resumes an item, each once the runner is dead. A note is claimed
+    first by creating its keyhole.CLAIM file (O_EXCL: one winner, a keyhole or another caller of
+    this, on a shared state directory too), which stays: a runner on another machine that was
+    asleep, not dead, books nothing of it when it wakes and closes. One still in the provider's
+    queue never ran and isn't billed, as book_cut has it."""
     d = task.dir / keyhole.FLYING_DIR
     try:
         notes = sorted(p for p in d.iterdir() if p.suffix == ".json" and not p.name.startswith("."))
@@ -590,28 +593,56 @@ def book_left(task) -> float:
         return 0.0
     booked, any_ = 0.0, False
     for p in notes:
-        claim = p.with_name(f".{p.stem}.{os.getpid()}.booking")
-        try:
-            os.replace(p, claim)
-        except OSError:  # another's: booked there
+        if _never_ran(_note(p)):  # removed, never claimed: a keyhole that wakes books it itself
+            with contextlib.suppress(OSError):
+                p.unlink(missing_ok=True)
             continue
+        claim = p.with_suffix(keyhole.CLAIM)
         try:
-            rec = json.loads(claim.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            rec = None
-        if isinstance(rec, dict) and not (rec.get("queued") and not rec.get("started")):
+            os.close(os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:  # booked by its keyhole or before: a note left over is nobody's
+            with contextlib.suppress(OSError):
+                p.unlink(missing_ok=True)
+            continue
+        except OSError:  # no room to claim it: left for the next caller
+            break
+        rec = _note(p)  # read again once ours: what it says now is what is booked
+        if rec is None and not p.exists():  # its keyhole booked it and unnoted it since the listing
+            with contextlib.suppress(OSError):
+                claim.unlink(missing_ok=True)
+            continue
+        if _never_ran(rec):  # queued after all: as above, its claim let go
+            for q in (p, claim):
+                with contextlib.suppress(OSError):
+                    q.unlink(missing_ok=True)
+            continue
+        if rec is not None:
             try:
                 booked += _book_note(task, rec)
             except OSError:  # a full disk: left for the next caller, never lost or a failed reap
                 with contextlib.suppress(OSError):
-                    os.replace(claim, p)
+                    claim.unlink(missing_ok=True)
                 break
             any_ = True
         with contextlib.suppress(OSError):
-            claim.unlink(missing_ok=True)
+            p.unlink(missing_ok=True)
     if any_:
         _METERS.pop(str(task.dir), None)  # this process's meter read the ledger before these rows
     return round(booked, 10)
+
+
+def _note(p) -> dict | None:
+    """One of keyhole.FLYING_DIR's notes, or None (gone, unreadable)."""
+    try:
+        rec = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _never_ran(rec: dict | None) -> bool:
+    """A note of a request still in the provider's queue: never run, never billed (book_cut's)."""
+    return bool(rec and rec.get("queued") and not rec.get("started"))
 
 
 def _book_note(task, rec: dict) -> float:

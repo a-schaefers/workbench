@@ -50730,6 +50730,103 @@ class ApiSpendKeyhole(_KeyholeTest):
         self.assertEqual(meter.book_left(self.task), 0.0)        # once: the next runner books nothing
         self.assertFalse(cli.reap(self.task))
         self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
+    def test_a_request_the_reap_booked_while_its_runner_was_asleep_elsewhere_is_never_booked_again_by_its_close(self):
+        # #1801's review (2026-12-04): a reap on another machine sharing the state directory takes
+        # a runner that stopped beating for dead and books its notes; the runner was asleep, and
+        # when it woke its drive's finally closed the keyhole, which booked each request again
+        from workbench import cli, meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 100, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        kh = self.keyhole(m, on_usage=meter.Meter(self.task, m).on_usage)
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0):
+            self.in_flight(kh, m)
+        self.task.set_status(phase="running", pid=999999, machine="other-box", beat=60, round=1)
+        backdate(self.task.name)
+        self.assertTrue(cli.reap(self.task))                     # its beat stopped: taken for dead
+        self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
+        kh.close()                                               # it wakes: drive's finally
+        (row,) = store.read_jsonl(meter.ledger_path())[0]
+        self.assertTrue(row["cut"])
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])
+
+    def test_a_runner_wb_stop_had_to_sigkill_has_its_requests_in_flight_booked_by_the_stop(self):
+        # #1801's review (2026-12-04): _stop_runner SIGKILLs a runner that outlives SIGTERM by 15 s
+        # (wb stop, discard, takeover, update --stop, a bench's preemption) and wb stop then sets
+        # phase stuck, which the reap never looks at: its notes were left unbooked for good
+        from workbench import cli, meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 100, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        usage = []
+        kh = self.keyhole(m, on_usage=usage.append)
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0):
+            _, note = self.in_flight(kh, m)
+        left = note.read_bytes()
+        kh.close()
+        note.write_bytes(left)                                   # the note a killed runner leaves
+        deaf = subprocess.Popen(
+            [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+             "print('up', flush=True); time.sleep(60)", "workbench.runner", self.task.name],
+            stdout=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(deaf.wait)
+        self.addCleanup(lambda: deaf.poll() is None and deaf.kill())
+        deaf.stdout.readline()                                   # SIGTERM ignored from here
+        self.task.set_status(phase="running", pid=deaf.pid, round=1)
+        self.assertTrue(cli.runner_alive(self.task))
+        real = cli.wait_exit
+        with mock.patch.object(cli, "wait_exit", lambda pid, _t: real(pid, 0.3)):
+            cli._stop_runner(self.task)
+        self.assertEqual(deaf.wait(10), -signal.SIGKILL)
+        (row,) = store.read_jsonl(meter.ledger_path())[0]
+        self.assertTrue(row["cut"])
+        self.assertGreater(row["usd"], 0)
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])
+        self.task.set_status(phase="stuck", pid=None)            # cmd_stop's, never reaped
+        backdate(self.task.name)
+        self.assertFalse(cli.reap(self.task))
+        self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
+
+    def test_a_queued_request_that_starts_is_noted_started_at_once_so_a_kill_in_its_silence_books_it(self):
+        # #1801's review (2026-12-04): the note was rewritten at most every FLYING_EVERY_S at the
+        # top of the read loop, so one last noted while it sat in the provider's queue, whose first
+        # event came within that and which then worked silently (DeepInfra's tool calls, #1349),
+        # kept a note saying queued, and book_left booked $0 for a request the provider bills
+        from workbench import meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 100, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        kh = self.keyhole(m, on_usage=meter.Meter(self.task, m).on_usage)
+        flying = self.task.dir / "flying"
+
+        def notes():
+            return [json.loads(p.read_text()) for p in flying.glob("*.json")]
+
+        def pieces():
+            yield b": keep-alive\n\n"                           # its queue
+            deadline = time.monotonic() + 10
+            while not any(n.get("queued") for n in notes()) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.kh_mod.FLYING_EVERY_S = 1e9                    # its next write is throttled away
+            delta = {"model": m.name, "choices": [{"index": 0, "delta": {"content": "x" * 40}}]}
+            yield f"data: {json.dumps(delta)}\n\n".encode()     # it starts, then works silently
+
+        self.up.mode, self.up.status, self.up.ctype = "raw", 200, "text/event-stream"
+        self.up.pieces, self.up.tail = pieces(), 6             # its silence outlasts the wait below
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0), \
+                mock.patch.object(self.kh_mod, "QUEUED_AFTER_S", 0):
+            def ask():
+                with contextlib.suppress(Exception):  # its connection closed by the cleanups
+                    self.post(kh)
+            threading.Thread(target=ask, daemon=True).start()
+            deadline = time.monotonic() + 3
+            while not any(n.get("started") for n in notes()) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual([(n["queued"], n["started"]) for n in notes()], [(True, True)])
+            self.assertGreater(meter.book_left(self.task), 0)    # a kill now: billed, booked
+            kh.close()
+        self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
+
 
 class Privacy(_KeyholeTest):
     """Privacy for API roles (#1021): a per-repo or per-task local_only, a standing copy that

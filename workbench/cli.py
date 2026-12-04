@@ -605,7 +605,8 @@ def reap(task: store.Task, quiet: bool = False) -> bool:
         except (ProcessLookupError, PermissionError):
             pass
     runner.sweep(task)
-    # what its keyhole had in flight, billed all the same: the ledger's now (#1801, 2026-12-04)
+    # what its keyhole had in flight, billed all the same: the ledger's now (#1801, 2026-12-04),
+    # claimed, so another machine's runner that was only asleep books none of it again on waking
     meter.book_left(task)
     if not far:  # a self-review's edits aside, as wb stop's (#1610); another machine's tree isn't here
         runner.stopped_aside(task, "its runner died")
@@ -3809,6 +3810,7 @@ def _stop_runner(task):
         if runner_alive(task):
             die(f"{task.name} runs on {where}, which shares this state directory: stop it there "
                 f"(once its runner stops beating for {BEAT_DEAD // 60} min, here too)")
+        meter.book_left(task)  # what it had in flight (#1801): claimed, so a wake there books none
         return  # dead there (#872): nothing to signal, and nothing of it runs here to sweep
     if pid and runner_alive(task):
         task.set_status(stopping=True)  # wb's stop, not a shutdown's (runner.SIGNAL_STOP)
@@ -3825,6 +3827,11 @@ def _stop_runner(task):
                     except (ProcessLookupError, PermissionError):
                         pass
     runner.sweep(task)  # whatever the agent left running, the runner dead or alive
+    # The runner is dead by now. One that outlived SIGTERM and was SIGKILLed above, or died (the
+    # OOM killer, a power loss) before any reap, never closed its keyhole, and the stuck phase wb
+    # stop sets next is never reaped: wb discard, accept, takeover or a bench's preemption left
+    # its requests in flight unbooked for good (#1801's review, 2026-12-04)
+    meter.book_left(task)
     runner.hands_off(task)  # a runner killed before its own mark: Claude's from now (#1179)
 
 
