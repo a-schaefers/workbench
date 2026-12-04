@@ -1122,18 +1122,26 @@ def took_over(tid: str, pid: int) -> bool:
 
 def _service_settle(t: dict, cur: dict) -> dict | None:
     """recover's for a service turn whose driver is gone: None while the session still runs (the
-    service outlived wb), else its outcome (service_outcome; {} when it has none, or the service
-    can't say: a restart took both)."""
+    service outlived wb), or while the service is down and won't start (service_up): its messages
+    say how the turn ended once it answers; else its outcome (service_outcome; {} when it has none,
+    or the service, up, refuses to say). The service has no unit (E10): after a reboot it is down
+    when the chat server first recovers, and settling then as {} lost what the turn's steps cost and
+    a finished turn's answer, which carry-on then paid for again (#1801's review, 2026-12-04)."""
     sid = t["session"]
     if not cur.get("since_ms"):
         return {}  # held (_service_hold) or cut before wb's prompt: nothing on the service is wb's
-    try:
-        since = int(cur["since_ms"])
-        if sid in (_svc("session.active").get("data") or {}):  # the user's turn after a takeover: not wb's (#1773)
-            return got if (got := service_outcome(sid, since)) and got.get("taken_over") else None
-        return service_outcome(sid, since, final=True) or {}
-    except ServiceError:
-        return {}
+    since = int(cur["since_ms"])
+    for again in (False, True):
+        try:
+            if sid in (_svc("session.active").get("data") or {}):  # the user's turn after a takeover: not wb's (#1773)
+                return got if (got := service_outcome(sid, since)) and got.get("taken_over") else None
+            return service_outcome(sid, since, final=True) or {}
+        except ServiceError:
+            if service_url():
+                return {}  # up, and it refused: nothing more to learn by waiting
+            if again or not service_up():
+                return None  # down: turn.json stays until it answers, or TURN_HOURS
+    return None
 
 
 def _owed(tid: str, msgs: list[dict], since: float) -> list[str]:
@@ -2004,7 +2012,7 @@ def _recover_turn(d: Path, cur: dict) -> str:
         settled = _service_settle(t, cur)
         if settled is None:
             if store.now() - began <= TURN_HOURS * 3600:
-                return ""  # the service still runs it: only wb's driver went
+                return ""  # the service still runs it (only wb's driver went), or is down: asked again next pass
             with contextlib.suppress(ServiceError, ValueError, OSError):
                 _svc("session.interrupt", sessionID=t["session"])  # its driver would have, at TURN_HOURS
             settled = {"why": f"stopped after {TURN_HOURS} h"}

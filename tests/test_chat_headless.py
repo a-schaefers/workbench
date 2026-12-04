@@ -1532,6 +1532,61 @@ class OpenCodeService(FakeDrivers):
         self.assertEqual((last["outcome"], last["usd"], last["opencode"]["steps"]), ("interrupted", 0.03, 2))
         self.assertEqual(headless.spend(tid), round(0.0012 + 0.03, 4))
 
+    def test_a_service_turn_cut_by_a_reboot_waits_for_the_service_and_is_then_booked_and_answered(self):
+        # #1801's review (2026-12-04): the service has no unit (E10), so after a reboot it is down
+        # when the chat server first recovers; the turn was settled as {} then, its finished steps
+        # never booked and a finished turn's answer never sent (carry-on paid for it again)
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid, mid = self.opened(tok)
+        self.settled(tid)
+        for finished in (False, True):
+            now = store.now()
+            ms = int(now * 1000)
+            steps = [{"type": "assistant", "time": {"created": ms + 1, "completed": ms + 2}, "cost": 0.04,
+                      "content": [{"type": "text", "text": "finished before the reboot"}]}] if finished else \
+                [{"type": "assistant", "time": {"created": ms + 1, "completed": ms + 2}, "cost": 0.01,
+                  "tokens": {"input": 5, "output": 1}},
+                 {"type": "assistant", "time": {"created": ms + 3}, "cost": 0.02, "tokens": {"input": 7, "output": 2}}]
+            want = ("ran", 0.04) if finished else ("interrupted", 0.03)
+            before = len(headless.turns(tid))
+            store.write_json(headless.thread_dir(tid) / "turn.json", {
+                "pid": 1, "start": "gone", "ts": now, "boot": "another-boot", "pgid": 1,
+                "ids": [mid], "turn_ts": now, "host": "service", "since_ms": ms})   # cut by a reboot
+
+            def down(op, data=None, **params):
+                raise headless.ServiceError("OpenCode's service refused it: not running")
+            with mock.patch.object(headless, "_svc", down), mock.patch.object(headless, "service_url", lambda: ""), \
+                    mock.patch.object(headless, "service_up", lambda: ""):
+                self.assertEqual(headless.recover(tid), [])                     # down: nothing settled yet
+            self.assertTrue((headless.thread_dir(tid) / "turn.json").exists())
+            self.assertEqual(len(headless.turns(tid)), before)
+
+            def up(op, data=None, **params):
+                return {"data": {} if op == "session.active" else steps[::-1]}
+            with mock.patch.object(headless, "_svc", up):
+                headless.recover(tid)
+            last = headless.turns(tid)[-1]
+            self.assertEqual((len(headless.turns(tid)), last["outcome"], last["usd"]), (before + 1, *want))
+            self.assertFalse((headless.thread_dir(tid) / "turn.json").exists())
+        said = [r["text"] for r in chat.thread_rows(tid) if r["from"] == "claude"]
+        self.assertEqual(said[-1], "finished before the reboot")                # the finished turn's answer, sent
+
+    def test_a_service_turn_the_service_refuses_to_say_about_is_still_cut_at_once(self):
+        # up and refusing (a session gone): waiting learns nothing more, so it is cut as before
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid, mid = self.opened(tok)
+        self.settled(tid)
+        now = store.now()
+        store.write_json(headless.thread_dir(tid) / "turn.json", {
+            "pid": 1, "start": "gone", "ts": now, "boot": "another-boot", "pgid": 1,
+            "ids": [mid], "turn_ts": now, "host": "service", "since_ms": int(now * 1000)})
+
+        def refused(op, data=None, **params):
+            raise headless.ServiceError("OpenCode's service refused session.message.list: not found")
+        with mock.patch.object(headless, "_svc", refused):
+            self.assertEqual(headless.recover(tid), [tid])
+        self.assertEqual((headless.turns(tid)[-1]["outcome"], headless.turns(tid)[-1]["why"]), ("interrupted", "restart"))
+
 
 class TmuxHost(FakeDrivers):
     """Claude live in tmux (#1748's PR 5): with `wb chat live on`, tmux found and the project trusted,
