@@ -11512,15 +11512,16 @@ def cmd_upstream(a):
                 print("\n".join(upstream.send([row["id"]], _send_queued_pr)))
         elif a.action == "send":
             # --now (#1720): a post the user asked for this turn, which their host asks about at once
-            # (its dialog, as the daily one's, writes upstream-ok.json); a "Not now" leaves it queued
+            # (the mod's and the OpenCode plugin's dialog on the call, #1781, writes upstream-ok.json
+            # as the daily one does; their no refuses the call, saying so). Here without that yes, no
+            # host asked: said so, never "the user didn't approve", which no host had asked (#1781)
             try:
                 print("\n".join(upstream.send(a.args, _send_queued_pr)))
             except upstream.UpstreamError as e:
                 if not (a.now and store.under_model() and store.caller_kind() != "agent"
                         and str(e).startswith("not sent: the posts wait")):
                     raise
-                print(f"kept in the outbox, not posted: the user didn't approve it now (wb upstream lists it; "
-                      f"the daily ask comes at their first turn tomorrow)")
+                print(upstream.NOW_UNASKED)
         elif a.action == "drop":
             gone = upstream.drop(a.args)
             print(f"dropped {', '.join(gone)}" if gone else "nothing to drop")

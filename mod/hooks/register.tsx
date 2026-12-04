@@ -92,8 +92,9 @@ import type { Gate as CommandGate } from './core'
 import type { Part as RowPart } from './tasks'
 // the command line as bash reads it and the consent gate's reading of it, shared with the OpenCode
 // plugin's upstream gate (#1296); still exported from here
-import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, originIs, outwardPlaces, removedBy,
-  runs, shownCommand, shownInput, spawns, TRACKED, trackedAims, trackedWhere, upstreamAim, W } from './shell'
+import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, NOW_AWAY, NOW_NAME_POSTS, NOW_NOT_SENT,
+  nowBeside, nowQuestion, originIs, outwardPlaces, removedBy, runs, sendsNow, shownCommand, shownInput, spawns, TRACKED, trackedAims,
+  trackedWhere, upstreamAim, W } from './shell'
 import type { Aim, Target as TrackedTarget } from './shell'
 export { absolutePath, delegates, mcpAimsUpstream, mentions, originIs, shownCommand, trackedAims, trackedWhere, upstreamAim }
 export type { Aim }
@@ -653,6 +654,11 @@ const NOT_SHOWN = (why: string) => `workbench: not sent: the dialog can't show w
   'user sees both.'
 
 
+// A line with wb patch send and another send upstream, in ask mode (#1780): the dialog shows one
+// send, and wb patch send's needs its title and body shown
+export const SEND_APART = 'workbench: not sent: this line holds wb patch send and another send to GitHub, and ' +
+  'the dialog asks about one send at a time. Run wb patch send as a command of its own, and the other apart.'
+
 const BODY_LINES = 20
 
 
@@ -986,31 +992,47 @@ async function upstreamRefusal($: any, command: string): Promise<string> {
 
 async function workbenchRefusal($: any, command: string, g: Gate): Promise<string> {
   let aim = upstreamAim(command, g.cwd, g.home, g.slugs, g.dirs, mem.root, g.plugins)
-  if (!aim.why && aim.outAt.length) { // a symlinked spelling of a gated directory: by real path
+  // a symlinked spelling of a gated directory: by real path, a send beside it kept (#1780)
+  if ((!aim.why || aim.why === 'send') && aim.outAt.length) {
     const dirs = await Promise.all(g.dirs.map(d => realPath($, d)))
     for (const p of aim.outAt) {
       const real = await realPath($, p)
-      if (real !== p && dirs.some(d => inside(real, d))) { aim = { ...aim, why: 'dir', at: p }; break }
+      if (real !== p && dirs.some(d => inside(real, d))) { aim = { ...aim, why: 'dir', at: p, send: aim.why === 'send' ? aim : undefined }; break }
     }
   }
   if (!aim.why) return ''
-  if (aim.why === 'plugin' && !aim.named && !originIs(await originOf($, aim.at), g.slugs)) return ''
-  if (aim.why === 'slug' && await developerClone($, aim.at, g.slugs, [...g.dirs, ...g.plugins])) return ''
-  // the maintainer's own: never asked, but `wb patch send`, whose yes it checks (send-ok.json)
-  if (aim.why !== 'send' && await canPushAll($, g.slugs)) return ''
-  // Posting to GitHub (the owner, 2026-11-27): never a dialog mid-work. wb patch send decides by
-  // the mode itself (it queues, refuses or sends); any other send is let through in auto, and
-  // otherwise refused with the way to the outbox (daily) or the local patch (never)
-  const mode = await upstreamMode($)
-  if (mode === 'auto' || (aim.why === 'send' && mode !== 'ask')) return ''
-  if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
-  const q = await sendQuestion($, command, g.slug, aim, g.home)
+  // the line's `wb patch send`, its verdict or beside another outward one (#1780)
+  const send = aim.why === 'send' ? aim : aim.send
+  if (aim.why !== 'send' && !(await cleared($, aim, g))) {
+    // Posting to GitHub (the owner, 2026-11-27): never a dialog mid-work. Any send but wb patch
+    // send is let through in auto, and otherwise refused with the way to the outbox (daily) or the
+    // local patch (never), a send beside it in the line with it (#1780: the line went as a send's)
+    const mode = await upstreamMode($)
+    if (mode === 'auto') return ''
+    if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
+    if (send) return SEND_APART // one dialog shows one send
+    const no = await askToSend($, `Claude wants to send this to GitHub (${g.slug}), publicly: ${shownCommand(command, aim)} — Send it?`)
+    return no
+  }
+  if (!send) return ''
+  // wb patch send decides by the mode itself (it queues, refuses or sends); in ask it checks the
+  // dialog's yes (send-ok.json), the maintainer's too
+  if (await upstreamMode($) !== 'ask') return ''
+  const q = await sendQuestion($, command, g.slug, send, g.home)
   if ('deny' in q) return q.deny
   const no = await askToSend($, q.question)
   if (no || !q.approval) return no
   // wb patch send checks this under Claude Code: without it nothing asked the user (patches._approved)
   await $.fs.write(`${mem.root}/send-ok.json`, JSON.stringify({ ...q.approval, at: (await $.clock.now()) / 1000 })).catch(() => {})
   return ''
+}
+
+// An outward command aimed upstream that is no send of the user's Claude's: a plugins checkout
+// whose origin isn't upstream (the line not naming it), a developer's own clone, the maintainer
+async function cleared($: any, aim: Aim, g: Gate): Promise<boolean> {
+  if (aim.why === 'plugin' && !aim.named && !originIs(await originOf($, aim.at), g.slugs)) return true
+  if (aim.why === 'slug' && await developerClone($, aim.at, g.slugs, [...g.dirs, ...g.plugins])) return true
+  return canPushAll($, g.slugs)
 }
 
 // The clones the user tracks (upstream-repos.json, wb's: `wb upstream track`), minus any of
@@ -1223,6 +1245,46 @@ async function askOutbox($: any, waiting: Row[]): Promise<void> {
     const sent = await runWb($, ['upstream', 'send', id], 600_000)
     $.ui.toast(`workbench: ${brief(sent.out)}`)
   }
+}
+
+// `wb upstream send <ids> --now` (#1781): a post the user asked for this turn, asked about at once
+// (#1720's nagcheck: never left for tomorrow's ask). wb said "their host asks them at once", and no
+// host did: nothing wrote upstream-ok.json, and wb told Claude the user had said no (#1737's scan,
+// 2026-12-04). Daily or ask (as wb reads the mode): the dialog for exactly those posts, its yes
+// written for wb (upstream-ok.json, as the daily dialog's) before the call runs; a no, a dismissal or
+// nobody to ask refuses the call, saying which, the posts left in the outbox. Auto and never: wb
+// decides (it sends, or keeps the draft). Posts not all in the outbox: wb says which.
+async function nowRefusal($: any, e: Row): Promise<string> {
+  const tool = String(e.tool ?? '')
+  if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
+  const ids = sendsNow(e.command)
+  if (!ids) return ''
+  const mode = await upstreamMode($)
+  if (mode !== 'daily' && mode !== 'ask') return ''
+  if (!ids.length && nowBeside(e.command)) return NOW_NAME_POSTS // the outbox read now isn't what the send finds
+  const box = `${mem.root}/outbox`
+  const names = ids.length ? ids : ((await $.fs.list(box).catch(() => [])) ?? [])
+    .map((x: Row) => String(x.name ?? '')).filter((n: string) => /^[0-9a-f]{8}\.json$/.test(n)).map((n: string) => n.slice(0, -5)).sort()
+  const posts: { row: Row; body: string }[] = []
+  for (const id of names) {
+    if (!/^[0-9a-f]{8}$/.test(id)) return ''
+    let row: Row
+    try { row = JSON.parse(await $.fs.read(`${box}/${id}.json`)) } catch { return '' }
+    if (String(row?.id ?? '') !== id) return ''
+    posts.push({ row, body: await $.fs.read(`${box}/${id}.md`).catch(() => '') })
+  }
+  if (!posts.length) return ''
+  const q = nowQuestion('Claude', posts)
+  const a = await consentAnswer($, q, [SEND_ASK, 'Not now', SEND_ALWAYS], 'nothing was sent; it waits in the outbox', q.split('\n')[1])
+  if (a === AWAY) return NOW_AWAY
+  // asked, whatever the answer: ask mode's outbox dialog leaves these alone at the next turn (the
+  // review of #1781, 2026-12-04: a Not now here brought the same pull request up again there)
+  for (const p of posts) mem.outboxAsked.add(String(p.row.id))
+  if (a !== SEND_ASK && a !== SEND_ALWAYS) return NOW_NOT_SENT
+  if (a === SEND_ALWAYS) await neverAsk($, ['github'], SEND_ALWAYS, q.split('\n')[1] ?? '')
+  await $.fs.write(`${mem.root}/${UPSTREAM_OK}`, JSON.stringify({ ids: posts.map(p => String(p.row.id)), at: (await $.clock.now()) / 1000 }))
+    .catch(() => {}) // unwritten: wb finds no yes and says nobody was asked
+  return ''
 }
 
 // Any tool call: Bash's and Monitor's command (Monitor runs its script in the same shell), a GitHub MCP tool's input
@@ -4167,7 +4229,7 @@ export const register: Register = (on, options) => {
     // Nothing goes to workbench upstream without the user's yes to that very command (#1005,
     // sendRefusal): Claude's, a subagent's or another plugin's call alike; Bash, Monitor and the
     // GitHub MCP tools
-    const sending = (await upstreamWriteRefusal($, e as Row)) || (await sendRefusal($, e as Row))
+    const sending = (await upstreamWriteRefusal($, e as Row)) || (await sendRefusal($, e as Row)) || (await nowRefusal($, e as Row))
     if (sending) return { deny: sending }
     // No role's API side changes, and no task starts on an API model, without the user's yes in
     // the dialog (#1014, routeRefusal): anyone's call alike

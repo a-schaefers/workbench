@@ -643,19 +643,12 @@ OPENCODE_ENV = {"npm_config_yes": "false", "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"
 # The 2026-11-16 audit added the second line's names (SMTP_PASS, MYSQL_PWD, SENTRY_DSN, BW_SESSION
 # an unlocked Bitwarden vault, OP_SESSION_<acct> 1Password's) and the value rule (USERINFO: a URL
 # with a password, DATABASE_URL=postgres://u:p@h/db, whatever its name).
-SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|ACCESS_KEY|PRIVATE_KEY|"
-                        r"_(PASS|PASSPHRASE|PWD|DSN|JWT|PAT|KEY)$|^(PASS|PASSPHRASE|KEY)$|"
-                        r"(^|_)PASS_|WEBHOOK|^BW_SESSION$|^OP_SESSION_|^KRB5CCNAME$|"
-                        r"^(ANTHROPIC|CLAUDE|GH|GITHUB|GITLAB|AWS|AZURE|GOOGLE|OPENAI|HF)_|"
-                        r"^(SSH_AUTH_SOCK|SSH_AGENT_PID|GPG_AGENT_INFO|DBUS_SESSION_BUS_ADDRESS|"
-                        r"DBUS_SYSTEM_BUS_ADDRESS)$", re.I)
+# (privacy's, #1777: an API lane hides a shell startup file that sets one of these)
+SECRET_ENV = privacy.SECRET_ENV
 USERINFO = re.compile(r"\w+://[^/@\s:]*:[^/@\s]+@")
 # Configuration, not credentials, under the prefixes above: a test that reads Hugging Face models
 # offline from HF_HOME, or a region, behaves in the lane as it does for the user (the audit).
-ENV_KEEP = frozenset({"HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE",
-                      "HF_ENDPOINT", "HF_HUB_DISABLE_TELEMETRY", "TRANSFORMERS_OFFLINE",
-                      "TOKENIZERS_PARALLELISM", "AWS_REGION", "AWS_DEFAULT_REGION",
-                      "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"})
+ENV_KEEP = privacy.ENV_KEEP
 # and OpenTelemetry's variables, every one (found by #1205's research, 2026-11-24): OpenCode
 # 2.3.2 exports OTLP/HTTP traces and logs to OTEL_EXPORTER_OTLP_ENDPOINT whenever it is set, its
 # "cli starting" record carrying the argv, the round's prompt in it, with the worktree's path and
@@ -815,6 +808,13 @@ def agent_env(task: store.Task, run: str = "") -> dict:
     places = context.writable(task)
     if places is not None:  # its own: the user's holds their bus and agents
         env["XDG_RUNTIME_DIR"] = str(context.runtime_dir(task))
+        # BASH_ENV or ENV naming a file an API lane hides (a shell file that sets a key, #1777):
+        # `bash -c` reads BASH_ENV first, and every command of the agent's and its tests said
+        # "Permission denied" before its output; unreadable there, the file adds nothing
+        hidden = context.api_hidden(task)
+        for name in ("BASH_ENV", "ENV"):
+            if env.get(name) and os.path.realpath(os.path.expanduser(env[name])) in hidden:
+                del env[name]
         # Jupyter's kernel connection files, in the agent's runtime dir: its default,
         # ~/.local/share/jupyter/runtime, is outside the lane, and every notebook test
         # (nbmake, nbval, papermill) failed with PermissionError before a kernel started (#668)

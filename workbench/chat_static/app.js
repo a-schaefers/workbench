@@ -513,7 +513,7 @@
         return meta;
     }
     for (const chip of document.querySelectorAll('.chip')) {
-        chip.addEventListener('click', () => { input.value = chip.textContent; grow(); armSend(); input.focus(); });
+        chip.addEventListener('click', () => fill(chip.textContent)); // after what is typed, saved (#1779)
     }
     // The open tasks in one line over the thread (chat.open_tasks, #1016): which model each runs on,
     // GPU or API and whose, as the pane's row says it. A server without `tasks` (an older wb): none.
@@ -703,7 +703,12 @@
     $('ts-refresh').onclick = () => loadPart({ quiet: true });
     $('ts-reply').onclick = () => { setAbout({ task: tsTask }); showTaskSheet(false); input.focus(); };
     // Under Reply, the next steps a task's phase offers (#1339, 2026-11-26): each fills the box,
-    // tagged with the task, for the user to send or change; what to do stays Claude's call
+    // tagged with the task, for the user to send or change; what to do stays Claude's call. The
+    // words go after what the box holds, and a pending about stays while words were typed under it:
+    // a tap replaced both the typed message and its saved draft, and the images' about with them (#1779).
+    // Kept under another task's about (or an images' one), the words name their own task: plain, a
+    // `Try it again` tapped on B's sheet under A's reply went as `(about task A) … Try it again`, and
+    // the driver retried A (the #1779 review, 2026-12-04)
     const NEXT = { failed: ['Why did it fail?', 'Try it again', 'Discard it'],
         stuck: ['Why did it fail?', 'Try it again', 'Discard it'], review: ['Review it'] };
     function drawNext() {
@@ -713,13 +718,11 @@
             return;
         box.dataset.key = tsTask + ':' + says.join();
         box.replaceChildren(...says.map(text => btn('chip', text, () => {
-            setAbout({ task: tsTask });
+            const task = tsTask;
+            if (!about || (!input.value.trim() && about.task !== task))
+                setAbout({ task });
             showTaskSheet(false);
-            input.value = text;
-            save(K.draft, text);
-            grow();
-            armSend();
-            input.focus();
+            fill(about.task === task ? text : `${text} (task ${task})`);
         })));
     }
     const tsTabs = [...document.querySelectorAll('#ts-tabs [data-part]')];
@@ -2896,6 +2899,19 @@
     // ---- composer ----
     const touch = matchMedia('(pointer: coarse)').matches;
     function grow() { input.style.height = ''; input.style.height = Math.min(input.scrollHeight, innerHeight * 0.38) + 'px'; }
+    // words a tap puts in the box (a starter or next-step chip, Settings' Ask) go after what it holds,
+    // a blank line between, and are saved as the draft: a message typed before the tap was replaced,
+    // its saved draft with it (#1563, 2026-11-26, Ask; #958's rule; the chips, #1779, 2026-12-04).
+    // A box that already ends with those words is left as it is, so a second tap adds nothing
+    function fill(text) {
+        const typed = input.value.trim();
+        if (typed !== text && !typed.endsWith('\n\n' + text))
+            input.value = typed ? input.value.replace(/\s*$/, '\n\n') + text : text;
+        save(K.draft, input.value);
+        grow();
+        armSend();
+        input.focus();
+    }
     input.value = load(K.draft, '');
     // a flow's slash command (#1463 P5): `/` and its first letters list the flows' commands to
     // tap; the message goes as typed, and the driver runs it as that command (SKILL.md)
@@ -3461,14 +3477,7 @@
             // (2026-11-26); hashchange's setView is then a no-op
             go('chat');
             setView('chat');
-            // what the box holds is kept, the request after it, as the outbox's edit keeps it: a message
-            // typed before the tap was replaced, its saved draft with it (#1563, 2026-11-26; #958's rule)
-            const typed = input.value.trim();
-            input.value = typed ? input.value.replace(/\s*$/, '\n\n') + String(text) : String(text);
-            save(K.draft, input.value);
-            grow();
-            armSend();
-            input.focus();
+            fill(String(text)); // after what the box holds (#1563)
         },
         on: (event, fn) => { if (handlers[event] && typeof fn === 'function')
             handlers[event].add(fn); },

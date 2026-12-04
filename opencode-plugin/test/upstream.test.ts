@@ -2,8 +2,9 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Answer } from '../consent.ts'
+import { Gates, type Answer } from '../consent.ts'
 import { gateOf } from '../../mod/hooks/core.ts'
+import { NOW_NAME_POSTS } from '../../mod/hooks/shell.ts'
 import { NOT_SENT, SEND_VIA_TOOL, UPSTREAM_NEVER, UPSTREAM_OWN, UPSTREAM_QUEUE, guarded, places, shellRefusal, upstreamMode } from '../gates.ts'
 import { simpleWords } from '../words.ts'
 import { NO_FORM_SENT, PUSH_RECHECK_MS, UPSTREAM_ASK, Upstream, githubTool, packageCaches, type UpstreamBefore } from '../upstream.ts'
@@ -223,6 +224,115 @@ test('Posting to GitHub never holds work on a form: daily queues, never keeps it
     expect(t.asked).toEqual([])
     expect(upstreamMode('{"mode": "auto"}')).toBe('auto')
     expect(upstreamMode('not json')).toBe('daily')                   // fail closed: never auto
+  } finally { t.done() }
+})
+
+test('#1780: a wb patch send in a line lets no other send upstream in it through: daily and never refuse the line, ask sends it to the tool', async () => {
+  // #1737's scan, 2026-12-04: the line read as a send alone, let through in daily and never (wb
+  // decides a send itself), and the gh comment beside it went out unasked
+  const t = setup('yes')
+  try {
+    const send = `wb patch send fix-x --title "Fix x" --body-file ${t.work}/b.md`
+    const lines = [`gh issue comment 12 -R a-schaefers/workbench --body 'PR coming'; ${send}`,
+      `${send} && gh issue create -R a-schaefers/workbench --title X --body Y`, `${send} && git -C ${t.root}/upstream/fix push`]
+    for (const [mode, want] of [['daily', UPSTREAM_QUEUE], ['never', UPSTREAM_NEVER], ['auto', ''], ['ask', SEND_VIA_TOOL]] as const) {
+      writeFileSync(t.mode, JSON.stringify({ mode }))
+      for (const line of lines) expect([mode, line, await t.up.refusal(t.shell(line))]).toEqual([mode, line, want])
+      expect([mode, await t.up.refusal(t.shell(send))]).toEqual([mode, mode === 'ask' ? SEND_VIA_TOOL : ''])
+    }
+    expect(t.asked).toEqual([])                                    // no form for a line of two sends
+  } finally { t.done() }
+})
+
+test('#1781: wb upstream send --now asks in the form at once, and its yes is wb\'s for exactly those posts; a no, no TUI or away refuses it saying so', async () => {
+  // #1737's scan, 2026-12-04: wb promised "their host asks them at once", no form came, and wb told
+  // the driver the user hadn't approved what nobody had asked them
+  const t = setup('yes')
+  try {
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    const box = join(t.root, 'outbox')
+    mkdirSync(box, { recursive: true })
+    writeFileSync(join(box, 'aaaa0001.json'), JSON.stringify({ id: 'aaaa0001', kind: 'issue', repo: 'x/y', title: 'The push fails', at: 1 }))
+    writeFileSync(join(box, 'aaaa0001.md'), 'what went wrong')
+    let answer: Answer = 'yes', away = false
+    const asked: { question: string; no: string }[] = [], approved: string[][] = []
+    const read = (path: string) => { try { return readFileSync(path, 'utf8') } catch { return undefined } }
+    const up = new Upstream({
+      env: () => ({ HOME: t.home, WB_HOME: t.root }), dir: async () => t.work, read, real: x => x, origin: async () => '',
+      asker: { ask: async (_s, q) => { asked.push({ question: q.question, no: q.no }); return answer } },
+      approve: async (_s, ids) => { approved.push(ids) }, list: d => { try { return readdirSync(d) } catch { return [] } },
+      away: async () => away,
+    })
+    const now = (command: string) => up.refusal(t.shell(command))
+    expect(await now('wb upstream send aaaa0001 --now')).toBe('')
+    has(asked[0]?.question, '• aaaa0001  issue on x/y: The push fails')
+    has(asked[0]?.question, 'Body:\nwhat went wrong')
+    expect(asked[0]?.no).toBe('Not now')
+    expect(await now('wb upstream send --now')).toBe('')                      // every waiting post
+    expect(approved).toEqual([['aaaa0001'], ['aaaa0001']])
+    answer = 'no'
+    has(await now('wb upstream send aaaa0001 --now'), 'the user said not now')
+    answer = 'none'
+    expect(await now('wb upstream send aaaa0001 --now')).toBe(NO_FORM_SENT)
+    away = true
+    has(await now('wb upstream send aaaa0001 --now'), "the user isn't at the terminal")
+    away = false
+    expect(approved.length).toBe(2)
+    // auto and never are wb's; a post not in the outbox is wb's to name; text is no call
+    const n = asked.length
+    for (const mode of ['auto', 'never']) {
+      writeFileSync(t.mode, JSON.stringify({ mode }))
+      expect([mode, await now('wb upstream send aaaa0001 --now')]).toEqual([mode, ''])
+    }
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    for (const line of ['wb upstream send bbbb0002 --now', 'echo "wb upstream send aaaa0001 --now"', 'wb upstream send aaaa0001'])
+      expect([line, await now(line)]).toEqual([line, ''])
+    expect([asked.length, approved.length]).toEqual([n, 2])
+  } finally { t.done() }
+})
+
+test('#1781: a Not now to wb upstream send --now is the post\'s one form: the outbox form leaves it alone at the next prompt', async () => {
+  // the review of #1781, 2026-12-04: the --now form never marked the post asked, so the outbox form
+  // brought the same pull request up again at the user's next prompt
+  const t = setup('no')
+  try {
+    const box = join(t.root, 'outbox')
+    mkdirSync(box, { recursive: true })
+    writeFileSync(join(box, 'bbbb0001.json'), JSON.stringify({ id: 'bbbb0001', kind: 'pr', repo: 'someone/skills',
+      dir: join(t.top, 'skills'), branch: 'pr/fix-scale', sha: 'f'.repeat(40), base: 'main', title: 'Fix', at: 1, by: 'opencode' }))
+    writeFileSync(join(box, 'bbbb0001.md'), 'the fix')
+    const approved: string[][] = []
+    const up = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d,
+      list: d => { try { return readdirSync(d) } catch { return [] } },
+      wb: async args => ({ code: 0, out: args[1] === 'ask' ? '{"items": []}' : 'sent' }),
+      approve: async (_s, ids) => { approved.push(ids) } })
+    has(await up.refusal(t.shell('wb upstream send bbbb0001 --now')), 'the user said not now')
+    expect(t.asked.length).toBe(1)
+    await up.daily('ses_1')
+    expect([t.asked.length, approved]).toEqual([1, []])
+  } finally { t.done() }
+})
+
+test('#1781: a --now with no ids beside another wb upstream command in the line is refused unasked, naming the way that asks about the right post', async () => {
+  // the review of #1781, 2026-12-04: `wb upstream post issue … && wb upstream send --now` asked about
+  // the older post alone (the outbox before the line ran), and wb then found the yes for another set
+  const t = setup('yes')
+  try {
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    const box = join(t.root, 'outbox')
+    mkdirSync(box, { recursive: true })
+    writeFileSync(join(box, 'aaaa0001.json'), JSON.stringify({ id: 'aaaa0001', kind: 'issue', repo: 'x/y', title: 'Older', at: 1 }))
+    const approved: string[][] = []
+    const up = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d,
+      list: d => { try { return readdirSync(d) } catch { return [] } }, approve: async (_s, ids) => { approved.push(ids) } })
+    for (const line of ['wb upstream post issue --title X --body-file f && wb upstream send --now',
+      'wb upstream drop aaaa0001; wb upstream send --now', 'bash -c "wb upstream post issue --title X --body-file f" && wb upstream send --now'])
+      expect([line, await up.refusal(t.shell(line))]).toEqual([line, NOW_NAME_POSTS])
+    expect([t.asked.length, approved]).toEqual([0, []])
+    // its ids named, or alone, it asks as before
+    expect(await up.refusal(t.shell('wb upstream post issue --title X --body-file f && wb upstream send aaaa0001 --now'))).toBe('')
+    expect(await up.refusal(t.shell('wb upstream send --now'))).toBe('')
+    expect([t.asked.length, approved]).toEqual([2, [['aaaa0001'], ['aaaa0001']]])
   } finally { t.done() }
 })
 
@@ -462,6 +572,40 @@ test('upstream-repos.json is wb\'s record, guarded as upstream.json is, its remo
   for (const line of ['cat /u/state/upstream-repos.json', 'cp /u/state/upstream-repos.json /tmp/b.json', 'rm /u/notes/upstream-repos.json',
     'mv /tmp/a.json /tmp/upstream-repos.json', 'rm /u/state/upstream-ok.json'])
     expect([line, await run([line])]).toEqual([line, ''])
+})
+
+// #1737's scan, 2026-12-04 (#1782): the test above calls shellRefusal itself, and the permission hook
+// never reached it for these lines: Gates.refusal's prefilter read none of rm, unlink, shred or
+// truncate, and $WB_HOME matched no word in it, so the plugin as shipped asked OpenCode's own rule
+test('#1782: OpenCode\'s permission hook denies removing upstream-repos.json, by rm, unlink, shred or truncate, in a cd or a workdir too', async () => {
+  const p = places({ HOME: '/u', WB_HOME: '/u/state' }, '/')
+  const g = new Gates({ places: () => p, dir: async () => '/repo', read: () => undefined, write: () => {}, real: x => x,
+    classify: gateOf, coding: undefined, dry: async () => false, asker: { ask: async () => 'yes' as const }, allow: async () => true })
+  let n = 0
+  const perm = async (command: string, resources: string[], workdir = '') => {
+    const id = `c${++n}`
+    await g.before({ tool: 'shell', sessionID: 'ses_1', id, input: { command, ...(workdir ? { workdir } : {}) } })
+    const e = { sessionID: 'ses_1', action: 'shell', resources, source: { type: 'tool', id }, effect: 'ask' } as
+      { sessionID: string; action: string; resources: string[]; source: { type: string; id: string }; effect: string; message?: string }
+    await g.evaluate(e)
+    return [e.effect, e.message ?? '']
+  }
+  const denied = ['deny', UPSTREAM_OWN]
+  for (const line of ['rm "$WB_HOME/upstream-repos.json"', 'rm -f /u/state/upstream-repos.json', 'unlink /u/state/upstream-repos.json',
+    'shred -u /u/state/upstream-repos.json', 'truncate -s0 /u/state/upstream-repos.json', 'rm ~/state/upstream-repos.json'])
+    expect([line, await perm(line, [line])]).toEqual([line, denied])
+  expect(await perm('rm upstream-repos.json', ['rm upstream-repos.json'], '/u/state')).toEqual(denied)
+  expect(await perm('cd /u/state && rm upstream-repos.json', ['rm upstream-repos.json'])).toEqual(denied)
+  // the directory spelled as $WB_HOME, as the mod's writesTo reads it (#1782's second review, 2026-12-04: these asked)
+  for (const [line, r] of <[string, string][]>[['cd "$WB_HOME" && rm upstream-repos.json', 'rm upstream-repos.json'],
+    ['cd $WB_HOME; truncate -s0 upstream-repos.json', 'truncate -s0 upstream-repos.json'],
+    ['cd ${WB_HOME} && unlink upstream-repos.json', 'unlink upstream-repos.json'], ['cd ~/state && rm upstream-repos.json', 'rm upstream-repos.json']])
+    expect([line, await perm(line, [r])]).toEqual([line, denied])
+  // a directory only the shell knows stays unknown: OpenCode's own rule
+  expect(await perm('cd "$OTHER" && rm upstream-repos.json', ['rm upstream-repos.json'])).toEqual(['ask', ''])
+  // another file of that name, or another file there, is OpenCode's own rule
+  for (const line of ['rm /u/notes/upstream-repos.json', 'rm /u/state/notes.json'])
+    expect([line, await perm(line, [line])]).toEqual([line, ['ask', '']])
 })
 
 test('in ask mode a queued pull request to another repo brings up the outbox form naming its repo, once, and its yes sends that row alone', async () => {

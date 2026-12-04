@@ -92,15 +92,17 @@ class PostingToGitHub(Base):
             run_wb("upstream", "send")
         self.ran.assert_not_called()
 
-    def test_a_post_the_user_asked_for_this_turn_goes_on_the_hosts_yes_and_a_no_keeps_it_queued(self):
+    def test_a_post_the_user_asked_for_this_turn_goes_on_the_hosts_yes_and_without_one_says_nobody_asked(self):
         # #1720 (the nagcheck, 2026-12-03): a post the user asked for waited for tomorrow's ask;
-        # send --now has their host ask at once (upstream-ok.json), and a "Not now" leaves it queued
+        # send --now has their host ask at once (upstream-ok.json). Without that yes no host asked:
+        # wb said "the user didn't approve it now", which nobody had asked them (#1781, 2026-12-04)
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
             out = self.post()
             self.assertIn("If the user asked for this post: wb upstream send ", out)
             (row,) = upstream.items()
             said = run_wb("upstream", "send", row["id"], "--now")           # no yes in the file: kept
-            self.assertIn("kept in the outbox, not posted: the user didn't approve it now", said)
+            self.assertIn("kept in the outbox, not posted: the user wasn't asked", said)
+            self.assertNotIn("didn't approve", said)
             self.ran.assert_not_called()
             store.write_json(store.home() / upstream.OK, {"ids": [row["id"]], "at": store.now()})
             self.assertIn(f"sent {row['id']}", run_wb("upstream", "send", row["id"], "--now"))

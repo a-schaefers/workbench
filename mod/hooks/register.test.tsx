@@ -4690,6 +4690,147 @@ test('Posting to GitHub never holds work on a dialog: daily queues, never keeps 
   expect('/wb/send-ok.json' in files).toBe(false)
 })
 
+test('#1780: a wb patch send in a line lets no other send upstream in it through: daily and never refuse the line, ask asks one send at a time', async ($, on) => {
+  // #1737's scan, 2026-12-04: upstreamAim stopped at the first wb patch send, the line was a send's,
+  // and daily and never let it through (wb decides a send itself): the gh comment beside it went out
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  w.cwd = '/home/u/project'
+  files['/home/u/pr.md'] = 'body'
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  const send = 'wb patch send fix-x --title "Fix x" --body-file /home/u/pr.md'
+  const lines = [`gh issue comment 12 -R ${SLUG} --body 'PR coming'; ${send}`, `${send} && gh issue create -R ${SLUG} --title X --body Y`,
+    `${send} && git -C ${SOURCE} push`, `${send}; python3 -c "import os; os.system('gh issue comment 3 -R ${SLUG} -b hi')"`]
+  for (const [mode, want] of [['daily', 'once a day'], ['never', 'Posting to GitHub is Never']] as const) {
+    files[UPSTREAM_JSON] = JSON.stringify({ mode })
+    for (const line of lines) expect([mode, line, await bash(line)]).toEqual([mode, line, expect.stringContaining(want)])
+    expect([mode, await bash(send)]).toEqual([mode, undefined])    // the send alone: wb queues or refuses it
+  }
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'auto' })
+  for (const line of lines) expect([line, await bash(line)]).toEqual([line, undefined])
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'ask' })
+  for (const line of lines) expect([line, await bash(line)]).toEqual([line, expect.stringContaining('one send at a time')])
+  expect(w.asked).toEqual([])                                     // no dialog for a line of two sends
+  // a send beside one that isn't upstream's is a send alone: its own dialog in ask
+  expect(await bash(`${send} && gh issue comment 3 -R u/other -b hi`)).toContain('not sent')
+  expect(w.asked.length).toBe(1)
+  expect(w.asked[0]).toContain('Title: Fix x')
+  await clock.advance(1000)
+})
+
+test('#1780: for upstream\'s maintainer the other send in the line is theirs, and the wb patch send beside it is still asked about', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  w.cwd = '/home/u/project'
+  w.push = 'true'
+  files['/home/u/pr.md'] = 'body'
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  expect(await bash(`gh issue comment 12 -R ${SLUG} --body 'PR coming'; wb patch send fix-x --title "Fix x" --body-file /home/u/pr.md`))
+    .toContain('not sent')                                         // the dialog's Don't send
+  expect(w.asked.length).toBe(1)
+  expect(w.asked[0]).toContain('Title: Fix x')
+  await clock.advance(1000)
+})
+
+test('#1781: wb upstream send --now asks the user at once, and its yes is wb\'s for exactly those posts; a no refuses it saying so', async ($, on) => {
+  // #1737's scan, 2026-12-04: wb promised "their host asks them at once", no dialog came, and wb
+  // told Claude the user hadn't approved what nobody had asked them
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  const outbox = ['aaaa0001.json', 'aaaa0001.md']
+  fakeTasks(on, files, outbox)
+  const w = upstreamWorld(on, files)
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  files['/wb/outbox/aaaa0001.json'] = JSON.stringify({ id: 'aaaa0001', kind: 'issue', repo: 'x/y', title: 'The push fails', at: 1 })
+  files['/wb/outbox/aaaa0001.md'] = 'what went wrong'
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  w.answer = 'Send it'
+  expect(await bash('wb upstream send aaaa0001 --now')).toBeUndefined()
+  expect(w.asked.length).toBe(1)
+  expect(w.asked[0]).toContain('• aaaa0001  issue on x/y: The push fails')
+  expect(w.asked[0]).toContain('Body:\nwhat went wrong')
+  expect(w.options[0]).toEqual(['Send it', 'Not now', "Send it, and don't ask again"])
+  expect(JSON.parse(files['/wb/upstream-ok.json']!)).toEqual({ ids: ['aaaa0001'], at: 1_800_000_001 })
+  delete files['/wb/upstream-ok.json']
+  expect(await bash('wb upstream send --now')).toBeUndefined()             // every waiting post: asked by name
+  expect(JSON.parse(files['/wb/upstream-ok.json']!).ids).toEqual(['aaaa0001'])
+  delete files['/wb/upstream-ok.json']
+  w.answer = 'Not now'
+  expect(await bash('wb upstream send aaaa0001 --now')).toContain('the user said not now')
+  expect('/wb/upstream-ok.json' in files).toBe(false)
+  // auto and never are wb's; a post not in the outbox is wb's to name; text is no call
+  const n = w.asked.length
+  for (const mode of ['auto', 'never']) {
+    files[UPSTREAM_JSON] = JSON.stringify({ mode })
+    expect([mode, await bash('wb upstream send aaaa0001 --now')]).toEqual([mode, undefined])
+  }
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  for (const line of ['wb upstream send bbbb0002 --now', 'echo "wb upstream send aaaa0001 --now"', 'wb upstream send aaaa0001'])
+    expect([line, await bash(line)]).toEqual([line, undefined])
+  expect([w.asked.length, '/wb/upstream-ok.json' in files]).toEqual([n, false])
+  await clock.advance(1000)
+})
+
+test('#1781: a Not now to wb upstream send --now is the post\'s one dialog: ask mode\'s outbox dialog leaves it alone at the next turn', async ($, on) => {
+  // the review of #1781, 2026-12-04: the --now dialog never marked the post asked, so the outbox
+  // dialog brought the same pull request up again at the user's next typed turn
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  const outbox = ['bbbb0001.json', 'bbbb0001.md']
+  fakeTasks(on, files, outbox)
+  const w = upstreamWorld(on, files)
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  files['/wb/outbox/bbbb0001.json'] = JSON.stringify({ id: 'bbbb0001', kind: 'pr', repo: SKILLS_REPO, dir: SKILLS,
+    branch: 'pr/fix-scale', sha: 'f'.repeat(40), base: 'main', title: 'Fix the scale step', at: 1_800_000_000, by: 'claude' })
+  files['/wb/outbox/bbbb0001.md'] = 'the fix'
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const settle = async () => { for (let i = 0; i < 50; i++) await new Promise(r => setTimeout(r, 1)) }
+  w.answer = 'Not now'
+  const r = await $.tool.call({ tool: 'Bash', command: 'wb upstream send bbbb0001 --now' } as any) as any
+  expect(r.deny).toContain('the user said not now')
+  expect(w.asked.length).toBe(1)
+  await $.prompt.submit({ text: 'next' } as any)
+  await settle()
+  expect(w.asked.length).toBe(1)
+  expect('/wb/upstream-ok.json' in files).toBe(false)
+  await clock.advance(1000)
+})
+
+test('#1781: a --now with no ids beside another wb upstream command in the line is refused unasked, naming the way that asks about the right post', async ($, on) => {
+  // the review of #1781, 2026-12-04: `wb upstream post issue … && wb upstream send --now` asked about
+  // the older post alone (the outbox before the line ran), and wb then found the yes for another set
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, ['aaaa0001.json', 'aaaa0001.md'])
+  const w = upstreamWorld(on, files)
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  files['/wb/outbox/aaaa0001.json'] = JSON.stringify({ id: 'aaaa0001', kind: 'issue', repo: 'x/y', title: 'Older', at: 1 })
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  w.answer = 'Send it'
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  for (const line of ['wb upstream post issue --title X --body-file f && wb upstream send --now',
+    'wb upstream drop aaaa0001; wb upstream send --now', 'bash -c "wb upstream post issue --title X --body-file f" && wb upstream send --now'])
+    expect([line, (await bash(line))?.includes("the line didn't run and nothing was asked")]).toEqual([line, true])
+  expect([w.asked.length, '/wb/upstream-ok.json' in files]).toEqual([0, false])
+  // its ids named, or alone, it asks as before
+  expect(await bash('wb upstream post issue --title X --body-file f && wb upstream send aaaa0001 --now')).toBeUndefined()
+  expect(await bash('wb upstream send --now')).toBeUndefined()
+  expect(w.asked.length).toBe(2)
+  await clock.advance(1000)
+})
+
 test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily stays where github is asked or wb can\'t say (#1720)', async ($, on) => {
   // the owner, 2026-12-04: Never "asks nothing, not even before GitHub posts", each said in a line;
   // the file's daily held them in the outbox and asked once a day, as the mod read upstream.json alone

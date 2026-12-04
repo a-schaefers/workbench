@@ -209,6 +209,15 @@ def ask() -> list[dict]:
     return waiting
 
 
+# `wb upstream send --now` from a model with no yes for it (#1781): no host asked the user (the mod's
+# and the OpenCode plugin's dialog on the call write upstream-ok.json, and their no refuses the call
+# itself), so nothing is said of their answer
+NOW_UNASKED = ("kept in the outbox, not posted: the user wasn't asked (the workbench mod in Claude Code or "
+               "plugin in OpenCode asks at once, and no yes came from one for this call). Tell them it waits "
+               "there: they send it from Settings › Posting to GitHub or with wb upstream send in their own "
+               "terminal, or at the daily ask.")
+
+
 def may_send(ids: list[str]) -> str:
     """'' when this caller may send the posts ``ids`` now, else why not. The user at a terminal
     (or the web app's Settings, whose child is theirs) always may, never a run nobody is at

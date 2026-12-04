@@ -159,6 +159,21 @@ async function run(engine: string, device?: string) {
     const chips = await page.$$eval('#intro .chip', (x: Element[]) => x.map(c => Math.round(c.getBoundingClientRect().height)))
     if (!chips.length || chips.some((h: number) => h < 44)) throw new Error('the chips: ' + chips)
   })
+  await check('a starter chip tapped after typing puts its words after the typed ones, and the draft keeps both', async () => {
+    // #1779: the chip set the box to its words, the typed message and its saved draft gone
+    const saved = () => page.evaluate(() => localStorage.getItem('wb-chat-draft'))
+    await page.fill('#input', 'a long message half typed')
+    await page.click('#intro .chip:has-text("Status?")')
+    const both = 'a long message half typed\n\nStatus?'
+    await until(async () => (await page.inputValue('#input')) === both)
+    await page.click('#intro .chip:has-text("Status?")')  // a second tap adds nothing
+    if ((await page.inputValue('#input')) !== both) throw new Error('the box holds ' + JSON.stringify(await page.inputValue('#input')))
+    if (await saved() !== JSON.stringify(both)) throw new Error('the saved draft: ' + await saved())
+    await page.fill('#input', '')
+    await page.click('#intro .chip:has-text("What needs me?")')  // an empty box: the chip's words, saved too
+    await until(async () => (await page.inputValue('#input')) === 'What needs me?' && await saved() === JSON.stringify('What needs me?'))
+    await page.fill('#input', '')
+  })
   await check('a sent message lands once, with its tick', async () => {
     await page.fill('#input', 'hello from the phone')
     await page.click('#send')
@@ -866,6 +881,36 @@ async function run(engine: string, device?: string) {
       await page.click('#ts-next .chip:has-text("Why did it fail?")')
       await until(async () => (await page.inputValue('#input')) === 'Why did it fail?' && (await page.textContent('#about-text')) === 'Replying about fix-sheet')
       if (await page.locator('#task-sheet').isVisible()) throw new Error('the sheet stayed open')
+      await page.click('#about-x'); await page.fill('#input', '')
+      // #1779: a next step tapped after typing goes after the typed words, saved, and the about
+      // pending under them stays (the tap replaced the message, its draft and its about)
+      await page.evaluate(() => localStorage.setItem('wb-chat-about', JSON.stringify({ task: 'fix-sheet', n: 1, step: 1 })))
+      await page.reload()
+      await until(async () => (await page.textContent('#about-text')) === 'Replying about fix-sheet, step 1')
+      await page.fill('#input', 'the timeout again')
+      await page.click('#tasks')
+      await page.click('.ts-row:has-text("fix-sheet")')
+      await page.click('#ts-next .chip:has-text("Try it again")')
+      const typed = 'the timeout again\n\nTry it again'
+      await until(async () => (await page.inputValue('#input')) === typed && await page.locator('#task-sheet').isHidden())
+      if (await page.evaluate(() => localStorage.getItem('wb-chat-draft')) !== JSON.stringify(typed)) throw new Error('the saved draft differs')
+      if ((await page.textContent('#about-text')) !== 'Replying about fix-sheet, step 1') throw new Error('the about: ' + await page.textContent('#about-text'))
+      await page.click('#about-x'); await page.fill('#input', '')
+      // the #1779 review: under ANOTHER task's pending about, the kept about would carry fix-sheet's
+      // 'Try it again' to that task, so the words name fix-sheet (A's about and the typed words stay)
+      await page.evaluate(() => localStorage.setItem('wb-chat-about', JSON.stringify({ task: 'old-build', n: 2, step: 2 })))
+      await page.reload()
+      await until(async () => (await page.textContent('#about-text')) === 'Replying about old-build, step 2')
+      await page.fill('#input', 'the build broke here')
+      for (let i = 0; i < 2; i++) {  // a second tap adds nothing
+        await page.click('#tasks')
+        await page.click('.ts-row:has-text("fix-sheet")')
+        await page.click('#ts-next .chip:has-text("Try it again")')
+        await until(async () => await page.locator('#task-sheet').isHidden())
+      }
+      const named = 'the build broke here\n\nTry it again (task fix-sheet)'
+      if ((await page.inputValue('#input')) !== named) throw new Error('the box holds ' + JSON.stringify(await page.inputValue('#input')))
+      if ((await page.textContent('#about-text')) !== 'Replying about old-build, step 2') throw new Error('the about: ' + await page.textContent('#about-text'))
       await page.click('#about-x'); await page.fill('#input', '')
       // another view opens a task's sheet by the window event `wb:open-task` (#1339: Stats' Running rows)
       await goTo('stats')

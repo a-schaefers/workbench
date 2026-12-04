@@ -21,7 +21,12 @@ What a request must pass, in order (each refusal a JSON error body):
    bodies over 32 MB are 413. The body is
    UTF-8 JSON with no duplicate key, no NaN, and no top-level key that folds to `model` or
    `models` but isn't `model`: a server reading JSON otherwise (Go's encoding/json matches keys
-   case-insensitively; some parsers keep the first duplicate) would route a body that passed.
+   case-insensitively; some parsers keep the first duplicate) would route a body that passed;
+4. what the meter can see (`unmetered`, #1778): no `background` request (answered `queued`, no
+   usage, billed later) and no more than one choice (`n`, Gemini's `candidateCount`, either
+   spelling); 400;
+5. the day cap's room (`room`), counting the worst case of each request still in flight (`worst`):
+   a request that fits only once one of them lands waits for it (#1778).
 Then the body goes on as it is (an OpenRouter body with its `provider` routing set to the role's
 `order` and `allow_fallbacks: false`, whatever OpenCode sent: #1021), the client's auth headers
 dropped and the real one added, and
@@ -103,6 +108,7 @@ def login(provider: str) -> str:
 # The paths OpenCode 2.3.2 posts a model request to, at the end of the path under the base (the
 # spike, #1009): OpenAI chat and responses, Anthropic's messages and its token count.
 MODEL_PATHS = ("/chat/completions", "/responses", "/messages", "/messages/count_tokens")
+COUNT_TOKENS_PATH = "/messages/count_tokens"  # free, and answered with no usage: no estimate
 # The path-model protocols' (#1192): Gemini's (protocols/gemini.ts: the model in the path, SSE
 # pinned by `?alt=sse`; OpenCode 2.3.2 posts no `:countTokens` nor `:generateContent`, so neither
 # is let through) and Bedrock Converse's (bedrock-converse.ts: `encodeURIComponent(modelId)`).
@@ -185,6 +191,9 @@ CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]{1,8}")
 LINE_CAP = 64 << 10     # a chunk-size or trailer line
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 SPEND_REFUSED = "the day's API spend cap is reached"  # meter.STOP too: a refusal OpenCode doesn't retry
+# The room left fits this request only once a request in flight lands (#1778): it waits for that,
+# never refused for it (Handler.admit)
+IN_FLIGHT = "the day's API spend cap has room for this request only once one in flight lands"
 # GitHub Copilot (#1191): its sign-in's token is held as a key (_copilot_key), the upstream is the
 # account's own endpoint (copilot_endpoint), and every Copilot route takes `Authorization: Bearer`
 # (the plugin's applyHeaders sets it on its Messages route too); its plugin in the agent's
@@ -698,12 +707,13 @@ class Keyhole:
     marked `cut` (_cut_usage, #1276), and close() books each still in flight so (#1349);
     ``on_health(state, why, until)``
     each outcome (ok, no_credit, rate_limited, unreachable); ``room(body, size)`` is asked before
-    each request is sent on (the meter's spend room: negative is refused); ``log`` the start and
-    refusal lines (runner.log: the runner's stdout)."""
+    each request is sent on (the meter's spend room: negative is refused); ``worst(body, size)``
+    the request's worst case in dollars, held against the room while it is in flight (#1778);
+    ``log`` the start and refusal lines (runner.log: the runner's stdout)."""
 
     def __init__(self, task, model, key: Key, upstream: str, protocol: str = "bearer", *,
                  timeout: float | None = None, on_usage=None, on_health=None, log=None,
-                 hold: float | None = None, room=None, order=None, query=None):
+                 hold: float | None = None, room=None, order=None, query=None, worst=None):
         if not isinstance(key, Key):
             raise TypeError("key must be a Key")
         if protocol not in PROTOCOLS:
@@ -723,6 +733,7 @@ class Keyhole:
         self.on_usage = on_usage or (lambda usage: None)
         self.on_health = on_health or (lambda state, why, until: None)
         self.room = room
+        self.worst_hook = worst
         self.stopped: str | None = None  # close(reason): every model request refused from now on
         self.log = log or (lambda line: print(line, flush=True))
         self.token = secrets.token_urlsafe(32)
@@ -735,6 +746,11 @@ class Keyhole:
         # cut (#1349); bookings one at a time, so a handler's own and close()'s never both land
         self._flying: set = set()
         self._booking = threading.RLock()
+        # #1778: the room is asked and a request put in flight as one step (two at once each passed
+        # a room that counted neither), and a request waiting for room wakes on each landing
+        self._admit = threading.Lock()
+        self._moved = threading.Condition(self._lock)
+        self._landed = 0
         st = task.status if task is not None else {}
         self.served = st.get("served") if isinstance(st.get("served"), dict) else None
         self._server = _Server(("127.0.0.1", 0), _handler(self))
@@ -764,6 +780,7 @@ class Keyhole:
         with self._lock:
             self.closed = True  # a held request stops holding, and none goes out from now on
             flying = list(self._flying)
+            self._moved.notify_all()
         self._server.shutdown()
         self._server.server_close()
         # a response still in flight dies with the runner, whose finally this is (wb stop, wb
@@ -938,9 +955,10 @@ class Keyhole:
         except Exception:
             pass
 
-    def refusal(self, body: dict, size: int) -> str | None:
+    def refusal(self, body: dict, size: int, flying: float = 0.0) -> str | None:
         """Why this request isn't sent on, or None: the keyhole was closed with a reason, or
-        the meter's room for it is negative (the day cap, #1019)."""
+        the meter's room for it is negative (the day cap, #1019); IN_FLIGHT when it is less than
+        ``flying``, the worst cases of the requests still in flight (#1778)."""
         if self.stopped:
             return self.stopped
         if self.room is None:
@@ -949,7 +967,18 @@ class Keyhole:
             left = self.room(body, size)
         except Exception:  # the meter's failure never fails a request
             return None
-        return SPEND_REFUSED if left is not None and left < 0 else None
+        if not isinstance(left, (int, float)):
+            return None
+        return SPEND_REFUSED if left < 0 else IN_FLIGHT if left < flying else None
+
+    def worst(self, body, size: int) -> float:
+        """A request's worst case in dollars as the room prices it (the meter's `worst`), held
+        against the room while it is in flight (#1778); 0 without the hook or on its failure."""
+        try:
+            w = self.worst_hook(body, size) if self.worst_hook is not None else 0.0
+        except Exception:
+            return 0.0
+        return float(w) if isinstance(w, (int, float)) and w > 0 else 0.0
 
     def connection(self) -> http.client.HTTPConnection:
         """A fresh upstream connection (one per request: parallel requests never share one),
@@ -1111,32 +1140,69 @@ def _handler(kh: Keyhole):
         # one request's answer (lift): its usage so far, its end marker seen, what streamed
         flight = False  # sent on and not yet answered in full or with an error: in kh._flying
         settled = False  # booked by kh.close(): nothing more of it is booked (#1349)
+        reserve = 0.0  # its worst case in dollars, held against the room while in flight (#1778)
         used, ended, sse, tokens = None, False, False, 0
         said = deltas = streamed = 0
-        started = queued = False
+        started = queued = booked = False  # booked: some usage of this answer went to kh.usage
 
         def log_message(self, *args):  # nothing about a request reaches runner.log
             pass
 
-        def lift(self, tokens: int) -> bool:
+        def lift(self, tokens: int, reserve: float = 0.0) -> bool:
             """A request about to go out, ``tokens`` its input as the room reckons it (a cut's
-            estimate): in flight (kh._flying) until land(); False once the keyhole is closed (it
-            isn't sent)."""
+            estimate), ``reserve`` its worst case held against the room (#1778): in flight
+            (kh._flying) until land(); False once the keyhole is closed (it isn't sent)."""
             with kh._lock:
                 if kh.closed:
                     return False
+                self.reserve = reserve
                 self.used, self.ended, self.sse, self.tokens = {}, False, False, tokens
                 self.said = self.deltas = self.streamed = 0
-                self.started = self.queued = False
+                self.started = self.queued = self.booked = False
                 self.flight = True
                 kh._flying.add(self)
             return True
 
         def land(self):
-            """Answered in full, or with an error (no cut to book): out of flight."""
+            """Answered in full, or with an error (no cut to book): out of flight, its worst case
+            no longer held, and a request waiting for room woken (#1778)."""
             with kh._lock:
                 self.flight = False
                 kh._flying.discard(self)
+                kh._landed += 1
+                kh._moved.notify_all()
+
+        def admit(self, tokens: int, body: dict | None, size: int, reserve: float):
+            """Put this request in flight (lift) once the room, less the worst cases of the
+            requests already in flight, fits it: asked and lifted as one step, so two requests at
+            once never both pass a room that counted neither. N parallel requests (an agent's
+            own, straight to the keyhole's port) each passed the room alone, and a task overshot
+            the cap by all of them (#1778, 2026-12-04). Room only once one in flight lands: wait
+            for it, as OpenCode's own parallel requests near the cap would otherwise stop the
+            round. (True, None): in flight; (False, why): refused; (False, None): closed, or
+            OpenCode hung up. The room is asked here every time, never left to do_POST's: one
+            in flight that lands between them books its spend after that check, and a request
+            napping through another task's 429 meanwhile went out on a room that counted neither
+            its reserve nor its cost (#1778's review, 2026-12-04)."""
+            while True:
+                with kh._admit:
+                    with kh._lock:  # read as one: a landing after them wakes the wait below
+                        flying = sum(h.reserve for h in kh._flying) if body is not None else 0.0
+                        seen = kh._landed
+                    # the whole room each time: a spend stop or a booking since any earlier check
+                    why = kh.refusal(body, size, flying) if body is not None else None
+                    if why != IN_FLIGHT:
+                        if why:
+                            return False, why
+                        return self.lift(tokens, reserve), None
+                while kh._landed == seen:
+                    if kh.closed or kh.stopped or self.gone():
+                        break
+                    with kh._lock:
+                        if kh._landed == seen:
+                            kh._moved.wait(0.25)
+                if kh.closed or self.gone():
+                    return False, None
 
         def book_cut(self, closing: bool = False):
             """This answer cut before its end booked as the usage it is billed at least (#1276),
@@ -1148,14 +1214,18 @@ def _handler(kh: Keyhole):
                 if self.settled:
                     return
                 if self.flight and not self.ended and not (self.queued and not self.started):
-                    out = (max(self.deltas, -(-self.said // 4)) if self.sse
-                           else -(-self.streamed // 4))
-                    self.used = _cut_usage(self.used, self.tokens, out)
+                    self.used = _cut_usage(self.used, self.tokens, self.out_so_far())
                     self.ended = True  # its cut booked: never a second
                 self.settled = closing
                 used, self.used = self.used, {}
                 if used:
+                    self.booked = True
                     kh.usage(used)
+
+        def out_so_far(self) -> int:
+            """This answer's output as streamed so far, in tokens at least: its deltas'
+            characters / 4, at least one a delta (SSE); a body that isn't SSE, its bytes / 4."""
+            return max(self.deltas, -(-self.said // 4)) if self.sse else -(-self.streamed // 4)
 
         def handle(self):
             try:
@@ -1260,6 +1330,10 @@ def _handler(kh: Keyhole):
             if (other := self.other_model(body)) is not None:
                 kh.refused(other)
                 return self.send_json(403, f"keyhole: this task may use only {kh.model.id}")
+            if why := unmetered(body):  # what the meter would never see (#1778)
+                kh.refused(why)
+                return self.send_json(400, f"keyhole: {why} is refused: the day's API spend cap "
+                                           "can't see what it spends")
             if why := kh.refusal(body, len(raw)):  # a 400: OpenCode doesn't retry it (#1019)
                 return self.send_json(400, f"workbench: {_printable(why)}")
             self.forward(kh.route_body(body, raw), body, len(raw))
@@ -1358,6 +1432,7 @@ def _handler(kh: Keyhole):
             # a cut's input as the room counts it, each image at IMAGE_TOKENS: at the body's
             # bytes / 4 one 3 MiB image booked 1M tokens, $3.15 at $3/M, on a cut (#1474, 2026-11-26)
             tokens = int(-(-body_tokens(body, size or len(raw)) // 1))
+            reserve = kh.worst(body, size or len(raw)) if body is not None else 0.0
             while True:
                 if not first and body is not None and (why := kh.refusal(body, size)):
                     return self.send_json(400, f"workbench: {_printable(why)}")  # as do_POST's
@@ -1369,7 +1444,10 @@ def _handler(kh: Keyhole):
                     kh.held("rate_limited", 429, cool)
                     if not self.nap(min(cool, left)):
                         return self.drop()
-                if not self.lift(tokens):  # closed: the runner is going (#1349)
+                flying, why = self.admit(tokens, body, size or len(raw), reserve)
+                if why:  # no room beside the requests in flight, nor once they landed (#1778)
+                    return self.send_json(400, f"workbench: {_printable(why)}")
+                if not flying:  # closed: the runner is going (#1349); or OpenCode hung up
                     return self.drop()
                 conn = kh.connection()
                 try:
@@ -1586,7 +1664,7 @@ def _handler(kh: Keyhole):
                 # usage that came after the end's marker, or with none (a non-SSE body): booked
                 # before the last byte (#1019); with a marker it went at the marker (data_line)
                 self.ended = True  # a last write that fails is no cut: the whole answer came
-                self.flush_usage()
+                self.flush_usage(last=True)
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
             except (OSError, http.client.HTTPException):
@@ -1617,10 +1695,24 @@ def _handler(kh: Keyhole):
                 buf = buf[total:]
             return buf
 
-        def flush_usage(self):
+        def flush_usage(self, last: bool = False):
+            """This answer's usage so far to kh.usage. ``last``: its whole body has come; one
+            that carried no usage at all is booked as _cut_usage's estimate (its input as the
+            room counts it, what streamed), as a cut is. A Chat Completions stream sent without
+            `stream_options.include_usage` gets no usage chunk from OpenAI or Azure, so an
+            agent's own loop of them at the keyhole's port reached [DONE] with nothing booked:
+            10 sent on with the key past a $1 cap, today $0.00 (#1778's second review,
+            2026-12-04). Never for count_tokens, which is free and answers with no usage, nor
+            for an answer with no event at all (a queue's keep-alives alone ran nothing)."""
             with kh._booking:  # never alongside book_cut, nor after kh.close() booked it (#1349)
                 used, self.used = self.used, {}
-                if used and not self.settled:
+                if self.settled:
+                    return
+                if not used and last and not self.booked and self.started \
+                        and self.route("POST") != COUNT_TOKENS_PATH:
+                    used = _cut_usage({}, self.tokens, self.out_so_far())
+                if used:
+                    self.booked = True
                     kh.usage(used)
 
         def data_line(self, ln: bytes) -> bytes:
@@ -1678,6 +1770,39 @@ def _handler(kh: Keyhole):
                 self.used = _merged(self.used or {}, usage)
 
     return Handler
+
+
+def unmetered(body: dict) -> str | None:
+    """What in a request the meter would never see, or None (#1778, 2026-12-04's scan). A
+    `background` Responses request is answered at once, `queued` with no usage, and runs and is
+    billed upstream afterwards: an agent looping one through the keyhole's port spent past the day
+    cap with nothing booked. More than one choice (`n`, Gemini's `candidateCount`, either
+    spelling: `nested`) multiplies the output the room prices for one. OpenCode sends neither; anything but absent (or 1) is refused."""
+    if body.get("background") not in (None, False):
+        return "a background request"
+    for v in (body.get("n"), *nested(body, "generationConfig", "candidateCount")):
+        if v is not None and (isinstance(v, bool) or v != 1):
+            return "more than one choice per request"
+    return None
+
+
+def _snake(name: str) -> str:
+    return re.sub(r"(?<!^)([A-Z])", lambda m: "_" + m.group(1).lower(), name)
+
+
+def nested(body, outer: str, inner: str) -> list:
+    """Every value ``body`` gives ``outer.inner`` under either spelling: Google's JSON API reads a
+    proto3 field as its lowerCamelCase name or its own snake_case one, so
+    `generation_config.candidate_count: 8` reached Gemini as eight choices past a check that read
+    only `generationConfig.candidateCount` (#1778's review, 2026-12-04). Every spelling present is
+    returned (a body with two, each read as the dearer)."""
+    out = []
+    if not isinstance(body, dict):
+        return out
+    for o in dict.fromkeys((outer, _snake(outer))):
+        if isinstance(got := body.get(o), dict):
+            out += [got[k] for k in dict.fromkeys((inner, _snake(inner))) if k in got]
+    return out
 
 
 def _said(obj, under: bool = False) -> int:
@@ -1818,7 +1943,7 @@ def _strict_json(raw: bytes):
     return body
 
 
-def start(task, m, *, log=None, on_usage=None, on_health=None, room=None) -> Keyhole:
+def start(task, m, *, log=None, on_usage=None, on_health=None, room=None, worst=None) -> Keyhole:
     """The keyhole for task ``task``'s API model ``m`` (models.Model: id, provider, name,
     base_url, and the catalog's package as ``package``: the model's own, else its provider's,
     #1387): its key loaded (load_key), its protocol from the package, its upstream the catalog's
@@ -1845,7 +1970,7 @@ def start(task, m, *, log=None, on_usage=None, on_health=None, room=None) -> Key
         upstream, protocol = copilot_upstream(m.base_url, root), "bearer"
         via = f" (the account's endpoint, {urllib.parse.urlsplit(upstream).hostname})" if root else ""
     kh = Keyhole(task, m, key, upstream, protocol, log=log,
-                 on_usage=on_usage, on_health=on_health, room=room,
+                 on_usage=on_usage, on_health=on_health, room=room, worst=worst,
                  query=upstream_query(package, m.base_url),
                  order=task.spec.get("order") if task is not None else None)  # #1021
     # the variable's name, never its value: where the key came from, for runner.log (#1189)

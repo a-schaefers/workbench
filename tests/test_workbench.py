@@ -27611,7 +27611,8 @@ class Update(Base):
 # names a step that fails with a token in its message ("exists": the pull request is open already);
 # gh api answers from FAKE_GH_API ({endpoint: [exit, stdout]}), else someone's fork of upstream, else 404;
 # gh pr view answers FAKE_GH_PR_STATE (MERGED, CLOSED, OPEN; "fail": an error with a token; "hang":
-# no answer) and FAKE_GH_PR_MERGE as the merge commit's oid (#1005, 2026-11-22)
+# no answer), FAKE_GH_PR_MERGE as the merge commit's oid (#1005, 2026-11-22) and FAKE_GH_PR_HEAD as the
+# pull request's head, headRefOid (#1783)
 FAKE_GH = r"""import json, os, subprocess, sys, time
 a = sys.argv[1:]
 with open(os.environ["FAKE_GH_CALLS"], "a") as f:
@@ -27645,8 +27646,9 @@ elif a[:2] == ["pr", "view"]:
         sys.exit("HTTP 502: Bad Gateway (https://api.github.com/graphql) token ghp_abcDEF123456")
     if state == "hang":
         time.sleep(60)
-    merge = os.environ.get("FAKE_GH_PR_MERGE")
-    print(json.dumps({"state": state, "mergeCommit": {"oid": merge} if merge else None}))
+    merge, head = os.environ.get("FAKE_GH_PR_MERGE"), os.environ.get("FAKE_GH_PR_HEAD")
+    print(json.dumps({"state": state, "mergeCommit": {"oid": merge} if merge else None,
+                      **({"headRefOid": head} if head else {})}))
 else:
     sys.exit("fake gh: " + " ".join(a))
 """
@@ -29010,7 +29012,7 @@ class LocalPatches(Base):
                     "repo": "a-schaefers/workbench", "pr": n,
                     "url": f"https://github.com/a-schaefers/workbench/pull/{n}",
                     "author": "t", "email": "t@t", "subject": self.g(wt, "log", "-1", "--format=%s"),
-                    "date": int(self.g(wt, "log", "-1", "--format=%at", fix))})
+                    "date": int(self.g(wt, "log", "-1", "--format=%at", fix)), "pushed": fix})
         noted = store.read_json(store.home() / "patches.json")
         self.assertEqual((noted["source"], noted["upstream"]), (str(self.copy), "a-schaefers/workbench"))
 
@@ -29020,7 +29022,7 @@ class LocalPatches(Base):
         wt, body = self.sent_pr()
         old = self.g(self.copy, "rev-parse", "HEAD")
         self.commit(self.origin, "mine.txt", "mine\nand better\n", "Fix the thing, reworded (#7)")
-        os.environ["FAKE_GH_PR_STATE"] = "MERGED"
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=self.g(wt, "rev-parse", "HEAD"))
         out = self.wb("update")
         self.assertIn("your pull request #7 merged: dropped the local patch fix the thing\n", out)
         self.assertNotIn("no longer applies", out)
@@ -29033,11 +29035,113 @@ class LocalPatches(Base):
         self.assertEqual(self.g(self.copy, "branch", "--list", "pr/*"), "")
         self.assertIn(old, self.g(self.copy, "reflog", "show", "--format=%H", patches.BEFORE).splitlines())
         self.assertEqual(self.pr_views(), [["pr", "view", "7", "-R", "a-schaefers/workbench",
-                                            "--json", "state,mergeCommit"]])
+                                            "--json", "state,mergeCommit,headRefOid"]])
         self.assertEqual(self.worktrees(), 1)
         self.assertIn("already up to date", self.wb("update"))  # nothing left to ask about
         self.assertEqual(self.pr_views(), [["pr", "view", "7", "-R", "a-schaefers/workbench",
-                                            "--json", "state,mergeCommit"]])
+                                            "--json", "state,mergeCommit,headRefOid"]])
+
+    def test_a_merged_pull_requests_branch_with_a_commit_it_did_not_carry_is_kept_and_said_once(self):
+        # #1783, 2026-12-04: a review fix committed on pr/<slug>, its send waiting in the outbox,
+        # and the maintainer merged the pull request as it stood: wb update's branch -D took the
+        # fix with its reflog, in no ref anymore, and said only "removed pr/<slug>"
+        wt, body = self.sent_pr()
+        sent = self.g(wt, "rev-parse", "HEAD")
+        fix = self.commit(wt, "review.txt", "fixed\n", "review follow-up, not pushed yet")
+        self.commit(self.origin, "mine.txt", "mine\nand better\n", "Fix the thing, reworded (#7)")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=sent)
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged: dropped the local patch fix the thing\n", out)
+        self.assertIn("pull request #7 merged; pr/fix-thing has commits it didn't carry, so it is kept, "
+                      f"with {wt}", out)
+        self.assertNotIn("removed pr/fix-thing", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "refs/heads/pr/fix-thing"), fix)
+        self.assertTrue(wt.is_dir() and body.exists())
+        self.assertEqual(self.noted_sent(), {})
+        out = self.wb("update")                                 # said once, never retired by landing
+        self.assertNotIn("pr/fix-thing", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "refs/heads/pr/fix-thing"), fix)
+
+    def maintainers_commit_on(self, wt, refs=True):
+        """A maintainer's commit pushed onto pull request #7's branch (GitHub's allow edits by
+        maintainers), then squash-merged: gh's headRefOid, which the clone has never fetched;
+        GitHub's refs/pull/7/head names it (``refs``), the fetch's refs/heads/* don't."""
+        tip = self.g(wt, "rev-parse", "HEAD")
+        theirs = self.g(self.origin, "commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m", "maintainer's touch")
+        if refs:
+            self.g(self.origin, "update-ref", "refs/pull/7/head", theirs)
+        self.commit(self.origin, "mine.txt", "mine\nand better\n", "Fix the thing, squashed (#7)")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=theirs)
+        self.assertNotEqual(subprocess.run(["git", "-C", str(self.copy), "cat-file", "-e", theirs]).returncode, 0)
+        return theirs
+
+    def unpushed(self, slug="fix-thing"):
+        """The sent row as wb patch send kept it before it recorded the commit it pushed."""
+        with patches._noting() as noted:
+            noted["sent"][slug].pop("pushed")
+
+    def maintainers_merge_retires(self, pushed):
+        wt, body = self.sent_pr()
+        if not pushed:
+            self.unpushed()
+        self.maintainers_commit_on(wt, refs=not pushed)  # pushed: no fetch needed
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged: dropped the local patch fix the thing\n", out)
+        self.assertIn("pull request #7 merged, removed pr/fix-thing, its worktree and its body file", out)
+        self.assertNotIn("didn't carry", out)
+        self.assertEqual(self.g(self.copy, "branch", "--list", "pr/*"), "")
+        self.assertFalse(wt.exists() or body.exists())
+        self.assertEqual(self.noted_sent(), {})
+
+    def test_a_merged_pull_request_with_a_maintainers_commit_on_its_branch_retires_it(self):
+        # the #1783 review, 2026-12-04: gh's head was the maintainer's commit, never fetched here,
+        # so the branch read as holding commits the pull request didn't carry: kept, said falsely,
+        # listed by wb patch list and asked of gh by wb doctor for good. What wb patch send pushed
+        # is carried
+        self.maintainers_merge_retires(pushed=True)
+
+    def test_a_row_without_its_pushed_commit_fetches_the_maintainers_head_and_retires_the_branch(self):
+        # the #1783 review, 2026-12-04: a row sent before `pushed` was kept fetches the head from
+        # GitHub's refs/pull/<n>/head
+        self.maintainers_merge_retires(pushed=False)
+
+    def test_a_maintainers_head_that_cannot_be_fetched_keeps_the_branch_and_its_row_until_it_can(self):
+        # the #1783 review, 2026-12-04: not knowing is no proof of an uncarried commit, so the
+        # row stays for the next wb update rather than the branch kept for good
+        wt, body = self.sent_pr()
+        self.unpushed()
+        theirs = self.maintainers_commit_on(wt, refs=False)
+        out = self.wb("update")
+        self.assertIn("pull request #7 merged; couldn't fetch its head from origin to check pr/fix-thing "
+                      "against it, so it is kept for now", out)
+        self.assertNotIn("didn't carry", out)
+        self.assertTrue(wt.is_dir() and body.exists())
+        self.assertTrue(self.noted_sent()["fix-thing"]["merged"])
+        self.g(self.origin, "update-ref", "refs/pull/7/head", theirs)
+        out = self.wb("update")
+        self.assertIn("pull request #7 merged, removed pr/fix-thing, its worktree and its body file", out)
+        self.assertEqual(self.g(self.copy, "branch", "--list", "pr/*"), "")
+        self.assertEqual(self.noted_sent(), {})
+
+    def test_a_maintainers_head_fetch_is_held_to_the_update_fetchs_bound_and_a_stall_keeps_it_for_now(self):
+        # the #1783 review, 2026-12-04: the refs/pull/<n>/head fetch had NET_SECS, 600 s, so a
+        # GitHub that took the connection and stalled held wb update past the mod's budget, losing
+        # the lines said then or never; it gets the update fetch's bound and a stall is "for now"
+        wt, body = self.sent_pr()
+        self.unpushed()
+        theirs = self.maintainers_commit_on(wt, refs=False)
+        row = {**self.noted_sent()["fix-thing"], "merged": True, "head": theirs}
+        real, waits = patches._git, []
+
+        def stalled(cwd, *args, timeout=None, **kw):
+            if args[:1] == ("fetch",) and "refs/pull/7/head" in args:
+                waits.append(timeout)
+                raise gitops.GitError(f"git fetch: no answer in {timeout}s")
+            return real(cwd, *args, timeout=timeout, **kw)
+        with mock.patch.object(patches, "_git", stalled):
+            self.assertIsNone(patches._carried(self.copy, "fix-thing", row, "origin"))
+        self.assertEqual(len(waits), 1)
+        self.assertLessEqual(waits[0], cli.FETCH_SECS)
 
     def test_a_merge_not_in_the_fetched_upstream_yet_keeps_the_patch_until_it_is(self):
         # #1005, 2026-11-22: dropping it then left the user without the fix until the next fetch
@@ -39766,6 +39870,12 @@ class Keyhole(_KeyholeTest):
         self.assertEqual((code, json.loads(text)["models"][0]["name"]), (200, "models/gemini-x-flash"))
         self.assertEqual(meter.max_output({"generationConfig": {"maxOutputTokens": 512}}), 512)
         self.assertEqual(meter.max_output({"inferenceConfig": {"maxTokens": 256}}), 256)
+        # #1778's review: the snake_case spelling Google reads too, priced at its own cap and
+        # not the layer's; two spellings, the dearer
+        for outer in ("generationConfig", "generation_config"):
+            self.assertEqual(meter.max_output({outer: {"max_output_tokens": 999999}}), 999999)
+        self.assertEqual(meter.max_output({"generationConfig": {"maxOutputTokens": 512},
+                                           "generation_config": {"max_output_tokens": 4096}}), 4096)
         self.assertEqual(meter.max_output({"contents": []}), self.models.API_OUTPUT)
 
     def test_gemini_refuses_another_model_in_the_path_and_a_key_in_the_query(self):
@@ -49297,7 +49407,9 @@ class ApiSpendKeyhole(_KeyholeTest):
         self.assertEqual((code, json.loads(body)["error"]["message"]),
                          (400, "workbench: the day's API spend cap is reached"))
         self.assertEqual(len([s for s in self.up.seen if s["method"] == "POST"]), 1)  # the 429 alone
-        self.assertEqual(state["asked"], 2)
+        # do_POST's and admit's before the first send (#1778's review: admit always asks), then
+        # the hold's, which refused it
+        self.assertEqual(state["asked"], 3)
 
     def test_each_response_gives_one_usage_however_many_chunks_carry_it(self):
         usage = []
@@ -49364,6 +49476,185 @@ class ApiSpendKeyhole(_KeyholeTest):
         mt.on_usage({"prompt_tokens": 1_000_000, "completion_tokens": 0, "cost": 0.01, "cut": True})
         row = store.read_jsonl(meter.ledger_path())[0][-1]
         self.assertEqual((row["usd"], row["source"], row["cut"]), (3.0, "keyhole", True))
+
+    def test_a_background_responses_request_is_refused_and_never_reaches_the_provider(self):
+        # #1778 (#1737's scan, 2026-12-04): a `background` Responses request is answered at once,
+        # `queued` with null usage, and runs and is billed upstream afterwards; an agent looping
+        # one at the keyhole's port spent past the day cap with nothing booked (30 sent, 0 booked)
+        usage, asked = [], []
+        self.up.mode, self.up.status, self.up.ctype = "raw", 200, "application/json"
+        self.up.pieces = [b'{"id": "resp_bg", "object": "response", "status": "queued", "usage": null}']
+        kh = self.keyhole(on_usage=usage.append, room=lambda body, size: (asked.append(1), 5.0)[1])
+        body = {"model": kh.model.name, "background": True, "max_output_tokens": 100000, "input": "hi"}
+        for _ in range(3):
+            code, _, text = self.post(kh, "/responses", body)
+            self.assertEqual(code, 400)
+            self.assertIn("a background request is refused", json.loads(text)["error"]["message"])
+        self.assertEqual((self.up.seen, usage), ([], []))       # never sent on with the key
+        self.assertEqual([ln for ln in self.lines if "background" in ln],
+                         [f"keyhole: refused a background request (this task runs {kh.model.id})"])
+        for v in ("yes", 1, {}):                                 # anything but absent or false
+            self.assertEqual(self.post(kh, "/responses", {**body, "background": v})[0], 400)
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.post(kh, "/responses", {**body, "background": False})[0], 200)
+        self.assertEqual(len(self.up.seen), 1)
+
+    def test_a_request_for_more_than_one_choice_is_refused_before_the_room_prices_it_for_one(self):
+        # #1778: `n: 128` multiplied the output the room priced for one choice (Gemini's
+        # candidateCount alike); OpenCode never asks for more than one
+        kh = self.keyhole(room=lambda body, size: 5.0)
+        for n in (128, 2, 0, True, "1"):
+            code, _, text = self.post(kh, body={"model": kh.model.name, "stream": True, "n": n})
+            self.assertEqual(code, 400, n)
+            self.assertIn("more than one choice per request is refused",
+                          json.loads(text)["error"]["message"])
+        gem = self.keyhole(self.model("google", "gemini-x-flash", "/v1beta", "@opencode/ai/providers/google"),
+                           room=lambda body, size: 5.0)
+        path = "/models/gemini-x-flash:streamGenerateContent?alt=sse"
+        # #1778's review: Google's JSON API reads a field's snake_case name as well, so
+        # generation_config.candidate_count: 8 was eight choices past a camelCase-only check
+        for outer in ("generationConfig", "generation_config"):
+            for inner in ("candidateCount", "candidate_count"):
+                self.assertEqual(self.post(gem, path, {"contents": [], outer: {inner: 4}})[0], 400,
+                                 (outer, inner))
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.post(kh, body={"model": kh.model.name, "stream": True, "n": 1})[0], 200)
+        self.assertEqual(self.post(gem, path, {"contents": [], "generationConfig": {
+            "candidateCount": 1}})[0], 200)
+        self.assertEqual(self.post(gem, path, {"contents": [], "generation_config": {
+            "candidate_count": 1}})[0], 200)
+        self.assertEqual(len(self.up.seen), 3)
+
+    def parallel(self, completion: int, cool: float = 0.0):
+        """Two requests at once through a real meter's keyhole, a $1 cap and each request's worst
+        $0.60 (60,000 output tokens at $10/M), the first answered after 1 s with
+        ``completion`` output tokens: (codes, how many went upstream while the first flew).
+        ``cool``: the second meets another task's rate limit on the provider, that many seconds
+        of it left."""
+        from workbench import meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 1, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 0, "output": 10}]}
+        mt = meter.Meter(self.task, m)
+        mt.begin(1)
+        kh = self.keyhole(m, **mt.hooks())
+        self.up.mode, self.up.status, self.up.ctype, self.up.head = "raw", 200, "text/event-stream", 1
+        self.up.pieces = [f'data: {{"model": "m", "usage": {{"prompt_tokens": 1, "completion_tokens": '
+                          f'{completion}}}}}\n\n'.encode(), b"data: [DONE]\n\n"]
+        body = {"model": m.name, "stream": True, "max_tokens": 60000}
+        codes = {}
+
+        def send(i):
+            codes[i] = self.post(kh, body=body)[0]
+        first = threading.Thread(target=send, args=(1,))
+        first.start()
+        time.sleep(0.3)
+        if cool:  # api-health.json's, as another task's 429 writes it; the first has read its own
+            until = time.time() + cool
+            kh.cooldown = lambda: until
+        second = threading.Thread(target=send, args=(2,))
+        second.start()
+        time.sleep(0.4)
+        meanwhile = len(self.up.seen)
+        first.join(15)
+        second.join(15)
+        return codes, meanwhile
+
+    def test_a_request_beside_one_in_flight_never_passes_a_room_that_counted_only_itself(self):
+        # #1778: the room counted only booked spend, so requests at once (an agent's own, straight
+        # to the keyhole's port) each passed it and a task overshot the cap by all of them; each
+        # in flight now holds its worst against the room, and the second, which fits only beside
+        # nothing, waits for the first to land: here the first spent $0.60, and it is refused
+        codes, meanwhile = self.parallel(60000)
+        self.assertEqual(meanwhile, 1)                          # never sent while the first flew
+        self.assertEqual(codes, {1: 200, 2: 400})
+        self.assertEqual(len(self.up.seen), 1)
+        self.assertEqual(self.task.status["api_stop"]["guard"], "spend")
+
+    def test_a_request_napping_through_a_rate_limit_asks_the_room_again_once_one_in_flight_lands(self):
+        # #1778's review (2026-12-04): admit asked the room only with something in flight or
+        # after a wait, trusting do_POST's check, which counts nothing in flight. The second
+        # request passed it ($1 - $0 - $0.60), napped through another task's 429 while the first
+        # landed and booked $0.60, then went out on that stale check: $1.20 on a $1 cap
+        codes, meanwhile = self.parallel(60000, cool=1.2)
+        self.assertEqual(meanwhile, 1)
+        self.assertEqual(codes, {1: 200, 2: 400})
+        self.assertEqual(len(self.up.seen), 1)                   # never sent past the cap
+        self.assertEqual(self.task.status["api_stop"]["guard"], "spend")
+
+    def test_a_request_waiting_on_one_in_flight_goes_out_once_it_lands_with_room_to_spare(self):
+        # #1778: waiting, not refused, as OpenCode's own parallel requests near the cap would
+        # otherwise stop the round: the first spent $0.01, so the second fits once it landed
+        codes, meanwhile = self.parallel(1000)
+        self.assertEqual(meanwhile, 1)
+        self.assertEqual(codes, {1: 200, 2: 200})
+        self.assertEqual(len(self.up.seen), 2)
+
+    def test_a_whole_chat_stream_that_carried_no_usage_is_booked_from_what_streamed_and_the_cap_holds(self):
+        # #1778's second review (2026-12-04): a Chat Completions stream sent without
+        # stream_options.include_usage gets no usage chunk from OpenAI or Azure, so it reached
+        # [DONE] with nothing booked; an agent looping one at the keyhole's port sent 10 on with
+        # the key past a $1 cap ($0.60 worst each), and today() said $0.00
+        from workbench import meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 1, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 0, "output": 10}]}
+        mt = meter.Meter(self.task, m)
+        mt.begin(1)
+        usage = []
+        kh = self.keyhole(m, room=mt.room, worst=mt.worst,
+                          on_usage=lambda u: (mt.on_usage(u), usage.append(u)))
+        delta = {"model": m.name, "choices": [{"index": 0, "delta": {"content": "x" * 10_000}}]}
+        self.up.mode, self.up.status, self.up.ctype = "raw", 200, "text/event-stream"
+        self.up.pieces = [f"data: {json.dumps(delta)}\n\n".encode()] * 10 + [b"data: [DONE]\n\n"]
+        body = {"model": m.name, "stream": True, "max_tokens": 60000}
+        codes = [self.post(kh, body=body)[0] for _ in range(10)]
+        self.assertEqual(codes, [200, 200] + [400] * 8)         # $0.25 each streamed, then no room
+        self.assertEqual(len(self.up.seen), 2)
+        self.assertEqual([(u["completion_tokens"], u["cut"]) for u in usage], [(25_000, True)] * 2)
+        self.assertAlmostEqual(meter.today()["usd"], 0.5)
+        # count_tokens is free and answers with no usage: nothing booked for it
+        ant = self.keyhole(self.model("anthropic", "claude-haiku-5-5", "/v1", "anthropic"),
+                           on_usage=usage.append)
+        self.up.ctype, self.up.pieces = "application/json", [b'{"input_tokens": 12}']
+        self.assertEqual(self.post(ant, "/messages/count_tokens", {"model": ant.model.name})[0], 200)
+        self.assertEqual(len(usage), 2)
+
+    def test_parallel_requests_naming_no_output_cap_each_hold_the_models_own_output_limit(self):
+        # #1778's second review (2026-12-04): a body with no max_tokens was priced at the layer's
+        # 32K (models.API_OUTPUT), and the provider answers it up to the model's own limit: three
+        # at once each held $0.33 of a $1 cap, went out together and could spend 3 x 64K. Priced
+        # at the entry's own limit ($0.64), the second and third wait on the first, then find no room
+        from workbench import meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 1, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 0, "output": 10}], "limit": {"context": 200_000, "output": 32768}}
+        m.extra = {"catalog_limit": {"context": 200_000, "output": 64_000}}
+        self.assertEqual(meter.max_output({"messages": []}, m), 64_000)
+        self.assertEqual(meter.max_output({"max_tokens": 100}, m), 100)  # a cap named is the cap
+        self.assertEqual(meter.max_output({"messages": []}, self.model()), self.models.API_OUTPUT)
+        mt = meter.Meter(self.task, m)
+        mt.begin(1)
+        kh = self.keyhole(m, **mt.hooks())
+        self.up.mode, self.up.status, self.up.ctype, self.up.head = "raw", 200, "text/event-stream", 1
+        self.up.pieces = [b'data: {"model": "m", "usage": {"prompt_tokens": 1, "completion_tokens": 64000}}\n\n',
+                          b"data: [DONE]\n\n"]
+        codes = {}
+
+        def send(i):
+            codes[i] = self.post(kh, body={"model": m.name, "stream": True})[0]
+        threads = [threading.Thread(target=send, args=(i,)) for i in range(3)]
+        for t in threads:
+            t.start()
+            time.sleep(0.2)
+        time.sleep(0.3)
+        meanwhile = len(self.up.seen)
+        for t in threads:
+            t.join(15)
+        self.assertEqual(meanwhile, 1)                          # never sent while the first flew
+        self.assertEqual(sorted(codes.values()), [200, 400, 400])
+        self.assertEqual(len(self.up.seen), 1)
+        self.assertAlmostEqual(meter.today()["usd"], 0.64)
 
     def test_a_cut_request_carrying_an_image_books_its_input_as_the_room_counts_it_not_its_base64(self):
         # #1474 (the #1373 audit, 2026-11-26): a cut's input was the body's bytes / 4, so one 3 MiB
@@ -49488,8 +49779,8 @@ class ApiSpendKeyhole(_KeyholeTest):
         handler = kh._server.RequestHandlerClass
         real = handler.flush_usage
 
-        def flush_then_hang_up(h):
-            real(h)
+        def flush_then_hang_up(h, **kw):
+            real(h, **kw)
             if usage and not h.connection._closed:
                 h.connection.shutdown(socket.SHUT_WR)           # the last write now fails
         with mock.patch.object(handler, "flush_usage", flush_then_hang_up):
@@ -50487,6 +50778,206 @@ class Privacy(_KeyholeTest):
             with mock.patch.object(lane, "abi", return_value=6):  # the note is a lane's (#1156)
                 self.assertIn("in its lane Gradle and dotnet stop on every run, and Hex installs from a "
                               "private registry fail", context.api_hidden_note(self.bare("t-mv-note", "api")))
+
+    # #1777 (2026-12-04): SECRET_ENV dropped OPENAI_API_KEY from the agent's environment, a test
+    # failed "OPENAI_API_KEY not set", and `grep API_KEY ~/.bashrc` read the key out of the file
+    # the user exports it from, into the provider's request
+    SHELL_KEYS = {".bashrc": "export OPENAI_API_KEY=sk-proj-FAKEFAKE\n",
+                  ".zshrc": "alias ll='ls -l'\nexport VIDLAB_KEY=abc123\n",
+                  ".env": "ANTHROPIC_API_KEY='sk-ant-FAKE' # mine\n",
+                  ".config/fish/conf.d/keys.fish": "set -gx VIDLAB_KEY abc123\n",
+                  ".bash_profile": "export DATABASE_URL=postgres://u:p@db.example/app\n",
+                  # #1777's review (2026-12-04): only a line's first name was read, so each of
+                  # these kept its key readable, and the first name (EDITOR, FOO) decided
+                  ".bash_login": "export EDITOR=vim VIDLAB_KEY=abc123\n",
+                  ".zprofile": "command -v vidlab >/dev/null && export VIDLAB_KEY=abc123\n",
+                  ".zlogin": "if [ -n \"$PS1\" ]; then export MISTRAL_KEY=abc123; fi\n",
+                  ".zshrc.local": "export FOO=bar OPENAI_API_KEY=sk-proj-FAKEFAKE\n",
+                  ".config/fish/config.fish": "set --global --export VIDLAB_KEY abc123\n",
+                  ".bash_aliases": "alias gh='GH_TOKEN=ghp_FAKEFAKE gh'\n",
+                  # #1777's second review (2026-12-04): fish's `set -Ux MISTRAL_KEY …` lands
+                  # here, in neither list and not a NAME=v line (a name only SECRET_ENV knows)
+                  ".config/fish/fish_variables": "# This file contains fish universal variable "
+                                                 "definitions.\nVERSION: 3.0\nSETUVAR "
+                                                 "__fish_initialized:3800\nSETUVAR --export "
+                                                 "MISTRAL_KEY:abc\\x2d123\n"}
+    # and what sets no key: nothing to hide, nothing changes for the user
+    SHELL_PLAIN = ("export PATH=$HOME/bin:$PATH\nexport EDITOR=vim\n",
+                   "export EDITOR=vim  # OPENAI_API_KEY=sk-proj-FAKE\n",
+                   'key() { local key=$1; echo "$key"; }\n',
+                   "set -gx OPENAI_API_KEY (pass show openai)\n",
+                   "set -o vi\nset -euo pipefail\n",
+                   "# export OPENAI_API_KEY=sk-proj-FAKE\n",
+                   "export OPENAI_API_KEY=\n",
+                   "export OPENAI_API_KEY=$(pass show openai)\n",
+                   "export OPENAI_API_KEY=`pass show openai`\n",
+                   'export GITHUB_TOKEN="${GH_TOKEN_FROM_ELSEWHERE}"\n',
+                   "export HF_HOME=/data/hf\nexport AWS_REGION=us-east-1\n",
+                   "setopt autocd\n",
+                   "SETUVAR __fish_initialized:3800\nSETUVAR --export EDITOR:vim\n"
+                   "SETUVAR --export OPENAI_API_KEY:\nSETUVAR fish_greeting:\\x1d\n")
+
+    def test_a_shell_file_that_sets_a_key_is_hidden_from_an_api_task_and_read_on_the_gpu(self):
+        home = Path(self.tmp.name) / "home"
+        zdot = Path(self.tmp.name) / "zdot"
+        zdot.mkdir()
+        (zdot / ".zshenv").write_text("export GH_TOKEN=ghp_FAKEFAKE\n")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "ZDOTDIR": str(zdot)}):
+            for v in ("XDG_CONFIG_HOME", "BASH_ENV", "ENV"):
+                os.environ.pop(v, None)
+            for rel, text in self.SHELL_KEYS.items():
+                (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                (home / rel).write_text(text)
+            (home / ".profile").write_text(self.SHELL_PLAIN[0])
+            api, gpu = self.bare("t-sh-api", "api"), self.bare("t-sh-gpu", "gpu")
+            hidden = context.api_hidden(api)
+            for f in [home / r for r in self.SHELL_KEYS] + [zdot / ".zshenv"]:
+                self.assertIn(os.path.realpath(f), hidden, f)
+            self.assertNotIn(os.path.realpath(home / ".profile"), hidden)
+            self.assertEqual(context.api_hidden(gpu), set())
+            # Landlock's list and Seatbelt's rules, from the one walk
+            seen = {via: context.readable(t) for via, t in (("api", api), ("gpu", gpu))}
+            self.assertNotIn(str(home / ".bashrc"), seen["api"])
+            self.assertIn(str(home / ".profile"), seen["api"])
+            self.assertIn(str(home / ".bashrc"), seen["gpu"])
+            self.assertIn(("deny", os.path.realpath(home / ".bashrc")), context.read_rules(api))
+            self.assertNotIn(("deny", os.path.realpath(home / ".bashrc")), context.read_rules(gpu))
+            # in no start note: nothing stops for a hidden shell file
+            self.manifests("package.json", "requirements.txt")
+            with mock.patch.object(lane, "abi", return_value=6):
+                self.assertNotIn("your shell", context.api_hidden_note(self.bare("t-sh-note", "api")))
+            # a reference, a fetch, a comment, an empty value or configuration is no credential
+            for text in self.SHELL_PLAIN:
+                (home / ".bashrc").write_text(text)
+                self.assertFalse(context.privacy.holds_credential(home / ".bashrc", shell=True), text)
+            # and a registry config's matcher is as it was: no shell rule outside the shell's files
+            (home / ".npmrc").write_text("VIDLAB_KEY=abc123\n")
+            self.assertNotIn(os.path.realpath(home / ".npmrc"), context.api_hidden(api))
+
+    def test_a_file_a_shell_file_sources_is_hidden_with_it_when_it_holds_a_key(self):
+        """#1777's review (2026-12-04): ~/.profile's `. "$HOME/.keys"` left the key's own file
+        readable, and the line named it; Fedora's ~/.bashrc.d, fish's conf.d and environment.d
+        are read whole, so each of their files is judged alone."""
+        home = Path(self.tmp.name) / "home"
+        cfg = home / ".config"
+        files = {".profile": '[ -f "$HOME/.keys" ] && . "$HOME/.keys"\n',
+                 ".keys": "export OPENAI_API_KEY=sk-proj-FAKEFAKE\n",
+                 ".zshenv": "source ${ZDOTDIR:-$HOME}/.private/env.zsh\n",
+                 ".private/env.zsh": "export ANTHROPIC_AUTH=sk-ant-FAKE\n",
+                 ".bashrc": "for rc in ~/.bashrc.d/*; do . \"$rc\"; done\n. ~/.loop\n",
+                 ".loop": "source ~/.bashrc\n",                          # a loop ends
+                 ".bashrc.d/keys.sh": "export MISTRAL_KEY=abc123\n",
+                 ".bashrc.d/prompt.sh": "export PS1='$ '\n",
+                 ".config/environment.d/keys.conf": "VIDLAB_KEY=abc123\n",
+                 ".zprofile": "source /etc/zprofile\n"}
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            for v in ("XDG_CONFIG_HOME", "ZDOTDIR", "BASH_ENV", "ENV"):
+                os.environ.pop(v, None)
+            for rel, text in files.items():
+                (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                (home / rel).write_text(text)
+            hidden = context.api_hidden(self.bare("t-src-api", "api"))
+            for rel in (".profile", ".keys", ".zshenv", ".private/env.zsh", ".bashrc.d/keys.sh",
+                        ".config/environment.d/keys.conf"):
+                self.assertIn(os.path.realpath(home / rel), hidden, rel)
+            for rel in (".bashrc", ".loop", ".bashrc.d/prompt.sh", ".zprofile"):
+                self.assertNotIn(os.path.realpath(home / rel), hidden, rel)
+            self.assertEqual(context.api_hidden(self.bare("t-src-gpu", "gpu")), set())
+            # XDG_CONFIG_HOME moves fish's and systemd's folders
+            os.environ["XDG_CONFIG_HOME"] = str(Path(self.tmp.name) / "xdg")
+            (Path(self.tmp.name) / "xdg/fish/conf.d").mkdir(parents=True)
+            (Path(self.tmp.name) / "xdg/fish/conf.d/k.fish").write_text("set -Ux GH_TOKEN ghp_FAKE\n")
+            self.assertIn(os.path.realpath(Path(self.tmp.name) / "xdg/fish/conf.d/k.fish"),
+                          context.api_hidden(self.bare("t-src-xdg", "api")))
+            # BASH_ENV naming a file that sources the key leaves the agent's environment too
+            os.environ["BASH_ENV"] = str(home / ".profile")
+            self.assertNotIn("BASH_ENV", runner.agent_env(self.runnable("t-src-env", "api")))
+
+    def test_a_file_a_key_is_read_from_by_command_substitution_is_hidden_with_the_shell_file(self):
+        """#1777's second review (2026-12-04): `export DEEPSEEK_API_KEY="$(cat ~/.keys/deepseek)"`
+        and `$(< ~/.openai_key)` write no key into ~/.bashrc, so it and the key's own file stayed
+        readable, and `grep API_KEY ~/.bashrc` named the file to `cat`. A key's file is hidden
+        when it isn't empty, and the shell file with it; another variable's `$(cat …)` hides
+        nothing."""
+        home = Path(self.tmp.name) / "home"
+        files = {".bashrc": 'export DEEPSEEK_API_KEY="$(cat ~/.keys/deepseek)"\n'
+                            "export OPENAI_API_KEY=$(< ~/.openai_key)\n",
+                 ".keys/deepseek": "sk-FAKEFAKE\n",
+                 ".openai_key": "sk-proj-FAKEFAKE\n",
+                 ".zshenv": "export MISTRAL_API_KEY=`head -1 $HOME/.mistral`\n",
+                 ".mistral": "abc123\n",
+                 ".config/fish/config.fish": "set -gx VIDLAB_KEY (cat ~/.vidlab)\n",
+                 ".vidlab": "abc123\n",
+                 ".profile": ". ~/.keyfiles\nexport PATH=$(cat ~/.paths):$PATH\n",
+                 ".keyfiles": 'export GH_TOKEN="$(tr -d "\\n" < ~/.gh_token)"\n',
+                 ".gh_token": "ghp_FAKE\n",
+                 ".paths": "/opt/bin\n",
+                 ".zprofile": "export ANTHROPIC_API_KEY=$(cat ~/.empty_key)\n",
+                 ".empty_key": "",
+                 ".zlogin": "export GROQ_API_KEY=$(pass show groq)\n"}
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            for v in ("XDG_CONFIG_HOME", "ZDOTDIR", "BASH_ENV", "ENV"):
+                os.environ.pop(v, None)
+            for rel, text in files.items():
+                (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                (home / rel).write_text(text)
+            hidden = context.api_hidden(self.bare("t-read-api", "api"))
+            for rel in (".bashrc", ".keys/deepseek", ".openai_key", ".zshenv", ".mistral",
+                        ".config/fish/config.fish", ".vidlab", ".profile", ".keyfiles", ".gh_token"):
+                self.assertIn(os.path.realpath(home / rel), hidden, rel)
+            for rel in (".paths", ".zprofile", ".empty_key", ".zlogin"):
+                self.assertNotIn(os.path.realpath(home / rel), hidden, rel)
+            self.assertEqual(context.api_hidden(self.bare("t-read-gpu", "gpu")), set())
+            # fish's universal variables follow XDG_CONFIG_HOME
+            xdg = Path(self.tmp.name) / "xdg"
+            os.environ["XDG_CONFIG_HOME"] = str(xdg)
+            (xdg / "fish").mkdir(parents=True)
+            (xdg / "fish/fish_variables").write_text("SETUVAR --export OPENAI_API_KEY:sk\\x2dproj\\x2dFAKE\n")
+            self.assertIn(os.path.realpath(xdg / "fish/fish_variables"),
+                          context.api_hidden(self.bare("t-read-xdg", "api")))
+
+    def runnable(self, name, via):
+        """bare's task with a model, for agent_env's config layer."""
+        task = self.bare(name, via)
+        (task.dir / "task.json").write_text(json.dumps({**task.spec, "model": "m", "opencode_model": "ollama/m"}))
+        return store.Task(name)
+
+    def test_bash_env_naming_a_hidden_shell_file_leaves_an_api_agents_environment(self):
+        """bash -c reads BASH_ENV first: naming a file the lane hides, every command printed
+        "Permission denied" (#1777)."""
+        home = Path(self.tmp.name) / "home"
+        home.mkdir()
+        (home / ".bashrc").write_text("export OPENAI_API_KEY=sk-proj-FAKEFAKE\n")
+        (home / ".shenv").write_text("export EDITOR=vim\n")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "BASH_ENV": str(home / ".bashrc"),
+                                          "ENV": str(home / ".shenv")}):
+            env = runner.agent_env(self.runnable("t-be-api", "api"))
+            self.assertNotIn("BASH_ENV", env)
+            self.assertEqual(env["ENV"], str(home / ".shenv"))            # one with no key stays
+            self.assertEqual(runner.agent_env(self.runnable("t-be-gpu", "gpu"))["BASH_ENV"], str(home / ".bashrc"))
+
+    @unittest.skipUnless(lane.abi(), "needs Landlock")
+    @home_outside_the_lane
+    def test_an_api_lane_refuses_a_shell_file_with_a_key_and_the_shells_still_run_clean(self):
+        """#1777: `cat ~/.bashrc` is refused in an API lane and read on the GPU, and bash and zsh
+        (where there is one) run a command without a word about the files they can't read."""
+        home = Lane.fake_home(self)
+        for rel in (".bashrc", ".zshenv", ".zshrc"):
+            (home / rel).write_text("export OPENAI_API_KEY=sk-proj-FAKEFAKE\n")
+        os.environ["BASH_ENV"] = str(home / ".bashrc")
+        self.addCleanup(os.environ.pop, "BASH_ENV", None)
+        shells = [s for s in ("bash", "zsh") if shutil.which(s)]
+        for via, want in (("api", "refused"), ("gpu", "read")):
+            task = self.runnable(f"t-shl-{via}", via)
+            wrap = context.lane_wrap(task)
+            env = runner.agent_env(task)
+            out = subprocess.run(wrap(["sh", "-c", f"cat {home}/.bashrc >/dev/null 2>&1 && echo read || echo refused"]),
+                                 capture_output=True, text=True, timeout=20, env=env, cwd=self.repo)
+            self.assertEqual(out.stdout.split(), [want], (via, out.stderr))
+            for sh in shells:
+                out = subprocess.run(wrap([shutil.which(sh), "-c", "echo ok"]), capture_output=True,
+                                     text=True, timeout=20, env=env, cwd=self.repo)
+                self.assertEqual((out.stdout, out.stderr), ("ok\n", ""), (via, sh))
 
     @unittest.skipUnless(lane.abi(), "needs Landlock")
     @home_outside_the_lane

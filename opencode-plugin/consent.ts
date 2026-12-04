@@ -598,7 +598,10 @@ export class Gates {
     if (e.action === 'shell') {
       // a line OpenCode couldn't scan (metadata.reason) is one text: wb's own refusal guards it
       if (e.metadata?.reason !== undefined || !this.d.classify) return ''
-      if (!e.resources.some(r => /\b(?:wb|workbench|route|start|settings|patch|-ok)\b|routes\.json|>|\btee\b|\bcp\b|\bmv\b|\bdd\b|\binstall\b|\bln\b|\brsync\b/.test(r))) return ''
+      // most calls: no parse. upstream-repos names the tracked clones' record, whose removal (rm,
+      // unlink, shred, truncate: shellRefusal's removedBy) this skipped, so the check never ran (#1782,
+      // 2026-12-04: rm "$WB_HOME/upstream-repos.json" untracked every clone, the gate with them)
+      if (!e.resources.some(r => /\b(?:wb|workbench|route|start|settings|patch|-ok)\b|routes\.json|upstream-repos|>|\btee\b|\bcp\b|\bmv\b|\bdd\b|\binstall\b|\bln\b|\brsync\b/.test(r))) return ''
       const session = await this.d.dir(e.sessionID)
       const p = this.d.places()
       // the call's own line and workdir (OpenCode tells the model to set workdir over a cd): the
