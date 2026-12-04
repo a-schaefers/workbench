@@ -3811,12 +3811,15 @@ class Lifecycle(Base):
         runner._hands_on(t)
         self.assertEqual(t.status.get("hand_left"), [])
         self.assertLess(len((t.dir / "status.json").read_bytes()), before + 200)
-        # _hands_on stands for a runner's start, so accept's _stop_runner marks hands_off_at
-        # anew: what changed within CLOCK_SLACK before it is scanned again. Nightly run
-        # 45577067512 (2026-11-25) wrote the packages slower than that, so only the last 7 fell
-        # in the window, under BUILD_FILES, and were named as left out; a real runner's rounds
-        # outlast the slack
-        time.sleep(gitops.CLOCK_SLACK * 2)
+        # _hands_on stands for a runner's start; that runner's stop is marked here, past the
+        # install's newest file time and CLOCK_SLACK, as a real runner's rounds outlast the slack
+        # (hands_off keeps a mark it finds). Left to accept's _stop_runner, the mark fell within
+        # CLOCK_SLACK of the last packages: the scan caught a tail of them under BUILD_FILES and
+        # named it as left out (opencode.yml run 45458106354, 29 files, and nightly run
+        # 45577067512, 7, 2026-11-24/25); a 2 x CLOCK_SLACK sleep only made that unlikely
+        newest = max(max(st.st_mtime, st.st_ctime) for st in
+                     (p.stat() for p in (t.worktree / "node_modules").rglob("index.js")))
+        t.set_status(hands_off_at=round(newest + gitops.CLOCK_SLACK + 0.002, 3))
         out = run_wb("accept", "t-pyc", "-m", "feat: one", "--merge")
         self.assertIn("accepted t-pyc", out)
         self.assertNotIn("note: git ignores", out)
@@ -46240,11 +46243,11 @@ class ApiTasks(_ApiTask, _KeyholeTest):
         self.drive_here("t-explore")
         st = store.Task("t-explore").status
         self.assertEqual((st["window"], st["phase"]), (262144, "review"), st.get("last"))
-        # the GPU tasks are stopped at the 40th read, so the fake waits as long as it takes: its
-        # 2 s were too short for a loaded macOS runner, which read the 40th read after the write
-        # and lifted the guard for the edit (as it should, for an edit made through the shell),
-        # so t-explore-gpu64 went to review (nightly run 45362198509, 2026-11-24)
-        os.environ["FAKE_EXPLORE_PAUSE"] = "20"
+        # the GPU tasks are stopped at the 40th read, and the fake edits only once the runner has
+        # counted every read: a 2 s pause was too short for a loaded macOS runner, which read the
+        # 40th read after the write and lifted the guard for the edit (as it should, for an edit
+        # made through the shell), so t-explore-gpu64 went to review (nightly run 45362198509,
+        # 2026-11-24); a 20 s one was a longer guess
         self.start("t-explore-gpu", "explore")
         st = wait_phase("t-explore-gpu", {"stuck"})
         self.assertEqual(st["window"], 32768)
