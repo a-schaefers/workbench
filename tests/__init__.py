@@ -28,6 +28,11 @@ import threading
 import unittest
 
 HANG_SECS = int(os.environ.get("WB_TEST_HANG_SECS") or 0)
+# scripts/suite.sh's SUITE_DEADLINE sends SIGUSR1 before it stops a process: every thread's stack
+# goes to its log, so a hang past the per-test alarm (a teardown, a thread, an import) is named
+# (fixes-r1's shard 4 ran 35 minutes, cancelled with nothing said, 2026-12-04)
+if hasattr(signal, "SIGUSR1"):
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
 
 
 class Hung(BaseException):

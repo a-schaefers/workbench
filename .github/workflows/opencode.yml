@@ -38,6 +38,9 @@ jobs:
     env:
       WB_TEST_SHARD: ${{ matrix.shard }}/3
       WB_TEST_HANG_SECS: '600'  # a hung test fails, named (tests/__init__.py, #950)
+      # past this the shard dumps every test process's stack and log, then fails: before the
+      # job's 45-minute timeout cancels it unnamed (scripts/suite.sh, 2026-12-04)
+      SUITE_DEADLINE: '2100'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
