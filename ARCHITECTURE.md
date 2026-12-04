@@ -14298,7 +14298,10 @@ asked at once (#1781, #1737's scan, 2026-12-04: no host had one, and wb told the
 mod's `nowRefusal` and the plugin's `Upstream.askNow`, on a model's call whose line holds `wb upstream send [ids] --now`
 (shell.ts's `sendsNow`: the first such command, not one fed to a shell or an interpreter), in `daily` or `ask` as the
 host reads the mode (auto and never are wb's), with every id in `outbox/` (else wb names the missing one; no ids: every
-waiting post): `<Claude|The driver> says you asked for this post to GitHub now (…)`, each post's line (`postLine`, as
+waiting post, but a line that runs another `wb upstream` command beside it, a post or a drop, shell.ts's `nowBeside`, is
+refused unasked, `NOW_NAME_POSTS`, since the outbox read before the line runs isn't what the send finds: the review of
+#1781, 2026-12-04, `wb upstream post issue … && wb upstream send --now` asked about an older post alone and wb then
+said nobody was asked): `<Claude|The driver> says you asked for this post to GitHub now (…)`, each post's line (`postLine`, as
 `upstream.line`) and, for one, its body's first `NOW_BODY_LINES` 20 lines (`nowQuestion`); `Send it` / `Not now` /
 `Send it, and don't ask again` (the last as the daily dialog's). The yes writes `upstream-ok.json` (OpenCode: the
 session's file) for exactly those ids before the call runs; a no or a dismissal refuses the call (`NOW_NOT_SENT`), the
@@ -14403,7 +14406,8 @@ on <repo>: <title>`), `From branch <branch> of <dir>`, the title and the body's 
 `Don't send` / `Send it, and don't ask again` (the last as the daily dialog's, #1720). The yes writes the daily dialog's file for that id alone (`upstream-ok.json`; OpenCode's session file),
 then runs `wb upstream send <id>` (`upstream.may_send`); a row asked about is not asked again that session (the mod's
 `mem.outboxAsked`, the plugin's `asked`: a form never shown, `none`, is no answer and asks again at the next prompt), a
-no leaving it in the outbox. Mid-work there is still no dialog. Both hosts
+no leaving it in the outbox; a row answered in `wb upstream send <id> --now`'s dialog is marked asked there too, whatever
+the answer (the review of #1781, 2026-12-04: a Not now there brought the same pull request up again here). Mid-work there is still no dialog. Both hosts
 deny an edit or a shell write of `upstream-repos.json`, and a shell removal or move of it away (`UPSTREAM_OWN`; the
 mod's `upstreamFileRefusal` and `upstreamWriteRefusal`, matching `upstream(?:-ok|-repos)?\.json`, the latter's
 `writesTo(…, moves)` with shell.ts's `removedBy` and `REMOVES_CODE` for an interpreter's; gates.ts's `guarded` →

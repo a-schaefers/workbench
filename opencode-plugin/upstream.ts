@@ -30,8 +30,8 @@
 //   its repo's maintainer never asked, the most specific clone deciding, the mode the rest.
 // Nothing runs at import.
 import {
-  absolutePath, gatedWhere, githubAimsUpstream, inside, NOW_AWAY, NOW_NOT_SENT, nowQuestion, originIs, outwardPlaces, sendsNow,
-  shownCommand, shownInput, TRACKED, trackedAims, trackedWhere, upstreamAim, type Aim, type Target, type Where,
+  absolutePath, gatedWhere, githubAimsUpstream, inside, NOW_AWAY, NOW_NAME_POSTS, NOW_NOT_SENT, nowBeside, nowQuestion, originIs,
+  outwardPlaces, sendsNow, shownCommand, shownInput, TRACKED, trackedAims, trackedWhere, upstreamAim, type Aim, type Target, type Where,
 } from '../mod/hooks/shell.ts'
 import type { Asker, Before } from './consent.ts'
 import { NOT_SENT, SEND_ALWAYS, SEND_ASK, SEND_VIA_TOOL, UPSTREAM_AWAY, UPSTREAM_NEVER, UPSTREAM_QUEUE, places, postingMode, upstreamFile, upstreamMode,
@@ -261,6 +261,7 @@ export class Upstream {
     if (!ids || !this.d.approve) return ''
     const mode = await this.mode(this.d.env(), session)
     if (mode !== 'daily' && mode !== 'ask') return ''
+    if (!ids.length && nowBeside(command)) return NOW_NAME_POSTS  // the outbox read now isn't what the send finds
     const box = `${g.root}/outbox`
     const names = ids.length ? ids
       : (this.d.list?.(box) ?? []).filter(n => /^[0-9a-f]{8}\.json$/.test(n)).map(n => n.slice(0, -5)).sort()
@@ -277,6 +278,10 @@ export class Upstream {
     const question = nowQuestion('The driver', posts)
     const a = await this.d.asker.ask(session, { title: 'Workbench', question, ...SEND_ASK_ALWAYS, no: 'Not now' })
     if (a === 'none') return NO_FORM_SENT
+    // answered, whatever the answer: the outbox form leaves these alone at the next prompt (the
+    // review of #1781, 2026-12-04: a Not now here brought the same pull request up again there);
+    // a form never shown is no answer, as the outbox's own
+    for (const p of posts) this.asked.add(String(p.row.id))
     if (a !== 'yes' && a !== 'always') return NOW_NOT_SENT
     if (a === 'always') await this.never(session, SEND_ALWAYS, question.split('\n')[1] ?? '')
     await this.d.approve(session, posts.map(p => String(p.row.id)))

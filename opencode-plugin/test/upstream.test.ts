@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Gates, type Answer } from '../consent.ts'
 import { gateOf } from '../../mod/hooks/core.ts'
+import { NOW_NAME_POSTS } from '../../mod/hooks/shell.ts'
 import { NOT_SENT, SEND_VIA_TOOL, UPSTREAM_NEVER, UPSTREAM_OWN, UPSTREAM_QUEUE, guarded, places, shellRefusal, upstreamMode } from '../gates.ts'
 import { simpleWords } from '../words.ts'
 import { NO_FORM_SENT, PUSH_RECHECK_MS, UPSTREAM_ASK, Upstream, githubTool, packageCaches, type UpstreamBefore } from '../upstream.ts'
@@ -287,6 +288,51 @@ test('#1781: wb upstream send --now asks in the form at once, and its yes is wb\
     for (const line of ['wb upstream send bbbb0002 --now', 'echo "wb upstream send aaaa0001 --now"', 'wb upstream send aaaa0001'])
       expect([line, await now(line)]).toEqual([line, ''])
     expect([asked.length, approved.length]).toEqual([n, 2])
+  } finally { t.done() }
+})
+
+test('#1781: a Not now to wb upstream send --now is the post\'s one form: the outbox form leaves it alone at the next prompt', async () => {
+  // the review of #1781, 2026-12-04: the --now form never marked the post asked, so the outbox form
+  // brought the same pull request up again at the user's next prompt
+  const t = setup('no')
+  try {
+    const box = join(t.root, 'outbox')
+    mkdirSync(box, { recursive: true })
+    writeFileSync(join(box, 'bbbb0001.json'), JSON.stringify({ id: 'bbbb0001', kind: 'pr', repo: 'someone/skills',
+      dir: join(t.top, 'skills'), branch: 'pr/fix-scale', sha: 'f'.repeat(40), base: 'main', title: 'Fix', at: 1, by: 'opencode' }))
+    writeFileSync(join(box, 'bbbb0001.md'), 'the fix')
+    const approved: string[][] = []
+    const up = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d,
+      list: d => { try { return readdirSync(d) } catch { return [] } },
+      wb: async args => ({ code: 0, out: args[1] === 'ask' ? '{"items": []}' : 'sent' }),
+      approve: async (_s, ids) => { approved.push(ids) } })
+    has(await up.refusal(t.shell('wb upstream send bbbb0001 --now')), 'the user said not now')
+    expect(t.asked.length).toBe(1)
+    await up.daily('ses_1')
+    expect([t.asked.length, approved]).toEqual([1, []])
+  } finally { t.done() }
+})
+
+test('#1781: a --now with no ids beside another wb upstream command in the line is refused unasked, naming the way that asks about the right post', async () => {
+  // the review of #1781, 2026-12-04: `wb upstream post issue … && wb upstream send --now` asked about
+  // the older post alone (the outbox before the line ran), and wb then found the yes for another set
+  const t = setup('yes')
+  try {
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    const box = join(t.root, 'outbox')
+    mkdirSync(box, { recursive: true })
+    writeFileSync(join(box, 'aaaa0001.json'), JSON.stringify({ id: 'aaaa0001', kind: 'issue', repo: 'x/y', title: 'Older', at: 1 }))
+    const approved: string[][] = []
+    const up = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d,
+      list: d => { try { return readdirSync(d) } catch { return [] } }, approve: async (_s, ids) => { approved.push(ids) } })
+    for (const line of ['wb upstream post issue --title X --body-file f && wb upstream send --now',
+      'wb upstream drop aaaa0001; wb upstream send --now', 'bash -c "wb upstream post issue --title X --body-file f" && wb upstream send --now'])
+      expect([line, await up.refusal(t.shell(line))]).toEqual([line, NOW_NAME_POSTS])
+    expect([t.asked.length, approved]).toEqual([0, []])
+    // its ids named, or alone, it asks as before
+    expect(await up.refusal(t.shell('wb upstream post issue --title X --body-file f && wb upstream send aaaa0001 --now'))).toBe('')
+    expect(await up.refusal(t.shell('wb upstream send --now'))).toBe('')
+    expect([t.asked.length, approved]).toEqual([2, [['aaaa0001'], ['aaaa0001']]])
   } finally { t.done() }
 })
 

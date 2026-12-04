@@ -92,9 +92,9 @@ import type { Gate as CommandGate } from './core'
 import type { Part as RowPart } from './tasks'
 // the command line as bash reads it and the consent gate's reading of it, shared with the OpenCode
 // plugin's upstream gate (#1296); still exported from here
-import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, NOW_AWAY, NOW_NOT_SENT, nowQuestion,
-  originIs, outwardPlaces, removedBy, runs, sendsNow, shownCommand, shownInput, spawns, TRACKED, trackedAims, trackedWhere, upstreamAim,
-  W } from './shell'
+import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, NOW_AWAY, NOW_NAME_POSTS, NOW_NOT_SENT,
+  nowBeside, nowQuestion, originIs, outwardPlaces, removedBy, runs, sendsNow, shownCommand, shownInput, spawns, TRACKED, trackedAims,
+  trackedWhere, upstreamAim, W } from './shell'
 import type { Aim, Target as TrackedTarget } from './shell'
 export { absolutePath, delegates, mcpAimsUpstream, mentions, originIs, shownCommand, trackedAims, trackedWhere, upstreamAim }
 export type { Aim }
@@ -1261,6 +1261,7 @@ async function nowRefusal($: any, e: Row): Promise<string> {
   if (!ids) return ''
   const mode = await upstreamMode($)
   if (mode !== 'daily' && mode !== 'ask') return ''
+  if (!ids.length && nowBeside(e.command)) return NOW_NAME_POSTS // the outbox read now isn't what the send finds
   const box = `${mem.root}/outbox`
   const names = ids.length ? ids : ((await $.fs.list(box).catch(() => [])) ?? [])
     .map((x: Row) => String(x.name ?? '')).filter((n: string) => /^[0-9a-f]{8}\.json$/.test(n)).map((n: string) => n.slice(0, -5)).sort()
@@ -1276,6 +1277,9 @@ async function nowRefusal($: any, e: Row): Promise<string> {
   const q = nowQuestion('Claude', posts)
   const a = await consentAnswer($, q, [SEND_ASK, 'Not now', SEND_ALWAYS], 'nothing was sent; it waits in the outbox', q.split('\n')[1])
   if (a === AWAY) return NOW_AWAY
+  // asked, whatever the answer: ask mode's outbox dialog leaves these alone at the next turn (the
+  // review of #1781, 2026-12-04: a Not now here brought the same pull request up again there)
+  for (const p of posts) mem.outboxAsked.add(String(p.row.id))
   if (a !== SEND_ASK && a !== SEND_ALWAYS) return NOW_NOT_SENT
   if (a === SEND_ALWAYS) await neverAsk($, ['github'], SEND_ALWAYS, q.split('\n')[1] ?? '')
   await $.fs.write(`${mem.root}/${UPSTREAM_OK}`, JSON.stringify({ ids: posts.map(p => String(p.row.id)), at: (await $.clock.now()) / 1000 }))

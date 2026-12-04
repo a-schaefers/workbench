@@ -449,6 +449,25 @@ export function sendsNow(command: string): string[] | null {
   return null
 }
 
+// A line that runs another `wb upstream` command beside its `send --now` (a post, a drop): a `--now`
+// with no ids takes its posts from the outbox when the host asks, before the line runs, so the
+// dialog would name posts the call won't send and leave out the one the line adds, and wb would
+// then find the yes for another set and say nobody asked (the review of #1781, 2026-12-04:
+// `wb upstream post issue … && wb upstream send --now` asked about an older post alone). The hosts
+// refuse that line unasked (NOW_NAME_POSTS); a `--now` with its ids names what it sends.
+export function nowBeside(command: string): boolean {
+  let now = false, other = false
+  for (const run of runs(command)) {
+    const { words, gate: g } = run
+    if (g.word !== 'wb' && g.word !== 'workbench') continue
+    const args = words.slice(g.at + 1)
+    if (args[0] !== 'upstream') continue
+    if (!now && !run.fed && run.code === undefined && args[1] === 'send' && args.includes('--now')) now = true
+    else other = true
+  }
+  return now && other
+}
+
 // An outbox post as wb lists it (upstream.line), for the hosts' questions
 export function postLine(r: Record<string, unknown>): string {
   const what = r.kind === 'issue' ? 'issue' : r.kind === 'comment' ? `comment on #${String(r.number)}`
@@ -473,6 +492,9 @@ export function nowQuestion(who: string, posts: ReadonlyArray<{ row: Record<stri
 export const NOW_NOT_SENT = 'workbench: not sent: the user said not now in the dialog; the post waits in the outbox ' +
   '(wb upstream lists it). Tell them it was not sent; they send it when they like (Settings › Posting to GitHub, ' +
   'or wb upstream send in their own terminal), or at the daily ask.'
+export const NOW_NAME_POSTS = 'workbench: the line didn\'t run and nothing was asked: wb upstream send --now with no ids, in a line ' +
+  'with another wb upstream command, would ask about the outbox as it is before that command runs. Run that command ' +
+  'on its own first, then wb upstream send <id> --now with the id it printed.'
 export const NOW_AWAY = 'workbench: not sent: the user isn\'t at the terminal to be asked (away on the web chat, ' +
   'or nobody at this session), so nothing was asked; the post waits in the outbox. Tell them; they send it from ' +
   'Settings › Posting to GitHub or wb upstream send in their own terminal, or at the daily ask.'
