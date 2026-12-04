@@ -1361,6 +1361,114 @@ class ToolUpdates(Base):
         with self.assertRaises(toolupdates.ToolError):
             toolupdates.health("Nothing By This Name", self.project)
 
+    def test_every_item_outdated_names_is_one_health_checks_a_clone_and_a_library_skill_too(self):
+        # #1759: a clone's item is named for its folder (`skillpack`), which no server, skill or
+        # command is, so `wb upstream health skillpack` exited 1 after a good update and the
+        # driver reverted and held it; a library skill's name was no skill here either
+        tmp = Path(self.tmp.name)
+        pack = tmp / "clones" / "skillpack"
+        (pack / "drawing").mkdir(parents=True)
+        (pack / "drawing" / "SKILL.md").write_text("---\nname: drawing\ndescription: Draw.\n---\n")
+        self.g(pack, "init", "-q")
+        self.g(pack, "add", "-A")
+        self.g(pack, "commit", "-qm", "drawing")
+        (self.claude / "skills" / "drawing").symlink_to(pack / "drawing")
+        brushes = tmp / "clones" / "brushes"                           # a clone `wb upstream track` keeps
+        brushes.mkdir()
+        self.g(brushes, "init", "-q")
+        (brushes / "README").write_text("brushes\n")
+        self.g(brushes, "add", "-A")
+        self.g(brushes, "commit", "-qm", "brushes")
+        upstream.repos_path().write_text(json.dumps({"repos": {str(brushes): {"repo": "acme/brushes"}}}))
+        lib = Path(os.environ["WB_SKILLS"])
+        (lib / "ink-wash").mkdir(parents=True)
+        self.g(lib, "init", "-q")
+        (lib / "ink-wash" / "SKILL.md").write_text("---\nname: ink-wash\ndescription: Wash.\n---\n")
+        self.g(lib, "add", "-A")
+        self.g(lib, "commit", "-qm", "ink-wash: imported\n\nSource: https://github.com/acme/skills/tree/main/ink-wash@aaaaaaa1")
+        with mock.patch.object(upstream, "_ask_github", return_value={"commits": 0}):
+            rows = self.outdated()
+        kinds = {n: (r["what"], r["kind"]) for n, r in rows.items()}
+        self.assertEqual({n: kinds.get(n) for n in ("skillpack", "brushes", "ink-wash")},
+                         {"skillpack": ("clone", "git"), "brushes": ("clone", "git"),
+                          "ink-wash": ("library skill", "seed")})
+        head = self.g(pack, "rev-parse", "--short=7", "HEAD")
+        self.assertEqual(toolupdates.health("skillpack", self.project),
+                         ([f"healthy: skillpack (clone, git): {head} checked out, nothing unmerged; "
+                           "skill drawing parses"], True))
+        self.assertTrue(toolupdates.health("brushes", self.project)[1])
+        self.assertEqual(toolupdates.health("ink-wash", self.project),
+                         (["healthy: ink-wash (library skill): SKILL.md parses"], True))
+        # a rebase left half done in the live checkout, and a skill the update broke
+        self.g(pack, "checkout", "-qb", "theirs")
+        (pack / "drawing" / "SKILL.md").write_text("---\nname: drawing\ndescription: Theirs.\n---\n")
+        self.g(pack, "commit", "-qam", "theirs")
+        self.g(pack, "checkout", "-q", "-")
+        (pack / "drawing" / "SKILL.md").write_text("---\nname: drawing\ndescription: Ours.\n---\n")
+        self.g(pack, "commit", "-qam", "ours")
+        subprocess.run(["git", "-C", str(pack), "merge", "-q", "theirs"], capture_output=True)
+        lines, good = toolupdates.health("skillpack", self.project)
+        self.assertFalse(good)
+        self.assertIn("unhealthy: skillpack (clone, git): 1 unmerged file", lines[0])
+        self.g(pack, "merge", "--abort")
+        (pack / "drawing" / "SKILL.md").write_text("no front matter\n")
+        self.assertEqual(toolupdates.health("skillpack", self.project)[1], False)
+        # a skill linked from a project is found from that project only: then it is read in the clone
+        (self.claude / "skills" / "drawing").unlink()
+        self.assertEqual(toolupdates.health("skillpack", self.project),
+                         (["unhealthy: skillpack (clone, git): skill drawing: SKILL.md has no name or description "
+                           "in its front matter"], False))
+        (pack / "drawing" / "SKILL.md").write_text("---\nname: drawing\ndescription: Draw.\n---\n")
+        self.assertTrue(toolupdates.health("skillpack", self.project)[1])
+        toolupdates.cache_path().unlink()                              # outdated not run since: tracked still found
+        self.assertTrue(toolupdates.health("brushes", self.project)[1])
+
+    def test_a_name_that_is_a_clone_and_a_command_too_is_healthy_only_when_both_are(self):
+        # the review of #1759 (2026-12-04): the clone's check returned alone, so a command of the
+        # same name that an update broke (often a script in that very clone) read healthy and
+        # the bad update was kept; every thing of that name is checked, one unhealthy is enough
+        tmp = Path(self.tmp.name)
+        clone = tmp / "src" / "mytool"
+        clone.mkdir(parents=True)
+        self.g(clone, "init", "-q")
+        (clone / "mytool.sh").write_text("#!/bin/sh\necho mytool 1.0\n")
+        (clone / "mytool.sh").chmod(0o755)
+        self.g(clone, "add", "-A")
+        self.g(clone, "commit", "-qm", "mytool")
+        upstream.repos_path().write_text(json.dumps({"repos": {str(clone): {"repo": "acme/mytool"}}}))
+        bindir = tmp / "bin"
+        bindir.mkdir()
+        (bindir / "mytool").symlink_to(clone / "mytool.sh")
+        head = self.g(clone, "rev-parse", "--short=7", "HEAD")
+        with mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ['PATH']}"}), \
+                mock.patch.object(toolupdates, "HEALTH_SECS", 2.0):
+            self.assertEqual(toolupdates.health("mytool", self.project),
+                             ([f"healthy: mytool (clone, git): {head} checked out, nothing unmerged",
+                               "healthy: mytool (command): answers --version: mytool 1.0"], True))
+            (clone / "mytool.sh").write_text("#!/bin/sh\necho broken >&2\nexit 1\n")   # the update broke it
+            self.assertEqual(toolupdates.health("mytool", self.project),
+                             ([f"healthy: mytool (clone, git): {head} checked out, nothing unmerged",
+                               "unhealthy: mytool (command): no answer to --version or --help in 2 s"], False))
+            with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
+                cli.main(["upstream", "health", "mytool"])
+            self.assertEqual(e.exception.code, 1)                       # exit 1: the driver reverts
+
+    def test_a_command_beside_a_skill_of_its_name_is_checked_only_when_outdated_lists_it(self):
+        # the review of #1759: a skill named like a system command (cut) never runs it, but one the
+        # tools list names as a command is the driver's to update, and a broken one fails the name
+        (self.claude / "skills" / "sprite").mkdir()
+        (self.claude / "skills" / "sprite" / "SKILL.md").write_text("---\nname: sprite\ndescription: Sprites.\n---\n")
+        self.native(fakes={"sprite": "exit 1"})
+        with mock.patch.object(toolupdates, "HEALTH_SECS", 2.0):
+            self.assertEqual(toolupdates.health("sprite", self.project),
+                             (["healthy: sprite (skill): SKILL.md parses"], True))
+            self.native(commands=["sprite"], fakes={"sprite": "exit 1"})
+            self.outdated()
+            self.assertIn("sprite", toolupdates.read_cache()["commands"])
+            self.assertEqual(toolupdates.health("sprite", self.project),
+                             (["healthy: sprite (skill): SKILL.md parses",
+                               "unhealthy: sprite (command): no answer to --version or --help in 2 s"], False))
+
     def test_a_sparkle_feed_is_compared_like_with_like_and_a_beta_channel_is_left_out(self):
         def cast(*items):
             body = "".join(f"<item>{x}</item>" for x in items)
