@@ -690,12 +690,15 @@ def _stop_for_update(tasks) -> str:
             if t.status.get("phase") in store.CLOSED or (t.status.get("pid") and store.elsewhere(
                     t.status) and runner_alive(t)):
                 continue  # another machine's live runner (#849): that machine's wb stops it
+            if _ended_itself(t):
+                continue  # finished since the listing: no update's stop to resume (#1799)
             _stop_aside(t, "wb update --stop")  # a self-review's edits aside, as wb stop's (#1610)
-            t.event({"ts": store.now(), "round": t.status.get("round"), "kind": "stopped",
-                     "by": "user", "text": UPDATE_STOP})
             # `infra`: not the step's, so a discard (the wake offers one) isn't scored as the
             # model's failed try, nor a wb feedback counted a review (#1260, 2026-11-24)
-            t.set_status(phase="stuck", last=UPDATE_STOP, pid=None, infra=UPDATE)
+            if not t.set_status_if(_unended, phase="stuck", last=UPDATE_STOP, pid=None, infra=UPDATE):
+                continue
+            t.event({"ts": store.now(), "round": t.status.get("round"), "kind": "stopped",
+                     "by": "user", "text": UPDATE_STOP})
             stopped.append(t)
     groups: dict = {}
     for t in stopped:
@@ -3881,7 +3884,31 @@ def _stop_aside(task, how: str, committed: bool = False) -> str:
     set_aside's line for a tree it commits next (#1596)."""
     live = task.status.get("phase") != "review" or runner_alive(task)
     _stop_runner(task)
+    if task.status.get("phase") == "review":
+        live = False  # it ended the round itself as the stop came: review is its own (#1799)
     return runner.stopped_aside(task, how, committed) if live else ""
+
+
+def _ended_itself(task) -> bool:
+    """Whether the task's runner ended its round on its own (store.PARKS: review, stuck, failed)
+    by the time a stop holds its command lock; a runner still in its exit (its notice, its
+    sweep) is waited out, and past 15 s ended as wb stop's would be, its phase kept. A stop's
+    listing goes stale while it stops the tasks before it (15 s each), and wb stop's own check
+    ran while the runner, its review written, had not yet cleared its pid: a run's item that
+    finished meanwhile was overwritten as stopped, and wb run resume ran its finished work
+    again, paid twice (#1799, 2026-12-04)."""
+    if task.status.get("phase") not in store.PARKS:
+        return False
+    pid = task.status.get("pid")
+    if pid and not store.elsewhere(task.status) and runner_alive(task) and not wait_exit(pid, 15):
+        _stop_runner(task)
+    return True
+
+
+def _unended(st: dict) -> bool:
+    """A stop's own write, only over a task its runner hasn't ended (_ended_itself): one that
+    wrote review, stuck or failed between the stop's check and its signal keeps it (#1799)."""
+    return st.get("phase") not in store.PARKS and st.get("phase") not in store.CLOSED
 
 
 def _open_tasks():
@@ -3904,12 +3931,15 @@ def stop_everything(tasks=None, ts=None) -> list[str]:
             if t.status.get("phase") in store.CLOSED or (t.status.get("pid") and store.elsewhere(
                     t.status) and runner_alive(t)):
                 continue  # another machine's live runner (#849): that machine's wb stops it
+            if _ended_itself(t):
+                continue  # finished since the listing: left as it ended, its notice standing (#1799)
             aside = _stop_aside(t, "wb stop --all")
+            # `infra`: the user's quit (/workbench-quit), not the step's: as wb update --stop (#1260)
+            if not t.set_status_if(_unended, phase="stuck", last=BAIL_OUT, pid=None, infra=BAILED,
+                                   parked=ts or store.now()):  # out of the status line and new sessions (#541)
+                continue
             t.event({"ts": store.now(), "round": t.status.get("round"), "kind": "stopped",
                      "by": "user", "text": "bail out: stopped by the user"})
-            # `infra`: the user's quit (/workbench-quit), not the step's: as wb update --stop (#1260)
-            t.set_status(phase="stuck", last=BAIL_OUT, pid=None, infra=BAILED,
-                         parked=ts or store.now())  # out of the status line and new sessions (#541)
             _ack_all(t)
             stopped.append(f"{t.name} (worktree kept: {t.worktree}" + (f"; {aside}" if aside else "") + ")")
     return stopped
@@ -3965,10 +3995,13 @@ def cmd_stop(a):
     if not a.name:
         die("name a task, or --all")
     task = need(a.name)
-    if task.status.get("phase") not in LIVE and not runner_alive(task):
+    if _ended_itself(task) or (task.status.get("phase") not in LIVE and not runner_alive(task)):
+        # exit 1: wb run stop journals no `stopped` for it, so wb run resume never reruns it (#1799)
         die(f"{a.name} is {task.status.get('phase')}, not running")
     aside = _stop_aside(task, "wb stop")
-    task.set_status(phase="stuck", last="stopped by the reviewer", pid=None)
+    if not task.set_status_if(_unended, phase="stuck", last="stopped by the reviewer", pid=None):
+        die(f"{a.name} ended its round itself as the stop came ({task.status.get('phase')}): "
+            "left as it ended")
     _ack_all(task)  # else the mod's safety net wakes Claude about the stop it just made
     print(f"stopped {a.name}; " + (f"wb resume {runner.resume_words(task)}, wb discard drops it"
                                    if generator_task(task.spec) else  # no agent to correct (#1652)

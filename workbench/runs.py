@@ -25,6 +25,7 @@ inbox/ (Claude's feeds for a `claude` stage), outputs/ (each item's object), spe
 spec), schemas/ (each batch's schema), notify.jsonl (the items' notices, the driver's alone), result.json (the end's report),
 acked (the run's notices taken), driver.log.
 """
+import contextlib
 import hashlib
 import json
 import math
@@ -2053,7 +2054,8 @@ def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
         if stage.get("tools"):
             argv += ["--tools", stage["tools"]]
     run.log(kind="item", stage=stage["id"], key=it.key, n=n, task=name)  # before: a crash adopts it
-    r = _wb(argv, run)
+    with _term_held():  # a stop's SIGTERM waits for the start, never cuts it in two (#1799)
+        r = _wb(argv, run)
     if r.returncode == 0:
         return "running", ""
     why = _last_line(r)
@@ -2064,8 +2066,9 @@ def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
         return "budget", said[said.index(BUDGET_SAID):].splitlines()[0]
     if r.returncode == 124 and store.Task(name).exists:
         # timed out after writing the task: it may run, its notices this driver's, so it is the
-        # item's (cli.reap fails one whose runner never came, a stop from outside: _held); a
-        # null here left a live task nobody took (the review of #1278, 2026-11-25)
+        # item's (cli.reap fails one whose runner never came, a stop from outside: _held; tick's
+        # _half_started one with no status yet); a null here left a live task nobody took (the
+        # review of #1278, 2026-11-25)
         return "running", ""
     # the day cap's own refusal, the one that clears at midnight (meter.RESETS, anywhere in what
     # wb start said): no cap, no price or an unreadable routes.json say "day cap" too, and never clear
@@ -2077,6 +2080,23 @@ def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
     if r.returncode == 3:
         return "not_run", why
     return "null", why
+
+
+# An item's task its wb start never gave a status: killed between task.json and its first status
+# write (_wb's timeout kills the child; a stop's SIGTERM did too, _term_held). Read as running,
+# with no runner, nothing reaped or stopped it (cli.reap needs a live phase) and its run never
+# ended (#1799, 2026-12-04): failed once cli.REAP_GRACE has passed, its stage's on_failure.
+HALF_STARTED = "its wb start was cut off before the task's first status: nothing ran"
+
+
+def _half_started(t: store.Task) -> None:
+    from . import cli
+    try:
+        age = time.time() - (t.dir / "task.json").stat().st_mtime
+    except OSError:
+        return
+    if age >= cli.REAP_GRACE and not (t.dir / cli.STARTING).exists():
+        t.set_status_if(lambda st: not st.get("phase"), phase="failed", last=HALF_STARTED, pid=None)
 
 
 def _take(run: Run, stage: dict, it: Item) -> None:
@@ -2380,16 +2400,26 @@ def _resume_items(run: Run) -> list[str]:
         t = store.Task(n)
         if not t.exists:
             continue
-        if t.status.get("phase") in cli.LIVE:
-            cli.reap(t, quiet=True)  # one notice at most: this resume is the news
-        st = t.status
-        if _resumable(run, n, st) and not cli.runner_alive(t):
-            row = next(r for r in run.journal() if r.get("kind") == "item" and r.get("task") == n)
-            stage = stage_by(run.flow, str(row.get("stage"))) or {}
-            if _resume_held(run, stage, Item(stage=str(row.get("stage")), key=str(row.get("key")), task=n),
-                            "resume"):
-                out.append(n)
+        with store.locked(store.task_lock(n, HELD_LOCK)):  # the driver's _held at once: one resumes it
+            if t.status.get("phase") in cli.LIVE:
+                cli.reap(t, quiet=True)  # one notice at most: this resume is the news
+            st = t.status
+            if _resumable(run, n, st) and not cli.runner_alive(t):
+                row = next(r for r in run.journal() if r.get("kind") == "item" and r.get("task") == n)
+                stage = stage_by(run.flow, str(row.get("stage"))) or {}
+                if _resume_held(run, stage, Item(stage=str(row.get("stage")), key=str(row.get("key")), task=n),
+                                "resume"):
+                    out.append(n)
     return out
+
+
+# A held item's resume, one caller at a time (store.task_lock's kind): wb run resume under a live
+# driver resumed it in its own process (_resume_items) while the status write it made woke the
+# driver, whose tick resumed the same item (_held). The loser's wb resume was refused ("is
+# queued"), journalled `held` and raised an item checkpoint offering wb discard of a task at work,
+# and the run sat there after the item finished (#1799, 2026-12-04). Each decides under it, on
+# the task's status read there.
+HELD_LOCK = "held"
 
 
 def _resume_held(run: Run, stage: dict, it: Item, by: str) -> bool:
@@ -2430,6 +2460,11 @@ def _resume_held(run: Run, stage: dict, it: Item, by: str) -> bool:
         if r.returncode == 0 or (r.returncode == 124 and _resume_reached(it.task, since)):
             run.log(kind="resumed", task=it.task, by=by, ok=True, why="")
             return True
+        if t.status.get("phase") in (*cli.LIVE, "review"):
+            # refused because it already runs again (a wb resume of the orchestrator's own): no
+            # refusal to raise, and no `held` row to hold it once it ends (#1799)
+            run.log(kind="resumed", task=it.task, by=by, ok=True, why="resumed already")
+            return True
         code, why = r.returncode, _last_line(r)
         resets = code == 3 and meter.RESETS in (r.stderr or "") + (r.stdout or "")
         # _held reads its code; the cap's its day, cap and model too
@@ -2445,6 +2480,14 @@ def _resume_held(run: Run, stage: dict, it: Item, by: str) -> bool:
     return False
 
 
+def _going_on(t: store.Task) -> bool:
+    """Whether a held item's task runs again (queued or at work, or at review since: resumed by
+    another caller, whose wb resume refuses this one's), or its runner is still exiting (a
+    signal's stop batches its notice for up to runner.SIGNAL_SETTLE): no resume from here now."""
+    from . import cli
+    return t.status.get("phase") in (*cli.LIVE, "review") or cli.runner_alive(t)
+
+
 def _held(run: Run, stage: dict, it: Item) -> bool:
     """Whether item ``it``, stopped from outside its step (_outside) or by wb run stop (_held_stop,
     #1612), goes on rather than being taken as null: `wb resume`d here while the run runs; held
@@ -2456,12 +2499,23 @@ def _held(run: Run, stage: dict, it: Item) -> bool:
     one a night, each past midnight). False for any other item. Every refusal holds it (_resume_held,
     #1623); past the run's budget the run pauses there: --overnight waits past the day cap only,
     never past the run's own budget (#1600)."""
-    from . import cli, runner
     st = store.Task(it.task).status
     if not _held_stop(st, _run_stopped(run, it.task)):  # wb run stop's too (#1612)
         return False
     if not _going(run.status):
         return True
+    with store.locked(store.task_lock(it.task, HELD_LOCK)):  # wb run resume's _resume_items too (#1799)
+        t = store.Task(it.task)
+        if _going_on(t):
+            return True  # resumed meanwhile by wb run resume, or still exiting: the next pass sees
+        if not _held_stop(st := t.status, _run_stopped(run, it.task)):
+            return False
+        return _held_locked(run, stage, it, st)
+
+
+def _held_locked(run: Run, stage: dict, it: Item, st: dict) -> bool:
+    """_held's decision for a held item, under its HELD_LOCK, on its status ``st`` read there."""
+    from . import cli, runner
     mine = [r for r in _settled(run.journal()) if r.get("task") == it.task]
     if mine and mine[-1].get("kind") == "held" and mine[-1].get("code", 3) != 3:
         return True  # refused otherwise: at Claude's item checkpoint, which goes on, wb run resume's to retry
@@ -2637,6 +2691,8 @@ def tick(run: Run) -> bool:
                 continue
             if it.state == "running" and t.status.get("phase") in cli.LIVE:
                 cli.reap(t, quiet=True)
+            elif it.state == "running" and t.status.get("phase") is None:
+                _half_started(t)
             if it.state == "running" and t.status.get("phase") == "asking" and (qid := t.status.get("asking")) \
                     and ask_mcp.is_open(t, qid):
                 # nobody is told of an item's ask in a run (its notices are the driver's): a finder
@@ -2760,6 +2816,33 @@ def _finish(run: Run) -> bool:
     return False
 
 
+# The driver's SIGTERM (wb run stop, wb stop --all, wb update --stop, the web app's Stop) while it
+# is inside an item's wb start: held until the start returns, then the driver exits. Exiting at
+# once, subprocess.run SIGKILLed the wb start, and one killed between its task.json and its first
+# status left a task with no phase, read as running for good: no runner, never reaped nor stopped,
+# its stage and run never done (#1799, 2026-12-04). wb run stop waits 10 s for the driver, and a
+# start returns at once (the runner does the slow part), so its items' stop still finds the item.
+_TERM = {"held": 0, "pending": False}
+
+
+def _on_term(*_) -> None:
+    if _TERM["held"]:
+        _TERM["pending"] = True
+        return
+    sys.exit(0)
+
+
+@contextlib.contextmanager
+def _term_held():
+    _TERM["held"] += 1
+    try:
+        yield
+    finally:
+        _TERM["held"] -= 1
+        if not _TERM["held"] and _TERM["pending"]:
+            sys.exit(0)
+
+
 def drive(name: str) -> None:
     """The detached driver: one per run (its `drive` lock), until the run leaves OPEN."""
     run = Run(name)
@@ -2768,7 +2851,7 @@ def drive(name: str) -> None:
         with store.locked(store.task_lock(name, "drive"), blocking=False):
             # its own pid, not spawn's: cli.detach's keep-awake wrapper (systemd-inhibit) is that one
             run.set_status(pid=os.getpid(), start=models._started(os.getpid()), machine=store.machine())
-            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+            signal.signal(signal.SIGTERM, _on_term)
             store.tasks_dir().mkdir(parents=True, exist_ok=True)  # watched: an item's status moves there
             if run.status.get("phase") == "running":
                 _resume_items(run)  # alive now: their notices are this driver's, before a tick takes one
@@ -3757,7 +3840,9 @@ def stop(run: Run, why: str, items: bool = True) -> list[str] | None:
         t = store.Task(n)
         if t.exists and t.status.get("phase") in store.ACTIVE:
             r = _wb(["stop", n], run)
-            if r.returncode == 0:
+            # only a stop that took (wb stop's `last`): an item that ended its round as the stop
+            # came keeps its review, and journalled `stopped` wb run resume ran it again (#1799)
+            if r.returncode == 0 and t.status.get("last") == STOPPED_BY_CLAUDE:
                 run.log(kind="stopped", task=n)  # wb run resume's to take up (_resumable)
                 out.append(n)
     run.set_status(pid=None)

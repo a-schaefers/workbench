@@ -3747,6 +3747,170 @@ class Wiring(Base):
         self.assertFalse(run.exists)
         self.assertIn("run names are never reused", runs.taken("old"))
 
+    # --- #1799: stops and resumes racing an item's own end -------------------------------------
+
+    def tail(self, t, secs=1.5):
+        """A stand-in for t's runner in its exit (its review written, its notice and sweep left):
+        a process whose command line is a runner's, ending by itself after ``secs``."""
+        proc = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({secs})",
+                                 "-m", "workbench.runner", t.name])
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        t.set_status(pid=proc.pid)
+        self.assertTrue(cli.runner_alive(t))
+        return proc
+
+    def test_a_stop_all_or_an_updates_stop_leaves_an_item_that_ended_its_round_after_their_listing_as_it_ended(self):
+        # #1799 (2026-12-04): wb stop --all and wb update --stop listed the open tasks once, then
+        # stopped them one by one (15 s each): an item that reached review meanwhile was set stuck,
+        # "bail out: stopped", and wb run resume ran its finished work again, paid twice
+        run = self.open_run("sr", alive=False)
+        for stop, name in ((lambda t: cli.stop_everything([t]), "sr-find-1"),
+                           (lambda t: cli._stop_for_update([t]), "sr-find-2")):
+            with self.subTest(task=name):
+                t = self.item(name, run="sr", status={"phase": "running", "round": 1})
+                run.log(kind="item", stage="find", key=name[-1], n=int(name[-1]), task=name)
+                listed = [x for x in cli._open_tasks() if x.name == name]
+                self.assertEqual([x.name for x in listed], [name])
+                t.set_status(phase="review", last="result checked: ready for review")  # its own end
+                proc = self.tail(t)                                   # its runner still exiting
+                out = stop(listed[0])
+                self.assertEqual(proc.wait(10), 0)                    # waited out, never signalled
+                self.assertNotIn(name, str(out))
+                self.assertEqual((t.status["phase"], t.status["last"]), ("review", "result checked: ready for review"))
+                self.assertEqual([e for e in store.read_jsonl(t.dir / "events.jsonl")[0] if e.get("kind") == "stopped"], [])
+                self.assertFalse(runs._resumable(run, name, t.status))
+
+    def test_wb_stop_of_an_item_that_wrote_review_before_its_stop_landed_keeps_it_and_wb_run_stop_journals_no_stop(self):
+        # #1799: wb run stop read the item running, then its `wb stop` (a new process) found it in
+        # review with its runner still exiting, overwrote it "stopped by the reviewer" and exited
+        # 0; journalled `stopped`, wb run resume ran the finished item again
+        run = self.open_run("rs", alive=False)
+        t = self.item("rs-find-1", run="rs", status={"phase": "running", "round": 1})
+        run.log(kind="item", stage="find", key="1", n=1, task="rs-find-1")
+        real = runs._wb
+        procs = []
+
+        def ends_first(argv, r, timeout=115):
+            if argv[0] == "stop":                                     # the runner ends its round now
+                t.set_status(phase="review", last="result checked: ready for review")
+                procs.append(self.tail(t))
+            return real(argv, r, timeout)
+        with mock.patch.object(runs, "_wb", ends_first):
+            self.assertEqual(runs.stop(run, "stopped (wb run stop)"), [])
+        self.assertEqual(procs[0].wait(10), 0)
+        self.assertEqual(t.status["phase"], "review")
+        self.assertEqual([r for r in run.journal() if r.get("kind") == "stopped"], [])
+        self.assertFalse(runs._resumable(run, "rs-find-1", t.status))
+        # and the round ended as wb stop's signal came: its review kept, wb stop exit 1
+        t.set_status(phase="running", pid=None)
+        with mock.patch.object(cli, "_stop_aside", lambda task, how: (task.set_status(phase="review"), "")[1]):
+            code, _, err = wb("stop", "rs-find-1")
+        self.assertEqual(code, 1)
+        self.assertIn("rs-find-1 ended its round itself as the stop came (review): left as it ended", err)
+        self.assertEqual(t.status["phase"], "review")
+
+    def held_item(self, name="dr"):
+        """A run running with item <name>-find-1 held where a shutdown's signal stopped it."""
+        run = self.open_run(name, alive=False)
+        t = self.item(f"{name}-find-1", run=name, status={"phase": "stuck", "round": 1, "last": runner.SIGNAL_STOP,
+                                                          "infra": runner.SIGNAL_INFRA})
+        run.log(kind="item", stage="find", key="1", n=1, task=t.name)
+        return run, t
+
+    def test_wb_run_resume_and_a_live_drivers_tick_resume_a_held_item_once_and_raise_no_checkpoint(self):
+        # #1799: wb run resume under a live driver resumed the held item in its own process while
+        # its status write woke the driver, whose tick resumed it too; the loser was refused ("is
+        # queued"), journalled `held` and raised an item checkpoint offering wb discard of a task
+        # at work, and the run sat there after the item finished
+        run, t = self.held_item()
+        calls = []
+
+        def resume(argv, r, timeout=115):                             # wb resume, as cli._resume
+            with store.locked(runner.lock_file(argv[1], "cmd")):
+                phase = store.Task(argv[1]).status.get("phase")
+                if phase not in ("stuck", "failed"):
+                    calls.append("refused")
+                    return subprocess.CompletedProcess(argv, 1, "", f"wb: {argv[1]} is {phase}; wb resume "
+                                                                     "continues a stopped task")
+                time.sleep(0.5)                                       # the other caller reads it stuck
+                store.Task(argv[1]).set_status(phase="queued", last="resumed by the reviewer")
+                calls.append("resumed")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+        stage = runs.stage_by(run.flow, "find")
+        it = runs.Item(stage="find", key="1", n=1, task=t.name)
+        with mock.patch.object(runs, "_wb", resume):
+            both = [threading.Thread(target=runs._resume_items, args=(run,)),
+                    threading.Thread(target=runs._held, args=(run, stage, it))]
+            for th in both:
+                th.start()
+            for th in both:
+                th.join(30)
+        self.assertEqual(calls, ["resumed"])
+        self.assertEqual([r["kind"] for r in run.journal() if r.get("kind") in ("resumed", "held")], ["resumed"])
+        self.assertEqual(run.status["phase"], "running")
+        self.assertEqual(self.run_notices_of("dr"), [])
+
+    def run_notices_of(self, name):
+        return [r for r in store.notices(runs=True) if r.get("run") == name and "task" not in r]
+
+    def test_a_held_items_resume_refused_because_it_already_runs_again_is_no_refusal(self):
+        # #1799: the orchestrator's own wb resume of the item got there first; its refusal of the
+        # run's ("is queued") raised a checkpoint naming wb discard for a task at work
+        run, t = self.held_item("dq")
+
+        def already(argv, r, timeout=115):
+            store.Task(argv[1]).set_status(phase="queued", last="resumed by the reviewer")
+            return subprocess.CompletedProcess(argv, 1, "", f"wb: {argv[1]} is queued; wb resume continues a stopped task")
+        with mock.patch.object(runs, "_wb", already):
+            self.assertEqual(runs._resume_items(run), [t.name])
+        self.assertEqual([(r["kind"], r.get("why")) for r in run.journal() if r.get("kind") in ("resumed", "held")],
+                         [("resumed", "resumed already")])
+        self.assertEqual(run.status["phase"], "running")
+        self.assertEqual(self.run_notices_of("dq"), [])
+
+    def test_a_stop_while_the_driver_is_inside_an_items_wb_start_lets_the_start_finish_then_the_driver_exits(self):
+        # #1799: the driver's SIGTERM raised SystemExit inside subprocess.run, which SIGKILLed the
+        # wb start; one killed between task.json and its first status left a task read as
+        # running for good, no runner, never reaped
+        d = runs.run_dir("ts")
+        d.mkdir(parents=True)
+        store.write_json(d / "run.json", {"name": "ts", "flow": AUDIT, "params": {"areas": ["a"]}, "cwd": str(self.repo),
+                                          "repo": str(self.repo), "base": "HEAD"})
+        run = runs.Run("ts")
+        run.set_status(phase="running")
+        stage = runs.stage_by(AUDIT, "find")
+        started = []
+
+        def start(argv, r, timeout=115):                             # the stop lands mid-start
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.2)
+            started.append(argv[1])                                    # and the start still finishes
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        before = signal.signal(signal.SIGTERM, runs._on_term)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        with mock.patch.object(runs, "_wb", start), mock.patch.dict(runs._TERM, {"held": 0, "pending": False}):
+            with self.assertRaises(SystemExit):
+                runs._start(run, stage, runs.Item(stage="find", key="1", input="a"), 1)
+        self.assertEqual(started, ["ts-find-1"])
+
+    def test_an_items_task_its_start_left_without_a_status_is_failed_by_the_next_tick_not_read_as_running(self):
+        # #1799: a task.json with no status (its wb start killed between the two, by _wb's
+        # timeout) was read as running for good: cli.reap needs a live phase
+        run = self.open_run("hs", alive=False)
+        store.write_json(run.dir / "run.json", {**store.read_json(run.dir / "run.json"), "params": {"areas": ["a"]}})
+        t = self.item("hs-find-1", run="hs", report=True)
+        run.log(kind="item", stage="find", key="1", n=1, task=t.name)
+        calls = []
+        with mock.patch.object(runs, "_wb", lambda argv, r, timeout=115: (
+                calls.append(argv[:2]), subprocess.CompletedProcess(argv, 0, "", ""))[1]):
+            runs.tick(run)
+            self.assertEqual(t.status, {})                             # a start may still be at it
+            old = time.time() - cli.REAP_GRACE - 1
+            os.utime(t.dir / "task.json", (old, old))
+            runs.tick(run)
+        self.assertEqual((t.status["phase"], t.status["last"]), ("failed", runs.HALF_STARTED))
+        self.assertIn(["discard", "hs-find-1"], calls)                # a failed report item's end: null
+
 
 @unittest.skipUnless(shutil.which("opencode"), "needs the real opencode")
 class RealOpenCodeReports(Base):

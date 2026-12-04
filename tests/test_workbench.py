@@ -178,6 +178,13 @@ def wait_phase(name, phases, timeout=30):
     raise AssertionError(f"{name} never reached {phases}: {store.Task(name).status}")
 
 
+def at_work(t):
+    """Task ``t`` (its runner gone) read as still at work: a stop of one that ended its round
+    leaves it as it ended (#1799), so a test of what a stop writes stops one running."""
+    t.set_status(phase="running")
+    return t
+
+
 def _zombie(pid) -> bool:
     """True when ``pid`` is dead and only waits to be reaped (Linux /proc; elsewhere False)."""
     try:
@@ -864,8 +871,9 @@ class Lifecycle(Base):
         # stop --all) offers was scored as the model's failed try: "0% accepted" in wb stats, and
         # the router ranked the other model first
         from workbench import tuning
-        for name, stop, how in (("t-upd", lambda t: cli._stop_for_update([t]), ("stuck", "update")),
-                                ("t-quit", lambda t: cli.stop_everything([t]), ("stuck", "stopped")),
+        # each stops a task still at work: one that ended its round (review) is left as it ended (#1799)
+        for name, stop, how in (("t-upd", lambda t: cli._stop_for_update([at_work(t)]), ("stuck", "update")),
+                                ("t-quit", lambda t: cli.stop_everything([at_work(t)]), ("stuck", "stopped")),
                                 ("t-gone", runner._repo_gone, ("failed", "repo"))):
             with self.subTest(stop=how):
                 self.start(name, "ok")
@@ -887,8 +895,8 @@ class Lifecycle(Base):
         # reading `infra` alone again passed every test (#1260's review, 2026-11-24)
         def old(last):
             return lambda t: t.set_status(phase="stuck", last=last, infra=None)
-        for name, stop, why in (("t-updfb", lambda t: cli._stop_for_update([t]), "update"),
-                                ("t-quitfb", lambda t: cli.stop_everything([t]), "stopped"),
+        for name, stop, why in (("t-updfb", lambda t: cli._stop_for_update([at_work(t)]), "update"),
+                                ("t-quitfb", lambda t: cli.stop_everything([at_work(t)]), "stopped"),
                                 ("t-updfb-old", old(cli.UPDATE_STOP), "update"),
                                 ("t-quitfb-old", old(cli.BAIL_OUT), "stopped")):
             with self.subTest(stop=why, task=name):
