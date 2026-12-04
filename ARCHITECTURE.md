@@ -9751,7 +9751,7 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     denied (`{"action": "*", "resource": "*", "effect": "ask"}` first, E5: an API-made session asks only
     by a rule) and deny `git push` and `gh` by name (`headless.ASK_DENY`, as Claude's `DENIED`).
     `_service_wait` reads the pending asks (`_pending_asks`) each `POLL_S` and `_ServiceAsks` makes
-    each a card (`driver` OpenCode, `pid` the service's: a restart makes it gone, E6), unless the
+    each a card (`driver` OpenCode, `pid` the service's: a restart makes it gone, E6, read by `headless.service_gone`: another pid recorded, or that one dead or a zombie), unless the
     OpenCode plugin made one for that ask (#1708's: it relays that answer itself; wb keeps the
     deadline and settles that card alone `unanswered`, never another ask's). The plugin cards an ask
     `CARD_AFTER_MS` (2 s) after it comes up, so wb waits `headless.PLUGIN_GRACE` (8 s) from first
