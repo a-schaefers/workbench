@@ -5391,9 +5391,14 @@ def _route_custom(a) -> None:
         if not a.label or a.about is None:
             die("wb route add <name> takes --label (its name in Settings) and --used-for (what the orchestrator "
                 "agent calls it for)")
-        argv = ["route", "add", name, "--label", a.label, "--used-for", a.about, *(["--like", a.like] if a.like else [])]
+        # --generator with add: dropped without a word until 2026-12-04 (the owner's VidLab role came
+        # out a chat role on the GPU), so it is checked and set here as `wb route <role> --generator` does
+        if a.generator is not None and a.generator != routes.GENERATOR_NONE and (why := _generator_why(a.generator)):
+            die(why, 3)
+        argv = ["route", "add", name, "--label", a.label, "--used-for", a.about, *(["--like", a.like] if a.like else []),
+                *(["--generator", a.generator] if a.generator not in (None, routes.GENERATOR_NONE) else [])]
     else:
-        if a.label or a.like or a.about is not None:
+        if a.label or a.like or a.about is not None or a.generator is not None:
             die("wb route remove <name> takes the name alone")
         argv = ["route", "remove", name]
 
@@ -5402,7 +5407,8 @@ def _route_custom(a) -> None:
     def changed(doc) -> routes.Change:
         before["row"] = copy.deepcopy(doc["roles"].get(name))
         try:
-            return routes.add_change(doc, name, a.label, a.about, a.like) if a.what == "add" \
+            return routes.add_change(doc, name, a.label, a.about, a.like,
+                                     None if a.generator == routes.GENERATOR_NONE else a.generator) if a.what == "add" \
                 else routes.remove_change(doc, name)
         except routes.RoutesError as e:
             die(str(e), 3)
