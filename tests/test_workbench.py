@@ -28249,6 +28249,41 @@ class LocalPatches(Base):
         self.g(dest, "add", "README.md")
         self.assertEqual(patches.local_changes(dest).staged, ())
 
+    def test_a_stash_whose_index_differs_from_its_worktree_is_saved_with_its_index_version(self):
+        # #1790's review (Astra, 2026-12-04): git stash show diffs the stash's worktree commit only,
+        # so a staged edit restored on disk before git stash was saved as an empty stash-0.diff,
+        # init said the stash was kept there, and the re-clone deleted the stash
+        (self.copy / "README.md").write_text("STAGED\n")
+        self.g(self.copy, "add", "README.md")
+        self.g(self.copy, "restore", "--source=HEAD", "README.md")
+        self.g(self.copy, "stash", "-q")
+        dest = Path(self.tmp.name) / "source"
+        out = self.wb("patch", "init", "--dir", str(dest))
+        saved = Path(re.search(r"kept only in (\S+): 1 stash\(es\) \(stash-<n>\.diff, stash-<n>-staged\.diff\)",
+                               out).group(1))
+        self.assertIn("+STAGED", (saved / "stash-0-staged.diff").read_text())
+        self.g(dest, "apply", "--check", str(saved / "stash-0-staged.diff"))
+        self.assertEqual((saved / "stash-0.diff").read_text(), "")   # the worktree commit: nothing
+
+    def test_an_edit_to_a_file_marked_skip_worktree_or_assume_unchanged_is_counted_and_saved(self):
+        # #1790's review (Astra, 2026-12-04): status, add -A and diff read past a file git is told
+        # to ignore, so local_changes found nothing, wb update re-cloned and the edit was wiped
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            with self.subTest(flag):
+                self.g(self.copy, "update-index", flag, "README.md")
+                (self.copy / "README.md").write_text("my local settings\n")
+                found = patches.local_changes(self.copy)
+                self.assertEqual(found.dirty, [" M README.md (marked skip-worktree or assume-unchanged)"])
+                self.assertIn("+my local settings", patches.uncommitted_diff(self.copy).decode())
+                self.assertIn(("S " if flag == "--skip-worktree" else "h ") + "README.md",
+                              self.g(self.copy, "ls-files", "-v", "README.md"))   # the user's index as it was
+                self.g(self.copy, "update-index", "--no-" + flag[2:], "README.md")
+                self.g(self.copy, "checkout", "--", "README.md")
+        # a marked file not on disk (a sparse checkout's) is nothing to save
+        self.g(self.copy, "update-index", "--skip-worktree", "README.md")
+        (self.copy / "README.md").unlink()
+        self.assertFalse(patches.local_changes(self.copy))
+
     def test_patch_init_moves_opencodes_plugin_to_the_new_clone_too(self):
         # #1321's finding N2: init re-linked Claude Code's side alone, so an OpenCode plugin set up
         # from the marketplace clone ran its wb from the directory Claude Code deletes at the
@@ -29137,6 +29172,30 @@ class LocalPatches(Base):
         out = self.wb("update")                                 # said once, never retired by landing
         self.assertNotIn("pr/fix-thing", out)
         self.assertEqual(self.g(self.copy, "rev-parse", "refs/heads/pr/fix-thing"), fix)
+
+    def test_a_local_patch_amended_after_its_pull_request_merged_is_kept_not_dropped_by_its_ident(self):
+        # #1788's review (Astra, 2026-12-04): a review fix amended onto the patch on local with
+        # --amend --no-edit kept the author, date and subject wb patch send recorded, so wb update
+        # dropped it as merged and said so, and the fix the pull request never carried was gone
+        wt, body = self.sent_pr()
+        self.commit(self.origin, "mine.txt", "mine\n", "Fix the thing (#7)")   # merged as sent
+        (self.copy / "mine.txt").write_text("mine\nreview fix\n")
+        self.g(self.copy, "commit", "-qa", "--amend", "--no-edit")
+        amended = self.g(self.copy, "rev-parse", "HEAD")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=self.g(wt, "rev-parse", "HEAD"))
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged, but the local patch fix the thing holds changes it didn't "
+                      "carry (amended since?): kept it", out)
+        self.assertNotIn("dropped the local patch", out)
+        self.assertIn("no longer applies on upstream's", out)    # the rebase refuses: nothing lost
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), amended)
+        self.assertEqual((self.copy / "mine.txt").read_text(), "mine\nreview fix\n")
+        self.assertTrue(self.noted_sent()["fix-thing"]["kept_said"])
+        self.assertNotIn("holds changes it didn't carry", self.wb("update"))   # said once
+        # the patch as it was sent is dropped, as before, even after a squash that edited it
+        self.g(self.copy, "reset", "-q", "--hard", "HEAD@{1}")
+        self.assertIn("your pull request #7 merged: dropped the local patch fix the thing", self.wb("update"))
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), self.g(self.origin, "rev-parse", "HEAD"))
 
     def maintainers_commit_on(self, wt, refs=True):
         """A maintainer's commit pushed onto pull request #7's branch (GitHub's allow edits by

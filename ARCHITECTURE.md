@@ -14018,11 +14018,12 @@ $WB_HOME (~/.local/state/workbench)
                                  run's events); fire.log (wb schedule run's, launchd's)
   patches.json                   {source (the clone install), upstream (owner/repo on GitHub, else null)}: patches.note_install, by wb patch init, upstream, send and wb update (not --check) on `local`; the mod's consent gate reads it.
                                  prepared {<slug>: {author, email, date (unix), subject}}: the local commit wb patch upstream picked;
-                                 sent {<slug>: {repo (owner/repo), pr (number), url, author, email, date, subject, pushed?, merged?, head?, closed_said?}}: the pull request
+                                 sent {<slug>: {repo (owner/repo), pr (number), url, author, email, date, subject, pushed?, merged?, head?, closed_said?, kept_said?}}: the pull request
                                  wb patch send opened (note_sent), asked of gh by wb update (settle_sent); merged: GitHub said so, the row goes once the
                                  local commit is (retire_sent); pushed: the commit the send pushed; head: gh's headRefOid when it merged; what they hold
                                  was carried (a pr/<slug> with more is kept, #1783);
-                                 closed_said: the closed line was printed. A retired pr/<slug> loses both rows (_forget).
+                                 closed_said: the closed line was printed; kept_said: merged, but the local patch holds changes it didn't carry
+                                 (amended since), kept and said (settle_sent, #1788). A retired pr/<slug> loses both rows (_forget).
                                  Each writer changes only its own keys, read-modify-write under patches.json.lock (_noting)
   send-ok.json                   {slug, title, body_file (absolute), body (its text), draft, anyway, at}: the mod's "Send it" to one wb patch send; patches._approved consumes it (renamed away, then read), fresh for SEND_OK_SECS 120
   route-ok.json                  {argv (the canonical wb route command) | start {task, model}, change (the line), at, by?}: the mod's "Allow" to one role change or API start; routes.approved consumes it (store.take_approval), fresh for ROUTE_OK_SECS 120
@@ -14064,7 +14065,7 @@ $WB_HOME (~/.local/state/workbench)
                                  move away (UPSTREAM_OWN)
   rescued/<UTC %Y%m%d-%H%M%S>[-n]/   a marketplace clone's local changes, saved before a refusal or wb patch init: 0001-*.patch per commit, uncommitted.diff
                                  (a scratch index's diff --binary against HEAD, untracked files in), staged.diff (the index's diff --cached
-                                 --binary against HEAD, only when a file's staged version is neither HEAD's nor the worktree's: #1790), stash-<n>.diff, branch-<name>/*.patch and branch-<name>.bundle (every commit no remote has, merges too: #1791), head.bundle (HEAD's commits over its upstream, when merges are among them), base (the commit they apply to); a bundle comes back with git fetch <bundle> <sha>:refs/heads/<name> in any clone of the remote
+                                 --binary against HEAD, only when a file's staged version is neither HEAD's nor the worktree's: #1790), stash-<n>.diff, stash-<n>-staged.diff (the stash's index commit against its base, when it differs from its worktree commit, which git stash show reads alone: #1790), branch-<name>/*.patch and branch-<name>.bundle (every commit no remote has, merges too: #1791), head.bundle (HEAD's commits over its upstream, when merges are among them), base (the commit they apply to); a bundle comes back with git fetch <bundle> <sha>:refs/heads/<name> in any clone of the remote
   upstream/<slug>/  <slug>.md    wb patch upstream's worktree on branch pr/<slug> (its commit with a Workbench-Driver: trailer); its pull request's body (the template copied, wb's "Tests run by wb:" lines under its ## Tests run), outside the worktree so it isn't a change send refuses
   patches/tree-*/                scratch worktrees the patch rebases run in (patches.scratch), removed after each, on a failure too
   patches/out/                   wb patch zip's zips when ~/Downloads doesn't exist (patches.zip_out, #1291); never removed by wb
@@ -14637,7 +14638,10 @@ bin/wb setup --opencode there)` (#1311's third review).
   the user owns, so the rescue never ran and the re-clone wiped a local commit, #1099); anything else
   is a clone. `local_changes` finds HEAD's commits over `@{u}` (with no upstream, what no
   remote has; its merges apart, `Changes.merges`, as format-patch skips them), uncommitted changes
-  (`--untracked-files=all`, never ignored files), stashes, and other local branches' commits no remote has, merges
+  (`--untracked-files=all`, never ignored files; an edit to a file marked `--skip-worktree` or `--assume-unchanged`,
+  which status, `add -A` and diff read past, counted and saved through a copy of the index with the marks cleared,
+  `_scratch_index`, one not on disk left alone, a sparse checkout's: #1790's review), stashes (each one's index too,
+  `stash-<n>-staged.diff`, when it differs from its worktree: `git stash show` reads the worktree alone), and other local branches' commits no remote has, merges
   included (Claude Code's re-clone drops those too; a scan `--no-merges` read a branch whose one commit of its own was
   a merge, a file added in it, as nothing, and the re-clone erased it, #1791). A branch is saved as its patches and
   `branch-<name>.bundle`, HEAD's merges as `head.bundle`: a bundle keeps merges. `rescue` saves them under `rescued/<UTC time>/`
@@ -14678,6 +14682,11 @@ bin/wb setup --opencode there)` (#1311's third review).
   1. *The patch's own pull request* (drops): `wb patch send` records it (`sent`, *Files and formats*), and `wb update`
      (not `--check`) asks gh its state before the rebase (`settle_sent`). Merged, and its merge commit (gh's
      `mergeCommit`) in the fetched upstream, the local commit whose ident (author, email, author date, subject: what a rebase keeps) matches is left
+     out of the rebase only when its change is held by `pr/<slug>`, the `pushed` commit, gh's head or the upstream
+     (`_holds`: every path it changed reads there as in it, or its diff reverse-applies there). An amend after the
+     merge keeps the ident, and the drop took the review fix it added (#1788's review): such a patch is kept, said
+     once (`your pull request #<n> merged, but the local patch <subject> holds changes it didn't carry (amended
+     since?): kept it`, the row's `kept_said`), and the rebase refuses rather than loses it. A dropped one is left
      out of the rebase (`rebase_patches(root, skip)`: an interactive rebase whose todo `DROP_EDITOR` rewrites, still
      in the scratch worktree), said `your pull request #<n> merged: dropped the local patch <subject>`, and its
      `pr/<slug>` retired once the branch moved (`retire_sent`; a run that died first leaves the row `merged`, so the
@@ -16189,7 +16198,8 @@ doc needs its own `!/` line).
   template's `Written by:` line. **The crash hint's `CONTRIBUTING.md`** → that file at the root. **`patches.CARRIED`, the
   `Scope:` trailer** (`%(trailers:key=Scope)`, `me`) → `wb patch list`, `upstream`, `_refuse_send`, `doctor_lines`,
   CONTRIBUTING.md, the skill's `reference/patching.md`. **`PATCH_BRANCH`** → `cmd_update`, `doctor_lines`, the docs.
-- **The lines the skill keys on** (#1005): `wb update`'s `your pull request #<n> merged: dropped the local patch`, `was
+- **The lines the skill keys on** (#1005): `wb update`'s `your pull request #<n> merged: dropped the local patch`, `holds changes it didn't carry
+  (amended since?): kept it`, `was
   closed without merging: kept the local patch`, `couldn't ask GitHub about pull request`, the conflict's `(wb patch
   check <sha> first: …)`, and `wb patch check`'s five verdicts (`upstream already passes this patch's tests`,
   `upstream fails this patch's tests`, `tests didn't all run here`, `has no test of its own`, `tests don't apply to

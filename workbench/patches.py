@@ -134,7 +134,8 @@ def remote_of(root) -> str:
 
 class Changes(NamedTuple):
     """What a clone has that its upstream hasn't: commits (sha, subject), oldest first; the
-    porcelain lines of uncommitted changes (untracked files too, never ignored ones); the commit
+    porcelain lines of uncommitted changes (untracked files too, never ignored ones, and an edit
+    to a file marked skip-worktree or assume-unchanged, said so: `_scratch_index`); the commit
     they all stand on; its stashes ("stash@{n}: <message>"); and each other local branch's
     commits no remote has ({branch: [(sha, subject)]}). Claude Code's re-clone deletes stashes
     and branches as well: a check of HEAD's commits alone let wb update wipe them (#1005).
@@ -196,16 +197,20 @@ def local_changes(root) -> Changes:
     # an edit staged and then undone on disk is in the index alone: the rescue's diff, the
     # worktree's, lost it (#1790, Astra's review, 2026-12-04)
     staged = _names(root, "diff", "--cached", "HEAD") & _names(root, "diff")
+    with _scratch_index(root) as (env, hidden):  # edits git is told to ignore are edits too (#1790)
+        hidden = sorted({os.fsdecode(p) for p in _git(root, "diff", "--name-only", "-z", "--no-renames", "--",
+                                                     *hidden, env=env).stdout.split(b"\0") if p} if hidden else ())
+    dirty += [f" M {p} (marked skip-worktree or assume-unchanged)" for p in hidden]
     return Changes(commits, [d for d in dirty if d], base, stashes, others, tuple(sorted(staged)), tuple(merges))
 
 
-def _names(root, *diff) -> set:
-    return {os.fsdecode(p) for p in _git(root, *diff, "--name-only", "-z", "--no-renames", "--").stdout.split(b"\0") if p}
-
-
-def uncommitted_diff(root) -> bytes:
-    """The worktree against HEAD, new untracked files included, as a binary diff `git apply`
-    takes: built in a scratch index, so the user's own index is never touched."""
+@contextmanager
+def _scratch_index(root):
+    """A copy of ``root``'s index, as (env naming it, the paths cleared in it): each file
+    `git update-index --skip-worktree` or `--assume-unchanged` marks, when it is on disk, has the
+    mark cleared there, so git sees its edits. status, add -A and diff read past them, and the
+    re-clone wiped a local edit to one, unsaved (#1790's review, 2026-12-04). One not on disk (a
+    sparse checkout's) is left marked: nothing of it to save. The user's own index is never written."""
     with tempfile.TemporaryDirectory() as scratch:
         index = Path(_out(root, "rev-parse", "--git-path", "index"))
         index = index if index.is_absolute() else Path(root) / index
@@ -213,6 +218,23 @@ def uncommitted_diff(root) -> bytes:
         if index.exists():
             shutil.copy2(index, tmp)
         env = {"GIT_INDEX_FILE": tmp}
+        marked = [os.fsdecode(r[2:]) for r in _git(root, "ls-files", "-v", "-z").stdout.split(b"\0")
+                  if r[:1] == b"S" or r[:1].islower()]
+        marked = [m for m in marked if os.path.lexists(os.path.join(root, m))]
+        for flag in ("--no-skip-worktree", "--no-assume-unchanged") if marked else ():  # one per call: the last wins
+            _git(root, "update-index", "-q", flag, "--", *marked, env=env)
+        yield env, marked
+
+
+def _names(root, *diff) -> set:
+    return {os.fsdecode(p) for p in _git(root, *diff, "--name-only", "-z", "--no-renames", "--").stdout.split(b"\0") if p}
+
+
+def uncommitted_diff(root) -> bytes:
+    """The worktree against HEAD, new untracked files included, and a file marked skip-worktree
+    or assume-unchanged (`_scratch_index`), as a binary diff `git apply` takes: built in a scratch
+    index, so the user's own index is never touched."""
+    with _scratch_index(root) as (env, _):
         _git(root, "add", "-A", env=env)
         return _git(root, *DIFF_PLAIN, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv",
                     "HEAD", "--", env=env).stdout
@@ -223,7 +245,7 @@ def rescue(root, found: Changes) -> Path:
     head.bundle when HEAD has merges of its own; uncommitted.diff (the worktree's), staged.diff
     (the index's, when it holds versions of its own: `Changes.staged`), and `base` (the commit
     they apply to); stash-<n>.diff for each stash
-    (its untracked files too), and branch-<name>/ with each other branch's commits (every one,
+    (its untracked files too), stash-<n>-staged.diff when its index differs from it, and branch-<name>/ with each other branch's commits (every one,
     merges too, in branch-<name>.bundle)."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     parent = store.home() / "rescued"
@@ -250,6 +272,13 @@ def rescue(root, found: Changes) -> Path:
         if r.returncode:  # a git before 2.32 has no --include-untracked: the tracked part at least
             r = _git(root, *show, f"stash@{{{n}}}")
         (d / f"stash-{n}.diff").write_bytes(r.stdout)
+        # git stash show diffs the stash's worktree commit alone: a staged version of a file that
+        # differs from its worktree one (staged, then restored on disk) was in no file, and the
+        # re-clone deleted the stash (#1790, Astra's review, 2026-12-04). Its index commit (^2) too
+        s = f"stash@{{{n}}}"
+        if _git(root, "diff", "--quiet", "--no-ext-diff", "--no-textconv", f"{s}^2", s, "--", check=False).returncode:
+            (d / f"stash-{n}-staged.diff").write_bytes(_git(
+                root, *DIFF_PLAIN, "diff", "--binary", "--no-ext-diff", "--no-textconv", f"{s}^1", f"{s}^2", "--").stdout)
     # a bundle holds every commit no remote has, merges too, which format-patch skips (#1791):
     # git fetch <bundle> <sha>:refs/heads/<name> takes it back into any clone of the remote
     if found.merges:  # the span local_changes read them in, so the bundle is never empty
@@ -1835,7 +1864,7 @@ def settle_sent(root) -> Settled:
         if ident is None or not isinstance(row.get("pr"), int) or not isinstance(row.get("repo"), str):
             continue
         n, subject = row["pr"], row["subject"]
-        sha = next((s for s, r in mine if r == ident), None)
+        sha, head = next((s for s, r in mine if r == ident), None), row.get("head")
         if not row.get("merged"):
             state, why, head = _pr_state(row["repo"], n, up, root)
             if state is None:
@@ -1852,7 +1881,15 @@ def settle_sent(root) -> Settled:
                     closed.append((slug, n, subject, ident))
                 continue
             marks[slug] = {"merged": True, **({"head": head} if head else {})}  # retire_sent's measure
-        if sha:
+        if sha and not any(_holds(root, sha, x) for x in (f"refs/heads/pr/{slug}", row.get("pushed"), head, up)):
+            # author, date and subject alone prove nothing: an amend after the merge (a review fix
+            # with --amend --no-edit) keeps all three, and the drop took what it added (#1788,
+            # Astra's review, 2026-12-04): kept, so the rebase refuses rather than loses it
+            if not row.get("kept_said"):
+                lines.append(f"your pull request #{n} merged, but the local patch {subject} holds changes it "
+                             "didn't carry (amended since?): kept it; wb patch list shows it")
+                marks[slug] = {**(marks.get(slug) or {}), "kept_said": True}
+        elif sha:
             skip.add(sha)
             dropped.append(f"your pull request #{n} merged: dropped the local patch {subject}")
     if marks:
@@ -1864,6 +1901,26 @@ def settle_sent(root) -> Settled:
                 elif isinstance(table.get(slug), dict):
                     table[slug].update(change)
     return Settled(skip, lines, dropped, closed)
+
+
+def _holds(root, sha, x) -> bool:
+    """Whether commit ``x`` holds local commit ``sha``'s change: every path ``sha`` changed reads in
+    ``x`` as at ``sha``, or its diff reverse-applies to ``x``'s tree (its hunks' new lines are there,
+    beside other changes); ``x`` missing (None, or a commit this clone hasn't got) holds nothing."""
+    if not isinstance(x, str) or not x or _git(root, "cat-file", "-e", f"{x}^{{commit}}", check=False).returncode:
+        return False
+    paths = _names(root, "diff", f"{sha}^", sha)
+    if not paths:  # an empty commit: nothing in it to lose
+        return True
+    if _git(root, "--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--no-renames",
+            x, sha, "--", *sorted(paths), check=False).returncode == 0:
+        return True
+    with tempfile.TemporaryDirectory() as scratch:
+        patch, env = os.path.join(scratch, "patch"), {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
+        Path(patch).write_bytes(_git(root, *DIFF_PLAIN, "diff", "--binary", "--no-ext-diff", "--no-textconv",
+                                     "--no-renames", f"{sha}^", sha, "--").stdout)
+        _git(root, "read-tree", x, env=env)
+        return _git(root, "apply", "--cached", "--reverse", "--check", patch, env=env, check=False).returncode == 0
 
 
 def closed_lines(root, settled) -> list[str]:
@@ -2174,7 +2231,9 @@ def init(root: Path, dest: Path) -> None:
     if found.stashes or found.branches or found.staged or found.merges:  # the marketplace clone is gone: rescued/ is their only copy
         what = [f"{len(found.merges)} merge commit(s) (head.bundle)"] if found.merges else []
         what += [f"the index's own version of {len(found.staged)} file(s) (staged.diff)"] if found.staged else []
-        what += [f"{len(found.stashes)} stash(es) (stash-<n>.diff)"] if found.stashes else []
+        what += [f"{len(found.stashes)} stash(es) (stash-<n>.diff"
+                 + (", stash-<n>-staged.diff" if any(saved.glob("stash-*-staged.diff")) else "") + ")"
+                 ] if found.stashes else []
         what += [f"branch {b} (branch-{(n := b.replace('/', '-'))}/, branch-{n}.bundle)" for b in found.branches]
         print(f"not carried over, kept only in {saved}: {', '.join(what)}")
     print("patches are commits on it (wb patch list); wb update rebases them onto upstream's news. "
