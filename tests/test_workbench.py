@@ -5890,6 +5890,163 @@ class Lifecycle(Base):
             gitops._back_out(repo, before, "delegate/t", how)
             self.assertEqual(g("rev-parse", "main").decode().strip(), before, how)
 
+    def _staging_signer(self, repo: Path, *, path: str, data: bytes) -> Path:
+        """A gpg.program that, as the user would while it waited, writes ``path`` in ``repo`` and
+        stages it, then fails to sign (#1802). Only the first time: the refusal's own call to it
+        (unlock_how's probe) staged it again after the backout, and hid a backout that lost it."""
+        prog = Path(self.tmp.name) / f"stager{len(os.listdir(self.tmp.name))}"
+        f, once = shlex.quote(str(repo / path)), shlex.quote(f"{prog}.ran")
+        prog.write_text(f"#!/bin/sh\ncat >/dev/null\n[ -e {once} ] && exit 1\n: > {once}\n"
+                        "unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE\n"
+                        f"printf %s {shlex.quote(data.decode())} > {f}\n"
+                        f"git -C {shlex.quote(str(repo))} add -- {shlex.quote(path)}\nexit 1\n")
+        prog.chmod(0o755)
+        return prog
+
+    def test_a_merge_whose_signing_fails_backs_out_only_its_own_files_and_keeps_what_the_user_staged(self):
+        # #1802 (reproduced, 2026-12-04): while the signer waited the user staged a file of their
+        # own; the signature failed and the backout's `reset --merge` (a merge's `merge --abort`)
+        # reset the whole index and work tree, and the staged file was gone
+        for how in ("squash", "merge"):
+            repo, g = self._merge_case(base={b"a.txt": b"a\n", b"x.txt": b"x\n", b"n.txt": b"n\n"},
+                                       main={b"c.txt": b"c\n"},
+                                       task={b"b.txt": b"b\n", b"a.txt": b"A\n", b"x.txt": None},
+                                       ignore={})
+            g("config", "commit.gpgsign", "true")
+            g("config", "gpg.program", str(self._staging_signer(repo, path="mine.txt", data=b"MINE\n")))
+            (repo / "n.txt").write_bytes(b"n, unstaged\n")  # after merge()'s clean check: theirs too
+            before = g("rev-parse", "main")
+            real = gitops._uncommitted
+            with mock.patch.object(gitops, "_uncommitted", lambda r: ([], {}) if r == repo else real(r)), \
+                    self.assertRaisesRegex(gitops.GitError, "backed out"):
+                gitops.merge(repo, "t", "main", how=how)
+            self.assertEqual(g("rev-parse", "main"), before, how)
+            self.assertEqual(g("status", "--porcelain", "--untracked-files=no").decode(),
+                             "A  mine.txt\n M n.txt\n", how)              # theirs, as they left it
+            self.assertEqual((repo / "mine.txt").read_bytes(), b"MINE\n", how)
+            self.assertEqual((repo / "n.txt").read_bytes(), b"n, unstaged\n", how)
+            self.assertEqual((repo / "a.txt").read_bytes(), b"a\n", how)   # the merge's, undone
+            self.assertEqual((repo / "x.txt").read_bytes(), b"x\n", how)
+            self.assertFalse((repo / "b.txt").exists(), how)
+            for state in ("MERGE_HEAD", "SQUASH_MSG", "MERGE_MSG"):
+                self.assertFalse(Path(repo, g("rev-parse", "--git-path", state).decode().strip()).exists(),
+                                 (how, state))
+
+    def test_a_merge_backed_out_after_the_user_changed_its_files_undoes_nothing_and_names_them(self):
+        # #1802: a path of the merge's the user staged a change to while the signer waited isn't
+        # the merge's to undo: nothing is, and the refusal names it
+        for how in ("squash", "merge"):
+            repo, g = self._merge_case(base={b"a.txt": b"a\n"}, main={b"c.txt": b"c\n"},
+                                       task={b"b.txt": b"b\n", b"a.txt": b"A\n"}, ignore={})
+            g("config", "commit.gpgsign", "true")
+            g("config", "gpg.program", str(self._staging_signer(repo, path="b.txt", data=b"MINE\n")))
+            before = g("rev-parse", "main")
+            with self.assertRaisesRegex(gitops.GitError, r"b\.txt changed after it was: nothing was undone"):
+                gitops.merge(repo, "t", "main", how=how)
+            self.assertEqual(g("rev-parse", "main"), before, how)
+            self.assertEqual(g("show", ":b.txt"), b"MINE\n", how)
+            self.assertEqual((repo / "b.txt").read_bytes(), b"MINE\n", how)
+            self.assertEqual(g("show", ":a.txt"), b"A\n", how)               # the merge's, kept too
+
+    def test_a_killed_merge_with_no_staged_tree_recorded_is_backed_out_by_its_paths_alone(self):
+        # #1802: killed while git staged the merge, before its tree was written down: merge-tree's
+        # of the same merge stands in for it, a conflict's files included, and the user's own
+        # staged file stays
+        for how, task in (("squash", {b"b.txt": b"b\n"}), ("merge", {b"b.txt": b"b\n", b"c.txt": b"T\n"})):
+            repo, g = self._merge_case(base={b"a.txt": b"a\n"}, main={b"c.txt": b"c\n"},
+                                       task=task, ignore={})
+            before = g("rev-parse", "main").decode().strip()
+            tip = g("rev-parse", "delegate/t").decode().strip()
+            subprocess.run(["git", "-C", str(repo), "merge", "-q", "--no-commit", "--no-ff",
+                            *(("--squash",) if how == "squash" else ()), tip], capture_output=True)
+            if how == "merge":
+                self.assertIn(b"c.txt", g("ls-files", "-u"))                  # a conflict, mid-merge
+            (repo / "mine.txt").write_bytes(b"MINE\n")
+            g("add", "mine.txt")
+            gitops.clear_killed_merge(repo, before, tip, how)
+            self.assertEqual(g("status", "--porcelain", "--untracked-files=no").decode(), "A  mine.txt\n", how)
+            self.assertEqual((repo / "c.txt").read_bytes(), b"c\n", how)
+            self.assertFalse((repo / "b.txt").exists(), how)
+            self.assertNotEqual(subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify",
+                                                "MERGE_HEAD"], capture_output=True).returncode, 0, how)
+
+    @unittest.skipUnless(Path("/proc/self/stat").exists(), "reads parents from /proc")
+    def test_an_accept_merge_retry_after_a_sigkill_keeps_what_the_user_staged_since(self):
+        # #1802 (reproduced with the real wb accept, 2026-12-04): wb and its git SIGKILLed while
+        # the signer waited left the squash staged; the user staged a file of their own beside it
+        # and the retry's clear_killed_merge reset the whole index: their file was gone. Now only
+        # the task's files go, the merge is refused over theirs, and a file of the task's they
+        # changed since refuses the backout, with nothing undone
+        g = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True,  # noqa
+                                      capture_output=True, text=True).stdout
+        self.leaves_behind("sleep 30")
+        for how in ("squash", "merge"):
+            for theirs in ("mine.txt", "answer.txt"):
+                name = f"t-u{how[0]}{theirs[0]}"
+                before = g("rev-parse", "main")
+                wb, git, signer = self._killed_accept(name, how, 30)
+                for pid in (wb.pid, git, signer):
+                    os.kill(pid, signal.SIGKILL)
+                wb.wait(timeout=5)
+                deadline = time.monotonic() + 10
+                while Path(f"/proc/{git}").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(store.Task(name).status["closing"].get("merge_tree"), how)
+                (self.repo / theirs).write_text("MINE\n")
+                g("add", theirs)
+                r = subprocess.run([sys.executable, str(ROOT / "bin" / "wb"), "accept", name, "-m",
+                                    "feat: answer", "--merge", "--no-sign"], capture_output=True, text=True)
+                self.assertEqual(r.returncode, cli.NOT_MERGED, (how, theirs, r.stderr))
+                self.assertEqual(g("rev-parse", "main"), before, (how, theirs))
+                self.assertEqual(g("show", f":{theirs}"), "MINE\n", (how, theirs))
+                self.assertEqual((self.repo / theirs).read_text(), "MINE\n", (how, theirs))
+                if theirs == "mine.txt":  # the task's file out, theirs in: the merge refused over it
+                    self.assertIn("uncommitted changes (mine.txt)", r.stderr, how)
+                    self.assertFalse((self.repo / "answer.txt").exists(), how)
+                    self.assertEqual(g("status", "--porcelain", "--untracked-files=no"), "A  mine.txt\n", how)
+                else:
+                    self.assertIn("answer.txt changed after it was: nothing was undone", r.stderr, how)
+                g("reset", "-q", "--hard", before.strip())
+                Path(self.repo, ".git", "SQUASH_MSG").unlink(missing_ok=True)
+                (self.repo / theirs).unlink(missing_ok=True)
+
+    def test_an_accept_merge_retried_after_git_merged_keeps_later_edits_and_says_what_landed(self):
+        # #1800 (2026-12-04): wb killed just after git's merge; the user committed and edited on
+        # main, and the retry said merged as the branch's head, the user's own commit, not the
+        # merge. The retry finds the merge and touches nothing of theirs
+        g = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True,  # noqa
+                                      capture_output=True, text=True).stdout.strip()
+        for how in ("merge", "squash"):
+            name = f"t-l{how[0]}"
+            self.start(name, "ok")
+            wait_phase(name, {"review"})
+            real = gitops.merge
+
+            def then_killed(*a, **kw):
+                real(*a, **kw)
+                raise SystemExit(128 + signal.SIGTERM)
+            with mock.patch.object(gitops, "merge", then_killed), self.assertRaises(SystemExit):
+                run_wb("accept", name, "-m", "feat: answer", "--merge-as", how)
+            landed = g("rev-parse", "--short", "main")
+            (self.repo / "later.txt").write_text("later\n")
+            g("add", "later.txt")
+            g("commit", "-qm", "the user's own, after")
+            (self.repo / "later.txt").write_text("later, unstaged\n")
+            (self.repo / "staged.txt").write_text("staged\n")
+            g("add", "staged.txt")
+            head = g("rev-parse", "main")
+            out = run_wb("accept", name, "-m", "feat: answer", "--merge-as", how)
+            self.assertIn(f"merged into main as {landed}", out, how)
+            self.assertEqual(g("rev-parse", "main"), head, how)
+            self.assertEqual((self.repo / "later.txt").read_text(), "later, unstaged\n", how)
+            self.assertEqual(g("status", "--porcelain", "--untracked-files=no"),
+                             "M later.txt\nA  staged.txt", how)  # (stripped: " M later.txt")
+            row = [r for r in store.results() if r.get("task") == name][-1]
+            self.assertTrue(row["merged"], how)
+            g("rm", "-q", "--cached", "staged.txt")
+            (self.repo / "staged.txt").unlink()
+            g("reset", "-q", "--hard", "HEAD~2")  # the next one from the same base
+
     def test_two_accept_merges_into_one_checkout_take_turns(self):
         # #639: the command lock is per task, so two tasks' accepts merged into one checkout at
         # once; the merge lock in its git dir (shared by every profile) makes the second wait,

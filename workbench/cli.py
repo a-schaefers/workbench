@@ -6589,10 +6589,21 @@ def cmd_accept(a):
             # (#1231). No merge lock: while it's there, every other wb merge refuses the checkout.
             # Its signing git first, if it still waits: it landed the merge after this backed
             # it out, over the unmerged files (#1246)
-            gitops.clear_killed_merge(repo, close["merge_from"], tip, close.get("merge_as", "merge"),
-                                      close.get("merge_git"))
-        if into and into != "HEAD" and gitops.contains(repo, f"refs/heads/{into}", tip):
-            merged = gitops.git(repo, "rev-parse", "--short", f"refs/heads/{into}").strip()  # made already
+            # Only its own paths, while they hold what it staged (`merge_tree`): its reset took
+            # what the user staged meanwhile with it; changed since, nothing is undone (#1802)
+            try:
+                gitops.clear_killed_merge(repo, close["merge_from"], tip,
+                                          close.get("merge_as", "merge"), close.get("merge_git"),
+                                          close.get("merge_tree"))
+            except gitops.GitError as e:
+                refused = str(e)
+                print(f"wb: not merged: {e}", file=sys.stderr)
+        if refused:
+            pass
+        elif into and into != "HEAD" and gitops.contains(repo, f"refs/heads/{into}", tip):
+            # made already: the commit that landed it, not the branch's head, which may be the
+            # user's own commit made since (#1800)
+            merged = gitops.landed(repo, into, close.get("merge_from"), tip)
         elif into and into != "HEAD" and (merged := gitops.squashed(
                 repo, into, close.get("merge_from"), tip, close.get("message"))):
             pass  # a squash made already: it never holds the tip, so the retry squashed again (#432)
@@ -6606,10 +6617,16 @@ def cmd_accept(a):
                         repo, say=lambda m: print(f"wb: {m}", file=sys.stderr)):
                     # where the target stood before: a squash interrupted before merged_head was
                     # saved is found from it on the retry (#432, the audit of 1.8)
-                    close = {**close, "merge_from": gitops.git(
-                        repo, "rev-parse", "--verify", "-q", f"refs/heads/{into}",
-                        check=False).strip()}
+                    # an earlier try's staged tree belongs with its merge_from (#1802)
+                    close = {**{k: v for k, v in close.items() if k != "merge_tree"},
+                             "merge_from": gitops.git(
+                                 repo, "rev-parse", "--verify", "-q", f"refs/heads/{into}",
+                                 check=False).strip()}
                     task.set_status(closing=close)
+
+                    def note(**kw):  # into closing, for a retry: neither write drops the other
+                        close.update(kw)
+                        task.set_status(closing=close)
                     # every target is held to the base, a named branch too: reset or rebased
                     # since the start, the merge brought back what was withdrawn from it (#418)
                     # signed as the task's commit was, and a kill backs the checkout out: SIGTERM
@@ -6619,8 +6636,9 @@ def cmd_accept(a):
                                           how=close.get("merge_as", "merge"),
                                           sign=close.get("sign", True) and _signed(spec, a),
                                           message=close.get("message"),
-                                          started=lambda pid: task.set_status(closing={
-                                              **close, "merge_git": [pid, models._started(pid)]}))
+                                          staged=lambda tree: note(merge_tree=tree),
+                                          started=lambda pid: note(
+                                              merge_git=[pid, models._started(pid)]))
             except gitops.GitError as e:
                 refused = str(e)
                 print(f"wb: not merged: {e}", file=sys.stderr)

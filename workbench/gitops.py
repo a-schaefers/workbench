@@ -2444,7 +2444,8 @@ def merge_lock(repo: Path, say=None):
 
 def merge(repo: Path, task: str, into: str | None = None, base: str | None = None,
           *, tip: str | None = None, how: str = "merge", sign: bool = True,
-          started: Callable[[int], None] | None = None, message: str | None = None) -> str:
+          started: Callable[[int], None] | None = None, message: str | None = None,
+          staged: Callable[[str], None] | None = None) -> str:
     """Merge the task's branch into ``into`` (the branch it started from: task.json's
     base_branch), which the main checkout must have out, clean and not mid-merge; a conflict, an
     ignored file in the way, or a merge git left unfinished is backed out, leaving the repo as it
@@ -2459,7 +2460,8 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
     interruption (a SIGTERM, raised by the caller) backs the checkout out to where it was: a
     pinentry nobody answered hung accept until it was killed, leaving MERGE_HEAD and the staged
     merge in the user's checkout, and --no-sign's merge still signed (#420, the audit of 1.8).
-    ``started(pid)``: the pid of each git that may sign, once it runs, for clear_killed_merge.
+    ``started(pid)``: the pid of each git that may sign, once it runs, for clear_killed_merge;
+    ``staged(tree)``: the tree the merge staged, before its commit, for the same (#1802).
     ``message``: the squash's, in place of the tip's: wb accept's when it made no commit, the tip
     a step's, whose subject and `(step N)` trailer stood for the whole task on main (#1393)."""
     dirty, submodules = _uncommitted(repo)
@@ -2528,20 +2530,40 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
     # hooksPath's hooks among them (#499, Claude's audit of 1.90). The merge commit names the
     # branch as git's own would (fmt-merge-msg, the repo's merge.log and suppressDest kept), not
     # the tip's SHA it merges (#471, the audit of 1.8)
+    # The merge is staged first and committed (signed) apart, its staged tree written down in
+    # between (``staged``): while the signer waited the user's own `git add` went into the same
+    # index, and the backout's `reset --merge` took it with the merge (#1802, 2026-12-04)
+    ours = None
+
+    def staging(args):
+        nonlocal ours
+        git(repo, *NO_HOOKS, *args)
+        ours = git(repo, "write-tree").strip()
+        if staged:
+            staged(ours)
     try:
-        if how == "squash":  # no MERGE_HEAD to abort: backed out with reset --merge
-            git(repo, *NO_HOOKS, "merge", "--squash", "--ff", "--no-commit", source)
+        if how == "squash":
+            staging(["merge", "--squash", "--ff", "--no-commit", source])
             committing([*NO_HOOKS, "commit", "--no-verify", "-q",
                         *(("--cleanup=verbatim", "-m", message) if message else ("-C", source))])
         elif how == "ff":
             committing([*NO_HOOKS, "merge", "--ff-only", "--no-squash", source])
         else:
-            committing([*NO_HOOKS, "merge", "--no-ff", "--commit", "--no-squash", "--no-verify",
-                        "--no-log", "-m", merge_message(repo, task, source), source])
+            staging(["merge", "--no-ff", "--no-commit", "--no-squash", "--no-log", source])
+            if _merging(repo):  # else "already up to date": nothing to commit, the check below
+                committing([*NO_HOOKS, "commit", "--no-verify", "-q", "-m",
+                            merge_message(repo, task, source)])
     except BaseException as e:  # a conflict, a timeout, a SIGTERM: the checkout as it was (#420)
-        _back_out(repo, before, source, how)
+        what = "squashing" if how == "squash" else "merging"
+        try:
+            _back_out(repo, before, source, how, ours)
+        except GitError as left:  # the user changed the merge's own files meanwhile (#1802)
+            if not isinstance(e, GitError):
+                raise e from None  # interrupted: the retry finds it still staged, and says so
+            raise GitError(f"{what} {branch_name(task)} failed ({str(e).splitlines()[0]}), "
+                           f"and {left}") from None
         if isinstance(e, GitError):
-            raise failed("squashing" if how == "squash" else "merging", e) from None
+            raise failed(what, e) from None
         raise
     if how == "squash":
         if git(repo, "rev-parse", "HEAD").strip() == before:  # a no-op squash committed nothing
@@ -2550,7 +2572,11 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
     if _merging(repo) or _run(repo, ("merge-base", "--is-ancestor", source, "HEAD"),
                               check=False).returncode:
         # HEAD or the index changed with no MERGE_HEAD (a squash staged) is backed out too (#430)
-        _back_out(repo, before, source, how)
+        try:
+            _back_out(repo, before, source, how, ours)
+        except GitError as left:
+            raise GitError(f"git didn't complete the merge of {branch_name(task)} (a merge "
+                           f"setting of yours?), and {left}") from None
         raise GitError(f"git didn't complete the merge of {branch_name(task)} (a merge setting "
                        "of yours?); it was backed out: merge it by hand")
     return git(repo, "rev-parse", "--short", "HEAD").strip()
@@ -2627,40 +2653,133 @@ def squashed(repo: Path, into: str, before: str | None, tip: str,
     return None
 
 
-def _back_out(repo: Path, before: str, source: str | None = None, how: str = "merge") -> None:
+def _back_out(repo: Path, before: str, source: str | None = None, how: str = "merge",
+              ours: str | None = None) -> None:
     """Undo wb's own merge of ``source`` in the user's checkout, which was clean at ``before``: a
-    conflict, a signature that timed out, a kill mid-merge. `reset --merge` drops MERGE_HEAD and
-    the staged merge (a squash leaves no MERGE_HEAD), and a commit made just before an
-    interruption. Only what this merge did: a MERGE_HEAD of another merge is left, and a HEAD
-    that moved past ``before`` by anything but this merge's own commit is reset to, not from.
-    The rollback reset to the HEAD it had read, rewinding another accept's merge that landed in
-    between (#639, Codex's audit of 1.90.6)."""
+    conflict, a signature that timed out, a kill mid-merge. Only what this merge did: a MERGE_HEAD
+    of another merge is left, and a HEAD that moved past ``before`` by anything but this merge's
+    own commit is reset to, not from (the rollback reset to the HEAD it had read, rewinding
+    another accept's merge that landed in between: #639, Codex's audit of 1.90.6). Only the
+    merge's own paths, too, and only while they still hold what it staged (``ours``, the tree
+    merge() wrote down; its own commit's; else, with no record, merge-tree's of the same merge):
+    `reset --merge` and `merge --abort` reset the whole index, and a file the user staged while
+    the signer waited, or after a killed accept left its squash staged, was gone after the retry
+    (#1802, 2026-12-04). A path of the merge's the user changed since refuses it all (GitError,
+    naming them), with nothing undone; everything else of theirs, staged or not, stays as it is.
+    ``ours`` None with no record or commit: git's merge just returned (a conflict), so what the
+    index holds beyond HEAD is the merge's."""
     tip = git(repo, "rev-parse", "-q", "--verify", f"{source}^{{commit}}",
               check=False).strip() if source else ""
-    if _merging(repo):
-        theirs = git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).strip()
-        if tip and theirs != tip:
-            return  # someone else's merge under way: not ours to abort
-        git(repo, "merge", "--abort", check=False)
+    merging = _merging(repo)
+    if merging and tip and git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD",
+                               check=False).strip() != tip:
+        return  # someone else's merge under way: not ours to abort
     head = git(repo, "rev-parse", "HEAD", check=False).strip()
-    to = before if head == before or not tip or _made_by(repo, head, before, tip, how) else head
-    if head != to or git(repo, "status", "--porcelain", "--untracked-files=no", check=False).strip():
-        git(repo, "reset", "-q", "--merge", to, check=False)
+    made = bool(head != before and tip and _made_by(repo, head, before, tip, how))
+    to = before if head == before or not tip or made else head
+    if made:
+        ours = git(repo, "rev-parse", f"{head}^{{tree}}").strip()
+    paths, changed = _ours_left(repo, to, before, ours)
+    if changed:
+        raise GitError(f"the merge is still staged in {repo}, and {_listed(changed)} changed "
+                       "after it was: nothing was undone, so nothing of yours was lost. Commit "
+                       "it, or take its files back out by hand")
+    if made:
+        git(repo, "reset", "-q", "--soft", before)
+    if paths:  # literal paths, through stdin: as many as the merge wrote
+        _run(repo, ("restore", f"--source={to}", "--staged", "--worktree", "--pathspec-from-file=-",
+                    "--pathspec-file-nul"), {"GIT_LITERAL_PATHSPECS": "1"},
+             input=b"\0".join(paths) + b"\0")
+    if merging:
+        git(repo, "merge", "--quit", check=False)  # MERGE_HEAD and its message, nothing else
+    elif how == "squash" and tip:
+        msg = Path(repo, git(repo, "rev-parse", "--git-path", "SQUASH_MSG", check=False).strip())
+        with contextlib.suppress(OSError):
+            if f"\ncommit {tip}\n" in msg.read_text(errors="replace"):
+                msg.unlink()
+
+
+def _ours_left(repo: Path, to: str, before: str,
+               ours: str | None) -> tuple[list[bytes], list[str]]:
+    """(the paths the merge staged, those of them that no longer hold what it staged there), for
+    _back_out. With ``ours``, the merge's paths are where it differs from ``before``; each must
+    still be in the index as ``ours`` has it (unmerged, for a path merge-tree says conflicts) and
+    unchanged in the work tree since (a path it deleted: absent). Without, git's merge just
+    returned and every path the index holds beyond ``to`` is the merge's."""
+    unmerged = {row.split(b"\t", 1)[1] for row in _run(repo, ("ls-files", "-u", "-z")).stdout
+                .split(b"\0") if b"\t" in row}
+    if not ours:
+        cached = _run(repo, ("diff", "--cached", "--name-only", "--no-renames", "-z", to)).stdout
+        return sorted({p for p in cached.split(b"\0") if p} | unmerged), []
+    raw = _run(repo, ("diff-tree", "-r", "-z", "--no-renames", before, ours)).stdout.split(b"\0")
+    want = {}  # path: (mode, object) the merge staged, None where it deleted the path
+    for meta, path in zip(raw[0::2], raw[1::2]):
+        if meta.startswith(b":"):
+            _, mode, _, obj, _ = meta[1:].split(b" ")
+            want[path] = None if mode == b"000000" else (mode, obj)
+    index = {}
+    for row in _run(repo, ("ls-files", "-s", "-z")).stdout.split(b"\0"):
+        if b"\t" in row:
+            meta, path = row.split(b"\t", 1)
+            if path in want:
+                mode, obj, stage = meta.split(b" ")
+                if stage == b"0":
+                    index[path] = (mode, obj)
+    status = _run(repo, ("status", "--porcelain=v2", "-z", "--untracked-files=no", "--no-renames",
+                         "--ignore-submodules=none")).stdout.split(b"\0")
+    worktree, rows = set(), iter(status)  # tracked paths whose work-tree file differs from the index
+    for row in rows:
+        kind, fields = row[:1], row.split(b" ")
+        n = {b"1": 8, b"2": 9}.get(kind)
+        if n is not None and len(fields) > n:
+            if kind == b"2":
+                next(rows, None)
+            if fields[1][1:2] != b".":
+                worktree.add(b" ".join(fields[n:]))
+    changed = []
+    for path, w in want.items():
+        name = path.decode("utf-8", "replace")
+        if path in unmerged:  # a conflict: still unmerged, its file as git's merge wrote it
+            file = os.path.join(repo, os.fsdecode(path))
+            same = w is not None and os.path.isfile(file) and _run(
+                repo, ("hash-object", f"--path={name}", "--", file), check=False
+            ).stdout.strip() == w[1]
+        elif w is None:  # deleted by the merge: still gone from the index and the work tree
+            same = path not in index and not os.path.lexists(os.path.join(repo, os.fsdecode(path)))
+        else:
+            same = index.get(path) == w and path not in worktree
+        if not same:
+            changed.append(name)
+    return sorted(want), changed
+
+
+def _predicted(repo: Path, before: str, tip: str) -> str | None:
+    """The tree merging ``tip`` onto ``before`` stages, from the same merge done in memory
+    (merge-tree, git 2.38+, labelled as git's merge labels a conflict): for a killed merge whose
+    staged tree went unrecorded. None on an older git."""
+    head = "HEAD" if git(repo, "rev-parse", "HEAD", check=False).strip() == before else before
+    r = _run(repo, ("merge-tree", "--write-tree", "-z", head, tip), check=False)
+    if r.returncode not in (0, 1):
+        return None
+    return r.stdout.split(b"\0", 1)[0].strip().decode() or None
 
 
 def clear_killed_merge(repo: Path, before: str, tip: str, how: str = "merge",
-                       merge_git: list | None = None) -> None:
+                       merge_git: list | None = None, ours: str | None = None) -> None:
     """What an earlier accept's merge of ``tip`` onto ``before`` left in the user's checkout when
     it was SIGKILLed, which no handler sees, so merge()'s backout never ran: MERGE_HEAD at the
     tip, or a staged squash whose SQUASH_MSG names it. A merge whose commit was made (HEAD holds
     the tip: git committed, then died before removing MERGE_HEAD) is quit, the rest backed out
-    for the retry to merge again. Killed while the signer waited, the retry called wb's own
-    staged merge "uncommitted changes" and closed the task unmerged; with the commit made, it
-    said merged with the checkout still mid-merge, and the user's next commit became a merge
-    (#1231, bar round 4). Anything else, a merge of another tip, is left alone. First the killed
-    try's own git, ``merge_git`` ([pid, start], merge()'s ``started``), detached so it outlived
-    wb, is ended if it still waits on its signer: backed out under it, the merge it landed later
-    left the index and files unmerged (#1246). Only then is what it left read."""
+    for the retry to merge again: only the merge's own paths, while they still hold ``ours``
+    (closing's `merge_tree`; with none recorded, merge-tree's prediction), and a path of it the
+    user changed since refuses (GitError) with nothing undone (#1802). Killed while the signer
+    waited, the retry called wb's own staged merge "uncommitted changes" and closed the task
+    unmerged; with the commit made, it said merged with the checkout still mid-merge, and the
+    user's next commit became a merge (#1231, bar round 4). Anything else, a merge of another
+    tip, is left alone. First the killed try's own git, ``merge_git`` ([pid, start], merge()'s
+    ``started``), detached so it outlived wb, is ended if it still waits on its signer: backed
+    out under it, the merge it landed later left the index and files unmerged (#1246). Only
+    then is what it left read."""
     if merge_git:
         end_session(*merge_git)
     if how == "merge" and _merging(repo):
@@ -2668,13 +2787,45 @@ def clear_killed_merge(repo: Path, before: str, tip: str, how: str = "merge",
             return
         if contains(repo, "HEAD", tip):
             git(repo, "merge", "--quit", check=False)
-        else:
-            _back_out(repo, before, tip, how)
+            return
     elif how == "squash" and git(repo, "rev-parse", "HEAD", check=False).strip() == before:
         msg = Path(repo, git(repo, "rev-parse", "--git-path", "SQUASH_MSG", check=False).strip())
-        with contextlib.suppress(OSError):
-            if f"\ncommit {tip}\n" in msg.read_text(errors="replace"):
-                _back_out(repo, before, tip, how)
+        try:
+            if f"\ncommit {tip}\n" not in msg.read_text(errors="replace"):
+                return
+        except OSError:
+            return
+    else:
+        return
+    try:
+        _back_out(repo, before, tip, how, ours or _unrecorded(repo, before, tip))
+    except GitError as e:
+        raise GitError(f"an earlier wb accept was stopped mid-merge, and {e}") from None
+
+
+def _unrecorded(repo: Path, before: str, tip: str) -> str:
+    """The tree a killed merge staged before it could be recorded (killed while git merged):
+    merge-tree's of the same merge, or a refusal when this git can't say."""
+    if ours := _predicted(repo, before, tip):
+        return ours
+    raise GitError(f"the merge is still staged in {repo}, and this git (before 2.38) can't tell "
+                   "its files from yours: nothing was undone. Commit it, or take its files back "
+                   "out by hand")
+
+
+def landed(repo: Path, into: str, before: str | None, tip: str) -> str:
+    """The commit on ``into`` that brought ``tip`` in, wb's merge (or the tip, fast-forwarded):
+    the first of its first-parent line since ``before`` to hold the tip. A retry after git's
+    merge said merged as the branch's head, a commit of the user's made since (#1800). The
+    branch's head when ``before`` isn't known."""
+    ref = f"refs/heads/{into}"
+    if before:
+        line = git(repo, "rev-list", "--first-parent", "--reverse", ref, f"^{before}",
+                   check=False).split()
+        for c in line:
+            if contains(repo, c, tip):
+                return git(repo, "rev-parse", "--short", c).strip()
+    return git(repo, "rev-parse", "--short", ref).strip()
 
 
 def _made_by(repo: Path, head: str, before: str, tip: str, how: str) -> bool:
