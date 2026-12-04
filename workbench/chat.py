@@ -3225,7 +3225,8 @@ def thread_mark(kind: str, driver: str, session: str, pid: int | None = None) ->
 
 # The page's list of conversations (#1703, 2026-12-03): with two or more that can take a message,
 # the state's `threads`, each `{thread, title, repo, driver, status, live, listens?, muted?,
-# headless?, resume?, spend_usd?}` (the last three a headless conversation wb runs, #1710), the
+# resume?, headless?, spend_usd?}` (`resume`, the command that continues it in a terminal, every
+# one's, #1711; `headless` one wb runs, `spend_usd` what wb's turns in it cost, #1710), the
 # live ones first, then by when each opened; a thread that can't take a message now is listed
 # only while a row of its is in the state's messages, so its history can still be opened. Its
 # `status`, the one thing it waits on, first that holds: `terminal` (a dialog waits there: a notice
@@ -3290,17 +3291,19 @@ def thread_list(roster: list[dict], lst: dict | None, rows: list[dict], tasks: l
         listens = bool(t.get("live")) and _listens_in(t, lst)
         mine = [k for k in tasks if k.get("thread") == t["thread"]]
         queued = next((k for k in mine if k.get("phase") == "queued"), None)
-        head = headless.extra(t)  # a headless conversation wb runs (#1710): its resume and spend
+        head = headless.extra(t)  # a headless conversation wb runs (#1710): its spend
         status = ("gone" if not t.get("live")
                   else "terminal" if t["thread"] in asking or (listens and _waiting_fact(lst))
                   else "working" if (listens and lst.get("busy")) or any(k.get("phase") in ("running", "testing") for k in mine)
                   or (head and headless.running(t["thread"]))
                   else ("api" if queued.get("via") == "api" else "gpu") if queued
                   else "you")
+        # every conversation's way back into it in a terminal (#1711), not a headless one's alone
+        back = resume_command(t)
         out.append({"thread": t["thread"], "title": thread_title(t), "repo": str(t.get("repo") or ""),
                     "driver": t["driver"], "status": status, "live": bool(t.get("live")),
                     **({"listens": True} if listens else {}), **({"muted": True} if t["thread"] in quiet else {}),
-                    **head})
+                    **({"resume": back} if back else {}), **head})
     order = {t["thread"]: (not t.get("live"), t.get("opened") or 0) for t in roster}
     return sorted(out, key=lambda x: order[x["thread"]])
 
@@ -3441,8 +3444,16 @@ def thread_record(tid) -> dict | None:
 def dispatched(t: dict | None) -> bool:
     """Whether thread ``t`` is a headless conversation wb runs (#1710, headless.py): `headless`
     with no process of a host's (`pid`: a host's registration always names one, a schedule fire's
-    `--headless` too, and a terminal's attach drops `headless`)."""
-    return isinstance(t, dict) and bool(t.get("headless")) and not t.get("pid")
+    thread too, and a terminal's attach drops `headless`), and still on: `wb chat thread attach`
+    stands it by (#1711), so wb starts no turn in it once a terminal is to take it over."""
+    return isinstance(t, dict) and bool(t.get("headless")) and not t.get("pid") and t.get("state", "on") == "on"
+
+
+def _said_headless(t: dict | None) -> bool:
+    """Whether a send to thread ``t`` is said `headless` (#1709): nobody at a terminal there, a
+    host's headless session or one wb runs (#1710); one wb ran that `wb chat thread attach` stood
+    by is a terminal's now (#1711), its hosts deliver it, never a turn."""
+    return isinstance(t, dict) and bool(t.get("headless")) and (bool(t.get("pid")) or dispatched(t))
 
 
 def headless_thread(repo: str, name: str, rec: dict) -> dict | None:
@@ -3597,7 +3608,7 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
                                     f"wb chat token lend {name} --thread <id>", "not_yours")
         if scopes and not _within(_where(t), scopes):
             raise RouteRefused(403, f"conversation {thread[:80]} is outside this token's repositories", "out_of_scope")
-        return {"thread": thread, "routed": "headless" if t.get("headless") else "thread",
+        return {"thread": thread, "routed": "headless" if _said_headless(t) else "thread",
                 "resume": resume_command(t), "repo": _where(t) or None}
     if repo is None:
         if not scopes:
@@ -3615,7 +3626,7 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
     if live:
         idx = _offsets()
         t = max(live, key=lambda x: _active_at(x, idx))
-        return {"thread": t["thread"], "routed": "headless" if t.get("headless") else "thread",
+        return {"thread": t["thread"], "routed": "headless" if _said_headless(t) else "thread",
                 "resume": resume_command(t), "repo": want}
     if rec and rec.get("dispatch") is True and (t := headless_thread(want, name or "", rec)):
         return {"thread": t["thread"], "routed": "headless", "resume": resume_command(t), "repo": want}
@@ -3641,7 +3652,7 @@ def route_view(msg: dict) -> dict:
     if not (isinstance(tid, str) and store.THREAD_RE.fullmatch(tid)):
         return {"thread": None, "routed": "listener", "resume": None}
     t = next((x for x in threads(live=False) if x["thread"] == tid), None)
-    return {"thread": tid, "routed": "headless" if t and t.get("headless") else "thread",
+    return {"thread": tid, "routed": "headless" if _said_headless(t) else "thread",
             "resume": resume_command(t)}
 
 

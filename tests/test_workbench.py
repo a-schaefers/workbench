@@ -24101,6 +24101,33 @@ class ScheduledRuns(Base):
         self.assertNotIn("session", schedule.opencode_outcome(0, json.dumps({"sessionID": "a b; rm"}), ""))
         self.assertIsNone(schedule.resume_line({"repo": str(self.repo)}, {"session": "$(x)"}))
 
+    def test_a_fire_becomes_a_thread_labelled_from_schedule_that_a_terminal_resumes(self):
+        # #1711, 2026-12-03: a fire's session id was only in runs.jsonl (#1698); no thread list,
+        # page or `wb chat thread attach` knew the conversation a night's work was done in
+        from workbench import chat, schedule
+        from tests.test_chat_headless import without_real_drivers
+        rest = os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep) if d != str(self.bin))
+        os.environ["PATH"] = f"{self.bin}{os.pathsep}{without_real_drivers(rest, Path(self.tmp.name) / 'no-drivers')}"
+        sid = "0b9c3f6e-1d2a-4c55-9e1f-7a8b9c0d1e2f"
+        self.add()
+        self.assertEqual(self.fire(), 0)
+        self.assertEqual(self.fire(), 0)                                     # the same session: one thread
+        self.assertEqual([r["kind"] for r in store.thread_rows()], ["open"])
+        t = next(x for x in chat.threads() if x["thread"] == f"claude:{sid}")
+        back = f"cd {self.repo} && claude --resume {sid}"
+        self.assertEqual((t["title"], t["by"], t["headless"], t["live"], chat.dispatched(t), chat.resume_command(t)),
+                         ("from schedule night", "schedule", True, False, False, back))
+        listed = [json.loads(x) for x in run_wb("chat", "thread", "list").splitlines()]
+        self.assertEqual([(x["thread"], x["resume"]) for x in listed], [(f"claude:{sid}", back)])
+        self.assertEqual(run_wb("chat", "thread", "attach", f"claude:{sid}", "--wait", "0").splitlines()[-1], back)
+        p = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertEqual(chat.thread_register("claude", sid, p.pid, cwd=str(self.repo)), (f"claude:{sid}", "attach"))
+        t = chat.thread_record(f"claude:{sid}")
+        self.assertEqual((t["title"], t.get("by"), t.get("headless"), t["pid"]), ("from schedule night", None, None, p.pid))
+        self.assertEqual(schedule.fire_thread("night", {"repo": str(self.repo)}, "claude", "$(x)"), "")
+
     def test_a_fire_is_skipped_while_the_last_lives_and_without_room_for_api_money(self):
         import fcntl
         from workbench import schedule

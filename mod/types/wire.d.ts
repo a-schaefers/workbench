@@ -153,8 +153,10 @@ export type OpenTask = { name: string; phase: string; model?: string; label?: st
 export type ChatThread = {
   thread: string; title: string; repo: string; driver: string
   status: 'terminal' | 'working' | 'gpu' | 'api' | 'you' | 'gone'; live: boolean; listens?: boolean; muted?: boolean
-  /** a headless conversation wb runs (#1710): the command that opens it, and what its turns cost */
-  headless?: boolean; resume?: string | null; spend_usd?: number
+  /** the command that continues it in a terminal, every one's (#1711) */
+  resume?: string
+  /** a headless conversation wb runs, and what wb's turns in it cost (#1710) */
+  headless?: boolean; spend_usd?: number
 }
 /** one of the state's `asks` (chat.asks_view, #1708): an OpenCode permission ask or question form,
  * or a Claude Code permission prompt (`driver: 'claude'`, #1712), the web may answer, only while

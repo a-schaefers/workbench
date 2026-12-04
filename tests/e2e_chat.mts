@@ -1832,6 +1832,10 @@ async function run(engine: string, device?: string) {
       await page.click('#th-list .th[data-thread="claude:e2e-alpha"]')
       await until(async () => (await said()).join() === 'Alpha says one.' && (await page.evaluate(() => location.hash)) === '#t/claude:e2e-alpha')
       await until(async () => await page.locator('#composer').isVisible() && await page.locator('#th-ro').isHidden())
+      // its way back in a terminal under the head (#1711), every conversation's command
+      await until(async () => await page.locator('#th-resume').isVisible()
+        && (await page.textContent('#th-resume code')) === `cd ${repo} && claude --resume e2e-alpha`)
+        .catch(async () => { throw new Error('resume: ' + await page.textContent('#th-resume')) })
       if (await page.locator('#thread .row.user').count()) throw new Error("the user's messages no conversation read, in Alpha's")
       // Beta speaks while Alpha is shown: unread on Beta's chip and in the tab's title, Alpha's none
       wb('chat', 'reply', '--text', 'Beta says two.', '--thread', 'claude:e2e-beta')

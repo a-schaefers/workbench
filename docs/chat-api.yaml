@@ -1628,10 +1628,12 @@ components:
           description: a headless conversation wb runs for a token that may dispatch (workbench 2.6.3, #1710)
         resume:
           type: string
-          description: a headless one's command that opens it in a terminal
+          description: >-
+            the command that continues it in a terminal (cd <repo> && claude --resume <id>, or
+            opencode -s <id>), every one's (#1711); wb chat thread attach takes a headless one over first
         spend_usd:
           type: number
-          description: what a headless one's turns cost, as its driver priced them (spend, outside the day cap)
+          description: what wb's headless turns in it cost, as its driver priced them (spend, outside the day cap)
       additionalProperties: true
     Wait:
       type: object

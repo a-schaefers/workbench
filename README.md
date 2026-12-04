@@ -205,7 +205,8 @@ can revoke it there at any time. A token is one of two kinds:
 
 With `--dispatch`, a token's request to a project with no session open starts a conversation
 there with no terminal: the orchestrator agent works on it, refuses anything that needs your yes,
-and replies to the program. You can open that conversation in a terminal later. Only you can
+and replies to the program. You can take that conversation over in a terminal later (`wb chat
+thread attach`). Only you can
 allow this, and it never starts when the orchestrator agent runs on your GPU.
 
 The ways in:
