@@ -24,11 +24,12 @@
   const POLL_MS = 30000          // read again while shown: a look or a note changes no setting
   const OPEN_KEY = 'wb-studio-open', DRAFT_KEY = 'wb-studio-draft'
   const PAGE = 'studio.page', DROP = 'studio.drop', USER_DROP = 'studio.user-drop'
-  const GROUPS: [string, string, string][] = [['pictures', 'Pictures', 'Pictures'], ['3d', '3D', '3D'],
-    ['sound', 'Sound and music', 'Sound'], ['video', 'Video', 'Video'], ['other', 'Other', 'Other']]
+  const GROUPS: [string, string, string][] = [['pictures', t('Pictures'), t('Pictures')], ['3d', '3D', '3D'],
+    ['sound', t('Sound and music'), t('Sound')], ['video', t('Video'), t('Video')], ['other', t('Other'), t('Other')]]
   const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe'])  // the lane's two: enough for cuts, not for drawing
   // who changed How you work, as settings-changes.jsonl's `by` says it, in the page's second person
-  const BY: Record<string, string> = { web: 'you', terminal: 'you in the terminal', claude: 'Claude', opencode: 'OpenCode', agent: 'an agent', other: 'another driver' }
+  // what goes to the driver (ASK, the asks' texts) stays in English: the page's words alone are translated
+  const BY: Record<string, string> = { web: t('you'), terminal: t('you in the terminal'), claude: 'Claude', opencode: 'OpenCode', agent: t('an agent'), other: t('another driver') }
   // the Ask links' requests: each one a [web chat] prompt the user sends; the write and the merge ask
   // for a change, which the driver makes and says in a line, as it keeps How you work (2026-12-02)
   const ASK = {
@@ -39,8 +40,9 @@
     notes: (who: string) => `About ${who}'s notes in Studio: `,
     merge: 'Merge this draft into Studio › How you work, keeping both unless my draft says otherwise, then save it and tell me what changed:',
   }
-  const PLACEHOLDER = 'For example:\nI make pixel-art sprites and music for a small 2D game.\nAseprite for sprites, Tiled for maps. ' +
-    'Palette: art/main.gpl, sprites 32x32.\nKeep my originals; new versions go next to them.\nNo AI copies of real people\'s voices.'
+  const PLACEHOLDER = [t('For example:'), t('I make pixel-art sprites and music for a small 2D game.'),
+    t('Aseprite for sprites, Tiled for maps. Palette: art/main.gpl, sprites 32x32.'),
+    t('Keep my originals; new versions go next to them.'), t("No AI copies of real people's voices.")].join('\n')
 
   // ---- small helpers ----
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: unknown) => {
@@ -62,17 +64,18 @@
     String(text).split(/`([^`]+)`/).forEach((part, i) => p.append(i % 2 ? el('code', '', part) : part))
     return p
   }
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
   const ago = (ts: number) => {
     const s = Math.max(0, Date.now() / 1000 - ts)
-    return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`
+    return s < 60 ? t('just now') : s < 3600 ? t('{n} min ago', { n: Math.floor(s / 60) }) : s < 86400 ? t('{n} h ago', { n: Math.floor(s / 3600) }) : t('{n} d ago', { n: Math.floor(s / 86400) })
   }
+  // a found item's kinds (found.json's `how`), the tags its row shows
+  const TAGS: Record<string, string> = { connected: t('connected'), command: t('command'), howto: t('how-to'), app: t('app') }
   // the local date and time, for an age's `title`: the age never changes colour or warns
-  const when = (ts: number) => new Date(ts * 1000).toLocaleString()
-  const day = (ts: number) => new Date(ts * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  const when = (ts: number) => new Date(ts * 1000).toLocaleString(i18nLocales())
+  const day = (ts: number) => new Date(ts * 1000).toLocaleDateString(lang() === 'en' ? 'en-US' : lang(), { month: 'short', day: 'numeric' })
   const dayWord = (ts: number) => {
     const d = new Date(ts * 1000), today = new Date(), y = new Date(Date.now() - 86400000)
-    return d.toDateString() === today.toDateString() ? 'today' : d.toDateString() === y.toDateString() ? 'yesterday' : day(ts)
+    return d.toDateString() === today.toDateString() ? t('today') : d.toDateString() === y.toDateString() ? t('yesterday') : day(ts)
   }
   const bytes = (t: string) => new TextEncoder().encode(t).length
   const lineCount = (t: string) => t ? t.replace(/\n$/, '').split('\n').length : 0
@@ -176,14 +179,14 @@
       forget()
       if (later === null) closeSheet()
       else { draft = { text: later, base: version(), baseText: pageText(), ts: Date.now() }; store.set(DRAFT_KEY, draft) }
-      WB.toast('How you work saved.')
+      WB.toast(t('How you work saved.'))
     } else if (r.body.clash && typeof r.body.clash.version === 'string') {
       // changed since this draft's base: the switch between yours and the page as it is now, inline
       if (!draft) draft = { text, base, baseText: pageText() }
       clash = { now: String(r.body.clash.text ?? ''), version: r.body.clash.version, edited: r.body.clash.edited, tab: 'mine' }
     } else {
-      refusal = r.status === 0 ? "The computer didn't answer: your draft is kept on this device."
-        : `How you work wasn't saved: ${String(r.body.error || `the server said ${r.status}`).replace(/^wb: /, '')}`
+      refusal = r.status === 0 ? t("The computer didn't answer: your draft is kept on this device.")
+        : t("How you work wasn't saved: {why}", { why: r.body.error ? t(String(r.body.error).replace(/^wb: /, '')) : t('the server said {status}', { status: r.status }) })
     }
     update()
   }
@@ -193,8 +196,9 @@
     update()
     const r = await write(key, note.id)
     dropping = ''
-    if (r.ok) WB.toast(`Dropped: ${note.text.length > 48 ? note.text.slice(0, 47).trimEnd() + '…' : note.text}`)
-    else notesRefusal = `That note wasn't dropped: ${String(r.body.error || (r.status ? `the server said ${r.status}` : "the computer didn't answer")).replace(/^wb: /, '')}`
+    if (r.ok) WB.toast(t('Dropped: {note}', { note: note.text.length > 48 ? note.text.slice(0, 47).trimEnd() + '…' : note.text }))
+    else notesRefusal = t("That note wasn't dropped: {why}", { why: r.body.error ? t(String(r.body.error).replace(/^wb: /, ''))
+      : r.status ? t('the server said {status}', { status: r.status }) : t("the computer didn't answer") })
     update()
   }
 
@@ -205,8 +209,8 @@
       const body = await r.json().catch(() => ({}))
       if (n < wrote) return
       if (r.ok && Array.isArray(body.rows)) { rows = body.rows; why = '' }
-      else why = body.error || `the server said ${r.status}`
-    } catch { if (n >= wrote) why = "the computer can't be reached" }
+      else why = body.error ? t(body.error) : t('the server said {status}', { status: r.status })
+    } catch { if (n >= wrote) why = t("the computer can't be reached") }
     if (!offered && rows) {
       offered = true
       const kept = store.get<Draft>(DRAFT_KEY)
@@ -272,28 +276,28 @@
   const ta = el('textarea', 'sd-text')
   ta.rows = 8
   ta.placeholder = PLACEHOLDER
-  ta.setAttribute('aria-label', 'How you work')
+  ta.setAttribute('aria-label', t('How you work'))
   ta.spellcheck = true
   const savedView = el('div', 'sd-saved')     // the clash's "Saved now": read-only, its changes since your base
   savedView.setAttribute('role', 'region')
-  savedView.setAttribute('aria-label', 'How you work as it is saved now')
+  savedView.setAttribute('aria-label', t('How you work as it is saved now'))
   const bar = el('div', 'sd-bar')
-  const saveBtn = button('plain sd-save', 'Save', () => { if (draft) save(draft.text, draft.base) })
-  const cancelBtn = button('plain', 'Cancel', () => cancel())
-  const unsaved = el('span', 'small sd-unsaved', 'Unsaved')
+  const saveBtn = button('plain sd-save', t('Save'), () => { if (draft) save(draft.text, draft.base) })
+  const cancelBtn = button('plain', t('Cancel'), () => cancel())
+  const unsaved = el('span', 'small sd-unsaved', t('Unsaved'))
   const sizeLine = el('span', 'small sd-size')
   bar.append(saveBtn, cancelBtn, unsaved, sizeLine)
   const confirmBox = el('div', 'sd-confirm')
   const refusedLine = el('p', 'small set-refused sd-refused')
   inline.append(ta, savedView, bar)
   const preview = el('div', 'sd-preview')
-  const editBtn = button('plain sd-edit', 'Edit', () => openSheet())
+  const editBtn = button('plain sd-edit', t('Edit'), () => openSheet())
   const changedLine = el('p', 'small set-changed sd-changed')
   const writeAsk = askLink('', () => ASK.write)  // named at each fill: fillPage, as the driver is
   // Asking first lives in Settings (the owner-approved review, 2026-12-04); its lines in this page's
   // Asking section: one line and a link that opens Settings at its card
   const askPointer = el('p', 'small sd-dim sd-asking')
-  const askOpen = button('set-ask sd-asking-open', 'Open Asking first', () => {
+  const askOpen = button('set-ask sd-asking-open', t('Open Asking first'), () => {
     location.hash = 'settings'
     document.dispatchEvent(new CustomEvent('wb-settings-group', { detail: 'asking' }))
   })
@@ -322,17 +326,17 @@
   sheet.hidden = true
   sheet.setAttribute('role', 'dialog')
   sheet.setAttribute('aria-modal', 'true')
-  sheet.setAttribute('aria-label', 'Edit How you work')
+  sheet.setAttribute('aria-label', t('Edit How you work'))
   const sheetBar = el('div', 'sd-sheet-bar')
-  const sheetCancel = button('sd-sheet-btn', 'Cancel', () => cancel())
-  const sheetSave = button('sd-sheet-btn sd-sheet-save', 'Save', () => { const t = sheetTa.value; save(t, draft ? draft.base : version()) })
-  sheetBar.append(sheetCancel, el('b', 'sd-sheet-title', 'How you work'), sheetSave)
+  const sheetCancel = button('sd-sheet-btn', t('Cancel'), () => cancel())
+  const sheetSave = button('sd-sheet-btn sd-sheet-save', t('Save'), () => { save(sheetTa.value, draft ? draft.base : version()) })
+  sheetBar.append(sheetCancel, el('b', 'sd-sheet-title', t('How you work')), sheetSave)
   const sheetTop = el('div', 'sd-sheet-top')   // the confirm, the clash and a refusal, over the box
   const sheetTa = el('textarea', 'sd-sheet-text')
   sheetTa.placeholder = PLACEHOLDER
-  sheetTa.setAttribute('aria-label', 'How you work')
+  sheetTa.setAttribute('aria-label', t('How you work'))
   const sheetSaved = el('div', 'sd-saved sd-sheet-saved')
-  const sheetFoot = el('p', 'small sd-sheet-foot', 'Draft kept on this phone')
+  const sheetFoot = el('p', 'small sd-sheet-foot', t('Draft kept on this phone'))
   sheet.append(sheetBar, sheetTop, sheetTa, sheetSaved, sheetFoot)
   sheetTa.addEventListener('input', () => setDraft(sheetTa.value))
   sheetTa.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); cancel() } })
@@ -360,13 +364,13 @@
   function fillPage() {
     const p = pageRow(), text = pageText(), ver = version(), w = who()
     const lines = p ? Number(p.lines) || 0 : 0
-    pageCard.title.textContent = 'How you work'
-    pageCard.sum.textContent = !ver ? 'not written' : plural(lines, 'line')
-    askPointer.textContent = String(p?.pointer || '')
+    pageCard.title.textContent = t('How you work')
+    pageCard.sum.textContent = !ver ? t('not written') : tn('{count} line|{count} lines', lines)
+    askPointer.textContent = p?.pointer ? t(String(p.pointer)) : ''
     // yours and the driver's: it adds what it learns and says each change (the owner, 2026-12-02:
     // "the workbench is automatically molded to him"; the user alone changing it was too rigid)
-    hint.textContent = `In your words: what you make, the apps you like, what you'll pay for and when to ask first, and anything never to do. ${w} reads this before media work. Yours and ${w}'s: ${w} adds what it learns about how you work and tells you each change; edit anything.`
-    writeAsk.textContent = ver ? `Ask ${w} to bring it up to date` : `Ask ${w} to write it`
+    hint.textContent = t("In your words: what you make, the apps you like, what you'll pay for and when to ask first, and anything never to do. {who} reads this before media work. Yours and {who}'s: {who} adds what it learns about how you work and tells you each change; edit anything.", { who: w })
+    writeAsk.textContent = ver ? t('Ask {who} to bring it up to date', { who: w }) : t('Ask {who} to write it', { who: w })
     // the inline box: the draft, else the page (its caret kept when the text is the same)
     const want = draft ? draft.text : text
     if (ta.value !== want) {
@@ -380,25 +384,26 @@
     // while a clash shows, its own buttons decide: a plain Save from the old base would only clash again
     const held = !!(clash && draft)
     saveBtn.disabled = saving || over || held
-    saveBtn.textContent = saving ? 'Saving…' : 'Save'
+    saveBtn.textContent = saving ? t('Saving…') : t('Save')
     sizeLine.hidden = size < max * 0.9
-    sizeLine.textContent = over ? `${(size - max).toLocaleString()} bytes over: How you work holds ${max.toLocaleString()} at most`
-      : `${size.toLocaleString()} of ${max.toLocaleString()} bytes`
+    const num = (n: number) => n.toLocaleString(i18nLocales())
+    sizeLine.textContent = over ? t('{n} bytes over: How you work holds {max} at most', { n: num(size - max), max: num(max) })
+      : t('{n} of {max} bytes', { n: num(size), max: num(max) })
     sheetSave.disabled = saving || over || held || (sheetTa.value === text && (!draft || draft.base === ver))
-    sheetSave.textContent = saving ? 'Saving…' : 'Save'
+    sheetSave.textContent = saving ? t('Saving…') : t('Save')
     sheetFoot.hidden = !draft
     // the phone's read-only preview: its first lines, a faded edge when there are more
     const shown = text.split('\n').slice(0, PREVIEW_LINES).join('\n')
     preview.textContent = shown
     preview.hidden = !ver || !text.trim()
     preview.classList.toggle('sd-more', lineCount(text) > PREVIEW_LINES)
-    editBtn.textContent = ver && text.trim() ? 'Edit' : 'Write it'
-    const e = p?.edited, t = typeof p?.ts === 'number' ? p.ts : null
+    editBtn.textContent = ver && text.trim() ? t('Edit') : t('Write it')
+    const e = p?.edited, ts = typeof p?.ts === 'number' ? p.ts : null
     // the log's writer when it is the newest change (a hand edit of the file has none)
-    const by = e && (t == null || e.ts >= t - 5) ? BY[e.by] || e.by : ''
-    const at = e && by ? e.ts : t
+    const by = e && (ts == null || e.ts >= ts - 5) ? BY[e.by] || e.by : ''
+    const at = e && by ? e.ts : ts
     changedLine.hidden = !ver || at == null
-    if (at != null) { changedLine.textContent = `Changed${by ? ` by ${by}` : ''} · ${ago(at)}`; changedLine.title = when(at) }
+    if (at != null) { changedLine.textContent = (by ? t('Changed by {who}', { who: by }) : t('Changed')) + ` · ${ago(at)}`; changedLine.title = when(at) }
     // the offer, the clash, the confirm and a refusal, where the user is (the sheet while it is open),
     // drawn again only when one of them changed: typing redraws none of their buttons
     const sig = JSON.stringify([offer && !draft ? offer.ts ?? 0 : null, clash && draft ? [clash.tab, clash.version] : null,
@@ -416,16 +421,16 @@
     offerBox.replaceChildren(); sheetTop.replaceChildren(); confirmBox.replaceChildren(); clashBox.replaceChildren()
     if (offer && !draft) {                // a kept draft offered back, once
       const o = offer
-      offerBox.append(el('p', 'small', `Unsaved draft from ${o.ts ? ago(o.ts / 1000) : 'earlier'}.`),
-        button('plain', 'Keep editing', () => { draft = { text: o.text, base: o.base, baseText: o.baseText }; offer = null; store.set(DRAFT_KEY, draft); fillPage(); openSheet() }),
-        button('plain', 'Throw it away', () => { offer = null; store.set(DRAFT_KEY, null); fillPage() }))
+      offerBox.append(el('p', 'small', t('Unsaved draft from {when}.', { when: o.ts ? ago(o.ts / 1000) : t('earlier') })),
+        button('plain', t('Keep editing'), () => { draft = { text: o.text, base: o.base, baseText: o.baseText }; offer = null; store.set(DRAFT_KEY, draft); fillPage(); openSheet() }),
+        button('plain', t('Throw it away'), () => { offer = null; store.set(DRAFT_KEY, null); fillPage() }))
     }
     if (clash && draft) drawClash(sheetOpen ? sheetTop : clashBox)
     if (confirming && draft) {
       const box = el('div', 'sd-ask-inline')
-      box.append(el('p', 'small', 'Throw away your changes?'),
-        button('plain', 'Throw away', () => { forget(); closeSheet(); fillPage() }),
-        button('plain', 'Keep editing', () => { confirming = false; fillPage(); (sheetOpen ? sheetTa : ta).focus() }))
+      box.append(el('p', 'small', t('Throw away your changes?')),
+        button('plain', t('Throw away'), () => { forget(); closeSheet(); fillPage() }),
+        button('plain', t('Keep editing'), () => { confirming = false; fillPage(); (sheetOpen ? sheetTa : ta).focus() }))
       ;(sheetOpen ? sheetTop : confirmBox).append(box)
     }
     refusedLine.hidden = !refusal || sheetOpen
@@ -439,13 +444,13 @@
     const box = el('div', 'sd-clash-box')
     const by = c.edited ? BY[c.edited.by] || c.edited.by : ''
     const since = c.edited ? ` ${ago(c.edited.ts)}` : ''
-    box.append(para('small set-refused', by === 'you' ? `You changed How you work on another device${since}, while you were editing here.`
-      : by && by !== 'you in the terminal' ? `${by.charAt(0).toUpperCase()}${by.slice(1)} changed How you work${since}, while you were editing.`
-      : `How you work changed${since}, while you were editing.`))
+    box.append(para('small set-refused', by === BY['web'] ? t('You changed How you work on another device{since}, while you were editing here.', { since })
+      : by && by !== BY['terminal'] ? t('{who} changed How you work{since}, while you were editing.', { who: `${by.charAt(0).toUpperCase()}${by.slice(1)}`, since })
+      : t('How you work changed{since}, while you were editing.', { since })))
     const seg = el('div', 'seg sd-seg')
     seg.setAttribute('role', 'radiogroup')
-    seg.setAttribute('aria-label', 'Which to show')
-    for (const [tab, label] of [['mine', 'Yours (not saved)'], ['saved', 'Saved now']] as const) {
+    seg.setAttribute('aria-label', t('Which to show'))
+    for (const [tab, label] of [['mine', t('Yours (not saved)')], ['saved', t('Saved now')]] as const) {
       const b = button('', label, () => { if (clash) { clash.tab = tab; fillPage() } })
       b.setAttribute('role', 'radio')
       b.setAttribute('aria-checked', String(c.tab === tab))
@@ -454,9 +459,9 @@
     }
     seg.addEventListener('keydown', e => WB.roving(e, [...seg.querySelectorAll<HTMLElement>('[role="radio"]')]))
     const acts = el('div', 'set-actions')
-    acts.append(button('plain', 'Save yours over it', () => { if (draft && clash) save(draft.text, clash.version) }),
-      button('plain', 'Use the saved one', () => { forget(); closeSheet(); fillPage() }))
-    box.append(seg, acts, askLink(`Ask ${who()} to merge them`, () => `${ASK.merge}\n\n${draft ? draft.text : ''}`))
+    acts.append(button('plain', t('Save yours over it'), () => { if (draft && clash) save(draft.text, clash.version) }),
+      button('plain', t('Use the saved one'), () => { forget(); closeSheet(); fillPage() }))
+    box.append(seg, acts, askLink(t('Ask {who} to merge them', { who: who() }), () => `${ASK.merge}\n\n${draft ? draft.text : ''}`))
     at.append(box)
   }
   function drawSaved(at: HTMLElement) {
@@ -465,8 +470,8 @@
       const p = el('div', l.op === '+' ? 'sd-add' : l.op === '-' ? 'sd-del' : 'sd-same')
       if (l.op !== ' ') p.append(el('span', 'sd-mark', l.op === '+' ? '+ ' : '− '))
       p.append(l.text || ' ')
-      if (l.op === '-') p.setAttribute('aria-label', `dropped: ${l.text}`)
-      if (l.op === '+') p.setAttribute('aria-label', `added: ${l.text}`)
+      if (l.op === '-') p.setAttribute('aria-label', t('dropped: {line}', { line: l.text }))
+      if (l.op === '+') p.setAttribute('aria-label', t('added: {line}', { line: l.text }))
       at.append(p)
     }
   }
@@ -474,15 +479,15 @@
   function tags(it: StudioItem) {
     const out: { t: string; cls?: string }[] = []
     for (const h of it.how) {
-      if (h === 'generator') out.push({ t: it.online ? 'generator' : 'generator · this computer' })
-      else out.push({ t: h === 'howto' ? 'how-to' : h })
+      if (h === 'generator') out.push({ t: it.online ? t('generator') : t('generator') + ' · ' + t('this computer') })
+      else out.push({ t: TAGS[h] ?? h })
     }
-    if (it.missing) out.push({ t: 'named in How you work, not found here' })
-    if (it.online) out.push({ t: 'online' })
-    if (it.paid) out.push({ t: 'paid' })
-    if (it.online && it.files_to) out.push({ t: `files go to ${it.files_to}` })
-    if (it.only_in) out.push({ t: `only in ${it.only_in}` })
-    if (it.new) out.push({ t: 'new', cls: 'sd-new' })
+    if (it.missing) out.push({ t: t('named in How you work, not found here') })
+    if (it.online) out.push({ t: t('online') })
+    if (it.paid) out.push({ t: t('paid') })
+    if (it.online && it.files_to) out.push({ t: t('files go to {where}', { where: it.files_to }) })
+    if (it.only_in) out.push({ t: t('only in {where}', { where: it.only_in }) })
+    if (it.new) out.push({ t: t('new'), cls: 'sd-new' })
     return out
   }
   // Settings › GPU's row for a default engine (#1751): Settings opened, the row brought into view
@@ -492,53 +497,57 @@
   }
   // a kind's default engine, read-only here: its words a link to the Settings row that sets it
   const defaultMark = (d: MediaDefault) => {
-    const b = button('plain sd-default', `default ${d.label.toLowerCase()}`, () => openRow(d.key))
+    const b = button('plain sd-default', t('default {what}', { what: t(d.label).toLowerCase() }), () => openRow(d.key))
     b.dataset.key = d.key
-    b.title = `Set in Settings › GPU › ${d.label}`
+    b.title = t('Set in Settings › GPU › {row}', { row: t(d.label) })
     return b
   }
   function itemRow(it: StudioItem, defaults: MediaDefault[]) {
     const li = el('li', 'sd-item')
     li.append(el('span', 'sd-name', it.name))
-    const t = el('span', 'small sd-tags')
-    tags(it).forEach((x, i) => { if (i) t.append(' · '); t.append(x.cls ? el('span', x.cls, x.t) : x.t) })
-    for (const d of defaults) if (d.name === it.name) { if (t.childNodes.length) t.append(' · '); t.append(defaultMark(d)) }
-    li.append(t)
+    const said = el('span', 'small sd-tags')
+    tags(it).forEach((x, i) => { if (i) said.append(' · '); said.append(x.cls ? el('span', x.cls, x.t) : x.t) })
+    for (const d of defaults) if (d.name === it.name) { if (said.childNodes.length) said.append(' · '); said.append(defaultMark(d)) }
+    li.append(said)
     return li
   }
   const projectOf = (path: string) => path.replace(/\/\.workbench\/recipe\.md$/, '').replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~')
   function fillFound() {
     const r = row('studio.found'), f = r?.found || null, w = who(), defaults = r?.defaults || []
-    foundCard.title.replaceChildren(el('span', 'sd-what', 'What '), `${w} can use`)
+    // "What " folds away on a phone (its CSS): two strings, so a translation keeps the fold
+    foundCard.title.replaceChildren(el('span', 'sd-what', t('What') + ' '), t('{who} can use', { who: w }))
     // what it can make, Other aside: a phone's summary truncates at about 30 characters, the age last
     const present = f ? GROUPS.filter(([g]) => g !== 'other' && f.items.some(it => it.group === g)).map(([, , short]) => short) : []
-    foundCard.sum.textContent = !f ? 'not looked yet' : `${present.length ? present.join(', ') + ' · ' : ''}${ago(f.ts)}`
+    foundCard.sum.textContent = !f ? t('not looked yet') : `${present.length ? present.join(', ') + ' · ' : ''}${ago(f.ts)}`
     fill(foundCard, JSON.stringify([f, w, defaults]), body => {
       if (!f) {
-        body.append(para('small', `${w} hasn't looked yet. It looks the first time you ask for a picture, a sound or a video edit.`),
-          askLink(`Ask ${w} to look now`, () => ASK.look))
+        body.append(para('small', t("{who} hasn't looked yet. It looks the first time you ask for a picture, a sound or a video edit.", { who: w })),
+          askLink(t('Ask {who} to look now', { who: w }), () => ASK.look))
         return
       }
-      body.append(aged('p', 'small sd-found sd-aged', f.ts, a => `Found by ${f.who} in the ${f.where || 'terminal'} · ${a}`),
-        askLink('Look again', () => ASK.look))
+      body.append(aged('p', 'small sd-found sd-aged', f.ts, a => (f.where && f.where !== 'terminal' ? t('Found by {who} in the {where}', { who: f.who, where: t(f.where) })
+        : t('Found by {who} in the terminal', { who: f.who })) + ` · ${a}`),
+        askLink(t('Look again'), () => ASK.look))
       if (!f.items.length) {
-        body.append(para('small', 'Nothing for pictures, sound or video on this computer. That\'s fine for code work: ask when you need something.'))
+        body.append(para('small', t("Nothing for pictures, sound or video on this computer. That's fine for code work: ask when you need something.")))
         return
       }
       const c = f.counts
-      const counts = [plural(c.apps, 'app'), `${c.connected} connected`, plural(c.commands, 'command'), plural(c.generators, 'generator'),
-        plural(c.howtos, 'how-to')].filter(x => !/^0 /.test(x))
+      const counts = [[c.apps, tn('{count} app|{count} apps', c.apps)], [c.connected, t('{n} connected', { n: c.connected })],
+        [c.commands, tn('{count} command|{count} commands', c.commands)], [c.generators, tn('{count} generator|{count} generators', c.generators)],
+        [c.howtos, tn('{count} how-to|{count} how-tos', c.howtos)]].filter(([n]) => n).map(([, said]) => said)
       if (counts.length) body.append(el('p', 'small sd-counts', counts.join(' · ')))
       const legend = el('details', 'sd-legend')
-      legend.append(el('summary', 'small', 'What the tags mean'))
+      legend.append(el('summary', 'small', t('What the tags mean')))
       const dl = el('ul', 'small sd-legend-list')
-      for (const [t, d] of [['connected', `${w} drives it directly`], ['command', `${w} runs it`], ['how-to', `instructions ${w} follows`],
-        ['generator', 'makes files, on this computer or online'], ['app', 'installed: you work in it'],
-        ['online · files go to …', 'your files go to that service'], ['new', 'found in this look']]) {
-        const li = el('li'); li.append(el('b', '', t), `: ${d}`); dl.append(li)
+      for (const [tag, d] of [[t('connected'), t('{who} drives it directly', { who: w })], [t('command'), t('{who} runs it', { who: w })],
+        [t('how-to'), t('instructions {who} follows', { who: w })],
+        [t('generator'), t('makes files, on this computer or online')], [t('app'), t('installed: you work in it')],
+        [t('online') + ' · ' + t('files go to {where}', { where: '…' }), t('your files go to that service')], [t('new'), t('found in this look')]]) {
+        const li = el('li'); li.append(el('b', '', tag), `: ${d}`); dl.append(li)
       }
       legend.append(dl)
-      body.append(legend, el('p', 'small sd-dim', `${w} uses these itself; coding agents get only ffmpeg, ffprobe, magick and a connected app you name for them in commands.json.`))
+      body.append(legend, el('p', 'small sd-dim', t('{who} uses these itself; coding agents get only ffmpeg, ffprobe, magick and a connected app you name for them in commands.json.', { who: w })))
       let first = true
       for (const [g, name] of GROUPS) {
         const items = f.items.filter(it => it.group === g)
@@ -555,7 +564,7 @@
         box.append(list)
         if (items.length > GROUP_SHOWN) {
           const more = el('details', 'sd-more')
-          more.append(el('summary', 'small', `and ${items.length - GROUP_SHOWN} more in ${name}`))
+          more.append(el('summary', 'small', t('and {n} more in {group}', { n: items.length - GROUP_SHOWN, group: name })))
           const rest = el('ul', 'sd-items')
           items.slice(GROUP_SHOWN).forEach(it => rest.append(itemRow(it, defaults)))
           more.append(rest)
@@ -570,18 +579,18 @@
         unseen.forEach((d, i) => { if (i) p.append(' · '); p.append(`${d.name}: `, defaultMark(d)) })
         body.append(p)
       }
-      if (f.howtos_other) body.append(el('p', 'small sd-dim', `Other how-tos · ${f.howtos_other}: instructions that pair with no tool here`))
+      if (f.howtos_other) body.append(el('p', 'small sd-dim', t('Other how-tos') + ` · ${f.howtos_other}: ` + t('instructions that pair with no tool here')))
       if (f.items.every(it => COMMAND_ONLY.has(it.name))) {
-        body.append(para('small', `Enough for cuts, conversions, captions and loudness. For drawing or generating, tell ${w} what you make and ask what to add.`),
-          askLink(`Ask ${w} what to add`, () => ASK.add))
+        body.append(para('small', t('Enough for cuts, conversions, captions and loudness. For drawing or generating, tell {who} what you make and ask what to add.', { who: w })),
+          askLink(t('Ask {who} what to add', { who: w }), () => ASK.add))
       }
-      if (f.sees_images === false) body.append(para('small', `This model can't look at pictures, so ${w} checks them by measuring: size, colours, loudness.`))
+      if (f.sees_images === false) body.append(para('small', t("This model can't look at pictures, so {who} checks them by measuring: size, colours, loudness.", { who: w })))
       if (f.recipes && f.recipes.length) {
         const p = el('p', 'small sd-recipes')
-        p.append('Recipes: ')
+        p.append(t('Recipes:') + ' ')
         f.recipes.forEach((x, i) => {
           if (i) p.append(', ')
-          const s = aged('span', 'sd-aged', x.seen, a => `${projectOf(x.path)} · seen ${a}`)
+          const s = aged('span', 'sd-aged', x.seen, a => `${projectOf(x.path)} · ` + t('seen {ago}', { ago: a }))
           s.title = `${x.path} · ${when(x.seen)}`
           p.append(s)
         })
@@ -592,32 +601,34 @@
   function fillNotes() {
     const r = row('studio.learned'), notes = r?.notes || [], yours = r?.user_notes || [], w = who()
     const n = notes.length + yours.length
-    notesCard.title.textContent = `${w}'s notes`
-    notesCard.sum.textContent = !n ? 'none' : notes.length ? `${n} · newest ${dayWord(notes[0].ts)}` : String(n)
+    notesCard.title.textContent = t("{who}'s notes", { who: w })
+    notesCard.sum.textContent = !n ? t('none') : notes.length ? `${n} · ` + t('newest {day}', { day: dayWord(notes[0].ts) }) : String(n)
     fill(notesCard, JSON.stringify([notes, yours, w, dropping, notesRefusal]), body => {
-      if (!n) { body.append(para('small', `None yet. When a tool surprises ${w}, it notes it here and tells you; your answers to its offers are kept here too.`)); return }
-      // a line: its number and (a tool note's) day, its text, and a Drop sent at once by its id
-      const line = (key: string, x: { id: string; text: string; ts?: number }, i: number, what: string) => {
+      if (!n) { body.append(para('small', t("None yet. When a tool surprises {who}, it notes it here and tells you; your answers to its offers are kept here too.", { who: w }))); return }
+      // a line: its number and (a tool note's) day, its text, and a Drop sent at once by its id; `label`, the Drop's
+      // accessible name (a whole sentence each, so a translation words it whole)
+      type Label = (n: number, note: string) => string
+      const line = (key: string, x: { id: string; text: string; ts?: number }, i: number, label: Label) => {
         const li = el('li', 'sd-note')
         li.dataset.id = x.id
         const d = el('span', 'small sd-day', x.ts != null ? `${i + 1} · ${day(x.ts)}` : String(i + 1))
         if (x.ts != null) d.title = when(x.ts)
-        const b = button('plain sd-drop', dropping === `${key}:${x.id}` ? 'Dropping…' : 'Drop', () => drop(key, x))
+        const b = button('plain sd-drop', dropping === `${key}:${x.id}` ? t('Dropping…') : t('Drop'), () => drop(key, x))
         b.disabled = !!dropping
-        b.setAttribute('aria-label', `Drop ${what} ${i + 1}: ${x.text}`)
+        b.setAttribute('aria-label', label(i + 1, x.text))
         li.append(d, para('sd-note-text', x.text), b)
         return li
       }
       // the first NOTES_SHOWN, then "and N more" folded
-      const list = <T extends { id: string; text: string; ts?: number }>(cls: string, xs: T[], key: string, what: string) => {
+      const list = <T extends { id: string; text: string; ts?: number }>(cls: string, xs: T[], key: string, label: Label) => {
         const ol = el('ol', `sd-notes ${cls}`)
-        xs.slice(0, NOTES_SHOWN).forEach((x, i) => ol.append(line(key, x, i, what)))
+        xs.slice(0, NOTES_SHOWN).forEach((x, i) => ol.append(line(key, x, i, label)))
         body.append(ol)
         if (xs.length > NOTES_SHOWN) {
           const more = el('details', 'sd-more')
-          more.append(el('summary', 'small', `and ${xs.length - NOTES_SHOWN} more`))
+          more.append(el('summary', 'small', t('and {n} more', { n: xs.length - NOTES_SHOWN })))
           const rest = el('ol', `sd-notes ${cls}`)
-          xs.slice(NOTES_SHOWN).forEach((x, i) => rest.append(line(key, x, i + NOTES_SHOWN, what)))
+          xs.slice(NOTES_SHOWN).forEach((x, i) => rest.append(line(key, x, i + NOTES_SHOWN, label)))
           more.append(rest)
           body.append(more)
         }
@@ -625,29 +636,29 @@
       // wb notes (#1751): what sessions in workbench mode read (the mod and the OpenCode plugin hand them to no
       // other session), Asking's answers to offers and the declined ones among them, which wb studio prints too
       if (yours.length) {
-        body.append(el('h4', 'sd-notes-head', 'Sessions in workbench mode read'),
-          el('p', 'small sd-dim', `Your answers to ${w}'s offers, and how you want work handed out: kept so ${w} doesn't ask again.`))
-        list('sd-yours', yours, USER_DROP, 'standing note')
+        body.append(el('h4', 'sd-notes-head', t('Sessions in workbench mode read')),
+          el('p', 'small sd-dim', t("Your answers to {who}'s offers, and how you want work handed out: kept so {who} doesn't ask again.", { who: w })))
+        list('sd-yours', yours, USER_DROP, (n, note) => t('Drop standing note {n}: {note}', { n, note }))
       }
       if (notes.length) {
-        if (yours.length) body.append(el('h4', 'sd-notes-head', 'About tools'))
-        body.append(el('p', 'small sd-dim', 'Notes about tools only. What you like goes in How you work.'))
-        list('sd-tools', notes, DROP, 'note')
+        if (yours.length) body.append(el('h4', 'sd-notes-head', t('About tools')))
+        body.append(el('p', 'small sd-dim', t('Notes about tools only. What you like goes in How you work.')))
+        list('sd-tools', notes, DROP, (n, note) => t('Drop note {n}: {note}', { n, note }))
       }
       if (notesRefusal) body.append(el('p', 'small set-refused', notesRefusal))
-      body.append(askLink(`Ask ${w} about these notes`, () => ASK.notes(w)))
+      body.append(askLink(t('Ask {who} about these notes', { who: w }), () => ASK.notes(w)))
     })
   }
   function fillChoose() {
     const r = row('studio.choose'), lines = r?.choose || [], w = who()
     const by = row('studio.found')?.found?.who || w
     chooseCard.box.hidden = !lines.length   // none yet: the card isn't shown
-    chooseCard.title.textContent = `How ${w} will choose`
+    chooseCard.title.textContent = t('How {who} will choose', { who: w })
     const ts = typeof r?.ts === 'number' ? r.ts : null
     chooseCard.sum.textContent = `${lines.length}${ts != null ? ` · ${ago(ts)}` : ''}`
     fill(chooseCard, JSON.stringify([lines, ts, r?.stale, by, w]), body => {
       if (ts != null) body.append(aged('p', 'small sd-found sd-aged', ts,
-        a => `Written by ${by} in the terminal · ${a}${r?.stale ? ' · before your last change to How you work' : ''}`))
+        a => t('Written by {who} in the terminal', { who: by }) + ` · ${a}${r?.stale ? ' · ' + t('before your last change to How you work') : ''}`))
       const list = el('ul', 'sd-choose')
       for (const l of lines) {
         const m = /^(.*?)\s*(\([^()]+\))$/.exec(l)
@@ -656,13 +667,14 @@
         if (m) li.append(' ', el('span', 'small sd-src', m[2]))
         list.append(li)
       }
-      body.append(list, askLink('Change how it chooses', () => ASK.choose))
+      body.append(list, askLink(t('Change how it chooses'), () => ASK.choose))
     })
   }
   function fillHead() {
     const a = pageRow()
-    intro.textContent = a?.intro || ''
-    foot.textContent = a?.precedence || ''
+    // the story's sentences, filled by the server (story.SERVED): translated as they come
+    intro.textContent = a?.intro ? t(a.intro) : ''
+    foot.textContent = a?.precedence ? t(a.precedence) : ''
   }
   // the cards' places: two columns from 1100 px (How you work and the notes on the left), else one
   // in the phone's order, the answer first
@@ -683,7 +695,8 @@
     if (!root) return
     if (!rows) {
       failBox.replaceChildren()
-      if (why) failBox.append(el('p', 'small', `Studio couldn't load: ${why}`), button('plain set-retry', 'Try again', load))
+      if (why) failBox.append(el('p', 'small', t("Studio couldn't load: {why}", { why })), button('plain set-retry', t('Try again'), load))
+
       root.replaceChildren(...(why ? [failBox] : []))
       return
     }

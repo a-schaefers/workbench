@@ -199,6 +199,10 @@ LIVE = [("off", "Off (default)", "Claude's headless conversations run as claude 
          "terminal between turns, and anything not allowed is refused."),
         ("on", "On", "Where tmux is found, each runs in a tmux session of wb's: wb attach joins it mid-turn, and "
          "anything not allowed waits for your answer there.")]
+# The web app's language (chat.LANGS, `wb chat lang <value>`, chat.json `lang`): Auto, then English
+# and each language a catalog is written for, each named in itself (never translated, lang_stops)
+LANG_AUTO = ("auto", "Auto (default)", "Each device in its browser's language when there is a translation for it, else English.")
+LANG_SAYS = "The web app in this language, on every device."
 SPLASH = [("on", "Enabled (default)", "The first /workbench of a session opens with a short animation; any "
            "key skips it."),
           ("off", "Off", "The Tasks page opens at once.")]
@@ -340,7 +344,7 @@ BY = ("web", "claude")  # apply()'s writers: the web app's click, Claude's `wb s
 LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver", "coding": cli.CODING_LABEL,
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
-          "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme", "newchat": "New chat",
+          "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme", "lang": "Language", "newchat": "New chat",
           "web-answers": "Answer prompts here",
           "web-mirror": "Show the terminal's answers here",
           "web-boot": "Start at boot", "web-carry-on": "Carry on after a restart",
@@ -1101,6 +1105,8 @@ def _build() -> dict:
     out += asking_rows()
     out += studio_rows()
     out.append(_choice("theme", "web", LABELS["theme"], THEME, chat.theme()))
+    if len(chat.langs()) > 1:  # none installed (the default: docs/translations.md): no row, Settings as it was
+        out.append(_choice("lang", "web", LABELS["lang"], lang_stops(), chat.lang()))
     out.append(_choice("newchat", "web", LABELS["newchat"], NEWCHAT, "on" if chat.new_chat_on() else "off"))
     out += _decide_rows()
     answers = "on" if chat.answers_on() else "off"
@@ -1120,6 +1126,11 @@ def _build() -> dict:
     # a role of the user's own (#1625): its card after the built-ins', before Agents and roles
     out.sort(key=lambda x: order.get(x["group"], len(routes.ROLES) - 0.5))  # stable: each group's rows keep their order
     return {"at": time.monotonic(), "rows": out, "routes": r, "models": m}
+
+
+def lang_stops() -> list:
+    """The Language row's choices: Auto, then English and each language with a catalog (chat.langs)."""
+    return [LANG_AUTO, *((code, chat.LANGS[code], LANG_SAYS) for code in chat.langs())]
 
 
 def _updates_stops(who: str) -> list:
@@ -1504,6 +1515,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["upstream", "mode", value]
     if key == "theme":
         return ["chat", "theme", value]
+    if key == "lang":
+        return ["chat", "lang", value]
     if key == "web-answers":
         return ["chat", "answers", value]
     if key == "web-mirror":
@@ -1854,7 +1867,7 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return "decide-via", rest[1]
     if cmd == "experiment" and len(rest) == 2 and rest[0] == "probe":
         return "probe", rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] in ("theme", "newchat"):
+    if cmd == "chat" and len(rest) == 2 and rest[0] in ("theme", "newchat", "lang"):
         return rest[0], rest[1]
     if cmd == "chat" and len(rest) == 2 and rest[0] == "answers":
         return "web-answers", rest[1]
@@ -1953,6 +1966,8 @@ def current(key: str):
             return "on" if cli.splash_on() else "off"
         if key == "theme":
             return chat.theme()
+        if key == "lang":
+            return chat.lang()
         if key == "web-answers":
             return "on" if chat.answers_on() else "off"
         if key in ("web-boot", "web-carry-on"):

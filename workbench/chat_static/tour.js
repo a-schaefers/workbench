@@ -48,13 +48,13 @@
     // (Couplings: these keys ↔ story.py's PAGE, these ids ↔ index.html)
     const tab = (view) => () => document.querySelector(`#tabbar .tab[data-view="${view}"]`);
     const SLIDES = [
-        { title: 'Welcome to Workbench', key: 'tour.welcome' },
-        { title: 'Start in the terminal', key: 'tour.terminal', at: () => document.getElementById('presence') },
-        { title: 'Chat', key: 'tour.chat', at: tab('chat') },
-        { title: 'Stats', key: 'tour.stats', at: tab('stats') },
-        { title: 'Studio', key: 'tour.studio', at: tab('studio') },
-        { title: 'Settings', key: 'tour.settings', at: tab('settings') },
-        { title: "You're all set", key: 'tour.done' },
+        { title: t('Welcome to Workbench'), key: 'tour.welcome' },
+        { title: t('Start in the terminal'), key: 'tour.terminal', at: () => document.getElementById('presence') },
+        { title: t('Chat'), key: 'tour.chat', at: tab('chat') },
+        { title: t('Stats'), key: 'tour.stats', at: tab('stats') },
+        { title: t('Studio'), key: 'tour.studio', at: tab('studio') },
+        { title: t('Settings'), key: 'tour.settings', at: tab('settings') },
+        { title: t("You're all set"), key: 'tour.done' },
     ];
     const PAD = 6; // the ring's room around its element (its accent drawn inside it: kept on screen at an edge)
     const GAP = 12; // between the ring and the card
@@ -95,9 +95,9 @@
         for (let i = 0; i < SLIDES.length; i++)
             dots.append(el('i'));
         const btns = el('div', 'tour-btns');
-        skip = button('tour-skip', 'Skip');
-        back = button('tour-back', 'Back');
-        next = button('tour-next', 'Next');
+        skip = button('tour-skip', t('Skip'));
+        back = button('tour-back', t('Back'));
+        next = button('tour-next', t('Next'));
         skip.addEventListener('click', () => end());
         back.addEventListener('click', () => go(at - 1));
         next.addEventListener('click', () => at === SLIDES.length - 1 ? end() : go(at + 1));
@@ -117,11 +117,12 @@
             e.preventDefault();
             end();
         }
-        else if (e.key === 'ArrowRight' && at < SLIDES.length - 1) {
+        // the arrows go the reading way: right to left (i18n), ← is the next slide
+        else if (e.key === (dir() === 'rtl' ? 'ArrowLeft' : 'ArrowRight') && at < SLIDES.length - 1) {
             e.preventDefault();
             go(at + 1);
         }
-        else if (e.key === 'ArrowLeft' && at > 0) {
+        else if (e.key === (dir() === 'rtl' ? 'ArrowRight' : 'ArrowLeft') && at > 0) {
             e.preventDefault();
             go(at - 1);
         }
@@ -147,14 +148,14 @@
             return;
         at = i;
         const s = SLIDES[i];
-        step.textContent = `${i + 1} of ${SLIDES.length}`;
+        step.textContent = t('{n} of {of}', { n: i + 1, of: SLIDES.length });
         title.textContent = s.title;
         words();
         dots.querySelectorAll('i').forEach((d, n) => d.classList.toggle('on', n === i));
         const had = document.activeElement;
         back.hidden = i === 0;
         skip.hidden = i === SLIDES.length - 1; // the last slide's Done says the same
-        next.textContent = i === SLIDES.length - 1 ? 'Done' : 'Next';
+        next.textContent = i === SLIDES.length - 1 ? t('Done') : t('Next');
         // a focused button hidden here hands the focus to Next: Chromium dropped it to the body when the
         // arrows reached the last slide from a focused Skip, out of the dialog (review, 2026-12-02)
         if ((had === back || had === skip) && had.hidden)
@@ -175,7 +176,10 @@
         // the desktop's rail (the tab bar standing upright) is the next slides' subject: the card stays
         // right of it, as the header's slide had it over the rail's labels (review, 2026-12-02)
         const tb = document.getElementById('tabbar')?.getBoundingClientRect();
-        const lo = tb && tb.height > tb.width ? Math.max(EDGE, tb.right + GAP) : EDGE;
+        // right to left (i18n), the rail stands on the right: the card stays left of it
+        const upright = !!tb && tb.height > tb.width, rtl = dir() === 'rtl';
+        const lo = upright && !rtl ? Math.max(EDGE, tb.right + GAP) : EDGE;
+        const hi = (w) => (upright && rtl ? Math.min(vw - EDGE, tb.left - GAP) : vw - EDGE) - w;
         if (!r || !r.width || !r.height) { // the first and last slides, or an element not shown
             ring.hidden = true;
             dim.hidden = false;
@@ -190,7 +194,7 @@
         dim.hidden = true;
         Object.assign(ring.style, { left: `${box.left}px`, top: `${box.top}px`,
             width: `${box.right - box.left}px`, height: `${box.bottom - box.top}px` });
-        const midX = clamp((box.left + box.right) / 2 - cw / 2, lo, vw - cw - EDGE);
+        const midX = clamp((box.left + box.right) / 2 - cw / 2, lo, hi(cw));
         const midY = clamp((box.top + box.bottom) / 2 - ch / 2, EDGE, vh - ch - EDGE);
         const sides = {
             right: [box.right + GAP, midY, box.right + GAP + cw <= vw - EDGE],
@@ -198,8 +202,8 @@
             below: [midX, box.bottom + GAP, box.bottom + GAP + ch <= vh - EDGE],
             above: [midX, box.top - GAP - ch, box.top - GAP - ch >= EDGE],
         };
-        const rail = vw > 600 && box.right < vw * 0.2;
-        const order = rail ? ['right', 'below', 'above', 'left']
+        const rail = vw > 600 && (rtl ? box.left > vw * 0.8 : box.right < vw * 0.2);
+        const order = rail ? (rtl ? ['left', 'below', 'above', 'right'] : ['right', 'below', 'above', 'left'])
             : box.top < vh * 0.3 ? ['below', 'right', 'left', 'above']
                 : box.bottom > vh * 0.7 ? ['above', 'right', 'left', 'below']
                     : ['right', 'left', 'below', 'above'];
@@ -207,7 +211,7 @@
         if (!side)
             side = vh - box.bottom > box.top ? 'below' : 'above'; // a window too small: the roomier way
         const [x, y] = sides[side];
-        card.style.left = `${Math.round(clamp(x, lo, vw - cw - EDGE))}px`;
+        card.style.left = `${Math.round(clamp(x, lo, hi(cw)))}px`;
         card.style.top = `${Math.round(clamp(y, EDGE, vh - ch - EDGE))}px`;
         card.dataset.side = side;
     }

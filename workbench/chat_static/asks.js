@@ -30,15 +30,15 @@
     // How a card ended, in a line (chat.ASK_HOW)
     const who = (c) => c.driver === 'claude' ? 'Claude Code' : 'OpenCode';
     const ENDED = {
-        web: c => c.ask === 'question' ? (c.reply === 'reject' ? 'Dismissed from here.' : 'Answered from here.')
-            : c.reply === 'reject' ? 'Rejected from here.' : 'Allowed once from here.',
-        terminal: () => 'Answered at the terminal.',
-        cancelled: c => `Cancelled by ${who(c)} (dismissed, or its turn ended).`,
-        refused: c => `${who(c)} didn't take the answer from here: answer it in the terminal.`,
-        gone: c => `Gone: ${who(c)} stopped or restarted, so it no longer waits.`,
-        unanswered: c => `Nobody answered by ${at(c.closes)}: refused.`,
+        web: c => c.ask === 'question' ? (c.reply === 'reject' ? t('Dismissed from here.') : t('Answered from here.'))
+            : c.reply === 'reject' ? t('Rejected from here.') : t('Allowed once from here.'),
+        terminal: () => t('Answered at the terminal.'),
+        cancelled: c => t('Cancelled by {who} (dismissed, or its turn ended).', { who: who(c) }),
+        refused: c => t("{who} didn't take the answer from here: answer it in the terminal.", { who: who(c) }),
+        gone: c => t('Gone: {who} stopped or restarted, so it no longer waits.', { who: who(c) }),
+        unanswered: c => t('Nobody answered by {at}: refused.', { at: at(c.closes) }),
     };
-    const at = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'its deadline';
+    const at = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : t('its deadline');
     let cards = [];
     let threads = [];
     const drawn = new Map();
@@ -52,7 +52,7 @@
             id = decodeURIComponent(id);
         }
         catch { }
-        return threads.some(t => t.thread === id) ? id : '';
+        return threads.some(th => th.thread === id) ? id : '';
     }
     function draw() {
         const th = shownThread();
@@ -80,19 +80,19 @@
     }
     function card(c) {
         const node = el('section', `ask ${c.state}`);
-        node.setAttribute('aria-label', c.ask === 'question' ? `A question from ${who(c)}` : `A permission ${who(c)} asks`);
+        node.setAttribute('aria-label', c.ask === 'question' ? t('A question from {who}', { who: who(c) }) : t('A permission {who} asks', { who: who(c) }));
         const head = el('p', 'ask-head');
-        head.append(el('b', '', c.ask === 'question' ? `${who(c)} asks you` : `${who(c)} asks permission: `));
+        head.append(el('b', '', c.ask === 'question' ? t('{who} asks you', { who: who(c) }) : t('{who} asks permission:', { who: who(c) }) + ' '));
         if (c.ask !== 'question')
             head.append(el('code', '', c.tool));
         node.append(head);
         if (c.ask !== 'question' && c.text)
             node.append(el('pre', 'ask-what', c.text));
         node.append(el('p', 'ask-where', `${c.title}${c.where ? ` · ${c.where}` : ''} · ` + (c.headless
-            ? `nobody is at a terminal: unanswered by ${at(c.closes)}, it is refused.`
-            : 'its terminal shows this too: the first answer wins.')));
+            ? t('nobody is at a terminal: unanswered by {at}, it is refused.', { at: at(c.closes) })
+            : t('its terminal shows this too: the first answer wins.'))));
         // a token that speaks as the user answered it (#1724): said, so the user sees who gave the yes
-        const by = c.answer?.via ? ` Answered by ${c.answer.via} (as you).` : '';
+        const by = c.answer?.via ? ' ' + t('Answered by {via} (as you).', { via: c.answer.via }) : '';
         if (c.state === 'settled') {
             node.append(el('p', 'ask-ended', (ENDED[c.how || 'gone'] || ENDED.gone)(c) + (c.how === 'web' ? by : '')));
             return node;
@@ -102,16 +102,18 @@
             question(node, c, busy);
         else {
             const row = el('div', 'ask-buttons');
-            const allow = button('ask-allow', 'Allow once'), reject = button('ask-reject', 'Reject');
+            const allow = button('ask-allow', t('Allow once')), reject = button('ask-reject', t('Reject'));
             allow.onclick = () => send(c, { reply: 'once' }, node);
             reject.onclick = () => send(c, { reply: 'reject' }, node);
             allow.disabled = reject.disabled = busy;
             row.append(allow, reject);
-            node.append(row, el('p', 'ask-note', (c.driver === 'claude' ? '' : "Reject also rejects this session's other waiting asks. ") +
-                'Always is only in the terminal: it saves a rule for the project.'));
+            node.append(row, el('p', 'ask-note', (c.driver === 'claude' ? '' : t("Reject also rejects this session's other waiting asks.") + ' ') +
+                t('Always is only in the terminal: it saves a rule for the project.')));
         }
         if (busy)
-            node.append(el('p', 'ask-ended', `Sending ${c.answer?.via ? `${c.answer.via}'s` : 'your'} answer to ${who(c)}…`));
+            node.append(el('p', 'ask-ended', c.answer?.via
+                ? t("Sending {via}'s answer to {who}…", { via: c.answer.via, who: who(c) })
+                : t('Sending your answer to {who}…', { who: who(c) })));
         return node;
     }
     // A question form: each question's options (one, or several where it takes several) and a typed
@@ -120,7 +122,7 @@
         const picks = [];
         (c.questions || []).forEach((q, i) => {
             const set = el('fieldset', 'ask-q');
-            set.append(el('legend', '', q.header || `Question ${i + 1}`));
+            set.append(el('legend', '', q.header || t('Question {n}', { n: i + 1 })));
             if (q.question)
                 set.append(el('p', 'ask-qtext', q.question));
             const name = `ask-${c.id}-${i}`;
@@ -142,8 +144,8 @@
             if (q.custom) {
                 own = el('input', 'ask-own');
                 own.type = 'text';
-                own.placeholder = 'Or type your own answer';
-                own.setAttribute('aria-label', `Your own answer to ${q.header || `question ${i + 1}`}`);
+                own.placeholder = t('Or type your own answer');
+                own.setAttribute('aria-label', t('Your own answer to {question}', { question: q.header || t('question {n}', { n: i + 1 }) }));
                 own.maxLength = 2000;
                 own.disabled = busy;
                 // a typed answer stands for a single choice: the picked option clears
@@ -160,7 +162,7 @@
             node.append(set);
         });
         const row = el('div', 'ask-buttons');
-        const ok = button('ask-allow', 'Send'), no = button('ask-reject', 'Dismiss');
+        const ok = button('ask-allow', t('Send')), no = button('ask-reject', t('Dismiss'));
         ok.onclick = () => send(c, { answers: picks.map(p => p()) }, node);
         no.onclick = () => send(c, { reply: 'reject' }, node);
         ok.disabled = no.disabled = busy;
@@ -177,10 +179,13 @@
         catch { }
         if (r && r.ok)
             return; // the state that follows shows it answering, then how it ended
-        let why = "The answer didn't reach the computer: try again.";
+        let why = t("The answer didn't reach the computer: try again.");
         try {
-            if (r)
-                why = String((await r.json()).error || why);
+            if (r) {
+                const e = (await r.json()).error;
+                if (e)
+                    why = t(String(e));
+            }
         }
         catch { }
         WB.toast(why, { error: true });

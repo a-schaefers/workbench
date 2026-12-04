@@ -11,5 +11,5 @@
     "rootDir": ".",
     "outDir": ".."
   },
-  "files": ["sw.d.ts", "sw.ts"]
+  "files": ["sw.d.ts", "i18n.ts", "sw.ts"]
 }

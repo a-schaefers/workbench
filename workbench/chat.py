@@ -1641,6 +1641,9 @@ def snapshot() -> dict:
             "tasks": tasks, "runs": open_runs(), "commands": flow_commands(), "dictate": dictate_ready(),
             "settings": settings_rev(), "theme": theme(),  # #1719: an open page follows a change
             **({"new_chat": True} if new_chat_on() else {}),  # #1713: the page draws New chat
+            # the language setting, absent at auto (the default): an open page loads again in a new
+            # one; a state with no translation chosen reads as before them (the threads' golden)
+            **({"lang": now_lang} if (now_lang := lang()) != LANG_DEFAULT else {}),
             **({"threads": thread_list(roster, lst, rows, tasks)} if shown else {}),
             **({"asks": asks} if (asks := asks_view()) is not None else {}),  # #1708: only while on
             "now": store.now()}
@@ -2186,6 +2189,10 @@ def build() -> str:
     alone changes no page."""
     files = [(f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in sorted(STATIC.iterdir())
              if f.is_file() and f.suffix in TYPES]
+    # and the catalogs the page is served with: a translation fixed reaches an open page too
+    # (a language's own file only: anything else there is never served, and changes no page)
+    files += [(str(f), f.stat().st_mtime_ns, f.stat().st_size) for d in i18n_dirs()
+              for f in (d / f"{c}.json" for c in LANGS if c != "en") if f.is_file()]
     return format(zlib.crc32(repr(files).encode()), "x")  # not hash(): it differs per process
 
 
@@ -4572,6 +4579,155 @@ def themed(page: bytes, name: str | None = None) -> bytes:
     return _META_SCHEME.sub(rb"\g<1>" + t["scheme"].encode() + rb"\g<2>", page, count=1)
 
 
+# The web app's language (the owner, 2026-12-03, an idea from a friend's GNOME app, our own code):
+# English, the source, and each language a catalog is written for (chat_static/i18n/<code>.json,
+# docs/translations.md), each named in itself on Settings' Language row. chat.json `lang`: `auto`
+# (the default: the browser's languages, its first with a catalog, else English) or a code; one
+# choice for every device, set as the theme is (`wb chat lang`). The page is served in it (`<html
+# lang dir>`, the catalog inline as JSON), so its first paint is in that language; `auto` reads
+# the request's Accept-Language, which the browser sends from the list navigator.languages gives.
+# A catalog of the user's own beside chat.json (i18n/<code>.json) adds to or fixes the shipped one
+# key by key: a translation tried on the page before its pull request. Only the page's own words
+# are translated: never a message, a reply, a spec, a file or a model name (i18n.ts).
+LANGS = {"en": "English", "ar": "العربية", "de": "Deutsch", "el": "Ελληνικά", "es": "Español",
+         "fr": "Français", "hi": "हिन्दी", "it": "Italiano", "ja": "日本語", "ko": "한국어",
+         "pt": "Português", "sw": "Kiswahili", "tr": "Türkçe", "uk": "Українська", "zh-CN": "简体中文"}
+LANG_DEFAULT = "auto"
+LANG_HOWTO = "docs/translations.md says how to add one"  # `wb chat lang`'s, with no catalog or not this one
+LANG_RTL = ("ar",)  # laid out right to left (app.css's logical properties)
+I18N = STATIC / "i18n"
+
+
+def i18n_dirs() -> list[Path]:
+    """Where catalogs are read from: the shipped ones, then the user's beside chat.json (theirs win)."""
+    return [I18N, config_path().parent / "i18n"]
+
+
+def catalog(code: str) -> dict | None:
+    """``code``'s catalog, {English source: its translation (a string, or a plural's forms)},
+    the user's keys over the shipped ones; None for English or a language with neither file. An
+    entry of another shape is left out (the page shows its English), and a file that doesn't parse
+    counts as none: the page must load whatever a hand-edit left (as theme() reads chat.json)."""
+    if code not in LANGS or code == "en":
+        return None
+    out, found = {}, False
+    for d in i18n_dirs():
+        f = d / f"{code}.json"
+        try:
+            got = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(got, dict):
+            continue
+        found = True
+        for k, v in got.items():
+            if isinstance(k, str) and (isinstance(v, str) or isinstance(v, dict) and v
+                                       and all(isinstance(x, str) for x in v.values())):
+                out[k] = v
+    return out if found else None
+
+
+def langs() -> list[str]:
+    """English and each language with a catalog, in LANGS' order: the Language row's choices."""
+    return [c for c in LANGS if c == "en" or any((d / f"{c}.json").is_file() for d in i18n_dirs())]
+
+
+def lang() -> str:
+    """chat.json `lang`: `auto` (LANG_DEFAULT) when missing or not `auto` or one of LANGS. Read raw,
+    as theme() is: it is in every snapshot and every page load."""
+    conf = store.read_json(config_path(), {})
+    got = conf.get("lang") if isinstance(conf, dict) else None
+    return got if isinstance(got, str) and (got == LANG_DEFAULT or got in LANGS) else LANG_DEFAULT
+
+
+def set_lang(code: str) -> None:
+    """Keep ``code`` (`auto`, or a language with a catalog) as chat.json `lang`, the file's other
+    keys as they were; ValueError for another, ConfigError for a chat.json it can't keep (as
+    set_theme)."""
+    if code != LANG_DEFAULT and code not in langs():
+        known = f"{code} has no catalog yet ({LANG_HOWTO})" if code in LANGS else code
+        raise ValueError(f"{known}: one of {', '.join([LANG_DEFAULT, *langs()])}")
+    path = config_path()
+    try:
+        conf = json.loads(path.read_text()) if path.exists() else {}
+    except (ValueError, OSError) as err:
+        raise ConfigError(f"{path} can't be read ({err}): fix it, then set the language") from None
+    if not isinstance(conf, dict):
+        raise ConfigError(f"{path} isn't a JSON object: fix it, then set the language")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store.write_json(path, {**conf, "lang": code})
+
+
+def pick_lang(accept: str | None, setting: str | None = None) -> str:
+    """The language a page is served in: ``setting`` (default: lang()) when it has a catalog, else
+    under `auto` the first of the Accept-Language header's languages (by its q, then its order)
+    that is English or has one, a region falling back to its language (de-AT: de; zh, zh-SG or
+    zh-Hans: zh-CN, never Traditional Chinese's zh-TW, zh-HK or zh-Hant), else English."""
+    setting = lang() if setting is None else setting
+    have = langs()
+    if setting != LANG_DEFAULT:
+        return setting if setting in have else "en"
+    tags = []
+    for i, part in enumerate((accept or "").split(",")[:32]):
+        tag, _, rest = part.strip().partition(";")
+        q = 1.0
+        m = re.search(r"q=([0-9.]+)", rest)
+        if m:
+            try:
+                q = float(m[1])
+            except ValueError:
+                q = 0.0
+        if tag and tag != "*" and q > 0:
+            tags.append((-q, i, tag.lower()))
+    for _, _, tag in sorted(tags):
+        head = tag.split("-")[0]
+        if head == "zh":
+            if any(x in tag.split("-")[1:] for x in ("tw", "hk", "mo", "hant")):
+                continue
+            tag = "zh-cn"
+        for code in have:
+            if code.lower() == tag or code.split("-")[0].lower() == head and head != "zh":
+                return code
+    return "en"
+
+
+_HTML_LANG = re.compile(rb'(<html\b[^>]*?\s)lang="[^"]*"')
+_PLACEHOLDER = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
+_SCRIPTS: tuple[str, str] = ("", "")  # (build(), the page's scripts as one text)
+
+
+def server_keys(cat: dict) -> list[str]:
+    """``cat``'s keys with a `{name}` that no page script says: the server's own sentences (a
+    Settings row's, a refusal, a story line), sent filled, which i18n.ts matches as patterns. The
+    page's own templates never: '{n} running' took a refusal ending in "running" (the 2026-12-04
+    review). Read from the built scripts as served, so no list is kept beside them."""
+    global _SCRIPTS
+    at = build()
+    if _SCRIPTS[0] != at:
+        _SCRIPTS = (at, "".join(f.read_text(encoding="utf-8", errors="replace")
+                                for f in sorted(STATIC.glob("*.js"))))
+    js = _SCRIPTS[1]
+    return [k for k in cat if isinstance(cat[k], str) and _PLACEHOLDER.search(k)
+            and not any(f in js for f in (k, k.replace("'", "\\'"), json.dumps(k, ensure_ascii=False)[1:-1]))]
+
+
+def localized(page: bytes, code: str) -> bytes:
+    """index.html as served in ``code``: `<html lang>` (and `dir="rtl"` for LANG_RTL's) and, for a
+    language other than English, its catalog inline before `</head>` as `<script type=
+    "application/json" id="wb-i18n">` {lang, catalog, server} (server_keys), data the page reads
+    before it draws (the CSP runs no inline script; this one is never run). English is the page as
+    it was."""
+    cat = catalog(code) if code != "en" else None
+    if cat is None:
+        return page
+    attrs = f'lang="{code}"' + (' dir="rtl"' if code in LANG_RTL else "")
+    page = _HTML_LANG.sub(lambda m: m[1] + attrs.encode(), page, count=1)
+    # every `<` as JSON's \u003c: nothing in a catalog can close the block or open a comment in it
+    data = json.dumps({"lang": code, "catalog": cat, "server": server_keys(cat)}, ensure_ascii=False).replace("<", "\\u003c")
+    block = f'<script type="application/json" id="wb-i18n">{data}</script>\n'.encode()
+    return page.replace(b"</head>", block + b"</head>", 1)
+
+
 def upload_name(name: str) -> str:
     """The name a file is saved under. One that is a path (a `/` or `\\`), or `.`/`..`, is refused:
     no browser sends one. Otherwise unprintable characters become `_`, leading dots go (the
@@ -6109,7 +6265,9 @@ class Handler(BaseHTTPRequestHandler):
         if "/" in name or f.suffix not in TYPES or not f.is_file():
             return self._json(404, {"error": "not found"})
         body = f.read_bytes()
-        self._send(200, themed(body) if name == "index.html" else body, TYPES[f.suffix])
+        if name == "index.html":  # in the user's theme and language, for the first paint (#1719; i18n)
+            body = localized(themed(body), pick_lang(self.headers.get("Accept-Language")))
+        self._send(200, body, TYPES[f.suffix])
 
     def _stream(self):
         """Server-sent events: the whole state on connect (`state`), then only what changed

@@ -36,6 +36,14 @@ const env = { ...process.env, WB_HOME: join(home, 'state'), WB_CHAT_TOKEN: join(
   // user's unloaded for it (WB_FAKE_MODELS: free_gpu does nothing; no config of theirs read)
   WB_GPU_DIR: join(home, 'state'), WB_FAKE_MODELS: '1',
   WB_MODELS: join(home, 'wb-models.json'), WB_STUDIO: join(home, 'studio') }  // not the user's
+// Two catalogs of the user's own beside chat.json (chat.i18n_dirs; docs/translations.md), a few
+// strings each, written only for the one check that serves them (finish()'s): none ships, so every
+// other check sees the page as it ships, in English with no Language row
+const I18N_DE = { 'Send': 'Senden', 'Settings': 'Einstellungen', 'Message {who}': 'Nachricht an {who}',
+  'History': 'Verlauf',
+  'Language': 'Sprache', 'Web app': 'Web-App', 'Something new in the chat.': 'Etwas Neues im Chat.' }
+const I18N_AR = { 'Send': 'إرسال', 'Settings': 'الإعدادات', 'Message {who}': 'رسالة إلى {who}',
+  'History': 'السجل', 'Language': 'اللغة', 'Web app': 'تطبيق الويب' }
 // a system Chromium when there is one (CHROMIUM names another), else Playwright's own
 const CHROMIUM = process.env.CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : '')
 const PORT = Number(process.env.WB_E2E_PORT || 13371)
@@ -2476,6 +2484,35 @@ async function run(engine: string, device?: string) {
   await finish()
 
   async function finish() {
+    await check('with a catalog installed, a browser in German is served the page in German and one in Arabic right to left (i18n)', async () => {
+      // last, the run's other checks done: the catalogs change the build, and an open page reloads.
+      // Only what the groundwork itself does (the language served, a few words through t(), the
+      // Language row); never a layout, which page work is free to change (the owner, 2026-12-04)
+      const dir = join(home, 'i18n')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'de.json'), JSON.stringify(I18N_DE))
+      writeFileSync(join(dir, 'ar.json'), JSON.stringify(I18N_AR))
+      try {
+        for (const [locale, cat, rtl] of [['de-DE', I18N_DE, 'ltr'], ['ar-EG', I18N_AR, 'rtl']] as const) {
+          const lc = await browser.newContext({ ...ctxFor(device), locale, serviceWorkers: 'block' })
+          try {
+            const p = await lc.newPage()
+            p.on('pageerror', onError)
+            await p.goto(base + '#token=' + token)
+            const look = () => p.evaluate(() => ({ lang: document.documentElement.lang, dir: getComputedStyle(document.documentElement).direction,
+              text: document.body.textContent || '' }))
+            await until(async () => (await look()).text.includes(cat['Settings']))
+              .catch(async () => { throw new Error(locale + ': ' + JSON.stringify(await look()).slice(0, 300)) })
+            const got = await look()
+            if (got.lang !== locale.split('-')[0] || got.dir !== rtl) throw new Error(locale + ': ' + JSON.stringify({ ...got, text: undefined }))
+            // a server row's label through t(), and each language named in itself (settings' 10 s cache)
+            await p.evaluate(() => { location.hash = 'settings' })
+            await until(async () => { const said = (await look()).text; return said.includes(cat['Language']) && said.includes('Deutsch') })
+              .catch(async () => { throw new Error(locale + ' Settings: ' + (await look()).text.slice(0, 300)) })
+          } finally { await lc.close() }
+        }
+      } finally { rmSync(dir, { recursive: true, force: true }) }
+    })
     await check('no script errors', async () => { if (errors.length) throw new Error(errors.join('; ')) })
     await browser.close()
     await stopServer()
@@ -2743,11 +2780,18 @@ async function run(engine: string, device?: string) {
   }
 }
 
-// The worker's notification text, run in node against a given state (no browser shows a push)
-async function swSays(state: object) {
-  const ctx: any = { self: { addEventListener() {} }, caches: { open: async () => ({ match: async () => null }) },
-    fetch: async (url: string) => { if (url !== '/api/latest') throw new Error('fetched ' + url); return { ok: true, json: async () => state } }, Date, Math, String }
+// sw.js in node, in ``ctx``: its importScripts('/i18n.js') (its translations) run into the same context
+function swLoad(ctx: any) {
+  ctx.importScripts = (...paths: string[]) => paths.forEach(p => runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static', p), 'utf8'), ctx))
   runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/sw.js'), 'utf8'), ctx)
+}
+// The worker's notification text, run in node against a given state (no browser shows a push);
+// `left`, what the page left in the cache beside the key: its language and catalog (keepKey)
+async function swSays(state: object, left: Record<string, unknown> = {}) {
+  const ctx: any = { self: { addEventListener() {} },
+    caches: { open: async () => ({ match: async (k: string) => k in left ? { text: async () => JSON.stringify(left[k]), json: async () => left[k] } : null }) },
+    fetch: async (url: string) => { if (url !== '/api/latest') throw new Error('fetched ' + url); return { ok: true, json: async () => state } }, Date, Math, String }
+  swLoad(ctx)
   return ctx.what()
 }
 await check('a push for a prompt waiting in the terminal says so, with the command as it is (#959)', async () => {
@@ -2773,13 +2817,49 @@ await check("a push's title names the driver: a reply's own `driver`, else the l
   if (test.body !== "You'll hear from OpenCode here while you're away.") throw new Error(JSON.stringify(test))
 })
 
+await check('in English t() says every listed string exactly as written and tn() its English forms, as the page said them before i18n (the owner, 2026-12-04)', async () => {
+  // no catalog ships: every string the page says (`web.py i18n strings`, the catalogs' keys) must come out of
+  // t() byte for byte, its {name}s filled as the page's template literals were, and a plural's forms
+  // chosen as the page's own `n === 1 ? … : …` were
+  const ctx: any = { String, Object, RegExp, Map, Intl, JSON }
+  runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/i18n.js'), 'utf8'), ctx)
+  const listed = Object.keys(JSON.parse(execFileSync('python3', [join(ROOT, 'scripts/web.py'), 'i18n', 'strings'], { encoding: 'utf8' })).strings)
+  const wrong = listed.filter(s => s.includes('|') ? false : ctx.t(s) !== s)
+  if (ctx.lang() !== 'en' || ctx.dir() !== 'ltr' || wrong.length || listed.length < 300) throw new Error(JSON.stringify({ lang: ctx.lang(), wrong: wrong.slice(0, 5), n: listed.length }))
+  const filled = [ctx.t('Not sent: {why}', { why: 'a {b} c' }), ctx.tn('{count} task|{count} tasks', 1), ctx.tn('{count} task|{count} tasks', 0),
+    ctx.tn('{count} task|{count} tasks', 2), ctx.t('{a} and {b}', { a: 1 })]
+  if (filled.join('\n') !== 'Not sent: a {b} c\n1 task\n0 tasks\n2 tasks\n1 and {b}') throw new Error(JSON.stringify(filled))
+})
+
+await check("a server string matches only the server's templates, and what it names is kept as sent (the 2026-12-04 review)", async () => {
+  // the review: every catalog key with a {name} was a pattern, so wb's "<task>'s runner is still
+  // running" took the page's '{n} running', and a task named "review" came back translated
+  const ctx: any = { String, Object, RegExp, Map, Intl, JSON, Array }
+  runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/i18n.js'), 'utf8'), ctx)
+  ctx.i18nSet('de', { '{n} running': '{n} laufen', 'Changed by {who}': 'Geändert von {who}', 'review': 'Prüfung' }, ['Changed by {who}'])
+  const got = [ctx.t("fix-login's runner is still running"), ctx.t('Changed by review'), ctx.t('{n} running', { n: 2 }), ctx.t('review')]
+  if (JSON.stringify(got) !== JSON.stringify(["fix-login's runner is still running", 'Geändert von review', '2 laufen', 'Prüfung']))
+    throw new Error(JSON.stringify(got))
+  ctx.i18nSet('de', { 'Changed by {who}': 'Geändert von {who}' })  // no server list (an old worker's cache): no pattern
+  if (ctx.t('Changed by you') !== 'Changed by you') throw new Error(ctx.t('Changed by you'))
+})
+
+await check("a notification is said in the page's language, the one the page left beside the key, and in English without one (i18n)", async () => {
+  const state = { now: 300, push: {}, messages: [{ id: 'm1', ts: 260, from: 'user', text: 'hi' }] }
+  const de = await swSays(state, { '/i18n': { lang: 'de', catalog: I18N_DE } })
+  const en = await swSays(state)
+  const broken = await swSays(state, { '/i18n': { lang: 'xx' } })  // no catalog: the English
+  if (de.body !== 'Etwas Neues im Chat.' || en.body !== 'Something new in the chat.' || broken.body !== en.body)
+    throw new Error(JSON.stringify({ de, en, broken }))
+})
+
 await check("a notification's click brings the thread: the open page told to show Chat, else a new one at #chat (#1284)", async () => {
   const on: Record<string, (e: any) => void> = {}, sent: unknown[] = [], opened: string[] = []
   let focused = 0
   const ctx = { self: { addEventListener: (ev: string, fn: (e: any) => void) => { on[ev] = fn }, location: { origin: 'http://x' },
     clients: { matchAll: async () => wins, openWindow: async (u: string) => { opened.push(u) } } }, caches: {}, URL, Date, Math, String }
   let wins = [{ url: 'http://x/#stats', postMessage: (m: unknown) => sent.push(m), focus: async () => { focused++ } }]
-  runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/sw.js'), 'utf8'), ctx)
+  swLoad(ctx)
   const click = async () => { let p; on.notificationclick({ notification: { close() {} }, waitUntil: (x: unknown) => { p = x } }); await p }
   await click()
   if (JSON.stringify(sent) !== '[{"kind":"view","view":"chat"}]' || focused !== 1 || opened.length) throw new Error(JSON.stringify({ sent, focused, opened }))
@@ -2801,7 +2881,7 @@ await check("a push from one of two conversations opens it (#t/<id>) under its o
     caches: { open: async () => ({ match: async () => null }) },
     fetch: async () => ({ ok: true, json: async () => ({ now: 300, push: {}, messages: [{ id: 'r8', ts: 260, from: 'claude', text: 'Hi', thread: 'opencode:ses_b' }] }) }),
     URL, Date, Math, String }
-  runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/sw.js'), 'utf8'), ctx)
+  swLoad(ctx)
   let p: unknown
   on.push({ waitUntil: (x: unknown) => { p = x } }); await p
   if (shown[0].tag !== 'wb-chat-opencode:ses_b' || shown[0].data.url !== '/#t/opencode:ses_b') throw new Error(JSON.stringify(shown))

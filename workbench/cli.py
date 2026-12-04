@@ -9907,10 +9907,37 @@ def chat_newchat(value: str | None) -> None:
     print("web app New chat: " + ("on" if chat.new_chat_on() else "off (default)"))
 
 
+def chat_lang(code: str | None) -> None:
+    """`wb chat lang [auto|<code>]`: say the web app's language, or set it for every device
+    (chat.json `lang`): `auto` (the default) is each browser's own, else English; a code needs a
+    catalog (docs/translations.md). An open page loads again in it. With none installed (none
+    ships: the owner, 2026-12-04) there is nothing to choose, and it says how to add one."""
+    if chat.langs() == ["en"]:
+        say = f"no translations installed: {chat.LANG_HOWTO}"
+        if code not in (None, chat.LANG_DEFAULT):
+            die(f"wb chat lang {code}: {say}")
+        print(say)
+        return
+    if code is not None:
+        try:
+            chat.set_lang(code)
+        except ValueError as e:
+            die(f"wb chat lang {e}")
+        except chat.ConfigError as e:
+            die(str(e))
+    now = chat.lang()
+    print("web app language: " + ("auto, the browser's own (default)" if now == chat.LANG_DEFAULT
+                                  else f"{chat.LANGS[now]} ({now})"))
+
+
 def cmd_chat(a):
     """The web chat: the user's side door to Claude while away from the terminal."""
     if a.more and a.action not in ("listen", "ended"):
         die(f"wb chat {a.action}: too many arguments")
+    if a.action == "lang":  # the web app's language: Settings' Language row runs this
+        if a.verdict is not None:
+            die("wb chat lang: one language at most")
+        return chat_lang(a.id)
     if a.action == "theme":  # the web app's theme (#1719): Settings' Theme row runs this
         if a.verdict is not None:
             die("wb chat theme: one theme at most")
@@ -13418,7 +13445,7 @@ def parser() -> argparse.ArgumentParser:
                        "an answer (owed), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|set|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
-                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the web app's New chat "
+                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme) and language (lang), the web app's New chat "
                        "(newchat on|off), the hosts' conversations (thread; thread list; thread attach <id>: continue one in a terminal), whether it answers "
                        "prompts (answers on|off) and the plugin's cards for them (ask; ask list), whether each turn's answer shows "
                        "there too (mirror on|off), whether it starts with the machine (boot on|off) and carries on a conversation a "
@@ -13426,12 +13453,12 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
                                       "away", "back", "theme", "newchat", "thread", "answers", "ask", "owed", "mirror", "boot", "carry-on",
-                                      "live"], nargs="?",
+                                      "live", "lang"], nargs="?",
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
                    "list, revoke, lend or unlend; theme: opencode-dark (default), claude-light or claude-dark; newchat: on or off "
-                   "(default); ended: the messages the "
+                   "(default); lang: auto (default) or a language code with a catalog (en, de, ar, zh-CN, …); ended: the messages the "
                    f"turn took; on: the port to keep (default {chat.PORT})")
     s.add_argument("verdict", nargs="?", help="token: the agent's name")
     s.add_argument("--as-user", action="store_true", help="token add: a token that speaks as you (wbu-), "

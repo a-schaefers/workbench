@@ -14,32 +14,40 @@
     'use strict';
     // a card per role first, named as routes.LABELS names it (#1553: Couplings), its GPU|API on top and
     // the rest of the role under More; then the rows for every role, and the power groups
-    const GROUPS = [['significant', 'Complex coding'], ['trivial', 'Trivial coding'], ['writing', 'English writing'],
-        ['asking', 'Asking first'], ['shared', 'Agents and roles'], ['gpu', 'GPU'], ['api', 'API'],
-        ['setup', 'What your agents get'], ['workflows', 'Deep workflows'], ['web', 'Web app'], ['terminal', 'Terminal'],
-        ['experimental', 'Experimental']];
+    // titles in English, as the server's rows name them; each said through t() where it is drawn
+    const GROUPS = [['significant', i18nKey('Complex coding')], ['trivial', i18nKey('Trivial coding')], ['writing', i18nKey('English writing')],
+        ['asking', i18nKey('Asking first')], ['shared', i18nKey('Agents and roles')], ['gpu', i18nKey('GPU')], ['api', i18nKey('API')],
+        ['setup', i18nKey('What your agents get')], ['workflows', i18nKey('Deep workflows')], ['web', i18nKey('Web app')], ['terminal', i18nKey('Terminal')],
+        ['experimental', i18nKey('Experimental')]];
     const SEG_MAX = 4; // a segmented control up to this many choices, a <select> past it
     const OTHER = '\u0000other'; // the select's "Other model…" (never a model id: a NUL)
     const FILTER_AT = 12; // a select of more choices gets a filter box above it (#1617)
-    const UNITS = { usd: ['$', '/day'], 'usd-request': ['$', 'a request'] };
+    const UNITS = { usd: ['$', t('/day')], 'usd-request': ['$', t('a request')] };
     // groups another view draws: Studio's rows (studio.ts), one table and one write path with these
     const ELSEWHERE = new Set(['studio']);
     const PAGE_KEY = 'studio.page'; // How you work: its change said in line counts, never the text
     const THEME_KEY = 'theme'; // the web app's theme (#1719): the page wears a choice at once
+    const LANG_KEY = 'lang'; // the web app's language: the page loads again in a choice
+    // The page's words are translated where they are drawn (i18n.ts's t): a row's label, sentences and
+    // choices too, as the server sent them in English. What goes to the driver (an Ask link's request)
+    // and what the code compares (a row's label against its card's title) stay the English
     // the pane's toast, when a choice needs the driver's help: named as the state names it (#1355:
     // OpenCode's user read that Claude would offer), else the story's `any`
     let who = STORY_DRIVERS['any'].who; // the story's `any`: both named, never "your driver" (#1339)
     // whether it offers or just sets it up is Asking first's `installs` (#1720), which wb wrote into the
     // help as settings.SETUP_ASK ("Offer to set it up, …") or SETUP_DO, as the mod's settingOffers reads
     // it: "will offer" was said where installs aren't asked and the driver set it up unasked
-    const helpSaid = (help) => `${who.charAt(0).toUpperCase()}${who.slice(1)} will ${String(help ?? '').includes('Offer to set it up') ? 'offer to set it up' : 'set it up'}.`;
+    const helpSaid = (help) => {
+        const name = `${who.charAt(0).toUpperCase()}${who.slice(1)}`;
+        return String(help ?? '').includes('Offer to set it up') ? t('{who} will offer to set it up.', { who: name }) : t('{who} will set it up.', { who: name });
+    };
     // A row with a problem or a request (a note, `help`, `ask`): a link that hands it to the driver in
     // the chat's box, the fix being a terminal's that a phone can't run (the web app's review,
     // 2026-11-26: five findings asked for it). `ask` a string is the request itself
     const askLink = (row, title, line) => {
         if (!(row.ask || row.help || row.kind === 'note'))
             return null;
-        const a = el('button', 'set-ask', `Ask ${who}`);
+        const a = el('button', 'set-ask', t('Ask {who}', { who }));
         a.type = 'button';
         const text = typeof row.ask === 'string' && row.ask ? row.ask : `Help me with Settings › ${title}: ${line}`;
         a.addEventListener('click', () => WB.ask(text));
@@ -95,11 +103,11 @@
         catch { }
     };
     // who made a change, as settings-changes.jsonl's `by` says (store.caller_kind, or the web's click)
-    const BY = { web: 'the web app', claude: 'Claude', opencode: 'OpenCode', terminal: 'the terminal', agent: 'an agent', other: 'another driver' };
-    const byWord = (by) => BY[by] || by || 'someone';
+    const BY = { web: t('the web app'), claude: 'Claude', opencode: 'OpenCode', terminal: t('the terminal'), agent: t('an agent'), other: t('another driver') };
+    const byWord = (by) => BY[by] || by || t('someone');
     const ago = (ts) => {
         const s = Math.max(0, Date.now() / 1000 - ts);
-        return s < 60 ? 'just now' : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`;
+        return s < 60 ? t('just now') : s < 3600 ? t('{n} min ago', { n: Math.floor(s / 60) }) : s < 86400 ? t('{n} h ago', { n: Math.floor(s / 3600) }) : t('{n} d ago', { n: Math.floor(s / 86400) });
     };
     const el = (tag, cls, text) => {
         const e = document.createElement(tag);
@@ -144,11 +152,11 @@
             if (r.ok && Array.isArray(body.changes))
                 changes = body.changes;
             else
-                why = body.error || `the server said ${r.status}`;
+                why = body.error ? t(body.error) : t('the server said {status}', { status: r.status });
         }
         catch {
             if (n >= wrote)
-                why = "the computer can't be reached";
+                why = t("the computer can't be reached");
         }
         draw();
     }
@@ -173,24 +181,24 @@
     const plainLabel = (t) => t.replace(/ \(default\)$/, '');
     const valueLabel = (row, v) => {
         if (v == null || v === '' || v === 'off' && row && row.kind === 'number')
-            return 'off';
+            return t('off');
         if (row && row.kind === 'number' && row.unit === 'usd')
-            return `$${v}/day`;
+            return t('${amount}/day', { amount: v });
         if (row && row.kind === 'number' && row.unit === 'usd-request')
-            return `$${v} a request`;
+            return t('${amount} a request', { amount: v });
         const c = row && Array.isArray(row.choices) && row.choices.find(x => x.value === v);
-        return c ? plainLabel(c.label) : String(v);
+        return c ? t(plainLabel(c.label)) : String(v);
     };
     function okWords(before, after, value, body) {
         if (!before)
-            return body.said || 'Done.';
+            return body.said ? t(body.said) : t('Done.');
         if (before.kind === 'asking')
-            return sentence(body.said || 'Done'); // a topic's line: wb's one line says it
-        const parts = [before.kind === 'action' ? `${before.label}: ${body.said || 'done'}` : `${before.label}: ${valueLabel(before, value)}`];
+            return sentence(body.said ? t(body.said) : t('Done')); // a topic's line: wb's one line says it
+        const parts = [before.kind === 'action' ? `${t(before.label)}: ${body.said ? t(body.said) : t('done')}` : `${t(before.label)}: ${valueLabel(before, value)}`];
         if (after && after.says && after.says !== before.says)
-            parts.push(after.says);
+            parts.push(t(after.says));
         if (body.page)
-            parts.push(body.page);
+            parts.push(t(body.page));
         if (body.help)
             parts.push(helpSaid(body.help));
         return parts.map(sentence).join(' ');
@@ -202,15 +210,16 @@
     const changeWords = (c) => {
         const row = rows ? rows.find(x => x.key === c.key) : undefined;
         // a first write's `from` is "not written" (None in a row logged before the PR A review)
+        const named = c.label ? t(c.label) : c.key;
         if (c.key === PAGE_KEY) {
             const n = pageCounts(c.said);
-            return `${c.label || 'How you work'}: ${c.from == null || c.from === 'not written' ? 'written' : 'edited'}${n ? `, ${n}` : ''}`;
+            return `${c.label ? t(c.label) : t('How you work')}: ${c.from == null || c.from === 'not written' ? t('written') : t('edited')}${n ? `, ${n}` : ''}`;
         }
         // an action pressed (Optimize) has no value it changed from: 'Optimize: started'; a number
         // first set (the paid limit, the day cap) was off: 'off → $2 a request' (the PR B review)
         if ((c.from === null || c.from === undefined) && !(row && row.kind === 'number'))
-            return `${c.label || c.key}: started`;
-        return `${c.label || c.key}: ${valueLabel(row, c.from)} → ${valueLabel(row, c.to)}`;
+            return `${named}: ${t('started')}`;
+        return `${named}: ${valueLabel(row, c.from)} → ${valueLabel(row, c.to)}`;
     };
     async function pump() {
         if (busy || !queue.length)
@@ -238,12 +247,12 @@
             else {
                 // the server's own words (`page`, settings.page_line), else its error by the row's label, no `wb:`
                 const raw = String(body.error || body.said || `the server said ${r.status}`);
-                said = body.page || `${before ? before.label : key} wasn't changed: ${sentence(raw.replace(/^wb: /, ''))}`;
+                said = body.page ? t(body.page) : t("{label} wasn't changed: {why}", { label: before ? t(before.label) : key, why: sentence(t(raw.replace(/^wb: /, ''))) });
                 refused.set(key, { line: said, said: raw });
             }
         }
         catch {
-            said = "The computer didn't answer: Settings shows what it says now.";
+            said = t("The computer didn't answer: Settings shows what it says now.");
             lost = true;
         }
         wrote = reads + 1;
@@ -254,6 +263,10 @@
         const theme = key === THEME_KEY && rows ? rows.find(x => x.key === THEME_KEY) : undefined;
         if (theme && !pending(THEME_KEY))
             WB.theme(theme.value, true); // a later click still queued is worn already
+        if (went && key === LANG_KEY) {
+            location.reload();
+            return;
+        } // the page served again in it
         if (went && then)
             send(then.key, then.value); // its toast is the next answer's
         else
@@ -273,14 +286,14 @@
     function selectOf(row, value, at, pick, label = row.label) {
         const choices = Array.isArray(row.choices) ? row.choices : [], lit = choices.find(c => c.value === value);
         const sel = el('select', 'set-select');
-        sel.setAttribute('aria-label', label);
+        sel.setAttribute('aria-label', t(label));
         const fill = (q) => {
             const words = q.toLowerCase().split(/\s+/).filter(Boolean);
             const hit = (c) => c.value === value ||
                 words.every(w => `${c.label} ${c.value} ${c.group || ''}`.toLowerCase().includes(w));
             sel.replaceChildren();
             if (!lit) { // none chosen (an API role with no model), or one off the list
-                const o = el('option', '', value == null || value === '' ? 'None' : value);
+                const o = el('option', '', value == null || value === '' ? t('None') : value);
                 o.value = value == null ? '' : String(value);
                 o.disabled = value == null || value === '';
                 sel.append(o);
@@ -292,25 +305,25 @@
                     group = c.group;
                     if (group) {
                         const g = el('optgroup');
-                        g.label = group;
+                        g.label = t(group);
                         sel.append(g);
                         box = g;
                     }
                     else
                         box = sel;
                 }
-                const o = el('option', '', c.label);
+                const o = el('option', '', t(c.label));
                 o.value = c.value;
                 box.append(o);
             }
             if (words.length && !shownNow.some(c => c.value !== value)) {
-                const o = el('option', '', 'No model matches');
+                const o = el('option', '', t('No model matches'));
                 o.disabled = true;
                 o.value = '\u0000none';
                 sel.append(o);
             }
             if (row.other) {
-                const o = el('option', '', 'Other model…');
+                const o = el('option', '', t('Other model…'));
                 o.value = OTHER;
                 sel.append(o);
             }
@@ -322,8 +335,8 @@
             filter.type = 'search';
             filter.dataset.key = at;
             filter.dataset.filter = '1';
-            filter.placeholder = `Filter ${choices.length} models by name or provider`;
-            filter.setAttribute('aria-label', `${label}: filter the list`);
+            filter.placeholder = t('Filter {n} models by name or provider', { n: choices.length });
+            filter.setAttribute('aria-label', t('{label}: filter the list', { label: t(label) }));
             filter.autocapitalize = 'off';
             filter.autocomplete = 'off';
             filter.spellcheck = false;
@@ -354,8 +367,8 @@
             input.type = 'text';
             input.dataset.key = at;
             input.dataset.other = '1';
-            input.placeholder = 'provider/model-id, then Enter';
-            input.setAttribute('aria-label', `${label}: another model's id`);
+            input.placeholder = t('provider/model-id, then Enter');
+            input.setAttribute('aria-label', t("{label}: another model's id", { label: t(label) }));
             input.autocapitalize = 'off';
             input.autocomplete = 'off';
             input.spellcheck = false;
@@ -419,14 +432,14 @@
         if (choices.length && choices.length <= SEG_MAX && !row.other) {
             const seg = el('div', 'seg set-seg');
             seg.setAttribute('role', 'radiogroup');
-            seg.setAttribute('aria-label', row.label);
+            seg.setAttribute('aria-label', t(row.label));
             seg.style.setProperty('--n', String(choices.length));
             // one Tab stop, the checked radio (else the first), the arrows moving within: 45 Tab stops, and
             // arrows that did nothing in what was announced as a radio group (the web app's review, 2026-11-26)
             const stop = lit ? lit.value : choices[0].value;
             seg.addEventListener('keydown', e => WB.roving(e, [...seg.querySelectorAll('[role="radio"]')]));
             for (const c of choices) {
-                const b = el('button', '', c.label);
+                const b = el('button', '', t(c.label));
                 b.type = 'button';
                 b.setAttribute('role', 'radio');
                 b.dataset.value = c.value;
@@ -457,7 +470,7 @@
         }
         const says = lit && pending(row.key) ? lit.says : row.says;
         if (says)
-            box.append(para('small set-says', says));
+            box.append(para('small set-says', t(says)));
     }
     function number(row, box) {
         const value = shown(row), off = value == null || value === '' || value === 'off';
@@ -469,8 +482,8 @@
         input.type = 'text';
         input.inputMode = 'decimal';
         input.dataset.key = row.key;
-        input.setAttribute('aria-label', row.label);
-        input.placeholder = 'off';
+        input.setAttribute('aria-label', t(row.label));
+        input.placeholder = t('off');
         const was = off ? '' : String(value);
         input.value = was;
         const go = (asked) => {
@@ -492,7 +505,7 @@
         line.append(input);
         if (post)
             line.append(el('span', 'set-unit', post));
-        const b = el('button', 'plain set-off', 'Off');
+        const b = el('button', 'plain set-off', t('Off'));
         b.type = 'button';
         b.setAttribute('aria-pressed', String(off));
         b.addEventListener('mousedown', e => e.preventDefault()); // the input's blur doesn't send first
@@ -500,25 +513,25 @@
         line.append(b);
         box.append(line);
         if (row.says)
-            box.append(para('small set-says', row.says));
+            box.append(para('small set-says', t(row.says)));
     }
     // Add a role (#1625), a role's Used for and skill upload (#1652): its fields, sent as one JSON
     // string by its button; a field left wrong says why under the form, nothing sent
     function form(row, box) {
         if (row.text)
-            box.append(para('small set-says', row.text));
+            box.append(para('small set-says', t(row.text)));
         const got = {};
         const line = el('div', 'set-form');
         for (const f of row.fields ?? []) {
             const lab = el('label', 'set-field');
-            lab.append(el('span', 'small', f.label + (f.optional ? ' (optional)' : '')));
+            lab.append(el('span', 'small', f.optional ? t('{label} (optional)', { label: t(f.label) }) : t(f.label)));
             if (f.kind === 'select') {
                 const sel = el('select', 'set-select');
                 for (const c of f.choices ?? []) {
-                    const o = el('option', '', c.label);
+                    const o = el('option', '', t(c.label));
                     o.value = c.value;
                     if (c.says)
-                        o.title = c.says;
+                        o.title = t(c.says);
                     sel.append(o);
                 }
                 sel.dataset.field = f.name;
@@ -537,7 +550,7 @@
                     text = file ? await file.text() : '';
                     if (f.max && text.length > f.max) {
                         text = '';
-                        WB.toast(`${f.label}: up to ${f.max.toLocaleString()} characters`, { error: true });
+                        WB.toast(t('{label}: up to {max} characters', { label: t(f.label), max: f.max.toLocaleString(i18nLocales()) }), { error: true });
                     }
                 });
                 lab.append(input);
@@ -550,7 +563,7 @@
                 if (f.max)
                     input.maxLength = f.max;
                 if (f.hint)
-                    input.placeholder = f.hint;
+                    input.placeholder = t(f.hint);
                 if (f.value)
                     input.value = f.value; // a role's Used for as it is (#1652)
                 lab.append(input);
@@ -560,7 +573,8 @@
         }
         const why = el('p', 'small set-note');
         why.hidden = true;
-        const b = el('button', 'plain', (row.choices ?? [])[0]?.label ?? 'Add');
+        const first = (row.choices ?? [])[0]?.label;
+        const b = el('button', 'plain', first ? t(first) : t('Add'));
         b.type = 'button';
         b.disabled = !!pending(row.key);
         b.addEventListener('click', () => {
@@ -571,7 +585,7 @@
                 || f.pattern && v[f.name] && !new RegExp(f.pattern).test(v[f.name]));
             why.hidden = !bad;
             if (bad) {
-                why.textContent = `${bad.label}: ${bad.hint ? `${bad.hint}.` : 'needed.'}`;
+                why.textContent = `${t(bad.label)}: ${bad.hint ? `${t(bad.hint)}.` : t('needed.')}`;
                 return;
             }
             send(row.key, JSON.stringify(v));
@@ -581,14 +595,14 @@
     }
     function action(row, box) {
         if (row.text)
-            box.append(para('small set-says', row.text));
+            box.append(para('small set-says', t(row.text)));
         const line = el('div', 'set-actions');
         for (const c of Array.isArray(row.choices) ? row.choices : []) {
-            const b = el('button', 'plain', c.label);
+            const b = el('button', 'plain', t(c.label));
             b.type = 'button';
             b.dataset.value = c.value;
             if (c.says)
-                b.title = c.says;
+                b.title = t(c.says);
             b.disabled = !!pending(row.key);
             b.addEventListener('click', () => send(row.key, c.value));
             line.append(b);
@@ -606,9 +620,9 @@
         const ask = (line) => { const a = askLink(row, title, line); if (a)
             box.append(a); return box; };
         if (row.kind === 'info') {
-            box.append(para('small set-info', row.text || row.label));
+            box.append(para('small set-info', t(row.text || row.label)));
             if (row.view) { // a pointer to another view (Agents and roles' "see Studio")
-                const go = el('button', 'set-ask', `Open ${row.label}`);
+                const go = el('button', 'set-ask', t('Open {name}', { name: t(row.label) }));
                 go.type = 'button';
                 go.addEventListener('click', () => { location.hash = row.view; });
                 box.append(go);
@@ -618,17 +632,17 @@
         // a line in its place, the group's other rows drawn too: with the routes unreadable the shared
         // group's note sits beside Claude coding and the rest, still the owner's to change (#1286's review)
         if (row.kind === 'note') {
-            box.append(para('small set-note', row.text || row.label));
+            box.append(para('small set-note', t(row.text || row.label)));
             return ask(row.text || row.label);
         }
         // a role's GPU|API with no API provider: its sentence alone (the shared group's line says how to add one)
         if (row.fixed) {
             if (row.says)
-                box.append(para('small set-says', row.says));
+                box.append(para('small set-says', t(row.says)));
             return box;
         }
         if (row.label && row.label !== title)
-            box.append(el('div', 'set-label', row.label)); // a role's own row: its card's name
+            box.append(el('div', 'set-label', t(row.label))); // a role's own row: its card's name
         if (row.kind === 'choice')
             choice(row, box, via);
         else if (row.kind === 'number')
@@ -638,9 +652,9 @@
         else if (row.kind === 'form')
             form(row, box);
         else if (row.text)
-            box.append(para('small', row.text));
+            box.append(para('small', t(row.text)));
         if (row.changed)
-            box.append(el('p', 'small set-changed', `Changed by ${byWord(row.changed.by)} · ${ago(row.changed.ts)}`));
+            box.append(el('p', 'small set-changed', t('Changed by {who}', { who: byWord(row.changed.by) }) + ` · ${ago(row.changed.ts)}`));
         const no = refused.get(row.key);
         if (no) { // kept until its next change goes through (#1563)
             box.append(para('small set-refused', no.line));
@@ -659,7 +673,7 @@
     // switch's line in one write; a mirrored row's choice after Custom, chained). A level chosen over
     // what the user set first says, inline, what it drops (the row's `drops`), never a browser dialog
     const ASKS = 'studio.asks', LEVEL = 'studio.level', CUSTOM = 'custom';
-    const ASK_NAMES = { never: 'Never', normal: 'Normal', careful: 'Careful', custom: 'Custom' };
+    const ASK_NAMES = { never: t('Never'), normal: t('Normal'), careful: t('Careful'), custom: t('Custom') };
     const levelName = (v) => ASK_NAMES[v] || v;
     let askDrop = ''; // the level whose inline confirm is shown
     function askingCard(mine, title) {
@@ -670,23 +684,23 @@
         const level = String(r.level || 'normal'), chosen = String(shown(lv) ?? (r.custom ? CUSTOM : level));
         const custom = chosen === CUSTOM, locked = !custom;
         const busy = !!pending(ASKS) || !!pending(LEVEL);
-        const card = foldCard('asking', title, String(r.brief || ''));
+        const card = foldCard('asking', t(title), r.brief ? t(String(r.brief)) : '');
         if (askDrop && !(r.drops?.[askDrop] || []).length)
             askDrop = '';
         if (lv.about)
-            card.append(para('small set-says set-ask-about', lv.about));
+            card.append(para('small set-says set-ask-about', t(lv.about)));
         // the level: a radio group as a choice row's, its click checked for drops first
         const head = el('div', 'set-row');
         head.dataset.key = LEVEL;
         head.dataset.kind = 'choice';
         const seg = el('div', 'seg set-seg');
         seg.setAttribute('role', 'radiogroup');
-        seg.setAttribute('aria-label', lv.label);
+        seg.setAttribute('aria-label', t(lv.label));
         const choices = lv.choices || [];
         seg.style.setProperty('--n', String(choices.length));
         seg.addEventListener('keydown', e => WB.roving(e, [...seg.querySelectorAll('[role="radio"]')]));
         for (const c of choices) {
-            const b = el('button', '', plainLabel(c.label));
+            const b = el('button', '', t(plainLabel(c.label)));
             b.type = 'button';
             b.setAttribute('role', 'radio');
             b.dataset.value = c.value;
@@ -706,8 +720,8 @@
         head.append(seg);
         if (askDrop) {
             const box = el('div', 'set-drops');
-            box.append(para('small', `${levelName(askDrop)} sets every topic again and drops what you set: ${(r.drops?.[askDrop] || []).join(' · ')}.`));
-            const go = el('button', 'plain', `Switch to ${levelName(askDrop)}`), keep = el('button', 'plain', `Keep ${levelName(chosen)}`);
+            box.append(para('small', t('{level} sets every topic again and drops what you set: {drops}.', { level: levelName(askDrop), drops: (r.drops?.[askDrop] || []).join(' · ') })));
+            const go = el('button', 'plain', t('Switch to {level}', { level: levelName(askDrop) })), keep = el('button', 'plain', t('Keep {level}', { level: levelName(chosen) }));
             go.type = keep.type = 'button';
             go.addEventListener('click', () => { const v = askDrop; askDrop = ''; send(LEVEL, v); });
             keep.addEventListener('click', () => { askDrop = ''; draw(); });
@@ -718,7 +732,7 @@
         }
         const says = choices.find(c => c.value === chosen)?.says;
         if (says)
-            head.append(para('small set-says', custom ? `${says} You started from ${levelName(level)}.` : says));
+            head.append(para('small set-says', custom ? t(says) + ' ' + t('You started from {level}.', { level: levelName(level) }) : t(says)));
         const no = refused.get(LEVEL) || refused.get(ASKS);
         if (no)
             head.append(para('small set-refused', no.line));
@@ -726,24 +740,24 @@
         const list = el('ul', `set-topics${locked ? ' set-preset' : ''}`);
         // a mirrored row's click under a level: Custom first, then the choice (pump sends `then` once it went)
         const unlock = (key, value) => send(LEVEL, CUSTOM, { key, value });
-        for (const t of r.topics || []) {
+        for (const tp of r.topics || []) {
             const li = el('li', 'set-row set-topic');
-            li.dataset.topic = t.topic;
-            li.dataset.key = `asks:${t.topic}`;
+            li.dataset.topic = tp.topic;
+            li.dataset.key = `asks:${tp.topic}`;
             const top = el('div', 'set-topic-head');
-            top.append(el('span', 'set-tname', t.about));
-            const mirror = r.mirror?.[t.topic] ? by(r.mirror[t.topic]) : undefined;
+            top.append(el('span', 'set-tname', t(tp.about)));
+            const mirror = r.mirror?.[tp.topic] ? by(r.mirror[tp.topic]) : undefined;
             if (!mirror) {
-                const b = el('button', `set-switch${locked ? ' set-locked' : ''}`, t.ask ? 'Ask' : "Don't ask");
+                const b = el('button', `set-switch${locked ? ' set-locked' : ''}`, tp.ask ? t('Ask') : t("Don't ask"));
                 b.type = 'button';
                 b.setAttribute('role', 'switch');
-                b.setAttribute('aria-checked', String(t.ask));
-                b.setAttribute('aria-label', `${t.topic}: ask first`);
-                b.dataset.value = t.topic;
+                b.setAttribute('aria-checked', String(tp.ask));
+                b.setAttribute('aria-label', t('{topic}: ask first', { topic: tp.topic }));
+                b.dataset.value = tp.topic;
                 if (locked)
-                    b.title = `${levelName(level)} sets this: a click switches to Custom, from ${levelName(level)}`;
+                    b.title = t('{level} sets this: a click switches to Custom, from {level}', { level: levelName(level) });
                 b.disabled = busy;
-                b.addEventListener('click', () => send(ASKS, JSON.stringify({ topic: t.topic, mode: t.ask ? 'never' : 'always', base: r.version || '' })));
+                b.addEventListener('click', () => send(ASKS, JSON.stringify({ topic: tp.topic, mode: tp.ask ? 'never' : 'always', base: r.version || '' })));
                 top.append(b);
             }
             li.append(top);
@@ -754,8 +768,8 @@
                     m.classList.add('set-locked');
                 li.append(m);
             }
-            li.append(el('p', 'small set-why', `${t.topic} · ${t.why}`));
-            for (const k of r.under?.[t.topic] || []) {
+            li.append(el('p', 'small set-why', `${tp.topic} · ${t(tp.why)}`));
+            for (const k of r.under?.[tp.topic] || []) {
                 const u = by(k);
                 if (u)
                     li.append(drawRow(u, ''));
@@ -764,10 +778,10 @@
         }
         card.append(list);
         if (r.unknown?.length)
-            card.append(para('small set-why', `In How you work, not a topic (ignored): ${r.unknown.join(', ')}`));
+            card.append(para('small set-why', t('In How you work, not a topic (ignored): {topics}', { topics: r.unknown.join(', ') })));
         card.append(para('small set-why set-ask-foot', custom
-            ? `Each switch you set is a line in How you work's Asking section (in Studio), which beats the level. Choosing a level again drops them. ${r.who || who} adds one when you tell it, and says so.`
-            : `The grayed controls are ${levelName(level)}'s. Click one, or choose Custom, to set each topic yourself, starting from ${levelName(level)}.`));
+            ? t("Each switch you set is a line in How you work's Asking section (in Studio), which beats the level. Choosing a level again drops them. {who} adds one when you tell it, and says so.", { who: r.who || who })
+            : t("The grayed controls are {level}'s. Click one, or choose Custom, to set each topic yourself, starting from {level}.", { level: levelName(level) })));
         return card;
     }
     // a folded card: <details> whose <summary> holds its name and a line of its state
@@ -791,14 +805,14 @@
         for (const r of mine) {
             if (typeof r.brief === 'string') {
                 if (r.brief)
-                    parts.push(r.brief);
+                    parts.push(t(r.brief));
                 continue;
             }
             if (r.kind !== 'choice' || r.more)
                 continue;
             const c = Array.isArray(r.choices) && r.choices.find(x => x.value === shown(r));
             if (c)
-                parts.push(`${r.label}: ${plainLabel(c.label)}`);
+                parts.push(`${t(r.label)}: ${t(plainLabel(c.label))}`);
         }
         return parts.slice(0, 3).join(' · ');
     }
@@ -820,10 +834,10 @@
         const out = el('div', 'cards set-cards');
         if (!rows) {
             if (why) {
-                const c = el('div', 'card set-card'), again = el('button', 'plain set-retry', 'Try again');
+                const c = el('div', 'card set-card'), again = el('button', 'plain set-retry', t('Try again'));
                 again.type = 'button';
                 again.addEventListener('click', load); // the line back, and nothing has said so (#1412)
-                c.append(el('p', 'small', `Settings couldn't load: ${why}`), again);
+                c.append(el('p', 'small', t("Settings couldn't load: {why}", { why })), again);
                 out.append(c);
             }
         }
@@ -846,11 +860,11 @@
                     out.append(asking);
                     continue;
                 }
-                const card = FOLD.has(g) ? foldCard(g, title, brief(mine)) : el('section', 'card set-card');
+                const card = FOLD.has(g) ? foldCard(g, t(title), brief(mine)) : el('section', 'card set-card');
                 card.classList.add('set-card');
                 card.dataset.group = g;
                 if (!FOLD.has(g))
-                    card.append(el('h3', '', title));
+                    card.append(el('h3', '', t(title)));
                 for (const r of mine)
                     if (!r.more)
                         card.append(drawRow(r, title));
@@ -858,7 +872,7 @@
                 if (more.length) {
                     const k = `more:${g}`, fold = el('details', 'set-more');
                     fold.open = isOpen(k, false);
-                    fold.append(el('summary', '', 'More'));
+                    fold.append(el('summary', '', t('More')));
                     fold.addEventListener('toggle', () => { if (fold.open !== isOpen(k, false))
                         setOpen(k, fold.open); });
                     for (const r of more)
@@ -869,11 +883,11 @@
             }
             if (changes.length) {
                 const c0 = changes[0];
-                const card = foldCard('changes', 'Recent changes', `${changes.length} · newest ${c0.label || c0.key}, ${ago(c0.ts)}`);
+                const card = foldCard('changes', t('Recent changes'), `${changes.length} · ` + t('newest {name}, {ago}', { name: c0.label ? t(c0.label) : c0.key, ago: ago(c0.ts) }));
                 card.classList.add('set-changes');
                 const list = el('ul', 'set-change-list');
                 for (const c of changes)
-                    list.append(el('li', 'small', `${changeWords(c)}, by ${byWord(c.by)} · ${ago(c.ts)}`));
+                    list.append(el('li', 'small', `${changeWords(c)}, ` + t('by {who}', { who: byWord(c.by) }) + ` · ${ago(c.ts)}`));
                 card.append(list);
                 out.append(card);
             }
@@ -970,10 +984,11 @@
             const row = rows ? rows.find(x => x.key === r.key) : undefined;
             const n = pageCounts(r.said), counts = n ? ` (${n})` : '';
             // How you work by its line counts: "Claude changed How you work (+3 −1 lines)." (the UX panel's spec)
+            const what = r.key === PAGE_KEY ? (r.label ? t(r.label) : t('How you work')) : r.label ? t(r.label) : r.key;
             WB.toast(r.key === PAGE_KEY ? (BY[r.by] && r.by !== 'web' && r.by !== 'terminal'
-                ? `${BY[r.by]} changed ${r.label || 'How you work'}${counts}.` : `${r.label || 'How you work'} changed by ${byWord(r.by)}${counts}.`)
-                : row && row.kind === 'action' ? `${row.label}: ${valueLabel(row, r.to)}, by ${byWord(r.by)}`
-                    : `${r.label || r.key} set to ${valueLabel(row, r.to)} by ${byWord(r.by)}`);
+                ? t('{who} changed {what}{counts}.', { who: BY[r.by], what, counts }) : t('{what} changed by {who}{counts}.', { what, who: byWord(r.by), counts }))
+                : row && row.kind === 'action' ? `${t(row.label)}: ${valueLabel(row, r.to)}, ` + t('by {who}', { who: byWord(r.by) })
+                    : t('{what} set to {value} by {who}', { what, value: valueLabel(row, r.to), who: byWord(r.by) }));
         }
     });
     // the runs strip's tap (app.ts): Settings at the workflows group, where each run's row is.

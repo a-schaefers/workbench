@@ -1696,6 +1696,11 @@ components:
           type: string
           enum: [opencode-dark, claude-light, claude-dark]
           description: the web app's theme for every device (Settings' Theme row, wb chat theme); opencode-dark by default
+        lang:
+          type: string
+          description: >-
+            the web app's language for every device (Settings' Language row, wb chat lang): a language code
+            with a catalog; absent at auto, the default (each browser's own when a catalog exists for it, else English)
         expire:
           type: number
           description: seconds a message waits before it is never passed on (21600)

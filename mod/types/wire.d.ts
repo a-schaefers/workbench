@@ -208,6 +208,8 @@ export type ChatState = {
   driver?: DriverState | null; settings?: SettingsRev | null
   /** chat.theme (#1719): the web app's theme, opencode-dark (default), claude-light or claude-dark */
   theme?: string
+  /** chat.lang: the web app's language setting, a code with a catalog (chat.LANGS); absent at `auto`, the default */
+  lang?: string
   /** the orchestrator conversations (#1703), absent with fewer than two that can take a message
    * and none wb runs headless (#1713) */
   threads?: ChatThread[]

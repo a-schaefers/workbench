@@ -319,7 +319,7 @@ curl -s "${auth[@]}" "$WORKBENCH_URL/api/wait?after=1795436900301-a1b2c3&timeout
 An agent's token reads only its own conversation:
 - **`/api/state` and `/api/stream`** carry `{api, messages, listener, uploads, expire, now}`, and
   `messages` holds only its own messages and the driver's rows whose `to` names it. No
-  `push`, `spend`, `build`, `tasks`, `runs`, `commands`, `dictate`, `driver`, `settings` or `theme`: those are the user's. `/api/send`'s `state` is the same view.
+  `push`, `spend`, `build`, `tasks`, `runs`, `commands`, `dictate`, `driver`, `settings`, `theme` or `lang`: those are the user's. `/api/send`'s `state` is the same view.
 - **`/api/wait`** on an id that is neither its own message nor a reply to it is `404 {"error":
   "no such message"}`.
 - **Files:** `GET /api/upload/<id>` and `/api/file/<id>` answer only for a file it uploaded or one
@@ -529,6 +529,9 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   `claude-dark` (Settings' Theme row, `wb chat theme`): an open page wears it when it moves.
 - `new_chat?`: `true` while Settings' New chat is on (`wb chat newchat on`, chat.json `new_chat`;
   absent while off, the default): the page draws New chat (*POST /api/thread/new*).
+- `lang?`: the web app's language setting for every device, a language code with a catalog (Settings'
+  Language row, `wb chat lang`; docs/translations.md); absent at `auto`, the default (each browser's
+  own when there is a catalog for it, else English): an open page loads again when it moves.
 - `expire`: seconds a message waits before it is never passed on (21600).
 - `threads?` (workbench 2.6.3): the orchestrator conversations, only while two or more can take a
   message, or one wb runs headless (absent with one, or none, that isn't): `[{thread, title, repo, driver: "claude"|"opencode", status,
@@ -988,7 +991,11 @@ One `wb top` runs per server, whoever watches; it stops 15 s after the last view
 `/manifest.webmanifest`), and the A2A Agent Card, `GET /.well-known/agent-card.json` (*A2A*);
 anything else is 404. The page comes in the user's theme (`<html
 data-theme>`, the `theme-color` meta its background), and the manifest's `theme_color` and
-`background_color` are that background too.
+`background_color` are that background too. It comes in the web app's language (`lang`, or under
+`auto` the request's `Accept-Language`): `<html lang>` (and `dir="rtl"` for Arabic) and, for a
+language other than English, its catalog as data before `</head>`, `<script type="application/json"
+id="wb-i18n">{"lang", "catalog", "server"}</script>` (`server`: the catalog's keys the page matches a
+server string against); in English the page is as it always was.
 
 Any other `/api/` path wants the token too (401 without it, 403 `agent_forbidden` for an
 agent's) and is then `404 {"error": "not found", "code": "not_found"}`; any other method is `501

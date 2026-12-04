@@ -36,7 +36,8 @@ def expected(key: str, value) -> list[str]:
              "newchat": ["chat", "newchat", value],  # New chat from the web app (#1713)
              "web-mirror": ["chat", "mirror", value],  # each turn's answer in the chat (#1706)
              "web-boot": ["chat", "boot", value], "web-carry-on": ["chat", "carry-on", value],  # always on (#1748)
-             "web-live": ["chat", "live", value]}  # Claude live in tmux (#1748's PR 5)
+             "web-live": ["chat", "live", value],  # Claude live in tmux (#1748's PR 5)
+             "lang": ["chat", "lang", value]}  # its language (docs/translations.md)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if head == "undo":  # a learned change's undo (#1733)
@@ -765,6 +766,52 @@ class Theme(Rows):
         self.assertEqual(self.conf().read_text(), broken)
         self.assertFalse(settings.apply("theme", "claude-light")["ok"])  # the web app's click too
         self.assertEqual(self.conf().read_text(), broken)
+
+
+class Language(Rows):
+    """The web app's language (docs/translations.md, 2026-12-03): Auto by default, then English and
+    each language with a catalog, each in its own name; one choice for every device, chat.json `lang`.
+    None ships (the owner, 2026-12-04: the groundwork alone), and with none there is no row."""
+
+    def setUp(self):
+        super().setUp()
+        # whatever languages ship (a pull request's): these tests' catalogs are their own (the
+        # 2026-12-04 review)
+        from workbench import chat
+        old = chat.I18N
+        chat.I18N = Path(self.tmp.name) / "shipped-none"
+        self.addCleanup(setattr, chat, "I18N", old)
+
+    def conf(self) -> Path:
+        return Path(os.environ["WB_CHAT_CONFIG"])
+
+    def test_with_no_catalog_there_is_no_language_row_and_nothing_to_set(self):
+        self.assertNotIn("lang", [r["key"] for r in settings.rows()])
+        with self.assertRaises(KeyError):
+            settings.apply("lang", "auto")
+
+    def test_the_language_row_offers_auto_english_and_each_catalogs_language_and_a_choice_writes_chat_json(self):
+        from workbench import chat
+        cats = self.conf().parent / "i18n"
+        cats.mkdir()
+        for code in ("uk", "de"):
+            (cats / f"{code}.json").write_text("{}")
+        settings.drop()
+        row = {r["key"]: r for r in settings.rows()}["lang"]
+        self.assertEqual((row["group"], row["kind"], row["label"], row["value"]), ("web", "choice", "Language", "auto"))
+        self.assertEqual([(c["value"], c["label"]) for c in row["choices"]],
+                         [("auto", "Auto (default)"), ("en", "English"), ("de", "Deutsch"), ("uk", "Українська")])
+        self.conf().write_text(json.dumps({"theme": "claude-light"}))
+        got = settings.apply("lang", "uk")                          # the web app's click: its real wb child
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(json.loads(self.conf().read_text()), {"theme": "claude-light", "lang": "uk"})
+        self.assertEqual(chat.lang(), "uk")
+        change = json.loads(chat.changes_path().read_text().splitlines()[-1])
+        self.assertEqual({k: change[k] for k in ("key", "from", "to", "by")},
+                         {"key": "lang", "from": "auto", "to": "uk", "by": "web"})
+        with self.assertRaises(ValueError):
+            settings.apply("lang", "fr")                            # no catalog: not a choice
+        self.assertEqual(chat.lang(), "uk")
 
 
 class RunRows(Rows):
