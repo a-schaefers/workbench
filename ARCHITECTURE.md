@@ -1429,7 +1429,13 @@ a report can't edit, #1489), and its think nudge is `REPORT_NUDGE` ("… finish 
 (cwd and `PYTHONPATH` the repo root, the caller's in `WB_USER_PYTHONPATH`, its own session, output
 and stderr to `runner.log`; `spawn_runner` drops `WB_TASK` from it, the mark `sweep` kills by).
 SIGTERM stops the process group in flight and raises `Stopped`, a `BaseException`, so no `except
-Exception` swallows a stop. wb's own stops mark status `stopping`
+Exception` swallows a stop. Raised in a finalizer (`Popen.__del__` after a git call), Python prints
+it as "Exception ignored" and drops it, and with SIGTERM ignored from then on the runner ran its
+round for good (nightly 46097721995, 2026-11-28): `sys.unraisablehook` (`runner._unraisable`, set
+at import) records it in `runner.LOST`, and `stop_if_lost` raises it again, once, at the next safe
+point: before the agent's `Popen`, each pass of the round's loop and of the tests' wait, the head
+of each round, and every `watch.Watcher.wait` (`Watcher.CHECKS`: the GPU lease's and the provider
+slots' queues). wb's own stops mark status `stopping`
 first (`cli._stop_runner`: a `stopped` event `by: reviewer`). A SIGTERM without the mark (shutdown,
 logout, `kill`) while the phase is live logs `by: signal` and sets `stuck` with `SIGNAL_STOP` ("the
 runner was stopped by a signal (…), not by wb stop"; `SIGNAL_STOPS` also reads the old ", not by Claude"; status `signalled`, `infra` `signal`, #1260) and a `stuck` notice, so the
@@ -15173,7 +15179,14 @@ The macOS shards run `python3 -X faulthandler -m unittest -v`, each test named i
 cancelled hour reported nothing, #950). `opencode.yml`'s suite runs as the nightly's Linux one, three shards of four processes (in one process it outgrew its 60 minutes: five runs cancelled, 2026-11-26 to 27), the Bun goldens on shard 1. Every suite job sets `WB_TEST_HANG_SECS` (600, via `WSLENV` for
 WSL; `check.yml`'s 300: its slowest test takes under 30 s, and a hang held a pull request 10 minutes past its other shards): `SIGALRM` around each test dumps every thread's stack and fails it with `tests.Hung: <test id> hung past
 WB_TEST_HANG_SECS (N s)`, a `BaseException` (as a `TimeoutError` it was swallowed by `socket.getfqdn`'s `except
-OSError`, 2026-11-22). Job limits 60 min, `check.yml`'s shards 30. Linux jobs install `OPENCODE_VERSION` via
+OSError`, 2026-11-22). After a `Hung` the alarm is armed once more, for the test's unwinding, tearDown and
+cleanups (a `p.wait()` on what the hang left sat unnamed to the job's timeout, 2026-12-04): a second fire
+raises `Hung` again, `… hung past WB_TEST_HANG_SECS (N s) again, after its Hung …`. Beside
+`WB_TEST_HANG_SECS`, `SUITE_DEADLINE` makes a `python3 -m unittest` stop itself past that many seconds
+(`faulthandler.dump_traceback_later`, every thread's stack, exit 1): a hang no test's alarm sees (an import,
+a `tearDownModule`, a thread joined at exit) is named on the macOS nightly, which runs no `scripts/suite.sh`.
+`suite.sh` keeps the deadline to itself (its test processes run without `SUITE_DEADLINE`), and `WSLENV` and
+`scripts/ci-wsl.sh` carry it into WSL. Job limits 60 min, `check.yml`'s shards 30. Linux jobs install `OPENCODE_VERSION` via
 `scripts/install-opencode.sh` against `OPENCODE_SHA256` (2.x isn't on npm), print the Landlock ABI (the macOS job its lane's kind, `seatbelt`), and `check.yml`'s
 `Git LFS` step installs git-lfs. Credential-hiding tests skip when the home is in a temp root (`home_outside_the_lane`);
 a profile without a git identity gets a scratch one. Credential-read enforcement needs Landlock (Seatbelt's real test,

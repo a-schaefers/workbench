@@ -23,7 +23,9 @@
 # SUITE_DEADLINE=S: past S seconds the shard dumps every test process's stack (faulthandler on
 # SIGUSR1, tests/__init__.py) and the process tree, prints every log and fails, before the job's
 # own timeout cancels it unnamed: fixes-r1's shard 4 ran 35 minutes, cancelled with nothing said
-# of where (2026-12-04).
+# of where (2026-12-04). The deadline is this script's alone: its test processes run without
+# SUITE_DEADLINE, which in a `python3 -m unittest` of its own stops that process at S
+# (tests/__init__.py), before this script could dump the process tree and print the logs.
 # Exit 1 if any process failed (each one's status, never through a pipe), 64 on bad arguments
 # or a bash older than 5.1 (wait -n -p): macOS's is 3.2, where the nightly's run of this script's
 # test failed every process as "wait failed" (its review, 2026-11-25). check.yml runs it on Linux.
@@ -41,6 +43,8 @@ if [ "$k" -lt 1 ] || [ "$k" -gt "$n" ]; then
   echo "scripts/suite.sh: K/N with 1 <= K <= N, not $shard" >&2; exit 64
 fi
 
+deadline=${SUITE_DEADLINE:-0}
+unset SUITE_DEADLINE
 logs=$(mktemp -d)
 timer=
 trap 'rm -rf "$logs"; [ -z "$timer" ] || kill "$timer" 2>/dev/null' EXIT
@@ -67,7 +71,7 @@ cancelled() {
 }
 trap cancelled INT TERM
 overdue() {  # SUITE_DEADLINE passed: name where each process is before stopping it
-  echo "scripts/suite.sh: shard $shard still running after ${SUITE_DEADLINE}s: every process's stack, then its log"
+  echo "scripts/suite.sh: shard $shard still running after ${deadline}s: every process's stack, then its log"
   for i in "${!pids[@]}"; do kill -USR1 "${pids[$i]}" 2>/dev/null; done
   sleep 2  # faulthandler writes each stack to its process's log
   ps -eo pid,ppid,etime,args --forest 2>/dev/null || ps -ef  # what each test started, too
@@ -76,11 +80,11 @@ overdue() {  # SUITE_DEADLINE passed: name where each process is before stopping
   exit 1
 }
 trap overdue USR2
-if [[ ${SUITE_DEADLINE:-0} =~ ^[1-9][0-9]*$ ]]; then
+if [[ $deadline =~ ^[1-9][0-9]*$ ]]; then
   # no stdio of the shard's (a sleep holding its stdout pipe kept a caller's read open: the
   # tests' own suite.sh under check.yml's SUITE_DEADLINE, 2026-12-04), and its sleep ends with it
   ( exec </dev/null >/dev/null 2>&1
-    sleep "$SUITE_DEADLINE" & nap=$!
+    sleep "$deadline" & nap=$!
     trap 'kill "$nap"; exit 0' TERM
     wait "$nap" && kill -USR2 $$ ) &
   timer=$!

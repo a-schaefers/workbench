@@ -73,6 +73,35 @@ def _on_term(signum, frame):
     raise Stopped()
 
 
+# A Stopped Python dropped: _on_term raises in whatever frame the main thread is in, and in a
+# finalizer (Popen.__del__, after any of the git calls before a round) Python prints it as
+# "Exception ignored" and goes on. With SIGTERM ignored from then on, nothing stopped the runner:
+# it started its round and ran it for good, the task never stuck (nightly 46097721995, check (1),
+# 2026-11-28: the shutdown test's t-s2 left `running`, its agent started as the signal came).
+# Raised again at the next safe point (stop_if_lost): before the agent starts, each pass of the
+# round's and the tests' wait, each round, every Watcher.wait (the lease's and slots' queues).
+LOST: list = []
+
+
+def _unraisable(u, _before=sys.unraisablehook) -> None:
+    if isinstance(u.exc_value, Stopped):
+        LOST.append(time.time())
+    _before(u)  # still said, in runner.log
+
+
+def stop_if_lost() -> None:
+    """Raise the Stopped a finalizer swallowed, once: at a point where it unwinds as any other."""
+    if LOST:
+        LOST.clear()
+        raise Stopped()
+
+
+# At import, not in main(): inert in every other process, as only the runner's _on_term raises
+# Stopped; a test then reaches the hooks a runner has
+sys.unraisablehook = _unraisable
+Watcher.CHECKS.append(stop_if_lost)
+
+
 def opencode_bin() -> list[str]:
     fake = os.environ.get("WB_OPENCODE_BIN")
     # by the runner's own PATH: the agent's puts the worktree's .venv/bin first (#490), where an
@@ -2195,6 +2224,7 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
     spend = _spend_round(task, n)  # an API task's meter (#1019), else None
     log = open(task.dir / "runner.log", "a")
     log_from = opencode_log_size(task)  # where this round's lines in OpenCode's own log begin
+    stop_if_lost()  # after the round's last git call: a stop its Popen.__del__ swallowed starts no agent
     proc = subprocess.Popen(cmd, cwd=task.workdir, env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=log, encoding="utf-8",
                             # a byte that isn't UTF-8 (a plugin's Latin-1 print) is U+FFFD, not
@@ -2271,6 +2301,7 @@ def run_round(task: store.Task, n: int, keep: bool = False) -> dict:
     opened: dict = {}  # the questions open this round (ask_mcp.relay)
     warmed = time.monotonic()  # the model's keep-alive, renewed while the round waits (#864)
     while True:
+        stop_if_lost()
         try:  # woken by the agent's output or a steer note; the timeout runs the clocks below
             line = q.get(timeout=5)
         except queue.Empty:
@@ -2822,6 +2853,7 @@ def run_in_lane(task: store.Task, cmd: str, limit: int,
     code, why, end = None, "", time.monotonic() + limit
     try:
         while code is None:
+            stop_if_lost()
             try:
                 code = proc.wait(timeout=0.25)
             except subprocess.TimeoutExpired:
@@ -6664,6 +6696,7 @@ def _leased(task: store.Task, m: models.Model, say):
         first = True
         revived = None  # the round run again after its server went away under it
         while True:
+            stop_if_lost()
             if _updated(task):  # before the round: its lane, shim and ask server would be new
                 return
             if not first and opencode_moved(task):  # reinstalled between rounds (#866)

@@ -10224,6 +10224,65 @@ class Steering(Base):
         self.assertIn("resumed t-s1", out)
         self.assertIn("resumed t-s2", out)
 
+    def test_a_stop_python_drops_in_a_finalizer_still_stops_the_runner_at_its_next_safe_point(self):
+        # nightly 46097721995, check (1), 2026-11-28: the shutdown's SIGTERM reached t-s2's runner
+        # inside Popen.__del__ after a git call; Python printed _on_term's Stopped as "Exception
+        # ignored" and dropped it, SIGTERM was ignored from then on, and the runner started its
+        # round and ran it for good, never stuck
+        self.start("t-lost", "ok", "--no-base-check")
+        wait_phase("t-lost", {"review"})
+        task = store.Task("t-lost")
+        self.addCleanup(runner.LOST.clear)
+        self.addCleanup(runner.SIGNALLED.clear)
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        self.assertIs(sys.unraisablehook, runner._unraisable)  # a runner's, from its import
+
+        class Finalized:  # Popen.__del__'s place
+            def __del__(self):
+                signal.raise_signal(signal.SIGTERM)  # _on_term runs here, inside the finalizer
+
+        def lose_a_stop():
+            signal.signal(signal.SIGTERM, runner._on_term)  # as main() does
+            said = io.StringIO()
+            with mock.patch.dict(runner.CURRENT, clear=True), redirect_stderr(said):
+                Finalized()  # dropped at once: the Stopped never reaches this frame
+            self.assertIn("runner.Stopped", said.getvalue())  # still said, in runner.log
+            self.assertEqual(len(runner.LOST), 1)
+
+        lose_a_stop()
+        with self.assertRaises(runner.Stopped):
+            runner.stop_if_lost()
+        runner.stop_if_lost()  # raised once: an unwinding stop is never raised again
+
+        # the round's agent never starts after a lost stop: the check after its last git call
+        lose_a_stop()
+        spawned = []
+        real = subprocess.Popen
+
+        def spy(argv, *a, **kw):
+            spawned.append(list(argv) if isinstance(argv, (list, tuple)) else [argv])
+            return real(argv, *a, **kw)
+        with mock.patch.object(runner.subprocess, "Popen", spy), self.assertRaises(runner.Stopped):
+            runner.run_round(task, 1)
+        self.assertTrue(spawned)  # its git calls ran
+        self.assertFalse([a for a in spawned if context.AGENT in a], "the agent started")
+        self.assertEqual(runner.LOST, [])
+
+        # nor do the tests run on: their wait raises it, and the run is ended
+        lose_a_stop()
+        began = time.monotonic()
+        with self.assertRaises(runner.Stopped):
+            runner.run_in_lane(task, "sleep 30", 60)
+        self.assertLess(time.monotonic() - began, 15)
+
+        # nor a queue's wait (the GPU lease's, a provider's slot): it raises before blocking
+        from workbench import watch
+        lose_a_stop()
+        began = time.monotonic()
+        with watch.Watcher(task.dir) as w, self.assertRaises(runner.Stopped):
+            w.wait(30)
+        self.assertLess(time.monotonic() - began, 15)
+
     def test_a_task_the_quit_stopped_is_parked_out_of_wb_status_until_it_is_picked_up(self):
         # #541: /workbench-quit left t1 stuck, "awaiting review" in the status line and offered to
         # every new conversation in the repo, against the quit

@@ -100,8 +100,8 @@ jobs:
       OPENCODE_SHA256: '7907df2b12720a840fbb49c5b978b9b82925b6bf75479a5fd216afa8932b6702'
       WB_TEST_SHARD: ${{ matrix.shard }}/5
       WB_TEST_HANG_SECS: '600'
-      # past this the shard dumps every test process's stack and log, then fails: before the
-      # job's 60-minute timeout cancels it unnamed (scripts/suite.sh, 2026-12-04)
+      # past this the process dumps every thread's stack and fails: before the job's 60-minute
+      # timeout cancels it unnamed (tests/__init__.py: no scripts/suite.sh here, 2026-12-04)
       SUITE_DEADLINE: '2700'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,7 +150,8 @@ jobs:
       # past this the shard dumps every test process's stack and log, then fails: before the
       # job's 60-minute timeout cancels it unnamed (scripts/suite.sh, 2026-12-04)
       SUITE_DEADLINE: '2700'
-      WSLENV: OPENCODE_VERSION:OPENCODE_SHA256:WB_TEST_SHARD:WB_TEST_HANG_SECS
+      # into WSL too: without SUITE_DEADLINE its suite.sh kept no deadline (2026-12-04)
+      WSLENV: OPENCODE_VERSION:OPENCODE_SHA256:WB_TEST_SHARD:WB_TEST_HANG_SECS:SUITE_DEADLINE
     steps:
       # LF endings and the repo's own text: the clone inside WSL is made from this checkout
       - run: git config --global core.autocrlf false
