@@ -5360,8 +5360,8 @@ probe of a provider (hosted.json, status's key source and api-health.json). The 
 (`hosted_doc`: two OpenCode starts, a hung one `CATALOG_TIMEOUT`) only with no GPU model or a role on
 API; a GPU-only user's section reads hosted.json as it is, never rebuilt, so `wb models` waits as it
 did before API models (#1026's review: 4 s on a slow read, every `HOSTED_TTL`), and with no hosted.json
-yet says `catalog: not read yet (wb models --api <text> reads it)`. Each role (the built-ins and the user's,
-`routes.roles_of` of `routes.read`, where each runs by `routes.effective_via`): `gpu (the router's pick above)` or its pinned GPU id, `· API kept: <id>` when one is stored; an
+yet says `catalog: not read yet (wb models --api <text> reads it)`. Each role (the built-ins, the deep workflows' with a model of
+their own (#1652) and the user's, `routes.roles_of` of `routes.read`, where each runs by `routes.effective_via`): `gpu (the router's pick above)` or its pinned GPU id, `· API kept: <id>` when one is stored; an
 API role its id, `ready` or status's `why` (or `models.unlisted_why`: `not in OpenCode's catalog now`, with a
 provider's missing key named, #1529), `· thinking off|on`,
 `· set by you MM-DD` (`_set_on`: none for a `ts` that isn't a time, a hand-edited 1e20 or NaN), and
@@ -6264,7 +6264,7 @@ agent's own commands, and a task started from a terminal gave its agent no `CLAU
 role change was the user's own, #1310), Claude Code (`CLAUDECODE=1`), an OpenCode driver (`OPENCODE_SESSION_ID`,
 #1309; before it, an OpenCode driver was taken for the user at a terminal), or another driver (`other`: a generic
 agent mark, `store.AGENT_MARKS`, 2026-12-02), a gated change whose topics Asking first asks about
-(`routes.asked(ch.topics)`: none at the default level, #1720; always for an agent's call; refused outright, any level, where nobody is at the computer, `store.unattended`'s `WB_HEADLESS` or `WB_SCHEDULE`: `cli.user_decides`, #1762) applies only when
+(`routes.asked(ch.topics)`: none at the default level, #1720; always for an agent's call; refused outright, any level, where nobody is at the computer, `store.unattended`'s `WB_HEADLESS`, `WB_SCHEDULE` or a driver session `headless.caller_thread` finds indexed, a turn on OpenCode's service: `cli.user_decides`, #1762, #1748) applies only when
 `routes.approved({argv, change})` holds; one it doesn't ask about applies at once, the driver saying it in one line: `$WB_HOME/route-ok.json` (`ROUTE_OK`), written by the mod's
 dialog (*The consent gate*), fresh for `ROUTE_OK_SECS` 120, its `argv` the canonical command
 (`cli._route_argv`: after `wb`, the API id as resolved, flags in one order, so an abbreviation or
