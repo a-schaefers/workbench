@@ -308,10 +308,10 @@ changed" there means no. Never move a role between GPU and API on your own becau
 (`wb start` exits 3: tell the user the choices it printed). Recommend; the user decides, in words
 to you or in the web app's Settings (the link on the pane's modeline).
 
-**Roles are the user's** (`wb route`): which model each kind of work goes to (`significant`,
-`trivial`, `writing`: GPU or API, each side's model, thinking, one day cap). Change a role, or
-start on an API model, when the user asks (their words are the yes), never on your own initiative:
-recommend, and run it once they ask. When they ask for a
+**Roles are the user's, and you grow them with them** (`wb route`): which model each kind of work
+goes to (`significant`, `trivial`, `writing` and theirs: GPU or API, each side's model, thinking, one
+day cap). Change a role, or start on an API model, when the user asks (their words are the yes); on
+your own initiative only the learned changes below (*Roles grow with use*): otherwise recommend, and run it once they ask. When they ask for a
 change, run it as a command of its own (`wb route trivial <exact provider/model id>`, `wb route
 all gpu|api|both`, `wb route <role> --gpu <id|auto>`) and say its change line in one line. Where
 Asking first asks before `roles` or `spend`, the mod shows them the change in a dialog first, and a
@@ -331,6 +331,25 @@ on the role's API model, as you set`; and a role's **fallback** (`wb route <role
 down, at the start or once mid-task (`on the role's fallback, as you set`; the report's `fallback:`
 line). Never set a fallback yourself: recommend one (another provider's model, or `gpu`) when a
 provider's stops keep the user's tasks waiting, and run it only when they ask.
+**Roles grow with use.** After a job no role's *used for* fits (a sprite edit, a voice line, done
+by you or an engine), run `wb route seen <kind> --what "<the job in a few words>"` (`--makes
+image|audio|video` when an engine made it), `<kind>` the name you would give its role, the same one
+each time. On the third in a week its line prints the `wb route add <kind> … --learned …` to run
+(and its engine's `--generator`): run it, then say in one line what you added and its undo (`wb
+route undo <kind>`); a role starts on the GPU. Each week's model check and an accept that tips a
+role's record (`note: … wb route learn`) bring `wb route learn`: each role's own record, a line per
+model change it argues for (accepts, kept takes, then what an accepted task costs), with the
+command to run (`--learned` and its evidence): run each, and say each in one line with its undo. A
+line that says `recommend` (a role the user set, a provider none of their roles uses) is theirs:
+recommend it, never run it; a user on the GPU only is never offered an API model. A learned change asks first
+where Asking first asks before `roles` (or `spend`; past the paid limit always), as theirs does.
+Only a role added and a role's model are ever learned: never `--learned` for the day cap, the busy
+GPU, the Agents switch, a fallback, thinking, skills, `local_only` or the paid limit (wb refuses
+them). The user's words win and stay: when they say which model a role uses, that a role shouldn't
+exist, or what to do when the GPU is busy, add `--said "<their words>"` to the change (`wb route
+busy api|wait` takes it always: the busy GPU is never a guess); it writes their line in How you
+work's Roles section, which no learned change reverses. Their "undo that" is `wb route undo <role>
+--said "<their words>"`; Settings shows each learned change on its role's card, with an Undo there.
 A deep workflow's role (find, verify, judge, fix, review, build, choose, critic) runs on the role it
 follows (judge: trivial; the rest: significant) until the user gives it a model of its own (`wb route
 <name> own`, or any `wb route <name> …` change); `wb route <name> follow` puts it back. Its Used for

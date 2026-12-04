@@ -114,9 +114,10 @@ CUSTOM_RE = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
 CUSTOM_MAX = 12
 LABEL_MAX = 40
 ABOUT_MAX = 200
-# words a role can't be named: wb route's own (all, cap, busy, driver, add, remove) and its sides
+# words a role can't be named: wb route's own (all, cap, busy, driver, add, remove; seen, learn and
+# undo, roles that grow with use: #1733) and its sides
 RESERVED = frozenset({"all", "cap", "busy", "driver", "add", "remove", "gpu", "api", "both", "auto", "none",
-                      "fallback", "use", "off", "on"})
+                      "fallback", "use", "off", "on", "seen", "learn", "undo"})
 VIAS = ("gpu", "api")
 # the Agents switch (#1016, #1023): routes.json `use`, over every role's own `via`; missing is
 # "both", each role as set. `wb route all gpu|api|both` sets it, never a role's via, so going
@@ -486,6 +487,10 @@ def normalize(doc) -> dict:
         for key in STAMPS:
             if key in e:
                 row[key] = e[key]
+        # a learned change's record (#1733): its undo, written only by a --learned change and
+        # dropped by any later one that isn't (stamp), so the role is the user's again
+        if e.get("learned") is not None:
+            row["learned"] = _learned(r, e["learned"])
         # what its API model does with thinking (with_thinks, #1263): wb's own record, read
         # again on every change, so a malformed one is left out rather than refused
         t = e.get("thinks")
@@ -508,6 +513,27 @@ def normalize(doc) -> dict:
     cap = _cap(doc.get("day_usd"))
     off = {"no_cap": True} if cap is None and doc.get("no_cap") is True else {}  # the user's (#1624)
     return {"v": 1, "use": use, "busy": busy, "day_usd": cap, **off, "roles": out, **pinned}
+
+
+def _learned(r: str, rec) -> dict:
+    """A role's `learned` record (#1733) checked: {ts, why (at most ABOUT_MAX characters), was (the
+    row before, itself a role's row with no record of its own; null for an added role), added}."""
+    bad = RoutesError(f"{r}'s learned is {{ts, why, was, added}}, wb route's record of a learned change "
+                      "(wb route undo reverts it), not what is there")
+    if not isinstance(rec, dict) or set(rec) - {"ts", "why", "was", "added"}:
+        raise bad
+    ts, why, was, added = rec.get("ts"), rec.get("why"), rec.get("was"), rec.get("added")
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not isinstance(why, str) \
+            or len(why) > ABOUT_MAX or not isinstance(added, bool) or (was is None) != added:
+        raise bad
+    if was is not None:
+        if not isinstance(was, dict) or "learned" in was:
+            raise bad
+        try:
+            was = normalize({"roles": {r: was}})["roles"][r]
+        except RoutesError as e:
+            raise RoutesError(f"{r}'s learned record's row before: {e}") from None
+    return {"ts": ts, "why": why, "was": was, "added": added}
 
 
 def effective_via(doc: dict, role: str) -> str:
@@ -918,13 +944,17 @@ class Change:
     # one that starts paid API use or raises the cap (or takes it off). asked() reads them: at the
     # default level neither asks, and the change is made on the driver's call and said in one line
     topics: list = field(default_factory=list)
+    # a learned change that newly spends (#1733): a task's dollars on its model (roster.median_cost),
+    # which the paid limit asks over; `usd_unknown` when none is known (asked while a limit is set)
+    usd: float | None = None
+    usd_unknown: bool = False
 
     def __post_init__(self):
         if self.gated and not self.topics:  # a driver pin, a workflow role following again: a role's
             self.topics = ["roles"]
 
 
-def asked(topics) -> tuple[bool, str]:
+def asked(topics, usd: float | None = None, unknown: bool = False) -> tuple[bool, str]:
     """Whether a change of these Asking first ``topics`` waits for the user's yes in the host's
     dialog (#1720, the nagcheck, 2026-12-03: every API-side change Claude ran popped a dialog
     after the user had asked for it in words), and why in a few words. An agent's call (WB_TASK)
@@ -941,8 +971,13 @@ def asked(topics) -> tuple[bool, str]:
     from . import studio  # it imports more than routes needs at its import
     whys = []
     for t in topics:
-        ask, why = studio.asks(t)
+        # a learned change's cost a task (#1733): the user's paid limit asks over it at every level,
+        # and a cost not known asks while a limit is set
+        cost = (float("inf") if unknown and usd is None else usd) if t == "spend" else None
+        ask, why = studio.asks(t, cost)
         if ask:
+            if cost == float("inf") and why.startswith("over your paid limit"):
+                why = f"its cost a task unknown, with your paid limit {studio.money(studio.limit())} a request"
             return True, f"{t}: {why}"
         whys.append(f"{t}: {why}")
     return False, "; ".join(whys)
@@ -1413,6 +1448,9 @@ def stamp(ch: Change, by: str, now: float | None = None) -> dict:
     ts = store.now() if now is None else now
     for r in (r for r in ch.roles if r in ch.doc["roles"]):  # a removed role has none (#1625)
         ch.doc["roles"][r].update(dict(said=ch.line, by=by, ts=ts) if ch.gated else dict(gpu_by=by, gpu_ts=ts))
+        # a learned record (#1733) is the last change's only: any other makes the role the user's
+        # again (cli._route_apply writes a --learned change's own after this)
+        ch.doc["roles"][r].pop("learned", None)
     return ch.doc
 
 

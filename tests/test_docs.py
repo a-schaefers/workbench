@@ -225,7 +225,8 @@ class DocsMatchTheCode(unittest.TestCase):
         # `/workbench … --model <id>` (the skill's argument-hint), the start cli.start_gate and the
         # mod's dialog were built for. #1720 (2026-12-03, the nagcheck): the user's words are the
         # yes, and the dialog asks only where Asking first asks before spend or roles (it asked in
-        # chat, then the dialog asked again)
+        # chat, then the dialog asked again). #1733 (2026-12-04): roles grow with use, so the
+        # orchestrator's own initiative covers the learned changes and nothing more
         skill = (ROOT / "skill/workbench/SKILL.md").read_text()
         self.assertIn("[--model <id>]", skill[:skill.index("\n---", 4)])
         choosing = " ".join(section(skill, "## 1. Pick the role; the user's roles pick the model").split())
@@ -233,8 +234,9 @@ class DocsMatchTheCode(unittest.TestCase):
                      "only on the user's words in this conversation. Their words are the yes",
                      "only where Asking first asks before `spend` or `roles` (`wb studio asks`) does the mod's dialog "
                      'ask them first, and a "not changed" there means no',
-                     "Change a role, or start on an API model, when the user asks (their words are the yes), never on "
-                     "your own initiative"):
+                     "Change a role, or start on an API model, when the user asks (their words are the yes); on your "
+                     "own initiative only the learned changes below (*Roles grow with use*): otherwise recommend",
+                     "Only a role added and a role's model are ever learned"):
             self.assertIn(said, choosing)
         for nag in ("recommend only", "without the user's yes", "(the mod's dialog then asks them"):
             self.assertNotIn(nag, choosing)

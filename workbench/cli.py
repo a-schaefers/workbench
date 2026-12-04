@@ -5,6 +5,7 @@ are the scarce resource, and by a person at a terminal.
 """
 import argparse
 import contextlib
+import copy
 import datetime
 import fnmatch
 import functools
@@ -30,7 +31,7 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from . import (__version__, ask_mcp, audio, bench, cards, chat, completion, context, driver, gitops, hardware, images, lane,
-               lessons, media, models, ocplugin, optimize, patches, progress, results, router, routes, runs,
+               lessons, media, models, ocplugin, optimize, patches, progress, results, roster, router, routes, runs,
                savings, scan, skills, stats, store, story, studio, transcript, tuning, upstream, verify, videos,
                webpush)
 from .watch import Watcher, wait_exit
@@ -4951,6 +4952,9 @@ def _route_show(as_json: bool) -> None:
                 f" ({_who(fb)})" if fb != routes.FALLBACK_GPU else "")
                 + (" (not used while Agents is API)" if routes.fallback_of(doc, r) is None else ""))
         print(f"{r:<{width}}" + " · ".join(bits))
+        if isinstance(rec := row.get("learned"), dict):  # the orchestrator's own change, and its undo (#1733)
+            print(f"{'':<{width}}learned {time.strftime('%m-%d', time.localtime(rec['ts']))}: {rec['why']} "
+                  f"(wb route undo {r})")
         # what the orchestrator agent picks the role by, and whose skills it gets (#1652): the
         # OpenCode plugin's roles note is this output
         if routes.is_workflow(r, doc):  # #1652: its card is what it's for; a flow's stages pick it
@@ -5107,6 +5111,13 @@ def cmd_route(a):
             die("--start goes with --dry-run (the mod's dialog for wb start --model)")
         return _route_start(a)
     what, target = a.what, a.target
+    _route_roster_checks(a)  # #1733: who may add, learn or undo a role, and what --learned may change
+    if what == "seen":
+        return _route_seen(a)
+    if what == "learn":
+        return _route_learn(a)
+    if what == "undo":
+        return _route_undo(a)
     if what is None:
         if any(v is not None for v in (target, a.gpu, a.api, a.thinking, a.thinking_review, a.day_usd, a.order)):
             die("name a role: wb route <role> gpu|api|<provider/model>, wb route all gpu|api|both, wb route cap <usd>, "
@@ -5148,6 +5159,11 @@ def cmd_route(a):
             die("wb route busy wait|api: when the GPU is busy, wait (queue, as before) or start a role "
                 "that has an API model on it")
         busy = target
+        # #1733 (the owner, 2026-12-04): it newly spends money, so a driver changes it only on the
+        # user's words ("don't make me wait for the GPU", "keep it local"), never from a guess
+        if store.under_model() and not (a.said or "").strip():
+            die(f"the busy-GPU fallback changes only on the user's words: wb route busy {busy} --said "
+                "\"<their words>\"", 2)
     elif what == "all":
         role = "all"
         if a.gpu or a.api:
@@ -5199,7 +5215,10 @@ def cmd_route(a):
                 _route_api(kept, r)
         return ch
 
-    _route_apply(a, argv, changed)
+    if what == "busy":
+        return _route_apply(a, argv, changed, after=_busy_after(a, busy))
+    _route_apply(a, argv, _learned_change(a, role, changed),
+                 after=_said_after(a, [role] if role not in (None, "all") else []))
 
 
 def _seeded(doc: dict, roles: list) -> dict:
@@ -5260,7 +5279,7 @@ def _route_follow(a) -> None:
         except routes.RoutesError as e:
             die(str(e), 3)
 
-    _route_apply(a, argv, changed)
+    _route_apply(a, argv, changed, after=_said_after(a, [role]))
 
 
 def _route_custom(a) -> None:
@@ -5283,14 +5302,28 @@ def _route_custom(a) -> None:
             die("wb route remove <name> takes the name alone")
         argv = ["route", "remove", name]
 
+    before: dict = {}
+
     def changed(doc) -> routes.Change:
+        before["row"] = copy.deepcopy(doc["roles"].get(name))
         try:
             return routes.add_change(doc, name, a.label, a.about, a.like) if a.what == "add" \
                 else routes.remove_change(doc, name)
         except routes.RoutesError as e:
             die(str(e), 3)
 
-    _route_apply(a, argv, changed)
+    def removed(ch) -> None:
+        # a learned role the user removes is never proposed again (#1733): their terminal or the web,
+        # or a driver on their words (--said)
+        if a.said is not None:
+            return _said_after(a, [name])(ch)
+        if (((before.get("row") or {}).get("learned") or {}).get("added") and not store.under_model()
+                and name not in ch.doc["roles"]):
+            said = studio.set_role_line("no-role", name, name, where=_said_where("removed"))
+            _say(said and f"Added to How you work: {said}")
+
+    _route_apply(a, argv, _learned_change(a, name, changed),
+                 after=_said_after(a, [name]) if a.what == "add" else removed)
 
 
 def _generator_why(gen: str) -> str:
@@ -5369,7 +5402,7 @@ def _route_describe(a) -> None:
         except routes.RoutesError as e:
             die(str(e), 3)
 
-    _route_apply(a, argv, changed)
+    _route_apply(a, argv, _learned_change(a, role, changed), after=_said_after(a, [role]))
 
 
 def _route_fallback(a) -> None:
@@ -5394,7 +5427,7 @@ def _route_fallback(a) -> None:
         except routes.RoutesError as e:
             die(str(e), 3)
 
-    _route_apply(a, argv, changed)
+    _route_apply(a, argv, changed, after=_said_after(a, [role]))
 
 
 def _route_driver(a) -> None:
@@ -5479,20 +5512,260 @@ def _route_pairs(a) -> None:
                 _route_api(ch.doc["roles"][r]["api"], r)
         return ch
 
-    _route_apply(a, argv, changed)
+    _route_apply(a, argv, changed, after=_said_after(a, [r for r, _, _ in pairs]))
+
+
+# What a --learned change may be (#1733): a role added, or a role's model (its side, GPU or API
+# model, generator). The rest moves only on the user's words: money (the cap, busy), where the code
+# may go when a provider is down (a fallback), the Agents switch, thinking, skills, the driver pin,
+# a removal; local_only and the paid limit have no wb route path at all
+NOT_LEARNED = ("a learned change is a role added or a role's model, never the day cap, the busy GPU, the Agents "
+               "switch, a fallback, thinking, skills, a deep workflow's role, the driver or a removal: those "
+               "change only on the user's words")
+
+
+def _route_roster_checks(a) -> None:
+    """#1733's refusals before anything is read: an agent's call never tallies, adds, learns, undoes
+    or removes a role, nor speaks for the user (--said); --learned only where NOT_LEARNED allows;
+    --said only where a role's (or the busy GPU's) line is written."""
+    what = a.what
+    if store.caller_kind() == "agent" and (what in ("seen", "add", "undo", "remove")
+                                           or a.learned is not None or a.said is not None):
+        die(roster.AGENT_REFUSED, 3)
+    if (a.what_line is not None or a.makes is not None) and what != "seen":
+        die("--what and --makes go with wb route seen <kind>", 2)
+    if a.learned is not None:
+        if a.said is not None:
+            die("--learned is your own initiative, --said the user's words: one or the other", 2)
+        if not a.learned.strip() or len(" ".join(a.learned.split())) > routes.ABOUT_MAX:
+            die(f"--learned is the evidence, one line of at most {routes.ABOUT_MAX} characters", 2)
+        if what in (None, "cap", "busy", "all", "driver", "remove", "seen", "learn", "undo") \
+                or a.target in ("fallback", routes.FOLLOW, routes.OWN) or (what in routes.WORKFLOW and what != "add") \
+                or a.thinking or a.thinking_review or a.skills is not None or a.skill_from is not None \
+                or a.order is not None or a.day_usd is not None or a.more or a.start is not None \
+                or (a.about is not None and what != "add"):
+            die(NOT_LEARNED, 3)
+    if a.said is not None:
+        if what in (None, "cap", "all", "driver", "seen", "learn"):
+            die("--said writes the user's own line for a role or the busy GPU (How you work's Roles section): "
+                "with a change of one", 2)
+        if not a.said.strip():
+            die("--said is the user's own words", 2)
+
+
+def _said_where(verb: str) -> str:
+    """A Roles line's note when no words came with it: where it was done (#1733)."""
+    return f"{verb} in Settings" if store.web_child() else f"{verb} in the terminal"
+
+
+def _said_after(a, roles: list):
+    """--said's after (#1733): each of ``roles``' line in How you work, `role <name>: <its model>`, or
+    `no role: <name>` for one gone; None without --said."""
+    if a.said is None:
+        return None
+
+    def after(ch: routes.Change) -> None:
+        try:
+            doc = routes.read()
+        except routes.RoutesError:
+            doc = ch.doc
+        for r in roles:
+            row = doc["roles"].get(r)
+            said = studio.set_role_line("role", r, roster.side_text(row), a.said) if row is not None else \
+                studio.set_role_line("no-role", r, r, a.said)
+            _say(said and f"Added to How you work: {said}")
+    return after
+
+
+def _busy_after(a, busy: str):
+    """`wb route busy`'s after (#1733): on the user's words (--said) their `GPU busy:` line; a change
+    from the terminal or the web removes one that says the other (the newer choice decides)."""
+    def after(ch: routes.Change) -> None:
+        if (a.said or "").strip():
+            said = studio.set_role_line("busy", "", busy, a.said)
+            _say(said and f"Added to How you work: {said}")
+            return
+        had = studio.role_lines()["busy"]
+        if had and had != busy and not store.under_model():
+            studio.set_role_line("busy", "", None)
+            print(f"Removed from How you work: GPU busy: {had} (the newer choice decides)")
+    return after
+
+
+def _online_gen(gen: str) -> bool:
+    """Whether generator ``gen`` ("image:<engine>") is an online engine (media.online): a service the
+    work goes to, which may bill (#1733)."""
+    kind, _, name = gen.partition(":")
+    mod = {"image": images, "audio": audio, "video": videos}.get(kind)
+    try:
+        e = mod.engines().get(name) if mod else None
+    except (RuntimeError, OSError, ValueError):
+        e = None
+    return bool(e and media.online(e))
+
+
+def _learned_change(a, role, changed):
+    """``changed`` as a --learned change (#1733): checked by roster.learned_refusal (exit 3, nothing
+    written), its line ending with the evidence and its undo, gated as a role change is (Asking
+    first's `roles`, and `spend` where it newly pays, with what a task costs on its model for the
+    paid limit). ``changed`` itself without --learned."""
+    if a.learned is None:
+        return changed
+    why = " ".join(a.learned.split())
+
+    def wrapped(doc) -> routes.Change:
+        ch = changed(doc)
+        if not ch.line:
+            return ch
+        if refused := roster.learned_refusal(doc, ch, role, online=_online_gen):
+            die(refused, 3)
+        ch.line += f" · learned: {why} · undo: wb route undo {role}"
+        ch.gated = True
+        ch.topics = list(dict.fromkeys(["roles", *ch.topics]))
+        new, old = ch.doc["roles"].get(role) or {}, doc["roles"].get(role) or {}
+        gen = new.get("generator")
+        if gen and gen != old.get("generator") and _online_gen(gen):
+            ch.topics = list(dict.fromkeys([*ch.topics, "spend"]))
+            ch.usd, ch.usd_unknown = None, True  # a service's price isn't metered here
+        elif "spend" in ch.topics and new.get("api"):
+            ch.usd = roster.median_cost(store.results(generators=True), role, new["api"])
+            ch.usd_unknown = ch.usd is None
+        return ch
+    return wrapped
+
+
+def _ready_engines(kind: str) -> list[str]:
+    """The engines of ``kind`` (image, audio, video) that can run here (_generator_why)."""
+    mod = {"image": images, "audio": audio, "video": videos}[kind]
+    try:
+        have = mod.engines()
+    except (RuntimeError, OSError, ValueError):
+        return []
+    return [n for n in have if not _generator_why(f"{kind}:{n}")]
+
+
+def _route_seen(a) -> None:
+    """`wb route seen <kind> --what "<one line>" [--makes image|audio|video]` (#1733): a job no role's
+    Used for fitted, tallied in roles-seen.jsonl; its line proposes the role at the third in a week
+    (roster.seen_line). Its dry run writes nothing."""
+    kind = a.target
+    if not kind or a.more or a.what_line is None or a.gpu or a.api or a.thinking or a.thinking_review \
+            or a.order is not None or a.day_usd is not None or a.label or a.about is not None or a.generator \
+            or a.skills is not None or a.skill_from is not None:
+        die('wb route seen <kind> --what "<the job, one line>" [--makes image|audio|video]: <kind> the role '
+            "you would name for it, the same name for the same kind of work", 2)
+    try:
+        doc = routes.read()
+    except routes.RoutesError as e:
+        die(routes.unreadable(e), 3)
+    if why := roster.kind_why(kind, doc):
+        die(why, 3)
+    what = " ".join(a.what_line.split())
+    if not what or len(what) > routes.ABOUT_MAX:
+        die(f"--what is the job in one line, at most {routes.ABOUT_MAX} characters", 2)
+    if a.dry_run:
+        print(json.dumps({"change": "", "gate": False}) if a.json else "")
+        return
+    roster.record_seen(kind, what, a.makes)
+    rows = roster.seen_rows(kind)
+    makes = a.makes or next((r.get("makes") for r in reversed(rows) if r.get("makes") in roster.MAKES), None)
+    engines, runnable = None, ""
+    if makes:
+        engines = _ready_engines(makes)
+        if not engines:
+            runnable = f"no {makes} engine here can run (wb {makes} --list)"
+    elif not models.discover():
+        runnable = "no GPU model here, and a role starts on the GPU"
+    print(roster.seen_line(kind, doc, rows, studio.role_lines(), runnable, engines))
+
+
+def _can_run_target(target: str) -> str:
+    """Why a model or engine can't take a role's work here now, or "" (roster.learn's can_run)."""
+    if routes.GENERATOR_RE.match(target):
+        return _generator_why(target)
+    m = models.lookup(target)
+    if m is not None and m.kind == "api":
+        return ""
+    return "" if target in models.discover() else f"{target} isn't found here"
+
+
+def _route_learn(a) -> None:
+    """`wb route learn [--json]` (#1733): each role's model from its own record (roster.learn), one
+    line a role with something to say; it changes nothing (the printed command does)."""
+    if a.target or a.more or a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None \
+            or a.day_usd is not None or a.label or a.about is not None or a.generator:
+        die("wb route learn [--json]: it reads the roles' records and changes nothing", 2)
+    if a.dry_run:
+        print(json.dumps({"change": "", "gate": False}) if a.json else "")
+        return
+    try:
+        doc = routes.read()
+    except routes.RoutesError as e:
+        die(routes.unreadable(e), 3)
+    rows = store.results(generators=True)
+    props = roster.learn(doc, rows, can_run=_can_run_target)
+    now = store.now()
+    n = sum(1 for r in rows if r.get("role") and isinstance(r.get("ts"), (int, float))
+            and now - r["ts"] <= roster.LEARN_DAYS * 86400)
+    if a.json:
+        print(json.dumps({"proposals": props, "roles": len(routes.roles_of(doc)), "rows": n}))
+        return
+    for p in props:
+        print(p["line"])
+    if not props:
+        print(f"nothing to learn ({len(routes.roles_of(doc))} roles, {n} rows in {roster.LEARN_DAYS} days)")
+
+
+def _route_undo(a) -> None:
+    """`wb route undo <role> [--said "<the user's words>"]` (#1733): a learned change reverted
+    (roster.undo_change), then the user's line written so it is never learned again: `no role:
+    <name>` for an added role, else `role <name>: <its model>`. A driver's undo is on the user's
+    words (--said); the terminal's and the web's are the user's own."""
+    role = a.target
+    if not role or a.more or a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None \
+            or a.day_usd is not None or a.label or a.about is not None or a.generator:
+        die('wb route undo <role> [--said "<the user\'s words>"]', 2)
+    if store.under_model() and not (a.said or "").strip():
+        die(f'wb route undo {role} --said "<the user\'s words>": a driver undoes a learned change on the '
+            "user's words (their \"undo that\")", 2)
+    before: dict = {}
+
+    def changed(doc) -> routes.Change:
+        before["row"] = copy.deepcopy(doc["roles"].get(role))
+        try:
+            return roster.undo_change(doc, role, who=_who, free=_free, thinks=_thinks)
+        except routes.RoutesError as e:
+            die(str(e), 3)
+
+    def after(ch: routes.Change) -> None:
+        rec = (before.get("row") or {}).get("learned") or {}
+        where = _said_where("undone")
+        if role not in ch.doc["roles"] or rec.get("added"):
+            said = studio.set_role_line("no-role", role, role, a.said, where)
+        else:
+            said = studio.set_role_line("role", role, roster.side_text(ch.doc["roles"][role]), a.said, where)
+        _say(said and f"Added to How you work: {said}")
+
+    _route_apply(a, ["route", "undo", role], changed, after=after)
 
 
 class _Unchanged(Exception):
     """Nothing to write: leaves routes.editing without a write."""
 
 
-def _route_apply(a, argv: list[str], changed) -> None:
+def _route_apply(a, argv: list[str], changed, after=None) -> None:
     """A change of wb route's, ``changed`` (doc -> routes.Change) computed on routes.json as it is:
     --dry-run prints it (the mod's dialog when `gate`), else it is written under the lock. A
     model's call waits for the dialog's approval of exactly ``argv`` and its line only when Asking
     first asks about the change's topics (routes.asked, #1720: at the default level it is made on
     the driver's call and its `changed:` line is what the driver tells the user), or always from an
-    agent's shell. One role or several (#1024)."""
+    agent's shell. One role or several (#1024). ``after``: what the change does once written (or
+    found unchanged), the user's line in How you work (--said, #1733); a --learned change's argv
+    carries its evidence, and its roles their `learned` record (roster.record)."""
+    learned = " ".join(a.learned.split()) if getattr(a, "learned", None) else ""
+    if learned:
+        argv = [*argv, "--learned", learned]
+
     def noted(ch: routes.Change, broken: str) -> routes.Change:
         if broken and ch.line:  # never a silent start over: the line (the dialog) says it
             ch.line = f"routes.json couldn't be read ({broken}), so every role starts over on the GPU: {ch.line}"
@@ -5516,7 +5789,7 @@ def _route_apply(a, argv: list[str], changed) -> None:
         if a.json:
             # `gate`: whether the host's dialog asks now (Asking first, #1720), so a change it
             # doesn't ask about runs with no dialog and the host shows its line instead
-            ask, why = routes.asked(ch.topics) if ch.gated else (False, "")
+            ask, why = routes.asked(ch.topics, ch.usd, ch.usd_unknown) if ch.gated else (False, "")
             print(json.dumps({"change": ch.line, "gate": ask,
                               # what Asking first decided it by: the host's toast says the line
                               **({"topics": ch.topics, "asks": why} if ch.gated else {}),
@@ -5536,6 +5809,8 @@ def _route_apply(a, argv: list[str], changed) -> None:
             ch = noted(changed(held[0]), held[1])
             if not ch.line:
                 print(f"unchanged: {routes.summary(held[0])}")
+                if after is not None:
+                    after(ch)  # the user's words, said of what already is (#1733)
                 raise _Unchanged
             # a model's call, never the web's click, and only on a topic Asking first asks about.
             # Lowering the cap, or a first one, has no topic, but an agent's call changes no cap at
@@ -5544,7 +5819,8 @@ def _route_apply(a, argv: list[str], changed) -> None:
             capped = routes._cap_was(ch.doc) != routes._cap_was(held[0]) and (
                 store.caller_kind() == "agent" or bool(store.unattended()))
             if (ch.gated or capped) and (store.under_model() or store.unattended()) \
-                    and routes.asked(ch.topics or ["spend"])[0]:
+                    and routes.asked(ch.topics or ["spend"], ch.usd,
+                                                                             ch.usd_unknown)[0]:
                 if refused := user_decides("a role changes", "wb " + shlex.join(argv)):
                     die(refused, 3)
                 ok = routes.approved({"argv": argv, "change": ch.line})
@@ -5552,12 +5828,18 @@ def _route_apply(a, argv: list[str], changed) -> None:
                     die(gate_refusal("a role changes", "wb " + shlex.join(argv), topics=ch.topics), 3)
                 by = "pane" if ok.get("by") == "pane" else "dialog"
             # each role's `thinks` read again: what the mod says of its thinking (#1263)
+            was = copy.deepcopy(held[0]["roles"])
             new = routes.with_thinks(routes.stamp(ch, by))
+            if learned:  # the orchestrator's own change (#1733): its undo, which stamp dropped for any other
+                for r in (r for r in ch.roles if r in new["roles"]):
+                    new["roles"][r]["learned"] = roster.record(was.get(r), learned)
             held[0].clear()
             held[0].update(new)
     except _Unchanged:
         return
     print(f"changed: {ch.line}")
+    if after is not None:
+        after(ch)
 
 
 def _driver_text(d: dict) -> list[str]:
@@ -6310,8 +6592,21 @@ def cmd_accept(a):
         print(offer)
     _say(checked)
     _say(lessons.nudge(task, "accepted"))
+    _say(_learn_note(row))
     if refused:  # accepted, not merged: a script or Claude reading 0 went on as if main had it
         sys.exit(NOT_MERGED)  # (#247, the audit of 1.2)
+
+
+def _learn_note(row: dict) -> str:
+    """After an accept or a discard (#1733): a note when the row just written tipped its role's record
+    to a model `wb route learn` now proposes (or recommends), "" otherwise and on any failure: a
+    close never fails on its note."""
+    if not isinstance(row, dict) or not row.get("role") or row.get("trial"):
+        return ""
+    try:
+        return roster.tipped(row, routes.read(), store.results(generators=True), can_run=_can_run_target)
+    except (routes.RoutesError, OSError, ValueError):
+        return ""
 
 
 def _picked(task: store.Task, a) -> tuple[Path, str]:
@@ -6487,7 +6782,7 @@ def _finish_record(task: store.Task) -> bool:
     todo = task.status.get("unrecorded")
     if not todo:
         return False
-    if not any(r.get("task") == task.name for r in store.results(trials=True)):  # once
+    if not any(r.get("task") == task.name for r in store.results(trials=True, generators=True)):  # once
         results.record(task, todo["outcome"], todo.get("step"), **(todo.get("extra") or {}))
     task.set_status(unrecorded=None)
     _ack_all(task)
@@ -7005,6 +7300,7 @@ def cmd_discard(a):
     _closed(task)
     print(f"discarded {a.name}{said}" + (f" · {p}" if (p := savings.paid(row)) else ""))
     _say(lessons.nudge(task, "discarded"))
+    _say(_learn_note(row))
 
 
 def cmd_models(a):
@@ -7613,12 +7909,27 @@ def cmd_scout(a):
     print(f"  OpenCode's default: {cfg.get('model') or '(none)'}")
     for line in scout_api_lines():  # the roles and API models, when any (#1024)
         print(line)
+    for line in scout_learn_lines():  # each role's model from its own record (#1733)
+        print(line)
     for line in studio.scout_lines():  # pictures, sound and video tools, when a look or the page is there
         print(line)
     print("\nreal results (wb stats)")
     print(results.table())
     print("\nnext: compare with what is newest and best for this hardware, recommend to the user, "
           "and when done: wb scout --done --notes \"…\"")
+
+
+def scout_learn_lines() -> list[str]:
+    """wb scout's `Roles learned` (#1733): roster.learn's lines, so the weekly check runs each learned
+    change it prints with a command (and recommends the rest); none when there is nothing to learn."""
+    try:
+        props = roster.learn(routes.read(), store.results(generators=True), can_run=_can_run_target)
+    except routes.RoutesError:
+        return []
+    if not props:
+        return []
+    return ["", "Roles learned (wb route learn): run each command, say each in one line with its undo; "
+                "recommend the rest"] + [f"  {p['line']}" for p in props]
 
 
 SCOUT_API_DAYS = 30    # wb scout: an API model's record, over this many days (#1024)
@@ -12876,11 +13187,13 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(f=cards.cmd_card)
     s = sub.add_parser("route", help="the roles: which model each kind of work goes to (show, or "
                        "change one on the user's yes)")
-    s.add_argument("what", nargs="?", metavar="role|all|cap|busy|driver|add|remove",
+    s.add_argument("what", nargs="?", metavar="role|all|cap|busy|driver|add|remove|seen|learn|undo",
                    help="significant, trivial, writing, a deep workflow's (find, verify, judge, fix, review, "
                    "build, choose, critic: #1652) or a role of the user's own; all (the Agents switch); "
                    "cap (the day cap); busy (when the GPU is busy); driver (the OpenCode path's standing "
-                   "driver, #1316); add <name> or remove <name>: a role of the user's own (#1625)")
+                   "driver, #1316); add <name> or remove <name>: a role of the user's own (#1625); seen "
+                   "<kind>: a job no role fitted, tallied (a role proposed at the third in a week); learn: "
+                   "each role's model from its own record; undo <role>: a learned change reverted (#1733)")
     s.add_argument("target", nargs="?", metavar="gpu|api|both|wait|fallback|own|follow|<provider/model>|<usd>",
                    help="a role: gpu or api flips its selector, an API model's exact id sets it and goes to "
                    "API, own|follow (a deep workflow's role: a model of its own, or the role it follows, #1652), "
@@ -12916,6 +13229,14 @@ def parser() -> argparse.ArgumentParser:
                    "(none: its chat model again, #1652)")
     s.add_argument("--day-usd", type=float, metavar="N", help="the day cap in dollars ($"
                    f"{routes.DAY_USD_SUGGEST:g} when the first role goes to API, unless set)")
+    s.add_argument("--learned", metavar="EVIDENCE", help="the orchestrator's own change, on this evidence "
+                   "(#1733): a role added or a role's model, never one the user set, the cap, the busy GPU, "
+                   "Agents, a fallback or thinking; said with its undo (wb route undo <role>)")
+    s.add_argument("--said", metavar="WORDS", help="the user's words this change is made on (#1733): written "
+                   "as their line in How you work's Roles section, which nothing learned reverses")
+    s.add_argument("--what", dest="what_line", metavar="TEXT", help="seen: the job, in one line")
+    s.add_argument("--makes", choices=roster.MAKES, help="seen: the job makes images, audio or video "
+                   "(a role proposed for it runs an engine)")
     s.add_argument("--json", action="store_true", help="show: the roles as JSON, each API model's "
                    "status; --dry-run: the change, whether it needs the dialog, and its approval")
     s.add_argument("--dry-run", action="store_true", help="print the change line and write nothing "

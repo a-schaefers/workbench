@@ -39,6 +39,8 @@ def expected(key: str, value) -> list[str]:
              "web-live": ["chat", "live", value]}  # Claude live in tmux (#1748's PR 5)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
+    if head == "undo":  # a learned change's undo (#1733)
+        return ["route", "undo", rest]
     if key in fixed:
         return fixed[key]
     return {"role": ["route", rest, value], "gpu": ["route", rest, "--gpu", value],
@@ -853,6 +855,61 @@ class RunRows(Rows):
         self.assertFalse(chat.changes_path().exists())
         self.assertEqual([c["value"] for c in next(r for r in settings.rows() if r["key"] == "run-night")["choices"]],
                          ["summary"])
+
+
+class LearnedRoles(Rows):
+    """Roles that grow with use (#1733): a change the orchestrator made on its own is said on the
+    role's card in Settings, the source of truth, with its Undo there, not only in `wb route`'s text
+    (the review of #1733: a learned role looked exactly like one the user set, with only Remove)."""
+
+    def learned(self) -> None:
+        doc = json.loads(self.routes.read_text())
+        doc["roles"]["trivial"] = {"via": "api", "api": "deepseek/deepseek-flash", "learned": {
+            "ts": time.time(), "why": "accepted 4/4 vs 1/4 on trivial", "was": {"via": "gpu"}, "added": False}}
+        doc["roles"]["sprite-edit"] = {"via": "gpu", "custom": True, "label": "Sprite edits", "about": "editing sprites",
+                                       "learned": {"ts": time.time(), "why": "3 sprite-edit jobs since 12-01",
+                                                   "was": None, "added": True}}
+        self.routes.write_text(json.dumps(doc))
+
+    def test_a_learned_change_is_said_on_its_roles_card_with_an_undo_and_a_role_the_user_set_has_none(self):
+        self.learned()
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        day = time.strftime("%m-%d")
+        undo = by["undo-trivial"]
+        self.assertEqual((undo["group"], undo["kind"], undo.get("more")), ("trivial", "action", None))  # on the card
+        self.assertEqual(undo["text"], f"Learned {day}: the orchestrator changed this role's model, on this evidence: "
+                                       "accepted 4/4 vs 1/4 on trivial.")
+        self.assertEqual([c["value"] for c in undo["choices"]], ["undo"])
+        self.assertEqual(undo["label"], "Undo Trivial coding's learned change")
+        self.assertIn("the orchestrator added this role", by["undo-sprite-edit"]["text"])
+        self.assertTrue(by["undo-sprite-edit"]["choices"][0]["says"].startswith("Removes the role"))
+        self.assertNotIn("undo-significant", by)                       # the user's own: as it always was
+        self.assertNotIn("undo-writing", by)
+        self.assertEqual(settings._argv(undo, "undo"), ["route", "undo", "trivial"])
+        self.assertEqual(settings.key_for(["route", "undo", "trivial"]), ("undo-trivial", "undo"))
+        self.assertEqual(settings.key_for(["route", "undo", "trivial", "--said", "undo that"]), ("undo-trivial", "undo"))
+        self.assertIsNone(settings.key_for(["route", "undo", "trivial", "--dry-run"]))
+        self.assertEqual(settings.current("undo-trivial"), "learned")
+
+    def test_settings_undo_puts_the_row_back_writes_the_users_line_undone_in_settings_and_logs_it(self):
+        from workbench import studio
+        self.learned()
+        got = settings.apply("undo-trivial", "undo")
+        self.assertTrue(got["ok"], got)
+        row = routes.read()["roles"]["trivial"]
+        self.assertEqual((row["via"], row.get("learned")), ("gpu", None))
+        self.assertIn(f"- role trivial: GPU (the router picks) ({time.strftime('%Y-%m-%d')}: undone in Settings)",
+                      studio.page()[0])
+        self.assertEqual(settings.current("undo-trivial"), "undone")
+        self.assertNotIn("undo-trivial", {r["key"] for r in settings.rows(fresh=True)})
+        from workbench import chat
+        logged = [json.loads(ln) for ln in chat.changes_path().read_text().splitlines()]
+        self.assertEqual([(c["key"], c["from"], c["to"], c["by"]) for c in logged],
+                         [("undo-trivial", "learned", "undone", "web")])
+        # an added role's undo removes it, and How you work says no role for it
+        self.assertTrue(settings.apply("undo-sprite-edit", "undo")["ok"])
+        self.assertNotIn("sprite-edit", routes.read()["roles"])
+        self.assertIn(f"- no role: sprite-edit ({time.strftime('%Y-%m-%d')}: undone in Settings)", studio.page()[0])
 
 
 class ClaudeSets(Rows):

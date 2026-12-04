@@ -48,7 +48,7 @@ from datetime import date
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, media, patches, progress, routes, store, transcript, videos  # noqa: E402
+from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, media, patches, progress, results, roster, routes, store, transcript, videos  # noqa: E402
 
 class _Listens:
     """A test server that listens as soon as it is made. HTTPServer's own server_bind looks the
@@ -43697,7 +43697,7 @@ class Routes(Base):
                       self.dry("trivial", free, "significant", "deepseek/deepseek-flash")["change"])
         # the busy opt-in with only free API models: no cap either, the free mark said
         self.route("trivial", "--api", free)
-        busy = self.dry("busy", "api")["change"]
+        busy = self.dry("busy", "api", "--said", "don't make me wait")["change"]  # a driver's: the user's words (#1733)
         self.assertIn(f"{privacy.FREE_LINE} (trivial)", busy)
         self.assertNotIn("cap", busy)
 
@@ -44038,7 +44038,7 @@ class Routes(Base):
         os.environ["CLAUDECODE"] = "1"
         self.assertEqual(self.route("trivial", "--thinking", "on")[:2],
                          (0, "changed: trivial: thinking off → on\n"))
-        for argv in (("all", "api"), ("busy", "api")):
+        for argv in (("all", "api"), ("busy", "api", "--said", "don't make me wait")):  # busy: their words (#1733)
             with self.subTest(argv=argv):
                 asked = self.dry(*argv)
                 self.assertTrue(asked["gate"])
@@ -52701,6 +52701,45 @@ class RoleResolution(Base):
         with self.assertRaisesRegex(routes.RoutesError, "find is a deep workflow's role"):
             routes.read()
 
+    def test_an_accept_or_discard_that_tips_a_generator_roles_record_ends_with_wb_route_learns_note_1733(self):
+        # #1733 (2026-12-04): the close that moves a role's record says so, once, so the driver runs
+        # wb route learn then and not only at the weekly check; both closes, end to end
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_engine.py"
+        fake.write_text("import sys\nopen(sys.argv[1], 'wb').write(" + repr(IMAGE_PNG) + ")\n")
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        eng = {"command": f"{sys.executable} {fake} {{out}}"}
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": eng, "other": eng}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:sketch")
+        results_file = store.home() / "results.jsonl"
+
+        def kept(model, ok, n):
+            for i in range(n):
+                store.append_jsonl(results_file, {"ts": time.time() - 86400, "task": f"g-{model}-{i}", "role": "icons",
+                                                  "outcome": "accepted" if i < ok else "discarded", "model": model,
+                                                  "generator": True, "n": 2, "ran": True})
+        note = "note: the icons role's record now argues for image:sketch: wb route learn"
+        # accept: the role moved to another engine while t-a ran; t-a's kept take is sketch's third
+        kept("image:sketch", 2, 2)
+        kept("image:other", 1, 3)
+        self.assertEqual(self.begin("t-a", "--role", "icons")[0], 0)
+        self.set_role("icons", "--generator", "image:other")
+        runner.drive(store.Task("t-a"))
+        pick = cli.candidates_of(store.Task("t-a"))[0].name
+        code, out, err = self.wb("accept", "t-a", "--pick", pick, "--as", "icons/a.png", "-m", "A")
+        self.assertEqual(code, 0, err)
+        self.assertIn(note, out)
+        # discard: level records, and the role's engine's discard tips them to the other
+        results_file.write_text("")
+        kept("image:sketch", 3, 3)
+        kept("image:other", 3, 3)
+        self.assertEqual(self.begin("t-d", "--role", "icons")[0], 0)
+        runner.drive(store.Task("t-d"))
+        code, out, err = self.wb("discard", "t-d")
+        self.assertEqual(code, 0, err)
+        self.assertIn(note, out)
+
     def test_a_generator_roles_task_runs_detached_reaches_review_with_its_candidates_and_accept_pick_commits_one_1652(self):
         # #1652 (2026-11-28): wb start --role on a role whose model is an image engine runs it as a
         # task (it was refused, exit 2), no agent and no model; the chosen file lands as a commit
@@ -54150,24 +54189,25 @@ class SettingsRoles(Base):
         self.assertTrue(out.endswith("; cap $5/day)\n"), out)         # said once
         self.set_role("trivial", "--api", "deepseek/deepseek-flash", "--day-usd", "5")  # kept on the GPU
         os.environ["CLAUDECODE"] = "1"
-        code, out, err = self.wb("route", "--dry-run", "--json", "busy", "api")
+        said = ("--said", "don't make me wait for the GPU")  # a driver's change is on the user's words (#1733)
+        code, out, err = self.wb("route", "--dry-run", "--json", "busy", "api", *said)
         asked = json.loads(out)
         self.assertEqual((asked["gate"], asked["approval"]["argv"]), (True, ["route", "busy", "api"]))
         self.assertEqual(asked["change"], "When the GPU is busy: wait → the role's API model (a role with an "
                                           "API model (trivial) starts on it while the GPU is busy; cap $5/day)")
-        code, out, err = self.wb("route", "busy", "api")
+        code, out, err = self.wb("route", "busy", "api", *said)
         self.assertEqual(code, 3)                                     # no yes: unchanged
         self.assertIn("approved none for this change", err)
         self.assertEqual(routes.read()["busy"], "wait")
         store.write_json(self.ok, {**asked["approval"], "at": time.time(), "by": "pane"})
-        code, out, err = self.wb("route", "busy", "api")
-        self.assertEqual((code, out), (0, f"changed: {asked['change']}\n"), err)
+        code, out, err = self.wb("route", "busy", "api", *said)
+        self.assertEqual((code, out), (0, f"changed: {asked['change']}\nAdded to How you work: GPU busy: api\n"), err)
         self.assertEqual(routes.read()["busy"], "api")
         self.assertIn("When the GPU is busy: a role with an API model starts on it", self.wb("route")[1])
-        back = json.loads(self.wb("route", "--dry-run", "--json", "busy", "wait")[1])
+        back = json.loads(self.wb("route", "--dry-run", "--json", "busy", "wait", "--said", "keep it local")[1])
         self.assertEqual((back["gate"], back["change"]),
                          (False, "When the GPU is busy: the role's API model → wait (queue, as before)"))
-        code, out, err = self.wb("route", "busy", "wait")             # no dialog to stop spending
+        code, out, err = self.wb("route", "busy", "wait", "--said", "keep it local")  # no dialog to stop spending
         self.assertEqual((code, routes.read()["busy"]), (0, "wait"), err)
         self.assertEqual(self.wb("route", "busy", "maybe")[0], 1)
 
@@ -56045,6 +56085,488 @@ class ChatBoot(Base):
                 self.assertIn("only the user makes the web app start with the machine", err.getvalue())
         self.assertEqual(len(self.ran()), calls)
 
+
+
+class RolesGrow(Base):
+    """Roles that grow with use (#1733, the owner, 2026-12-04): the orchestrator proposes a role for
+    work that keeps coming with none, learns a role's model from its own record and says each change
+    in one line with its undo; the user's words and undos stick, and the guards (an agent's call, a
+    role the user set, the cap, GPU-only users, new providers, money) hold in wb, not the skill."""
+    catalog = ApiHarness.catalog
+    wb = RoleResolution.wb
+    FLASH, PRO, HAIKU = "deepseek/deepseek-flash", "deepseek/deepseek-v4-pro", "anthropic/claude-haiku-5-5"
+
+    def setUp(self):
+        super().setUp()
+        self.catalog(ROLE_CATALOG, ROLE_AUTH)
+        self.routes = Path(os.environ["WB_ROUTES"])
+        self.n = 0
+
+    def ok(self, *argv):
+        code, out, err = self.wb(*argv)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def refused(self, code_wanted, said, *argv):
+        code, out, err = self.wb(*argv)
+        self.assertEqual(code, code_wanted, (argv, out, err))
+        self.assertIn(said, err)
+        return err
+
+    def hand(self, doc):
+        """routes.json as written by hand: no stamp, so a role in it was never changed through wb."""
+        self.routes.write_text(json.dumps({"v": 1, **doc}))
+
+    def done(self, role, model, outcome, cost=None, ago=1.0, **extra):
+        self.n += 1
+        row = {"ts": time.time() - ago * 86400, "task": f"t{self.n}", "outcome": outcome, "role": role,
+               "model": model, "ran": True, "steps": [],
+               **({"kind": "api", "api": {"cost": cost, "source": "usage"}} if cost is not None else {"kind": "gpu"}),
+               **extra}
+        store.append_jsonl(store.home() / "results.jsonl", row)
+        return row
+
+    def record(self, role, model, ok, n, cost=None, **extra):
+        for i in range(n):
+            self.done(role, model, "accepted" if i < ok else "discarded", cost, **extra)
+
+    def on_flash(self, **more):
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "api", "api": self.FLASH}}, **more})
+
+    def page(self):
+        from workbench import studio
+        return studio.page()[0]
+
+    # --- the tally and its proposal ---
+
+    def test_a_kind_seen_three_times_in_a_week_with_no_role_proposes_one(self):
+        store.append_jsonl(roster.seen_path(), {"ts": time.time() - 9 * 86400, "kind": "sprite-edit", "what": "old"})
+        for what in ("edit the knight sprite", "recolor the slime"):
+            self.ok("route", "seen", "sprite-edit", "--what", what)
+        out = self.ok("route", "seen", "sprite-edit", "--what", "fix the knight's outline")
+        self.assertTrue(out.startswith("sprite-edit: 3 in 7 days, no role fits (fix the knight's outline; recolor "
+                                       "the slime; edit the knight sprite): wb route add sprite-edit --label "), out)
+        self.assertIn("--learned '3 sprite-edit jobs since", out)
+        self.assertIn("then say it in one line with its undo (wb route undo sprite-edit)", out)
+        self.assertNotIn("sprite-edit", routes.read()["roles"])      # proposed, never added by the tally
+        rows = roster.seen_rows("sprite-edit")
+        self.assertEqual([r["by"] for r in rows], ["terminal"] * 3)
+
+    def test_a_kind_seen_twice_proposes_nothing_yet(self):
+        self.ok("route", "seen", "sprite-edit", "--what", "edit the knight sprite")
+        self.assertEqual(self.ok("route", "seen", "sprite-edit", "--what", "recolor"), "sprite-edit: 2 in 7 days\n")
+        self.refused(3, "is a role already", "route", "seen", "trivial", "--what", "x")
+        self.refused(3, "a word of wb route's", "route", "seen", "learn", "--what", "x")
+
+    def test_a_kind_the_user_said_no_role_for_is_never_proposed(self):
+        from workbench import studio
+        studio.set_role_line("no-role", "sprite-edit", "sprite-edit", said="no, keep that in trivial")
+        for _ in range(3):
+            out = self.ok("route", "seen", "sprite-edit", "--what", "edit a sprite")
+        self.assertIn("the user said no role for it (How you work)", out)
+        self.assertNotIn("wb route add", out)
+
+    def test_a_kind_with_no_engine_that_can_run_proposes_no_role(self):
+        os.environ["WB_IMAGES"] = str(Path(self.tmp.name) / "images.json")
+        for _ in range(3):
+            out = self.ok("route", "seen", "sprite-gen", "--what", "a knight sprite", "--makes", "image")
+        self.assertIn("no image engine here can run (wb image --list): none proposed", out)
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"pix": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        out = self.ok("route", "seen", "sprite-gen", "--what", "a slime sprite", "--makes", "image")
+        self.assertIn("wb route add sprite-gen", out)
+        self.assertIn("then wb route sprite-gen --generator image:<the engine images.md would pick: pix>", out)
+
+    # --- an agent's call ---
+
+    def test_an_agents_call_never_tallies_adds_learns_or_undoes_a_role(self):
+        self.on_flash()
+        before = self.routes.read_text()
+        os.environ["WB_TASK"] = "t-agent"
+        for argv in (("seen", "sprite-edit", "--what", "x"), ("add", "sprites", "--label", "S", "--used-for", "x"),
+                     ("undo", "trivial"), ("remove", "trivial"), ("trivial", self.PRO, "--learned", "x"),
+                     ("trivial", "gpu", "--said", "keep it local")):
+            with self.subTest(argv=argv):
+                self.refused(3, roster.AGENT_REFUSED, "route", *argv)
+        self.assertEqual(self.routes.read_text(), before)
+        self.assertFalse(roster.seen_path().exists())
+
+    # --- learned changes and their undo ---
+
+    def test_a_learned_add_starts_on_the_gpu_and_records_its_undo(self):
+        os.environ["CLAUDECODE"] = "1"
+        out = self.ok("route", "add", "sprite-edit", "--label", "Sprite edit", "--used-for", "editing 2D sprites",
+                      "--learned", "3 sprite-edit jobs since 12-01")
+        self.assertEqual(out, "changed: sprite-edit: added, Sprite edit, used for editing 2D sprites, on the GPU (the "
+                              "router picks) · learned: 3 sprite-edit jobs since 12-01 · undo: wb route undo sprite-edit\n")
+        row = routes.read()["roles"]["sprite-edit"]
+        self.assertEqual((row["via"], row["gpu"]), ("gpu", routes.AUTO))
+        self.assertEqual({k: row["learned"][k] for k in ("why", "was", "added")},
+                         {"why": "3 sprite-edit jobs since 12-01", "was": None, "added": True})
+        self.assertIn("learned " + time.strftime("%m-%d") + ": 3 sprite-edit jobs since 12-01 (wb route undo sprite-edit)",
+                      self.ok("route"))
+        self.assertIn('"learned"', self.ok("route", "--json"))
+
+    def test_undo_of_a_learned_add_removes_the_role_and_writes_no_role_in_how_you_work(self):
+        self.ok("route", "add", "sprite-edit", "--label", "Sprite edit", "--used-for", "editing sprites", "--learned", "3 jobs")
+        out = self.ok("route", "undo", "sprite-edit")
+        self.assertTrue(out.startswith("changed: sprite-edit: removed, undoing its learned add of "), out)
+        self.assertIn("Added to How you work: no role: sprite-edit\n", out)
+        self.assertNotIn("sprite-edit", routes.read()["roles"])
+        self.assertIn(f"- no role: sprite-edit ({time.strftime('%Y-%m-%d')}: undone in the terminal)", self.page())
+        for _ in range(3):
+            out = self.ok("route", "seen", "sprite-edit", "--what", "edit a sprite")
+        self.assertIn("the user said no role", out)
+
+    def test_undo_of_a_learned_model_change_restores_the_row_before_it(self):
+        self.on_flash()
+        self.ok("route", "trivial", self.PRO, "--learned", "accepted 4/4 vs 1/4")
+        self.assertEqual(routes.read()["roles"]["trivial"]["api"], self.PRO)
+        out = self.ok("route", "undo", "trivial")
+        self.assertIn("changed: trivial: back as before its learned change of ", out)
+        self.assertIn(f"API {self.PRO} → API {self.FLASH}", out)
+        row = routes.read()["roles"]["trivial"]
+        self.assertEqual((row["via"], row["api"], row.get("learned")), ("api", self.FLASH, None))
+        self.assertIn(f"- role trivial: API {self.FLASH} (", self.page())
+        # now the user's: a learned change never touches it again
+        self.refused(3, "the user set trivial (your line in How you work: role trivial: API", "route", "trivial",
+                     self.PRO, "--learned", "again")
+
+    def test_undo_with_no_learned_change_is_refused(self):
+        self.on_flash()
+        self.refused(3, "trivial has no learned change to undo", "route", "undo", "trivial")
+        self.refused(3, "no role 'nope'", "route", "undo", "nope")
+
+    def test_undo_from_a_driver_needs_the_users_words(self):
+        self.ok("route", "add", "sprite-edit", "--label", "S", "--used-for", "sprites", "--learned", "3 jobs")
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(2, "a driver undoes a learned change on the user's words", "route", "undo", "sprite-edit")
+        self.refused(2, "--said", "route", "--dry-run", "--json", "undo", "sprite-edit")
+        self.assertIn("sprite-edit", routes.read()["roles"])
+        self.ok("route", "undo", "sprite-edit", "--said", "undo that")
+        self.assertIn(f'- no role: sprite-edit ({time.strftime("%Y-%m-%d")}: "undo that")', self.page())
+
+    def test_removing_a_learned_role_writes_no_role_so_it_isnt_proposed_again(self):
+        self.ok("route", "add", "sprite-edit", "--label", "S", "--used-for", "sprites", "--learned", "3 jobs")
+        out = self.ok("route", "remove", "sprite-edit")
+        self.assertIn("Added to How you work: no role: sprite-edit", out)
+        self.assertIn("(" + time.strftime("%Y-%m-%d") + ": removed in the terminal)", self.page())
+        # a role the user added themselves, removed: no line (nothing was proposed)
+        self.ok("route", "add", "mine", "--label", "Mine", "--used-for", "x")
+        self.assertNotIn("How you work", self.ok("route", "remove", "mine"))
+
+    # --- the user's choices stick ---
+
+    def test_a_learned_change_never_touches_a_role_the_user_set(self):
+        self.ok("route", "trivial", self.FLASH, "--day-usd", "5")          # the user's, from their terminal
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(3, "the user set trivial (set by you " + time.strftime("%m-%d") + "): a learned change never "
+                     "reverses it", "route", "trivial", self.PRO, "--learned", "accepted 4/4 vs 1/4")
+        self.assertEqual(routes.read()["roles"]["trivial"]["api"], self.FLASH)
+
+    def test_a_learned_change_never_reverses_the_users_line_in_how_you_work(self):
+        from workbench import studio
+        self.on_flash()
+        studio.set_role_line("role", "trivial", f"API {self.FLASH}", said="use flash for small fixes")
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(3, f'your line in How you work: role trivial: API {self.FLASH}', "route", "trivial", self.PRO,
+                     "--learned", "accepted 4/4 vs 1/4")
+
+    def test_a_change_on_the_users_words_writes_their_line_and_drops_learned(self):
+        self.on_flash()
+        self.ok("route", "trivial", self.PRO, "--learned", "accepted 4/4 vs 1/4")
+        os.environ["CLAUDECODE"] = "1"
+        out = self.ok("route", "trivial", self.FLASH, "--said", "use flash for trivial")
+        self.assertIn(f"Added to How you work: role trivial: API {self.FLASH}", out)
+        row = routes.read()["roles"]["trivial"]
+        self.assertEqual((row["api"], row.get("learned")), (self.FLASH, None))
+        self.assertIn(f'- role trivial: API {self.FLASH} ({time.strftime("%Y-%m-%d")}: "use flash for trivial")',
+                      self.page())
+        self.refused(2, "one or the other", "route", "trivial", self.PRO, "--said", "x", "--learned", "y")
+
+    # --- guards ---
+
+    def test_a_learned_change_never_gives_a_gpu_only_user_an_api_model_or_online_engine(self):
+        self.hand({"roles": {}})
+        self.refused(3, "the user keeps to the GPU: a learned change never gives a role an API model", "route",
+                     "trivial", self.FLASH, "--learned", "x")
+        os.environ["WB_IMAGES"] = str(Path(self.tmp.name) / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({
+            "cloud": {"command": f"{sys.executable} -c pass {{out}}", "online": True},
+            "local": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        self.ok("route", "add", "sprites", "--label", "Sprites", "--used-for", "2D sprites", "--learned", "3 jobs")
+        self.refused(3, "image:cloud is an online engine", "route", "sprites", "--generator", "image:cloud", "--learned", "x")
+        out = self.ok("route", "sprites", "--generator", "image:local", "--learned", "3 jobs")
+        self.assertIn("sprites: makes images with local (a generator, no agent) · learned: 3 jobs", out)
+        rec = routes.read()["roles"]["sprites"]["learned"]
+        self.assertEqual((rec["added"], rec["was"]), (True, None))        # still the learned add: one undo removes it
+
+    def test_a_learned_change_never_sends_code_to_a_provider_no_role_uses(self):
+        self.on_flash()
+        self.refused(3, "anthropic, which none of the user's roles uses: a new provider is their yes", "route",
+                     "writing", self.HAIKU, "--learned", "x")
+        self.ok("route", "writing", self.PRO, "--learned", "deepseek is in use")   # a provider in use: made
+
+    def test_a_learned_change_never_sets_the_cap_busy_agents_fallback_or_thinking(self):
+        self.on_flash()
+        before = self.routes.read_text()
+        for argv in (("cap", "9"), ("busy", "api"), ("all", "api"), ("trivial", "fallback", "gpu"),
+                     ("trivial", "--thinking", "on"), ("trivial", self.PRO, "--day-usd", "9"), ("driver", "session"),
+                     ("trivial", "--skills", "auto"), ("remove", "trivial"), ("find", "own"), ("find", "gpu")):
+            with self.subTest(argv=argv):
+                self.refused(3, cli.NOT_LEARNED, "route", *argv, "--learned", "x")
+        self.assertEqual(self.routes.read_text(), before)
+
+    def test_a_learned_change_that_would_set_a_first_day_cap_is_refused(self):
+        self.hand({"busy": "api", "roles": {"significant": {"via": "gpu", "api": self.PRO}}})
+        self.refused(3, "a learned change never sets or raises the day cap", "route", "trivial", self.FLASH,
+                     "--learned", "x")
+        self.assertIsNone(routes.read()["day_usd"])
+
+    # --- money ---
+
+    def test_a_learned_role_change_asks_at_careful_and_is_said_at_normal(self):
+        from workbench import studio
+        self.on_flash()
+        os.environ["CLAUDECODE"] = "1"
+        q = json.loads(self.ok("route", "--dry-run", "--json", "trivial", self.PRO, "--learned", "4/4 vs 1/4"))
+        self.assertEqual((q["gate"], q["topics"]), (False, ["roles", "spend"]), q)
+        self.assertTrue(q["change"].endswith(" · learned: 4/4 vs 1/4 · undo: wb route undo trivial"), q)
+        studio.set_ask_level("careful")
+        q = json.loads(self.ok("route", "--dry-run", "--json", "trivial", self.PRO, "--learned", "4/4 vs 1/4"))
+        self.assertTrue(q["gate"], q)
+        self.assertEqual(q["approval"]["argv"], ["route", "trivial", self.PRO, "--learned", "4/4 vs 1/4"])
+        self.refused(3, "approved none for this change", "route", "trivial", self.PRO, "--learned", "4/4 vs 1/4")
+        self.assertEqual(routes.read()["roles"]["trivial"]["api"], self.FLASH)
+        store.write_json(store.home() / routes.ROUTE_OK, {**q["approval"], "at": time.time()})
+        self.ok("route", "trivial", self.PRO, "--learned", "4/4 vs 1/4")
+        self.assertEqual(routes.read()["roles"]["trivial"]["api"], self.PRO)
+        # a GPU pin takes no yes as the user's own; learned, it is a role change Careful asks before
+        self.assertFalse(json.loads(self.ok("route", "--dry-run", "--json", "writing", "--gpu", "ollama/qwen3.8-27b"))["gate"])
+        q = json.loads(self.ok("route", "--dry-run", "--json", "writing", "--gpu", "ollama/qwen3.8-27b", "--learned", "3/3 vs 0/3"))
+        self.assertEqual((q["gate"], q["topics"]), (True, ["roles"]), q)
+
+    def test_a_learned_change_over_the_paid_limit_asks_at_every_level(self):
+        from workbench import studio
+        self.on_flash()
+        os.environ["CLAUDECODE"] = "1"
+        studio.set_limit(0.05)
+        self.record("trivial", self.PRO, 3, 3, cost=0.10)
+        for level in ("never", "normal"):
+            with self.subTest(level=level):
+                studio.set_ask_level(level)
+                q = json.loads(self.ok("route", "--dry-run", "--json", "trivial", self.PRO, "--learned", "x"))
+                self.assertTrue(q["gate"], q)
+                self.assertIn("over your paid limit, $0.05", q["asks"])
+        # a model with no known cost asks while a limit is set
+        q = json.loads(self.ok("route", "--dry-run", "--json", "writing", self.PRO, "--learned", "x"))
+        self.assertTrue(q["gate"], q)
+        self.assertIn("its cost a task unknown, with your paid limit $0.05", q["asks"])
+        studio.set_limit(None)
+        self.assertFalse(json.loads(self.ok("route", "--dry-run", "--json", "writing", self.PRO, "--learned", "x"))["gate"])
+
+    # --- learning ---
+
+    def test_learn_proposes_the_model_with_clearly_more_accepts_on_the_role(self):
+        self.on_flash()
+        self.record("trivial", self.FLASH, 1, 4, cost=0.01)
+        self.record("trivial", self.PRO, 4, 4, cost=0.02)
+        self.record("significant", self.HAIKU, 4, 4, cost=0.02)     # another role's record says nothing here
+        self.done("trivial", self.PRO, "accepted", 0.02, ago=40)     # past LEARN_DAYS
+        out = self.ok("route", "learn")
+        self.assertEqual(out, f"trivial: {self.FLASH} → {self.PRO} (accepted 4/4 vs 1/4 on trivial, 30 days): wb route "
+                              f"trivial {self.PRO} --learned 'accepted 4/4 vs 1/4 on trivial, 30 days'\n")
+        (p,) = json.loads(self.ok("route", "learn", "--json"))["proposals"]
+        self.assertEqual((p["kind"], p["to"]), ("learn", self.PRO))
+        changed = self.ok(*shlex.split(p["command"])[1:])
+        self.assertIn("· learned: accepted 4/4 vs 1/4 on trivial, 30 days · undo: wb route undo trivial", changed)
+        self.assertEqual(self.ok("route", "learn"), "nothing to learn (3 roles, 12 rows in 30 days)\n")
+
+    def test_learn_proposes_the_cheaper_model_when_accepts_are_level(self):
+        self.on_flash()
+        self.record("trivial", self.FLASH, 3, 4, cost=0.40)
+        self.record("trivial", self.PRO, 3, 4, cost=0.10)
+        out = self.ok("route", "learn")
+        self.assertIn(f"trivial: {self.FLASH} → {self.PRO} (accepted 3/4 vs 3/4 on trivial, 30 days, $0.13 vs $0.53 "
+                      "an accepted task)", out)
+        self.record("trivial", self.HAIKU, 3, 4, cost=0.39)          # not cheaper enough: never proposed
+        self.assertNotIn(self.HAIKU, self.ok("route", "learn"))
+
+    def test_learn_needs_three_tasks_on_each_model(self):
+        self.on_flash()
+        self.record("trivial", self.FLASH, 0, 2, cost=0.01)
+        self.record("trivial", self.PRO, 5, 5, cost=0.01)
+        self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
+        self.done("trivial", self.FLASH, "discarded", 0.01)
+        self.record("trivial", self.HAIKU, 2, 2, cost=0.01)
+        out = self.ok("route", "learn")
+        self.assertIn(f"→ {self.PRO}", out)
+        self.assertNotIn(self.HAIKU, out)
+
+    def test_learn_only_recommends_for_a_role_the_user_set(self):
+        self.ok("route", "trivial", self.FLASH, "--day-usd", "5")
+        self.record("trivial", self.FLASH, 1, 4, cost=0.01)
+        self.record("trivial", self.PRO, 4, 4, cost=0.01)
+        out = self.ok("route", "learn")
+        self.assertEqual(out, f"trivial: set by you {time.strftime('%m-%d')}; its record argues for {self.PRO} (accepted "
+                              "4/4 vs 1/4 on trivial, 30 days): recommend it, never change it\n")
+        self.assertNotIn("--learned", out)
+
+    def test_learn_proposes_no_api_model_to_a_gpu_only_user(self):
+        # Agents on the GPU: an API model's better record is neither run nor recommended (no nag)
+        gpu = "ollama/mimo-v2.6:9b-q8_0"
+        self.hand({"use": "gpu", "day_usd": 5, "roles": {"trivial": {"via": "gpu", "gpu": gpu, "api": self.FLASH}}})
+        self.record("trivial", gpu, 0, 4)
+        self.record("trivial", self.FLASH, 4, 4, cost=0.01)
+        self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
+
+    def test_learn_leaves_a_gpu_role_on_the_routers_pick_to_the_router(self):
+        self.hand({"roles": {}})
+        self.record("trivial", "ollama/mimo-v2.6:9b-q8_0", 0, 4)
+        self.record("trivial", "ollama/qwen3.8-27b", 4, 4)
+        self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
+        # pinned, it's the role's own model: learned like any
+        self.hand({"roles": {"trivial": {"via": "gpu", "gpu": "ollama/mimo-v2.6:9b-q8_0"}}})
+        self.assertIn("wb route trivial --gpu ollama/qwen3.8-27b --learned", self.ok("route", "learn"))
+
+    def test_learn_counts_a_generator_roles_kept_takes_per_engine(self):
+        self.hand({"roles": {"sprites": {"custom": True, "label": "Sprites", "about": "2D sprites",
+                                         "generator": "image:a"}}})
+        self.record("sprites", "image:a", 1, 4, generator=True)
+        self.record("sprites", "image:b", 4, 4, generator=True)
+        self.record("sprites", self.PRO, 4, 4, cost=0.01)           # a chat model never replaces an engine
+        (p,) = roster.learn(routes.read(), store.results(generators=True), lines=from_page())
+        self.assertEqual((p["kind"], p["to"]), ("learn", "image:b"))
+        self.assertTrue(p["command"].startswith("wb route sprites --generator image:b --learned 'accepted 4/4 vs 1/4"))
+        self.assertEqual(roster.learn(routes.read(), store.results(), lines=from_page()), [])  # the default leaves them out
+
+    def test_an_accept_that_tips_a_roles_record_notes_wb_route_learn(self):
+        self.on_flash()
+        self.record("trivial", self.FLASH, 1, 4, cost=0.01)
+        self.record("trivial", self.PRO, 2, 2, cost=0.01)
+        self.assertEqual(cli._learn_note(self.done("trivial", self.HAIKU, "accepted", 0.01)), "")
+        row = self.done("trivial", self.PRO, "accepted", 0.01)
+        self.assertEqual(cli._learn_note(row), f"note: the trivial role's record now argues for {self.PRO}: wb route learn")
+        self.assertEqual(cli._learn_note(self.done("trivial", self.PRO, "accepted", 0.01)), "")  # said once
+
+    def test_scout_lists_the_learned_proposals(self):
+        self.on_flash()
+        self.assertEqual(cli.scout_learn_lines(), [])
+        self.record("trivial", self.FLASH, 1, 4, cost=0.01)
+        self.record("trivial", self.PRO, 4, 4, cost=0.01)
+        lines = cli.scout_learn_lines()
+        self.assertEqual(lines[1], "Roles learned (wb route learn): run each command, say each in one line with its undo; "
+                                   "recommend the rest")
+        self.assertTrue(lines[2].startswith(f"  trivial: {self.FLASH} → {self.PRO}"), lines)
+        out = self.ok("scout")                                      # where the weekly check reads them
+        self.assertIn("\n".join(lines[1:]), out)
+
+    # --- generator rows ---
+
+    def test_a_generator_tasks_pick_is_a_row_the_router_never_reads(self):
+        task = store.Task("t-gen")
+        task.dir.mkdir(parents=True)
+        store.write_json(task.dir / "task.json", {"name": "t-gen", "via": "generator", "generator": "image:a",
+                                                  "role": "sprites", "n": 4, "created_at": time.time()})
+        row = results.record(task, "accepted", commit="abc")
+        self.assertEqual({k: row[k] for k in ("outcome", "role", "model", "generator", "n", "commit")},
+                         {"outcome": "accepted", "role": "sprites", "model": "image:a", "generator": True, "n": 4,
+                          "commit": "abc"})
+        self.assertEqual([r["task"] for r in store.results(trials=True, reports=True, generators=True)], ["t-gen"])
+        self.assertEqual(store.results(trials=True, reports=True), [])   # the router, slices, tuning, stats, spend
+
+    # --- the busy GPU ---
+
+    def test_busy_from_a_driver_needs_the_users_words(self):
+        self.on_flash()
+        os.environ["CLAUDECODE"] = "1"
+        for argv in (("busy", "api"), ("--dry-run", "--json", "busy", "api"), ("busy", "wait")):
+            with self.subTest(argv=argv):
+                self.refused(2, "the busy-GPU fallback changes only on the user's words", "route", *argv)
+        self.refused(3, cli.NOT_LEARNED, "route", "busy", "api", "--learned", "the GPU was busy 5 times")
+        self.assertEqual(routes.read()["busy"], "wait")
+        # --said is a role's or the busy GPU's line: never a cap, the Agents switch or the driver
+        for argv in (("cap", "9"), ("all", "api"), ("driver", "session"), ("learn",)):
+            with self.subTest(said=argv):
+                self.refused(2, "--said writes the user's own line", "route", *argv, "--said", "spend more")
+        self.assertEqual(routes.read()["day_usd"], 5)
+
+    def test_busy_from_the_users_words_writes_their_line(self):
+        self.on_flash()
+        os.environ["CLAUDECODE"] = "1"
+        out = self.ok("route", "busy", "api", "--said", "don't make me wait for the GPU")
+        self.assertIn("Added to How you work: GPU busy: api", out)
+        self.assertEqual(routes.read()["busy"], "api")
+        self.assertIn(f'- GPU busy: api ({time.strftime("%Y-%m-%d")}: "don\'t make me wait for the GPU")', self.page())
+        self.ok("route", "busy", "wait", "--said", "keep it local")
+        from workbench import studio
+        self.assertEqual(studio.role_lines()["busy"], "wait")
+        self.assertEqual(self.page().count("GPU busy"), 1)
+
+    def test_a_settings_change_of_busy_drops_the_opposite_line(self):
+        from workbench import studio
+        self.on_flash()
+        studio.set_role_line("busy", "", "api", said="don't make me wait")
+        os.environ["WB_ACTOR"] = "web"
+        out = self.ok("route", "busy", "wait")
+        self.assertIn("Removed from How you work: GPU busy: api (the newer choice decides)", out)
+        self.assertIsNone(studio.role_lines()["busy"])
+
+    # --- formats and plumbing ---
+
+    def test_the_roles_section_of_how_you_work_parses_and_keeps_the_rest_as_written(self):
+        from workbench import studio
+        text = ("# How I work\r\nShort answers.\r\n\r\n## Roles\r\n- role sprites: generator image:pix (2026-12-04: "
+                '"use pix for sprites")\r\nkeep 3D on the GPU\r\n- no role: photo-edit\r\n- GPU busy: API.\r\n'
+                "\r\n## Asking\r\n- never ask: spend\r\n")
+        got = studio.role_lines(text)
+        self.assertEqual((got["roles"], got["no_role"], got["busy"]),
+                         ({"sprites": "generator image:pix"}, {"photo-edit"}, "api"))
+        again = studio.with_role_line(text, "role", "photo-edit", "GPU (the router picks)", "2026-12-05: undone")
+        self.assertIn("keep 3D on the GPU\r\n- GPU busy: API.\r\n- role photo-edit: GPU (the router picks) "
+                      "(2026-12-05: undone)\r\n\r\n## Asking", again)
+        self.assertNotIn("no role: photo-edit", again)
+        self.assertEqual(studio.overrides(again), studio.overrides(text))   # the Asking section as it was
+        gone = studio.with_role_line(studio.with_role_line(studio.with_role_line(
+            "Short.\n", "busy", "", "api"), "busy", "", None), "busy", "", None)
+        self.assertEqual(gone, "Short.\n")
+        # a driver's whole-page write keeps the Roles lines (only wb route writes them)
+        studio._put_page(text)
+        f = Path(self.tmp.name) / "page.md"
+        f.write_text(text.replace("- no role: photo-edit\r\n", ""))
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(2, "the Roles section's through wb route", "studio", "page", "--set-file", str(f),
+                     "--base", studio.page()[1])
+
+    def test_routes_json_keeps_a_learned_record_and_refuses_a_broken_one(self):
+        rec = {"ts": 1.0, "why": "3 jobs", "was": {"via": "api", "api": self.FLASH}, "added": False}
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "gpu", "learned": rec}}})
+        got = routes.read()["roles"]["trivial"]["learned"]
+        self.assertEqual((got["why"], got["was"]["api"], got["was"]["via"]), ("3 jobs", self.FLASH, "api"))
+        for bad in ({**rec, "why": 3}, {**rec, "why": "x" * (routes.ABOUT_MAX + 1)}, {**rec, "added": True},
+                    {**rec, "was": {**rec["was"], "learned": rec}}, {**rec, "was": {"via": "api"}}, {**rec, "more": 1},
+                    "x"):
+            with self.subTest(bad=bad):
+                self.hand({"roles": {"trivial": {"via": "gpu", "learned": bad}}})
+                with self.assertRaisesRegex(routes.RoutesError, "learned"):
+                    routes.read()
+
+    def test_seen_learn_and_undo_are_not_role_names(self):
+        for name in ("seen", "learn", "undo"):
+            with self.subTest(name=name):
+                self.assertIn("is taken", routes.custom_why(name, "x"))
+        self.assertTrue(self.ok("route").startswith("significant"))      # wb route alone still shows them
+
+    def test_the_dry_run_of_seen_and_learn_changes_nothing(self):
+        for argv in (("seen", "sprite-edit", "--what", "x"), ("learn",)):
+            with self.subTest(argv=argv):
+                self.assertEqual(json.loads(self.ok("route", "--dry-run", "--json", *argv)), {"change": "", "gate": False})
+        self.assertFalse(roster.seen_path().exists())
+
+
+def from_page() -> dict:
+    """How you work's Roles section, as roster reads it (none in a test that wrote no page)."""
+    from workbench import studio
+    return studio.role_lines()
 
 if __name__ == "__main__":
     unittest.main()

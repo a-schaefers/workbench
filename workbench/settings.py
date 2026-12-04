@@ -372,6 +372,8 @@ def label_of(key: str) -> str:
         return DESCRIBE_LABELS[head].format(routes.label(rest))
     if head == "remove" and rest in routes.all_roles():
         return f"Remove {routes.label(rest)}"
+    if head == "undo":  # a learned change's undo (#1733): its role may be gone once undone
+        return f"Undo {routes.label(rest) if rest in routes.all_roles() else rest}'s learned change"
     if head == "follow" and rest in routes.WORKFLOW_LABELS:  # #1652
         return f"{routes.WORKFLOW_LABELS[rest]}'s model"
     if head == "size":
@@ -838,6 +840,25 @@ def _follow_rows(r: dict | None) -> list[dict]:
     return out
 
 
+def _learned_row(name: str, label: str, row: dict) -> dict | None:
+    """A role the orchestrator changed on its own (#1733): routes.json's `learned` record said on its
+    card, not under More, with its Undo (`wb route undo`), which puts back the row before (or removes
+    a role it added) and writes the user's line in How you work, so it is never learned again. None
+    for a role with no record: one the user set looks as it always did."""
+    rec = row.get("learned")
+    if not isinstance(rec, dict) or not isinstance(rec.get("ts"), (int, float)):
+        return None
+    day = time.strftime("%m-%d", time.localtime(rec["ts"]))
+    what = "added this role" if rec.get("added") else "changed this role's model"
+    back = "Removes the role" if rec.get("added") else "Puts back the model it had before"
+    return {"key": f"undo-{name}", "group": name, "label": label_of(f"undo-{name}"), "kind": "action",
+            "text": f"Learned {day}: the orchestrator {what}, on this evidence: {rec.get('why') or '?'}.",
+            "brief": f"learned {day}",
+            "choices": [{"value": "undo", "label": "Undo",
+                         "says": f"{back}, and How you work keeps your choice so it isn't learned again "
+                                 f"(wb route undo {name})."}]}
+
+
 def _remove_row(name: str, label: str) -> dict:
     """A role of the user's own's Remove, under its card's More (#1625): `wb route remove`."""
     return {"key": f"remove-{name}", "group": name, "label": f"Remove {label}", "kind": "action", "more": True,
@@ -970,6 +991,8 @@ def _build() -> dict:
                 out.append(c)
                 continue
             out.append(c)
+            if learned := _learned_row(name, label, row):  # #1733: on its card, never only in the terminal
+                out.append(learned)
             if gen := routes.generator_of(name, {"roles": {name: row}}):  # #1652: the engine, not the side
                 c["says"] = f"{label} makes {routes.MAKES[gen[0]]} with {gen[1]} (wb {gen[0]} --role {name})."
             out.extend(_describe_rows(name, label, row))
@@ -1512,6 +1535,8 @@ def _argv(row: dict, value) -> list[str]:
         return [kind, "diff" if value == "diff" else "reset", name]
     if head == "remove":
         return ["route", "remove", rest]
+    if head == "undo":  # #1733: a learned change undone from its card
+        return ["route", "undo", rest]
     if head == "skills":
         return ["route", rest, "--skills", value]
     if head == "gen":
@@ -1793,7 +1818,12 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
             return (f"{STUDIO_ASK}{pos[0]}", pos[1]) if len(pos) == 2 and not any(x.startswith("-") for x in pos) else None
         return None
     if a[:2] == ["route", "add"] and len(a) > 2 and "--dry-run" not in a and "--json" not in a:
-        return "add-role", a[2]  # Add a role's form (#1625): its flags are its fields
+        return "add-role", a[2]
+    # a learned change undone (#1733): the card's Undo, the terminal's, or a driver's on the user's
+    # words (--said, which the row's value never holds)
+    if a[:2] == ["route", "undo"] and len(a) in (3, 5) and not a[2].startswith("-") \
+            and (len(a) == 3 or a[3] == "--said"):
+        return f"undo-{a[2]}", "undo"  # Add a role's form (#1625): its flags are its fields
     # a role's Used for, Skills and upload (#1652): `wb route <role> --used-for|--skills|--skill-from X`
     if len(a) == 4 and a[0] == "route" and a[1] in routes.all_roles() and a[2] in DESCRIBE_FLAGS:
         head = DESCRIBE_FLAGS[a[2]]
@@ -1879,6 +1909,8 @@ def current(key: str):
             return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
         if head == "remove":
             return "kept" if rest in routes.all_roles() else "removed"
+        if head == "undo":  # #1733: a role's learned record, until its undo (or any change of the user's)
+            return "learned" if isinstance((routes.read()["roles"].get(rest) or {}).get("learned"), dict) else "undone"
         if head == "follow" and rest in routes.WORKFLOW:  # #1652: a row of its own, or none
             return routes.OWN if rest in routes.all_roles() else routes.FOLLOW
         if head in DESCRIBE_LABELS and rest in routes.all_roles():  # #1652

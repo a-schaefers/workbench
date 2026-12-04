@@ -125,6 +125,13 @@ models and any price change on the providers' own pages, and whether thinking wo
 words (`wb route`) or in the web app's Settings. Name a free model only when the
 user asks, with what it does with the code (some keep or train on it).
 
+**What each role's record argues for.** `wb scout`'s *Roles learned* lines (`wb route learn`) are
+each role's own accepts, kept takes and cost a task over 30 days, GPU and API: run each command it
+prints (its `--learned` evidence, its undo `wb route undo <role>`), say each in one line, and
+recommend the lines marked `recommend` without running them (SKILL.md, *Roles grow with use*).
+That is the only role change the check makes on its own; the rest of the above stays a
+recommendation.
+
 **The audio and image engines** are in the check too, when `wb scout` lists any (speech, sound
 effects, music, the listener; images). For each, check its model's licence today against the
 licence text, not its tag or the `notes` written at setup: audio licences change (one model went
