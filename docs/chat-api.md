@@ -118,7 +118,9 @@ runs the new scripts.
       `403 {"error": "agent tokens can't answer for the user: …", "code": "agent_forbidden"}`,
       checked apart from the allow-list. Today that is `POST /api/settings`, and any route whose
       first segment after `/api/` (or `/api/v1/`) is `answer`, `ask`, `form`, `consent`,
-      `permission`, `question` or `approval` (singular or plural) or `replies`, when one is added.
+      `permission`, `question` or `approval` (singular or plural) or `replies`: `POST /api/ask`
+      (workbench 2.6.3), and any one added later. A delegate's token (`wbu-`) is refused there too,
+      and its state carries no `asks`: an answer to a prompt is the user's own yes.
     - It works only from this machine: a loopback peer with no proxy's forwarding header. A
       request with an agent token that comes through a tunnel or proxy (it carries
       `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `Via`,
@@ -429,7 +431,7 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   none while the chat is switched off (`wb chat off`) is `off`, and `next` says `wb chat on`.
   `line` and `next` are the sentences to show, in the story's words (workbench/story.py); `grant`,
   only for a permission, is the driver's way to run with permissions granted (`command` to copy).
-  Nothing answers a prompt here: only the terminal does.
+  The line answers nothing; OpenCode's prompts are answered on their cards (`asks`, below).
 - `settings`: the newest Settings change, `{ts, key, label, to, by}` (`by`: `web`, `claude`,
   `opencode`, `terminal`, `agent`), or null: a page with Settings open reads them again when it moves.
 - `theme`: the web app's theme for every device, `opencode-dark` (the default), `claude-light` or
@@ -447,6 +449,15 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   a headless conversation wb runs (below), the command that opens it in a terminal, and what its
   turns cost (spend, outside the day cap). A user's or agent's message belongs to the
   conversation its receipt names (`received.thread`).
+- `asks?` (workbench 2.6.3): OpenCode's permission asks and question forms the web may answer, only
+  while Settings' Web app row, *Answer OpenCode's prompts here* (`wb chat answers on`), has it on
+  (absent while off): `[{id, ask: "permission"|"question", tool, text, questions?, thread?, title,
+  where, state: "open"|"answering"|"settled", answer?, how?, reply?, ts}]`, each open one and each
+  settled in the last 5 minutes, oldest first. `questions`: `[{header, question, multiple, custom,
+  options: [{label, description?}]}]`; `how`, once settled: `web` (answered here), `terminal`,
+  `cancelled` (dismissed, or its turn ended), `refused` (OpenCode didn't take the answer from here)
+  or `gone` (OpenCode stopped or restarted); `reply` what OpenCode took (`once`, `reject`, `answer`).
+  Answer one with `POST /api/ask`. Never in an agent's or a delegate's state.
 - `now`: the server's time (seconds).
 
 ### `GET /api/stream`
@@ -639,6 +650,17 @@ records only that a page is in use, never away (#1374).
 `{thread, muted}`; `404` for a conversation the computer doesn't know. A muted conversation's
 news is pushed to no device while the state lists conversations (with one, every push goes as
 before).
+
+### `POST /api/ask` (user only)
+`{id, reply: "once"|"reject"}` for a permission card, `{id, answers: [[label or typed text], …]}`
+(one list a question, in order; at most one where the question takes one) or `{id, reply:
+"reject"}` (dismiss) for a question card (workbench 2.6.3) → `{id, state: "answering"}`; the
+OpenCode plugin hands it to OpenCode, and the card's `how` says how it ended. The first answer
+wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone, and `409` while
+the Web app row has answering off; `400` for `reply: "always"` (it saves a rule for the project:
+only the terminal offers it) or another shape; `404` for no such card. A Reject also rejects that
+session's other waiting asks (OpenCode's own). An agent's or a delegate's token: `403
+agent_forbidden`.
 
 ### `POST /api/seen` (user only)
 `{ids: [up to 200 ids], endpoint?: this device's push URL}`: what a page showed, so no push is

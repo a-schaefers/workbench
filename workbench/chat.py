@@ -222,6 +222,13 @@ def owner_only(method: str, path: str) -> bool:
     return any(m == method and _covers(p, path) for m, p in OWNER_ONLY)
 
 
+def delegate_may(method: str, path: str) -> bool:
+    """Whether a delegate's token (#1724) may call ``method`` ``path``: not the tokens (OWNER_ONLY),
+    nor a prompt's answer (ANSWER_WORDS, #1708: a yes to a prompt is the user's own, and a delegate
+    may be another model's hand)."""
+    return not owner_only(method, path) and not ANSWER_WORDS.search(path)
+
+
 def _covers(rule: str, path: str) -> bool:
     return path == rule or rule.endswith("/") and path.startswith(rule)
 
@@ -1273,6 +1280,7 @@ def snapshot() -> dict:
             "tasks": tasks, "runs": open_runs(), "commands": flow_commands(), "dictate": dictate_ready(),
             "settings": settings_rev(), "theme": theme(),  # #1719: an open page follows a change
             **({"threads": thread_list(roster, lst, rows, tasks)} if shown else {}),
+            **({"asks": asks} if (asks := asks_view()) is not None else {}),  # #1708: only while on
             "now": store.now()}
 
 
@@ -1832,7 +1840,7 @@ ASK_TEXT = 2000
 # PAGE_RECENT, or push on.
 PAGE_RECENT = 86400
 # The waiting line (#1350, from #1340's decision): no dialog is answered on the phone, only said
-# to wait, on either driver. A permission names the way out: the driver run with permissions
+# to wait, on either driver (OpenCode's on their cards while Settings' Web app row is on: #1708, below). A permission names the way out: the driver run with permissions
 # granted (its own mode and rules), so most work goes on from the chat (the owner, #1350). The
 # words are the story's (`note.waiting`, `note.grant`, #1355), the driver's name filled in: a
 # notice row from OpenCode's session says `driver: {tool: "opencode"}` (#1319, store.caller_kind).
@@ -1891,6 +1899,202 @@ def notice_done(msg_id: str, thread: str | None = None) -> bool:
     store.append_jsonl(chat_dir() / "receipts.jsonl",
                        {"id": msg_id, "ts": store.now(), "by": "terminal", "how": "answered", **stamp(thread)})
     return True
+
+
+# ---- OpenCode's prompts answered from the web (#1708, 2026-12-03; the threads plan's Authority) ----
+# On OpenCode 2.4 any client of its service may answer a permission ask or a form: the first answer
+# wins and every TUI sees it settle (`permission.replied`; probe E5, #1701). So with Settings' Web app
+# row on (chat.json `answers`, off by default: `wb chat answers on`), the OpenCode plugin posts each
+# permission ask and question form of a conversation it registered as a card here (`wb chat ask`),
+# the page answers it (POST /api/ask: Allow once or Reject, a question's options), and the plugin
+# hands that answer to OpenCode through its own reply path (`ctx.permission.reply`, a form's through
+# `opencode api`), then settles the card with how it ended. wb never answers OpenCode itself and
+# never holds its service password. `always` is withheld: it saves a rule for the project, which
+# is the terminal's to make. An agent's token, and a delegate's (#1724: the user's words, maybe
+# another model's hand), never sees or answers a card: an answer is the user's yes alone.
+# chat/asks.jsonl, appended through store.append_jsonl: `open` (the plugin's card), `answer` (the
+# web's, first one wins under the file's lock), `settled` (how it ended: web, terminal, cancelled,
+# refused, gone).
+ASKS = "asks.jsonl"
+ASK_KINDS = ("permission", "question")
+ASK_REPLIES = ("once", "reject")  # never "always": it saves a project rule, the terminal's to make
+ASK_HOW = ("web", "terminal", "cancelled", "refused", "gone")
+ASK_SHOWN_FOR = 300       # a settled card stays on the page this long, saying how it ended (s)
+ASK_OPEN_MAX = 86400      # an open card older than this is gone: its ask can't be waiting still
+ASK_QUESTIONS_MAX = 8     # a question form's questions, and each one's options, as the page draws them
+ASK_OPTIONS_MAX = 16
+ASK_LABEL_MAX = 300
+ASK_ANSWER_MAX = 2000     # one answer's text (a typed-in one too)
+ALWAYS_WITHHELD = ("Always isn't offered from the web: it saves a rule for the project. "
+                   "Allow once here, or answer it in the terminal")
+
+
+def answers_on() -> bool:
+    """Whether the web answers OpenCode's prompts (chat.json `answers`, off by default, #1708)."""
+    conf = store.read_json(config_path(), {})
+    return isinstance(conf, dict) and conf.get("answers") is True
+
+
+def set_answers(on: bool) -> None:
+    """chat.json `answers` (#1708), the file's other keys as they were (ConfigError as set_theme's)."""
+    _set_conf("answers", bool(on), "web answers")
+
+
+def asks_path() -> Path:
+    return chat_dir() / ASKS
+
+
+def _ask_questions(raw) -> list[dict]:
+    """A question form's questions as a card carries them: `[{header, question, multiple, custom,
+    options: [{label, description?}]}]`, clipped (ASK_QUESTIONS_MAX, ASK_OPTIONS_MAX, ASK_LABEL_MAX).
+    ValueError for none, or one that isn't an object."""
+    if not isinstance(raw, list) or not raw or not all(isinstance(q, dict) for q in raw):
+        raise ValueError("questions: a list of {header, question, multiple, options}")
+    out = []
+    for q in raw[:ASK_QUESTIONS_MAX]:
+        opts = [o for o in q.get("options") or [] if isinstance(o, dict) and isinstance(o.get("label"), str)]
+        out.append({"header": str(q.get("header") or "")[:ASK_LABEL_MAX],
+                    "question": str(q.get("question") or "")[:ASK_TEXT],
+                    "multiple": q.get("multiple") is True, "custom": q.get("custom") is not False,
+                    "options": [{"label": o["label"][:ASK_LABEL_MAX],
+                                 **({"description": str(o["description"])[:ASK_LABEL_MAX]}
+                                    if o.get("description") else {})} for o in opts[:ASK_OPTIONS_MAX]]})
+    return out
+
+
+def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=None,
+             thread: str | None = None) -> dict | None:
+    """The OpenCode plugin's card for a prompt waiting in ``session``'s terminal (`wb chat ask`):
+    the `open` row as written, or None with the web's answers off (nothing written). ``pid``: its
+    server, whose end makes the card gone (a restarted service drops its asks with no event, E6)."""
+    if kind not in ASK_KINDS:
+        raise ValueError(f"kind: one of {', '.join(ASK_KINDS)}")
+    if not answers_on():
+        return None
+    qs = _ask_questions(questions) if kind == "question" else None
+    row = {"kind": "open", "id": f"{int(time.time() * 1000)}-{secrets.token_hex(3)}", "ask": kind,
+           "tool": tool[:200], "text": text[:ASK_TEXT], **({"questions": qs} if qs else {}),
+           "session": session, "pid": pid, "start": _started(pid), "machine": store.machine(),
+           **stamp(thread), "ts": store.now()}
+    return store.append_jsonl(asks_path(), row)
+
+
+def _asks(rows: list[dict]) -> dict[str, dict]:
+    """The cards as their rows fold, by id: the `open` row, with `answer` (the web's, the first)
+    and `settled` ({how, reply?, ts}) once there."""
+    cards: dict[str, dict] = {}
+    for r in rows:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        if r.get("kind") == "open":
+            cards.setdefault(r["id"], dict(r))
+        elif (c := cards.get(r["id"])) is not None and r.get("kind") == "answer":
+            c.setdefault("answer", {k: r[k] for k in ("reply", "answers", "ts") if k in r})
+        elif c is not None and r.get("kind") == "settled":
+            c.setdefault("settled", {k: r[k] for k in ("how", "reply", "ts") if k in r})
+    return cards
+
+
+ASK_TAIL = 1 << 20  # the cards are read from the file's last MiB: a day's asks, many times over
+
+
+def _ask_gone(c: dict, now: float) -> bool:
+    """An open card whose ask can't be waiting any more: its server ended (on this machine, by pid
+    and start), or it is older than ASK_OPEN_MAX."""
+    if now - float(c.get("ts") or 0) > ASK_OPEN_MAX:
+        return True
+    return c.get("machine") == store.machine() and not _alive(c.get("pid"), c.get("start"))
+
+
+def ask_settle(ask_id: str, how: str, reply: str | None = None) -> bool:
+    """The card's ask ended (`wb chat ask --done`): ``how`` one of ASK_HOW, ``reply`` what OpenCode
+    took (once, reject, answer). The first settling stands; False for no such card."""
+    if how not in ASK_HOW:
+        raise ValueError(f"how: one of {', '.join(ASK_HOW)}")
+    path = asks_path()
+    with store.locked(store._lock_of(path)):
+        c = _asks(store.read_jsonl_tail(path, ASK_TAIL)).get(ask_id)
+        if c is None:
+            return False
+        if "settled" not in c:
+            store.append_locked(path, {"kind": "settled", "id": ask_id, "how": how,
+                                       **({"reply": reply} if reply else {}), "ts": store.now()})
+    return True
+
+
+def ask_answer(body: dict) -> tuple[int, dict]:
+    """POST /api/ask (#1708): the web's answer to a card, `{id, reply: once|reject}` for a
+    permission, `{id, answers: [[label or typed text], …]}` (one list a question) or `{id, reply:
+    reject}` for a question form. The first answer wins, the terminal's included: a card answered
+    or settled is 409, saying how. (status, body)."""
+    if not answers_on():
+        return 409, {"error": "answering OpenCode's prompts from the web is off: Settings, Web app"}
+    ask_id, reply, answers = body.get("id"), body.get("reply"), body.get("answers")
+    if reply == "always":
+        return 400, {"error": ALWAYS_WITHHELD}
+    if not isinstance(ask_id, str) or set(body) - {"id", "reply", "answers"} \
+            or (reply is None) == (answers is None) or (reply is not None and reply not in ASK_REPLIES):
+        return 400, {"error": "ask is {id, reply: once|reject} or, for a question, {id, answers: [[…], …]}"}
+    path = asks_path()
+    with store.locked(store._lock_of(path)):
+        c = _asks(store.read_jsonl_tail(path, ASK_TAIL)).get(ask_id)
+        if c is None:
+            return 404, {"error": f"no ask {ask_id[:64]}"}
+        if "settled" in c or _ask_gone(c, store.now()):
+            how = (c.get("settled") or {}).get("how") or "gone"
+            return 409, {"error": f"that ask has ended ({how})", "how": how}
+        if "answer" in c:
+            return 409, {"error": "that ask was answered already", "how": "web"}
+        if answers is not None:
+            qs = c.get("questions") or []
+            if c.get("ask") != "question" or not isinstance(answers, list) or len(answers) != len(qs) or not all(
+                    isinstance(a, list) and all(isinstance(x, str) and 0 < len(x) <= ASK_ANSWER_MAX for x in a)
+                    and len(a) <= (ASK_OPTIONS_MAX + 1 if q.get("multiple") else 1) for a, q in zip(answers, qs)):
+                return 400, {"error": "answers: one list of labels a question, one label where it takes one"}
+        elif c.get("ask") == "question" and reply == "once":
+            return 400, {"error": "a question is answered with answers, or reject to dismiss it"}
+        row = {"kind": "answer", "id": ask_id, "reply": reply or "answer",
+               **({"answers": answers} if answers is not None else {}), "by": "web", "ts": store.now()}
+        store.append_locked(path, row)
+    return 200, {"id": ask_id, "state": "answering"}
+
+
+def asks_view() -> list[dict] | None:
+    """The state's `asks` (#1708): None while the web's answers are off (no key: the GPU-only
+    guarantee), else each card still open and each settled within ASK_SHOWN_FOR, oldest first:
+    `{id, ask, tool, text, questions?, thread?, title, where, state: open|answering|settled,
+    answer?, how?, reply?, ts}`. A card whose ask can't be waiting any more is settled `gone` here,
+    once, so it says so a while and then leaves."""
+    if not answers_on():
+        return None
+    path, now = asks_path(), store.now()
+    cards = _asks(store.read_jsonl_tail(path, ASK_TAIL))
+    gone = [i for i, c in cards.items() if "settled" not in c and _ask_gone(c, now)]
+    for i in gone:
+        ask_settle(i, "gone")
+    if gone:
+        cards = _asks(store.read_jsonl_tail(path, ASK_TAIL))
+    roster = {t["thread"]: t for t in threads(live=False)} if cards else {}
+    out = []
+    for c in sorted(cards.values(), key=lambda c: float(c.get("ts") or 0)):
+        done = c.get("settled")
+        if done and now - float(done.get("ts") or 0) > ASK_SHOWN_FOR:
+            continue
+        t = roster.get(c.get("thread") or "")
+        out.append({k: c[k] for k in ("id", "ask", "tool", "text", "questions", "thread", "ts") if k in c}
+                   | {"title": thread_title(t) if t else "OpenCode",
+                      "where": Path((t or {}).get("repo") or (t or {}).get("cwd") or "").name,
+                      "state": "settled" if done else "answering" if "answer" in c else "open"}
+                   | ({"answer": c["answer"]} if "answer" in c else {})
+                   | ({"how": done.get("how"), **({"reply": done["reply"]} if done.get("reply") else {})}
+                      if done else {}))
+    return out
+
+
+def asks_open() -> list[dict]:
+    """Every card not settled, as its rows fold (`wb chat ask list`): the plugin reads asks.jsonl
+    itself, so this is a person's or a test's look."""
+    return [c for c in _asks(store.read_jsonl_tail(asks_path(), ASK_TAIL)).values() if "settled" not in c]
 
 
 # The web chat's switch: on by default (the owner, 2026-11-24: "just turn on by default", #1281),
@@ -3262,15 +3466,21 @@ def set_theme(name: str) -> None:
     (#1719 review, 2026-12-03): the first time wb writes this file the user edits."""
     if name not in THEMES:
         raise ValueError(f"{name}: one of {', '.join(THEMES)}")
+    _set_conf("theme", name, "the theme")
+
+
+def _set_conf(key: str, value, what: str) -> None:
+    """chat.json's ``key`` set to ``value``, its other keys as they were: ConfigError for a file
+    that doesn't parse or isn't an object (``what`` names the change in the error)."""
     path = config_path()
     try:
         conf = json.loads(path.read_text()) if path.exists() else {}
     except (ValueError, OSError) as err:
-        raise ConfigError(f"{path} can't be read ({err}): fix it, then set the theme") from None
+        raise ConfigError(f"{path} can't be read ({err}): fix it, then set {what}") from None
     if not isinstance(conf, dict):
-        raise ConfigError(f"{path} isn't a JSON object: fix it, then set the theme")
+        raise ConfigError(f"{path} isn't a JSON object: fix it, then set {what}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    store.write_json(path, {**conf, "theme": name})
+    store.write_json(path, {**conf, key: value})
 
 
 _HTML_THEME = re.compile(rb'(<html\b[^>]*?\sdata-theme=")[^"]*(")')
@@ -3700,6 +3910,7 @@ ROUTE_SAYS = {
     "POST /api/settings": "change one setting, as a click in Settings",
     "POST /api/transcribe/": "a voice clip's words",
     "POST /api/thread": "mute or unmute a conversation (#1703)",
+    "POST /api/ask": "answer an OpenCode prompt's card: Allow once, Reject, a question (#1708)",
     "POST /api/tokens": "make a token, or revoke one",
 }
 TOKEN_ACTIVITY_CLIP = 80  # characters of a token's newest message the page shows
@@ -3709,7 +3920,7 @@ def route_table() -> list[dict]:
     """Every route, as the Connect page lists it: {method, path (its /api/v1/ name, an id-taking
     one with {id}), says, agent (an agent token may call it), delegate (a delegate's may)}."""
     return [{"method": m, "path": API_V1 + p[len("/api/"):] + ("{id}" if p.endswith("/") else ""),
-             "says": ROUTE_SAYS.get(f"{m} {p}", ""), "agent": agent_may(m, p), "delegate": not owner_only(m, p)}
+             "says": ROUTE_SAYS.get(f"{m} {p}", ""), "agent": agent_may(m, p), "delegate": delegate_may(m, p)}
             for m, paths in ROUTES.items() for p in paths]
 
 
@@ -3874,7 +4085,7 @@ ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api
                   "/api/top", "/api/connect"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
-                   "/api/thread", "/api/tokens")}
+                   "/api/thread", "/api/tokens", "/api/ask")}
 
 
 def routed(method: str, path: str) -> bool:
@@ -4346,7 +4557,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _snap(self) -> dict:
         """The state for whoever calls: the whole of it for the user, an agent's own view (#1042)."""
-        return agent_snapshot(self.agent) if self.agent else snapshot()
+        if self.agent:
+            return agent_snapshot(self.agent)
+        snap = snapshot()
+        if self.delegate:  # a card is the user's to answer, never a delegate's to see (#1708)
+            snap.pop("asks", None)
+        return snap
 
     def _gate(self, method: str, path: str) -> bool:
         """Every /api/ request and every PUT and POST, before its path's own handler: a web page
@@ -4367,6 +4583,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.agent and user_only(method, path):  # apart from AGENT_MAY: never an agent's (#1707)
             self._json(403, {"error": "agent tokens can't answer for the user: a prompt, a form, a consent "
                                       "or a Settings change is the user's own", "code": "agent_forbidden"})
+            return False
+        if self.delegate and not delegate_may(method, path):  # #1708: a yes to a prompt is the user's own
+            self._json(403, {"error": "only the user answers a prompt, in the web app or the terminal: "
+                                      "a token that speaks as the user can't", "code": "agent_forbidden"})
             return False
         if self.agent and not agent_may(method, path):
             self._json(403, {"error": agent_refusal(path), "code": "agent_forbidden"})
@@ -4802,6 +5022,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "seen is {ids: [up to 200 ids], endpoint?: this device's push URL}"})
             mark_seen(ids, "page", endpoint)
             return self._json(200, {})
+        if self.path == "/api/ask":  # an OpenCode prompt's card answered (#1708): the plugin hands it on
+            return self._json(*ask_answer(body))  # the hub hears asks.jsonl change: every page sees it
         if self.path == "/api/thread":  # a conversation muted or not (#1703): no push for its news
             tid, muted = body.get("thread"), body.get("muted")
             if set(body) != {"thread", "muted"} or not isinstance(muted, bool) or not isinstance(tid, str):

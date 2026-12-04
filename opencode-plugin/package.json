@@ -17,6 +17,7 @@
     "rpc.ts",
     "wb.ts",
     "chat.ts",
+    "answers.ts",
     "driver.ts",
     "skill.ts",
     "agent.ts",

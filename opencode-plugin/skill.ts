@@ -171,8 +171,9 @@ export const HOST_LINES: readonly Rule[] = [
   // the web chat's waiting line: OpenCode has no plan approval or permission mode, and the plugin
   // refuses the question tool while the user is away (story's refusal.question; the owner,
   // 2026-12-02: "opencode is first class")
-  line("Your dialogs (a permission, a question, a plan) are answered only in the terminal",
-    "Your prompts (a permission, a question, an MCP server's form) are answered only in the terminal"),
+  // a permission or a question is a card in the chat too while the user's Settings row has it on (#1708)
+  line("Your dialogs (a permission, a question, a plan) are answered only in the terminal, never in the chat,",
+    "Your prompts (a permission, a question, an MCP server's form) are answered in the terminal (a permission or a question on its card in the chat too, when the user turned that on in Settings; the first answer wins),"),
   line("the user's own permission mode is the one policy. While they're away, a question or a plan is refused: post it in the web chat (`wb chat reply`) and end your turn; a plan is approved only at the terminal.",
     "the user's own permission rules (`opencode --auto`) are the one policy. While they're away, ask nothing with the question tool: post a question or a plan in the web chat (`wb chat reply`) and end your turn."),
   line('(a plan under ~/.claude, another repo)', '(a plan file of yours, another repo)'),

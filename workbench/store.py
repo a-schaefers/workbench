@@ -1219,20 +1219,26 @@ def append_jsonl(path: Path, row: dict, after: float | None = None) -> dict:
     with locked(_lock_of(path)):
         if after is not None:
             row = {**row, "ts": max(row["ts"], round(max(after, newest_ts(path)) + 0.001, 3))}
-        # a lone surrogate (a path's byte that isn't UTF-8) as its JSON escape, which reads back
-        # the same: strict, it raised past every caller's guard and failed the task (#784)
-        line = json.dumps(row, ensure_ascii=False).encode("utf-8", "backslashreplace") + b"\n"
-        with open(path, "ab+") as fh:
-            # A write cut short (a full disk, a crash) leaves a line with no end, and the next row
-            # appended to it was lost with it (the 2026-11-16 audit): end the fragment first, so
-            # only it is skipped. In append mode the write lands at the end wherever we read.
-            fh.seek(0, os.SEEK_END)
-            if fh.tell():
-                fh.seek(-1, os.SEEK_END)
-                if fh.read(1) != b"\n":
-                    line = b"\n" + line
-            fh.write(line)
+        append_locked(path, row)
     return row
+
+
+def append_locked(path: Path, row: dict) -> None:
+    """append_jsonl's write, for a caller already holding ``path``'s lock (`locked(_lock_of(path))`):
+    one that reads the rows and appends only when they allow it (the web's first answer, #1708)."""
+    # a lone surrogate (a path's byte that isn't UTF-8) as its JSON escape, which reads back
+    # the same: strict, it raised past every caller's guard and failed the task (#784)
+    line = json.dumps(row, ensure_ascii=False).encode("utf-8", "backslashreplace") + b"\n"
+    with open(path, "ab+") as fh:
+        # A write cut short (a full disk, a crash) leaves a line with no end, and the next row
+        # appended to it was lost with it (the 2026-11-16 audit): end the fragment first, so
+        # only it is skipped. In append mode the write lands at the end wherever we read.
+        fh.seek(0, os.SEEK_END)
+        if fh.tell():
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                line = b"\n" + line
+        fh.write(line)
 
 
 _results_seen: dict = {}  # path -> (inode, size, mtime_ns), rows: results() parses a file once

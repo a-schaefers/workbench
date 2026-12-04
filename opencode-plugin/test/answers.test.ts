@@ -1,0 +1,251 @@
+import { expect, test } from 'bun:test'
+import { ChatLane } from '../chat.ts'
+import { CARD_AFTER_MS, RELAY_WAIT_MS, WebAnswers, formAnswer, opencodeApi, questionsOf } from '../answers.ts'
+
+// OpenCode's prompts answered from the web (#1708), under OpenCode's own Bun: the chat lane and its
+// WebAnswers against a fake wb, a fake session API, a fake `ctx.permission` and a fake `opencode
+// api`. wb's side of each call (`wb chat ask`, POST /api/ask): tests/test_chat_answers.py.
+
+type Row = Record<string, unknown>
+
+function world() {
+  const calls: string[] = []
+  const replies: Row[] = []
+  const api: string[][] = []
+  const files: Record<string, string> = {}
+  const answers: Record<string, { ok: boolean; out: string }> = {
+    'chat url --json': { ok: true, out: '{"state": "up", "url": "http://localhost:8090/#t"}' },
+    'chat away': { ok: true, out: 'here' },
+    'chat ask --ask': { ok: true, out: '1800000000100-a5c001' },
+  }
+  const sessions: Record<string, { id: string; parentID?: string; agent?: string }> = {
+    ses_root: { id: 'ses_root', agent: 'workbench' }, ses_child: { id: 'ses_child', parentID: 'ses_root' },
+    ses_two: { id: 'ses_two', agent: 'workbench' }, ses_other: { id: 'ses_other', agent: 'build' },
+  }
+  let clock = 1_800_000_000_000
+  const lane = new ChatLane({
+    run: async (args, opts = {}) => {
+      calls.push(`${args.join(' ')}${opts.session ? ` @${opts.session}` : ''}`)
+      const key = Object.keys(answers).find(k => args.join(' ').startsWith(k))
+      return key ? answers[key] as { ok: boolean; out: string } : { ok: true, out: '' }
+    },
+    read: path => files[path.replace('/wb/chat/', '')],
+    size: () => 100,
+    now: () => clock,
+    pid: 4242,
+    home: '/wb',
+  })
+  lane.sessions = {
+    get: async ({ sessionID }) => {
+      const s = sessions[sessionID]
+      if (!s) throw new Error('no such session')
+      return s
+    },
+    prompt: async () => ({}),
+    hook: async () => ({}),
+  }
+  const oc = { ok: true }
+  lane.answers = new WebAnswers(lane, async args => { api.push(args); return { ok: oc.ok, out: '' } })
+  const perm = { ok: true }
+  lane.answers.permission = {
+    reply: async input => { replies.push(input); if (!perm.ok) throw new Error('404 not found') },
+  }
+  for (const sid of ['ses_root', 'ses_two']) lane.shown(sid)
+  return {
+    lane, calls, replies, api, files, answers, oc, perm,
+    tick: (ms: number) => { clock += ms; for (const sid of ['ses_root', 'ses_two']) lane.shown(sid) },
+    // the page's answer, as chat.ask_answer appends it
+    web: (id: string, body: Row) => {
+      files['asks.jsonl'] = (files['asks.jsonl'] ?? '') + JSON.stringify({ kind: 'answer', id, by: 'web', ts: 1, ...body }) + '\n'
+    },
+    asked: (id: string, sessionID = 'ses_child', action = 'shell', resources = ['rm -rf build']) =>
+      lane.event({ id: `ev-${id}`, type: 'permission.asked', data: { id, sessionID, action, resources } }),
+    replied: (requestID: string, reply: string, sessionID = 'ses_child') =>
+      lane.event({ id: `ev-r-${requestID}`, type: 'permission.replied', data: { sessionID, requestID, reply } }),
+  }
+}
+
+async function listening() {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.files['listener.json'] = JSON.stringify({ session: 'ses_root', tool: 'opencode', pid: 4242 })
+  return w
+}
+
+test('a permission ask up two seconds is a card as its conversation, and the web\'s Allow once goes through ctx.permission.reply (#1708)', async () => {
+  const w = await listening()
+  await w.asked('per_1')
+  await w.lane.poll()
+  expect(w.calls.some(c => c.startsWith('chat ask'))).toBe(false)   // up 0 s: an autoaccept's would be gone
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  expect(w.calls.filter(c => c.startsWith('chat ask'))).toEqual(
+    ['chat ask --ask=permission --tool=shell --text=rm -rf build --pid 4242 @ses_root'])
+  w.web('1800000000100-a5c001', { reply: 'once' })
+  await w.lane.poll()
+  // the asking session's own path (E5: under another's it is a 404), never `always`
+  expect(w.replies).toEqual([{ sessionID: 'ses_child', requestID: 'per_1', decision: 'once' }])
+  await w.lane.poll()
+  expect(w.replies.length).toBe(1)                                  // handed on once
+  w.calls.length = 0
+  await w.replied('per_1', 'once')
+  expect(w.calls).toEqual(['chat ask --done 1800000000100-a5c001 --ended web --reply once @ses_root'])
+  expect(w.calls.includes('chat back @ses_root')).toBe(false)       // the web's yes: the user is still away
+})
+
+test('a prompt answered at the terminal first settles its card so, and that answer is the user back (#1708)', async () => {
+  const w = await listening()
+  await w.asked('per_1')
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  w.calls.length = 0
+  await w.replied('per_1', 'once')
+  expect(w.calls).toEqual(['chat ask --done 1800000000100-a5c001 --ended terminal --reply once @ses_root', 'chat back @ses_root'])
+  w.web('1800000000100-a5c001', { reply: 'reject' })                // the web's, too late: nothing to hand on
+  await w.lane.poll()
+  expect(w.replies).toEqual([])
+})
+
+test('a prompt OpenCode answers at once (autoaccept) never makes a card (#1708)', async () => {
+  const w = await listening()
+  await w.asked('per_1')
+  await w.replied('per_1', 'once')
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  expect(w.calls.some(c => c.startsWith('chat ask'))).toBe(false)
+})
+
+test('only a conversation this server registered gets cards: another session\'s ask stays the terminal\'s (#1708)', async () => {
+  const w = await listening()
+  await w.asked('per_9', 'ses_other')                               // never typed in on the Workbench agent here
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  expect(w.calls.some(c => c.startsWith('chat ask'))).toBe(false)
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'and here' } }) // a second thread on this server
+  await w.asked('per_2', 'ses_two', 'edit', ['src/a.py'])
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  expect(w.calls.filter(c => c.startsWith('chat ask --ask'))).toEqual(
+    ['chat ask --ask=permission --tool=edit --text=src/a.py --pid 4242 @ses_two'])
+})
+
+test('the web\'s Reject rejects the session\'s other asks too, and their cards say it was the web (#1708, E5)', async () => {
+  const w = await listening()
+  delete w.answers['chat ask --ask']
+  w.answers['chat ask --ask=permission --tool=shell'] = { ok: true, out: '1800000000100-a5c001' }
+  w.answers['chat ask --ask=permission --tool=edit'] = { ok: true, out: '1800000000100-a5c002' }
+  await w.asked('per_1')
+  await w.asked('per_2', 'ses_child', 'edit', ['src/a.py'])
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  w.web('1800000000100-a5c001', { reply: 'reject' })
+  await w.lane.poll()
+  expect(w.replies).toEqual([{ sessionID: 'ses_child', requestID: 'per_1', decision: 'reject' }])
+  w.calls.length = 0
+  await w.replied('per_1', 'reject')
+  await w.replied('per_2', 'reject')                                 // OpenCode's own, with the first
+  expect(w.calls).toEqual(['chat ask --done 1800000000100-a5c001 --ended web --reply reject @ses_root',
+    'chat ask --done 1800000000100-a5c002 --ended web --reply reject @ses_root'])
+})
+
+test('`always` is never handed on: the web may only Allow once or Reject (#1708)', async () => {
+  const w = await listening()
+  await w.asked('per_1')
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  w.web('1800000000100-a5c001', { reply: 'always' })
+  await w.lane.poll()
+  expect(w.replies).toEqual([])
+})
+
+test('a question form is a card with its questions, answered through opencode api, dismissed by Reject (#1708)', async () => {
+  const w = await listening()
+  const form = {
+    id: 'frm_1', sessionID: 'ses_child', title: 'Questions', metadata: { kind: 'question' }, fields: [
+      { key: 'q0', title: 'Lib', description: 'Which library?', type: 'string', custom: true,
+        options: [{ value: 'A', label: 'A', description: 'the old one' }, { value: 'B', label: 'B' }] },
+      { key: 'q1', title: 'Targets', description: 'Which targets?', type: 'multiselect', custom: true,
+        options: [{ value: 'x', label: 'x' }, { value: 'y', label: 'y' }] },
+    ],
+  }
+  await w.lane.event({ id: 'f', type: 'form.created', data: { form } })
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  const ask = w.calls.find(c => c.startsWith('chat ask --ask=question'))!
+  expect(ask.startsWith('chat ask --ask=question --tool=question --text=Questions --questions=')).toBe(true)
+  expect(JSON.parse(ask.slice(ask.indexOf('--questions=') + 12, ask.indexOf(' --pid')))).toEqual(questionsOf(form).questions)
+  w.web('1800000000100-a5c001', { reply: 'answer', answers: [['B'], ['x', 'my own']] })
+  await w.lane.poll()
+  expect(w.api).toEqual([['POST', '/api/session/ses_child/form/frm_1/reply', '--data',
+    JSON.stringify({ answer: { q0: 'B', q1: ['x', 'my own'] } })]])
+  w.calls.length = 0
+  await w.lane.event({ id: 'fr', type: 'form.replied', data: { id: 'frm_1', sessionID: 'ses_child', answer: {} } })
+  expect(w.calls).toEqual(['chat ask --done 1800000000100-a5c001 --ended web --reply answer @ses_root'])
+
+  form.id = 'frm_2'
+  w.answers['chat ask --ask'] = { ok: true, out: '1800000000100-a5c003' }
+  await w.lane.event({ id: 'f2', type: 'form.created', data: { form } })
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  w.web('1800000000100-a5c003', { reply: 'reject' })
+  await w.lane.poll()
+  expect(w.api.at(-1)).toEqual(['DELETE', '/api/session/ses_child/form/frm_2'])
+  w.calls.length = 0
+  await w.lane.event({ id: 'fc', type: 'form.cancelled', data: { id: 'frm_2', sessionID: 'ses_child' } })
+  expect(w.calls).toEqual(['chat ask --done 1800000000100-a5c003 --ended web --reply reject @ses_root'])
+})
+
+test('with the web\'s answers off wb says off, and nothing more is asked of it (#1708)', async () => {
+  const w = await listening()
+  w.answers['chat ask --ask'] = { ok: true, out: 'off' }
+  await w.asked('per_1')
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  w.calls.length = 0
+  await w.lane.poll()
+  await w.replied('per_1', 'once')
+  expect(w.calls.filter(c => c.startsWith('chat ask'))).toEqual([])
+})
+
+test('an answer OpenCode refuses, with nothing settling the ask, ends the card as refused (#1708)', async () => {
+  const w = await listening()
+  w.perm.ok = false
+  await w.asked('per_1')
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  w.web('1800000000100-a5c001', { reply: 'once' })
+  await w.lane.poll()
+  w.calls.length = 0
+  w.tick(RELAY_WAIT_MS)
+  await w.lane.poll()
+  expect(w.calls.filter(c => c.startsWith('chat ask'))).toEqual(['chat ask --done 1800000000100-a5c001 --ended refused @ses_root'])
+})
+
+test('a prompt whose turn ended is cancelled on its card (#1708)', async () => {
+  const w = await listening()
+  await w.asked('per_1')
+  w.tick(CARD_AFTER_MS)
+  await w.lane.poll()
+  w.calls.length = 0
+  await w.lane.event({ id: 'x', type: 'session.execution.interrupted', data: { sessionID: 'ses_child' } })
+  expect(w.calls.filter(c => c.startsWith('chat ask'))).toEqual(['chat ask --done 1800000000100-a5c001 --ended cancelled @ses_root'])
+})
+
+test('formAnswer maps labels to values and leaves out a question answered with nothing', () => {
+  const { fields } = questionsOf({ fields: [
+    { key: 'q0', type: 'string', options: [{ value: 'v-a', label: 'A' }] },
+    { key: 'q1', type: 'multiselect', options: [] },
+    { key: 'other', type: 'string' },
+  ] })
+  expect(fields.length).toBe(2)
+  expect(formAnswer(fields, [['A'], []])).toEqual({ q0: 'v-a' })
+})
+
+test('opencode api runs the OpenCode binary serving the plugin, else the one on PATH', async () => {
+  // a binary that isn't opencode's (bun in a test) is never asked: `opencode` from PATH then
+  const said: string[] = []
+  const run = opencodeApi({ PATH: '/nonexistent' }, '/usr/local/bin/bun')
+  const got = await run(['GET', '/api/health'])
+  said.push(String(got.ok))
+  expect(said).toEqual(['false'])                                   // no opencode on that PATH: a refusal, never a throw
+})

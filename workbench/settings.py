@@ -157,6 +157,13 @@ DECIDE = [("off", "Off (default)", DECIDE_SAYS),
            "changes nothing. " + DECIDE_SAYS),
           ("suggest", "Suggest", "Shows its ranking: the top image take first, findings it reads as "
            "duplicates or out of scope set aside, named, never dropped unsaid. " + DECIDE_SAYS)]
+
+# OpenCode's prompts answered from the web (#1708, the threads plan's Authority): `wb chat answers
+# on|off`, chat.json `answers`, off by default; drawn while the OpenCode plugin is installed (or it is on)
+ANSWERS = [("off", "Off (default)", "OpenCode's permission asks and questions are answered in the terminal; "
+            "the chat says one waits."),
+           ("on", "On", "Each permission ask and question of an OpenCode conversation is a card in the chat too, "
+            "with Allow once and Reject (Always stays the terminal's); the first answer, here or there, wins.")]
 SPLASH = [("on", "Enabled (default)", "The first /workbench of a session opens with a short animation; any "
            "key skips it."),
           ("off", "Off", "The Tasks page opens at once.")]
@@ -288,6 +295,7 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
           "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme",
+          "web-answers": "Answer OpenCode's prompts here",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date", "decide": "Decision model",
           "decide-via": "Decision model runs on",
@@ -1010,6 +1018,9 @@ def _build() -> dict:
     out += studio_rows()
     out.append(_choice("theme", "web", LABELS["theme"], THEME, chat.theme()))
     out += _decide_rows()
+    answers = "on" if chat.answers_on() else "off"
+    out.append(_choice("web-answers", "web", LABELS["web-answers"], ANSWERS, answers,
+                       **({} if answers == "on" or _opencode_path() else {"hidden": True})))
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
@@ -1337,6 +1348,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["upstream", "mode", value]
     if key == "theme":
         return ["chat", "theme", value]
+    if key == "web-answers":
+        return ["chat", "answers", value]
     if key == "tool-updates":
         return ["studio", "updates", value]
     if key == STUDIO_LEVEL:
@@ -1663,6 +1676,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return "probe", rest[1]
     if cmd == "chat" and len(rest) == 2 and rest[0] == "theme":
         return "theme", rest[1]
+    if cmd == "chat" and len(rest) == 2 and rest[0] == "answers":
+        return "web-answers", rest[1]
     if a == ["optimize", "start"]:
         return "optimize", "start"
     if cmd == "upstream" and len(rest) == 2 and rest[0] == "mode":
@@ -1751,6 +1766,8 @@ def current(key: str):
             return "on" if cli.splash_on() else "off"
         if key == "theme":
             return chat.theme()
+        if key == "web-answers":
+            return "on" if chat.answers_on() else "off"
         if key == "probe":
             return context.experiments().get("probe", "off")
         if head == "size":
