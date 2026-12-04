@@ -226,6 +226,23 @@ test('Posting to GitHub never holds work on a form: daily queues, never keeps it
   } finally { t.done() }
 })
 
+test('#1780: a wb patch send in a line lets no other send upstream in it through: daily and never refuse the line, ask sends it to the tool', async () => {
+  // #1737's scan, 2026-12-04: the line read as a send alone, let through in daily and never (wb
+  // decides a send itself), and the gh comment beside it went out unasked
+  const t = setup('yes')
+  try {
+    const send = `wb patch send fix-x --title "Fix x" --body-file ${t.work}/b.md`
+    const lines = [`gh issue comment 12 -R a-schaefers/workbench --body 'PR coming'; ${send}`,
+      `${send} && gh issue create -R a-schaefers/workbench --title X --body Y`, `${send} && git -C ${t.root}/upstream/fix push`]
+    for (const [mode, want] of [['daily', UPSTREAM_QUEUE], ['never', UPSTREAM_NEVER], ['auto', ''], ['ask', SEND_VIA_TOOL]] as const) {
+      writeFileSync(t.mode, JSON.stringify({ mode }))
+      for (const line of lines) expect([mode, line, await t.up.refusal(t.shell(line))]).toEqual([mode, line, want])
+      expect([mode, await t.up.refusal(t.shell(send))]).toEqual([mode, mode === 'ask' ? SEND_VIA_TOOL : ''])
+    }
+    expect(t.asked).toEqual([])                                    // no form for a line of two sends
+  } finally { t.done() }
+})
+
 test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily stays where github is asked or wb can\'t say (#1720)', async () => {
   // the owner, 2026-12-04: Never "asks nothing, not even before GitHub posts", each said in a line;
   // a hand-chosen never is the user's row and stands

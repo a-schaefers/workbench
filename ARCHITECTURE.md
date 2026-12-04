@@ -10980,7 +10980,8 @@ counting only when the code runs commands at all (`spawns`: Python's `subprocess
 `child_process`, `execSync(`, …, Perl's, Ruby's and PHP's `system(`, backticks, …). A heredoc or quoted text any other
 command gets is its data: a Python heredoc editing an issue body that named `wb patch send` was refused as a send three
 times on 2026-11-24, nothing being sent. Aimed at upstream
-(`upstreamAim`): `wb patch send` always; another outward command when the line names a gated directory (as written,
+(`upstreamAim`, which reads the whole line: a `wb patch send` is the line's verdict only when nothing else in it aims
+upstream, and beside another outward command it rides on that one's, `Aim.send`, #1780): `wb patch send` always; another outward command when the line names a gated directory (as written,
 through `~`, `$HOME` or `$WB_HOME`: `mentions`) or runs in one (`cd`, `cd --` and `pushd` followed from the session's
 directory, git's `-C`; by real path too, a symlinked spelling), or runs in Claude Code's plugins directory in a
 checkout whose origin is upstream (a marketplace renamed), or when the line anywhere names the upstream's owner/repo
@@ -11006,7 +11007,12 @@ opens and nothing waits on them (#1720, 2026-12-03: #1340's dialog waited in the
 while nobody watched): the chat gets one line, `wb chat reply --to=user` with `CONSENT_WAITING` and the question's
 first line (`Waiting on your yes (Settings › Asking first); Claude goes on with the rest, and asks again once you're
 back at the terminal:`, the story's `refusal.consent`), and the call is denied `UPSTREAM_AWAY` (put it in the outbox,
-`wb upstream post …`, which the user sends once back). The owner's rule (#1340,
+`wb upstream post …`, which the user sends once back). A line with a `wb patch send` and another send aimed upstream
+(#1780, #1737's scan, 2026-12-04: `gh issue comment -R <slug> …; wb patch send x` read as a send alone, which daily
+and never let through, and the comment went out unasked): the other's verdict is the line's, so daily and never refuse
+the whole line, auto lets it through, and ask refuses it without a dialog (`SEND_APART`: one dialog shows one send;
+OpenCode's `SEND_VIA_TOOL`); when the other is cleared (a developer's clone, the maintainer, a plugins checkout of
+another origin) the send is judged alone, as before. The owner's rule (#1340,
 2026-11-24): consent is answered in the terminal, locally or over ssh and tmux, never relayed to the chat for answering.
 It was refused while they were away (`NOT_SENT_AWAY`), a round trip for nothing, and #1322's first cut asked on the chat
 page, which cut a long question at `chat.ASK_TEXT` unmarked and left a user back at the terminal with no dialog. The text: `Claude wants to send this to GitHub (<slug>), publicly: <the command>`, the whole line up to
@@ -14362,8 +14368,8 @@ wb writes it, under `store.locked`, and the hosts only read it) are each a targe
 owner/name is none; the longest clone first), and after Workbench's pass, which is unchanged, both hosts run a second
 one (the mod's `trackedRefusal` and `mcpTrackedRefusal`, upstream.ts's `Upstream.tracked` and its MCP pass, through
 `trackedAims`): `upstreamAim` per target with `sends: false` (`wb patch send` is Workbench's: read as a send it ended
-the reading, and a push after it in the line went unread; Workbench's own pass still ends there, so outside `ask` a push
-to its patch clone after a `wb patch send` in the same line passes, left for a change of its own), no plugins directory and no developer's clone (the tracked
+the reading, and a push after it in the line went unread; Workbench's own pass reads past it too since #1780, its
+other outward command deciding the line), no plugins directory and no developer's clone (the tracked
 clone's own origin is its repo), by real path too (the mod reads the real paths ahead, `outwardPlaces`, as
 `trackedAims` is pure), and by remote: a place in no tracked clone whose `git remote -v` names a tracked repo (a
 worktree of the clone, where the PR flow builds `pr/<slug>`, or another clone of its repo) is that clone's (read ahead

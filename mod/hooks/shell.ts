@@ -350,8 +350,10 @@ export function originIs(url: string, slug: string | string[]): boolean {
 // (the line names the upstream's owner/repo, run `at` that directory: a developer's own clone of
 // upstream there is no user's Claude). `named`: the line names the slug; `outAt`: every directory
 // an outward command in it runs in, for the hook to check by real path; `shown`: the outward text
-// when it isn't a command of its own (fed to a shell)
-export type Aim = { why: '' | 'send' | 'dir' | 'plugin' | 'slug'; at: string; words: string[]; named: boolean; outAt: string[]; shown?: string }
+// when it isn't a command of its own (fed to a shell); `send`: the line's `wb patch send` too, when
+// another outward command in it is the verdict (#1780)
+export type Aim = { why: '' | 'send' | 'dir' | 'plugin' | 'slug'; at: string; words: string[]; named: boolean; outAt: string[]; shown?: string;
+  send?: Aim }
 
 // Whether a command line sends something to workbench upstream, and why. `dirs` are the gated
 // directories (the patch clone, `wb patch upstream`'s worktrees, Claude Code's workbench
@@ -360,7 +362,12 @@ export type Aim = { why: '' | 'send' | 'dir' | 'plugin' | 'slug'; at: string; wo
 // create` or `gh repo set-default <slug> && …` named it outside the outward command and went
 // through (the review of #1005). `cd`, `cd --` and pushd are followed from `cwd`. `sends: false`
 // passes over `wb patch send`, Workbench's own, for the tracked clones' pass (trackedAims): read as
-// a send, it ended the reading, and a `git push` after it in the same line went unread.
+// a send, it ended the reading, and a `git push` after it in the same line went unread. The
+// Workbench pass reads past a send too (#1780, 2026-12-04): `gh issue comment -R <slug> …; wb patch
+// send x` was a send alone, which the hosts let through in daily and never (wb decides a send by the
+// mode itself), and the comment went out unasked. The line's other outward verdict wins ('dir',
+// then 'plugin' or 'slug', the first in the line), its send kept beside it (`send`); 'send' is the
+// verdict only when nothing else in the line aims upstream.
 export function upstreamAim(command: string, cwd: string, home: string, slug: string | string[], dirs: string[], root = '',
   plugins: string[] = [], sends = true): Aim {
   let here = cwd
@@ -370,6 +377,8 @@ export function upstreamAim(command: string, cwd: string, home: string, slug: st
   const outAt: string[] = []
   const inPlugins = (ps: string[]) => ps.find(p => plugins.some(d => inside(p, d)))
   let found: Aim | null = null
+  let dir: Aim | null = null
+  let send: Aim | null = null
   let runner = ''
   const codes: string[] = []
   for (const run of runs(command)) {
@@ -395,27 +404,32 @@ export function upstreamAim(command: string, cwd: string, home: string, slug: st
     if (g.gate === 'send' && !sends) continue
     // fed to a shell: it runs, but the dialog shows the line, not this command of its own
     const own = run.fed ? { words: [] as string[], shown: words.map(quoted).join(' ') } : { words }
-    if (g.gate === 'send') return { why: 'send', at: now, named, outAt, ...own }
+    if (g.gate === 'send') { send ??= { why: 'send', at: now, named, outAt, ...own }; continue }
     const at = [now, ...g.dirs.map(d => absolutePath(d, home, now))]
     outAt.push(...at)
-    if (textNames || at.some(p => dirs.some(d => inside(p, d)))) return { why: 'dir', at: now, named, outAt, ...own }
+    if (!dir && (textNames || at.some(p => dirs.some(d => inside(p, d))))) dir = { why: 'dir', at: now, named, outAt, ...own }
     const plugin = inPlugins(at)
     if (!found && plugin) found = { why: 'plugin', at: plugin, named, outAt, ...own }
     if (!found && named) found = { why: 'slug', at: now, named, outAt, ...own }
   }
-  if (found) return { ...found, outAt }
+  const withSend = (aim: Aim, also: Aim | null): Aim => also ? { ...aim, outAt, send: { ...also, outAt } } : { ...aim, outAt }
+  if (dir ?? found) return withSend((dir ?? found)!, send)
   // the backstop: an interpreter's code that runs commands and names an outward one
   if (runner) {
     outAt.push(runner)
     const code = codes.join('\n')
     const shown = code.split('\n').filter(l => OUTWARD_TEXT.test(l)).join('\n')
     const aim = (why: Aim['why'], at = runner): Aim => ({ why, at, words: [], named, outAt, shown })
-    if (sends && SEND_TEXT.test(code)) return aim('send')
-    if (textNames || dirs.some(d => inside(runner, d))) return aim('dir')
-    if (inPlugins([runner])) return aim('plugin')
-    if (named) return aim('slug')
+    const sent = sends && SEND_TEXT.test(code)
+    // a send in the code, and another outward command beside it: that one's verdict (#1780)
+    const other = !sent || OUTWARD_TEXT.test(code.replace(new RegExp(SEND_TEXT.source, 'gi'), ''))
+    const also = send ?? (sent ? aim('send') : null)
+    if (other && (textNames || dirs.some(d => inside(runner, d)))) return withSend(aim('dir'), also)
+    if (other && inPlugins([runner])) return withSend(aim('plugin'), also)
+    if (other && named) return withSend(aim('slug'), also)
+    if (also) return { ...also, outAt }
   }
-  return { why: '', at: '', words: [], named, outAt }
+  return send ? { ...send, outAt } : { why: '', at: '', words: [], named, outAt }
 }
 
 export const SHOW_CHARS = 600

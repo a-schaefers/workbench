@@ -653,6 +653,11 @@ const NOT_SHOWN = (why: string) => `workbench: not sent: the dialog can't show w
   'user sees both.'
 
 
+// A line with wb patch send and another send upstream, in ask mode (#1780): the dialog shows one
+// send, and wb patch send's needs its title and body shown
+export const SEND_APART = 'workbench: not sent: this line holds wb patch send and another send to GitHub, and ' +
+  'the dialog asks about one send at a time. Run wb patch send as a command of its own, and the other apart.'
+
 const BODY_LINES = 20
 
 
@@ -986,31 +991,47 @@ async function upstreamRefusal($: any, command: string): Promise<string> {
 
 async function workbenchRefusal($: any, command: string, g: Gate): Promise<string> {
   let aim = upstreamAim(command, g.cwd, g.home, g.slugs, g.dirs, mem.root, g.plugins)
-  if (!aim.why && aim.outAt.length) { // a symlinked spelling of a gated directory: by real path
+  // a symlinked spelling of a gated directory: by real path, a send beside it kept (#1780)
+  if ((!aim.why || aim.why === 'send') && aim.outAt.length) {
     const dirs = await Promise.all(g.dirs.map(d => realPath($, d)))
     for (const p of aim.outAt) {
       const real = await realPath($, p)
-      if (real !== p && dirs.some(d => inside(real, d))) { aim = { ...aim, why: 'dir', at: p }; break }
+      if (real !== p && dirs.some(d => inside(real, d))) { aim = { ...aim, why: 'dir', at: p, send: aim.why === 'send' ? aim : undefined }; break }
     }
   }
   if (!aim.why) return ''
-  if (aim.why === 'plugin' && !aim.named && !originIs(await originOf($, aim.at), g.slugs)) return ''
-  if (aim.why === 'slug' && await developerClone($, aim.at, g.slugs, [...g.dirs, ...g.plugins])) return ''
-  // the maintainer's own: never asked, but `wb patch send`, whose yes it checks (send-ok.json)
-  if (aim.why !== 'send' && await canPushAll($, g.slugs)) return ''
-  // Posting to GitHub (the owner, 2026-11-27): never a dialog mid-work. wb patch send decides by
-  // the mode itself (it queues, refuses or sends); any other send is let through in auto, and
-  // otherwise refused with the way to the outbox (daily) or the local patch (never)
-  const mode = await upstreamMode($)
-  if (mode === 'auto' || (aim.why === 'send' && mode !== 'ask')) return ''
-  if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
-  const q = await sendQuestion($, command, g.slug, aim, g.home)
+  // the line's `wb patch send`, its verdict or beside another outward one (#1780)
+  const send = aim.why === 'send' ? aim : aim.send
+  if (aim.why !== 'send' && !(await cleared($, aim, g))) {
+    // Posting to GitHub (the owner, 2026-11-27): never a dialog mid-work. Any send but wb patch
+    // send is let through in auto, and otherwise refused with the way to the outbox (daily) or the
+    // local patch (never), a send beside it in the line with it (#1780: the line went as a send's)
+    const mode = await upstreamMode($)
+    if (mode === 'auto') return ''
+    if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
+    if (send) return SEND_APART // one dialog shows one send
+    const no = await askToSend($, `Claude wants to send this to GitHub (${g.slug}), publicly: ${shownCommand(command, aim)} — Send it?`)
+    return no
+  }
+  if (!send) return ''
+  // wb patch send decides by the mode itself (it queues, refuses or sends); in ask it checks the
+  // dialog's yes (send-ok.json), the maintainer's too
+  if (await upstreamMode($) !== 'ask') return ''
+  const q = await sendQuestion($, command, g.slug, send, g.home)
   if ('deny' in q) return q.deny
   const no = await askToSend($, q.question)
   if (no || !q.approval) return no
   // wb patch send checks this under Claude Code: without it nothing asked the user (patches._approved)
   await $.fs.write(`${mem.root}/send-ok.json`, JSON.stringify({ ...q.approval, at: (await $.clock.now()) / 1000 })).catch(() => {})
   return ''
+}
+
+// An outward command aimed upstream that is no send of the user's Claude's: a plugins checkout
+// whose origin isn't upstream (the line not naming it), a developer's own clone, the maintainer
+async function cleared($: any, aim: Aim, g: Gate): Promise<boolean> {
+  if (aim.why === 'plugin' && !aim.named && !originIs(await originOf($, aim.at), g.slugs)) return true
+  if (aim.why === 'slug' && await developerClone($, aim.at, g.slugs, [...g.dirs, ...g.plugins])) return true
+  return canPushAll($, g.slugs)
 }
 
 // The clones the user tracks (upstream-repos.json, wb's: `wb upstream track`), minus any of
