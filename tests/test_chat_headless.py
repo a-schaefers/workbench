@@ -632,6 +632,64 @@ class NewProject(FakeDrivers):
         self.assertEqual((code, got.get("code")), (409, "cannot_create"))
         self.assertIn("user.name", got["error"])
 
+    def test_a_new_project_under_a_home_kept_in_git_is_made_never_the_home_itself(self):
+        # #1775 (2026-12-04): named_repo walked up from the missing ~/repos/newproj to ~'s .git,
+        # so ~ "existed", nothing was made, and the token's conversation opened in the home
+        home = Path(self.tmp.name) / "home"
+        (home / "repos").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(home)], check=True)
+        ident = {f"GIT_{w}_{k}": v for w in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "T"), ("EMAIL", "t@localhost"))}
+        with mock.patch.dict(os.environ, {"HOME": str(home), **ident}):
+            tok = chat.agent_add("hermes", dispatch="claude", new_under=["~/repos"])
+            code, got = self.send({"text": "build X", "repo": "~/repos/newproj"}, tok)
+            want = home / "repos" / "newproj"
+            self.assertEqual((code, got["routed"], got.get("created")), (200, "headless", True))
+            self.assertTrue((want / ".git").is_dir())
+            t = chat.thread_record(got["thread"])
+            self.assertEqual((t["repo"], t["cwd"]), (str(want), str(want)))
+            self.settled(got["thread"])
+            self.assertTrue(self.calls()[0]["argv"][-1].startswith(f"A headless workbench conversation in {want}"))
+            (home / "repos" / "empty").mkdir()                                 # an empty directory there too
+            code, got = self.send({"text": "go", "repo": str(home / "repos" / "empty")}, tok)
+            self.assertEqual((code, got.get("created")), (200, True))
+            self.assertTrue((home / "repos" / "empty" / ".git").is_dir())
+            self.settled(got["thread"])
+            scoped = chat.agent_add("scoped", repos=["~/repos"], dispatch="claude", new_under=["~/repos"])
+            code, got = self.send({"text": "go"}, scoped)
+            self.assertEqual((code, got.get("code")), (400, "name_the_project"))   # never ~ out of scope
+        mono = Path(self.tmp.name) / "mono"
+        (mono / "work").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(mono)], check=True)
+        with self.assertRaisesRegex(ValueError, f"in the git repository {mono}"):   # wb init makes nothing there
+            chat.agent_add("inmono", dispatch="claude", new_under=[str(mono / "work")])
+
+    def test_no_path_under_a_home_kept_in_git_opens_a_dispatch_in_the_home(self):
+        # #1775's review (2026-12-04): only a path directly under a new_under was read before the
+        # walk up, so ~/repos/newproj/sub and ~/repos/notes (files, no repository) still named ~
+        # and the token's conversation opened in the home; each is refused now, nothing opened
+        home = Path(self.tmp.name) / "home"
+        (home / "repos" / "notes").mkdir(parents=True)
+        (home / "repos" / "notes" / "todo.txt").write_text("x\n")
+        (home / "repos" / "a" / "b").mkdir(parents=True)                       # empty, but not directly under
+        subprocess.run(["git", "init", "-q", str(home)], check=True)
+        ident = {f"GIT_{w}_{k}": v for w in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "T"), ("EMAIL", "t@localhost"))}
+        with mock.patch.dict(os.environ, {"HOME": str(home), **ident}):
+            tok = chat.agent_add("hermes", dispatch="claude", new_under=["~/repos"])
+            for where in ("~/repos/newproj/sub", "~/elsewhere/x", "~/repos/notes", "~/repos/a/b"):
+                code, got = self.send({"text": "build X", "repo": where}, tok)
+                self.assertEqual((code, got.get("code")), (403, "not_allowed_here"), where)
+                self.assertIn(str(Path(where).expanduser()), got["error"])
+            self.assertEqual(chat.threads(live=False), [])                     # no conversation, in ~ or anywhere
+            self.assertFalse((home / "repos" / "newproj").exists() or (home / "repos" / "notes" / ".git").exists())
+            code, got = self.send({"text": "go", "repo": "~/repos/made"}, tok)
+            self.assertEqual((code, got.get("created")), (200, True))
+            self.settled(got["thread"])
+            (home / "repos" / "made" / "src").mkdir()
+            code, again = self.send({"text": "more", "repo": "~/repos/made/src"}, tok)   # a subdirectory names its project
+            self.assertEqual((code, again["thread"]), (200, got["thread"]))
+            self.assertEqual(chat.thread_record(got["thread"])["repo"], str(home / "repos" / "made"))
+            self.settled(got["thread"], 2)
+
     def test_token_set_names_where_and_a_models_shell_never_does(self):
         tok = chat.agent_add("hermes", dispatch="claude")
         self.assertEqual(chat.token_roots(chat.agent_tokens()["hermes"]), [])
