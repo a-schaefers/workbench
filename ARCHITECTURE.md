@@ -9611,8 +9611,9 @@ conversation, and the hosts honour it:
 - **End states**, each on the page: read (a receipt, `Read by …`); **withdrawn** (the row's
   `withdraw`, `POST /api/withdraw {id}`, the user's token or a delegate's, never an agent's:
   `chat.withdraw` under `claims.lock` writes a receipt `how: "withdrawn"` and takes it out of
-  `open.json`, or 409 `<id> is on its way` while a host's claim is under `CLAIM_STALE` old, or `not
-  waiting` once read, expired or withdrawn; the row reads `Withdrawn · <time>`, and a claim after it
+  `open.json`, or 409 `<id> is on its way` while a host's claim is under `CLAIM_STALE` old (the
+  OpenCode plugin renews its claim every `CLAIM_RENEW_MS` while the message waits in OpenCode's inbox,
+  #1760), or `not waiting` once read, expired or withdrawn; the row reads `Withdrawn · <time>`, and a claim after it
   is refused); **expired** after `MESSAGE_EXPIRE` (`_retire`): `Not passed to <title> · <time> ·
   Expired, resend?`, its button sending it again to the same conversation while it can take one,
   else asking. Until then the row says `Sent to <title>` (live) or `Waiting for <title>` (gone),
@@ -12413,7 +12414,11 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
   `Session.cancelInbox` publishes it: the user cancelled the pending item in the TUI or the app)
   the message is dismissed, never sent again: `wb chat ack <id> --by <session> --how now`, not
   owed, and for the user's `wb chat back` (a retry under the same inbox id came back after every
-  cancel for six hours: the chat-path review, 2026-11-25).
+  cancel for six hours: the chat-path review, 2026-11-25). Until one of the two, the message is in
+  `inflight` and `renew` runs `wb chat claim` again every `CLAIM_RENEW_MS` (60 s, half of
+  `chat.CLAIM_STALE`): a steer waits in the inbox for the running step to end, and a claim gone stale
+  let the page's Withdraw say withdrawn for a message OpenCode then delivered (#1760). A dead server
+  renews nothing, so its claim still goes stale; the plugin's session domain has no inbox cancel.
 - **The turn's answer** (#1340 F). Each delivered message is owed a reply by the session it went
   to (`turns`, by session: the listener may move since); the turn's answer is the
   last assistant message's text (`session.text.ended`, its parts joined). At the session's

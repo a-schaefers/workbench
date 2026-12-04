@@ -33,6 +33,13 @@ import { opencodeApi, tail, WebAnswers, type PermissionReplies } from './answers
 export const POLL_MS = 2_000          // a look at chat/open.json (a file read, no wb run)
 export const CHECK_MS = 60_000        // `wb chat url --json`: on or off, as the mod's CHAT_CHECK_MS
 export const RETRY_MS = 60_000        // a message refused or dropped is tried again this long after
+// A message in OpenCode's inbox keeps wb's claim this often until OpenCode delivers or cancels it:
+// a steer waits there for the running step to end (a long test, a build), and wb's withdraw read
+// a claim older than chat.CLAIM_STALE (120 s) as a dead host's, said `withdrawn`, and OpenCode
+// delivered it after, the conversation acting on what the user took back (#1760, #1737's scan,
+// 2026-12-04). Half the stale age, so a late poll still renews in time; a dead server renews
+// nothing, and its claim still goes stale. The plugin's session domain has no inbox cancel.
+export const CLAIM_RENEW_MS = 60_000
 export const NOTICE_AFTER_MS = 30_000 // a dialog up this long gets the page's line (at once while away)
 // A dialog answered sooner was answered by OpenCode itself (the TUI's autoaccept, `--auto`, replies
 // to each permission at once), never a sign the user is back (the chat-path review, 2026-11-25)
@@ -225,7 +232,8 @@ export class ChatLane {
   readonly sent = new Set<string>()
   readonly expired = new Set<string>()
   readonly retry = new Map<string, number>()
-  readonly inflight = new Map<string, { id: string; agent: string; via?: string; into: boolean }>() // inbox id → message
+  // inbox id → message, and wb's claim on it (its session, thread, when last renewed: CLAIM_RENEW_MS)
+  readonly inflight = new Map<string, { id: string; agent: string; via?: string; into: boolean; sid: string; thread: string; claimed: number }>()
   readonly owed = new Map<string, Owed>()  // delivered messages no reply has answered yet
   // by session: the listener may move to another session (the user typed there) while a message
   // given to the first is still owed its answer, which only that session's turn gives
@@ -466,6 +474,7 @@ export class ChatLane {
     this.polledAt = at
     await this.check()
     if (!this.on) return
+    await this.renew()
     await this.addressed()
     // the prompts' cards (#1708): every registered conversation's, whoever holds the claim
     await this.answers?.poll()
@@ -542,7 +551,7 @@ export class ChatLane {
     if (!inbox) return // no id of wb's shape (chat.send's): never one to hand over
     this.sent.add(id)
     // an agent's into a turn it didn't open is `into`: that turn's plain reply isn't its answer (#1175)
-    this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && sid === this.listening && this.busy })
+    this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && sid === this.listening && this.busy, sid, thread, claimed: now })
     try {
       await this.sessions!.prompt({ sessionID: sid, id: inbox, text: chatPrompt(m, late),
         metadata: { source: SOURCE, chat: id }, delivery: 'steer' })
@@ -551,6 +560,17 @@ export class ChatLane {
       if (conflict(err)) return // that id is in another session already: delivered there
       this.sent.delete(id)
       this.retry.set(id, now + RETRY_MS)
+    }
+  }
+
+  // wb's claim on each message OpenCode still holds, renewed every CLAIM_RENEW_MS (#1760): the same
+  // session's claim again moves its time, so the page's Withdraw says it is on its way
+  async renew() {
+    const now = this.deps.now()
+    for (const f of this.inflight.values()) {
+      if (now - f.claimed < CLAIM_RENEW_MS) continue
+      f.claimed = now
+      await this.deps.run(['chat', 'claim', f.id, '--by', f.sid, ...(f.thread ? ['--thread', f.thread] : [])], { session: f.sid })
     }
   }
 

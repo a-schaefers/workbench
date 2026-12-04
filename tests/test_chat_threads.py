@@ -731,6 +731,25 @@ class Addressed(Base):
         self.assertEqual(self.call("POST", "/api/withdraw", {"id": mid}, tok=agent)[0], 403)
         self.assertEqual(self.call("POST", "/api/withdraw", {"id": mid, "x": 1})[0], 400)
 
+    def test_a_claim_its_host_renews_stays_on_its_way_past_the_stale_age_and_a_lapsed_one_gives_way(self):
+        # #1760 (#1737's scan, 2026-12-04): an OpenCode steer waits in the inbox for the running
+        # step; the plugin renews its claim (chat.ts CLAIM_RENEW_MS), so Withdraw never says
+        # withdrawn for a message OpenCode then delivers. A host that stops renewing gives way.
+        a = self.host("opencode", "ses_a", self.proc())
+        self.host("claude", "s-b")
+        mid = self.send("run the tests", a.thread)[1]["message"]["id"]
+        t0 = store.now()
+        for age in (0, 60, 120, 180):                                       # renewed each minute
+            with mock.patch.object(store, "now", lambda: t0 + age):
+                self.assertTrue(chat.claim(mid, a.key, a.thread))
+        with mock.patch.object(store, "now", lambda: t0 + 180 + chat.CLAIM_STALE - 1):
+            self.assertEqual(chat.withdraw(mid), "on its way")
+        with mock.patch.object(store, "now", lambda: t0 + 180 + chat.CLAIM_STALE):  # the renewals stopped
+            self.assertEqual(chat.withdraw(mid), "withdrawn")
+        chat_ts = (Path(__file__).parent.parent / "opencode-plugin" / "chat.ts").read_text()
+        renew = int(re.search(r"CLAIM_RENEW_MS = ([\d_]+)", chat_ts)[1].replace("_", ""))
+        self.assertLessEqual(renew, chat.CLAIM_STALE * 1000 / 2)            # a late poll still renews in time
+
     def test_wb_chat_claim_fences_a_message_sent_to_a_conversation_from_every_other_caller(self):
         a = self.host("claude", "s-a")
         self.host("claude", "s-b")

@@ -705,7 +705,8 @@ before).
 `{id: <a message of yours>}` (workbench 2.6.3): takes back a message no session has yet, so none
 ever gets it → `{id, withdrawn: true, state}`; its row then says `withdrawn: <time>`. `409 {"error":
 "<id> is on its way: it can't be withdrawn now"}` while a session's claim on it is under two minutes
-old (its delivery comes), and `… is not waiting …` once it was read, expired or withdrawn.
+old (its delivery comes; an OpenCode session renews its claim while the message waits in its
+inbox), and `… is not waiting …` once it was read, expired or withdrawn.
 
 ### `POST /api/ask` (user only)
 `{id, reply: "once"|"reject"}` for a permission card, `{id, answers: [[label or typed text], …]}`
