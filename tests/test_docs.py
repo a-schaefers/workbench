@@ -263,7 +263,7 @@ class DocsMatchTheCode(unittest.TestCase):
             self.assertNotIn("wb picks a model that fits", text)
             self.assertIn("which the router doesn't count", text)
 
-    def test_the_skill_changes_a_setting_when_the_user_asks_never_on_its_own_and_says_it_in_a_line(self):
+    def test_the_skill_changes_a_setting_on_the_users_ask_or_as_it_learns_them_and_says_it_in_a_line(self):
         # #1287 (the owner, 2026-11-24: "it should just require a clear ask and yes from the
         # user"; "We trust Claude"): the rule wb settings set runs by, in the terminal or the web
         # chat. #1720 (2026-12-03, the nagcheck's settings-change-needs-ask-and-yes): the user's
@@ -271,16 +271,22 @@ class DocsMatchTheCode(unittest.TestCase):
         # on a role moved to API are what a default Claude Code session never asks, so they went
         # (Asking first asks, at high or on the user's own "always ask" line)
         skill = " ".join((ROOT / "skill/workbench/SKILL.md").read_text().split())
+        # the owner, 2026-12-04: "claude will tweak all the knobs for you as it learns from you just
+        # talking to it and asking it to do things": unasked too, each change said with its way back;
+        # spend, limits, GitHub posting and Asking first stay on the user's word
         for said in ("explain it from `wb settings`",
-                     "Change one when they ask for that change, never on your own: their ask is the yes. `wb settings "
-                     "set <key> <value>`", "One ask covers the change asked for and nothing more.",
-                     "Never change a setting unasked, and after a no don't bring it up again.",
+                     "**On their ask**, in any words: `wb settings set <key> <value>`", "Their ask is the yes.",
+                     "**As you learn them**, unasked:", "change the setting yourself and say it in one line with its "
+                     "way back", "A change they put back, and a no, is never made again",
+                     "**Only on their word**, never as a guess: what spends or raises a limit",
+                     "Posting to GitHub, and Asking first itself",
                      "set that up too, and say what you did in one line (asked first only where Asking first asks "
                      "before `installs`)", "A role moved to API goes as `wb route` does",
                      "The same holds from the web chat: answer there and run the same command.", "`wb studio ask"):
             self.assertIn(said, skill)
         for nag in ("and said yes: `wb settings set", "installing nothing without their yes", "One yes covers",
-                    "run its `wb` command on their yes", "A role moved to API still goes through the mod's dialog"):
+                    "run its `wb` command on their yes", "A role moved to API still goes through the mod's dialog",
+                    "Never change a setting unasked", "never on your own: their ask is the yes"):
             self.assertNotIn(nag, skill)
         # the dry run the dialog reads: the kernel's gate `settings` builds its arguments (#1325)
         self.assertIn('{ gate: "settings", args: [ "--settings" ]', (ROOT / "kernel/src/Kernel/Gate.purs").read_text())
@@ -438,10 +444,10 @@ class DocsMatchTheCode(unittest.TestCase):
         cli = (ROOT / "workbench/cli.py").read_text()
         self.assertNotIn("writes it, on the user's ask", cli)
         self.assertIn("keep it up to date as you learn the user, each change said in a line", cli)
-        self.assertIn("The exception is what you learn about the user: Studio's How you work, your notes and a "
-                      "project's recipe you keep up to date on your own, each change said in one line", skill)
+        self.assertIn("Studio's How you work, your notes and a project's recipe you keep up to date on your own the "
+                      "same way, each change said in one line", skill)
         self.assertNotIn("a setting that costs money or posts stays asked", skill)  # #1720: Asking first decides
-        self.assertIn("Never change a setting unasked", skill)  # the rule for every other setting stands
+        self.assertIn("**Only on their word**, never as a guess", skill)  # what still waits for the user (2026-12-04)
         self.assertIn("It keeps How you work up to date as it learns you, and tells you each change.",
                       story.text("skill.asks", "claude-code"))
         self.assertIn("reads this before media work and adds what it learns, telling you each change", view)

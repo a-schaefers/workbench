@@ -16885,7 +16885,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   (`said`), and `_build`'s reads ↔ `wb route --json`'s and `wb models --json`'s keys and the in-process readers
   (`cli.coding_mode`, `stats.settings`, …): a flag, a value or a key renamed in a `wb` command changes its row the
   same commit (`tests/test_settings.py`), and a new setting is a row there, never a page or a pane of its own.
-  **`wb settings set`'s rule** (when the user asks for that change; their ask is the yes, #1720) → `skill/workbench/SKILL.md`. **`/api/top`'s events** (`top`, `down` `{why, retry}`) → the web app's
+  **`wb settings set`'s rule** (on the user's ask, their ask the yes, #1720; or unasked as the driver learns them, said with its way back, the owner 2026-12-04; spend, limits, GitHub posting and Asking first only on their word) → `skill/workbench/SKILL.md`, story.py's `rule.settings`. **`/api/top`'s events** (`top`, `down` `{why, retry}`) → the web app's
   Stats view, docs/chat-api.md.
 - **The turn-end record** (`turns.jsonl`: the mod's `chatTurnEnd`, `wb chat ended`; its `by`, the mod's chat key, is
   listener.json's `session` and a reply's `turn_by`) → `chat.taken`, `chat.wait_state`, `wb chat reply`'s default `re`; written after the owed reply's post (`owedAtTurnEnd`, `wb chat reply --turn-answer`;

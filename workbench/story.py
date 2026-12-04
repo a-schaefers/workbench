@@ -97,7 +97,7 @@ TEXTS: dict[str, str] = {
     "rule.terminal": "The terminal is where {who} lives, on this machine or over `ssh` + `tmux`: a prompt {who} "
                      "raises (a permission, a question, a plan) is answered there, never here, and the line at the "
                      "top of the chat says while one waits.",
-    "rule.settings": "The web app's Settings are the source of truth: {who} changes one only when you ask for that change.",
+    "rule.settings": "The web app's Settings are the source of truth: {who} changes them when you ask, and tunes them as it learns how you work, telling you each change.",
     "state.none": "No session is listening: messages wait.",
     "state.idle": "{Who} is listening in {where}.",
     "state.working": "{Who} is working in {where}.",
