@@ -3362,7 +3362,7 @@ def settings_rev() -> dict | None:
 def admin_set(key, value) -> tuple[int, dict]:
     """POST /api/settings: (status, body). 200 {ok, said, rows, changes, help?, detail?, page?}; 400 for no such row
     or a value it doesn't take (its reason, nothing runs); 409 {ok: false, error, page?, clash?, rows} when wb
-    refused (`clash`: How you work moved on since the Save's base); a `studio.` key's `rows` its group's alone. A
+    refused (`clash`: How you work moved on since the Save's base); a studio-group key's `rows` its group's alone (settings.studio_only). A
     change that went through is {ts, key, label, from, to, said, help?, by: "web"} in CHANGES, which
     the row's wb child logs (cli.main, settings.logged: one writer for every caller, #1355)."""
     from . import settings as admin
@@ -3378,7 +3378,7 @@ def admin_set(key, value) -> tuple[int, dict]:
         return 400, {"error": str(e) or "not one of its choices"}
     # a studio row's answer is its group's rows alone (the Studio view's), read in-process: the
     # whole table runs two wb children, and a Save waited on them
-    rows = admin.annotate(admin.studio_rows()) if key.startswith("studio.") else admin.rows()
+    rows = admin.annotate(admin.studio_rows()) if admin.studio_only(key) else admin.rows()
     if not done["ok"]:  # `page`: the refusal in the page's words (settings.page_line, #1558)
         # `clash`: How you work changed since the Save's base, {text, version, edited} as it is now
         return 409, {"ok": False, "error": done["said"], "rows": rows, **({"page": done["page"]} if done.get("page") else {}),

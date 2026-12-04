@@ -409,7 +409,8 @@
     const lim = row(LIMIT)?.value
     const lines = p ? Number(p.lines) || 0 : 0
     pageCard.title.textContent = 'How you work'
-    pageCard.sum.textContent = !ver ? 'not written' : `${typeof lim === 'number' ? `asks over ${money(lim)}` : 'asks for any paid call'} · ${plural(lines, 'line')}`
+    // Off is no limit, not "asks for any paid call": spend is Asking first's (#1720's review, 2026-12-03)
+    pageCard.sum.textContent = !ver ? 'not written' : `${typeof lim === 'number' ? `asks over ${money(lim)}` : 'no paid limit'} · ${plural(lines, 'line')}`
     // yours and the driver's: it adds what it learns and says each change (the owner, 2026-12-02:
     // "the workbench is automatically molded to him"; the user alone changing it was too rigid)
     hint.textContent = `In your words: what you make, the apps you like, what you'll pay for and when to ask first, and anything never to do. ${w} reads this before media work. Yours and ${w}'s: ${w} adds what it learns about how you work and tells you each change; edit anything.`
@@ -712,7 +713,7 @@
     const r = row(ASKS), w = who(), topics = r?.topics || [], level = String(r?.level || 'medium')
     askCard.box.hidden = !r
     askCard.title.textContent = 'Asking first'
-    const on = topics.filter(t => t.ask).map(t => t.topic)
+    const on = topics.filter(t => t.before).map(t => t.topic)   // offers and merge aren't stops before acting
     askCard.sum.textContent = r ? `${level} · ${on.length ? `asks before ${on.length}` : 'asks before nothing'}` : ''
     fill(askCard, JSON.stringify([level, r?.levels, topics, r?.unknown, asking, askRefusal, w]), body => {
       body.append(el('p', 'small sd-dim', `How often ${w} stops to ask you before it acts.`))
@@ -733,7 +734,7 @@
       body.append(list)
       if (r?.unknown?.length) body.append(el('p', 'small sd-dim', `In How you work, not a topic (ignored): ${r.unknown.join(', ')}`))
       if (askRefusal) body.append(el('p', 'small set-refused', askRefusal))
-      body.append(el('p', 'small sd-dim', `Never and Always are lines in How you work's Asking section: they beat the level. ${w} adds one when you tell it, and says so.`))
+      body.append(el('p', 'small sd-dim', `Never and Always are lines in How you work's Asking section: they beat the level, and for github, coding and updates they set that Settings row too. ${w} adds one when you tell it, and says so.`))
     })
   }
   // the cards' places: two columns from 1100 px (How you work and the notes on the left), else one

@@ -75,9 +75,9 @@ DRIVERS: dict[str, dict[str, str]] = {
 # request too, which it keeps for after First run, #1606, 2026-11-27; SKILL.md's *First task*
 # reads its `[workbench-firstrun]` tag by name). `studio.*`: the studio's (`wb studio`,
 # studio.py): the Studio view's opening line and precedence footer, and what the driver asks before,
-# as the skill quotes it (`skill.asks`, below the table; `$N` is the user's paid limit). The view and
-# `wb studio` say Asking first instead (#1720, 2026-12-03: studio.asks, the level and the user's lines),
-# so `asks.tail` and the view's fixed block went; the skill's quote goes with the instructions' rewrite.
+# as the skill quotes it (`skill.asks`, below the table): Asking first's medium, the default (#1720,
+# 2026-12-03: studio.asks, the level and the user's lines; `wb studio`'s first line is the live one),
+# so `asks.tail` and the view's fixed block went.
 # `tour.*`: the web app's tour (tour.ts), a slide each, in its order: what Workbench is,
 # the terminal first, then the views it points at (the owner, 2026-12-02: "only up and running
 # essentials", in plain words, naming the orchestrator as the page's state does).
@@ -158,26 +158,23 @@ TEXTS: dict[str, str] = {
                      "at the terminal; it clears when the prompt is answered.",
 }
 
-# What always asks, as the skill's reference/creative.md quotes it to the driver (the consult's
-# triggers, the UX panel's spec, 2026-12-02). A `skill.*` key, so
-# the OpenCode plugin's skill.ts puts OpenCode's in its place; `$N` stays as written (the skill says
-# what it stands for).
-# Its sentences were the Studio view's fixed block too, which Asking first replaced (#1720,
-# 2026-12-03): the quote stays word for word until the instructions' rewrite
+# What asks first, as the skill's reference/creative.md quotes it to the driver: Asking first at
+# medium, the default (#1720, the owner, 2026-12-03: "never more annoying than Claude"; it was a fixed
+# list that asked before every paid call and every long GPU job). A `skill.*` key, so the OpenCode
+# plugin's skill.ts puts OpenCode's in its place. `wb studio`'s first line is the user's own, live
 _ASKS = {
-    "head": "{Who} asks you first before:",
-    "paid": "Paying over $N for one request, or paying a service you didn't name",
-    "gpu": "Keeping the graphics card busy over 10 minutes",
-    "change": "Overwriting, deleting or publishing anything",
-    "person": "Using a real person's face or voice",
+    "head": "At Asking first's default, medium, {Who} asks you first before:",
+    "github": "Posting to GitHub for you",
+    "delete": "Deleting or overwriting your own files, models or local patches",
+    "person": "Using a real person's face or voice, once per person",
     # How you work is the driver's to keep as it learns the user, each change said in a line (the
-    # owner, 2026-12-02: "i'd prefer this stuff is automatically updated by claude/orchestrators";
-    # "unless you ask" was "just too damn rigid"): only the originals and installs still wait for a yes
-    "never": "It never touches your originals or installs a tool unless you ask. It keeps How you work "
-             "up to date as it learns you, and tells you each change.",
+    # owner, 2026-12-02: "i'd prefer this stuff is automatically updated by claude/orchestrators")
+    "never": "Spending, long graphics card jobs and installs are asked at High, or past a paid limit you set; "
+             "your own lines in How you work's Asking section beat the level. It keeps How you work up to date "
+             "as it learns you, and tells you each change.",
 }
 TEXTS["skill.asks"] = "\n".join(["> " + _ASKS["head"],
-                                 *(f"> - {_ASKS[k]}" for k in ("paid", "gpu", "change", "person")),
+                                 *(f"> - {_ASKS[k]}" for k in ("github", "delete", "person")),
                                  ">", "> " + _ASKS["never"]])
 
 # The drivers a key is said for, when not all: the grant names a command only those two have.

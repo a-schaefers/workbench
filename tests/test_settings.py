@@ -1251,11 +1251,14 @@ class StudioRows(Rows):
         self.assertEqual((github["ask"], github["why"], github["line"]), (True, "asked at every level", "default"))
         self.assertEqual([c["value"] for c in card["levels"]], ["low", "medium", "high"])
         self.assertEqual(card["version"], st.page()[1])
-        self.assertEqual(card["text"], "Asking first: medium. Asks before: github, delete, real-person, offers, merge.")
+        # offers and merge are no stop before acting: out of "asks before" (#1720's line; the core's review)
+        self.assertEqual(card["text"], "Asking first: medium. Asks before: github, delete, real-person.")
         # a toggle is {topic, mode, base}: `wb studio ask`, the click the user's words
         got = settings.apply(settings.STUDIO_ASKS, json.dumps({"topic": "github", "mode": "never", "base": card["version"]}))
         self.assertTrue(got["ok"], got)
-        self.assertEqual(got["said"], "Added to How you work: never ask about github")
+        # github's row is written through, so the daily dialog agrees with the card (the core's review)
+        self.assertEqual(got["said"], "Added to How you work: never ask about github "
+                                      "(Settings › Posting to GitHub: Automatic)")
         self.assertIn("\n## Asking\n- never ask: github (", st.page()[0])
         github = self.by()[settings.STUDIO_ASKS]["topics"][0]
         self.assertEqual((github["ask"], github["line"]), (False, "never"))
@@ -1274,7 +1277,7 @@ class StudioRows(Rows):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 settings._argv(card, bad)
         lines = "\n".join(cli.settings_lines(settings.studio_rows()))
-        self.assertIn("studio.asks: Asking first: medium. Asks before: delete, real-person, offers, merge.", lines)
+        self.assertIn("studio.asks: Asking first: medium. Asks before: delete, real-person.", lines)
 
     def test_a_studio_write_with_json_first_or_equals_flags_is_still_logged_as_its_row(self):
         # `wb studio --json limit 5` and `--base=` wrote unlogged (the integrated review, 2026-12-02)

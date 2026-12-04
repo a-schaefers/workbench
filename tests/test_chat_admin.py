@@ -253,6 +253,17 @@ class AdminSet(Base):
             code, r = chat.admin_set("probe", "on")
         self.assertEqual((code, r["help"], r["said"]), (200, "Offer to set it up.", "probe: on, but not set up"))
 
+    def test_asking_firsts_level_answers_with_every_row_and_a_studio_cards_with_its_groups_alone(self):
+        # the core's review (2026-12-03): the level's row is in Agents and roles, and Settings draws
+        # the answer's rows whole, so studio_rows alone left it a table of one row
+        every = [{"key": "coding", "group": "shared"}, {"key": settings.STUDIO_LEVEL, "group": "shared"}]
+        studio_only = [{"key": settings.STUDIO_ASKS, "group": "studio"}]
+        with mock.patch.object(settings, "rows", return_value=every), \
+                mock.patch.object(settings, "studio_rows", return_value=studio_only), \
+                mock.patch.object(settings, "apply", return_value={"ok": True, "said": "Asking first: high"}):
+            self.assertEqual(chat.admin_set(settings.STUDIO_LEVEL, "high")[1]["rows"], every)
+            self.assertEqual(chat.admin_set(settings.STUDIO_LIMIT, "2")[1]["rows"], studio_only)
+
 
 class RunsOnThePage(Base):
     """The runs strip's state and a run row's answer (#1278's S12)."""

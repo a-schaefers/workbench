@@ -23,20 +23,21 @@ marks them when How you work changed since), up to 5 lines of 80 characters, eac
 source: `(your page)`, `(your limit)`, `(found)`, `(note <id>)`, `(recipe)` or `(default)`
 ("Sprites, animation → the pixel app, on this computer (your page)").
 
-**What always asks.** Studio shows the user this, word for word (`$N` is their limit, which `wb
-studio limit` prints; with it Off the first line is "Any paid call"):
+**What asks first.** `wb studio`'s first line, `Asking first: <level> · asks before: <topics>`, is the
+user's own (Settings' Asking first and their lines in How you work's Asking section; `wb studio
+asks` says why for each topic): ask first about those topics and nothing else. At the default it
+reads as Studio's Asking first card shows it:
 
 <!-- story:skill.asks:claude-code -->
-> Claude asks you first before:
-> - Paying over $N for one request, or paying a service you didn't name
-> - Keeping the graphics card busy over 10 minutes
-> - Overwriting, deleting or publishing anything
-> - Using a real person's face or voice
+> At Asking first's default, medium, Claude asks you first before:
+> - Posting to GitHub for you
+> - Deleting or overwriting your own files, models or local patches
+> - Using a real person's face or voice, once per person
 >
-> It never touches your originals or installs a tool unless you ask. It keeps How you work up to date as it learns you, and tells you each change.
+> Spending, long graphics card jobs and installs are asked at High, or past a paid limit you set; your own lines in How you work's Asking section beat the level. It keeps How you work up to date as it learns you, and tells you each change.
 <!-- /story -->
 
-Those are the consult's triggers, plus one of yours alone: an input you can't infer. Anything
+Those topics are the consult's triggers, plus one of yours alone: an input you can't infer. Anything
 else you decide.
 
 ## The user named a tool
@@ -174,7 +175,7 @@ Reply 1, 2, 3, or "go" for my pick.
 They cost money and send the user's material off the machine.
 
 - **Naming a tool is a yes to the tool, not to any cost.** Their limit (`wb studio limit` prints
-  it; Off, the default, asks before any paid call) is per request. A quote first where the service
+  it; Off, the default, is no limit: then spending is asked only where Asking first says) is per request. A quote first where the service
   gives one; over the limit, or a service they didn't name: a consult ("Your call: this costs
   money. 4 clips ≈ $2.40 (their quote), over your $2 limit. 1. One clip first ($0.60) …").
 - **No quote**: read the balance before and after and say both ("Took 38 credits (412 → 374).").
@@ -203,7 +204,7 @@ for it, and consent for a real person's face or voice.
 
 You keep what you learn about the user yourself, and say each change in one line: How you work
 is theirs to edit and yours to keep up to date, so Workbench fits them more each job. Money and
-anything that leaves the machine still wait for their yes (*What always asks*, the limit).
+the topics Asking first lists still wait for their yes (*What asks first*, the limit).
 
 - **A tool fact goes to your notes**, at most one a job: `wb studio learn "<fact>"`, and the
   reply's last line says so: "Noted for next time: <app>'s connection drops layers past 50, so I
@@ -221,7 +222,9 @@ anything that leaves the machine still wait for their yes (*What always asks*, t
   a paid service counted as one they named, the graphics card, overwriting or publishing, a real
   person's face or voice, a recipe's Ask me line) is written only on their explicit yes to that
   line, or their own words making it standing ("always fine to …"), never inferred from a job or
-  a one-off answer. A line that adds an ask or a caution needs no yes.
+  a one-off answer. A line that adds an ask or a caution needs no yes. The Asking section's lines
+  (`- never ask: <topic>`, `- always ask: <topic>`) change only through `wb studio ask <topic>
+  never|always|default --said "<their words>"`, never in a whole-page write, which refuses them.
 - **Never erase the user.** Write the whole new text with `wb studio page --set-file <file>
   --base <version>` (`wb studio page` prints it and its version; `--base ''` when it says "not
   written"). Exit 3 means it changed since you read it: read it again and merge, never
@@ -233,7 +236,7 @@ anything that leaves the machine still wait for their yes (*What always asks*, t
   under its 8,000 bytes by merging your own lines first, then near-duplicates, never losing what
   a line of theirs says.
 - **The first page**: after the first media job that taught you something about how they work,
-  when How you work is "not written", write it from this project, the request, their picks and
+  when How you work is "not written" (or holds its Asking section alone), write it from this project, the request, their picks and
   what `wb studio` found (never a sweep of their home folder), a few plain lines, guesses marked
   "(guess)", and end the result with: "Started Studio › How you work from this job: <the lines,
   or how many>. Change it any time in Studio." It holds no money limit.

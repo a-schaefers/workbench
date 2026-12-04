@@ -1001,7 +1001,7 @@ def _newest_change(key: str) -> dict | None:
 def _limit_says(v: float | None, who: str) -> str:
     from . import studio
     if v is None:
-        return f"Off: {who} asks before any paid call."
+        return f"Off: no limit. Whether {who} asks before spending is Asking first's (asked at High)."
     return f"{who} pays without asking up to {studio.money(v)} a request, on a service you named."
 
 
@@ -1057,8 +1057,8 @@ def studio_rows(driver: str | None = None) -> list[dict]:
     view = studio.view_texts(driver)
     verdicts = studio.asks_all(text)
     asking = [{"topic": k, **v} for k, v in verdicts.items()]
-    on = [k for k, v in verdicts.items() if v["ask"]]
-    odd = list(dict.fromkeys(r["key"] for r in studio.asking_lines(text) if not r["known"]))
+    on = [k for k, v in verdicts.items() if v["before"]]
+    odd = studio.unknown_lines(text)
     out.append({**_info(STUDIO_ASKS, "studio", studio.LEVEL_LABEL,
                         f"{studio.LEVEL_LABEL}: {level}. Asks before: {', '.join(on) or 'nothing'}."),
                 "kind": "asking", "value": None, "level": level,
@@ -1295,6 +1295,14 @@ def _page_file(argv: list[str]) -> Path | None:
 def _said(argv: list[str], ok: bool, out: str, err: str) -> str:
     said = _last(out) if ok else (_last(err) or _last(out))
     return said or ("done" if ok else "wb refused, and said nothing")
+
+
+def studio_only(key: str) -> bool:
+    """Whether a write of ``key`` is answered with studio_rows alone (the Studio view's, read
+    in-process): a `studio.` row in the studio group. Asking first's level is in Agents and roles,
+    and Settings draws the answer's rows whole: studio_rows alone emptied its table (the core's
+    review, 2026-12-03)."""
+    return key.startswith("studio.") and key != STUDIO_LEVEL
 
 
 def _row(key: str) -> dict:

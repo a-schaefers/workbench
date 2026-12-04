@@ -211,8 +211,12 @@ def coding_said(mode: str, who: str | None = None) -> tuple[str, str]:
 
 
 def coding_mode() -> str:
+    """coding.json's `mode` as chosen; none chosen is Asking first's `coding` verdict: ask at High,
+    else decide (#1720's review, 2026-12-03: High said "asks" while this said decide)."""
     mode = (store.read_json(store.home() / "coding.json", {}) or {}).get("mode")
-    return mode if mode in CODING else "decide"
+    if mode in CODING:
+        return mode
+    return "ask" if studio.asks("coding")[0] else "decide"
 
 
 def _allowances(task: store.Task) -> list[dict]:
@@ -5428,6 +5432,9 @@ def cmd_coding(a):
         die("a task, --edit, --said and --when go with wb coding allow; --did with wb coding used")
     if a.what:
         store.write_json(store.home() / "coding.json", {"mode": a.what, "ts": store.now()})
+        # a line in How you work that says the opposite goes: the newer choice decides (#1720)
+        if gone := studio.settle_line("coding", a.what != "decide"):
+            print(gone)
     label, why = coding_said(coding_mode())
     print(f"{CODING_LABEL}: {label}. {why}")
     for t in store.all_tasks():
@@ -10115,7 +10122,11 @@ def cmd_upstream(a):
             if not a.args:
                 print(upstream.mode_line())
             elif len(a.args) == 1:
-                print(upstream.set_mode(a.args[0]))
+                said = upstream.set_mode(a.args[0])
+                # a line in How you work that says the opposite goes: the newer choice decides (#1720)
+                if gone := studio.settle_line("github", a.args[0] != "auto"):
+                    print(gone)
+                print(said)
             else:
                 die("wb upstream mode auto|daily|never")
         elif a.action == "post":
@@ -11047,16 +11058,17 @@ def parser() -> argparse.ArgumentParser:
     x = ss.add_parser("level", help="print or set Asking first: low, medium (default) or high")
     x.add_argument("value", nargs="?", metavar="low|medium|high")
     x = ss.add_parser("ask", help="write a topic's line in How you work's Asking section: never or always "
-                      "ask, or default (the line removed: the level decides)")
+                      "ask, or default (the line removed: the level decides); github, coding and updates write "
+                      "their Settings row through")
     x.add_argument("topic")
     x.add_argument("mode", metavar="never|always|default")
     x.add_argument("--said", metavar="WORDS", help="the user's own words, kept in the line's note "
-                   "(needed from a driver for never and always)")
+                   "(needed from a driver for any change: a line, or a default that removes one or a Settings choice)")
     x.add_argument("--base", metavar="VERSION", help="the page version read ('' for not written); "
                    "another one now is refused, exit 3")
     x = ss.add_parser("asks", help="whether the driver asks before each topic, and why")
     x.add_argument("topic", nargs="?")
-    x.add_argument("--json", action="store_true", help="{topic: {ask, why, line}}")
+    x.add_argument("--json", action="store_true", dest="asks_json", help="{topic: {ask, why, how, line}}")
     x = ss.add_parser("choose", help="replace How the driver will choose: up to 5 lines of 80 characters, "
                       "each ending with its source tag")
     x.add_argument("lines", nargs="+", metavar="LINE")
