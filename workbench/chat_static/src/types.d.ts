@@ -56,7 +56,8 @@ interface WbApi {
   on(event: 'state' | 'view', fn: (arg: any) => void): void
   current(): string
   driver(): string | null
-  theme(name: unknown): void
+  theme(name: unknown, taken?: boolean): void   // taken: the server holds it (a Settings answer's row)
+  holdTheme(held: () => boolean): void          // Settings' theme write waiting: a state's theme waits too
 }
 declare var WB: WbApi
 

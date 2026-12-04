@@ -719,6 +719,14 @@ class Theme(Rows):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             tw.run_wb("chat", "theme", "claude-light")
         self.assertEqual(self.conf().read_text(), "[1]")
+        # a hand-edit that doesn't parse: never written over, its hosts kept (#1719 review, 2026-12-03)
+        broken = '{"hosts": ["box.example.org"], "upload_mb": 10,}'
+        self.conf().write_text(broken)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            tw.run_wb("chat", "theme", "claude-light")
+        self.assertEqual(self.conf().read_text(), broken)
+        self.assertFalse(settings.apply("theme", "claude-light")["ok"])  # the web app's click too
+        self.assertEqual(self.conf().read_text(), broken)
 
 
 class RunRows(Rows):

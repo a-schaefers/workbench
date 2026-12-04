@@ -501,7 +501,7 @@ sent for it (to every device, or with `endpoint` to that one) → `{}`.
 The web app's Settings: `{"rows": [...], "changes": [...], "ts": <seconds>}`. Each row is `{key, group, label, kind,
 …}`: `group` one of `significant`, `trivial`, `writing` (a card per role, #1553), a role of the user's own by its
 name (its card after those, titled by its role row's `card`, #1625), `shared`, `gpu`, `api`, `setup`, `studio`
-(the Studio view's, below), `workflows`, `terminal`, `experimental` (in that order); `more: true`, a row shown under its card's More (a role's model
+(the Studio view's, below), `workflows`, `web` (the web app's own: its Theme, #1719), `terminal`, `experimental` (in that order); `more: true`, a row shown under its card's More (a role's model
 for the side it isn't on, and thinking); `hidden: true`, a row the page doesn't show while it can do nothing; `fixed: true`, a
 choice shown as its `says` alone; `ask`, a row with a problem or a request the page offers to hand to the driver
 (true, or a string: the request); `brief`, what a folded card's summary says of it; `kind` one

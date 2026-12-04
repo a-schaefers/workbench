@@ -79,9 +79,10 @@ svg { width: 100%; height: 100%; display: block; }
 .presence.listening .dot { background: var(--ok); }
 .presence.working .dot { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
 .presence.away .dot { background: var(--warn); }
-/* the theme's accent, where rgb(217 119 87) was Claude's alone (#1719) */
-@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
-  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); } }
+/* the dot's own colour (--pulse), else the theme's accent, where rgb(217 119 87) was Claude's alone
+   (#1719): in OpenCode dark the waiting dot's amber pulsed in the working dot's blue (its review) */
+@keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse, var(--accent)) 55%, transparent); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--pulse, var(--accent)) 0%, transparent); } }
 
 /* the shell (#1284): Chat, Stats, Studio and Settings, one shown (body[data-view], from the hash). On a
    phone the nav is the body's last flex child, under the composer; from 601px it is a left rail */
@@ -190,12 +191,15 @@ body.kb-open #tabbar, body.kb-open .purpose { display: none; }
 .dstate .dstate-line { font-weight: 600; }
 .dstate .dstate-what { flex-basis: 100%; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; font: 12.5px var(--mono); }
 .dstate .dstate-next, .dstate .dstate-grant { color: var(--dim); }
+/* on the amber fill --dim read 4.18:1 in Claude light (#1719 review, 2026-12-03): a fifth of the
+   text colour in it, 5.19:1 there, 6.13:1 in OpenCode dark, 5.58:1 in Claude dark */
+.dstate.waiting .dstate-next, .dstate.waiting .dstate-grant { color: color-mix(in srgb, var(--dim) 80%, var(--fg)); }
 .dstate code { font: 12.5px var(--mono); overflow-wrap: anywhere; }
 .dstate .dstate-copy { position: relative; min-height: 32px; padding: 0 12px; font: inherit; color: var(--fg); background: var(--bg);
   border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
 /* 44 px to tap, the line no taller (#1339): its hit area reaches past its border, as .meta's buttons' do */
 .dstate .dstate-copy::after { content: ""; position: absolute; inset: -7px -1px; }
-.presence.waiting .dot { background: var(--warn); animation: pulse 1.6s ease-in-out infinite; }
+.presence.waiting .dot { --pulse: var(--warn); background: var(--warn); animation: pulse 1.6s ease-in-out infinite; }
 
 /* the open tasks and their models, over the thread (#1016): while away, all the user sees of them;
    three lines at most, whatever their names, so the thread keeps the screen (#1097) */

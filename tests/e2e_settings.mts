@@ -8,7 +8,7 @@
 // same table in Python, settings.rows() and settings.apply() on this run's WB_HOME, with #1280's
 // shapes and statuses, so a click still runs the real wb and writes the real file.
 import { execFile } from 'node:child_process'
-import { readFileSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -221,6 +221,57 @@ export async function check(page: any, ctx: E2eCtx) {
       await until(() => kept() === 'opencode-dark')
       await until(async () => (await worn()).bg === 'rgb(8, 8, 8)')
       if ((await served()) !== 'opencode-dark') throw new Error('served ' + await served())
+    })
+
+    await ctx.check('a state that comes while a Theme click waits leaves the click worn, and the server\'s theme after an answer is taken even when an older state said it (#1719 review)', async () => {
+      // the #1719 review (2026-12-03): a state carrying another device's theme was worn over a
+      // click still queued, and one equal to the last state's theme was dropped though a click
+      // had changed the page since
+      const file = env.WB_CHAT_CONFIG!
+      const conf = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8') || '{}') : {}
+      const put = (theme: string) => writeFileSync(file, JSON.stringify({ ...conf(), theme }))  // another device's, or the terminal's
+      const worn = () => page.evaluate(() => document.documentElement.dataset.theme)
+      // each state's newest message (the event's state is the page's own, without `theme`)
+      await page.evaluate(() => { if (window.e2eThemes) return; window.e2eThemes = []
+        WB.on('state', (s: any) => { const m = (s.messages || []).at(-1); if (m) window.e2eThemes!.push(String(m.text)) }) })
+      let n = 0
+      const state = async () => {  // a state from the server built after chat.json was written: it carries its theme
+        const text = `A state for the theme, ${++n}.`
+        ctx.wb('chat', 'reply', '--text', text)
+        await until(() => page.evaluate((t: string) => window.e2eThemes!.includes(t), text))
+      }
+      await reshow()
+      await until(async () => (await row('theme').count()) > 0)
+      if ((await worn()) !== 'opencode-dark') throw new Error('not opencode-dark: ' + await worn())
+      let gate: () => void = () => {}
+      const held = new Promise<void>(go => { gate = go })
+      mock(async (method: string) => { if (method === 'POST') await held; return null })
+      try {
+        await row('theme').locator('[role="radio"][data-value="claude-light"]').click()  // its write held
+        await row('theme').locator('[role="radio"][data-value="claude-dark"]').click()   // queued behind it, worn
+        if ((await worn()) !== 'claude-dark') throw new Error('the queued click not worn: ' + await worn())
+        put('claude-light')
+        await state()
+        if ((await worn()) !== 'claude-dark') throw new Error('a state put its theme over a waiting click: ' + await worn())
+      } finally { gate(); unmock() }
+      await until(() => conf().theme === 'claude-dark').catch(() => { throw new Error('chat.json: ' + conf().theme) })
+      await until(async () => (await worn()) === 'claude-dark')
+      await row('theme').locator('[role="radio"][data-value="opencode-dark"]').click()   // as it was
+      await until(async () => conf().theme === 'opencode-dark' && (await worn()) === 'opencode-dark')
+      await state()
+      // an answer that holds Claude light, its write never landing: the next state's OpenCode dark,
+      // the last state's too, is the server's, and the page takes it
+      const rows = (real ? await (await fetch(base + 'api/settings', { headers: { Authorization: 'Bearer ' + token } })).json()
+        : (await standIn(env, null))[1] as any).rows.map((r: SettingRow) => r.key === 'theme' ? { ...r, value: 'claude-light' } : r)
+      mock(async (method: string) => method === 'POST' ? answer(200, { ok: true, said: 'web app theme: Claude light', rows }) : null)
+      try {
+        await row('theme').locator('[role="radio"][data-value="claude-light"]').click()
+        await until(async () => (await worn()) === 'claude-light' && (await lit()) === 'claude-light')
+      } finally { unmock() }
+      await state()
+      await until(async () => (await worn()) === 'opencode-dark', 5000).catch(async () => { throw new Error('the server\'s theme not taken: ' + await worn()) })
+      await reshow()
+      async function lit() { return row('theme').locator('[aria-checked="true"]').getAttribute('data-value') }
     })
 
     await ctx.check('a refused change (409) puts the control back, toasts the refusal by the row\'s label and keeps it under the row past the toast; one request at a time, the next click waits (#1563)', async () => {

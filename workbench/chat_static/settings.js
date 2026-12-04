@@ -118,6 +118,7 @@
         if (queue[i].key === key)
             return queue[i]; return null; };
     const shown = (row) => { const p = pending(row.key); return p ? p.value : row.value; };
+    WB.holdTheme(() => !!pending(THEME_KEY)); // a state's theme waits while a click's does (#1719 review)
     async function load() {
         const n = ++reads;
         try {
@@ -239,7 +240,7 @@
         // the theme the answer's rows hold: the new one, or after a refusal the one kept (#1719)
         const theme = key === THEME_KEY && rows ? rows.find(x => x.key === THEME_KEY) : undefined;
         if (theme && !pending(THEME_KEY))
-            WB.theme(theme.value); // a later click still queued is worn already
+            WB.theme(theme.value, true); // a later click still queued is worn already
         if (went && then)
             send(then.key, then.value); // its toast is the next answer's
         else

@@ -107,6 +107,7 @@
   // what the page shows for a key: its newest queued value over the server's (the choice lit at once)
   const pending = (key?: string) => { for (let i = queue.length - 1; i >= 0; i--) if (queue[i].key === key) return queue[i]; return null }
   const shown = (row: SettingRow) => { const p = pending(row.key); return p ? p.value : row.value }
+  WB.holdTheme(() => !!pending(THEME_KEY))  // a state's theme waits while a click's does (#1719 review)
 
   async function load() {
     const n = ++reads
@@ -194,7 +195,7 @@
     busy = false
     // the theme the answer's rows hold: the new one, or after a refusal the one kept (#1719)
     const theme = key === THEME_KEY && rows ? rows.find(x => x.key === THEME_KEY) : undefined
-    if (theme && !pending(THEME_KEY)) WB.theme(theme.value)  // a later click still queued is worn already
+    if (theme && !pending(THEME_KEY)) WB.theme(theme.value, true)  // a later click still queued is worn already
     if (went && then) send(then.key, then.value)  // its toast is the next answer's
     else WB.toast(said, { error: !went })       // a refusal stays to be read (#1624)
     draw()                              // from the answer's rows: a refusal reverts the control

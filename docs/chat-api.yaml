@@ -1066,7 +1066,7 @@ components:
         group:
           type: string
           description: a built-in role's card, a role of the user's own by its name (#1625), or one of the rest
-          examples: [significant, trivial, writing, shared, gpu, api, setup, studio, workflows, terminal, experimental]
+          examples: [significant, trivial, writing, shared, gpu, api, setup, studio, workflows, web, terminal, experimental]
         card:
           type: string
           description: a role of the user's own's row, its card's title (#1625)

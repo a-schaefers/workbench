@@ -2412,11 +2412,17 @@ def theme() -> str:
 
 def set_theme(name: str) -> None:
     """Keep ``name`` (one of THEMES) as chat.json `theme`, the file's other keys as they were.
-    ConfigError for a chat.json that isn't a JSON object: written over, its `hosts` would be lost."""
+    ConfigError for a chat.json that doesn't parse or isn't a JSON object: written over, its `hosts`
+    would be lost. Read raw, not through store.read_json, whose {} for a file that doesn't parse
+    wrote a hand-edit's trailing comma over with the theme alone, its hosts gone and the tunnel 403
+    (#1719 review, 2026-12-03): the first time wb writes this file the user edits."""
     if name not in THEMES:
         raise ValueError(f"{name}: one of {', '.join(THEMES)}")
     path = config_path()
-    conf = store.read_json(path, {}) if path.exists() else {}
+    try:
+        conf = json.loads(path.read_text()) if path.exists() else {}
+    except (ValueError, OSError) as err:
+        raise ConfigError(f"{path} can't be read ({err}): fix it, then set the theme") from None
     if not isinstance(conf, dict):
         raise ConfigError(f"{path} isn't a JSON object: fix it, then set the theme")
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -1888,7 +1888,9 @@ async function run(engine: string, device?: string) {
           + '<div class="shots"><figure><div class="missing" data-e2e-text="shots missing">Expired</div></figure></div>'
           + '<div class="shots-of" data-e2e-text="shots-of">Two screenshots</div>'
           + '<div class="takes"><figure class="take"><span class="take-line" data-e2e-text="take-line">-14 LUFS</span>'
-          + '<span class="missing" data-e2e-text="take missing">Gone</span></figure></div>')
+          + '<span class="missing" data-e2e-text="take missing">Gone</span></figure></div>'
+          // the waiting line's second sentence on its amber fill: 4.18:1 in Claude light (#1719 review)
+          + '<div class="dstate waiting"><span class="dstate-next" data-e2e-text="dstate-next">Answer it in the terminal.</span></div>')
         put('#view-stats .view-in', '<div class="card"><span class="ok" data-e2e-text="stats ok">resident</span>'
           + '<span class="warn" data-e2e-text="stats warn">split</span><span class="claude" data-e2e-text="stats claude">fix-nav</span>'
           + '<p class="st-note" data-e2e-text="st-note">Not updated</p>'
@@ -1898,7 +1900,7 @@ async function run(engine: string, device?: string) {
       try {
         const names: [string, string][] = [['#ts-back', 'chat'], ['#ts-refresh', 'chat'], ...await page.$$eval('[data-e2e-text]',
           (x: HTMLElement[]) => x.map(e => [`[data-e2e-text="${e.dataset.e2eText}"]`, e.closest<HTMLElement>('[data-e2e-probe]')!.dataset.e2eProbe]))]
-        if (names.length !== 18) throw new Error('probes: ' + JSON.stringify(names))
+        if (names.length !== 19) throw new Error('probes: ' + JSON.stringify(names))
         const low: string[] = []
         // the three themes (#1719), worn as Settings' Theme row wears one: the page's own switch
         for (const scheme of ['opencode-dark', 'claude-light', 'claude-dark']) {
@@ -2026,7 +2028,7 @@ async function run(engine: string, device?: string) {
         return { keys, status: r.status, messages: Array.isArray(state.messages), posted: p.status, timed: [q.status, JSON.stringify(await q.json())], cur: WB.current(), seen,
           token: WB.token().length > 20, toast: t.classList.contains('on') && t.textContent }
       })
-      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,driver,on,post,roving,theme,toast,token,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
+      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,driver,holdTheme,on,post,roving,theme,toast,token,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
         cur: 'settings', seen: ['settings'], token: true, toast: 'Saved.' })) throw new Error(JSON.stringify(got))
       const was = await page.evaluate(() => window._states)
       wb('chat', 'reply', '--text', 'A state for the views.')

@@ -1275,10 +1275,17 @@
     // The theme (#1719, 2026-12-03): <html data-theme>, which the server writes into the page for the
     // first paint, and the theme-color and color-scheme metas, read from the theme's own --bg and
     // color-scheme so app.css stays their one source. A state's theme is taken only when it moved
-    // (another device, the terminal, this page's own POST landing): one that came while a Settings
-    // click waited put the old theme back for a moment
+    // from the one the server was last known to hold (`kept`: the last state's, or a Settings answer's
+    // row), and never while Settings has a theme write queued or in flight (`themeHeld`): a state
+    // that came while a click waited put the old theme back for a moment, and one that kept a theme
+    // a click had changed and another device then put back was never taken (the #1719 review,
+    // 2026-12-03). A direct call (the e2e's contrast probes) changes neither
     const THEMES = ['opencode-dark', 'claude-light', 'claude-dark'];
-    function setTheme(name) {
+    let kept;
+    let themeHeld = () => false;
+    function setTheme(name, taken = false) {
+        if (taken && typeof name === 'string')
+            kept = name;
         const to = typeof name === 'string' && THEMES.includes(name) ? name : THEMES[0];
         const root = document.documentElement;
         if (root.dataset.theme === to)
@@ -1292,7 +1299,6 @@
         if (scheme && cs.colorScheme)
             scheme.content = cs.colorScheme;
     }
-    let stateTheme;
     function apply(s, { reply = false, quiet = false } = {}) {
         if (reply && typeof s.now === 'number' && s.now < stamp)
             return render();
@@ -1304,10 +1310,8 @@
             return; // updated: the new page
         if (s.build)
             build = s.build;
-        if (s.theme && s.theme !== stateTheme) {
-            stateTheme = s.theme;
-            setTheme(s.theme);
-        }
+        if (s.theme && s.theme !== kept && !themeHeld())
+            setTheme(s.theme, true);
         live = true;
         reachable = true;
         if (!quiet)
@@ -3010,8 +3014,11 @@
         // server's first state: the tour, loaded after that state may have come, names it at once and
         // waits for one (a key taken) when none came (tour.ts, 2026-12-02)
         driver: () => live ? driverKind() : null,
-        // Settings' Theme row: its choice shown at once, before the server's answer (#1719)
-        theme: setTheme,
+        // Settings' Theme row: its choice shown at once, before the server's answer, and the answer's
+        // row (`taken`); `holdTheme`, its queue, which a state's theme waits on (#1719)
+        theme: (name, taken) => setTheme(name, !!taken),
+        holdTheme: (held) => { if (typeof held === 'function')
+            themeHeld = held; },
     });
     setView(location.hash.slice(1));
     async function firstState() {
