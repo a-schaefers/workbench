@@ -4158,7 +4158,7 @@ A batch's other tasks are acked up to the row's stamp as written, never below th
   `register.tsx`; a `cause` outside the step's, `OUTSIDE_NEXT`, #1247; a question names `wb answer <n> --id <id>`, a PERMISSION one its `wb allow`); a batch wakes as `[workbench] Tasks <a>, <b> were interrupted.` with
   `BATCH_NEXT` (#544). A prompt the engine drops puts `acked` back (unless something acted since)
   and the safety net retries.
-- **Acting acknowledges.** `feedback`, `next`, `answer`, `allow`, `note`, `resume`, `takeover`,
+- **Acting acknowledges.** `feedback`, `next`, `rewind`, `answer`, `allow`, `note`, `resume`, `takeover`,
   `accept`, `discard`, `stop` ack the task (`cli._ack_all`), stopping just before the oldest unacked
   notice of the kind the phase stands for (`question` while asking, `checkin` while queued, running
   or testing, else the phase's name), else at now; never backwards (a note seconds after a failure
@@ -4216,7 +4216,10 @@ session's notice is at most toasted. `wb status`, a bare `wait`, and `stop`/`tak
 --all` from Claude Code's Bash take the caller's scope (`cli._caller`: `CLAUDE_CODE_SESSION_ID`,
 `claude-sessions/<CLAUDE_PID>` under this process's start, #787, the directory; `--all-sessions`
 for all; #693; an OpenCode driver's: *The OpenCode driver* below). Among owners the first to deliver wins. A session with no person (`claude -p`) does
-nothing until a surface attaches.
+nothing until a surface attaches. A task or run a conversation wb runs for an agent started (task.json or
+run.json `headless_thread`) is that thread's alone, both ways (*The task fence*, #1748, #1814, #1815): no
+session near it is woken for it or adopts it while the thread is dispatched, and that conversation's caller
+(`cli._headless_scope`; the mod in its tmux host, `headlessOwner`) owns only its own thread's and ids'.
 
 ### The OpenCode driver: whose task it is
 On the OpenCode path (2.2, #1296) the driver (the model with the final say) is an OpenCode
@@ -4466,7 +4469,7 @@ in the task sheet's note, #1339): while away, the chat is all the user sees.
   line it reads `[•_•] <link>`; narrower still the bar says `[•_•] Claude's Workbench` and the link
   goes on bar-coloured rows of its own under it (key `modeline-url-<n>`), cut by characters, never
   by words, so it stays one link to copy. The link comes from `chatLink`: `wb chat url --json`
-  (its `state`, `url`, `why`; `linkOf` reads it whole or not at all) at `session.start`, every
+  (its `state`, `url`, `why`, and `mirror` while the user's mirror is on, *The mirror*; `linkOf` reads it whole or not at all) at `session.start`, every
   `CHAT_CHECK_MS` (60 s), at once when chat/switch.json changes (`readSwitch`, a `wb chat on|off`),
   and again `CHAT_RECHECK_MS` (3 s) after a newly `started`, `failed` or `blocked`, once: one that
   stays down waits the minute. A url is taken only whole (`/^https?:\/\/\S+#token=\S+$/`), and
@@ -4979,7 +4982,7 @@ read as a wrong id, Claude hunted for the "right" one).
   `cli.API_NOT_YET` before any dialog); `wb try --model` refuses one (`<id>
   is an API model: wb try runs on GPU models only`, before the sample is copied); `wb model
   sizes|retire|rename` on an API id refuse (`sizes are for GPU models; API models run by role`,
-  `cli.API_SIZES`), and `wb bench --model` refuses one (replays take the GPU lease).
+  `cli.API_SIZES`), and `wb bench run --model` refuses one (replays take the GPU lease).
 
 **Thinking off by default** (#1018). An API task runs with thinking off unless its role says on
 (`thinking: off|on`, decision 5 of #1008; task.json `thinking`, default off). Why off: API
@@ -5357,8 +5360,8 @@ probe of a provider (hosted.json, status's key source and api-health.json). The 
 (`hosted_doc`: two OpenCode starts, a hung one `CATALOG_TIMEOUT`) only with no GPU model or a role on
 API; a GPU-only user's section reads hosted.json as it is, never rebuilt, so `wb models` waits as it
 did before API models (#1026's review: 4 s on a slow read, every `HOSTED_TTL`), and with no hosted.json
-yet says `catalog: not read yet (wb models --api <text> reads it)`. Each role (`significant`,
-`trivial`, `writing`, from `routes.read`, where each runs by `routes.effective_via`): `gpu (the router's pick above)` or its pinned GPU id, `· API kept: <id>` when one is stored; an
+yet says `catalog: not read yet (wb models --api <text> reads it)`. Each role (the built-ins and the user's,
+`routes.roles_of` of `routes.read`, where each runs by `routes.effective_via`): `gpu (the router's pick above)` or its pinned GPU id, `· API kept: <id>` when one is stored; an
 API role its id, `ready` or status's `why` (or `models.unlisted_why`: `not in OpenCode's catalog now`, with a
 provider's missing key named, #1529), `· thinking off|on`,
 `· set by you MM-DD` (`_set_on`: none for a `ts` that isn't a time, a hand-edited 1e20 or NaN), and
@@ -5559,7 +5562,9 @@ known cost`, `savings.api_totals`, trials included, `unknown_parts`, #1106; its 
 (free ones, those the catalog doesn't say, a key wb can't hold): never each id, as a provider may list
 hundreds. Only hosted.json's catalog: no network beyond it. Then `Roles learned (wb route learn): …`
 (`cli.scout_learn_lines`, #1733), each role's own record's lines, the one role change the check makes
-on its own initiative (*Roles that grow with use*). Past those the driver researches primary
+on its own initiative (*Roles that grow with use*), then the Studio's (`studio.scout_lines`, *The studio*:
+How you work, the paid limit and the declined offers, #1751), only with found.json or How you work
+written. Past those the driver researches primary
 sources, recommends keep / add / retire and changes nothing without the user's yes; `wb scout --done
 --notes "…"` records it (`scout.json` `done_at`); `--due` says whether one is due; `--if-due`
 offers it once a due period (the OpenCode plugin's: *Background jobs on OpenCode*).
@@ -6259,7 +6264,7 @@ agent's own commands, and a task started from a terminal gave its agent no `CLAU
 role change was the user's own, #1310), Claude Code (`CLAUDECODE=1`), an OpenCode driver (`OPENCODE_SESSION_ID`,
 #1309; before it, an OpenCode driver was taken for the user at a terminal), or another driver (`other`: a generic
 agent mark, `store.AGENT_MARKS`, 2026-12-02), a gated change whose topics Asking first asks about
-(`routes.asked(ch.topics)`: none at the default level, #1720; always for an agent's call; refused outright, any level, where nobody is at the computer: `cli.user_decides`, #1762) applies only when
+(`routes.asked(ch.topics)`: none at the default level, #1720; always for an agent's call; refused outright, any level, where nobody is at the computer, `store.unattended`'s `WB_HEADLESS` or `WB_SCHEDULE`: `cli.user_decides`, #1762) applies only when
 `routes.approved({argv, change})` holds; one it doesn't ask about applies at once, the driver saying it in one line: `$WB_HOME/route-ok.json` (`ROUTE_OK`), written by the mod's
 dialog (*The consent gate*), fresh for `ROUTE_OK_SECS` 120, its `argv` the canonical command
 (`cli._route_argv`: after `wb`, the API id as resolved, flags in one order, so an abbreviation or
@@ -6307,7 +6312,7 @@ used the yes up, and the retry asked again, #1104): under a model (`store.under_
 `start <task> on API <id> (not a role's choice) · your code goes to <provider> · thinking off`
 (`cli.start_line`; its thinking `routes.thinking_of(m, "off")`, what the task will do, #1237), else exit 3 with the same wording. A GPU `--model` and `wb
 model sizes` are as before: router-driven, and the driver says the model in its reply. The bench driver
-inherits `CLAUDECODE`, so a replay on an API model would meet this gate with no dialog; `wb bench
+inherits `CLAUDECODE`, so a replay on an API model would meet this gate with no dialog; `wb bench run
 --model` refuses API models anyway until #1026 decides that path.
 
 ### Privacy for API roles
@@ -6396,7 +6401,7 @@ asked and it is refused (`the user is away, so nobody was asked`). OpenCode's pl
 
 **OpenRouter** routes to the role's backends alone, enforced by the keyhole (*What the agent knows*, *OpenRouter, routed
 by the keyhole*). `wb route <role> openrouter/<vendor>/<model>` takes `--order <name>[,<name>]`; with none OpenRouter picks
-the backend by its own and the account's settings, no fallbacks (`keyhole.route_body`), and the dialog says so (`via
+the backend by its own and the account's settings, no fallbacks (`Keyhole.route_body`), and the dialog says so (`via
 OpenRouter to its choice of backend`, `routes.OPENROUTER_ANY`). It was refused without one (`order_refusal`,
 `cli._order_check`), so Claude asked the user which backends before a dialog that asks them anyway (#1322);
 routes.json's role keeps `order` (`privacy.parse_order`; `routes.normalize` keeps it through every read and edit,
@@ -6504,8 +6509,7 @@ bare result; `calls` counts distinct assistant message ids, since `num_turns` co
 calls). The row has `arm: "claude"`, `model`/`label` `"claude"`, `claude`, `turns`, `claude_model`;
 `wb bench report` lists it under "Claude writing it" with the step's handoff cost (`handoff_cost`:
 the results row's `steps[step-1].claude`, *Each step's share*) and the ratio, or "not comparable"
-for a row with only a whole multi-step task's cost (before #558). Refused without `--yes`: it spends
-Claude tokens, and nothing runs it on its own.
+for a row with only a whole multi-step task's cost (before #558). Nothing runs it on its own.
 
 ## Optimize: measuring this machine, when asked
 
@@ -6525,7 +6529,8 @@ the end of `wb setup`, after each Ollama `wb model add` (pull, register and wind
 the first run's separate yes for it, #1195), and once per Claude Code session after its first quiet turn (the mod's
 `measureIfDue`, `quietForJobs`, #541, a toast, no wake), through `wb optimize start --if-due`, which
 waits while a task holds the GPU or a local OpenCode driver drives on it (#1501), and
-measures only the new or stale models (`--all` measures every one). `--bench` and anything heavier
+measures only the new or stale models; a `wb optimize start` the user asked for measures every one
+(the detached run's `--all`, as does one after a stopped run or a changed GPU). `--bench` and anything heavier
 wait for the user to ask: an unannounced long run could be cut short and alarm people (the user,
 2026-11-18).
 
@@ -6548,7 +6553,7 @@ when it has another model loaded (`busy`), or when another client is using the m
 `free_gpu`s only before its first local probe (#583). A model it can't measure goes in `skipped`
 (`_skip`: `busy`, `failed` for a `RuntimeError`, `unreachable` for an `OSError`) with a
 `retry_after` from `RETRY_SECS` (6 h, 1 day, 7 days), and the run carries on (#583: one HTTP 500
-stopped the run, and a skipped model was "new" every session); `--all` retries them, and a
+stopped the run, and a skipped model was "new" every session); a run asked for retries them, and a
 measured row clears its entry. Real work stops
 it: `cli._preempt_bench` sends SIGTERM and waits up to `OPTIMIZE_EXIT` (30 s) before reading the
 GPU's holders (#161); fits so far stay. `--bench` then starts `wb bench run` on every model,
