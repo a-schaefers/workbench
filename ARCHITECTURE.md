@@ -7753,7 +7753,7 @@ client; the server needs no browser.
   allow-list, `AGENT_MAY` (`(method, path)` pairs, a trailing `/` matching by prefix: GET `/api/health`,
   `/api/wait`, `/api/state`, `/api/stream`, `/api/upload/`, `/api/file/`; PUT `/api/upload/`; POST
   `/api/send`; `chat.agent_may`), checked for every `/api/` request before its path's own handler
-  (`Handler._gate`: the token's 401, then 403 `agent_forbidden`), so an endpoint added later is the user's alone until
+  (`Handler._gate`: another page's 403 `foreign_origin`, the token's 401, then 403 `agent_forbidden`), so an endpoint added later is the user's alone until
   named there (#1280: the deny-lists it replaced, `AGENT_DENIED` and `AGENT_UNREAD`, left every new
   one open to agents). Every other path is 403 `agent tokens can't use <path>` (`chat.agent_refusal`),
   or the old wording where there was one (`AGENT_CANT`, wording only: `/api/push`, `/api/active`,
@@ -7841,7 +7841,7 @@ client; the server needs no browser.
   `ERRORS_SAID`, or `x-user-only` against every route outside `AGENT_MAY` (`chat.agent_may`). Every error answer is
   `{error, code, …}` (`Handler._json` adds `code` from `ERROR_CODES` by status unless the answer
   names its own: `token_revoked`, `not_local`, `unknown_host`, `agent_forbidden`,
-  `bad_idempotency_key`, and `not_audio` for `/api/transcribe/`'s 415 (the upload's type, not the
+  `bad_idempotency_key`, `foreign_origin` (*CSRF and origin*), and `not_audio` for `/api/transcribe/`'s 415 (the upload's type, not the
   request's), `ERRORS_SAID`); `error` stays the text, as `app.ts` and `ask_workbench.py`
   show it as is. `Handler.send_error` answers http.server's own refusals (501 for another method,
   a malformed request line) in that shape: they were HTML. A revoked agent token's sha256 moves to
@@ -8062,6 +8062,8 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   `unknown host <host>: add it to chat.json's hosts`: this stops other pages and DNS rebinding. Headers: `Cache-Control: no-store`
   (not `/api/file`), `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, a CSP (`default-src 'self'`,
   inline styles only, images also and media only from `blob:`, no framing, no forms).
+- Every `/api/` request (any method) and every PUT and POST: a web page that isn't the chat's own
+  is 403 `foreign_origin`, before the token (`Handler._foreign` in `Handler._gate`; *CSRF and origin*).
 - `GET /`, `/<name>` with a known suffix (`TYPES`: html, js, css, svg, png, webmanifest) from
   `chat_static/` itself, never a subdirectory (so never `src/`, the TypeScript), else 404; `/manifest.webmanifest?k=<token>` (constant time) gives `start_url:
   "/?token=<it>"`, any other `k` the plain `/`; its `theme_color` and `background_color`, and `index.html`'s
@@ -8789,9 +8791,43 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   start) is `down`, and tried again after `TOP_RETRY_S` 30 s, doubling to `TOP_RETRY_MAX_S` 10 min, the
   backoff reset by a tick (the pane's `TOP_RETRY_MS`, `RETRY_MAX_MS`). Its viewers wait on its own
   condition, woken by the child's lines, never on the `Hub`; `wb top` also ends once its parent goes.
-- **CSRF and origin.** The token rides an `Authorization: Bearer` header, with no cookies and no
-  CORS headers; a JSON body forces a preflight the server never answers, so a cross-site page
-  can't write; the Host check (`Handler._allowed`) stops DNS rebinding. Nothing more is added.
+- **CSRF and origin.** A web page in the user's browser can never act on Workbench (the owner,
+  #1724, 2026-12-03). The token rides an `Authorization: Bearer` header, with no cookies and no
+  CORS headers (`OPTIONS`, `HEAD` and every method without a `do_<method>` are http.server's 501,
+  `send_error`, which adds none); a JSON body forces a preflight the server never answers; the
+  Host check (`Handler._allowed`) stops DNS rebinding. And `Handler._foreign`, first in
+  `Handler._gate` (every `/api/` request of any method, every PUT and POST), refuses 403
+  `foreign_origin` more than one `Origin`, `Sec-Fetch-Site: cross-site`, an `Origin` that isn't
+  the page's own, or `same-site` without the page's own `Origin`. `Sec-Fetch-Site: same-origin`
+  passes whatever the `Origin`: it is the browser's word that the page is the chat's own,
+  whatever a proxy did to the Host, and no page can send a `Sec-` header (a tunnel rewriting the
+  Host under `hosts: ["*"]`, and a local https proxy on another port, were refused every write
+  until the review of 2026-12-03). Without it (Safari before 16.4, Firefox before 90) the
+  `Origin` decides, by name and port (`chat.authority`; `Handler._own_origin`): the request's
+  `Host` (a port forward, a tunnel's name and `hosts: ["*"]` keep working); the Host a proxy
+  says it received (`X-Forwarded-Host`, else `Forwarded`'s `host=`, at `X-Forwarded-Proto`'s
+  scheme when it names one: `Handler._proxied_host`; a page can't send either, a preflight);
+  `localhost` or a loopback address (`chat.is_loopback`, an address: `127.evil.com` passed a
+  `127.` prefix) at the server's own port; a name in chat.json's `hosts` at its scheme's default
+  port, when the proxy named no Host and the Host isn't that name at another port. Never another
+  port of a name, which SameSite counts as same-site: a dev server on another `localhost` port,
+  or another app at a `hosts` name's port 3000 (which reached `/api/send` until the same
+  review), nor `null`. Old browsers behind a local proxy that rewrites the Host and names none
+  (nginx's default `proxy_pass`) are refused: pass the Host on, or set `X-Forwarded-Host`.
+  It holds once #1707's cookie carries the page's token. GETs too, not only writes: a
+  wait retires an expired message, a stream evicts the oldest when full, `/api/top` starts `wb top`;
+  the page's own fetches are same-origin. A script (curl, `mcp_server.py`, `ask_workbench.py`, the
+  e2e test's node `fetch`) sends neither header and passes by its token. `ChatOrigin` tests every
+  `ROUTES` entry, by method, at `/api/` and `/api/v1/`. What answers without a token, each holding
+  nothing of the user's:
+  - `GET /`, `/index.html`: the page's shell, the same file for everyone; its token comes from the
+    URL fragment, which no request carries.
+  - `GET /<name>` with a `TYPES` suffix from `chat_static/` (never a subdirectory): the shipped
+    scripts (`sw.js` among them), styles and icons, public in the repository.
+  - `GET /manifest.webmanifest`: the shipped manifest; `?k=` puts a token in `start_url` only when
+    it is the token already (constant time), so it tells a guesser nothing.
+  - Every refusal (401, 403, 404, 501): a fixed line; and `X-Workbench-Chat` on every answer, an
+    HMAC keyed by the token (`chat.identity`), which gives none of it away.
 
 ### The Settings view (settings.ts)
 
@@ -13023,7 +13059,16 @@ control checks", its words for a same-origin fetch a reload cut off, which Playw
 and `about: {task}` (#1201); that it listens on 127.0.0.1 alone, an old `bind` ignored and `hosts` adding a tunnel's
 name (`--bind` and `--host` gone), and that an agent token carrying any proxy's forwarding header is 403 `not_local`
 while the user's token still works through it (#1616,
-`test_an_agent_token_through_a_tunnel_is_refused_while_the_users_token_still_works_1616`). `WebChat` runs the agents' client, `skill/agents/ask-workbench/scripts/ask_workbench.py`, against its server with a
+`test_an_agent_token_through_a_tunnel_is_refused_while_the_users_token_still_works_1616`). `ChatOrigin` (#1724),
+generated from `chat.ROUTES` (each method, `/api/` and `/api/v1/`): another site's `Origin`, `Sec-Fetch-Site: cross-site`,
+another `localhost` port's `Origin`, `null` are 403 `foreign_origin` under either token; the page's own `Origin`, a port
+forward's, a tunnel's in `hosts` (passed on or rewritten) and no header reach the token (401 without one); behind a proxy
+that rewrites the Host, `Sec-Fetch-Site: same-origin` or the proxy's `X-Forwarded-Host`/`Forwarded` (at its scheme)
+let the page write under `hosts: ["*"]` and from a local https proxy, while another port of a `hosts` name and
+`127.evil.com` at the chat's port are refused (the review of 2026-12-03,
+`test_a_proxy_that_rewrites_the_host_still_lets_the_page_write_and_no_other_port_or_127_name_gets_in`); a foreign
+Host is `unknown_host`; `OPTIONS`/`HEAD`/`DELETE` 501 with no `Access-Control-*`; the page, its files and the manifest
+alone answer without a token. `WebChat` runs the agents' client, `skill/agents/ask-workbench/scripts/ask_workbench.py`, against its server with a
 listener played in the test (#1042), a Claude Code one and an OpenCode one (a heartbeat listing its session) each
 taking a request, its follow-up and a later report and named as the one that answered, and with both open a plain
 report threading to the agent only from the one that listens (#1366), and against a stub that cuts a send (one Idempotency-Key every try; cut for good,
