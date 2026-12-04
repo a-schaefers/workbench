@@ -9051,6 +9051,12 @@ sheet's foot (`.ts-foot`, sticky) and sets `about: {task}` (`setAbout`), so the 
 reaches Claude as `[web chat] (about task <task>) …`; under it the next steps of the task's phase
 (`NEXT`, `drawNext`: `Why did it fail?`, `Try it again`, `Discard it` for a failed or stuck task,
 `Review it` for one in review) each fill the box, tagged with the task, for the user to send.
+A tap's words (these, the empty state's starter chips, Settings' Ask) go in through `fill`: after what the box
+holds, a blank line between, saved as the draft, and nothing added when the box already ends with them; a next
+step sets `about: {task}` only when none is pending, or nothing is typed and the pending one is not this task's (#1779: a tap
+replaced the typed message and its saved draft, and an images' about with them); kept under another task's about or an
+images' one, its words name their task, `Try it again (task <task>)` (the #1779 review: the kept about carried a plain
+`Try it again` tapped on B's sheet to task A).
 Steering stays Claude's (`wb steer`), and the page never steers, edits or accepts.
 **The app and notifications.** The manifest ("Workbench", `short_name` "Workbench", the description naming Claude Code or OpenCode) is offered over https only (`app.ts` removes its link
 over http: localhost counts as secure and one computer got two apps); there the Settings card says how to get
@@ -10351,7 +10357,7 @@ alone, and a generic renderer: a new setting touches only Python.
   - **Ask <driver>** (`.set-ask`, the web app's review, 2026-11-26: Settings' only fixes were terminal
     commands a phone can't run): on a `note`, a row with `help` or one with `ask`, a link (a 44 px button,
     named as the state's `driver.who` names it) that calls `WB.ask`: the Chat view, `ask` when a string,
-    else `Help me with Settings › <its card>: <its line>`, put in its box after what the box holds (a blank
+    else `Help me with Settings › <its card>: <its line>`, put in its box after what the box holds (`fill`, a blank
     line between; a typed message was replaced, its draft with it: #1563), for the user to send; it waits like
     any message, so no listener is needed. The words say what it is about: an `about` names a task or a take,
     which the server checks.
