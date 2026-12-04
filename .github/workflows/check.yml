@@ -68,6 +68,9 @@ jobs:
       # nightlies' 600: the slowest test takes under 30 s, and a hang (one in the 40 runs to
       # 2026-11-25) held its pull request 10 minutes past its other shards
       WB_TEST_HANG_SECS: '300'
+      # past this the shard dumps every test process's stack and log, then fails: before the
+      # job's 30-minute timeout cancels it unnamed (scripts/suite.sh, 2026-12-04)
+      SUITE_DEADLINE: '1200'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

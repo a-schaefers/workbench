@@ -423,6 +423,79 @@ class SuiteHooks(unittest.TestCase):
                                         capture_output=True).returncode, 64)
 
     @unittest.skipUnless(_bash_51, "scripts/suite.sh needs bash 5.1 (wait -n -p): check.yml's Linux has it")
+    def test_suite_sh_retries_a_failed_test_once_alone_and_names_it_flaky_but_fails_a_steady_one(self):
+        # the owner, 2026-12-04: a flaky test held the README's pull request ("make it robust, keep
+        # it fast"): one retry of what failed, named as flaky, never a hidden pass
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "tests").mkdir()
+        shutil.copy(ROOT / "tests" / "__init__.py", tmp / "tests" / "__init__.py")
+        (tmp / "tests" / "test_flaky.py").write_text(
+            "import os, unittest\n"
+            "class Flaky(unittest.TestCase):\n"
+            "    def test_once(self):\n"
+            "        if not os.path.exists('tried'):\n"
+            "            open('tried', 'w').close()\n"
+            "            self.fail('first try fails')\n"
+            "    def test_steady(self):\n"
+            "        if os.path.exists('steady'):\n"
+            "            self.fail('fails every time')\n"
+            "    def test_fine(self):\n"
+            "        pass\n")
+        script = str(ROOT / "scripts" / "suite.sh")
+        env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "GITHUB_STEP_SUMMARY")}
+        env["GITHUB_STEP_SUMMARY"] = str(tmp / "summary")
+        r = subprocess.run(["bash", script, "1/1", "2"], cwd=tmp, env=env, capture_output=True,
+                           text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("=== retry, alone: tests.test_flaky.Flaky.test_once", r.stdout)
+        self.assertIn("::warning title=Flaky test::tests.test_flaky.Flaky.test_once failed in shard 1/1",
+                      r.stdout)
+        self.assertIn("tests.test_flaky.Flaky.test_once", (tmp / "summary").read_text())
+        # a test that fails again alone fails the shard, its retry printed
+        (tmp / "tried").unlink()
+        (tmp / "steady").touch()
+        r = subprocess.run(["bash", script, "1/1", "2"], cwd=tmp, env=env, capture_output=True,
+                           text=True, timeout=120)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("fails every time", r.stdout.split("=== retry, alone:", 1)[1])
+        self.assertNotIn("::warning", r.stdout)
+        # past SUITE_RETRY_MAX failures, no retry: a broken change fails at once
+        (tmp / "tried").unlink()
+        r = subprocess.run(["bash", script, "1/1", "2"], cwd=tmp, env={**env, "SUITE_RETRY_MAX": "1"},
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("=== retry", r.stdout)
+
+    @unittest.skipUnless(_bash_51, "scripts/suite.sh needs bash 5.1 (wait -n -p): check.yml's Linux has it")
+    def test_suite_sh_past_its_deadline_prints_each_processs_stack_and_log_and_fails(self):
+        # fixes-r1's shard 4 ran 35 minutes and was cancelled with nothing said of where (2026-12-04):
+        # a hang outside any one test (a teardown, a thread) that the per-test alarm never sees
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "tests").mkdir()
+        shutil.copy(ROOT / "tests" / "__init__.py", tmp / "tests" / "__init__.py")
+        (tmp / "tests" / "test_stuck.py").write_text(
+            "import time, unittest\n"
+            "def stuck_in_teardown_of_the_module():\n"
+            "    time.sleep(120)\n"
+            "def tearDownModule():\n"
+            "    stuck_in_teardown_of_the_module()\n"
+            "class Stuck(unittest.TestCase):\n"
+            "    def test_passes(self):\n"
+            "        pass\n")
+        env = {k: v for k, v in os.environ.items() if k != "WB_TEST_SHARD"}
+        env.update(SUITE_DEADLINE="3", WB_TEST_HANG_SECS="60")
+        started = time.monotonic()
+        r = subprocess.run(["bash", str(ROOT / "scripts" / "suite.sh"), "1/1", "1"], cwd=tmp, env=env,
+                           capture_output=True, text=True, timeout=60)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("still running after 3s", r.stdout)
+        self.assertIn("=== WB_TEST_SHARD=1/1: past SUITE_DEADLINE", r.stdout)
+        self.assertIn("stuck_in_teardown_of_the_module", r.stdout)  # the stack names where
+
+    @unittest.skipUnless(_bash_51, "scripts/suite.sh needs bash 5.1 (wait -n -p): check.yml's Linux has it")
     def test_suite_sh_cancelled_prints_every_log_so_far_and_stops_its_processes(self):
         # a cancel's signal reaches suite.sh only through check.yml's exec: the step's shell never
         # passes SIGINT or SIGTERM on, and suite.sh was SIGKILLed with no log printed (its review,
