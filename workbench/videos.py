@@ -47,7 +47,17 @@ def config_path() -> Path:
 
 
 def engines() -> dict[str, dict]:
+    """videos.json's engines: the user's own, which every-engine loops read (wb scout). A pick reads
+    pickable()."""
     return media.load(config_path())
+
+
+def pickable() -> dict[str, dict]:
+    """Every engine a run or a role can pick: the user's own, then each online service's video
+    models ("<service>/<model>", services.engines; 2026-12-04), a local name winning."""
+    from . import services
+    have = engines()
+    return {**have, **{k: v for k, v in services.engines("video").items() if k not in have}}
 
 
 def ready(e: dict) -> str:
@@ -64,27 +74,30 @@ def ready(e: dict) -> str:
 
 
 def engine(name: str | None) -> tuple[str, dict]:
-    have = engines()
+    have = pickable()
     if not have:
         raise KeyError(f"no video engine: describe one in {config_path()}")
     if name is None:
         name = default_name(have)
+        if name is None:  # only services' models, none the default: a paid one is never taken unasked
+            raise KeyError("no default video engine: name one with --engine (wb video --list)")
     if name not in have:
-        raise KeyError(f"no video engine {name!r} (have: {', '.join(have)})")
+        raise KeyError(f"no video engine {name!r} (have: {media.have_said(have)})")
     return name, have[name]
 
 
 def default_name(have: dict[str, dict]) -> str | None:
-    """The engine `wb video` runs without --engine: videos.json's "default", else the first."""
+    """The engine `wb video` runs without --engine: videos.json's "default" (a service's model too),
+    else the first of the user's own; never a service's model unnamed."""
     named = media.named_default(config_path(), "default")
-    return named if named in have else next(iter(have), None)
+    return named if named in have else next((k for k, e in have.items() if not media.is_service(e)), None)
 
 
 def set_default(name: str) -> str:
     """`wb video --default NAME`: videos.json's "default", the line saying so."""
-    have = engines()
+    have = pickable()
     if name not in have:
-        raise KeyError(f"no video engine {name!r} (have: {', '.join(have)})" if have
+        raise KeyError(f"no video engine {name!r} (have: {media.have_said(have)})" if have
                        else f"no video engine: describe one in {config_path()}")
     media.set_default(config_path(), "default", name)
     return f"default video engine: {name}"
@@ -92,14 +105,16 @@ def set_default(name: str) -> str:
 
 def choices() -> dict:
     """`wb models --json`'s media.video (Settings' Video engine row and a role's generator
-    choices, #1652): the default and each engine, with whether it needs this GPU."""
-    have = engines()
-    return {"default": default_name(have),
-            "engines": [{"name": k, "gpu": media.on_gpu(e)} for k, e in have.items()]}
+    choices, #1652): the default and each engine, with whether it needs this GPU; a service's model
+    with its service, label and price (media.choice)."""
+    have = pickable()
+    return {"default": default_name(have), "engines": [media.choice(k, e) for k, e in have.items()]}
 
 
-def lines() -> list[str]:
-    """Each engine for `wb video --list` and `wb scout`: whether it's ready, its notes."""
+def lines(services: bool = True) -> list[str]:
+    """Each engine for `wb video --list` and `wb scout`: whether it's ready, its notes; with
+    ``services`` (--list, not scout) each online service's video models after them (services.lines)."""
+    from . import services as svc
     out, have = [], engines()
     marked = media.named_default(config_path(), "default")
     for name, e in have.items():
@@ -110,7 +125,7 @@ def lines() -> list[str]:
                    + media.online_mark(e)
                    + (f"\n    {e['notes']}" if e.get("notes") else
                       "\n    licence: not noted (check it, then put it in notes)"))
-    return out
+    return out + (svc.lines("video", {marked} if marked else set()) if services else [])
 
 
 def size_of(e: dict, size: tuple[int, int] | None) -> tuple[int, int]:

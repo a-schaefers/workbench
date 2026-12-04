@@ -538,6 +538,14 @@ first, before any media skill a vendor installed. It says which tool, who runs i
 first and what to tell the user, and sends you on to `reference/images.md`, `reference/audio.md` or
 `reference/video.md` for `wb image|audio|video`.
 
+**A media service the user connected** (a how-to naming a `*_API_KEY`, `wb studio`'s Online services
+saying `not set up as an engine yet`, or their word): make it an engine once. Write its adapter, a
+small script beside `services.json` in `~/.config/workbench/` (standard tools only, the key read from
+its variable and never printed or saved, one generation per call, a `models` subcommand), add its
+`services.json` entry (`reference/creative.md`, *Paid and online services*), run `wb services refresh
+<name>` and say it in one line. Its models are then engines, `<service>/<model>` in `wb
+image|audio|video --list` and a role's `--generator`, picked like any other.
+
 ## 3. Dispatch
 ```
 wb start <kebab-name> --spec <file|-> --repo <repo> --role significant|trivial|writing \

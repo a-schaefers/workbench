@@ -61,6 +61,7 @@ ENV_HELP = {
     "WB_IMAGES": "the image engines (default ~/.config/workbench/images.json)",
     "WB_AUDIO": "the audio engines (default ~/.config/workbench/audio.json)",
     "WB_VIDEOS": "the video engines (default ~/.config/workbench/videos.json)",
+    "WB_SERVICES": "the online media services, their models engines too (default ~/.config/workbench/services.json)",
     "WB_COMMANDS": "commands.json: per repo setup, allowed commands, local_only (default ~/.config/workbench/commands.json)",
     "WB_CHAT_TOKEN": "the web app's token (default ~/.config/workbench/chat-token)",
     "WB_CHAT_CONFIG": "the web app's settings (default ~/.config/workbench/chat.json)",
