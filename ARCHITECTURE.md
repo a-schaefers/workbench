@@ -9055,7 +9055,12 @@ line's Copy by a hit area past their edge (`::after`, as `.meta`'s buttons pad t
 one list for every tab sent a file picked in Alpha's tab with Beta's message, #1793; tabs on one
 conversation share it, and a tab that moves to another takes along the files it put in a tray
 itself, `picked`, and leaves the rest, `trayTo`: the whole shared list, taken by a second tab on
-Alpha, emptied Alpha's tray and went with Beta's message, the #1793 review), bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
+Alpha, emptied Alpha's tray and went with Beta's message, the #1793 review). A conversation's list
+is kept only while that conversation can take a message (listed and live, `trayThread`); on the
+server's state, each time that set changes, every other conversation's list joins All's
+(`rehome`): `picked` is one tab's memory, so after a reload, or from a tab since closed, the files
+picked in Alpha's view sat under Alpha's key once the list went, read by no view, and Alpha's
+message went without them (the second #1793 review). Bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
 at a time (XHR; `STALL_MS` 30 s without progress retries the same id), after a `GET` asking whether the
 computer has it, given up after `POST_MS` (one that never answered held `pump` and `flush`, #1390); edit restores the files, the
 `about` (`setAbout`, #843) and the words before the box's (#958); thumbnails load near view
@@ -10053,10 +10058,12 @@ conversation, and the hosts honour it:
   goes to the same one). With one or none it sends none, and an unaddressed message runs the one
   listener's path below, byte for byte (the golden test). Before the server's first state the list
   isn't known (#1795, 2026-12-04: a send on a slow reload of Alpha's link went with none, for
-  another project's listener to take): the address's conversation (`#t/<id>`, `thView`) is the
-  destination from the first paint; from All the item waits in the outbox (`Outgoing.wait`, `WAIT`)
-  and `address` settles it once that state came (`apply` flushes it), as All's box would then
-  (`fromAll`), whichever tab sends it, the picker asking with two or more, only in the tab it was
+  another project's listener to take): the item waits in the outbox (`Outgoing.wait`, `WAIT`), with
+  the view it was typed in (`Outgoing.view`, the address's `#t/<id>`, `thView`; none for All), and
+  `address` settles it once that state came (`apply` flushes it), as that view's box would then
+  (`heldTo`, `sendTo`'s rule, `destFor`: an old link or a push's `#t/` to a conversation whose
+  terminal had exited was addressed to it unseen, which the server takes and no host delivers, the
+  #1795 review), whichever tab sends it, the picker asking with two or more, only in the tab it was
   typed in (`Outgoing.tab`, `TAB`, sessionStorage `wb-chat-tab`, kept across its reloads); another
   tab's row says `Not sent yet: to which conversation?` with a `choose` button (the #1795 review:
   every tab sends every tab's outbox, and one on Beta's conversation addressed it by its own view).
@@ -16278,7 +16285,8 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   #1704 retries any refusal but ` expired: `); `lateNote` (`LATE_MS`) in both hosts' prompts; `chat.withdraw` and its receipt
   (`how: "withdrawn"`) ↔ `chat.thread`'s `withdrawn` ↔ `app.ts`'s `addressedMeta` ↔ docs/chat-api.md and chat-api.yaml;
   `chat.taken_in` ↔ the hosts' acks (`--how now`, the thread on the receipt) and turn ends; `test_chat_threads.Addressed`'s
-  `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 and #1795 checks ↔ `sendTo`, `askTo`, `address`, `fromAll`, `Outgoing.tab`, `#th-pick`, `#th-ro`.
+  `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 and #1795 checks ↔ `sendTo`, `destFor`, `askTo`, `address`, `heldTo`, `Outgoing.tab`, `Outgoing.view`, `#th-pick`, `#th-ro`; their
+  #1793 checks ↔ `filesKey`, `trayThread`, `trayTo`, `rehome`, `picked`.
 - **Owed answers** (#1705): `chat.OWED_HOW` ↔ the hosts' ack `--how` words; `chat.answers` ↔ the mod's `owedAtTurnEnd` and
   `chat.owed` (one rule, by conversation there); `wb status`'s `owed: ` opening ↔ the mod's prompt.context and the plugin's
   `openListed` (kept after `no open tasks`); `chat.owed_note` ↔ `Task.notify`'s kinds and the skill's *Agents on the web chat*;

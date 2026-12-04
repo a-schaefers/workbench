@@ -2245,6 +2245,104 @@ async function run(engine: string, device?: string) {
     wb('chat', 'reply', '--text', 'Held sends done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Held sends done.')
   })
+  await check("a file picked in a conversation's view reaches All's tray once that view goes, after a reload and from a tab since closed (#1793)", async () => {
+    // the second review of #1793 (2026-12-04): a tab moving to another view took along only the
+    // files it remembered picking, a memory a reload empties and another tab never had. Beta's
+    // terminal exited, the list went, the tab on Alpha's view moved to All with an empty tray, and
+    // the files sat under Alpha's key with no view to read them: Alpha's message went without them
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const two = await ctx.newPage()
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await two.goto(base + '#t/claude:e2e-alpha')
+      for (const p of [page, two]) await until(async () => (await p.locator('#th-list .th').count()) === 3 && await p.locator('#composer').isVisible())
+      await page.setInputFiles('#pick', { name: 'report-reloaded.txt', mimeType: 'text/plain', buffer: Buffer.from('reloaded') })
+      await until(async () => (await two.locator('#tray .att').count()) === 1)  // synced before the second tab adds its own
+      await two.setInputFiles('#pick', { name: 'report-closed.txt', mimeType: 'text/plain', buffer: Buffer.from('closed') })
+      await until(async () => (await two.locator('#tray .att.done').count()) === 2)  // Alpha's one list, both uploaded
+      await two.close()
+      await page.reload()  // this tab forgets what it picked
+      await until(async () => (await page.locator('#tray .att').count()) === 2)
+      for (const p of procs.splice(2)) p.kill()  // Beta's terminal exits: Alpha alone takes a message, and the list goes
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await until(async () => (await page.evaluate(() => location.hash)) === '#chat' && (await page.locator('#tray .att').count()) === 2)
+        .catch(async () => { throw new Error(`tray: ${await page.locator('#tray .att').count()}, ${await page.evaluate(() => location.hash)}`) })
+      await page.fill('#input', 'the reports, to the one left')
+      await page.click('#send')
+      await until(() => mine('the reports, to the one left')?.files?.length === 2)
+        .catch(() => { throw new Error(JSON.stringify(mine('the reports, to the one left'))) })
+      if (mine('the reports, to the one left')!.thread) throw new Error('addressed with one conversation left: ' + mine('the reports, to the one left')!.thread)
+    } finally {
+      if (!two.isClosed()) await two.close()
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Rehomed trays done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Rehomed trays done.')
+  })
+  await check("a message sent before the list loads, from the view of a conversation that can't take one, goes where the box would send it once the list came (#1795)", async () => {
+    // the review of #1795 (2026-12-04): before the server's first state the address's conversation
+    // was the destination unseen, so an old link or a push's #t/ to a conversation whose terminal
+    // had exited stored the message addressed to it, which the server takes and no host delivers.
+    // Held for that state now: with one conversation left, to its listener; with two, the picker
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const early = (text: string) => page.evaluate((t: string) => {  // typed and sent at once, before the list
+      if (document.getElementById('threads')?.offsetParent) return 'the list came first'
+      const i = document.getElementById('input') as HTMLTextAreaElement
+      i.value = t; i.dispatchEvent(new Event('input'))
+      ;(document.getElementById('send') as HTMLButtonElement).click()
+      return ''
+    }, text)
+    const oldLink = async () => {  // Alpha's link, opened on a slow load
+      await page.evaluate(() => { sessionStorage.setItem('e2e-hold', '1'); history.replaceState(null, '', '#t/claude:e2e-alpha') })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+    }
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      wb('chat', 'reply', '--text', 'Alpha asks.', '--thread', 'claude:e2e-alpha')  // listed while its rows are
+      for (const p of procs.splice(0, 2)) p.kill()  // Alpha's terminal exited: Beta alone takes a message
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await until(async () => !(await page.locator('body.threaded').count()))
+      await oldLink()
+      const said = await early('old link, to whoever listens')
+      if (said) throw new Error(said)
+      await until(() => mine('old link, to whoever listens')).catch(() => { throw new Error('never sent') })
+      if (mine('old link, to whoever listens')!.thread) throw new Error('addressed to ' + mine('old link, to whoever listens')!.thread)
+      // two that can take one, Alpha listed but not one of them: the picker, nothing sent till chosen
+      open('e2e-gamma', 'Gamma work')
+      await page.evaluate(() => { sessionStorage.removeItem('e2e-hold'); location.hash = 'chat' })
+      await until(async () => (await page.locator('#th-list .th').count()) === 4)
+      await oldLink()
+      const two = await early('old link, which one?')
+      if (two) throw new Error(two)
+      await until(async () => await page.locator('#th-pick').isVisible())
+      if (mine('old link, which one?')) throw new Error('sent before a conversation was chosen: ' + JSON.stringify(mine('old link, which one?')))
+      if (await page.locator('#th-pick button[data-thread="claude:e2e-alpha"]').count()) throw new Error('Alpha offered')
+      await page.click('#th-pick button[data-thread="claude:e2e-gamma"]')
+      await until(() => mine('old link, which one?')?.thread === 'claude:e2e-gamma')
+    } finally {
+      await page.evaluate(() => sessionStorage.removeItem('e2e-hold'))
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Stale links done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Stale links done.')
+  })
   await check('New chat, turned on in Settings: a project Workbench knows and a driver, Start, and the headless conversation opens with its first reply (#1713)', async () => {
     // the server again with a fake `claude` first on its PATH (it prints claude -p's JSON result),
     // so a headless turn never runs a real one; the project, a task's of the last 30 days

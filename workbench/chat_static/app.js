@@ -550,7 +550,7 @@
             else {
                 // held from All in another tab, the list here now: where it goes is the user's (#1795)
                 const o = outbox.find(x => x.cid === m.cid);
-                if (o && o.wait && live && !asksHere(o) && fromAll(o) === null) {
+                if (o && o.wait && live && !asksHere(o) && heldTo(o) === null) {
                     meta.append(span('', 'Not sent yet: to which conversation? · '));
                     const c = document.createElement('button');
                     c.textContent = 'choose';
@@ -1065,20 +1065,21 @@
     // the conversation a send goes to: '' for none (one or none can take a message), null: the user
     // picks. Before the server's first state the list isn't known, and a send from the address's
     // conversation went out with none, for another project's listener to take (#1795, 2026-12-04):
-    // then the address's conversation (or the row's it answers), else WAIT, held in the outbox
-    // until that state says (`address`)
+    // then WAIT, held in the outbox with the view it was typed in (`view`) until that state settles
+    // it by this same rule (`address`, `heldTo`). Addressed to the address's conversation unseen, it
+    // went to one whose terminal had exited (an old link, a push's #t/), which the server takes and
+    // no host delivers, where after the state it went to the one listener (the review of #1795)
     const WAIT = '\u0000wait';
-    const toFields = (to) => to === WAIT ? { wait: true, tab: TAB } : to ? { thread: to } : {};
-    function sendTo(pref = '') {
-        if (!live)
-            return thView || pref || WAIT;
+    const toFields = (to) => to === WAIT ? { wait: true, tab: TAB, ...(thView ? { view: thView } : {}) } : to ? { thread: to } : {};
+    function destFor(view, pref) {
         if (!threadsOn())
             return '';
-        const open = openThread();
+        const open = view && threadOf(view) ? view : '';
         if (open)
             return liveThread(open) ? open : null;
         return liveThread(pref) ? pref : null;
     }
+    const sendTo = (pref = '') => live ? destFor(openThread(), pref) : WAIT;
     // "To which conversation?": one button for each that can take a message, over the box
     function askTo(then, cancel) {
         let box = document.getElementById('th-pick');
@@ -1164,8 +1165,9 @@
             thView = '';
             if (location.hash.startsWith('#t/'))
                 history.replaceState(null, '', '#chat');
-            trayTo();
         }
+        if (live)
+            trayTo(); // the draft's files: a conversation's only while it can take a message (#1793)
         if (!on && !thNav)
             return; // one conversation, or none: nothing of this is made
         if (!thNav)
@@ -2286,8 +2288,14 @@
     // (trayTo), as the box keeps its words, and leaves the rest. It took the whole shared list: a
     // second tab on Alpha, its tray synced from the first's pick, moved to Beta, emptied Alpha's tray
     // and sent the file with Beta's message (the review of #1793, 2026-12-04). Read at the address's
-    // first view (setView), never before
-    const filesKey = () => thView ? FILES + ':' + thView : FILES;
+    // first view (setView), never before. A conversation's list is kept only while its conversation
+    // can take a message (listed and live, the server's word, `trayThread`); else its files go to
+    // All's (`rehome`), as the one list kept them: `picked` is this tab's memory, so after a reload,
+    // or from a tab since closed, a file picked in Alpha's view sat under Alpha's key once the list
+    // went (Beta's terminal exited), no view read it, and Alpha's next message went without it (the
+    // second review of #1793, 2026-12-04)
+    const trayThread = () => !live ? thView : liveThread(openThread()) ? thView : '';
+    const filesKey = () => { const t = trayThread(); return t ? FILES + ':' + t : FILES; };
     const loadFiles = (k) => (load(k, []) || []).filter((d) => d && d.id);
     const saveFiles = (k, list) => { if (list.length)
         save(k, list);
@@ -2300,7 +2308,45 @@
     const picked = new Set(); // the ids this tab put in a tray (picked, or an unsent message's taken back)
     const keepDraft = () => { if (draftKey)
         saveFiles(draftKey, draft); };
+    // every conversation's list whose conversation can't take a message now, into All's: on the
+    // server's state, each time the set that can changes (`homes`)
+    let homes = null;
+    function rehome() {
+        const can = (state.threads || []).filter(t => t.live).map(t => FILES + ':' + t.thread), key = can.join('\n');
+        if (key === homes)
+            return;
+        homes = key;
+        const gone = [];
+        try {
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && k.startsWith(FILES + ':') && !can.includes(k))
+                    gone.push(k);
+            }
+        }
+        catch {
+            return;
+        }
+        if (!gone.length)
+            return;
+        const all = loadFiles(FILES);
+        for (const k of gone) {
+            for (const d of loadFiles(k))
+                if (!all.some(x => x.id === d.id))
+                    all.push(d);
+            saveFiles(k, []);
+        }
+        saveFiles(FILES, all);
+        if (draftKey === FILES) {
+            draft = all;
+            drawTray();
+            armSend();
+            pump();
+        } // this tab's own write: no storage event here
+    }
     function trayTo() {
+        if (live)
+            rehome();
         const k = filesKey(), was = draftKey, mine = draft.filter(d => picked.has(d.id));
         if (k === was)
             return;
@@ -3001,23 +3047,24 @@
             }
         }
     }
-    // a message held for the server's first state (WAIT, #1795): addressed once it came, as All's box
-    // would have then, where it was typed, whichever tab sends it; with two or more conversations,
+    // a message held for the server's first state (WAIT, #1795): addressed once it came, as the box
+    // of the view it was typed in (`view`: All's, or a conversation's) would have then, whichever tab
+    // sends it; one that can't take a message, or none named, with two or more conversations,
     // the user picks in the tab it was typed in (unless the picker is up already), and Cancel leaves
     // it not sent, a retry asking again. True once it can go. Every tab sends every tab's outbox, and
     // one showing Beta's conversation addressed another's held message by its own view, sending
     // words typed in All to Beta unasked; one on All opened the picker for a message typed elsewhere
     // (the review of #1795, 2026-12-04). Another tab's row offers the choice instead ("choose")
     const picking = () => { const b = document.getElementById('th-pick'); return !!b && !b.hidden; };
-    const fromAll = (o) => { const pref = aboutThread(o.about); return !threadsOn() ? '' : liveThread(pref) ? pref : null; };
-    const settleTo = (o, t) => { delete o.wait; delete o.tab; if (t)
+    const heldTo = (o) => destFor(o.view || '', aboutThread(o.about));
+    const settleTo = (o, t) => { delete o.wait; delete o.tab; delete o.view; if (t)
         o.thread = t; if (o !== held)
         keep(o); };
     const asksHere = (o) => o === held || o.tab === TAB;
     function address(o) {
         if (!live)
             return false;
-        const to = fromAll(o);
+        const to = heldTo(o);
         const settle = (t) => settleTo(o, t);
         if (to !== null) {
             settle(to);
