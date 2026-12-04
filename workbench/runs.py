@@ -1548,14 +1548,47 @@ def paid_model(stage: dict, it: "Item | None" = None):
     driver sends for an item (_start's, _held's and _resume_items' resumes, _take's refix) is
     checked against the run's budget with this: a resume had no check, so under --overnight
     each midnight sent paid rounds past --budget-usd, and a refix priced by the role read the
-    GPU once the role moved there and ran on the task's API model unchecked (#1600, 2026-11-27)."""
+    GPU once the role moved there and ran on the task's API model unchecked (#1600, 2026-11-27).
+    Either one priced by the model it will run on (_fallback_priced): the role's paid fallback
+    when its own model's provider is marked (#1798)."""
     t = store.Task(it.task) if it is not None and it.task else None
     if t is None or not t.exists:
-        return stage_model(stage, it)
+        return _fallback_priced(stage_model(stage, it), item_role(stage, it))
     if t.spec.get("via") != "api":
         return None
     m = models.lookup(str(t.spec.get("model") or ""), cached=True)
-    return m if m is not None and m.kind == "api" else None
+    if m is None or m.kind != "api":
+        return None
+    # a task moved once never moves again (runner._fallback_move), nor does a --model or busy one
+    return m if t.spec.get("fallback") or t.spec.get("busy") else _fallback_priced(m, t.spec.get("role"))
+
+
+def _paid(m) -> float | None:
+    """What one request on ``m`` can cost at its worst, or None for a plan or free model ($0)."""
+    return None if meter.is_plan(m) or meter.is_free(m) else (meter.request_floor(m) or 0.0)
+
+
+def _fallback_priced(m, role):
+    """The model a start or a round on ``m``, role ``role``'s API model, is priced by: the role's
+    API fallback (#1196) when ``m``'s provider is marked in api-health.json (out of credit,
+    rate-limited or unreachable: wb start's _fallback_start and the runner's _credit_move and
+    _fallback_move move it there) and one request there can cost more, else ``m``. Priced on the
+    role's own model, a plan or free one whose quota ran out counted $0 (_budget_stop), and every
+    item started on the paid fallback: a run with --budget-usd 0.60 spent $2.00 and never
+    paused (#1798, 2026-12-04)."""
+    if m is None or getattr(m, "kind", None) != "api":
+        return m
+    try:
+        if models.api_health(models.api_provider(m)) is None:
+            return m
+        doc = routes.read()
+        fb = routes.fallback_of(doc, role) if role in (doc.get("roles") or {}) else None
+    except (routes.RoutesError, OSError, ValueError, KeyError):
+        return m
+    f = models.lookup(fb, cached=True) if fb and fb != routes.FALLBACK_GPU else None
+    if f is None or f.kind != "api" or (worst := _paid(f)) is None:
+        return m
+    return f if (own := _paid(m)) is None or worst > own else m
 
 
 def escalate_models(stage: dict) -> list:
@@ -1976,8 +2009,9 @@ def _base_of(run: Run, stage: dict, it: Item) -> str:
 
 
 def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
-    """Start item ``it`` as task <run>-<stage>-<n>: ("running"|"not_run"|"null"|"paused", why).
-    ``m``: the item's model now (stage_model), named in a day cap's retry row for _cap_held."""
+    """Start item ``it`` as task <run>-<stage>-<n>: ("running"|"not_run"|"null"|"paused"|"budget", why).
+    ``m``: the item's model now (stage_model), named in a day cap's retry row for _cap_held;
+    "budget": wb start refused its role's paid fallback past the run's budget (#1798)."""
     spec = run.spec
     name = run.task_name(stage["id"], n)
     specs = run.dir / "specs"
@@ -2023,6 +2057,11 @@ def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
     if r.returncode == 0:
         return "running", ""
     why = _last_line(r)
+    said = (r.stderr or "") + (r.stdout or "")
+    if r.returncode == 3 and BUDGET_SAID in said and not store.Task(name).exists:
+        # the role's paid fallback past the run's budget (cli._fallback_start, #1798): the run
+        # pauses there and the item stays pending, never not_run
+        return "budget", said[said.index(BUDGET_SAID):].splitlines()[0]
     if r.returncode == 124 and store.Task(name).exists:
         # timed out after writing the task: it may run, its notices this driver's, so it is the
         # item's (cli.reap fails one whose runner never came, a stop from outside: _held); a
@@ -2513,6 +2552,9 @@ def _room(run: Run, stage: dict, st: dict, m) -> str | None:
     return None
 
 
+BUDGET_SAID = "the run's budget: "  # _budget_stop's dollar line, which wb start's refusal carries (#1798)
+
+
 def _budget_stop(run: Run, stage: dict, m) -> str | None:
     """Why the next start would pass the run's budget, or None."""
     spec = run.spec
@@ -2521,7 +2563,7 @@ def _budget_stop(run: Run, stage: dict, m) -> str | None:
         b = spec.get("budget_usd")
         floor = meter.request_floor(m) or 0.0
         if isinstance(b, (int, float)) and used["usd"] + floor > b:
-            return (f"the run's budget: {meter.usd(used['usd'])} spent of {meter.usd(b)}, and the next "
+            return (f"{BUDGET_SAID}{meter.usd(used['usd'])} spent of {meter.usd(b)}, and the next "
                     f"request can cost up to {meter.usd(floor)}")
     if m is None and isinstance(bm := spec.get("budget_min"), (int, float)) and used["gpu_min"] >= bm:
         return f"the run's GPU budget: {used['gpu_min']:g} of {bm:g} minutes used"
@@ -2537,6 +2579,31 @@ def _pause_at_budget(run: Run, why: str) -> None:
         run.notify("run_paused", f"paused at {why}. Done work is kept: wb run report "
                                  f"{run.name}; wb run amend {run.name} {flag} N, then "
                                  f"wb run resume {run.name}")
+
+
+def budget_hold(name: str | None, m, pause: bool = True) -> str:
+    """Why a paid round of run ``name``'s item on API model ``m`` waits now, else "": its run
+    paused at its dollar budget (until wb run resume: an amend alone never resumes it), or open
+    and past it, which pauses it here (``pause``) with _pause_at_budget's one notice. The runner
+    asks it before the first round it sends (a task that waited for a provider slot) and before a
+    move to the role's paid fallback (runner._budget_wait), and wb start before a run item's
+    start on that fallback (cli._fallback_start): only the driver's starts were checked, so a
+    refix queued for a slot ran its paid round once one freed while the run read paused at its
+    budget, and a plan's item moved to the paid fallback unchecked (#1798, 2026-12-04). A plan or
+    free model, the GPU, a run gone or ended: ""."""
+    if not name or m is None or getattr(m, "kind", None) != "api" or _paid(m) is None:
+        return ""
+    run = Run(name)
+    st = run.status if run.exists else {}
+    if st.get("phase") not in OPEN:
+        return ""
+    if st.get("phase") == "paused" and str(st.get("why") or "").startswith(BUDGET_SAID):
+        return str(st["why"])
+    if not (over := _budget_stop(run, {}, m)):
+        return ""
+    if pause:
+        _pause_at_budget(run, over)
+    return over
 
 
 def tick(run: Run) -> bool:
@@ -2614,6 +2681,9 @@ def tick(run: Run) -> bool:
                     prev = escalation_key(it.key, k - 1) if k > 1 else re.sub(r"#e\d+\Z", "", it.key)
                     run.log(kind="escalated", stage=s["id"], key=it.key, after=prev, role=item_role(s, it))
                 got, why = ("paused", capped) if (capped := _cap_held(run, s, it, m)) else _start(run, s, it, n, m)
+                if got == "budget":
+                    _pause_at_budget(run, why)
+                    break
                 if got in ("not_run", "null"):
                     run.log(kind=got, stage=s["id"], key=it.key, why=why)
                     it.state = got

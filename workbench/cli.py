@@ -953,6 +953,11 @@ def _fallback_start(role: str, size: str, a, repo: Path, sub: str | None, stack,
     if not isinstance(got, tuple):
         return got
     fb = got[0]
+    # a run's item never moves to a paid fallback past the run's budget: its role's plan or free
+    # model priced every start at $0 and each ran on the fallback, a $0.60 run spending $2.00
+    # (#1798, 2026-12-04). Refused, exit 3 with the budget's line: the driver pauses the run there
+    if fb.kind == "api" and (over := runs.budget_hold(getattr(a, "run", None), fb, pause=False)):
+        return f"the {role} role's fallback {fb.id} can't take it: {over}"
     if fb.kind != "api":
         # a held start the GPU would make wait stays on ``m`` too, as a full API fallback's: the
         # move made a start that runs with no fallback exit 4 on the GPU's holders (the third
