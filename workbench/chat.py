@@ -490,7 +490,13 @@ def delegate_for(secret: str) -> str | None:
 # token once, at start) ends every session at once. No page script can read it (HttpOnly), no
 # other site's request carries it (Strict), and _foreign still refuses a request from a page that
 # isn't the chat's own on every route. A script, curl and the agents send the bearer and get none.
+# Never the cookie alone (#1764, #1737's scan, 2026-12-04): a browser sends it to every localhost
+# port (cookies have no port, and SameSite counts another port as the same site), so a dev server
+# there got it and replayed it as a plain client, no Origin, no Sec-Fetch-Site, as the user (a
+# `wbu-` token minted). The answer that sets it also says SESSION_HEADER, the session's proof
+# (session_proof), which no browser sends by itself: the page's request names it beside the cookie.
 SESSION_COOKIE = "wb_session"
+SESSION_HEADER = "X-WB-Session"
 SESSION_DAYS = 30  # a session older than this is refused: the link again makes a new one
 
 
@@ -511,6 +517,18 @@ def session_valid(secret: str, value: str, now: float | None = None) -> bool:
     age = (time.time() if now is None else now) - int(issued)
     want = hmac.new(secret.encode(), f"session {issued} {nonce}".encode(), "sha256").hexdigest()
     return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= age <= SESSION_DAYS * 86400
+
+
+def session_proof(secret: str, value: str) -> str:
+    """The proof that goes with session cookie ``value`` in SESSION_HEADER (#1764): an HMAC of it
+    keyed by the token, so only the answer that set the cookie gives it, never the cookie itself."""
+    return hmac.new(secret.encode(), f"proof {value}".encode(), "sha256").hexdigest()
+
+
+def session_pair(secret: str, cookie: str, proof: str, now: float | None = None) -> bool:
+    """Whether a session cookie and its SESSION_HEADER proof together are the user's page (#1764)."""
+    return (session_valid(secret, cookie, now) and bool(proof)
+            and hmac.compare_digest(proof.encode(), session_proof(secret, cookie).encode()))
 
 
 def cookie_of(header: str, name: str) -> str:
@@ -5111,6 +5129,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.new_session:  # once: a keep-alive connection's next answer sets none
             self.send_header("Set-Cookie", f"{SESSION_COOKIE}={self.new_session}; Path=/; HttpOnly; "
                                            f"SameSite=Strict; Max-Age={SESSION_DAYS * 86400}")
+            self.send_header(SESSION_HEADER, session_proof(self.secret, self.new_session))  # #1764
             self.new_session = ""
         self.send_header("Cache-Control", cache)
         self.send_header("X-Frame-Options", "DENY")
@@ -5305,8 +5324,8 @@ class Handler(BaseHTTPRequestHandler):
         return bool(self.headers.get("Sec-Fetch-Site") or self.headers.get("Origin"))
 
     def _authed(self) -> str | None:
-        """Who calls: "user" for the user's token, or with none for the page's session cookie
-        (#1707); "agent <name>" for an agent's (and ``agent`` set, #1042); else None, answered 401.
+        """Who calls: "user" for the user's token, or with none for the page's session cookie and
+        its proof (#1707, #1764); "agent <name>" for an agent's (and ``agent`` set, #1042); else None, answered 401.
         The user's token from a browser without a live session is answered with a new one."""
         auth = self.headers.get("Authorization") or ""
         got = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
@@ -5315,8 +5334,9 @@ class Handler(BaseHTTPRequestHandler):
             if self._browser() and not session_valid(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE)):
                 self.new_session = session_value(self.secret)
             return "user"
-        if not auth and session_valid(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE)):
-            return "user"  # the page's session: a bearer sent decides alone, a wrong one 401 as ever
+        if not auth and session_pair(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE),
+                                     (self.headers.get(SESSION_HEADER) or "").strip()):
+            return "user"  # the page's session, never its cookie alone (#1764): a bearer sent decides alone
         if got and (name := delegate_for(got)):
             # the user's authority, where the user's own token works (a tunnel of theirs too: the
             # Decision on #1724), named on every row it writes; never the tokens' own routes
@@ -5713,7 +5733,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(m['name'])}")
             # an upload's bytes never change under its id: the browser may keep them, so the
             # thread's photos aren't all fetched whole again on every load (#754)
-            self.send_header("Vary", "Authorization, Cookie")  # the page's session too (#1707)
+            self.send_header("Vary", f"Authorization, Cookie, {SESSION_HEADER}")  # the page's session too (#1707, #1764)
             self._security_headers(FILE_CACHE)
             self.end_headers()
             shutil.copyfileobj(f, self.wfile, 1 << 16)

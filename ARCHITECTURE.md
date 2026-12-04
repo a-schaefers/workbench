@@ -8624,8 +8624,8 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   "/?token=<it>"`, any other `k` the plain `/`; its `theme_color` and `background_color`, and `index.html`'s
   `data-theme`, theme-color and color-scheme metas, are chat.json `theme`'s (`chat.themed`, #1719: *The web app*).
 - The API wants `Authorization: Bearer <token>` (constant time), the user's or an agent's
-  (*Other agents*), or with no `Authorization` header the page's session cookie (*CSRF and
-  origin*), else 401 "bad or missing token: open the link from `wb chat url`".
+  (*Other agents*), or with no `Authorization` header the page's session cookie with its `X-WB-Session` proof
+  (*CSRF and origin*, #1764), else 401 "bad or missing token: open the link from `wb chat url`".
 - `GET /api/health` → `{api, listening}`; `GET /api/wait` (*Other agents*).
 - `GET /api/latest` (`chat.latest`): for a push: Claude's last message or an open notice (from
   the last `LATEST_BYTES` 1 MiB; a settled notice skipped; with the page's list of threads, the
@@ -10082,12 +10082,24 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   the token once) ends them all at once; there is no other logout. `Handler._authed` takes it as
   the user only when no `Authorization` header is sent (a bearer decides alone, a wrong one 401),
   after `_foreign`, so another site's page is refused with it as with the bearer (no other site's
-  request carries a Strict cookie anyway). A script, curl and the agents' clients send no browser
-  header and get no cookie; `GET /api/file/` varies on `Authorization, Cookie`. The page's
-  scripts still keep the token too (the service worker's push fetch and the installed app's keyed
-  `start_url` read it); dropping it from `localStorage` for the cookie alone is the next step, so
-  a GPU-only user sees no change. `ChatSession` tests the cookie set (HttpOnly, Strict, never the
-  token), taken without the bearer, refused cross-origin on every route, forged or stale refused,
+  request carries a Strict cookie anyway), and never alone (#1764, #1737's scan, 2026-12-04): a
+  browser sends the cookie to every `localhost` port (cookies have no port, and SameSite counts
+  another port as the same site), so a dev server there got it and replayed it as a plain client,
+  no `Origin`, no `Sec-Fetch-Site`, as the user (`POST /api/tokens` minted a `wbu-` token). The
+  answer that sets the cookie also says `X-WB-Session` (`chat.SESSION_HEADER`), the session's proof:
+  an HMAC-SHA256 of the cookie's value keyed by the token (`chat.session_proof`), never in the
+  cookie, which no browser sends by itself; the cookie is the user only beside it, both checked in
+  constant time (`chat.session_pair`). A double submit: another port's server sees only the Cookie
+  header, and the proof, kept by the page in its own origin's storage, is out of its reach (an
+  origin has a port). Binding the cookie to the port can't do this: the replay names the right port.
+  A script, curl and the agents' clients send no browser header and get no cookie; `GET /api/file/`
+  varies on `Authorization, Cookie, X-WB-Session`. The page's scripts still send the token as the
+  bearer everywhere (the service worker's push fetch and the installed app's keyed `start_url` read
+  it too), so nothing they do changed; dropping it from `localStorage` for the cookie and its proof
+  is the next step, so a GPU-only user sees no change. `ChatSession` tests the cookie set (HttpOnly,
+  Strict, never the token) with its proof (never in the cookie), taken without the bearer only with
+  the proof, the cookie replayed alone (or with a wrong proof, or the cookie as the proof) refused
+  on every route and nothing minted, refused cross-origin on every route, forged or stale refused,
   and ended by a new token.
 
 ### The Settings view (settings.ts)
@@ -14879,7 +14891,7 @@ let the page write under `hosts: ["*"]` and from a local https proxy, while anot
 `127.evil.com` at the chat's port are refused (the review of 2026-12-03,
 `test_a_proxy_that_rewrites_the_host_still_lets_the_page_write_and_no_other_port_or_127_name_gets_in`); a foreign
 Host is `unknown_host`; `OPTIONS`/`HEAD`/`DELETE` 501 with no `Access-Control-*`; the page, its files and the manifest
-alone answer without a token. `ChatSession` (#1707): the page's session cookie (*CSRF and origin*) and the agents'
+alone answer without a token. `ChatSession` (#1707): the page's session cookie, never alone (#1764; *CSRF and origin*) and the agents'
 403 on what only the user answers, `AGENT_MAY` patched to name those routes too. `WebChat` runs the agents' client, `skill/agents/ask-workbench/scripts/ask_workbench.py`, against its server with a
 listener played in the test (#1042), a Claude Code one and an OpenCode one (a heartbeat listing its session) each
 taking a request, its follow-up and a later report and named as the one that answered, and with both open a plain
