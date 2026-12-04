@@ -295,8 +295,9 @@ A server or app that is running now takes the update at its next start: say "nex
 **Record** each one at once: `wb upstream record <name> --from <old> --to <new> --how "<undo>"`,
 the one command line that puts the old one back (`git -C <checkout> reset --keep <old sha>`; the
 pin back; `flatpak update -y --commit=<old> <id>`). Then **check it**: `wb upstream health <name>`
-(a server starts and lists its tools in 10 s; a skill parses; an app is checked from its files,
-never started; a command answers `--version`). On
+(a server starts and lists its tools in 10 s; a skill parses; a checkout, by the name its line
+shows, has a commit and nothing unmerged and its skills parse; an app is checked from its files,
+never started; a command answers `--version`; every thing of that name is checked). On
 exit 1, `wb upstream revert <id> --run --why "health check failed"` at once (it holds that
 version) and say so in the same line. "Undo" from the user: `wb upstream revert` lists the ids,
 `wb upstream revert <id> --run` puts it back.
