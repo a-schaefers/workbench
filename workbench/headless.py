@@ -989,10 +989,13 @@ class _ServiceAsks:
         return ""
 
     def finish(self) -> None:
-        """The turn ended with asks still carded: they went with it."""
+        """The turn ended with asks still carded: they went with it, or with the service when it
+        restarted under them (E6: a turn that ended before the next look closed a dropped ask as
+        cancelled, #1819's CI, 2026-12-04)."""
         for a in self.open.values():
-            permit.close(a.card, "cancelled")
-            a.ended("cancelled")
+            how = "gone" if service_pid() != a.pid else "cancelled"
+            permit.close(a.card, how)
+            a.ended(how)
         self.open.clear()
 
 
