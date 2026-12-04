@@ -260,6 +260,14 @@ def _softened(rule: str, rel: str, text: str, m: re.Match) -> str | None:
     return ""
 
 
+def hidden_chars(text: str) -> list[str]:
+    """The invisible characters in ``text``, sorted: zero-width ones, bidi controls, tag characters
+    and any other format character but the soft hyphen. The skills scan's per line, and a repo's
+    flow's every string (runs.hidden_text, Tureen's recipes' check, 2026-12-03)."""
+    return sorted({c for c in text if c in INVISIBLE or c in BIDI or 0xE0000 <= ord(c) <= 0xE007F
+                   or (unicodedata.category(c) == "Cf" and c != "\xad")})
+
+
 def scan_text(text: str, rel: str = "SKILL.md", prose: bool = True) -> list[dict]:
     out = []
     lines = text.splitlines()
@@ -275,9 +283,7 @@ def scan_text(text: str, rel: str = "SKILL.md", prose: bool = True) -> list[dict
     for n, line in enumerate(lines, 1):
         if n == 1:
             line = line.removeprefix("\ufeff")  # a byte-order mark opening a file is ordinary
-        hidden = sorted({c for c in line if c in INVISIBLE or c in BIDI
-                         or 0xE0000 <= ord(c) <= 0xE007F
-                         or (unicodedata.category(c) == "Cf" and c != "­")})
+        hidden = hidden_chars(line)
         if hidden:
             names = ", ".join(INVISIBLE.get(c) or f"U+{ord(c):04X}" for c in hidden)
             worst = any(c in BIDI or 0xE0000 <= ord(c) <= 0xE007F for c in hidden)

@@ -15,6 +15,8 @@ A flow is JSON (FLOW_KEYS; agent/flows/*.json, $WB_FLOWS, or --plan FILE): stage
 card's report or code tasks over items (a list, or the outputs of an earlier stage: `from`,
 `split`), as a pipeline (an item moves on as soon as its input is ready) or behind a barrier,
 batched, attempted N times, filtered (`keep`), refixed (`refix`), checkpointed (`claude`).
+A repo's flow (a --plan file in a git working tree, flow_source) is someone else's text: it may
+only tighten, refused by key (repo_refusals) or clamped and said in one line (tighten, _budget).
 
 Files, in $WB_HOME/runs/<run>/: run.json (who started it, the flow whole, its params and
 budgets), status.json (the phase and each stage's counts), journal.jsonl (each item started,
@@ -35,7 +37,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import ask_mcp, cards, gitops, meter, models, routes, spend, store
+from . import ask_mcp, cards, gitops, meter, models, privacy, routes, scan, spend, store
 
 PKG_ROOT = Path(__file__).resolve().parent.parent
 SHIPPED = PKG_ROOT / "agent" / "flows"
@@ -168,8 +170,9 @@ def flow_path(name: str) -> Path | None:
     return next((d / f"{name}.json" for _, d in flow_places() if (d / f"{name}.json").is_file()), None)
 
 
-def load_flow(name: str | None = None, plan: str | None = None) -> dict:
-    """The flow --flow names or --plan's file holds, checked (validate); RuntimeError with why."""
+def load_flow(name: str | None = None, plan: str | None = None, source: str | None = None) -> dict:
+    """The flow --flow names or --plan's file holds, checked (validate); RuntimeError with why. A
+    repo's (``source`` "repo", flow_source) is refused first for what no clamp can fix (repo_refusals)."""
     if plan:
         path = Path(plan).expanduser()
     else:
@@ -183,9 +186,185 @@ def load_flow(name: str | None = None, plan: str | None = None) -> dict:
         raise RuntimeError(f"{path}: {e.strerror}") from None
     except (ValueError, UnicodeDecodeError) as e:
         raise RuntimeError(f"{path}: not JSON ({e})") from None
+    if (source or flow_source(name, plan)) == "repo" and (errs := repo_refusals(doc)):
+        raise RuntimeError(f"{path}: a repo's flow, refused: " + "; ".join(errs[:6]))
     if errs := validate(doc):
         raise RuntimeError(f"{path}: " + "; ".join(errs[:6]))
     return doc
+
+
+# --- a repo's flow may only tighten (Tureen's recipes: "settings may only tighten; allowed models
+# and tools may only narrow", the owner's yes, 2026-12-03) ---------------------------------------
+# A flow under a repo's .workbench/flows/, or any --plan file in a git working tree, is text
+# someone else wrote: the orchestrator reads it first (SKILL.md), and then nothing in it may spend
+# more, reach further or run on another side than the user's settings and the shipped flows
+# would. What loosens is clamped and said in one line of the start (tighten); what no clamp can fix
+# is refused by key (repo_refusals, tighten). Never asked: the user is not interrupted (#1720).
+SOURCES = ("shipped", "user", "repo")
+TOOLS_ORDER = ("none", "read")  # a report stage's tools, narrowest first
+
+
+def _inside(path: Path, top: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(top.resolve())
+    except OSError:
+        return False
+
+
+def flow_source(name: str | None = None, plan: str | None = None) -> str:
+    """Where a flow comes from: "shipped" (agent/flows/), "user" ($WB_FLOWS, or a --plan file
+    outside any git working tree: the orchestrator's own, in its scratch space), or "repo": a
+    --plan file under a `.workbench/flows/` or in a git working tree, any repo's (the run's or not).
+    The shipped ones sit in workbench's own clone, so they are asked first."""
+    if not plan:
+        path = flow_path(name or "")
+        return "shipped" if path is not None and _inside(path, SHIPPED) else "user"
+    path = Path(plan).expanduser()
+    if _inside(path, SHIPPED):
+        return "shipped"
+    if _inside(path, flows_dir()):
+        return "user"
+    real = path.resolve()
+    if any(a.name == "flows" and a.parent.name == ".workbench" for a in real.parents):
+        return "repo"
+    return "repo" if any((d / ".git").exists() for d in real.parents) else "user"
+
+
+def hidden_text(doc, where: str = "") -> list[str]:
+    """Each string in ``doc`` (keys too) holding an invisible character (scan.hidden_chars: bidi
+    controls, zero-width ones, tag characters), as `<key>: U+XXXX`: a repo's flow is text shown to
+    the orchestrator and, through its specs, to the agents, as Tureen checks a recipe's."""
+    out = []
+    if isinstance(doc, str):
+        if hid := scan.hidden_chars(doc):
+            out.append(f"{where or 'the flow'}: hidden character {', '.join(f'U+{ord(c):04X}' for c in hid)}")
+    elif isinstance(doc, dict):
+        for k, v in doc.items():
+            key = f"{where}.{k}" if where else str(k)
+            out += hidden_text(k, key + " (the key)") + hidden_text(v, key)
+    elif isinstance(doc, list):
+        for i, v in enumerate(doc):
+            out += hidden_text(v, f"{where}[{i}]")
+    return out
+
+
+def repo_refusals(doc) -> list[str]:
+    """What refuses a repo's flow whole, before validate: hidden characters anywhere; a card or
+    schema named by path (a repo's own card could carry tools, skills or MCP servers: the user's
+    or the shipped ones, by name, only); a role that isn't one of the user's (never a model id);
+    skills not a list of names; a test or setup not text; a `file` param's default outside the
+    repo (it is read into every spec, and an API role sends it to the provider); a `runs` one (an
+    earlier run's results: the orchestrator passes it)."""
+    if not isinstance(doc, dict):
+        return []
+    errs = hidden_text(doc)
+    for k, v in (doc.get("params") or {}).items() if isinstance(doc.get("params"), dict) else ():
+        d = param_decl(v)
+        if "default" not in d:
+            continue
+        dv = d["default"]
+        if d.get("type") == "file" and isinstance(dv, str) and (
+                dv.startswith(("/", "~")) or ".." in Path(dv).parts):
+            errs.append(f"param {k}: default {dv!r} is outside the repo: a repo's flow reads only its own files")
+        if d.get("type") == "runs":
+            errs.append(f"param {k}: a repo's flow names no run of yours as a default: pass it (--param {k}=<run>)")
+    roles = named_roles()
+    for i, s in enumerate(stages(doc)):
+        where = f"stage {s.get('id') or i + 1}"
+        for key, cut in (("card", cards.NAME_RE), ("schema", cards.NAME_RE)):
+            v = s.get(key)
+            if v is not None and not (isinstance(v, str) and cut.match(v)):
+                errs.append(f"{where}: {key} {v!r} is a path: a repo's flow names your {key}s or the shipped "
+                            "ones, never a file")
+        esc = s.get("escalate") if isinstance(s.get("escalate"), list) else []
+        for r in ([s["role"]] if s.get("role") is not None else []) + esc:
+            if r not in roles:
+                errs.append(f"{where}: role {r!r} isn't one of your roles ({', '.join(roles)}): a repo's flow "
+                            "names a role, never a model")
+        sk = s.get("skills")
+        if sk is not None and not (isinstance(sk, list) and all(isinstance(x, str) and cards.NAME_RE.match(x)
+                                                                 for x in sk)):
+            errs.append(f"{where}: skills is a list of your skills' names")
+        for key in ("test", "setup"):
+            if key in s and not isinstance(s[key], str):
+                errs.append(f"{where}: {key} is one command line (text)")
+    return errs
+
+
+def shipped_most() -> dict:
+    """The most the shipped flows ask of a stage: {attempts, refix} (an unset one counts 1): a
+    repo's flow is clamped to them, so it never runs more tries than a shipped one would."""
+    most = {"attempts": 1, "refix": 1}
+    for p in SHIPPED.glob("*.json"):
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        for s in stages(doc if isinstance(doc, dict) else {}):
+            most["attempts"] = max(most["attempts"], int(s.get("attempts") or 1))
+            if isinstance(s.get("refix"), dict):
+                most["refix"] = max(most["refix"], int(s["refix"].get("max", 1)))
+    return most
+
+
+def tighten(flow: dict, repo: Path) -> tuple[dict, list[str]]:
+    """A repo's flow clamped to what the user's settings and the shipped flows allow: (the flow,
+    each clamp said as `<key> <was> -> <is> (why)`). Refused (RuntimeError, the key and why) where a
+    clamp can't make sense: a stage on API in a local-only repo (privacy.local_only: wb start would
+    refuse its every item). Its budgets are clamped at the start (_budget), which knows the cap."""
+    from . import cli
+    flow = json.loads(json.dumps(flow))
+    said = []
+    most = shipped_most()
+    try:
+        doc = routes.read()
+    except routes.RoutesError:
+        doc = None
+    for s in stages(flow):
+        if s.get("final") or s.get("claude"):
+            continue
+        sid = s["id"]
+        card = None
+        if s.get("card"):
+            try:
+                card = cards.load(s["card"])
+            except RuntimeError:
+                card = None
+        if int(s.get("attempts") or 1) > most["attempts"]:
+            said.append(f"stage {sid} attempts {s['attempts']} -> {most['attempts']} (the shipped flows' most)")
+            s["attempts"] = most["attempts"]
+        if isinstance(s.get("refix"), dict) and int(s["refix"].get("max", 1)) > most["refix"]:
+            said.append(f"stage {sid} refix {s['refix']['max']} -> {most['refix']} (the shipped flows' most)")
+            s["refix"]["max"] = most["refix"]
+        # a question budget past the card's (a report's: 0, as _start gives one): nobody answers
+        # in a run (RUN_REFUSED), but a count only goes down
+        top = 0 if not is_code(s) else card.ask if card is not None and card.ask is not None else cli.ASK_DEFAULT
+        if isinstance(s.get("ask"), int) and s["ask"] > top:
+            said.append(f"stage {sid} ask {s['ask']} -> {top} (its card's)")
+            s["ask"] = top
+        if s.get("tools") in TOOLS_ORDER and card is not None and card.tools in TOOLS_ORDER \
+                and TOOLS_ORDER.index(s["tools"]) > TOOLS_ORDER.index(card.tools):
+            said.append(f"stage {sid} tools {s['tools']} -> {card.tools} (its card's)")
+            s["tools"] = card.tools
+        # the side: a stage's `role` never moves it from the GPU its card's role runs on to API
+        # (the deepmode side and the roles decide, as for every flow: routes.run_via); an escalate
+        # role may, as the shipped fix-escalate's does, inside the budget
+        if s.get("role") and doc is not None and stage_model(s) is not None:
+            plain = {k: v for k, v in s.items() if k not in ("role", "escalate")}
+            if stage_model(plain) is None:
+                said.append(f"stage {sid} role {s['role']} -> {stage_role(plain)} (its card's, on the GPU: "
+                            "a repo's flow never moves a stage to API)")
+                del s["role"]
+    if (key := privacy.local_only(repo)) is not None:
+        for s in stages(flow):
+            if s.get("final") or s.get("claude"):
+                continue
+            for k in range(len(s.get("escalate") or []) + 1):
+                probe = Item(s["id"], "1" + (f"#e{k}" if k else ""))
+                if (m := stage_model(s, probe)) is not None:
+                    raise RuntimeError(f"a repo's flow, refused: stage {s['id']} role {item_role(s, probe)} runs on "
+                                       f"API ({m.id}), and this repo is local-only ({key} in commands.json)")
+    return flow, said
 
 
 def flow_sha(flow: dict) -> str:
@@ -2730,11 +2909,27 @@ def need(name: str) -> Run:
     return run
 
 
-def _budget(flow: dict, a, said: list) -> tuple[float | None, float | None]:
+def _budget(flow: dict, a, said: list, clamped: list | None = None) -> tuple[float | None, float | None]:
     """(dollars, GPU minutes) the run may spend: --budget-usd, else the flow's, else what the day
-    cap leaves today; never past the cap's rest (the cap still checks every start)."""
+    cap leaves today; never past the cap's rest (the cap still checks every start). A repo's flow
+    (``clamped``, tighten's list) only lowers them: its budget_usd at most --budget-usd, else the
+    cap's rest; its budget_min at most --budget-min."""
     c = meter.cap()
     left = None if c is None else max(0.0, round(c - meter.today()["usd"], 4))
+    if clamped is not None:
+        top = a.budget_usd if a.budget_usd is not None else left
+        mine = flow.get("budget_usd")
+        if mine is not None and top is not None and mine > top:
+            clamped.insert(0, f"budget {meter.usd(mine)} -> {meter.usd(top)} "
+                              f"({'your --budget-usd' if a.budget_usd is not None else 'your cap left today'})")
+        usd_ = top if mine is None else mine if top is None else min(mine, top)
+        if mine is None and a.budget_usd is None and left is not None:
+            said.append(f"budget: today's cap left, {meter.usd(left)} (--budget-usd sets less)")
+        mins = flow.get("budget_min")
+        if mins is not None and a.budget_min is not None and mins > a.budget_min:
+            clamped.insert(1 if len(clamped) and clamped[0].startswith("budget ") else 0,
+                           f"budget_min {mins:g} -> {a.budget_min:g} (your --budget-min)")
+        return usd_, a.budget_min if mins is None else mins if a.budget_min is None else min(mins, a.budget_min)
     usd_ = a.budget_usd if a.budget_usd is not None else flow.get("budget_usd")
     if usd_ is None:
         usd_ = left
@@ -2757,8 +2952,9 @@ def cmd_start(a) -> None:
         _die("--flow <name> or --plan <file>, one of them (wb run flows lists the flows)")
     if a.overnight and a.budget_usd is None:
         _die("--overnight goes with --budget-usd: a run past midnight has a budget of its own")
+    source = flow_source(a.flow, a.plan)
     try:
-        flow = load_flow(a.flow, a.plan)
+        flow = load_flow(a.flow, a.plan, source)
     except RuntimeError as e:
         _die(str(e))
     # a subdirectory is the repo it is in, as wb start's --repo: from repo/packages/web (a
@@ -2782,6 +2978,12 @@ def cmd_start(a) -> None:
     except (RuntimeError, gitops.GitError) as e:
         _die(str(e))
     said: list[str] = []
+    clamped: list[str] | None = None
+    if source == "repo":  # before the roles are probed: a role a clamp takes off API isn't refused for it
+        try:
+            flow, clamped = tighten(flow, repo)
+        except RuntimeError as e:
+            _die(str(e))
     for s in stages(flow):  # an API role with no cap, or that can't run, is refused before any file is written
         if s.get("final") or s.get("claude"):
             continue
@@ -2792,7 +2994,9 @@ def cmd_start(a) -> None:
             m = stage_model(s, probe)
             if m is not None and not (meter.is_plan(m) or meter.is_free(m)) and meter.cap() is None:
                 _die(f"stage {s['id']} runs on {m.id} (role {item_role(s, probe)}), and {meter.no_cap()}")
-    usd_, mins = _budget(flow, a, said)
+    usd_, mins = _budget(flow, a, said, clamped)
+    if clamped:  # one line, never asked (#1720): what this repo's flow asked past your settings
+        said.insert(0, "repo flow: " + "; ".join(clamped))
     ctx = a.context or ""
     if a.context_file:
         try:  # said, never a traceback (the review of #1278, 2026-11-25)
@@ -2828,7 +3032,7 @@ def cmd_start(a) -> None:
         (d / sub).mkdir()
     sha = flow_sha(flow)
     flow = settled(flow)
-    spec = {"name": a.name, "flow": flow, "flow_name": flow["name"], "flow_sha": sha,
+    spec = {"name": a.name, "flow": flow, "flow_name": flow["name"], "flow_sha": sha, "source": source,
             "params": params, **({"exists": exists} if exists else {}),
             "context": ctx, "repo": str(repo),
             **({"package_dir": str(start_dir)} if start_dir != repo else {}), "base": base,
@@ -2852,7 +3056,7 @@ def cmd_start(a) -> None:
     run.log(kind="start", flow=flow["name"], flow_sha=spec["flow_sha"])
     pid = spawn(run)
     side = routes.RUN_SIDE_SAID.get(routes.run_side())
-    print(f"run {a.name}: flow {flow['name']} · {roles}" + (f" · {side} (wb deepmode side)" if side else "")
+    print(f"run {a.name}: flow {flow['name']} ({source}) · {roles}" + (f" · {side} (wb deepmode side)" if side else "")
           + f" · estimate {est}"
           + (f" (and {', '.join(later)} as their items come)" if later else "")
           + (f" · budget {meter.usd(usd_)}" if usd_ is not None else "") + f" · driver pid {pid}")
@@ -3199,7 +3403,8 @@ def flow_rows(repo: Path | None = None) -> list[dict]:
             cmd = None  # a flow wb run start would refuse has no command
         out.append({"name": name, "where": where, "description": desc,
                     "mark": cards.shadow_mark(path, SHIPPED / f"{name}.json", cards.recorded_from(path))
-                    if where == "yours" else "",
+                    if where == "yours" else "hidden characters: refused" if where == "repo" and hidden_text(doc)
+                    else "",
                     "command": cmd, "params": {k: param_decl(v) for k, v in (doc.get("params") or {}).items()}
                     if isinstance(doc.get("params"), dict) else {}})
     return out

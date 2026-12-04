@@ -54,6 +54,13 @@ comes only a report over its `{diff}`, or the final: nothing builds on code you 
 --plan <file> --dry-run` checks it and shows each stage, its first spec and the estimate, running
 nothing.
 
+A plan file inside a git working tree (a repo's `.workbench/flows/`, or anywhere in a repo) is
+the repo's flow, not yours: it may only tighten. Hidden characters, a role that isn't one of the
+user's, a card or schema by path, or a `file` default outside the repo refuse it by key; a budget
+over `--budget-usd` (else today's cap left), attempts or a refix past the shipped flows' (3, 2),
+`ask` or `tools` past its card's, or a `role` moving a GPU stage to API are clamped and said in
+one `repo flow:` line. Keep the flows you write in your scratch space, outside the repo.
+
 ## Customizing a shipped one
 `wb flow copy <name>` and `wb card copy <name> [--schema]` put a shipped flow, card or schema in
 your place to edit (it records the shipped one it came from); `wb run flows` and `wb card list`

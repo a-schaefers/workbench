@@ -1612,6 +1612,7 @@ def _backlog_done(name: str) -> str | None:
 # --auto-fix when not given (#1017): each round Claude never sees costs an API task money, so one
 # there; a given value is Claude's word, kept and printed on the start line.
 AUTO_FIX = {"gpu": 2, "api": 1}
+ASK_DEFAULT = 2  # a task's ask_reviewer questions with no --ask-budget nor a card's `ask` (a repo flow's most: runs.tighten)
 
 
 def auto_fix(a, m: models.Model) -> int:
@@ -2124,7 +2125,7 @@ def cmd_start(a):
                                            "machine": store.machine()})  # whose pid (#876)
     subs = gitops.fill_submodules(repo, base, wt, dry=True)
     # a card's own question budget (0 for a report card) unless --ask-budget says (#1278)
-    budget = a.ask_budget if a.ask_budget is not None else card.ask if card and card.ask is not None else 2
+    budget = a.ask_budget if a.ask_budget is not None else card.ask if card and card.ask is not None else ASK_DEFAULT
     # round 1's prompt before task.json: a write that fails leaves a dead start for gc, not a
     # task with no status (#873)
     exps = context.task_experiments()  # what this task's agent has: the prompt says it too

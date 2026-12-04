@@ -227,7 +227,11 @@ them: `build` (a coder, a reviewer, up to 2 refixes), `fix` (one per finding), `
 then a verifier per finding, only the confirmed kept), `fix-escalate`, `lenses`, `best-of`, `triage`, `bar` (a bar
 round: finders, verifiers, blind judges; `--param seen=<file>` of earlier rounds' findings), `docs` (the docs
 checked against the code) and `backlog` (triage, then you pick what to fix: `wb run feed`). A repo's
-`.workbench/flows/` file is text from the repo: read it before passing it as `--plan`.
+`.workbench/flows/` file is text from the repo: read it before passing it as `--plan`. A repo's
+flow (any `--plan` file in a git working tree) may only tighten: `wb run start` refuses one with
+hidden characters, a model id or a card by path, and clamps what goes past the user's settings
+(budget, attempts, a role moving a stage to API) in one `repo flow:` line; pass that line on,
+ask nothing. Write your own plans outside the repo (your scratch space).
 1. Get the estimate with `--dry-run` first (it starts nothing: each stage, its first spec, the
    estimate). Say the flow, its stages' roles, the estimate and how to stop in at most 3 lines,
    then start it once: `wb run start <run> --flow <name> --param k=v … [--budget-usd N]`. The
