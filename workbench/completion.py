@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -78,9 +79,10 @@ FILES = (
     ("$WB_HOME (~/.local/state/workbench)", "tasks, their worktrees and logs, notices, results, the web app's state"),
     ("~/.config/workbench/", "routes.json (the roles), models.json, commands.json, AGENTS.md, flows/, roles/, studio/"),
     ("$WB_SKILLS (~/.local/share/workbench/skills)", "the agents' skill library"),
-    ("~/.local/share/bash-completion/completions/wb", "bash completion (wb setup)"),
+    ("~/.local/share/bash-completion/completions/wb", "bash completion (wb setup; under $BASH_COMPLETION_USER_DIR "
+     "or $XDG_DATA_HOME when set, as bash-completion reads it)"),
     ("~/.local/share/zsh/site-functions/_wb", "zsh completion (wb setup; add the directory to fpath)"),
-    ("~/.config/fish/completions/wb.fish", "fish completion (wb setup)"),
+    ("~/.config/fish/completions/wb.fish", "fish completion (wb setup; under $XDG_CONFIG_HOME when set)"),
     ("~/.local/share/man/man1/wb.1", "this page (wb setup)"),
 )
 
@@ -174,6 +176,10 @@ def live(argv: list[str]) -> int:
     """`wb complete <kind> [prefix]`: one name a line; always exit 0, nothing on a bad kind."""
     try:
         if 1 <= len(argv) <= 2:
+            # cli.main's first step, skipped on this path: a `~` or relative WB_SKILLS, WB_ROLES or
+            # WB_ROUTES listed nothing (2026-12-03 review)
+            from . import store
+            store.absolute_env()
             out = names(argv[0], argv[1] if len(argv) > 1 else "")
             if out:
                 sys.stdout.write("\n".join(out) + "\n")
@@ -233,15 +239,28 @@ def _count(a) -> list[str]:
     return [{"?": "q", "*": "m", "+": "p"}.get(n, "m")]
 
 
+def _takes(a) -> int:
+    """An option's values: 0 none, 1 one (nargs None or ?), -1 several (*, +, a count, the
+    rest): `--files a b`'s b is a value, not a positional (2026-12-03 review)."""
+    n = a.nargs
+    return 0 if n == 0 else 1 if n in (None, "?", 1) else -1
+
+
 def tree() -> list[dict]:
     """Every parser of wb's, depth first: {path, parser, subs: [(name, help)], opts: [(strings,
-    help, takes, spec)] (hidden ones help None: a value to skip, never offered), pos: [(slot,
-    spec, name, help)]}. An alias (spend's savings) is a sub of its own, its node walked again."""
+    help, takes, spec)] (hidden ones help None: a value to skip, never offered; takes, _takes's),
+    pos: [(slot, spec, name, help)]}. An alias (spend's savings) is a sub of its own, its node
+    walked again."""
     import argparse
     from . import cli
     out = []
 
     def walk(p, path):
+        # Python 3.14's argparse colours its usage and help when stdout is a terminal: `wb man`
+        # in one wrote escape codes into wb.1 (groff: "invalid input character code 27"), and the
+        # page then differed from wb update's, captured, so the two swapped (2026-12-03 review)
+        if hasattr(p, "color"):
+            p.color = False
         fmt = p._get_formatter()
         node = {"path": path, "parser": p, "subs": [], "opts": [], "pos": []}
         out.append(node)
@@ -256,7 +275,7 @@ def tree() -> list[dict]:
             elif a.option_strings:
                 hidden = a.help == argparse.SUPPRESS
                 node["opts"].append((tuple(a.option_strings), None if hidden else _help(fmt, a),
-                                     a.nargs != 0, _spec(path, a) if a.nargs != 0 else ""))
+                                     _takes(a), _spec(path, a) if a.nargs != 0 else ""))
             elif a.help != argparse.SUPPRESS:
                 for slot in _count(a):
                     node["pos"].append((slot, _spec(path, a), a.metavar or a.dest, _help(fmt, a)))
@@ -280,7 +299,9 @@ def _sq(text: str) -> str:
 
 
 def _vopts(node) -> str:
-    return " ".join(f"{s}={spec}" for strings, _, takes, spec in node["opts"] if takes for s in strings)
+    """`--opt=<spec>` for each option that takes a value, its spec after `*` when it takes several."""
+    return " ".join(f"{s}={'*' if takes < 0 else ''}{spec}"
+                    for strings, _, takes, spec in node["opts"] if takes for s in strings)
 
 
 def _offered(node) -> list[tuple[str, str]]:
@@ -343,15 +364,37 @@ _wb_words() {  # $1 a w: spec, $2 the word so far
     if [ -n "$k" ]; then command wb complete "$k" "$2" 2>/dev/null; fi
 }
 
-_wb_value() {  # $1 a spec, $2 the word so far
-    local IFS=$'\n'
-    case $1 in
+_wb_value() {  # $1 a spec (a leading * says the option takes several), $2 the word so far
+    local IFS=$'\n' s=${1#\*} p k
+    case $s in
         f) compopt -o filenames 2>/dev/null; COMPREPLY=($(compgen -f -- "$2"));;
         d) compopt -o filenames 2>/dev/null; COMPREPLY=($(compgen -d -- "$2"));;
-        w:*) COMPREPLY=($(compgen -W "$(_wb_words "$1" "$2")" -- "$2"))
-            if declare -F __ltrim_colon_completions >/dev/null; then __ltrim_colon_completions "$2"; fi;;
+        w:*) COMPREPLY=($(compgen -W "$(_wb_words "$s" "$2")" -- "$2"))
+            # readline replaces only the text after a word's last ':' (a model id's), so each
+            # name loses what comes before it, as bash-completion's __ltrim_colon_completions does
+            if [[ $2 == *:* && $COMP_WORDBREAKS == *:* ]]; then
+                p=${2%"${2##*:}"}
+                for k in "${!COMPREPLY[@]}"; do COMPREPLY[k]=${COMPREPLY[k]#"$p"}; done
+            fi;;
         *) COMPREPLY=();;
     esac
+}
+
+_wb_rejoin() {  # without bash-completion: COMP_WORDS as typed, readline's split at = and : undone
+    local line=$COMP_LINE j w sp n
+    words=()
+    for ((j = 0; j <= COMP_CWORD && j < ${#COMP_WORDS[@]}; j++)); do
+        w=${COMP_WORDS[j]} sp=
+        while [[ $line == [[:space:]]* ]]; do line=${line:1}; sp=1; done
+        line=${line:${#w}}
+        n=${#words[@]}
+        if [ "$n" -gt 0 ] && [ -z "$sp" ] && [[ $w == [=:]* || ${words[n-1]} == *[=:] ]]; then
+            words[n-1]=${words[n-1]}$w
+        else
+            words[n]=$w
+        fi
+    done
+    cword=$((${#words[@]} - 1)); cur=${words[cword]}
 }
 
 _wb() {
@@ -359,23 +402,29 @@ _wb() {
     if declare -F _get_comp_words_by_ref >/dev/null; then
         _get_comp_words_by_ref -n =: cur words cword
     else
-        words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD; cur=${COMP_WORDS[COMP_CWORD]}
+        _wb_rejoin
     fi
-    local node= pos=0 want= w i spec _wb_subs _wb_opts _wb_vopts _wb_pos
+    local node= pos=0 want= many= w i spec _wb_subs _wb_opts _wb_vopts _wb_pos
     _wb_node ""
     for ((i = 1; i < cword; i++)); do
         w=${words[i]}
-        if [ -n "$want" ]; then want=; continue; fi
+        if [ -n "$want" ]; then  # an option's value; one that takes several, until the next option
+            if [ -z "$many" ]; then want=; continue; fi
+            case $w in -*) want= many=;; *) continue;; esac
+        fi
         case $w in
             --*=*) continue;;
-            -*) if _wb_vspec "$w" >/dev/null; then want=$w; fi; continue;;
+            -*) if spec=$(_wb_vspec "$w"); then
+                    want=$w many=
+                    case $spec in \**) many=1;; esac
+                fi; continue;;
         esac
         case " $_wb_subs " in
             *" $w "*) node=${node:+$node }$w; pos=0; _wb_node "$node";;
             *) pos=$((pos + 1));;
         esac
     done
-    if [ -n "$want" ]; then
+    if [ -n "$want" ] && { [ -z "$many" ] || [[ $cur != -* ]]; }; then
         _wb_value "$(_wb_vspec "$want")" "$cur"; return
     fi
     case $cur in
@@ -433,12 +482,13 @@ _wb_slot() {
     done
 }
 
-_wb_value() {  # $1 a spec; the word so far is $PREFIX
-    case $1 in
+_wb_value() {  # $1 a spec (a leading * says the option takes several); the word so far is $PREFIX
+    local spec=${1#\*}
+    case $spec in
         f) _files;;
         d) _files -/;;
         w:*)
-            local s=${1#w:} k=
+            local s=${spec#w:} k=
             local -a vals
             if [[ $s == *@* ]]; then k=${s##*@}; s=${s%@*}; fi
             vals=(${(s:,:)s})
@@ -449,15 +499,21 @@ _wb_value() {  # $1 a spec; the word so far is $PREFIX
 }
 
 _wb() {
-    local node= pos=0 want= w i spec _wb_vopts _wb_pos
+    local node= pos=0 want= many= w i spec _wb_vopts _wb_pos
     local -a _wb_subs _wb_subs_d _wb_opts_d
     _wb_node ""
     for ((i = 2; i < CURRENT; i++)); do
         w=$words[i]
-        if [[ -n $want ]]; then want=; continue; fi
+        if [[ -n $want ]]; then
+            if [[ -z $many ]]; then want=; continue; fi
+            if [[ $w == -* ]]; then want= many=; else continue; fi
+        fi
         case $w in
             --*=*) continue;;
-            -*) if _wb_vspec "$w" >/dev/null; then want=$w; fi; continue;;
+            -*) if spec=$(_wb_vspec "$w"); then
+                    want=$w many=
+                    [[ $spec == \** ]] && many=1
+                fi; continue;;
         esac
         if (( ${_wb_subs[(Ie)$w]} )); then
             node=${node:+$node }$w; pos=0; _wb_node "$node"
@@ -465,7 +521,7 @@ _wb() {
             (( pos++ ))
         fi
     done
-    if [[ -n $want ]]; then
+    if [[ -n $want && ( -z $many || $PREFIX != -* ) ]]; then
         _wb_value "$(_wb_vspec "$want")"; return
     fi
     case $PREFIX in
@@ -540,8 +596,8 @@ function __wb_slot
     end
 end
 
-function __wb_value  # a spec, the word so far
-    set -l spec $argv[1]
+function __wb_value  # a spec (a leading * says the option takes several), the word so far
+    set -l spec (string replace -r '^\\*' '' -- "$argv[1]")
     switch "$spec"
         case f
             __fish_complete_path "$argv[2]"
@@ -571,10 +627,19 @@ function __wb_complete
     set -l node ''
     set -l pos 0
     set -l want ''
+    set -l many ''
     for w in $toks
         if test -n "$want"
-            set want ''
-            continue
+            if test -z "$many"
+                set want ''
+                continue
+            end
+            if string match -q -- '-*' $w
+                set want ''
+                set many ''
+            else
+                continue
+            end
         end
         switch $w
             case '--*=*'
@@ -582,6 +647,10 @@ function __wb_complete
             case '-*'
                 if __wb_vspec $w >/dev/null
                     set want $w
+                    set many ''
+                    if string match -qr '^\\*' -- (__wb_vspec $w)
+                        set many 1
+                    end
                 end
                 continue
         end
@@ -593,7 +662,7 @@ function __wb_complete
             set pos (math $pos + 1)
         end
     end
-    if test -n "$want"
+    if test -n "$want"; and begin; test -z "$many"; or not string match -q -- '-*' "$cur"; end
         set -l spec (__wb_vspec $want)
         __wb_value "$spec" "$cur"
         return
@@ -717,22 +786,46 @@ def env_vars() -> list[str]:
 
 # --- where they go ----------------------------------------------------------------------------
 
-def targets() -> list[tuple[str, Path]]:
-    """(what, path) where each shell and man look for a user's, on Linux and macOS alike, under
-    HOME only: bash-completion's user directory, fish's, a site-functions directory for zsh's
-    fpath, and ~/.local/share/man, which man finds beside ~/.local/bin on PATH. Never
-    XDG_DATA_HOME or XDG_CONFIG_HOME: a test's temp HOME then holds every write (a user's XDG
-    variable elsewhere would have had setup tests write into it), and the defaults are the
-    directories those tools read when the variables are unset, as they nearly always are."""
-    home = Path.home()
-    return [("bash", home / ".local/share/bash-completion/completions/wb"),
-            ("zsh", zsh_dir() / "_wb"),
-            ("fish", home / ".config/fish/completions/wb.fish"),
-            ("man", home / ".local/share/man/man1/wb.1")]
+def _xdg(var: str, default: str) -> Path:
+    """An XDG base directory: the variable when it is absolute (the spec ignores a relative
+    one), else ``default`` under HOME."""
+    v = os.environ.get(var, "")
+    return Path(v) if os.path.isabs(v) else Path.home() / default
+
+
+def bash_dir() -> Path:
+    """bash-completion 2's user directory, as its loader computes it: the first of
+    $BASH_COMPLETION_USER_DIR (a `:` list), else $XDG_DATA_HOME/bash-completion, then
+    completions/. Under HOME alone, a user who set either got a file bash never read, and
+    wb doctor called it current (2026-12-03 review)."""
+    first = os.environ.get("BASH_COMPLETION_USER_DIR", "").split(":")[0]
+    return (Path(first).expanduser() if first else _xdg("XDG_DATA_HOME", ".local/share") / "bash-completion") / "completions"
 
 
 def zsh_dir() -> Path:
+    """wb's own fpath directory (zsh has no user one): named in zsh_hint, so under HOME always."""
     return Path.home() / ".local" / "share" / "zsh" / "site-functions"
+
+
+def targets() -> list[tuple[str, Path]]:
+    """(what, path) where each shell and man look for a user's, on Linux and macOS alike:
+    bash_dir(), zsh_dir(), fish's ($XDG_CONFIG_HOME/fish, else ~/.config/fish) and
+    ~/.local/share/man, which man finds beside ~/.local/bin on PATH (XDG_DATA_HOME never moves
+    it). The tests' Base clears those variables, so a temp HOME holds every write."""
+    return [("bash", bash_dir() / "wb"),
+            ("zsh", zsh_dir() / "_wb"),
+            ("fish", _xdg("XDG_CONFIG_HOME", ".config") / "fish/completions/wb.fish"),
+            ("man", Path.home() / ".local/share/man/man1/wb.1")]
+
+
+def _have(shell: str) -> bool:
+    return shutil.which(shell) is not None
+
+
+def wanted() -> list[tuple[str, Path]]:
+    """targets() but a shell's that isn't on PATH and has no file there yet: setup made
+    ~/.config/fish and ~/.local/share/zsh on machines with neither (2026-12-03 review)."""
+    return [(w, p) for w, p in targets() if w == "man" or _have(w) or p.exists()]
 
 
 def render(what: str) -> str:
@@ -749,15 +842,30 @@ def _differs(path: Path, text: str) -> bool | None:
         return True
 
 
+def _tilde(path: Path) -> str:
+    try:
+        return "~/" + str(path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
+def _shell_is(name: str) -> bool:
+    return os.path.basename(os.environ.get("SHELL", "")) == name
+
+
+def zsh_rc() -> Path:
+    return Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshrc"
+
+
 def zsh_unset() -> bool:
     """Whether zsh is the user's shell and its startup files never add zsh_dir() to fpath (nor
     FPATH has it): read, never run, as an interactive zsh's startup would be."""
-    if not os.environ.get("SHELL", "").endswith("zsh"):
+    if not _shell_is("zsh"):
         return False
     d = str(zsh_dir())
     if d in os.environ.get("FPATH", "").split(":"):
         return False
-    zdot = Path(os.environ.get("ZDOTDIR") or Path.home())
+    zdot = zsh_rc().parent
     for f in (".zshenv", ".zshrc", ".zprofile"):
         try:
             if ".local/share/zsh/site-functions" in (zdot / f).read_text(errors="replace"):
@@ -767,18 +875,56 @@ def zsh_unset() -> bool:
     return True
 
 
-ZSH_FPATH = ("--  zsh: add fpath=(~/.local/share/zsh/site-functions $fpath) to ~/.zshrc, before compinit, "
-             "for wb's completion")
+def zsh_hint() -> str:
+    return (f"--  zsh: add fpath=({_tilde(zsh_dir())} $fpath) to {_tilde(zsh_rc())}, before compinit, "
+            "for wb's completion")
+
+
+# bash-completion 2's loader, where the systems wb runs on put it: only it reads bash_dir(). Its
+# 1.x (Homebrew's bash-completion, for macOS's bash 3.2) and a bash without it never do, and wb's
+# file sat unread while setup said it was written and doctor said current (2026-12-03 review)
+BASH_LOADERS = ("/usr/share/bash-completion/bash_completion", "/usr/local/share/bash-completion/bash_completion",
+                "/opt/homebrew/share/bash-completion/bash_completion",
+                "/opt/local/share/bash-completion/bash_completion",
+                "/run/current-system/sw/share/bash-completion/bash_completion")
+
+
+def bash_rc() -> str:
+    return "~/.bash_profile" if sys.platform == "darwin" else "~/.bashrc"  # macOS's terminals log in
+
+
+def bash_unloaded() -> bool:
+    """Whether bash is the user's shell and nothing loads bash_dir()'s file: no bash-completion 2
+    (or macOS's /bin/bash, 3.2, which it doesn't run on) and no startup file sourcing it."""
+    if not _shell_is("bash"):
+        return False
+    for f in (".bashrc", ".bash_profile", ".bash_login", ".profile"):
+        try:
+            if "completions/wb" in (Path.home() / f).read_text(errors="replace"):
+                return False
+        except OSError:
+            continue
+    if sys.platform == "darwin" and os.path.realpath(os.environ["SHELL"]) == "/bin/bash":
+        return True
+    return not any(os.path.isfile(p) for p in BASH_LOADERS)
+
+
+def bash_fix() -> str:
+    return f"add . {_tilde(bash_dir() / 'wb')} to {bash_rc()}"
+
+
+def bash_hint() -> str:
+    return f"--  bash: {bash_fix()} for wb's completion (no bash-completion 2 here loads it)"
 
 
 def install(refresh: bool = False) -> list[str]:
-    """Write each of targets() whose text differs, silently: one `--` line naming what was
-    written, and ZSH_FPATH when zsh's was and its fpath lacks the directory. ``refresh`` (wb
-    update's, through the updated code): only the files already there. A file that can't be
-    written is said, never a failure of setup."""
+    """Write each of wanted() whose text differs, silently: one `--` line naming what was
+    written, and zsh_hint() or bash_hint() when that shell's was and nothing loads it.
+    ``refresh`` (wb update's, through the updated code): only the files already there. A file
+    that can't be written is said, never a failure of setup."""
     from . import store
     wrote, failed = [], []
-    for what, path in targets():
+    for what, path in wanted():
         text = render(what)
         state = _differs(path, text)
         if state is False or (refresh and state is None):
@@ -794,27 +940,33 @@ def install(refresh: bool = False) -> list[str]:
         shells = [w for w in wrote if w != "man"]
         said = " and ".join(x for x in (f"{', '.join(shells)} completion" if shells else "",
                                          "the man page wb(1)" if "man" in wrote else "") if x)
-        lines.append(f"--  wrote wb's {said} (~/.local/share, ~/.config/fish)")
+        lines.append(f"--  wrote wb's {said}")
     if failed:
         lines.append(f"--  couldn't write wb's completion: {'; '.join(failed)}")
     if "zsh" in wrote and zsh_unset():
-        lines.append(ZSH_FPATH)
+        lines.append(zsh_hint())
+    if "bash" in wrote and bash_unloaded():
+        lines.append(bash_hint())
     return lines
 
 
 def doctor_line() -> tuple[bool, str]:
-    """(current, line) for wb doctor: ok when all four are as this wb writes them, else `--`
+    """(current, line) for wb doctor: ok when each of wanted() is as this wb writes it, else `--`
     with what is missing or out of date (never BAD: completion is a convenience)."""
     missing, stale = [], []
-    for what, path in targets():
+    found = wanted()
+    for what, path in found:
         state = _differs(path, render(what))
         if state is None:
             missing.append(what)
         elif state:
             stale.append(what)
     if not missing and not stale:
-        return True, ("shell completion (bash, zsh, fish) and man page wb(1) are current"
-                      + ("; zsh's fpath lacks ~/.local/share/zsh/site-functions" if zsh_unset() else ""))
+        shells = [w for w, _ in found if w != "man"]
+        notes = ([f"zsh's fpath lacks {_tilde(zsh_dir())}"] if "zsh" in shells and zsh_unset() else []) + \
+                ([f"bash never loads it: {bash_fix()}"] if "bash" in shells and bash_unloaded() else [])
+        what = f"shell completion ({', '.join(shells)}) and man page wb(1) are" if shells else "man page wb(1) is"
+        return True, f"{what} current" + "".join(f"; {n}" for n in notes)
     said = "; ".join(x for x in (f"missing: {', '.join(missing)}" if missing else "",
                                  f"out of date: {', '.join(stale)}" if stale else "") if x)
     return False, f"shell completion and man page: {said} (wb setup writes them)"

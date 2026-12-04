@@ -4174,14 +4174,16 @@ class Completion(Base):
         files = [home / ".local/share/bash-completion/completions/wb", home / ".local/share/zsh/site-functions/_wb",
                  home / ".config/fish/completions/wb.fish", home / ".local/share/man/man1/wb.1"]
         self.assertEqual([p for _, p in completion.targets()], files)
-        with mock.patch.object(cli.optimize, "start", return_value=[]):
+        with mock.patch.object(cli.optimize, "start", return_value=[]), \
+                mock.patch.object(completion, "_have", return_value=True):
             out = self.run_setup()
             self.assertTrue(all(p.is_file() for p in files), out)
             self.assertEqual(files[0].read_text(), run_wb("completion", "bash"))
             self.assertEqual(files[3].read_text(), run_wb("man"))
             said = [ln for ln in out.splitlines() if "completion" in ln]
-            self.assertEqual(said, ["--  wrote wb's bash, zsh, fish completion and the man page wb(1) "
-                                    "(~/.local/share, ~/.config/fish)", completion.ZSH_FPATH])
+            self.assertEqual(said, ["--  wrote wb's bash, zsh, fish completion and the man page wb(1)",
+                                    "--  zsh: add fpath=(~/.local/share/zsh/site-functions $fpath) to ~/.zshrc, "
+                                    "before compinit, for wb's completion"])
             stamps = [p.stat().st_mtime_ns for p in files]
             out = self.run_setup()                                            # again: nothing written
             self.assertEqual([p.stat().st_mtime_ns for p in files], stamps)
@@ -4192,10 +4194,103 @@ class Completion(Base):
         self.assertEqual(completion.doctor_line(),
                          (False, "shell completion and man page: missing: man; out of date: fish (wb setup writes them)"))
         self.assertEqual(completion.install(refresh=True),                   # wb update's: no new file
-                         ["--  wrote wb's fish completion (~/.local/share, ~/.config/fish)"])
+                         ["--  wrote wb's fish completion"])
         self.assertFalse(files[3].exists())
         (home / ".zshrc").write_text("fpath=(~/.local/share/zsh/site-functions $fpath)\n")
         self.assertFalse(completion.zsh_unset())
+
+    def test_the_files_go_where_each_shell_reads_them_and_setup_says_when_none_loads_them(self):
+        # the 2026-12-03 review: under HOME alone, a user's XDG_DATA_HOME, XDG_CONFIG_HOME or
+        # BASH_COMPLETION_USER_DIR got files their shells never read; bash's sat unloaded without
+        # bash-completion 2 while setup said written and doctor current; the zsh hint named
+        # ~/.zshrc under ZDOTDIR; setup made fish's and zsh's directories with neither installed
+        home = Path(self.tmp.name) / "home"
+        os.environ.update(HOME=str(home), SHELL="/bin/bash", XDG_DATA_HOME=str(home / "data"),
+                          XDG_CONFIG_HOME=str(home / "conf"))
+        from workbench import completion
+        where = dict(completion.targets())
+        self.assertEqual((where["bash"], where["fish"], where["man"]),
+                         (home / "data/bash-completion/completions/wb", home / "conf/fish/completions/wb.fish",
+                          home / ".local/share/man/man1/wb.1"))
+        os.environ["BASH_COMPLETION_USER_DIR"] = f"{home / 'bc'}:{home / 'other'}"   # its first
+        self.assertEqual(completion.bash_dir(), home / "bc/completions")
+        os.environ["XDG_CONFIG_HOME"] = "relative"                              # ignored, as the spec says
+        self.assertEqual(dict(completion.targets())["fish"], home / ".config/fish/completions/wb.fish")
+        # only bash and man on this machine, and no bash-completion 2 to load bash's file
+        fix = f"add . ~/bc/completions/wb to {completion.bash_rc()}"
+        with mock.patch.object(completion, "_have", lambda sh: sh == "bash"), \
+                mock.patch.object(completion, "BASH_LOADERS", (str(home / "none"),)):
+            self.assertEqual(completion.install(), [
+                "--  wrote wb's bash completion and the man page wb(1)",
+                f"--  bash: {fix} for wb's completion (no bash-completion 2 here loads it)"])
+            self.assertFalse((home / ".config/fish").exists() or (home / ".local/share/zsh").exists())
+            self.assertEqual(completion.doctor_line(),
+                             (True, f"shell completion (bash) and man page wb(1) are current; bash never loads it: {fix}"))
+            (home / ".bashrc").write_text(". ~/bc/completions/wb\n")         # sourced by hand: said no more
+            self.assertFalse(completion.bash_unloaded())
+            (home / ".bashrc").unlink()
+            loader = home / "bash_completion"
+            loader.write_text("")
+            with mock.patch.object(completion, "BASH_LOADERS", (str(loader),)), \
+                    mock.patch.object(completion.sys, "platform", "linux"):
+                self.assertFalse(completion.bash_unloaded())                    # bash-completion 2 reads it
+        os.environ.update(SHELL="/bin/zsh", ZDOTDIR=str(home / "zdot"))
+        self.assertIn(" to ~/zdot/.zshrc, before compinit", completion.zsh_hint())
+        (home / "zdot").mkdir()
+        (home / "zdot/.zshrc").write_text("fpath=(~/.local/share/zsh/site-functions $fpath)\n")
+        self.assertFalse(completion.zsh_unset())
+
+    def test_the_page_and_the_scripts_carry_no_colour_where_python_would_colour_its_help(self):
+        # Python 3.14's argparse colours usage on a terminal: `wb man` there wrote 126 lines of
+        # escape codes into wb.1, and doctor's answer depended on where it ran (2026-12-03 review)
+        from workbench import completion
+        with mock.patch.dict(os.environ, {"PYTHON_COLORS": "1", "FORCE_COLOR": "1"}):
+            os.environ.pop("NO_COLOR", None)
+            texts = [completion.man_page()] + [completion.script(sh) for sh in completion.SHELLS]
+        self.assertEqual([t.count("\x1b") for t in texts], [0, 0, 0, 0])
+        self.assertIn("\n\\fBwb start\\fR [\\-h]", texts[0])                    # the name once, unstyled
+
+    def test_wb_complete_reads_a_tilde_or_relative_path_in_the_environment_as_wb_does(self):
+        # bin/wb's fast path skipped cli.main's store.absolute_env: WB_SKILLS='~/sk' listed its
+        # skills in wb skill list and nothing at a TAB (2026-12-03 review)
+        home = Path(self.tmp.name) / "home"
+        (home / "sk/myskill").mkdir(parents=True)
+        (home / "sk/myskill/SKILL.md").write_text("---\nname: myskill\n---\n")
+        wb = [sys.executable, str(runner.PKG_ROOT / "bin/wb"), "complete", "skills"]
+        for value, cwd in (("~/sk", None), ("sk", home)):
+            r = subprocess.run(wb, capture_output=True, text=True, timeout=60, cwd=cwd,
+                               env={**os.environ, "HOME": str(home), "WB_SKILLS": value})
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "myskill\n", ""), value)
+
+    def test_bash_without_bash_completion_reads_opt_equals_value_and_each_value_of_a_list_option(self):
+        # the 2026-12-03 review: readline splits `--size=t` into `--size`, `=`, `t`; the value
+        # then took the `=` and `t` counted as a positional; `--files a <TAB>` offered nothing
+        from workbench import completion
+        store.write_json(store.task_dir("alpha") / "status.json", {"phase": "review"})
+        tmp = Path(self.tmp.name)
+        for shell in ("bash", "fish"):
+            (tmp / f"wb.{shell}").write_text(completion.script(shell))
+        here = tmp / "cwd"
+        here.mkdir()
+        (here / "f1").write_text("")
+        probe = (f"source {tmp / 'wb.bash'}\n"   # COMP_WORDS as readline splits the line; no bash-completion
+                 "t() { COMP_LINE=$1; COMP_POINT=${#1}; shift; COMP_WORDS=(\"$@\"); "
+                 "COMP_CWORD=$((${#COMP_WORDS[@]}-1)); COMPREPLY=(); _wb; echo \"${COMPREPLY[*]}\"; }\n"
+                 "t 'wb start --size=' wb start --size =\n"
+                 "t 'wb start --size=t' wb start --size = t\n"
+                 "t 'wb steer --message=x ' wb steer --message = x ''\n"
+                 "t 'wb start --model ollama/mimo-v2.6:' wb start --model ollama/mimo-v2.6 :\n"
+                 "t 'wb verify alpha --files a ' wb verify alpha --files a ''\n"
+                 "t 'wb verify alpha --files a --exp' wb verify alpha --files a --exp\n")
+        env = {**os.environ, "PATH": f"{runner.PKG_ROOT / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        r = subprocess.run(["bash", "-c", probe], capture_output=True, text=True, timeout=60, cwd=here, env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["trivial significant", "trivial", "alpha", "9b-q8_0", "f1", "--expect"])
+        if shutil.which("fish"):   # fish's walker: the same list option
+            r = subprocess.run(["fish", "--no-config", "-c", f"source {tmp / 'wb.fish'}; "
+                                "complete -C 'wb verify alpha --files a '; complete -C 'wb verify alpha --files a --exp'"],
+                               capture_output=True, text=True, timeout=60, cwd=here, env=env)
+            self.assertEqual([ln.split("\t")[0] for ln in r.stdout.splitlines()], ["f1", "--expect"])
 
     def run_setup(self) -> str:
         buf = io.StringIO()

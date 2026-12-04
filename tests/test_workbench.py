@@ -411,6 +411,10 @@ class Base(unittest.TestCase):
         # acted as the user (#1321, finding 22; LocalPatches moves gh's own login away too)
         for k in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GH_HOST"):
             os.environ.pop(k, None)
+        # nor the user's own places for wb setup's completion files (completion.targets follows
+        # them, as the shells do): a test's temp HOME then holds every write (2026-12-03 review)
+        for k in ("BASH_COMPLETION_USER_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "ZDOTDIR"):
+            os.environ.pop(k, None)
         # the state directory before WB_HOME names it: a thread the last test left running (its
         # chat server) wrote there in between, and mkdir found it made (seen on WSL, 2026-11-20)
         (tmp / "state").mkdir()
