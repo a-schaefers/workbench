@@ -566,6 +566,22 @@ def caller_kind() -> str:
     return "other" if agent_marked() else "terminal"
 
 
+# Nobody at the computer (#1761, #1762, 2026-12-04): a headless conversation another agent or the
+# web's New chat opened runs under WB_HEADLESS (headless.ENV), a scheduled fire under WB_SCHEDULE.
+# No dialog can be answered there, and the words the turn acts on are never the user's yes, so what
+# only the user decides (a merge, a role, the cap, spend, a setting, an Asking line) fails closed at
+# any Asking first level. Before, only `wb accept --merge` read them, and #1720's default level asks
+# about none of the rest: another agent's request switched a role to API and raised the cap unasked.
+def unattended() -> str:
+    """What runs this `wb` with nobody at the computer to answer for the user: "a headless
+    conversation (<thread>)", "a scheduled run (<name>)", or "" for neither."""
+    if tid := os.environ.get("WB_HEADLESS"):
+        return f"a headless conversation ({tid})"
+    if name := os.environ.get("WB_SCHEDULE"):
+        return f"a scheduled run ({name})"
+    return ""
+
+
 def beat_path(pid: int) -> Path:
     """The heartbeat of this machine's OpenCode server ``pid``, as the plugin's server part writes it."""
     return home() / DRIVERS / f"opencode-{machine_tag()}-{pid}.json"

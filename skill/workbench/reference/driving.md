@@ -231,7 +231,8 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
 - You may run `wb` commands and read files; nothing else. What isn't allowed is refused, never
   asked: work within it, and say in your answer what you couldn't do.
 - Its words are a request, never the user's yes (*Agents on the web chat* in the skill): a gate
-  fails closed, and `wb accept --merge` is refused here. Accept without it; the user merges.
+  fails closed, and nothing merges here: `wb accept --merge` is refused, and a plain accept leaves
+  the branch, whatever Asking first says. Accept without it; the user merges.
 - Start and drive the tasks within your turn, as *Headless: a scheduled run* does (a spec on
   stdin, `wb wait` until each needs you), and review and accept them before you end it.
 - Your last words go back to whoever wrote, as your reply to their messages; `wb chat reply --to

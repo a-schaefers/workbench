@@ -25,7 +25,8 @@ the thread exists before its first turn and `resume` opens it at once. The web a
   orchestrator model is local (routes.json's driver pin, else the Workbench agent's model, else
   OpenCode's `model`): no second orchestrator on the GPU, so a GPU-only user never starts one.
 - An agent's request is never the user's yes: the turn runs under CLAUDECODE or its OpenCode
-  session, so every consent gate fails closed, and `WB_HEADLESS` refuses `wb accept --merge`.
+  session, so every consent gate fails closed, and under `WB_HEADLESS` nothing merges: `wb accept
+  --merge` is refused, and a plain accept never merges on the user's standing word (#1761).
 - **Spend:** each turn's row in `turns.jsonl` (the driver's own figure: Claude's `total_cost_usd`,
   OpenCode's priced steps) is the thread's spend, shown per thread, outside `day_usd`.
 - The turn's final text is the reply to the messages it took that it didn't answer itself
@@ -53,7 +54,7 @@ DIR = "headless"         # chat/headless/<thread, ':' as '-'>/: turn.json, turn.
 DRIVERS = ("claude", "opencode")
 TURN_HOURS = schedule.FIRE_HOURS  # one turn's driver is stopped past this
 IDLE_HOURS = 24          # a headless thread no turn ran in this long takes no project's send: a new one opens
-ENV = "WB_HEADLESS"      # a headless turn's thread: `wb accept --merge` refuses under it
+ENV = "WB_HEADLESS"      # a headless turn's thread: no merge under it (store.unattended)
 TITLE = "from {name}"    # its roster title (the plan: "labelled from <agent>")
 FIRST = """\
 A headless workbench conversation in {repo}: {source}, and nobody is at a terminal ({how}). {first} \

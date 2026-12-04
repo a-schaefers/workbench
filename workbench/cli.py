@@ -6043,9 +6043,10 @@ def cmd_accept(a):
             "and the user merges the branch")
     task = need(a.name)
     # the user's standing word (#1720, Asking first's `merge`: "never ask: merge" in How you work, or
-    # commands.json repos.<path>.merge_on_accept): every accept merges; a scheduled fire's never,
-    # as its --merge (the user merges what ran while they were away)
-    a.merge = a.merge or (not os.environ.get("WB_SCHEDULE") and merge_on_accept(task))
+    # commands.json repos.<path>.merge_on_accept): every accept merges; a scheduled fire's or a
+    # headless conversation's never, as its --merge (the user merges what ran while they were away,
+    # or what another agent asked for: #1761, 2026-12-04, a headless turn's plain accept merged)
+    a.merge = a.merge or (not store.unattended() and merge_on_accept(task))
     # a repo kept to linear history says so once, in commands.json `repos` (#352)
     a.merge_as = a.merge_as or (a.merge and context.repo_conf(
         gitops.repo_of(task.spec), task.spec.get("subdir")).get("merge")) or None  # its package's (#778)
@@ -6401,9 +6402,10 @@ def _merge_offer() -> str:
     the user's "never ask: offers" line makes no offers (the nagcheck's review, 2026-12-03): below
     careful an offer is a one-line mention, never a question (#1720, 2026-12-04), which this is:
     MERGE_OFFER, a line the driver says to the user, where the text before it was an instruction
-    for a word they had never been told to say."""
+    for a word they had never been told to say. Never in a turn nobody at the computer reads
+    (store.unattended, #1761): the one offer went to another agent or a morning summary."""
     path = store.home() / MERGE_OFFERED
-    if (studio.line_mode("merge") != "default" or not studio.asks("merge")[0]
+    if (store.unattended() or studio.line_mode("merge") != "default" or not studio.asks("merge")[0]
             or studio.verdict("offers")[2] == "no" or path.exists()):
         return ""
     store.write_json(path, {"at": store.now()})
