@@ -24,6 +24,7 @@ import { findWb, NAMESPACE_DESCRIPTION, wbEnv, wbHome } from './wb.ts'
 import { AGENT } from './agent.ts'
 import type { ChatMsg, ChatOpen, ListenerClaim } from '../mod/types/wire.d.ts'
 import { sameWait, waitingFact, type Waiting } from '../mod/hooks/waiting.ts'
+import { addressedTo, lateNote } from '../mod/hooks/deliver.ts'
 import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { opencodeApi, tail, WebAnswers, type PermissionReplies } from './answers.ts'
 
@@ -144,8 +145,9 @@ export function attachedLines(files: unknown): string {
 }
 
 // The prompt a web message goes in as: the user's `[web chat] …`, an agent's `[agent <name>] …`
-// with its later lines indented and its id to answer (the mod's chatPrompt), then the note
-export function chatPrompt(m: Partial<ChatMsg>): string {
+// with its later lines indented and its id to answer (the mod's chatPrompt), then the note;
+// ``late``: a message sent to this conversation that waited says its age first (#1704, deliver.ts)
+export function chatPrompt(m: Partial<ChatMsg>, late = ''): string {
   const agent = m.role === 'agent'
   const head = agent ? `[agent ${agentOf(m) || 'unknown'}]` : viaOf(m) ? `${WEB} (via ${viaOf(m)})` : WEB
   const a = m.about && typeof m.about === 'object' ? m.about : null
@@ -156,7 +158,7 @@ export function chatPrompt(m: Partial<ChatMsg>): string {
     : a.n == null ? `(about task ${String(a.task)}) `
     : `(about ${String(a.task)}, step ${Number(a.step)}, screenshots ${Number(a.n)}) `
   const said = agent ? String(m.text ?? '').split(/\r\n|[\r\n\u2028\u2029]/).join('\n  ') : String(m.text ?? '')
-  return `${head} ${about}${said}${attachedLines(m.files)}` +
+  return `${head} ${late}${about}${said}${attachedLines(m.files)}` +
     (agent ? `\n[message ${String(m.id ?? '')}: answer with ${REPLY_ID}, to ${String(m.id ?? '')}]` : '') +
     `\n\n${agent ? AGENT_NOTE : WEB_NOTE}`
 }
@@ -445,6 +447,7 @@ export class ChatLane {
     this.polledAt = at
     await this.check()
     if (!this.on) return
+    await this.addressed()
     // the prompts' cards (#1708): every registered conversation's, whoever holds the claim
     await this.answers?.poll()
     // listener.json still ours? `wb chat off` and on again empty it between two checks: taken
@@ -476,28 +479,59 @@ export class ChatLane {
       const agent = agentOf(m)
       if ((m.from !== 'user' && !agent) || !id || this.sent.has(id) || this.expired.has(id)) continue
       if ((this.retry.get(id) ?? 0) > now) continue
-      const sid = this.listening
-      // under wb's lock: one session submits it (#84), never one too old (#536)
-      const claimed = await this.deps.run(['chat', 'claim', id, '--by', sid], { session: sid })
-      if (!claimed.ok) {
-        if (/ expired: /.test(claimed.out)) this.expired.add(id)
-        else this.retry.set(id, now + RETRY_MS)
-        continue
-      }
-      const inbox = inboxId(id)
-      if (!inbox) continue // no id of wb's shape (chat.send's): never one to hand over
-      this.sent.add(id)
-      // an agent's into a turn it didn't open is `into`: that turn's plain reply isn't its answer (#1175)
-      this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && this.busy })
-      try {
-        await this.sessions.prompt({ sessionID: sid, id: inbox, text: chatPrompt(m),
-          metadata: { source: SOURCE, chat: id }, delivery: 'steer' })
-      } catch (err) {
-        this.inflight.delete(inbox)
-        if (conflict(err)) continue // that id is in another session already: delivered there
-        this.sent.delete(id)
-        this.retry.set(id, now + RETRY_MS)
-      }
+      if (addressedTo(m)) continue // sent to one conversation: `addressed` delivers it there, or nobody here (#1704)
+      await this.deliver(m, id, this.listening)
+    }
+  }
+
+  // Messages sent to one conversation (#1704): each into its own root session, when it is a thread
+  // this server registered, still on the Workbench agent, and a TUI shows it now (or it holds the
+  // listener's claim), whether or not it listens: never into another. Claimed with its thread
+  // (`wb chat claim --thread`), which wb refuses any other caller; a late one says its age.
+  async addressed() {
+    if (!this.sessions) return
+    let work: ChatOpen = {}
+    try { work = JSON.parse(this.deps.read(this.path('open.json')) ?? '{}') } catch { return }
+    const waiting: Partial<ChatMsg>[] = Object.values((work.messages && typeof work.messages === 'object') ? work.messages : {})
+    const now = this.deps.now()
+    for (const m of waiting.sort((a, b) => Number(a.ts ?? 0) - Number(b.ts ?? 0))) {
+      const id = String(m.id ?? '')
+      const to = addressedTo(m)
+      const root = to.startsWith('opencode:') ? to.slice('opencode:'.length) : ''
+      if (!root || !id || this.sent.has(id) || this.expired.has(id) || (this.retry.get(id) ?? 0) > now) continue
+      if ((m.from !== 'user' && !agentOf(m)) || this.threads.get(root) !== 'on') continue
+      if (!this.onScreen(root) && !(root === this.listening && this.holding)) continue
+      const info = await this.sessions.get({ sessionID: root }).catch(() => undefined)
+      if (!info || info.revert || info.agent !== AGENT) continue // a revert staged, or left the agent: it waits
+      await this.deliver(m, id, root, lateNote(m.ts, now), to)
+    }
+  }
+
+  // One message into session ``sid`` as a steer, after wb's claim: the listener's (#1340), or one
+  // sent to that conversation (``thread``, #1704). ``late``: its age, said after the opening
+  async deliver(m: Partial<ChatMsg>, id: string, sid: string, late = '', thread = '') {
+    const agent = agentOf(m)
+    const now = this.deps.now()
+    // under wb's lock: one session submits it (#84), never one too old (#536), never another conversation's (#1704)
+    const claimed = await this.deps.run(['chat', 'claim', id, '--by', sid, ...(thread ? ['--thread', thread] : [])], { session: sid })
+    if (!claimed.ok) {
+      if (/ expired: /.test(claimed.out)) this.expired.add(id)
+      else this.retry.set(id, now + RETRY_MS)
+      return
+    }
+    const inbox = inboxId(id)
+    if (!inbox) return // no id of wb's shape (chat.send's): never one to hand over
+    this.sent.add(id)
+    // an agent's into a turn it didn't open is `into`: that turn's plain reply isn't its answer (#1175)
+    this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && sid === this.listening && this.busy })
+    try {
+      await this.sessions!.prompt({ sessionID: sid, id: inbox, text: chatPrompt(m, late),
+        metadata: { source: SOURCE, chat: id }, delivery: 'steer' })
+    } catch (err) {
+      this.inflight.delete(inbox)
+      if (conflict(err)) return // that id is in another session already: delivered there
+      this.sent.delete(id)
+      this.retry.set(id, now + RETRY_MS)
     }
   }
 

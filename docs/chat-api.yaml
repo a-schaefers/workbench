@@ -766,6 +766,48 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "415":
           $ref: "#/components/responses/JsonOnly"
+  /api/v1/withdraw:
+    post:
+      operationId: withdraw
+      tags: [user]
+      x-user-only: true
+      summary: Take back a message no session has yet, so none ever gets it (2.6.3, #1704).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              additionalProperties: false
+              properties:
+                id:
+                  type: string
+                  description: the id of a message of the user's
+      responses:
+        "200":
+          description: withdrawn, and the state after it
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, withdrawn, state]
+                properties:
+                  id:
+                    type: string
+                  withdrawn:
+                    type: boolean
+                    enum: [true]
+                  state:
+                    $ref: "#/components/schemas/State"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
   /api/v1/ask:
     post:
       operationId: ask
@@ -1232,6 +1274,9 @@ components:
           description: the driver's receipt of a message to it
         expired:
           type: boolean
+        withdrawn:
+          type: number
+          description: when the user took it back before any session had it (POST /api/withdraw, 2.6.3, #1704)
         re:
           type: array
           description: on the driver's reply, the message ids it answers
@@ -1249,7 +1294,7 @@ components:
           description: on a row an OpenCode session wrote, that session's id (never session or claude_*)
         thread:
           type: string
-          description: the orchestrator conversation a driver's row or notice came from (claude:<session id> or opencode:<root session id>), served only while two or more can take a message (2.6.3, #1702)
+          description: the orchestrator conversation a driver's row or notice came from (claude:<session id> or opencode:<root session id>), served only while two or more can take a message (2.6.3, #1702); on a message to the driver, the conversation it was sent to, always served (#1704)
       additionalProperties: true
     SettingRow:
       type: object
@@ -1518,7 +1563,8 @@ components:
           type: string
           description: >-
             instead of repo, a conversation's id (claude:… or opencode:…): for an agent's token,
-            one its request opened or the user lent it (wb chat token lend)
+            one its request opened or the user lent it (wb chat token lend). Only that conversation's
+            session gets the message, listening or not (2.6.3, #1704)
     SendResponse:
       type: object
       required: [message, listener, state]

@@ -7,6 +7,7 @@ import {
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { waitingFact, WAITING_AFTER_MS } from '../../mod/hooks/waiting.ts'
+import { addressedTo, LATE_MS, lateNote } from '../../mod/hooks/deliver.ts'
 
 // The web chat on OpenCode's path (#1319, #1340), under OpenCode's own Bun: the lane against a
 // fake wb and a fake session API. wb's side of each call: tests/test_chat_opencode.py.
@@ -651,4 +652,76 @@ test('the beat\'s shown is what a TUI shows now: one TUI leaving a session takes
   expect([w.lane.onScreen('ses_root'), w.lane.onScreen('ses_two')]).toEqual([false, true])
   w.lane.wokeAt = w.now() + 1                                             // a wake: every say before it is stale
   expect(w.lane.onScreen('ses_two')).toBe(false)
+})
+
+// #1704 (2026-12-03): with two conversations on one server, the user's answers to both, in the
+// reverse order of their questions, each reach the session it was sent to, once, whichever one
+// listens; another conversation's (another server's, Claude Code's) is never this one's to claim
+test('two conversations on one server: a message sent to each goes into its own session once, listening or not, claimed with its thread (#1704)', async () => {
+  const toTwo = message('1800000000000-aaaaaa', 'yes, the second', { thread: 'opencode:ses_two' })
+  const toRoot = message('1800000000001-bbbbbb', 'yes, the first', { thread: 'opencode:ses_root' })
+  const elsewhere = [message('1800000000002-cccccc', 'not here', { thread: 'opencode:ses_other' }),
+    message('1800000000003-dddddd', 'nor here', { thread: 'claude:sess-1' })]
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'and this' } })    // the listener now; both threads on
+  w.mine()
+  w.files['open.json'] = waiting(toTwo, toRoot, ...elsewhere)
+  w.calls.length = 0
+  await w.lane.poll()
+  await w.lane.poll()
+  expect(w.said().filter(s => s.startsWith('chat claim'))).toEqual([
+    'chat claim 1800000000000-aaaaaa --by ses_two --thread opencode:ses_two',
+    'chat claim 1800000000001-bbbbbb --by ses_root --thread opencode:ses_root'])
+  expect(w.prompts.map(p => [p.sessionID, p.text])).toEqual([
+    ['ses_two', chatPrompt(toTwo)], ['ses_root', chatPrompt(toRoot)]])
+  await w.lane.event({ id: 'd1', type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(toRoot.id) } })
+  expect(w.said().filter(s => s.startsWith('chat ack'))).toEqual([`chat ack ${toRoot.id} --by ses_root --how now --away`])
+  expect(w.lane.owed.get(toRoot.id)?.session).toBe('ses_root')                  // its own turn answers it
+})
+
+test('a message sent to a conversation no TUI shows now, or that left the Workbench agent, waits, and says its age once delivered (#1704)', async () => {
+  const late = message('1800000000000-aaaaaa', 'still there?', { thread: 'opencode:ses_root', ts: 1_800_000_000 - 600 })
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'and this' } })
+  w.mine()
+  w.screens.delete('ses_root')
+  w.tick(SHOWN_FOR_MS)                                                         // off every screen
+  w.files['open.json'] = waiting(late)
+  w.calls.length = 0
+  await w.lane.poll()
+  expect(w.prompts).toEqual([])
+  expect(w.said().filter(s => s.startsWith('chat claim'))).toEqual([])
+  w.sessions.ses_root!.agent = 'build'                                          // shown again, in Build
+  w.screens.add('ses_root')
+  w.tick(SHOWN_AGAIN_MS)
+  await w.lane.poll()
+  expect(w.prompts).toEqual([])
+  w.sessions.ses_root!.agent = 'workbench'
+  await w.lane.poll()
+  expect(w.prompts.map(p => [p.sessionID, p.text])).toEqual([['ses_root', chatPrompt(late, lateNote(late.ts, w.now()))]])
+  expect(String(w.prompts[0]!.text).startsWith('[web chat] (sent ')).toBe(true)
+})
+
+test('an unaddressed message still goes only to the listener, and an addressed one never through the listener\'s path (#1704)', async () => {
+  const plain = message('1800000000000-aaaaaa', 'whoever listens')
+  const other = message('1800000000001-bbbbbb', 'for Claude', { thread: 'claude:sess-1' })
+  const w = world({ 'open.json': waiting(plain, other) })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  w.calls.length = 0
+  await w.lane.poll()
+  expect(w.said().filter(s => s.startsWith('chat claim'))).toEqual(['chat claim 1800000000000-aaaaaa --by ses_root'])
+  expect(w.prompts.map(p => p.text)).toEqual([chatPrompt(plain)])
+})
+
+test('a message\'s address and age: only a thread id is one, and a message delivered two minutes or more after it was sent says how old (#1704)', () => {
+  expect([addressedTo({ thread: 'opencode:ses_1' }), addressedTo({ thread: 'claude:abc-1' }), addressedTo({}),
+    addressedTo({ thread: 'x:y' }), addressedTo({ thread: 7 })]).toEqual(['opencode:ses_1', 'claude:abc-1', '', '', ''])
+  const at = 1_800_000_000
+  expect(lateNote(at, at * 1000 + LATE_MS - 1)).toBe('')
+  expect(lateNote(at, at * 1000 + LATE_MS)).toBe('(sent 2 minutes ago) ')
+  expect(lateNote(at, at * 1000 + 3 * 3600_000)).toBe('(sent 3 hours ago) ')
+  expect(lateNote(undefined, at * 1000)).toBe('')
 })

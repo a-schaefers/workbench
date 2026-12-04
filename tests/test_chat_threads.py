@@ -539,5 +539,231 @@ class GpuOnly(Base):
         self.assertIn(b'"thread": "claude:s1"', self.call("GET", "/api/state"))
 
 
+
+class Host:
+    """A host as both adapters deliver (#1704): mod/hooks/register.tsx's `listen` and
+    opencode-plugin/chat.ts's `addressed`, each pinned to this by its own tests. It reads
+    chat/open.json, takes only a message sent to its own conversation (mod/hooks/deliver.ts's
+    `addressedTo`), claims it with `--thread` and acks it; its driver answers with a plain `wb chat
+    reply` from its own shell, and the turn's end lists what it took. Each through `wb`, as the
+    real ones run it, in the caller's environment: the mod's own calls carry no session variables
+    and say `--thread`; the plugin runs each as the session."""
+
+    def __init__(self, driver: str, session: str, pid: int, key: str):
+        self.driver, self.session, self.pid, self.key = driver, session, pid, key
+        self.thread = f"{driver}:{session}"
+        self.got: list[dict] = []
+        self.took: list[str] = []
+
+    def shell(self) -> dict:
+        """The driver's own shell: Claude Code's Bash, or an OpenCode session's."""
+        return ({"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": self.session, "CLAUDE_PID": str(self.pid)}
+                if self.driver == "claude" else {"OPENCODE_SESSION_ID": self.session})
+
+    def own(self) -> tuple[dict, list[str]]:
+        """The host's own calls: the mod's (no Claude variables, `--thread`), the plugin's (as the session)."""
+        return ({}, ["--thread", self.thread]) if self.driver == "claude" else ({"OPENCODE_SESSION_ID": self.session}, [])
+
+    def poll(self) -> list[str]:
+        env, extra = self.own()
+        new = []
+        for m in sorted(chat.open_work()["messages"].values(), key=lambda r: r.get("ts", 0)):
+            if m.get("thread") != self.thread or m["id"] in self.took:
+                continue
+            with mock.patch.dict(os.environ, env):
+                if fails("chat", "claim", m["id"], "--by", self.key, "--thread", self.thread):
+                    continue
+                run_wb("chat", "ack", m["id"], "--by", self.key, "--how", "now", *extra)
+            self.took.append(m["id"])
+            self.got.append(m)
+            new.append(m["text"])
+        return new
+
+    def say(self, text: str, *to: str) -> dict:
+        with mock.patch.dict(os.environ, self.shell()):
+            run_wb("chat", "reply", "--text", text, *(f"--to={t}" for t in to))
+        return store.read_jsonl(chat.chat_dir() / "messages.jsonl")[0][-1]
+
+    def end_turn(self) -> None:
+        env, extra = self.own()
+        with mock.patch.dict(os.environ, env):
+            run_wb("chat", "ended", *self.took, "--by", self.key, *extra)
+
+
+class Addressed(Base):
+    """Addressed delivery (#1704, the threads plan's M3): a message the page sends to one
+    conversation reaches exactly that one, once, listening or not; wb fences every other caller
+    (`wb chat claim --thread`), an older host's included; every addressed message reaches an end
+    state the page shows (delivered, withdrawn, expired); and a reply's `re` comes from its own
+    conversation's receipts. The hosts' halves: register.test.tsx's and chat.test.ts's #1704 tests."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")
+        servers, _ = chat.make_servers(0)
+        self.srv = servers[0]
+        self.port = self.srv.server_address[1]
+        self.tok = chat.token()
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.srv.RequestHandlerClass.hub.close()
+        super().tearDown()
+
+    def call(self, method, path, body=None, tok=None) -> tuple[int, dict]:
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request(method, path, json.dumps(body) if body is not None else None,
+                  {"Host": f"localhost:{self.port}", "Authorization": f"Bearer {tok or self.tok}",
+                   "Content-Type": "application/json"})
+        r = c.getresponse()
+        out = r.read()
+        c.close()
+        return r.status, json.loads(out or b"{}")
+
+    def proc(self) -> int:
+        p = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p.pid
+
+    def host(self, driver: str, session: str, server: int | None = None) -> Host:
+        """A conversation that can take a message: Claude Code's process and its `wb events` child,
+        or a root session an OpenCode server's TUI shows now (its beat's `shown`)."""
+        if driver == "claude":
+            pid = self.proc()
+            chat.thread_register("claude", session, pid, events=self.proc(), cwd=self.tmp.name)
+            return Host("claude", session, pid, f"key-{session}")
+        beat = store.read_json(store.beat_path(server), None) or {"tool": "opencode", "pid": server, "sessions": {}}
+        beat["sessions"][session] = {"shown": True}
+        store.write_json(store.beat_path(server), {**beat, "ts": time.time()})
+        with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": session}):
+            chat.thread_register("opencode", session, server, cwd=self.tmp.name)
+        return Host("opencode", session, server, session)
+
+    def send(self, text: str, thread: str | None = None, cid: str | None = None, tok=None) -> tuple[int, dict]:
+        return self.call("POST", "/api/send", {"text": text, "cid": cid or text, **({"thread": thread} if thread else {})}, tok)
+
+    def row(self, mid: str) -> dict:
+        return next(r for r in self.call("GET", "/api/state")[1]["messages"] if r["id"] == mid)
+
+    def test_two_sessions_answered_in_reverse_order_each_get_their_own_answer_once_and_reply_in_their_own_thread(self):
+        # the plan's acceptance (#1694, M3), with fake hosts: Claude/Claude, OpenCode/OpenCode on one
+        # service, Claude/OpenCode; each pair in a state of its own
+        for pair in (("claude", "claude"), ("opencode", "opencode"), ("claude", "opencode")):
+            with self.subTest(pair=pair):
+                os.environ["WB_HOME"] = str(Path(self.tmp.name) / "-".join(pair) / "state")
+                chat.chat_dir()
+                server = self.proc()
+                a, b = (self.host(d, f"{'ses_' if d == 'opencode' else ''}{n}-{'-'.join(pair)}", server)
+                        for d, n in zip(pair, ("a", "b")))
+                self.assertEqual(len(chat.live_threads()), 2)
+                qa, qb = a.say("Accept fix-a?", "user"), b.say("Accept fix-b?", "user")
+                self.assertEqual((qa["thread"], qb["thread"]), (a.thread, b.thread))
+                # the user answers B first, from B's tab, then A, from A's
+                code, sb = self.send("yes to b", b.thread)
+                self.assertEqual((code, sb["message"]["thread"]), (200, b.thread))
+                code, sa = self.send("yes to a", a.thread)
+                self.assertEqual(code, 200)
+                self.assertEqual((a.poll(), b.poll()), (["yes to a"], ["yes to b"]))
+                self.assertEqual((a.poll(), b.poll()), ([], []))                    # once
+                # a host from before #1704 (no --thread) never takes one, nor does the other conversation
+                for by, extra in (("old", ()), ("key-x", ("--thread", a.thread))):
+                    self.assertIn("only that conversation takes it", fails("chat", "claim", sb["message"]["id"], "--by", by, *extra))
+                # each answers, B first: its reply is to its own message, in its own thread
+                rb, ra = b.say("fix-b accepted."), a.say("fix-a accepted.")
+                self.assertEqual((rb["re"], rb["thread"], rb["to"]), ([sb["message"]["id"]], b.thread, ["user"]))
+                self.assertEqual((ra["re"], ra["thread"], ra["to"]), ([sa["message"]["id"]], a.thread, ["user"]))
+                b.end_turn()
+                a.end_turn()
+                st = self.call("GET", "/api/state")[1]
+                got = {r["id"]: r for r in st["messages"]}
+                self.assertEqual((got[sa["message"]["id"]]["received"]["thread"], got[sb["message"]["id"]]["received"]["thread"]),
+                                 (a.thread, b.thread))
+                self.assertEqual(sorted(t["thread"] for t in st["threads"]), sorted([a.thread, b.thread]))
+                # each tab's view: its own question, answer and reply, nothing of the other's
+                for h, mine in ((a, ["Accept fix-a?", "yes to a", "fix-a accepted."]), (b, ["Accept fix-b?", "yes to b", "fix-b accepted."])):
+                    self.assertEqual([r["text"] for r in st["messages"] if chat.row_thread(r) == h.thread], mine)
+
+    def test_a_message_to_a_disconnected_conversation_waits_shown_pending_and_ends_withdrawn_or_expired(self):
+        server = self.proc()
+        a = self.host("claude", "s-a")
+        b = self.host("opencode", "ses_b", server)
+        code, sent = self.send("are you there?", b.thread)
+        self.assertEqual(code, 200)
+        store.write_json(store.beat_path(server), {"tool": "opencode", "pid": server, "ts": time.time(),
+                                                  "sessions": {"ses_b": {}}})   # its TUI closed: B can't take one
+        self.assertEqual([t["thread"] for t in chat.live_threads()], [a.thread])
+        mid = sent["message"]["id"]
+        # the page's retry of the same send (its outbox, after a lost answer): the same message, once
+        self.assertEqual(self.send("are you there?", b.thread)[1]["message"]["id"], mid)
+        self.assertEqual(len([r for r in store.read_jsonl(chat.chat_dir() / "messages.jsonl")[0] if r.get("cid")]), 1)
+        self.assertEqual(a.poll(), [])                                         # never the other conversation's
+        r = self.row(mid)                                                      # pending, and to whom (one thread live: its address kept)
+        self.assertEqual((r["received"], r.get("expired"), r["thread"]), (None, None, b.thread))
+        # withdrawn: an end state, and no claim after it
+        code, got = self.call("POST", "/api/withdraw", {"id": mid})
+        self.assertEqual((code, got["withdrawn"]), (200, True))
+        r = self.row(mid)
+        self.assertEqual((r["received"], isinstance(r["withdrawn"], float)), (None, True))
+        self.assertNotIn(mid, chat.open_work()["messages"])
+        self.assertIn("was withdrawn", fails("chat", "claim", mid, "--by", b.key, "--thread", b.thread))
+        self.assertEqual(self.call("POST", "/api/withdraw", {"id": mid})[0], 409)   # not waiting any more
+        # expired: unread past MESSAGE_EXPIRE, the page offers to send it again
+        code, old = self.send("still?", b.thread)
+        later = store.now() + chat.MESSAGE_EXPIRE + 1
+        with mock.patch.object(store, "now", lambda: later):
+            self.assertTrue(self.row(old["message"]["id"])["expired"])
+            self.assertIn("expired", fails("chat", "claim", old["message"]["id"], "--by", b.key, "--thread", b.thread))
+
+    def test_a_message_a_host_claimed_is_on_its_way_and_cant_be_withdrawn_nor_an_agents_or_a_read_one(self):
+        a = self.host("claude", "s-a")
+        self.host("claude", "s-b")
+        mid = self.send("go", a.thread)[1]["message"]["id"]
+        run_wb("chat", "claim", mid, "--by", a.key, "--thread", a.thread)
+        self.assertEqual(chat.withdraw(mid), "on its way")
+        self.assertEqual(self.call("POST", "/api/withdraw", {"id": mid})[0], 409)
+        run_wb("chat", "ack", mid, "--by", a.key, "--thread", a.thread)
+        self.assertEqual(chat.withdraw(mid), "not waiting")
+        agent = chat.agent_add("helper")
+        self.assertEqual(self.call("POST", "/api/withdraw", {"id": mid}, tok=agent)[0], 403)
+        self.assertEqual(self.call("POST", "/api/withdraw", {"id": mid, "x": 1})[0], 400)
+
+    def test_wb_chat_claim_fences_a_message_sent_to_a_conversation_from_every_other_caller(self):
+        a = self.host("claude", "s-a")
+        self.host("claude", "s-b")
+        to_a = self.send("for a", a.thread)[1]["message"]["id"]
+        plain = self.send("for whoever listens")[1]["message"]["id"]
+        self.assertIn(f"{to_a} was sent to conversation {a.thread}", fails("chat", "claim", to_a, "--by", "k"))
+        self.assertIn("only that conversation", fails("chat", "claim", to_a, "--by", "k", "--thread", "claude:s-b"))
+        self.assertEqual(fails("chat", "claim", to_a, "--by", "k", "--thread", a.thread), "")
+        self.assertEqual(fails("chat", "claim", plain, "--by", "k2"), "")          # unaddressed: as before
+        self.assertEqual(fails("chat", "claim", plain, "--by", "k2", "--thread", a.thread), "")
+
+    def test_an_agents_message_to_a_conversation_lent_it_reaches_that_conversation_alone(self):
+        # which conversations a send may name is #1709's (chat.route, test_chat_route); delivering
+        # it there alone is #1704's, an agent's as the user's
+        a, b = self.host("claude", "s-a"), self.host("opencode", "ses_b", self.proc())
+        self.assertEqual(self.send("hi", "claude:nobody")[0], 404)
+        agent = chat.agent_add("helper")
+        code, got = self.send("status?", a.thread, tok=agent)
+        self.assertEqual((code, got.get("code")), (403, "not_yours"))
+        self.assertTrue(chat.token_lend("helper", a.thread))
+        code, got = self.send("status?", a.thread, tok=agent)
+        self.assertEqual((code, got["message"]["thread"]), (200, a.thread))
+        self.assertEqual((b.poll(), a.poll()), ([], ["status?"]))
+
+    def test_with_one_conversation_a_message_keeps_its_address_and_the_rest_reads_as_before(self):
+        # the GPU-only guarantee (#1694): an unaddressed message reads as before; an addressed one
+        # (a send that named a conversation) keeps its own `thread`, its address, never a stamp
+        self.host("claude", "s-a")
+        plain = chat.send("hi", "user")
+        self.assertEqual(chat.unstamped({**plain, "thread": "claude:s-a"})["thread"], "claude:s-a")
+        self.assertNotIn("thread", chat.unstamped({"id": "1", "from": "claude", "text": "x", "thread": "claude:s-a"}))
+        self.assertNotIn("thread", self.row(plain["id"]))
+
+
 if __name__ == "__main__":
     unittest.main()

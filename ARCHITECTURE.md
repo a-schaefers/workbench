@@ -8294,13 +8294,15 @@ client; the server needs no browser.
   audio?, about?, files?, role?: "agent", re?: [ids], to?: ["user"|<agent name>], auto?: true (the
   turn's own answer, which the mod posted: `wb chat reply --turn-answer`, #1352), session?, claude_pid?,
   claude_start?, claude_machine?, turn_by?, driver?: {tool: "claude"|"opencode", model?}, thread?}` (`thread`: on
-  Claude's rows and notices, the conversation that wrote it, *Threads* below; `driver`:
+  Claude's rows and notices, the conversation that wrote it, *Threads* below; on a message to the
+  driver, the conversation it was sent to, its address, *Addressed delivery* below, #1704; `driver`:
   the row's writer, `chat.writer_driver`, #1366; `claude_pid`: on every `from: claude` row, the Claude Code its
   `wb chat reply`, `listen` or `wb shot --chat` ran under, its `CLAUDE_PID`, stamped in `chat.send`,
   for the owed reply, #1129; none: an older wb's row, or one run outside Claude Code; `session`,
   `claude_start`, `claude_machine` beside it on a `wb chat reply` from Claude Code: the session
   that wrote it, whose mod takes the user's answer to it, #1096; `turn_by`: the listener's key, its
-  `turns.jsonl` `by`, on a reply of the listening session's, `chat.caller_listens`, and on one the mod
+  `turns.jsonl` `by`, on a reply of the listening session's, `chat.caller_listens`, on a reply whose `re` came
+  from its own conversation's receipts (that receipt's `by`, `chat.taken_in`, #1704), and on one the mod
   posts from its own process, which has no `CLAUDE_PID` (`chat._hosts_own`: a turn's own answer, `auto`,
   `--turn-answer`, and the consent-waiting line, `--to=user`; never from an OpenCode session, whose
   plugin runs as the session that caller_listens matches, nor another driver's, the 2026-12-02 review):
@@ -8327,7 +8329,9 @@ client; the server needs no browser.
   `LISTEN_KEPT` 20 kept, takes and images together.
 - `receipts.jsonl`: `{id, ts, by, how: "now"|"into"|"queued", thread?}` from `wb chat ack` (newest per id stands; `thread`, the receiving conversation's, #1702;
   `into`: an agent's message that may not have opened its turn: delivered into a running one, #1175, queued, or submitted behind another prompt, #1212; `queued` is acked `now`, an agent's `into`, when its turn ends); `{by: "wb", how: "expired"}` (retired unread);
-  `{by: "terminal", how: "answered"}` (`chat.notice_done`, which also marks it seen).
+  `{by: "terminal", how: "answered"}` (`chat.notice_done`, which also marks it seen); `{by: "user"|"via:<delegate>",
+  how: "withdrawn", thread?}` (the page's Withdraw, `chat.withdraw`, #1704: the user took it back before any
+  conversation had it; the state's row says `withdrawn: <ts>` and `received: null`).
 - `open.json`: `{messages}`: the unreceipted user messages (`chat.open_work`), under `open.lock`,
   kept by send and ack, rebuilt once when missing (`_open_rebuild`). Everything that asks what is
   open reads it, never the files' tails (#329). An older wb's `asks` and `answered` there are
@@ -8335,7 +8339,11 @@ client; the server needs no browser.
 - `claims.json`: `{<id>: {by, ts}}` under `claims.lock`: `wb chat claim` gives a message to the
   first session, again to it, or to another after `CLAIM_STALE` 120 s; else exit 1, and for an
   expired one `<id> expired: over 6 hours unread, so not passed to a session; the page offers to send
-  it again`.
+  it again`. A message sent to one conversation (its `thread`, #1704) only to a caller that passes
+  that same `--thread`, else exit 1 `<id> was sent to conversation <thread>: only that conversation
+  takes it` (none passed counts as another: an older host); a withdrawn one, `<id> was withdrawn:
+  the user took it back` (`chat.ClaimRefused`). `chat.withdraw` takes the same lock, so a claim and
+  a Withdraw never both win.
 - `away.json`: `{at, by}` (seconds), by the mod's listener on a web message (`by` its key; the
   OpenCode plugin's through `wb chat ack --away`, `by` its session, `chat.went_away`) or the
   server on page use while on, from another device than this one (`by: "page"`; never a localhost
@@ -8879,10 +8887,11 @@ as its alias.
 
 A thread is one orchestrator conversation (#1702, 2026-12-03; the plan, #1694). The chat was one
 conversation per machine with one listener, and no row named the session, project or conversation
-it came from. #1702 records threads; #1703 shows them, read only, once two or more can take a
-message (*The page's list*, below); #1709 lets an outside agent's send name its project or a
-conversation (*Where a send goes*, below); #1710 runs one headless for a token the user lets
-dispatch (*Headless threads*, below). The rest of the routing and sending stay as they were.
+it came from. #1702 records threads; #1703 shows them once two or more can take a message (*The
+page's list*, below); #1709 lets an outside agent's send name its project or a conversation
+(*Where a send goes*, below); #1710 runs one headless for a token the user lets
+dispatch (*Headless threads*, below); #1704 delivers a message sent to one conversation only there
+(*Addressed delivery*, below). With at most one, the routing and sending stay as they were.
 
 **The roster.** `chat/threads.jsonl`, appended through `store.append_jsonl` (no lock of its own):
 `{kind: open|alias|attach|standby|close, thread, driver, session, pid, start, machine, cwd, repo,
@@ -9039,7 +9048,10 @@ byte as before threads: `chat.thread`, `wait_state`'s replies and `latest` drop 
 (`chat.unstamped`, a receipt's too), and the tasks and the task sheet leave out `repo` and
 `thread`. The stamps are served only while `threads_shown` (additive fields; the API stays 1),
 and so is the state's `threads` list; the page makes none of its list's elements until one
-comes (`#threads`, `#th-ro`), and a muted thread holds back no push while it doesn't.
+comes (`#threads`, `#th-ro`, `#th-pick`), and a muted thread holds back no push while it doesn't.
+A message to the driver keeps its own `thread` in every reply (`unstamped` leaves it: its
+address, written only by a send that named a conversation or a project, #1709, or a page that saw
+two or more conversations, #1704).
 The legacy routing is untouched: listener.json's claim, `answersTo`, `HANDOFF_MS`,
 `ELSEWHERE_NOTE` and the prompt's words, pinned by `test_chat_threads.GpuOnly` (golden:
 `tests/fixtures/chat_gpu_only.json`, the replies of the wb before threads to the same exchange)
@@ -9063,9 +9075,11 @@ receipt names (`chat.row_thread`).
 The page (`app.ts`, *The page*) draws a row of chips over the chat, All first (today's one stream),
 then each thread: its title, its unread count, and its status, repository and driver. A tap opens
 `#t/<id>` (Back walks them; `#chat` is All; the Chat tab goes back to the thread it showed): that
-thread's rows alone (`inView`), and while it listens the messages on their way to it. Read only:
-in a thread that doesn't listen the box gives way to a line (`#th-ro`) naming the one a message
-from here goes to, with Show all. Unread is per device and per thread: a reply of a thread's not
+thread's rows alone (`inView`: its own, the messages sent to it among them, and while it listens
+the unaddressed messages on their way to it). Its box sends to it (*Addressed delivery*); in a
+thread that can't take a message now (`gone`) the box gives way to a line (`#th-ro`): `<title>
+can't take a message now: what you sent it waits, and you can withdraw it. Write from All to
+another conversation.`, with Show all. Unread is per device and per thread: a reply of a thread's not
 in this device's `seen` (the rows drawn here), so opening one thread marks only its own rows seen;
 a first visit sees the whole backlog; the tab's title adds every unmuted thread's unread. When the
 list goes (one thread left) the title drops that count and the address's thread goes too (`#chat`,
@@ -9080,6 +9094,45 @@ newest, since a page reports seen only the shown thread's rows. A push names its
 thread: the worker opens `/#t/<id>` under its own tag (`wb-chat-<id>`), so one thread's notification
 never replaces another's. The task strip names each task's thread (the whole line only), the
 task sheet its repository and thread (`repo`, `thread` on `tasks` and `/api/task`).
+
+**Addressed delivery** (#1704, 2026-12-03; the plan's M3). Answering two sessions' reports in
+reverse order from the phone misrouted: the mod guessed that an answer was for whoever posted last
+(`answersTo`, `HANDOFF_MS`), and OpenCode had no handoff at all. Now a message names its
+conversation, and the hosts honour it:
+- **The address.** A message to the driver may carry `thread`: the one its send named, or its
+  project's live conversation (`POST /api/send` `thread` or `repo`, `chat.route`: *Where a send
+  goes*, above). The page sends one only while the state lists conversations (two or more can take a message):
+  from a conversation's own view, that one; a Keep or a reply about a row (a shortlist, a pair of
+  screenshots, a task) the row's or task's (`aboutThread`), while it can take one; else the box asks
+  `To which conversation?` (`#th-pick`, a button for each live one, and Cancel) and sends nothing
+  until one is chosen (`sendTo`, `askTo`; the outbox item keeps it, `Outgoing.thread`, so a retry
+  goes to the same one). With one or none it sends none, and an unaddressed message runs the one
+  listener's path below, byte for byte (the golden test).
+- **The hosts** deliver an addressed message only into their own conversation, listening or not
+  (`mod/hooks/deliver.ts`, both hosts': `addressedTo`; the mod's `listen`, the plugin's
+  `ChatLane.addressed`: *The mod, inside*, *The web chat on OpenCode*), and never through the
+  listener's path. One delivered `LATE_MS` (2 minutes) or more after it was sent says its age after
+  the opening: `[web chat] (sent 15 minutes ago) …` (`lateNote`, minutes under two hours, else hours).
+- **The fence is wb's.** `wb chat claim <id> --by <key> --thread <thread>` grants an addressed
+  message only to a caller naming its thread (`chat.claim`, `ClaimRefused`); none counts as another,
+  so a host from before this one never takes one: the mod tracks main (plugin.json has no version)
+  and an OpenCode service keeps its old plugin code after `wb update`. An older host retries such a
+  claim each minute until the message's end state.
+- **End states**, each on the page: read (a receipt, `Read by …`); **withdrawn** (the row's
+  `withdraw`, `POST /api/withdraw {id}`, the user's token or a delegate's, never an agent's:
+  `chat.withdraw` under `claims.lock` writes a receipt `how: "withdrawn"` and takes it out of
+  `open.json`, or 409 `<id> is on its way` while a host's claim is under `CLAIM_STALE` old, or `not
+  waiting` once read, expired or withdrawn; the row reads `Withdrawn · <time>`, and a claim after it
+  is refused); **expired** after `MESSAGE_EXPIRE` (`_retire`): `Not passed to <title> · <time> ·
+  Expired, resend?`, its button sending it again to the same conversation while it can take one,
+  else asking. Until then the row says `Sent to <title>` (live) or `Waiting for <title>` (gone),
+  with `withdraw`.
+- **Replies.** A plain `wb chat reply` (no `--to`) answers what its own conversation's turn took:
+  the messages addressed to that thread whose newest receipt is `now`, names it, and no turn end
+  lists (`chat.taken_in`), whether or not it listens; `turn_by` is that receipt's `by`, so an
+  agent's wait is done by that conversation's turn end. Unaddressed ones still come from the
+  listener's receipts (`taken`, `caller_listens`). Replies, receipts, turn ends and notices carry
+  their thread (*Stamps*, above).
 
 **History that doesn't fall out.** `chat/offsets.json` beside open.json, `{key: [dev, inode], at,
 threads: {<thread>: [byte offsets]}, ids: {<id of a message to the driver>: offset}}`, is a cache
@@ -9704,7 +9757,7 @@ mode and close the pane (`/workbench` turns it back on).
 setting `userConfig.wake` `on`|`off`, default `on`, changed with `claude plugin configure
 workbench@workbench`, which reloads the module), `hooks/hooks.json` (`{"modules":
 ["./register.tsx"]}`), `hooks/register.tsx` (everything), `hooks/apprentice.ts`, `hooks/splash.ts`
-(#963), `hooks/modeline.ts` (#976), `hooks/tasks.ts` (#1048: the Tasks view's rows), `hooks/keywords.ts` (#1278: deepcode and deepmode in what the user typed, the OpenCode plugin's too), `hooks/flows.ts` (#1295: the flows' slash commands, both hosts'), `hooks/waiting.ts` (#1355: the driver's wait for the page's state line, both hosts'; its `waiting.test.ts`), `hooks/shell.ts` (#1296: a command line as bash reads it, `simpleCommands` and `runs`, and the consent gate's reading of it, `upstreamAim`, `gatedWhere`, `mcpAimsUpstream`, and the tracked clones', `trackedWhere`, `trackedAims`, `outwardPlaces`, `removedBy`, both hosts'; `register.tsx` re-exports what its tests import), `hooks/story.ts` (#1355: generated by `scripts/gen_story.py`, the story's host texts and skill blocks, both hosts'), `hooks/core.ts` with the generated `hooks/kernel.js` and `hooks/kernel.d.ts`, and `hooks/golden/` (*The kernel*; `register.tsx` and `tasks.ts` import their phase sets and shared constants from `core.ts`), `hooks/register.test.tsx`, `hooks/tasks.test.ts` and `hooks/kernel.test.ts` (`claude plugin test mod`), `types/index.d.ts`
+(#963), `hooks/modeline.ts` (#976), `hooks/tasks.ts` (#1048: the Tasks view's rows), `hooks/keywords.ts` (#1278: deepcode and deepmode in what the user typed, the OpenCode plugin's too), `hooks/flows.ts` (#1295: the flows' slash commands, both hosts'), `hooks/waiting.ts` (#1355: the driver's wait for the page's state line, both hosts'; its `waiting.test.ts`), `hooks/deliver.ts` (#1704: a message's address, `addressedTo`, and a late one's age, `lateNote`, both hosts'), `hooks/shell.ts` (#1296: a command line as bash reads it, `simpleCommands` and `runs`, and the consent gate's reading of it, `upstreamAim`, `gatedWhere`, `mcpAimsUpstream`, and the tracked clones', `trackedWhere`, `trackedAims`, `outwardPlaces`, `removedBy`, both hosts'; `register.tsx` re-exports what its tests import), `hooks/story.ts` (#1355: generated by `scripts/gen_story.py`, the story's host texts and skill blocks, both hosts'), `hooks/core.ts` with the generated `hooks/kernel.js` and `hooks/kernel.d.ts`, and `hooks/golden/` (*The kernel*; `register.tsx` and `tasks.ts` import their phase sets and shared constants from `core.ts`), `hooks/register.test.tsx`, `hooks/tasks.test.ts` and `hooks/kernel.test.ts` (`claude plugin test mod`), `types/index.d.ts`
 (the atom types), `types/wire.d.ts` (wb's shapes, #1323: *wb's shapes in one module*), `.claude-plugin/icon.png` (the `work` pose), `bin/wb` (#1190: the launcher
 Claude Code puts on its Bash tool's PATH, *Installing*).
 The root's `.claude-plugin/marketplace.json` (source `./mod`) makes the id `workbench@workbench`,
@@ -9963,8 +10016,8 @@ child. Leaving the mode (the quit commands, the chat off) writes `--standby`. It
 `<thread> open|alias|attach|same`, sets `mem.thread`, which `--thread` passes on the mod's acks,
 turn ends, notices and own replies (`threadArgs`); an older wb's refusal (`invalid choice`) leaves
 it empty, and nothing is asked again until the key changes; any other failure (a timeout under
-load) keeps the key and is tried again `THREAD_RETRY_MS` (60 s) on. The listener's claim and the
-delivery below don't read it.
+load) keeps the key and is tried again `THREAD_RETRY_MS` (60 s) on. The listener's claim doesn't
+read it; delivery reads it only for a message sent to one conversation (below, #1704).
 
 **The web chat listener** (`listen`: workbench mode, chat on, an events child). Another session's
 live claim makes this one stand by (`claimStands`, which `settingsTurns` asks too): its pid alive and, with a `start`, still started then (`alive`,
@@ -9983,7 +10036,13 @@ now, by: <key>}`. Away is read by every session (`away()`); a typed prompt write
 (`back`), as does a terminal dialog settled there (`termDialogDone`). Typed is
 `byUser` on the engine's `origin.kind`: `composer`, `bridge`, `sdk`, `auto-continuation`, or an
 `unclassified` or unstamped one not `isMeta` (a /loop, another plugin's or a peer's prompt ended away
-for everyone, #835). **Whose a message is** (#1096; the page has no reply-to): the user's answers
+for everyone, #835). **A message sent to one conversation** (#1704, *Addressed delivery*: its
+`thread`, `deliver.ts`'s `addressedTo`) is this process's only when it names `mem.thread`, and then
+it takes it listening or standing by, claimed with `--thread <it>` (wb refuses that claim to any
+other caller), with no answersTo or handoff; one delivered `LATE_MS` (2 minutes) or more after it
+was sent says its age after the opening (`lateNote`: `[web chat] (sent 15 minutes ago) …`). Another
+conversation's is never this one's. **Whose an unaddressed message is** (#1096; the page names no
+conversation with at most one that can take a message): the user's answers
 Claude's last row to the user before it (`answersTo`, from `messages.jsonl`'s last `THREAD_TAIL` 64 KiB,
 `claudeRows`, read once a poll and only for a user's message), which names its session (`session`,
 `claude_pid`, `claude_start`, `claude_machine`: `cli._chat_writer`, as task.json has them). That session
@@ -10576,7 +10635,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   `mod/hooks/core.ts` and the `kernel.js` it imports (which `upkeep.ts`, the notices and the panel
   import, #1315, #1313, #1312; not `kernel.d.ts`, types only), `mod/hooks/tasks.ts` and
   `mod/hooks/modeline.ts` (the panel's: one Tasks view for both hosts, #1312), `mod/hooks/keywords.ts` (`deep.ts`'s,
-  #1278), `mod/hooks/waiting.ts` (`chat.ts`'s, #1355), `mod/hooks/story.ts` (`chat.ts`'s and `skill.ts`'s, #1355), `mod/hooks/flows.ts` (`flows.ts`'s, #1295), `mod/hooks/shell.ts` (`upstream.ts`'s, #1296) and `LICENSE` (the plugin and
+  #1278), `mod/hooks/waiting.ts` (`chat.ts`'s, #1355), `mod/hooks/deliver.ts` (`chat.ts`'s, #1704), `mod/hooks/story.ts` (`chat.ts`'s and `skill.ts`'s, #1355), `mod/hooks/flows.ts` (`flows.ts`'s, #1295), `mod/hooks/shell.ts` (`upstream.ts`'s, #1296) and `LICENSE` (the plugin and
   the wb it runs; no `opencode-plugin/test`), and `bin` names `bin/wb` (so Arborist keeps it
   executable); no `type` field, so nothing else in the repository changes how it loads. Each
   `mod/` entry is a file the plugin imports, itself or through another mod file, and each file a
@@ -11641,7 +11700,16 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
   again. The beat marks the sessions a TUI shows now `shown` (`showingHere`: `onScreen`, said
   within `SHOWN_NOW_MS` and none arrived since; `driver.ts` `beatOf`, a beat at once when they
   change, `SHOWN_CHECK_MS`), which makes the thread live.
-- **Delivery.** Each message `open.json` holds (the user's, or an agent's: `agentOf`), oldest first,
+- **Addressed delivery** (#1704, *Addressed delivery*). Each poll first takes the messages sent to
+  one of this server's conversations (`ChatLane.addressed`: `thread` `opencode:<root>`, a root it
+  registered and still `on`, a TUI showing it now, `onScreen`, or it holding the claim; on the
+  Workbench agent with no revert staged, read with `session.get`), whether or not it listens and
+  whether or not this server holds the claim: each into its own root, claimed with `wb chat claim
+  <id> --by <root> --thread opencode:<root>`, the same steer, inbox id and acks as below
+  (`ChatLane.deliver`, which the listener's path runs too), its age after the opening when it was
+  sent `LATE_MS` or more before (`deliver.ts`'s `lateNote`). Any other conversation's, never; the
+  listener's path below skips every addressed message.
+- **Delivery.** Each unaddressed message `open.json` holds (the user's, or an agent's: `agentOf`), oldest first,
   once `wb chat claim <id> --by <session>` grants it (refused: `RETRY_MS` 60 s later; expired:
   never), goes in as `session.prompt` with `delivery: "steer"` (it enters a running turn at its
   next step, or opens one), `metadata: {source: "workbench.chat", chat: <id>}` (`SOURCE`), and the
@@ -12330,7 +12398,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb image pick FILE…\|DIR` / `wb image kept FILE` | `--brief TEXT` (pick's, needed: what the image is for) | *The decision model*, point A: pick ranks the takes (at most 8) by the model's probability with decide on suggest (`  0.70  <path>` lines, the top first), lists them as they are on record (and records) or off (`decide is off: …`; out of reach, one line why); kept records the take kept, the outcome a pick is graded by (`kept: <path>`, `(no decision had it: …)`, off `(decide is off: nothing graded)`). A path beside a prompt, `--brief` without pick, or pick or kept with no file (never a prompt), exit 2. |
 | `wb audio "<text>"` | `--kind speech\|sfx\|music`, `--n` (3; an online engine's 1), `--seconds S` (the entry's `seconds`, else `audio.DEFAULT_SECONDS`: 5 sfx, 30 music, 10 otherwise), `--voice NAME` (the entry's first of `voices`), `--ref <clip>…`, `--lyrics FILE\|-`, `--seed`, `--engine`, `--role ROLE` (a role's audio generator, #1652), `--out DIR`, `--no-check`, `--list`, `--default NAME`, `--wait` | *Audio*; `--n` below 1 refused before any lease (exit 2, #592); a clip that isn't audio fails it; GPU as `wb image`; an option the engine lacks is refused. `--default NAME` (no text) sets audio.json's `"default_<its kind>"`; never the listener (*The default engines*). |
 | `wb video "<prompt>"` | `--n` (2; an online engine's 1), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
-| `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back\|theme\|thread\|answers\|ask]` | `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once; `--as-user`: a delegate's `wbu-` token that speaks as the user, #1724, refused in a model's shell), `token add <name> --repo <path>` (again for more: the projects its sends reach, `repos`, #1709; a path not absolute, exit 1), `token add <name> --dispatch [--driver claude|opencode]` (its sends may open a headless conversation where none can take them, chat-agents.json `dispatch`, `driver`, #1710: *Headless threads*; refused in a model's shell, `cli.DISPATCH_REFUSED`; `--driver` alone, or either off `token add`, exit 1; a `--  note:` when its driver can't run here now), `token list` (each one's tier, made, last used, `repos`, `dispatch <driver>`, the conversations lent), `token revoke <name>`, `token lend <name> --thread <id>` (`lent <id> to <name>`: a conversation its sends may name, #1709; refused in a model's shell, `cli.LEND_REFUSED`; one the roster doesn't know or no such token, exit 1), `token unlend <name> --thread <id>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `theme [opencode-dark\|claude-light\|claude-dark]` (the web app's theme for every device, chat.json `theme`, #1719: `web app theme: OpenCode dark (default)`, `Claude light` or `Claude dark`; another name, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Theme row's command); `answers [on\|off]` (whether the web app answers OpenCode's prompts, chat.json `answers`, off by default, #1708: `answering OpenCode's prompts from the web app: on` or `off (default)`; Settings' Web app row's command); the OpenCode plugin's cards (#1708, *OpenCode's prompts answered from the web*): `ask --ask permission\|question --tool <t> --text <what> [--questions <json>] --pid <its server>` as the asking conversation's session (its card's id, or `off` while the web's answers are off, nothing written; exit 1 outside an OpenCode session, for an agent's call, or a `--pid` this wb doesn't run under), `ask --done <id> --ended web\|terminal\|cancelled\|refused\|gone [--reply once\|reject\|answer]` (`settled <id>`; the first settling stands; exit 1 for no such card), `ask list` (the cards not settled, one JSON line each); the hosts' (#1702, *Threads*): `thread --session <id> --pid <Claude Code> --events <wb events> [--cwd]` (the mod's) or `thread --pid <server> [--follows <session>]` as an OpenCode session (the plugin's), `[--title] [--headless]`: `<thread> open\|alias\|attach\|same`, exit 1 for an agent's call or a `--pid` this wb doesn't run under; `thread --standby\|--close [--session] [--pid]`: `<thread> standby\|close` or `none`; `thread list` (the roster, one JSON line each, with `live`; a headless conversation wb runs adds `headless`, `resume`, `spend_usd`, #1710); `--thread <id>` on `reply`, `ack`, `ended`, `notice` (the host's thread on the row, else the writer's, `chat.stamp`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
+| `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back\|theme\|thread\|answers\|ask]` | `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by [--thread <id>]` (a message sent to one conversation only with that same `--thread`, #1704, *Addressed delivery*), `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's, another conversation's, withdrawn or expired; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once; `--as-user`: a delegate's `wbu-` token that speaks as the user, #1724, refused in a model's shell), `token add <name> --repo <path>` (again for more: the projects its sends reach, `repos`, #1709; a path not absolute, exit 1), `token add <name> --dispatch [--driver claude|opencode]` (its sends may open a headless conversation where none can take them, chat-agents.json `dispatch`, `driver`, #1710: *Headless threads*; refused in a model's shell, `cli.DISPATCH_REFUSED`; `--driver` alone, or either off `token add`, exit 1; a `--  note:` when its driver can't run here now), `token list` (each one's tier, made, last used, `repos`, `dispatch <driver>`, the conversations lent), `token revoke <name>`, `token lend <name> --thread <id>` (`lent <id> to <name>`: a conversation its sends may name, #1709; refused in a model's shell, `cli.LEND_REFUSED`; one the roster doesn't know or no such token, exit 1), `token unlend <name> --thread <id>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `theme [opencode-dark\|claude-light\|claude-dark]` (the web app's theme for every device, chat.json `theme`, #1719: `web app theme: OpenCode dark (default)`, `Claude light` or `Claude dark`; another name, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Theme row's command); `answers [on\|off]` (whether the web app answers OpenCode's prompts, chat.json `answers`, off by default, #1708: `answering OpenCode's prompts from the web app: on` or `off (default)`; Settings' Web app row's command); the OpenCode plugin's cards (#1708, *OpenCode's prompts answered from the web*): `ask --ask permission\|question --tool <t> --text <what> [--questions <json>] --pid <its server>` as the asking conversation's session (its card's id, or `off` while the web's answers are off, nothing written; exit 1 outside an OpenCode session, for an agent's call, or a `--pid` this wb doesn't run under), `ask --done <id> --ended web\|terminal\|cancelled\|refused\|gone [--reply once\|reject\|answer]` (`settled <id>`; the first settling stands; exit 1 for no such card), `ask list` (the cards not settled, one JSON line each); the hosts' (#1702, *Threads*): `thread --session <id> --pid <Claude Code> --events <wb events> [--cwd]` (the mod's) or `thread --pid <server> [--follows <session>]` as an OpenCode session (the plugin's), `[--title] [--headless]`: `<thread> open\|alias\|attach\|same`, exit 1 for an agent's call or a `--pid` this wb doesn't run under; `thread --standby\|--close [--session] [--pid]`: `<thread> standby\|close` or `none`; `thread list` (the roster, one JSON line each, with `live`; a headless conversation wb runs adds `headless`, `resume`, `spend_usd`, #1710); `--thread <id>` on `reply`, `ack`, `ended`, `notice` (the host's thread on the row, else the writer's, `chat.stamp`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
 | `wb try` | `--model <id>` (a GPU model's fragment will do; an API id never matches one), `--queue` (accepted, a no-op: the sample queues behind the GPU's holders as any start does, #1251, #1322), `--force` (passed to wb start: the sample waits for a model whose server isn't up yet, else exit 3 with wb start's can't-run refusal, whose `--force` advice wb try once rejected as an unknown argument, #1297) | A sample trial (#112): `workbench/try/project/` copied to `~/.local/share/workbench/try/<n>` (not the state dir, hidden from the lane, #164), started as `try-<n>` on `workbench/try/spec.md`, `--size trivial --trial` (so the trivial role's model, an API one when the user put it there, #1016) and `--no-sign`, set up by `wb init --no-sign` (a locked key failed it or hung it on a prompt, #1226), its test `sys.executable` (#530); Claude's hidden check `workbench/try/check.py <worktree>`; a refusal removes the copy (#161). An API `--model`: exit 3, `<id> is an API model: wb try runs on GPU models only`, before the copy (#1014). A sample on the trivial role's API model (task.json `via`/`role`, #1016) says so in wb start's model line (#1322: its own line went). |
 | `wb chat reply --turn-answer` | `--text`, `--to <id>` (again for more), `--if-owed` (the OpenCode plugin's: only the `--to` messages its session still owes, `chat.owed`; none: `not owed: the session replied`, exit 0; a post says `sent to the web chat: <ids>`; without `--turn-answer` and `--to`, exit 1) | The mod's: a turn's own answer for a web message it didn't reply to (*The web chat listener*, #1352): an `auto` row, cut to `chat.TURN_ANSWER_MAX` 4,000 characters (`chat.turn_answer`). The OpenCode plugin's the same, with `--if-owed` (*The web chat on OpenCode*). |
 | `wb init <dir>` | `--no-sign` (its commits unsigned, whatever `commit.gpgsign` says; else signed as accept's, `UNLOCK` at once for a locked key, #1226) | git, a first commit, AGENTS.md → CLAUDE.md (#931; nothing while `gitops.under_way`), no hooks run (#1254). Refuses home or above, inside another repo (but a home repo nests, #684), a repo git refuses (`gitops.NotARepo`), no git identity, likely secrets or uncovered installed directories. |
@@ -13546,7 +13614,7 @@ OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 `test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd, #1281, #1342, #1343);
 `test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, a Keep grading the decision model's pick (#1722), the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
 `test_chat_answers.py` (#1708, OpenCode's prompts answered from the web: off by default with no `asks` in the state and nothing written; `wb chat answers` keeping chat.json's other keys; the first answer wins and `always` is 400; a terminal's settling refuses the web's; a question's answers' shape; gone with its server, a settled card leaving after `ASK_SHOWN_FOR`; `wb chat ask` an OpenCode session's alone with its own server's pid; a card's thread and directory; POST `/api/ask` the user's alone, an agent's and a delegate's 403 with no `asks` in their state; the Settings row read back from its command line, hidden without the plugin); `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
-`test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
+`test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `Addressed` (#1704: the plan's acceptance, two sessions answered in reverse order, each answer once in its own session and each reply in its own thread, for Claude/Claude, OpenCode/OpenCode on one server and Claude/OpenCode, with `Host`, a fake of both hosts' delivery through `wb`; `wb chat claim`'s fence, an older host's included; withdrawn, on its way, expired); `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
 `test_chat_route.py` (where a send goes, #1709: a project's one live conversation from the agent, the most recently active of several, the queue with none, the answer only on a token's send or one naming a place, a retry's answer the first's, `not_yours` until lent, a headless conversation opened `by` the token, a scoped token's default, `out_of_scope` and `no_thread`, `wb chat token add --repo`, `lend` and `unlend` (the user's alone); `Clients`: `ask_workbench.py --repo` and the MCP server's `repo`); `test_chat_headless.py` (headless threads, #1710, with a fake `claude` on PATH that logs each call and `fake_opencode.py`, never a real driver: a dispatching token's send opens a Claude conversation, `--session-id` then `--resume`, `dontAsk`, held from open.json, answered `auto` and done, its spend and resume listed; a message mid-turn waits and one turn runs at a time; OpenCode's `--session` on the Workbench agent without `--auto`; a local orchestrator model never starts one; only a dispatching token, no agent joining another's, `--dispatch` the user's alone, `--merge` refused under `WB_HEADLESS`; a turn that can't run says why, and doctor's lines);
 `test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, a dropped claim a Claude Code one stands after (#1696), `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
@@ -14723,6 +14791,13 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   `chat._ask_questions` ↔ `answers.ts`'s `questionsOf` (OpenCode's question tool's `toField`: `q<n>`, title, description,
   multiselect, options) and `formAnswer`; `CARD_AFTER_MS` ↔ `mod/hooks/waiting.ts`'s `WAITING_AFTER_MS`; chat.json `answers` ↔
   `chat.answers_on` ↔ settings.py's `web-answers` row (`_argv`, `key_for`, `current`) ↔ story.py's `answered` and `raised`.
+- **Addressed delivery** (#1704): a message's `thread` (`POST /api/send`, `chat.route`; `ChatMsg.thread`, `Outgoing.thread`)
+  ↔ `mod/hooks/deliver.ts`'s `addressedTo` (the thread id's shape ↔ `store.THREAD_RE`) ↔ the mod's `listen` and the plugin's
+  `ChatLane.addressed`, each claiming with `--thread` ↔ `chat.claim`'s fence and `ClaimRefused`'s lines (a host from before
+  #1704 retries any refusal but ` expired: `); `lateNote` (`LATE_MS`) in both hosts' prompts; `chat.withdraw` and its receipt
+  (`how: "withdrawn"`) ↔ `chat.thread`'s `withdrawn` ↔ `app.ts`'s `addressedMeta` ↔ docs/chat-api.md and chat-api.yaml;
+  `chat.taken_in` ↔ the hosts' acks (`--how now`, the thread on the receipt) and turn ends; `test_chat_threads.Addressed`'s
+  `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 check ↔ `sendTo`, `askTo`, `#th-pick`, `#th-ro`.
 - **The web chat on OpenCode** (#1319): an OpenCode listener.json (`tool: "opencode"`, `chat.hold`) → `chat.listener`
   (`_server_listens`, `store.beat_of`), the mod's `claimStands` (its pid and `start`, which it judges as any claim's), `chat.ts`'s
   `poll` (`claim()`); `chat.ts`'s `chatPrompt`, `attachedLines`, `agentOf` ↔ the mod's; `inboxId` ↔ OpenCode's

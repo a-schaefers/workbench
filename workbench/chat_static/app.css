@@ -571,6 +571,11 @@ body.dropping .composer textarea { border-color: var(--accent); box-shadow: 0 0 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+/* "To which conversation?" (#1704): from All with two or more, a send asks, a button each */
+.th-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; max-width: 760px; width: 100%; margin: 0 auto;
+  padding: 8px max(16px, env(safe-area-inset-right)) 4px max(16px, env(safe-area-inset-left)); font-size: 13.5px; }
+.th-pick[hidden] { display: none; }
+.th-pick-text { flex: 1 1 100%; color: var(--dim); }
 
 /* OpenCode's prompts answered here (#1708, asks.ts): a card each over the composer, while Settings'
    Web app row has it on; the terminal shows the same prompt, and the first answer wins. Scoped under .asks: a chat row's .ask (a question row) is another thing (#1745's browser test) */

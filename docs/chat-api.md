@@ -112,7 +112,8 @@ runs the new scripts.
       `/api/latest`, `read screenshots` for `/api/shot`, `read audio takes` for `/api/audio`,
       `read shortlist images` for `/api/image`,
       `read tasks` for `/api/task`, `transcribe the user's voice clips` for
-      `/api/transcribe/<id>`, `mute a conversation` for `/api/thread`). An endpoint added later is the user's alone unless this list
+      `/api/transcribe/<id>`, `mute a conversation` for `/api/thread`, `use /api/withdraw` for
+      `/api/withdraw`). An endpoint added later is the user's alone unless this list
       names it.
     - It never answers for the user: a prompt, a form, a consent or a Settings change is
       `403 {"error": "agent tokens can't answer for the user: …", "code": "agent_forbidden"}`,
@@ -507,7 +508,9 @@ long`):
   repository), up to 4,096 characters: *Where a send goes*. Kept on the message as `repo` (its
   repository).
 - `thread`: optional, instead of `repo`, a conversation's id (`claude:…` or `opencode:…`, as `wb
-  chat thread list` prints them): *Where a send goes*.
+  chat thread list` prints them): *Where a send goes*. Only that conversation's session gets the
+  message, listening or not, and no other (*Rows: messages*, `thread`); the page sends one only
+  while two or more conversations can take a message.
 - `about`: optional, the user's only, what it answers: `{task, n}` (a pair of `wb shot`
   screenshots), `{audio: <batch>, n}` (a take of a `wb chat listen` shortlist), `{images: <batch>,
   n}` (an image of one: the page's Keep), `{images: <batch>}` (the whole image shortlist: Reply about
@@ -650,6 +653,12 @@ records only that a page is in use, never away (#1374).
 `{thread, muted}`; `404` for a conversation the computer doesn't know. A muted conversation's
 news is pushed to no device while the state lists conversations (with one, every push goes as
 before).
+
+### `POST /api/withdraw` (user only)
+`{id: <a message of yours>}` (workbench 2.6.3): takes back a message no session has yet, so none
+ever gets it → `{id, withdrawn: true, state}`; its row then says `withdrawn: <time>`. `409 {"error":
+"<id> is on its way: it can't be withdrawn now"}` while a session's claim on it is under two minutes
+old (its delivery comes), and `… is not waiting …` once it was read, expired or withdrawn.
 
 ### `POST /api/ask` (user only)
 `{id, reply: "once"|"reject"}` for a permission card, `{id, answers: [[label or typed text], …]}`
@@ -803,14 +812,17 @@ A **message** (`messages`, `replies`, `message`):
   `tool`, `kind`: `permission`, `plan`, `question` or `elicitation`, `what?`; no buttons, since
   the driver's dialogs are answered in the terminal), or an agent's name
   with `role: "agent"`.
-- On a message to the driver: `cid?`, `files?: [{id, name, size, type, path}]`, `about?`, and in the
-  state `received: {id, ts, by, how: "now"|"into"|"queued"} | null`, `expired?` (`into`: an
+- On a message to the driver: `cid?`, `files?: [{id, name, size, type, path}]`, `about?`, `thread?`
+  (the conversation it was sent to), and in the state `received: {id, ts, by, how:
+  "now"|"into"|"queued", thread?} | null`, `expired?`, `withdrawn?: <time>` (the user took it back:
+  `POST /api/withdraw`) (`into`: an
   agent's message read into a turn it may not have opened: answer it with `--to`; `queued`: held
   for the running turn, `now` once it ends, an agent's `into`).
 - On the driver's reply: `re?: [message ids]` (what it answers: `wb chat reply --to`, else the
   messages that opened that turn or the user's delivered into it, the user's alone when the
   user's are among them; from another session than the listening one, of either driver, none:
-  it is the user's), `driver?: {tool, model?}` (which driver wrote it: *The driver*),
+  it is the user's; from any session, the messages sent to its own conversation that its turn
+  took), `driver?: {tool, model?}` (which driver wrote it: *The driver*),
   `to?: ["user" | agent names]` (whose those messages are, or `"user"` for a question to the
   user, `wb chat reply --to user`; absent means the user's), `shots?`, `audio?` (a shortlist of
   takes: `{batch, clips: [{n, name, line}]}`), `images?` (a shortlist of images: `{batch, clips:
@@ -829,7 +841,9 @@ A **message** (`messages`, `replies`, `message`):
   (`received.thread`) came from: `claude:<session id>` (a Claude Code process's conversation, its
   first session's id) or `opencode:<root session id>`. Served only while two or more conversations
   can take a message; with one or none, every answer reads as before (the GPU-only guarantee).
-  A row without it is the default conversation's. Nothing a client sends names a thread yet.
+  A row without it is the default conversation's. On a message to the driver it is its address
+  (`POST /api/send`'s `thread`), always served: only that conversation's session takes it, and a
+  plain reply from that session answers it (`re`), whether or not it listens.
 
 ## The stream's events
 
@@ -860,4 +874,5 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   (workbench 2.3) the user's state's `savings`, with its score, became `spend` (#1618: what the tasks
   spent, never a saving); only the user's token ever saw it; (workbench 2.6.3) `thread` on rows and
   receipts, `repo` and `thread` on `tasks` and the task sheet, and the state's `threads`, only with
-  two or more live conversations, and `POST /api/thread`.
+  two or more live conversations, and `POST /api/thread`; then `POST /api/send`'s `thread` (a
+  message sent to one conversation), `POST /api/withdraw` and a row's `withdrawn`.

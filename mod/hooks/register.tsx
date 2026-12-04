@@ -76,6 +76,7 @@ import { modeline } from './modeline'
 import { keywords, onlyToggles } from './keywords'
 import { FLOW_NOTE, flowCommands, flowDescription, flowHint, type FlowCommand } from './flows'
 import { sameWait, waitingFact } from './waiting'
+import { addressedTo, lateNote } from './deliver'
 import { CLAUDE_CODE as SAY } from './story'
 import type { Waiting } from './waiting'
 import type { Link } from './modeline'
@@ -2977,7 +2978,14 @@ async function listen($: any, now: number) {
     // that no longer exists, on the first message after any fresh `claude` start (review of
     // #1096, 2026-11-23).
     let elsewhereNote = ''
-    if (m.from !== 'user') {
+    // Sent to one conversation (#1704): this process's alone takes it, listening or not, and says
+    // how old it is when it waited; another's is never this one's. No answersTo, no handoff: the
+    // page named the conversation, as a reply under its row or from its own view
+    const sentTo = addressedTo(m)
+    if (sentTo) {
+      if (sentTo !== mem.thread) continue
+      elsewhereNote = lateNote(m.ts, now)
+    } else if (m.from !== 'user') {
       if (standby) continue // an agent's message is the listener's
     } else {
       thread ??= await claudeRows($, dir)
@@ -2996,7 +3004,7 @@ async function listen($: any, now: number) {
     // submitted it, each guard knowing only its own sends (#84). Refused: another session's, or
     // too old to spring on Claude, by wb's one threshold, which the page shows too (#536): the mod
     // skipped it on its own clock, and the phone said "Delivered" for a message Claude never got.
-    const claimed = await runWb($, ['chat', 'claim', id, '--by', st.key])
+    const claimed = await runWb($, ['chat', 'claim', id, '--by', st.key, ...(sentTo ? ['--thread', sentTo] : [])])
     if (!claimed.ok) {
       if (/ expired: /.test(claimed.out)) {
         mem.chatExpired.add(id)

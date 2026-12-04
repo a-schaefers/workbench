@@ -16,7 +16,7 @@ type Listen = import('../../../mod/types/wire.js').Listen
 type Driver = import('../../../mod/types/wire.js').Driver
 type Msg = import('../../../mod/types/wire.js').ChatMsg
 // a message in the outbox (wb-chat-out-<cid>), until the server has it
-interface Outgoing { cid: string; text: string; ts: number; error?: string; about?: About; files?: WbFile[] }
+interface Outgoing { cid: string; text: string; ts: number; error?: string; about?: About; files?: WbFile[]; thread?: string }  // thread: the conversation it goes to (#1704)
 type Listener = import('../../../mod/types/wire.js').Listener
 type OpenTask = import('../../../mod/types/wire.js').OpenTask
 type ChatThread = import('../../../mod/types/wire.js').ChatThread

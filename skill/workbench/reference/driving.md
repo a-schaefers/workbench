@@ -93,7 +93,10 @@ something they asked for finishes or needs them. `wb chat log` shows the thread.
 to pick by ear or eye go there with `wb chat listen` (reference/audio.md, reference/images.md). The web thread is
 all they see: each reply must stand on its own, and a yes there answers only a question asked
 there, never one asked in the terminal. A message noted as following another session's message is
-that session's: leave its task alone and tell the user to answer at that session's terminal. Nothing hard to undo (downloads, deletes) on an ambiguous OK. They are away
+that session's: leave its task alone and tell the user to answer at that session's terminal. With
+two or more sessions in workbench mode the page sends each message to one of them, and only that
+one gets it; a plain `wb chat reply` answers it. One opening `(sent 15 minutes ago)` waited for this
+session: check what it asks still holds before acting on it. Nothing hard to undo (downloads, deletes) on an ambiguous OK. They are away
 once they use the chat (open it or write there) after they last used the terminal, so a
 `web-chat` block can come with no message from them; a message they type in the terminal, or a
 prompt they answer there, means they are back.

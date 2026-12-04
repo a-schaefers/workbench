@@ -7666,3 +7666,50 @@ test('#1702: a thread registration that failed is tried again a minute on, and a
   await clock.advance(61_000)
   expect(calls).toHaveLength(2)                                                // an older wb: never again
 })
+
+test('#1704: a message sent to this conversation is delivered here though another session listens, claimed with its thread and its age said; another conversation\'s, never', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  on('process.spawn', async function* () {     // `wb events`: its parent is this Claude Code, pid 9000
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+    return { code: 0, signal: null }
+  })
+  chatOn(files)
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  const calls: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    const a = e.argv.slice(1)
+    calls.push(a)
+    if (a[0] === 'chat' && a[1] === 'thread') return { value: { exitCode: 0, stdout: 'claude:sess-1 open\n', stderr: '' } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }                // `kill -0`: every pid lives
+  })
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  on('tool.call', () => ({ result: { stdout: '' }, text: '' }))
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: '', turnId: 't0' })
+  await $.tool.call({ tool: 'Bash', command: 'wb start t --spec s.md' })
+  await $.turn.complete(endTurn('t0'))
+  await clock.advance(3000)
+  await clock.advance(3000)
+  // another session listens: this one stands by
+  files['/wb/chat/listener.json'] = JSON.stringify({ session: 'other-key', cwd: '/home/u/b', pid: 778, parent: 779, busy: false })
+  const sent = 1_800_000_000 - 900                                     // 15 minutes before: its terminal was away
+  const rows = [
+    { id: 'a1', ts: sent, from: 'user', text: 'yes, for the other one', thread: 'claude:sess-other' },
+    { id: 'a2', ts: sent, from: 'user', text: 'yes, ship it', thread: 'claude:sess-1' },
+    { id: 'u3', ts: 1_800_000_005, from: 'user', text: 'whoever listens' },
+  ]
+  files['/wb/chat/messages.jsonl'] = rows.map(r => JSON.stringify(r)).join('\n') + '\n'
+  files['/wb/chat/open.json'] = JSON.stringify({ messages: Object.fromEntries(rows.map(r => [r.id, r])) })
+  await clock.advance(31_000)
+  await clock.advance(31_000)
+  expect(asked).toEqual(['[web chat] (sent 15 minutes ago) yes, ship it'])
+  const claims = calls.filter(a => a[0] === 'chat' && a[1] === 'claim')
+  expect(claims.map(a => [a[2], ...a.slice(5)])).toEqual([['a2', '--thread', 'claude:sess-1']])
+  expect(calls.find(a => a[1] === 'ack' && a[2] === 'a2')?.slice(-2)).toEqual(['--thread', 'claude:sess-1'])
+  expect(JSON.parse(files['/wb/chat/listener.json']).session).toBe('other-key')   // the claim stands as it was
+})
