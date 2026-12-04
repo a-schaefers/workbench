@@ -34405,6 +34405,142 @@ while True:
 """
 
 
+class ChatOrigin(Base):
+    """#1724 (the owner, 2026-12-03): a web page in the user's browser can never act on
+    Workbench. Every route in ROUTES, by every method it takes, refuses a page that isn't the
+    chat's own (its Origin, or Sec-Fetch-Site), a foreign Host and a missing token, while the
+    page's own requests and scripts (neither header) pass. Generated from ROUTES: a new route is
+    covered without a line here."""
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")  # not the user's
+        from workbench import chat
+        self.chat = chat
+        fqdn = mock.patch("socket.getfqdn", lambda name="": name or socket.gethostname())  # WebChat's why
+        fqdn.start()
+        self.addCleanup(fqdn.stop)
+        servers, _ = chat.make_servers(0)
+        self.srv = servers[0]
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.srv.RequestHandlerClass.hub.close()
+        super().tearDown()
+
+    def _ask(self, method, path, token=None, host=None, headers=None):
+        """(status, its JSON or bytes, the response) for one request: a POST's body is JSON, a PUT's bytes."""
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {"Host": host or f"localhost:{self.port}", **({"Authorization": f"Bearer {token}"} if token else {})}
+        body = None
+        if method == "POST":
+            body, h["Content-Type"] = b"{}", "application/json"
+        elif method == "PUT":
+            body, h["Content-Type"], h["X-File-Name"] = b"hi", "text/plain", "a.txt"
+        h.update(headers or {})
+        c.request(method, path, body, h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, (json.loads(data) if data and r.getheader("Content-Type") == "application/json" else data), r
+
+    def _routes(self):
+        """Every (method, path) in ROUTES, at /api/ and /api/v1/, an id after a path that takes one."""
+        for method, paths in self.chat.ROUTES.items():
+            for path in paths:
+                path += "abcdefgh-1" if path.endswith("/") else ""
+                yield method, path
+                yield method, "/api/v1/" + path[len("/api/"):]
+
+    def test_every_route_refuses_another_sites_page_by_its_origin_or_sec_fetch_site_with_any_token(self):
+        user, agent = self.chat.token(), None
+        with contextlib.redirect_stderr(io.StringIO()):
+            agent = run_wb("chat", "token", "add", "my-agent").strip()
+        other = self.port + 1 if self.port < 65535 else self.port - 1
+        pages = [{"Origin": "http://evil.example"},                                   # another site
+                 {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+                 {"Sec-Fetch-Site": "cross-site"},                                     # no Origin said
+                 {"Origin": f"http://localhost:{other}"},                              # another port: same-site
+                 {"Origin": f"http://127.0.0.1:{other}", "Sec-Fetch-Site": "same-site"},
+                 {"Sec-Fetch-Site": "same-site"},                                      # same-site, no Origin
+                 {"Origin": "null"},                                                   # a file:// or sandboxed page
+                 {"Origin": f"http://localhost:{self.port}/x"},                       # not an origin
+                 {"Origin": f"http://localhost:{self.port}", "Sec-Fetch-Site": "cross-site"}]
+        for method, path in self._routes():
+            for tok in (user, agent):
+                for page in pages:
+                    code, r, _ = self._ask(method, path, tok, headers=page)
+                    self.assertEqual((code, r.get("code")), (403, "foreign_origin"), (method, path, page))
+                    self.assertTrue(r["error"].startswith("refused: a request from a web page"), r)
+        self.assertEqual(self.chat.thread(), [])                                     # nothing sent
+        self.assertFalse((self.chat.chat_dir() / "away.json").exists())               # nobody made away
+
+    def test_every_route_lets_the_pages_own_origin_and_a_script_with_neither_header_through_to_the_token(self):
+        # past the Origin check, a request without a token is 401 as today: what the page's own
+        # fetches and a script (curl, the MCP server, ask_workbench.py) reach
+        own = [{}, {"Origin": f"http://localhost:{self.port}"},
+               {"Origin": f"http://LOCALHOST:{self.port}", "Sec-Fetch-Site": "same-origin"},
+               {"Origin": f"http://127.0.0.1:{self.port}"},                         # this server's port
+               {"Origin": f"http://[::1]:{self.port}"},
+               {"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}]
+        for method, path in self._routes():
+            for page in own:
+                code, r, _ = self._ask(method, path, headers=page)
+                self.assertEqual((code, r.get("code")), (401, "bad_token"), (method, path, page))
+            code, r, _ = self._ask(method, path, self.chat.token(), host="elsewhere.example",
+                                   headers={"Origin": "http://elsewhere.example"})
+            self.assertEqual((code, r.get("code")), (403, "unknown_host"), (method, path))  # rebinding, as ever
+
+    def test_the_pages_own_requests_and_a_tunnels_go_through_and_options_says_nothing_of_cors(self):
+        user, own = self.chat.token(), f"http://localhost:{self.port}"
+        code, r, _ = self._ask("GET", "/api/health", user, headers={"Origin": own, "Sec-Fetch-Site": "same-origin"})
+        self.assertEqual((code, r["api"]), (200, self.chat.API_VERSION))
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/api/seen", json.dumps({"ids": []}), {"Host": f"localhost:{self.port}", "Origin": own,
+                  "Sec-Fetch-Site": "same-origin", "Authorization": f"Bearer {user}", "Content-Type": "application/json"})
+        self.assertEqual(c.getresponse().status, 200)
+        c.close()
+        # a page through a port forward: its Host and Origin are the forward's, the same
+        self.assertEqual(self._ask("GET", "/api/health", user, host="localhost:9999",
+                                   headers={"Origin": "http://localhost:9999"})[0], 200)
+        # a tunnel's name in chat.json's hosts: its Host passed on, or rewritten to localhost
+        Path(os.environ["WB_CHAT_CONFIG"]).write_text(json.dumps({"hosts": ["chat.example.ts.net"]}))
+        tunnel = {"Origin": "https://chat.example.ts.net", "Sec-Fetch-Site": "same-origin"}
+        self.assertEqual(self._ask("GET", "/api/health", user, host="chat.example.ts.net", headers=tunnel)[0], 200)
+        self.assertEqual(self._ask("GET", "/api/health", user, headers=tunnel)[0], 200)
+        self.assertEqual(self._ask("GET", "/api/health", user, headers={"Origin": "https://evil.ts.net"})[0], 403)
+        # hosts: ["*"]: any Host, and an Origin that is that Host, never another
+        Path(os.environ["WB_CHAT_CONFIG"]).write_text(json.dumps({"hosts": ["*"]}))
+        self.assertEqual(self._ask("GET", "/api/health", user, host="box.example",
+                                   headers={"Origin": "https://box.example"})[0], 200)
+        code, r, _ = self._ask("GET", "/api/health", user, host="box.example", headers={"Origin": "https://other.example"})
+        self.assertEqual((code, r["code"]), (403, "foreign_origin"))
+        # a preflight, HEAD or another method: 501, never an Access-Control-* header
+        for method in ("OPTIONS", "HEAD", "DELETE"):
+            code, _, resp = self._ask(method, "/api/send", user, headers={
+                "Origin": "http://evil.example", "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization, content-type"})
+            self.assertEqual(code, 501, method)
+            self.assertFalse([k for k in resp.headers if k.lower().startswith("access-control-")], method)
+
+    def test_the_page_and_its_files_answer_without_the_token_and_nothing_else_does(self):
+        # the routes that answer with no token (ARCHITECTURE.md, *CSRF and origin*): the page, its
+        # static files and the manifest, which names the token only to one who sent it
+        for path in ("/", "/index.html", "/app.js", "/sw.js", "/app.css", "/icon.svg", "/icon-192.png",
+                     "/manifest.webmanifest", "/manifest.webmanifest?k=wrong"):
+            code, body, _ = self._ask("GET", path, headers={"Origin": "http://evil.example",
+                                                            "Sec-Fetch-Site": "cross-site"})
+            self.assertEqual(code, 200, path)
+            self.assertNotIn(self.chat.token().encode(), body if isinstance(body, bytes) else json.dumps(body).encode())
+        for path in ("/src/app.ts", "/chat-token", "/../chat.py", "/nope.html"):
+            self.assertEqual(self._ask("GET", path)[0], 404, path)
+        for method, path in self._routes():
+            self.assertEqual(self._ask(method, path)[0], 401, (method, path))
+
+
 class AgentMcp(Base):
     """The agents' MCP server (#1138): skill/agents/ask-workbench/scripts/mcp_server.py, run as
     an MCP client runs it, on stdio, against this test's chat server; no network."""

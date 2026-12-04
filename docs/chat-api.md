@@ -70,6 +70,17 @@ runs the new scripts.
 - **Host check:** a request whose `Host` header is a name the server doesn't answer to gets
   `403 {"error": "unknown host <host>: add it to chat.json's hosts", "code": "unknown_host"}`.
   `localhost`, `127.0.0.1` and `::1` always pass.
+- **Origin check:** every `/api/` request, whatever its method, and every `PUT` and `POST`, is
+  refused as a web page's when it comes from a page that isn't the chat's own, before the token
+  is looked at: `403 {"error": "refused: a request from a web page that isn't this chat's own
+  (<origin>)", "code": "foreign_origin"}`. That is an `Origin` header that isn't the page's own,
+  `Sec-Fetch-Site: cross-site`, or `Sec-Fetch-Site: same-site` without the page's own `Origin`
+  (a page on another `localhost` port is same-site). The page's own origin is the request's
+  `Host` exactly (a port forward or a tunnel's name keeps working, and with `hosts: ["*"]` any
+  Host's own), `localhost`, `127.0.0.1` or `[::1]` at the server's port, or a name in
+  `chat.json`'s `hosts` (a proxy that rewrites the Host). A script, curl, the MCP server and
+  `ask_workbench.py` send neither header and are not affected. `OPTIONS`, `HEAD` and every
+  method but `GET`, `PUT` and `POST` are `501 not_implemented`, with no CORS headers.
 - **Auth:** every `/api/` path wants `Authorization: Bearer <token>`. A missing or wrong token
   is `401 {"error": "bad or missing token: open the link from `wb chat url`", "code":
   "bad_token"}`; a revoked agent token is `401` with `"code": "token_revoked"`.
@@ -111,10 +122,12 @@ runs the new scripts.
   `listening: false`, and a message sent waits, unread, until a session listens with the chat on,
   or is never passed on past 6 hours. `wb chat off` stops a server it started; one a service keeps
   up runs on until the service is stopped.
-- **CSRF and origin:** the token rides an `Authorization: Bearer` header, never a cookie, and
-  the server sends no CORS headers. A JSON body (every `POST`) forces a browser's preflight,
-  which the server never answers, so a page on another site can't write; the Host check stops
-  DNS rebinding. Nothing more is added.
+- **CSRF and origin:** a web page in the user's browser can never act on the chat (#1724). The
+  token rides an `Authorization: Bearer` header, never a cookie, and the server sends no CORS
+  headers, so a page on another site can't send it; a JSON body (every `POST`) forces a
+  preflight, which the server never answers; the Origin check refuses another page's request
+  even if a browser sent one; the Host check stops DNS rebinding. Only the page itself, its
+  static files and its manifest answer without a token, and they hold nothing of the user's.
 - **Transport:** HTTP/1.0, one request per connection, no CORS. A connection that sends nothing
   for 30 s is closed. Every response has `Cache-Control: no-store` (but `/api/file`) and a
   `X-Workbench-Chat` header naming whose chat it is.
@@ -135,6 +148,7 @@ too (an unsupported method, a malformed request line):
 | 403 | `not_local` | an agent token from another machine: agents work only from this one |
 | 403 | `agent_forbidden` | the user's alone (*An agent's view*) |
 | 403 | `unknown_host` | a `Host` the chat doesn't answer to |
+| 403 | `foreign_origin` | a web page that isn't the chat's own (its `Origin` or `Sec-Fetch-Site`): a script sends neither |
 | 403 | `forbidden` | refused otherwise |
 | 404 | `not_found` | no such path, message, upload, file, screenshot, take, open task or setting's listener (for an agent, also one not in its view) |
 | 409 | `conflict` | another sender's `cid` or upload id, something else where an upload goes, wb refusing a setting, or the GPU busy with a task (a transcription) |

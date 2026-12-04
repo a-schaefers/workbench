@@ -2830,14 +2830,14 @@ def message(msg_id: str) -> dict | None:
 # so moving it would have broken both; a client branches on "code". A code by status unless the
 # answer names its own (ERRORS_SAID: a revoked token, an agent token from another machine, an
 # unknown host, what an agent may not do (outside AGENT_MAY), a malformed Idempotency-Key, an
-# upload to transcribe that isn't a voice clip).
+# upload to transcribe that isn't a voice clip, a web page that isn't the chat's own).
 ERROR_CODES = {400: "bad_request", 401: "bad_token", 403: "forbidden", 404: "not_found",
                409: "conflict", 410: "expired", 411: "length_required", 413: "too_large",
                414: "too_large", 415: "json_only", 422: "idempotency_key_reused",
                429: "rate_limited", 431: "too_large", 500: "server_error", 501: "not_implemented",
                502: "bad_gateway", 503: "busy", 507: "disk_full"}
 ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", "bad_idempotency_key",
-               "not_audio")
+               "not_audio", "foreign_origin")
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
 # and a test checks it both ways and that each is a branch of its do_<method>; a route ending in
@@ -3153,6 +3153,44 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _own_origin(self, origin: str) -> bool:
+        """Whether ``origin`` (an Origin header's scheme://host[:port]) is the page's own: the
+        request's own Host exactly (so a tunnel's name, the user's `hosts: ["*"]` and a port
+        forward all keep working), a loopback name at this server's port, or a name the user added
+        to chat.json's `hosts` (a proxy that rewrites the Host to localhost). Another localhost
+        port is never: SameSite ignores ports, so a dev server there is "same-site" (#1724)."""
+        try:
+            u = urlsplit(origin)
+            port = u.port or (443 if u.scheme == "https" else 80)
+        except ValueError:  # a port that isn't one
+            return False
+        if u.scheme not in ("http", "https") or not u.hostname or u.path or u.query or u.fragment \
+                or u.username is not None:
+            return False
+        if u.netloc.lower() == (self.headers.get("Host") or "").strip().lower():
+            return True
+        name, hosts = u.hostname.lower(), self._hosts_now()
+        if name in LOCAL_NAMES or name.startswith("127."):
+            return port == self.server.server_address[1]
+        return hosts is not None and name in hosts
+
+    def _foreign(self) -> bool:
+        """Refuse (403 `foreign_origin`) a request a web page elsewhere made: an Origin present and
+        not the page's own (_own_origin), or Sec-Fetch-Site `cross-site`, or `same-site` from an
+        Origin not its own (another localhost port). The owner's requirement (#1724, 2026-12-03):
+        a page in the user's browser can never act on Workbench. A header bearer token already
+        kept it out; this holds once a cookie carries the page's token too (#1707). A script,
+        curl, the MCP server and ask_workbench.py send neither header and pass, by their token."""
+        origins = self.headers.get_all("Origin") or []
+        origin = origins[0].strip() if origins else ""
+        site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        own = len(origins) == 1 and self._own_origin(origin)
+        if (origins and not own) or site == "cross-site" or (site == "same-site" and not own):
+            self._json(403, {"error": f"refused: a request from a web page that isn't this chat's own"
+                                      f" ({(origin or site)[:100]})", "code": "foreign_origin"})
+            return True
+        return False
+
     def _peer(self) -> str:
         """The address the request came from, lowercased, without a v4-mapped prefix or a zone."""
         try:
@@ -3207,8 +3245,14 @@ class Handler(BaseHTTPRequestHandler):
         return agent_snapshot(self.agent) if self.agent else snapshot()
 
     def _gate(self, method: str, path: str) -> bool:
-        """Every /api/ request, before its path's own handler: the token (401), then for an
-        agent's the allow-list (AGENT_MAY, else 403). True when the request may go on."""
+        """Every /api/ request and every PUT and POST, before its path's own handler: a web page
+        not the chat's own (403 `foreign_origin`, _foreign), the token (401), then for an agent's
+        the allow-list (AGENT_MAY, else 403). True when the request may go on."""
+        # every method, not only the writes: a GET here changes state too (a wait retires an
+        # expired message, a stream evicts the oldest when full, /api/top starts wb top) and
+        # reads the user's thread; the page's own fetches are same-origin (#1724, 2026-12-03)
+        if self._foreign():
+            return False
         if not self._authed():
             return False
         if self.agent and not agent_may(method, path):
