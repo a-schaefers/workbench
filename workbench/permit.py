@@ -18,7 +18,7 @@ at the page. Now, while the web app answers prompts (Settings' Web app row, chat
   a card, relays the user's answer over `opencode api`, and keeps the same deadline
   (headless._service_asks). A pending ask a service restart dropped (E6) is gone.
 - **Every ask has an end.** Unanswered by ASK_WAIT it closes as a refusal, never an approval: the
-  card settles `unanswered`, the thread says `Asked at HH:MM: … Nobody answered, refused.`, and a
+  card settles `unanswered`, the thread says `Nobody answered … by HH:MM, so it was declined.`, and a
   late answer is refused with TOO_LATE. What follows is the run's `unattended` mode: `refuse` (the
   default: the driver is told no, carries on and says what it skipped) or `fail` (the turn ends at
   once, its reply says why). A schedule, a flow run and a dispatching token each set it; a repo's
@@ -44,7 +44,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, chat, store
+from . import __version__, chat, store, story
 
 ASK_WAIT = 600            # seconds an ask waits for the user on the page; then it is refused
 MODES = ("refuse", "fail")
@@ -60,11 +60,15 @@ FAILED = "failed.json"    # there too, under `fail`: {ts, at, tool, what, why}
 QUESTION_TOOL = "AskUserQuestion"
 PROTOCOL = "2025-06-18"
 
-# the thread's rows: the open one is a reply the phone is pushed (chat.news), the close one says how
-OPEN_ROW = "Asks you on its card here: {what}. Unanswered by {by}, it is refused{fail}."
-CLOSED_ROW = "Asked at {at}: {what}. Nobody answered, refused{fail}."
-FAIL_TAIL = ", and its turn ends (unattended: fail)"
-TOO_LATE = "Too late: nobody answered by {at}, so it was refused. Nothing was allowed."
+# the thread's rows: the open one is a reply the phone is pushed (chat.news), the close one says how.
+# Plain sentences (the owner's unslop request, 2026-12-04): they read "Asked at 09:20: a question:
+# Which colour?. Nobody answered, refused." The ask's own words end the open one's first sentence
+# (`Ask.asks`, its punctuation kept), the close one names it mid-sentence (`Ask.line`)
+OPEN_ROW = "{asks} Answer on its card here by {by}, or it is declined{fail}."
+OPEN_FAIL = " and the turn ends"
+CLOSED_ROW = "Nobody answered {what} by {by}, so it was declined{fail}."
+FAIL_TAIL = " and the turn ended"
+TOO_LATE = "Too late: nobody answered this by {at}, so it was declined. Nothing was allowed."
 DENY = {
     "unanswered": ("Nobody answered this on the web app within {mins} min (asked at {at}): refused. Carry on "
                    "without it, and say in your reply what you skipped."),
@@ -203,10 +207,35 @@ class Ask:
         a.at, a.card = closes - wait, str(c["id"])
         return a
 
+    def _said(self) -> list[str]:
+        return [q["question"].strip() for q in self.questions or [] if q.get("question", "").strip()]
+
     @property
     def line(self) -> str:
-        return f"{self.tool} {self.what}".strip()[:300] if self.kind == "permission" else (
-            "a question: " + "; ".join(q["question"] for q in self.questions or [] if q.get("question")))[:300]
+        """The ask named mid-sentence: `Claude's request to use Bash (rm -rf build)`, `OpenCode's
+        question “Which colour?”`."""
+        whose = story.who(self.driver) + "'s"
+        if self.kind == "permission":
+            what = self.what.strip()[:300]
+            return f"{whose} request to use {self.tool}" + (f" ({what})" if what else "")
+        said = self._said()
+        if not said:
+            return f"{whose} question"
+        return f"{whose} question{'s' if len(said) > 1 else ''} " + " ".join(f"“{q[:300]}”" for q in said)
+
+    @property
+    def asks(self) -> str:
+        """The ask as a sentence of its own: `Claude asks to use Bash (rm -rf build).`, `OpenCode
+        asks: “Which colour?”`."""
+        who = story.who(self.driver)
+        who = who[:1].upper() + who[1:]
+        if self.kind == "permission":
+            what = self.what.strip()[:300]
+            return f"{who} asks to use {self.tool}" + (f" ({what})." if what else ".")
+        said = " ".join(f"“{q[:300]}”" for q in self._said())
+        if not said:
+            return f"{who} asks you a question."
+        return f"{who} asks: {said}" + ("" if said[-2:-1] in ("?", ".", "!") else ".")
 
     def post(self) -> bool:
         """The card and the thread's row; False with the web's answers off (nothing written)."""
@@ -215,8 +244,8 @@ class Ask:
         if got is None:
             return False
         self.card = got["id"]
-        say(self.thread, OPEN_ROW.format(what=self.line, by=hhmm(self.at + self.wait),
-                                         fail=" and its turn ends" if self.mode == "fail" else ""),
+        say(self.thread, OPEN_ROW.format(asks=self.asks, by=hhmm(self.at + self.wait),
+                                         fail=OPEN_FAIL if self.mode == "fail" else ""),
             self.card, self.driver)
         return True
 
@@ -232,15 +261,16 @@ class Ask:
         """Closed unanswered: the card settled so, the thread told, the ask recorded; the deny text."""
         close(self.card, "unanswered")
         tail = FAIL_TAIL if self.mode == "fail" else ""
-        say(self.thread, CLOSED_ROW.format(at=hhmm(self.at), what=self.line, fail=tail), self.card, self.driver)
+        say(self.thread, CLOSED_ROW.format(by=hhmm(self.at + self.wait), what=self.line, fail=tail), self.card,
+            self.driver)
         record(self.d, {"tool": self.tool, "what": self.what[:300], "how": "unanswered", "card": self.card,
                         "mode": self.mode})
         mins = f"{self.wait / 60:g}"
         if self.mode == "fail":
             store.write_json(self.d / FAILED, {"ts": store.now(), "at": self.at, "tool": self.tool,
                                                "what": self.what[:300],
-                                               "why": f"it asked at {hhmm(self.at)} for {self.line} and nobody "
-                                                      f"answered within {mins} min (unattended: fail)"})
+                                               "why": f"nobody answered {self.line} by "
+                                                      f"{hhmm(self.at + self.wait)}"})
             return DENY["fail"].format(mins=mins, at=hhmm(self.at))
         return DENY["unanswered"].format(mins=mins, at=hhmm(self.at))
 

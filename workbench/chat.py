@@ -2559,7 +2559,7 @@ def ask_answer(body: dict, via: str | None = None) -> tuple[int, dict]:
     or settled is 409, saying how; Allow once on a `cut` card is 409 `too_long` (#1813). ``via``: the delegate that answered as the user (#1724), on the
     row and the card ("answered by <name> (as you)"). (status, body)."""
     if not answers_on():
-        return 409, {"error": "answering prompts from the web is off: Settings, Web app"}
+        return 409, {"error": "Answering prompts here is off: turn it on in Settings, under Web app."}
     ask_id, reply, answers = body.get("id"), body.get("reply"), body.get("answers")
     if reply == "always":
         return 400, {"error": ALWAYS_WITHHELD}
@@ -2581,9 +2581,9 @@ def ask_answer(body: dict, via: str | None = None) -> tuple[int, dict]:
                 from .permit import TOO_LATE
                 at = time.strftime("%H:%M", time.localtime(float(c.get("closes") or (c.get("settled") or {}).get("ts") or 0)))
                 return 409, {"error": TOO_LATE.format(at=at), "how": how, "code": "too_late"}
-            return 409, {"error": f"that ask has ended ({how})", "how": how}
+            return 409, {"error": "That ask has already ended.", "how": how}  # `how` says how, for a caller
         if "answer" in c:
-            return 409, {"error": "that ask was answered already", "how": "web"}
+            return 409, {"error": "That ask was already answered.", "how": "web"}
         if answers is not None:
             qs = c.get("questions") or []
             if c.get("ask") != "question" or not isinstance(answers, list) or len(answers) != len(qs) or not all(

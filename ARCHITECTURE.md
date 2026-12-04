@@ -711,10 +711,10 @@ has OpenCode-driven tasks (`unmeasured_note`, `UNMEASURED`; `wb backlog`'s the s
 on `wb accept` or `wb discard` (#1322: a line on every close cost Claude tokens and changed
 nothing it did). `--json` is the totals with `period`, `price` and `api`. The web app's Stats
 view has a **Spend this week** card (`chat.week_spend`, the state's `spend`; `drawSpend`): `Claude
-Code used 56K tokens on the week's tasks. The GPU used 600 Wh, cost 0.18.`, Claude's tokens every
+Code used 56K tokens on the week's tasks. The GPU used 600 Wh, costing 0.18.`, Claude's tokens every
 task's, GPU and API, said only with a figure, and `OpenCode's own tokens aren't measured.` when
-`opencode` counts any (with nothing else: `No orchestrator tokens or GPU energy recorded this week.`);
-the API dollars are History's This week's, said once (#1339).
+`opencode` counts any (with nothing else: `No orchestrator agent tokens or GPU energy recorded this week.`; with no task,
+`No tasks have run this week.`); the API dollars are History's This week's, said once (#1339).
 
 The energy: the runner's `_Power` thread samples `hardware.gpu_power_w()` every `POWER_EVERY`
 (10) s of a round into status `gpu_wh` (`runner.measures_power`: not a remote model, `remote_gpu`;
@@ -9173,12 +9173,12 @@ the composer until the server has it (#245). A 4xx but 401 marks it not sent, ex
 reader (WebKit keeps the socket); back on screen after `AWAY_MS` 3 s, or from the bfcache silent for
 `STALE_MS` 20 s, or on the worker's `{kind: "push"}`, it dials at once (2026-11-20); a new `build`
 reloads (`reloadOnce`, once a minute). While the stream fails past its first two tries (the banner's `Can't reach
-the computer`) or the page is offline, the header says `computer unreachable · messages wait` with a grey dot
+the computer`) or the page is offline, the header says `Can't reach the computer: messages wait until it's back` with a grey dot
 (`reachable`, set again by the next state), never the last listener's green `listening` (#1415). The page names
 the driver (#1319, `driverName`, `DRIVER_NAMES` in `app.ts`: `Claude` or `OpenCode`): a reply's meta by its row's
 `driver` (`writerOf`; none: `Claude` for Claude Code's row before 2.2, its `claude_pid` or `session`, else
 `The driver`), a receipt (`Read by`, `Queued for`) by its `by` (`readBy`: OpenCode's `ses_…` session
-ids, else Claude Code's), and the header (`OpenCode · listening in …`), `Not passed to`, `Waiting for a Claude
+ids, else Claude Code's), and the header (`OpenCode is listening in …`; with none, `No session is listening: messages wait for one`), `Not passed to`, `Waiting for a Claude
 session`/`an OpenCode session` and `… is on it` by the listener's `driver` (an
 OpenCode claim's `tool`), with none listening by the newest reply or waiting line that names one, else the story's `any`
 (`Claude or OpenCode`; it was `Claude`, 2026-12-03); `sw.ts` titles a push by the row's `driver`, else
@@ -9188,9 +9188,9 @@ releases it, and `#jump` brings it back, smoothly unless the reader prefers less
 after a reload had read as the reader going up, and the server's thread was drawn mid-thread, #1223). A screen reader
 hears the thread through `#say` (`role=log`, `.sr-only`), outside it: each new message from Claude and each waiting line once,
 whole (`say`, after the reveal), and "Claude is on it" (the driver's name) once; the thread was the live region, and every update read
-each row's time and `copy` out again, a reply in its reveal's fragments (#1408). A row's `.meta` is made anew only
+each row's time and `Copy` out again, a reply in its reveal's fragments (#1408). A row's `.meta` is made anew only
 when its words change (`dataset.said`), so its buttons keep the focus (#1409), or once the copy a pressed
-*send again* sent (its `data-cid`) has left the outbox, landed or deleted, so the button is pressable again. Each row
+*Send again* sent (its `data-cid`) has left the outbox, landed or deleted, so the button is pressable again. Each row
 is a `role=group` named whose and when (`rowName`: `You, 5:05 PM`, `Claude, 5:05 PM`, an agent's name), its copy
 button `Copy this reply`, its ✓/✓✓ `aria-hidden` (`tick`; #1339: 'copy copy copy', and the user's messages were
 never named theirs). The message box, focused, has a
@@ -9744,8 +9744,8 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
 - **Its answer and end.** A reply the turn writes (`wb chat reply`, its thread by its session) takes
   `re` from what the turn took (`chat.taken(session)`) and `turn_by` its session, whoever listens.
   After the turn, what it left unanswered (`headless._owed`) gets the turn's final text (Claude's
-  `result`; OpenCode's text after its last tool call), or why it didn't run (`(wb) This headless
-  conversation's turn didn't run: …`), as an `auto` reply with `driver: {tool}`; then `chat.turn_ended(ids,
+  `result`; OpenCode's text after its last tool call), or why it didn't run (`Workbench: the turn
+  didn't run (…).`), as an `auto` reply with `driver: {tool}`; then `chat.turn_ended(ids,
   by: <session>)`, so an agent's `GET /api/wait` gets its replies and `done`.
 - **Spend** outside `day_usd`: each turn's row in `chat/headless/<thread>/turns.jsonl` (`usd`, the
   driver's own figure: Claude's `total_cost_usd`, OpenCode's priced steps), `headless.spend(tid)`;
@@ -9766,8 +9766,8 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     as `ask_mcp`'s) whose one tool, `ask`, takes Claude's `{tool_name, input}`
     (`permit.decide`): a card (`chat.ask_open(…, headless=True, closes=…)`: asks.jsonl `headless`,
     `closes`; a Claude Code card may be a question then, AskUserQuestion's `questions`), a row in the
-    thread `Asks you on its card here: <tool> <what>. Unanswered by HH:MM, it is refused.`
-    (`permit.OPEN_ROW`: `from: claude`, `to: [user]`, `auto`, `ask: <card>`, so it pushes the phone,
+    thread `Claude asks to use <tool> (<what>). Answer on its card here by HH:MM, or it is declined.`
+    (a question: `Claude asks: “<question>”`; `permit.OPEN_ROW`, `Ask.asks`: `from: claude`, `to: [user]`, `auto`, `ask: <card>`, so it pushes the phone,
     `chat.news`, and answers none of the turn's messages, `headless._owed`), then `chat.ask_wait`
     in `PROGRESS_S` (60 s) steps up to `permit.ASK_WAIT` (600 s, a constant), an MCP
     `notifications/progress` after each when the call carried a `progressToken` (E4: a 30-minute
@@ -9780,22 +9780,24 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     turn); a row without the server's mark is no answer (#1776): the wait goes on, the user's own
     answer still the one taken. Any failure in the tool is a deny, never an allow.
   - **Unanswered**: at `ASK_WAIT` the card settles `unanswered` (`chat.ASK_HOW`), the thread says
-    `Asked at HH:MM: <tool> <what>. Nobody answered, refused.` (`permit.CLOSED_ROW`), and the ask is
-    a refusal. A late answer is `409 too_late`, `Too late: nobody answered by HH:MM, so it was
-    refused. Nothing was allowed.` (`permit.TOO_LATE`, `chat.ERRORS_SAID`), which the page toasts:
+    `Nobody answered Claude's request to use <tool> (<what>) by HH:MM, so it was declined.`
+    (`permit.CLOSED_ROW`, `Ask.line`; a question's `Claude's question “<question>”`: plain sentences
+    since the owner's unslop request, 2026-12-04, as all of wb's lines in the thread), and the ask is
+    a refusal. A late answer is `409 too_late`, `Too late: nobody answered this by HH:MM, so it was
+    declined. Nothing was allowed.` (`permit.TOO_LATE`, `chat.ERRORS_SAID`), which the page toasts:
     `chat.ask_answer` refuses one once the card's `closes` has passed (`chat._ask_late`), before the
     driver's next look settles it, and at the deadline the card settles under asks.jsonl's lock
     unless an answer came first (`chat.ask_expire`, `permit.Ask.expire`): one taken before the
     close is the user's in time, and goes through there and then (`permit.verdict` is never None
     past the deadline: `decide` asked again at once while it was, and spun at full CPU, #1806);
-    the card says `Nobody answered by HH:MM: refused.` What follows is the run's `unattended`
+    the card says `Nobody answered by HH:MM, so it was declined.` What follows is the run's `unattended`
     (`permit.MODES`): `refuse` (the default, `permit.DEFAULT`): the deny tells the driver to carry
     on without it and say in its reply what it skipped; `fail`: the deny carries `interrupt: true`,
-    `failed.json` names why, the thread's close row adds `, and its turn ends (unattended: fail)`,
+    `failed.json` names why, the thread's open row adds ` and the turn ends` and its close row ` and the turn ended`,
     and Claude Code, the server's parent, gets `FAIL_GRACE` (5 s) to end the turn, then SIGTERM;
-    `headless.turn` reads failed.json: the row's `outcome: error`, `unattended: fail`, `why: it asked
-    at HH:MM for <tool> <what> and nobody answered within 10 min (unattended: fail)`, and the reply
-    `(wb) This headless conversation's turn ended: <why>.` (`headless.FAIL_REPLY`). Each ask's end is
+    `headless.turn` reads failed.json: the row's `outcome: error`, `unattended: fail`, `why: nobody
+    answered Claude's request to use <tool> (<what>) by HH:MM`, and the reply `Workbench ended the
+    turn: <why>.` (`headless.FAIL_REPLY`). Each ask's end is
     a row of the thread's `asked.jsonl` (`{ts, tool, what, how: web|unanswered|unsigned|off|gone|terminal|cancelled,
     reply?, card?, mode}`), and the turn's turns.jsonl row lists them (`asks: [{tool, how, reply?}]`).
   - **Claude Code live in tmux** (#1748's `wb chat live on`, *Live in tmux*): interactive, so no
@@ -9991,9 +9993,9 @@ tmux (*Live in tmux*, below, is the optional extra).
   turns.jsonl row `{outcome: "interrupted", why: restart|died, doing}` (with `usd`, `opencode` and
   `session` as far as its steps were priced: `service_outcome(..., final=True)` sums a cut service
   turn's steps, #1801), `interrupted.json` `{why, ts,
-  ids, doing, tasks, messages}`, one `auto` reply to what it owed (`CUT_REPLY`: `(wb) Cut off by a
-  restart: the turn that began at HH:MM…, never finished, and nothing re-ran.`, then `CARRY_LATER`,
-  `Send anything to carry on.`, or `CARRY_ON`, and `(At the computer, cd <repo> && wb attach continues it.)`), `chat.turn_ended`, and removes turn.json. Nothing
+  ids, doing, tasks, messages}`, one `auto` reply to what it owed (`CUT_REPLY`: `Workbench: a
+  restart cut off the turn that began at HH:MM…. Nothing ran it again.`, then `CARRY_LATER`,
+  `Send anything to carry on.`, or `CARRY_ON`, and `At the computer, cd <repo> && wb attach continues it.`), `chat.turn_ended`, and removes turn.json. Nothing
   re-runs: the next turn's prompt opens with `headless.CUT` quoting what it had been asked (read and
   removed once). With `wb chat carry-on on` (chat.json `resume_after_restart`, off by default;
   Settings' *Carry on after a restart*) one turn starts at once and answers those messages. A first
@@ -10048,13 +10050,13 @@ steps in at the computer with one command, tmux or not.
   a running turn followed to its end (`headless.follow`, its steps shown; `--wait S`, default none on
   a terminal, else `ATTACH_WAIT`; Ctrl-C leaves it running: `wb attach --stop ends it now`, exit 1),
   or ended now with `--stop` (`headless.kill`: SIGTERM to turn.json's `pgid` and `child`, SIGKILL past
-  `STOP_GRACE` 10 s; a turns.jsonl `stopped` row, `STOP_REPLY` `(wb) Stopped: you took this
-  conversation over in a terminal.` to what it owed, `turn_ended`; what was sent while it ran, held for
-  wb's next turn, goes to open.json for the terminal, the reply adding `STOP_HANDED` ` What was sent
-  since waits for that terminal: its answer comes from there.`, #1771: the driver that would have handed
+  `STOP_GRACE` 10 s; a turns.jsonl `stopped` row, `STOP_REPLY` `Workbench stopped the turn: the
+  conversation was taken over in a terminal.` to what it owed, `turn_ended`; what was sent while it ran, held for
+  wb's next turn, goes to open.json for the terminal, the reply adding `STOP_HANDED` ` Messages sent
+  since then wait for that terminal, which answers them.`, #1771: the driver that would have handed
   it off is the one killed, so it went nowhere; its tasks run on; on OpenCode's background service,
   still wb's, `kill` starts its next turn for them instead, `headless.start` once its lock is free, the
-  reply adding `STOP_NEXT` ` What was sent since is wb's next turn, which starts now.`, #1771's second
+  reply adding `STOP_NEXT` ` Messages sent since then start Workbench's next turn now.`, #1771's second
   review). The reply names those messages (`handed`), so the sender's wait on one shows it but is not
   done by the stopped turn's end (`chat.wait_state` skips a reply whose `handed` holds the message):
   it waits on for the answer of the turn that takes it, the terminal's or wb's next. Still running:
@@ -10132,7 +10134,7 @@ the user takes it over by typing, no stand-by and no tmux.
   user's, never wb's reply nor the thread's spend. The row says `taken_over: true`, wb's turn ends at
   its own answer's end while the session still runs (read each poll; that turn never waits for, nor
   past `TURN_HOURS` interrupts, the user's, and the next one is held until the user's ends), and with
-  no text of wb's before it the reply is `TAKEN_REPLY` (`(wb) The user took this conversation over in
+  no text of wb's before it the reply is `TAKEN_REPLY` (`Workbench: the user took this conversation over in
   OpenCode before it answered.`).
   The row adds `host: "service"`. A driver that dies mid-turn interrupts the session
   (`session.interrupt`); `headless.recover()` settles a service turn whose driver died by its outcome
@@ -10346,10 +10348,10 @@ conversation, and the hosts honour it:
   `open.json`, or 409 `<id> is on its way` while a host's claim is under `CLAIM_STALE` old (the
   OpenCode plugin renews its claim every `CLAIM_RENEW_MS` while the message waits in OpenCode's inbox,
   #1760), or `not waiting` once read, expired or withdrawn; the row reads `Withdrawn · <time>`, and a claim after it
-  is refused); **expired** after `MESSAGE_EXPIRE` (`_retire`): `Not passed to <title> · <time> ·
-  Expired, resend?`, its button sending it again to the same conversation while it can take one,
+  is refused); **expired** after `MESSAGE_EXPIRE` (`_retire`): `Expired before <title> read it · <time> ·
+  Send again`, its button sending it again to the same conversation while it can take one,
   else asking. Until then the row says `Sent to <title>` (live) or `Waiting for <title>` (gone),
-  with `withdraw`.
+  with `Withdraw`.
 - **Replies.** A plain `wb chat reply` (no `--to`) answers what its own conversation's turn took:
   the messages addressed to that thread whose newest receipt is `now`, names it, and no turn end
   lists (`chat.taken_in`), whether or not it listens; `turn_by` is that receipt's `by`, so an

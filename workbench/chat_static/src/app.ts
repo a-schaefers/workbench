@@ -413,10 +413,10 @@
       if (forUser(m)) meta.append(span('', who + ' · ' + clock(m.ts) + ' · '))
       else meta.append(span('', t('{who} to', { who }) + ' '), span('agent-name', m.to!.join(', ')), span('', ' · ' + clock(m.ts) + ' · '))
       // named for a screen reader: 'copy copy copy' said nothing of what each copies (#1339)
-      const c = document.createElement('button'); c.textContent = t('copy'); c.setAttribute('aria-label', t('Copy this reply'))
+      const c = document.createElement('button'); c.textContent = t('Copy'); c.setAttribute('aria-label', t('Copy this reply'))
       c.onclick = async () => {
-        c.textContent = await copyText(m.text) ? t('copied') : t('copy failed')
-        setTimeout(() => { c.textContent = t('copy') }, 1500)
+        c.textContent = await copyText(m.text) ? t('Copied') : t('Copy failed')
+        setTimeout(() => { c.textContent = t('Copy') }, 1500)
       }
       meta.append(c)
       return meta
@@ -424,11 +424,11 @@
     if (m.local) {
       if (m.error) {
         meta.append(span('', t('Not sent: {why}', { why: t(m.error) }) + ' · '))
-        const b = document.createElement('button'); b.textContent = t('retry')
+        const b = document.createElement('button'); b.textContent = t('Retry')
         b.onclick = () => { const o = outbox.find(x => x.cid === m.cid); if (o) { delete o.error; keep(o) } flush(true); render() }
-        const d = document.createElement('button'); d.textContent = t('delete')
+        const d = document.createElement('button'); d.textContent = t('Delete')
         d.onclick = () => { forgetFiles(outbox.find(x => x.cid === m.cid)); drop(m.cid!); render() }
-        const ed = document.createElement('button'); ed.textContent = t('edit')
+        const ed = document.createElement('button'); ed.textContent = t('Edit')
         ed.onclick = () => {
           drop(m.cid!)
           if (m.about) setAbout(m.about)  // what it was about comes back with it (#843)
@@ -446,8 +446,8 @@
         // held from All in another tab, the list here now: where it goes is the user's (#1795)
         const o = outbox.find(x => x.cid === m.cid)
         if (o && o.wait && live && !asksHere(o) && heldTo(o) === null) {
-          meta.append(span('', 'Not sent yet: to which conversation? · '))
-          const c = document.createElement('button'); c.textContent = 'choose'
+          meta.append(span('', t('Not sent yet: to which conversation?') + ' · '))
+          const c = document.createElement('button'); c.textContent = t('Choose')
           c.onclick = () => askTo(t => { settleTo(o, t); render(); flush(true) })
           meta.append(c)
         } else meta.append(span('', online ? t('Sending…') : t('Waiting for the connection…')))
@@ -462,7 +462,7 @@
     else if (m.expired) {  // unread too long: no session is given it, so never "Delivered" (#536)
       const h = Math.round((state.expire || 21600) / 3600)
       meta.append(span('', t('Not passed to {who} (over {hours} h old)', { who, hours: h }) + ' · ' + clock(m.ts) + ' · '))
-      const b = document.createElement('button'); b.textContent = t('send again')
+      const b = document.createElement('button'); b.textContent = t('Send again')
       b.onclick = () => { b.disabled = true; b.dataset.cid = newId(); resend(m, b.dataset.cid) }
       meta.append(b)
     } else meta.append(tick('✓'), span('', delivered(who) + clock(m.ts)))
@@ -474,14 +474,14 @@
   function addressedMeta(meta: HTMLElement, m: Msg) {
     const to = threadOf(m.thread!) ? threadLabel(m.thread!) : t('its conversation')
     if (m.expired) {
-      meta.append(span('', t('Not passed to {to}', { to }) + ` · ${clock(m.ts)} · ` + t('Expired') + ', '))
-      const b = btn('', t('resend?'), () => { b.disabled = true; b.dataset.cid = newId(); resend(m, b.dataset.cid) })
+      meta.append(span('', t('Expired before {to} read it', { to }) + ` · ${clock(m.ts)} · `))
+      const b = btn('', t('Send again'), () => { b.disabled = true; b.dataset.cid = newId(); resend(m, b.dataset.cid) })
       b.setAttribute('aria-label', t('Send it again'))
       meta.append(b)
       return meta
     }
     meta.append(tick('✓'), span('', (liveThread(m.thread!) ? t('Sent to {to}', { to }) : t('Waiting for {to}', { to })) + ' · ' + clock(m.ts) + ' · '))
-    const w = btn('', t('withdraw'), async () => {
+    const w = btn('', t('Withdraw'), async () => {
       w.disabled = true
       const r = await post('/api/withdraw', { id: m.id }).catch(() => null)
       const j = r ? await r.json().catch(() => ({})) : {}
@@ -586,7 +586,7 @@
   // Settings at its group, where each run has its Stop and its Summary. A server without `runs`
   // (an older wb): none. At most RUNS_SHOWN named, the rest counted.
   const RUNS_SHOWN = 2
-  const usdWord = (x: number) => x === 0 ? '$0' : x < 0.01 ? '<$0.01' : '$' + x.toFixed(2)
+  const usdWord = (x: number) => x === 0 ? '$0' : x < 0.01 ? t('under $0.01') : '$' + x.toFixed(2)
   function runLine(r: OpenRun) {
     const stages = Object.entries(r.stages || {}).flatMap(([id, c]) => {
       const counts = Object.values(c || {}).map(Number).filter(n => n > 0)
@@ -785,13 +785,13 @@
     if (j.happened) out.push(mk('p', 'ts-happened', t(j.happened)))
     if (j.last && !(j.happened && (j.happened.includes(j.last) || /^opencode exited /.test(j.last)))) out.push(mk('p', '', j.last))
     const lead = !!(j.agent_summary || j.changed || j.tests)
-    if (j.agent_summary) out.push(mk('h4', '', t("The agent's summary")), mk('p', 'ts-said', j.agent_summary))
+    if (j.agent_summary) out.push(mk('h4', '', t("The subagent's summary")), mk('p', 'ts-said', j.agent_summary))
     if (j.changed) out.push(mk('p', '', j.changed.length ? t('Files changed: {files}', { files: j.changed.join(', ') }) : t('No files changed.')))
     if (j.tests) out.push(mk('p', /^tests: FAIL/.test(j.tests) ? 'ts-fail' : '', j.tests))
     // a report with none of those lines (a round still running, an older server's): open
     const full = mk('details', 'ts-full'); full.open = !lead
     full.append(mk('summary', '', t('Full report, round {n}', { n: j.round })), mk('pre', '', j.report))
-    if (j.report_cut) full.append(mk('span', 'ts-note', t('Cut here: wb report {task} on the computer has it all.', { task: j.task })))
+    if (j.report_cut) full.append(mk('span', 'ts-note', t('Cut short here: ask {who} for the rest.', { who: driverName() })))
     if (j.verify && j.verify.length) full.append(mk('h4', '', t('Regression check')), mk('pre', '', j.verify.join('\n')))
     out.push(full)
     return out
@@ -814,7 +814,7 @@
     }
     if (tsDiff.path) out.push(btn('ts-link', t('‹ All files'), () => { tsDiff = null; loadPart() }))
     if (j.cut) {
-      out.push(mk('span', 'ts-note', t('{what} is too long for the page: wb diff {task} on the computer.', { what: tsDiff.path || t('The whole diff'), task: j.task })
+      out.push(mk('span', 'ts-note', t('{what} is too long to show here.', { what: tsDiff.path || t('The whole diff') })
         + (tsDiff.path ? '' : ' ' + t('One file at a time:'))))
       if (!tsDiff.path) out.push(files())
       return out
@@ -834,7 +834,7 @@
     const pre = mk('pre', 'ts-log')
     for (const r of j.rows) pre.append(mk('span', r.ok === false ? 'del' : '', `${r.ts ? clock(r.ts) : ''} r${r.round ?? '?'} ${r.text}\n`))
     const out: HTMLElement[] = [pre]
-    if (j.more) out.unshift(mk('span', 'ts-note', t('The last {n} rows: wb log {task} on the computer has the rest.', { n: j.rows.length, task: j.task })))
+    if (j.more) out.unshift(mk('span', 'ts-note', t('The last {n} rows.', { n: j.rows.length })))
 
     return out
   }
@@ -984,7 +984,7 @@
     for (const th of all) {
       const n = unreadIn(th.thread), driver = DRIVER_NAMES[th.driver] || th.driver
       // a headless one (#1710): said so, with what its turns cost (spend, outside the day cap)
-      const spent = th.headless ? [t('headless'), th.spend_usd ? '$' + th.spend_usd.toFixed(2) : ''] : []
+      const spent = th.headless ? [t('in the background'), th.spend_usd ? '$' + th.spend_usd.toFixed(2) : ''] : []
       const parts = [mk('span', 'th-sub', [TH_STATUS[th.status] || th.status, repoName(th.repo), driver, ...spent, th.muted ? t('muted') : ''].filter(Boolean).join(' · '))]
       if (n && !th.muted) parts.unshift(mk('span', 'th-n', n > 99 ? '99+' : String(n)))
       const c = chip(th.thread, th.title, parts, `${th.title}, ${TH_STATUS[th.status] || th.status}, ${driver}${th.repo ? ' ' + t('in {repo}', { repo: repoName(th.repo) }) : ''}`
@@ -1052,7 +1052,7 @@
     const why = mk('p', 'nc-why'); why.id = 'nc-why'; why.hidden = true
     const start = mk('button', 'nc-start', t('Start')); start.type = 'submit'; start.id = 'nc-start'
     const row = mk('div', 'nc-row'); row.append(btn('nc-cancel', t('Cancel'), () => d.close()), start)
-    f.append(h, mk('p', 'nc-lead', t("Workbench runs it here with nobody at a terminal, each turn at its driver's cost; its resume command opens it in one.")),
+    f.append(h, mk('p', 'nc-lead', t('Workbench runs it in the background, with no terminal open. You can open it in a terminal later.')),
       field(t('Project'), repo), field(t('Driver'), driver), why, field(t('Message'), text), row)
     f.addEventListener('submit', e => { e.preventDefault(); void startNewChat() })
     driver.addEventListener('change', () => ncReady())
@@ -1082,7 +1082,7 @@
     if (o.projects.some(p => p.repo === had.repo)) repo.value = had.repo
     if (o.drivers.some(d => d.driver === had.driver && d.ok)) driver.value = had.driver
     const why = $('nc-why'), said = [
-      ...(o.projects.length ? [] : [t('No project yet: Workbench knows one once a conversation or a task ran in it, or commands.json names it.')]),
+      ...(o.projects.length ? [] : [t('No projects yet. A project shows here once a conversation or a task has run in it.')]),
       ...(o.drivers.length ? o.drivers.filter(d => !d.ok).map(d => `${DRIVER_NAMES[d.driver] || d.driver}: ${t(d.why || '')}.`)
         : [t('Neither Claude Code nor OpenCode is installed here.')])]
     why.textContent = said.join(' '); why.hidden = !said.length
@@ -1117,7 +1117,7 @@
       if (j.thread) toThread(j.thread)
       // the project and driver the server opened it in, as its message and conversation say (#1796)
       const where = (j.message && j.message.repo) || repo, ran = (j.thread || '').split(':')[0] || driver
-      toast(t('Started in {repo}: {driver} runs it headless.', { repo: repoName(where), driver: DRIVER_NAMES[ran] || ran }))
+      toast(t('Started in {repo}: {driver} runs it in the background.', { repo: repoName(where), driver: DRIVER_NAMES[ran] || ran }))
     } catch { toast(t("Not started: the computer didn't answer. Try again."), { error: true }) }
     finally { ncReady() }
   }
@@ -1404,10 +1404,15 @@
     const where = l ? l.cwd.replace(/^\/home\/[^/]+/, '~') : ''
     const waits = !!l && !!state.driver && state.driver.state === 'waiting'
     presence.className = 'presence ' + (live && !reachable ? 'down' : !l ? 'away' : waits ? 'waiting' : l.busy ? 'working' : 'listening')
-    presenceText.textContent = !keyed() ? t('not connected') : !live ? t('connecting…') : !reachable ? t('computer unreachable · messages wait')
-      : !l ? t('no session listening · messages wait') :
-      // whom you talk to here (#103: a notification opened on "Claude"), the driver's name (#1319)
-      driverName() + ' · ' + (waits ? t('waiting for you in the terminal') : l.busy ? t('working in {where}', { where }) : t('listening in {where}', { where }))
+    // each state a plain sentence, the driver by name (#103: a notification opened on "Claude";
+    // #1319), never jargon fragments: it read "no session listening · messages wait" (the owner's
+    // unslop request, 2026-12-04)
+    const who = l ? driverName() : ''
+    presenceText.textContent = !keyed() ? t('Not connected') : !live ? t('Connecting…')
+      : !reachable ? t("Can't reach the computer: messages wait until it's back")
+      : !l ? t('No session is listening: messages wait for one')
+      : waits ? t('{who} is waiting for you in the terminal', { who }) : l.busy ? t('{who} is working in {where}', { who, where })
+      : t('{who} is listening in {where}', { who, where })
     drawState()
   }
 
@@ -2457,17 +2462,17 @@
   function drawSpend() {
     const w = state.spend
     if (!w || !w.tasks) {
-      $('spend').textContent = t('Nothing spent yet this week.')
+      $('spend').textContent = t('No tasks have run this week.')  // under "Spend this week": never the title twice
       return
     }
     const claude = w.claude ? t("Claude Code used {tokens} tokens on the week's tasks.", { tokens: tokens(w.claude) }) : ''
     const energy = w.wh ? (w.wh >= 1000 ? `${(w.wh / 1000).toFixed(1)} kWh` : `${Math.round(w.wh)} Wh`) : ''
-    const gpu = !w.wh ? '' : w.cost != null ? t('The GPU used {energy}, cost {cost}.', { energy, cost: w.cost.toFixed(2) })
+    const gpu = !w.wh ? '' : w.cost != null ? t('The GPU used {energy}, costing {cost}.', { energy, cost: w.cost.toFixed(2) })
       : t('The GPU used {energy}.', { energy })  // no currency sign: the price is the user's, in theirs (#845, as #609)
     // only Claude Code's tokens are measured: an OpenCode-driven week says its own aren't, never
     // "No Claude tokens" (chat.week_spend's `opencode`, 2026-12-02)
     const oc = w.opencode ? t("{app}'s own tokens aren't measured.", { app: STORY_DRIVERS['opencode']!.app }) : ''
-    $('spend').textContent = [claude, gpu, oc].filter(Boolean).join(' ') || t('No orchestrator tokens or GPU energy recorded this week.')
+    $('spend').textContent = [claude, gpu, oc].filter(Boolean).join(' ') || t('No orchestrator agent tokens or GPU energy recorded this week.')
   }
   function drawSettings() {
     drawApp(); drawNotify()
@@ -2558,7 +2563,7 @@
   function drawApp() {
     const box = $('app'); box.replaceChildren()
     $('app-h').textContent = standalone() ? t('The app') : t('Install the app')
-    if (standalone()) return para(box, t("Installed ✓ — you're using the chat as an app."))
+    if (standalone()) return para(box, t("Installed: you're using the chat as an app."))
     if (!window.isSecureContext) return paraCode(box, HTTPS(), 'small')
     if (!https) return paraCode(box, t('The app installs from the https address, so the one app works on every device: {how}', { how: TUNNEL() }), 'small')
     if (installEvt) {
@@ -2593,7 +2598,7 @@
           const j = await (await post('/api/push', { test: true })).json()
           // why it failed, from the computer's side: it all read as the service's refusal (#539)
           const why = (j.reasons || []).length ? ` (${j.reasons[0]})` : ''
-          pushNote = j.ok ? t('Sent: it should arrive in a few seconds.')
+          pushNote = j.ok ? t('Sent. It arrives within a few seconds.')
             : j.hint === 'cert' ? t("The computer can't check the push service's certificate{why}: its Python has no CA certificates. On a Mac, run Install Certificates.command from your Python's folder in Applications; elsewhere install ca-certificates, or set SSL_CERT_FILE. Then restart the chat server.", { why })
             : j.hint === 'clock' ? t("The push service refused it{why}: check the computer's clock is right, then turn notifications off and on again.", { why })
             : j.hint === 'unreached' ? t("The computer couldn't reach the push service{why}: check its network, or a proxy in the way.", { why })

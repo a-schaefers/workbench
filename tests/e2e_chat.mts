@@ -161,7 +161,7 @@ async function run(engine: string, device?: string) {
 
   await check('opens with the key, keeps it, drops it from the address', async () => {
     await page.goto(base + '#token=' + token)
-    await until(async () => (await page.textContent('#presence-text')).includes('no session listening'))
+    await until(async () => (await page.textContent('#presence-text')).includes('No session is listening'))
     if (page.url().includes('token')) throw new Error('token still in the URL: ' + page.url())
     // #1339: no driver known yet, so the box and the story name both, never "your driver"
     await until(async () => (await page.getAttribute('#input', 'placeholder')) === 'Message Claude or OpenCode'
@@ -178,7 +178,7 @@ async function run(engine: string, device?: string) {
     page.on('request', seen)
     try {
       await page.reload()
-      await until(async () => (await page.textContent('#presence-text')).includes('no session listening'))
+      await until(async () => (await page.textContent('#presence-text')).includes('No session is listening'))
       await until(() => sent.length >= 2)
     } finally { page.off('request', seen) }
     const proof = JSON.parse(kept['wb-chat-proof']!)
@@ -191,7 +191,7 @@ async function run(engine: string, device?: string) {
     try {
       await p.goto(base)
       await until(async () => { const k = await stored(p); return !('wb-chat-token' in k) && (k['wb-chat-proof'] || '').length > 20 })
-      await until(async () => (await p.textContent('#presence-text')).includes('no session listening'))
+      await until(async () => (await p.textContent('#presence-text')).includes('No session is listening'))
       await c.clearCookies()                                   // the cookie gone, as a new key on the computer ends it
       await p.reload()
       await until(() => p.evaluate(() => !!document.querySelector('.keyless')))
@@ -199,13 +199,13 @@ async function run(engine: string, device?: string) {
       if (!said.includes("This page's session ended") || !said.includes('wb chat url')) throw new Error(said)
       await p.fill('.keyless input', base + '#token=' + token)  // the link again: a new session
       await p.locator('.keyless input').blur()
-      await until(async () => (await p.textContent('#presence-text')).includes('no session listening'))
+      await until(async () => (await p.textContent('#presence-text')).includes('No session is listening'))
       if ('wb-chat-token' in await stored(p)) throw new Error('the pasted token was stored')
     } finally { await c.close() }
   })
   await check('shows a listening session at once', async () => {
     listen(false)
-    await until(async () => (await page.textContent('#presence-text')).includes('listening in ~/project'))
+    await until(async () => (await page.textContent('#presence-text')).includes('is listening in ~/project'))
     await until(async () => (await page.getAttribute('#input', 'placeholder')) === 'Message Claude')  // the listener's (#1339)
   })
   // #1341: the chat says what it is for, in the empty state, and over a thread as a hint until
@@ -334,7 +334,7 @@ async function run(engine: string, device?: string) {
       await p.goto(base)
       const row = p.locator('.row.claude').last()
       await until(async () => (await row.locator('.bubble').textContent()).includes('make test passes'))
-      const button = row.locator('.meta button', { hasText: 'copy' })
+      const button = row.locator('.meta button', { hasText: 'Copy' })
       await button.click()
       await until(async () => (await p.evaluate(() => window.said)).length === 1)
       const said = await p.evaluate(() => window.said)
@@ -369,10 +369,10 @@ async function run(engine: string, device?: string) {
     const said = () => page.evaluate(() => ({ text: document.getElementById('presence-text')!.textContent, cls: document.getElementById('presence')!.className }))
     await stopServer()
     try {
-      await until(async () => { const s = await said(); return s.text === 'computer unreachable · messages wait' && !/listening|working/.test(s.cls) })
+      await until(async () => { const s = await said(); return s.text === "Can't reach the computer: messages wait until it's back" && !/listening|working/.test(s.cls) })
         .catch(async () => { throw new Error(JSON.stringify(await said())) })
     } finally { startServer() }
-    await until(async () => (await said()).text.includes('listening in ~/project'), 40000)
+    await until(async () => (await said()).text.includes('is listening in ~/project'), 40000)
     await until(async () => await page.locator('#net').isHidden())
   })
   await check('a reload shows the same thread, nothing doubled, still keyed', async () => {
@@ -514,7 +514,7 @@ async function run(engine: string, device?: string) {
   await check("a message's copy button keeps the focus through an update (#1409)", async () => {
     // #1409 (2026-11-25): each update made every row's line anew, and the focus on its button fell to the page
     await page.locator('.row.claude').last().locator('.meta button').focus()
-    const on = () => page.evaluate(() => { const a = document.activeElement; return !!(a && a.textContent === 'copy' && a.closest('.row.claude')) })
+    const on = () => page.evaluate(() => { const a = document.activeElement; return !!(a && a.textContent === 'Copy' && a.closest('.row.claude')) })
     if (!(await on())) throw new Error('not focused to begin with')
     listen(true)
     await until(async () => (await page.textContent('#presence-text')).includes('working in'))
@@ -547,7 +547,7 @@ async function run(engine: string, device?: string) {
   }
   await check('Settings holds what the gear\'s sheet did, as cards, and no way to answer Claude\'s prompts from here (#1350)', async () => {
     await goTo('stats')                                    // the gear's Savings went to Stats (#1284), Spend since #1618
-    if ((await page.textContent('#spend')) !== 'Nothing spent yet this week.') throw new Error('a spend shown with no task')
+    if ((await page.textContent('#spend')) !== 'No tasks have run this week.') throw new Error('a spend shown with no task')
     await goTo('settings')
     await until(async () => await page.locator('#settings').isVisible())
     if (!(await page.textContent('#settings')).includes('second lane')) throw new Error('no word on what this chat is')
@@ -739,7 +739,7 @@ async function run(engine: string, device?: string) {
     writeFileSync(env.WB_SAVINGS, JSON.stringify({ kwh_price: 0.3 }))
     await page.reload()                                    // on #stats still: the hash is the view
     await goTo('stats')
-    await until(async () => (await page.textContent('#spend')).includes('The GPU used 600 Wh, cost 0.18.'))
+    await until(async () => (await page.textContent('#spend')).includes('The GPU used 600 Wh, costing 0.18.'))
     if ((await page.textContent('#spend')).includes('$')) throw new Error('a currency sign: ' + await page.textContent('#spend'))
     // #1022: an API task's dollars carry a `$` (OpenCode's unit): History's This week says them, once
     // (#1339: they counted trials, 3 tasks against History's 2), while the energy's cost has none (#845)
@@ -761,7 +761,7 @@ async function run(engine: string, device?: string) {
     await goTo('stats')
     await until(async () => /API ≈\$0\.52 \(.+ ≈\$0\.42 · .+ \$0\.10\)$/.test(await week())).catch(async () => { throw new Error(await week()) })
     // the API task's Claude tokens join the card's (none recorded here), its dollars stay History's
-    if ((await page.textContent('#spend')) !== 'Claude Code used 56K tokens on the week\'s tasks. The GPU used 600 Wh, cost 0.18.') throw new Error(await page.textContent('#spend'))
+    if ((await page.textContent('#spend')) !== 'Claude Code used 56K tokens on the week\'s tasks. The GPU used 600 Wh, costing 0.18.') throw new Error(await page.textContent('#spend'))
     writeFileSync(env.WB_SAVINGS, '{}')  // no price again, for the next engine
     await goTo('chat')
     await until(async () => await page.locator('#spend').isHidden())
@@ -1502,7 +1502,7 @@ async function run(engine: string, device?: string) {
       const row = t.locator('.row.user.failed', { hasText: 'refused for good' })
       await until(async () => (await row.count()) === 1)
       if (!(await row.locator('.meta').textContent()).includes('Not sent: bad request')) throw new Error(await row.locator('.meta').textContent())
-      await row.locator('.meta button', { hasText: 'delete' }).click()
+      await row.locator('.meta button', { hasText: 'Delete' }).click()
       await until(async () => (await t.locator('.row.user.failed').count()) === 0)
       await sleep(1000)
       if (messages().filter(m => m.text === 'throttled once').length !== 1) throw new Error('throttled once landed twice')
@@ -1581,7 +1581,7 @@ async function run(engine: string, device?: string) {
     const row = page.locator('.row.user', { hasText: 'run the backlog overnight' })
     await until(async () => (await row.locator('.meta').textContent()).includes('Not passed to Claude (over 6 h old)'))
     if ((await row.locator('.meta').textContent()).includes('Delivered')) throw new Error('says Delivered')
-    await row.locator('.meta button', { hasText: 'send again' }).click()
+    await row.locator('.meta button', { hasText: 'Send again' }).click()
     await until(() => messages().filter(m => m.text === 'run the backlog overnight').length === 2)
     const again = messages().filter(m => m.text === 'run the backlog overnight').at(-1)
     if (Date.now() / 1000 - again.ts > 60) throw new Error('not sent as a new message')
@@ -1591,7 +1591,7 @@ async function run(engine: string, device?: string) {
   await check('once the copy it sent has landed, "send again" can be pressed again, and sends another (the #1408 review)', async () => {
     // the #1408 review (2026-11-25): a row's line kept while its words stay the same kept the
     // pressed button disabled too, until a reload
-    const again = page.locator('.row.user', { hasText: 'run the backlog overnight' }).first().locator('.meta button', { hasText: 'send again' })
+    const again = page.locator('.row.user', { hasText: 'run the backlog overnight' }).first().locator('.meta button', { hasText: 'Send again' })
     await until(async () => !(await again.isDisabled())).catch(() => { throw new Error('still disabled after the copy landed') })
     await again.click()
     await until(() => messages().filter(m => m.text === 'run the backlog overnight').length === 3)
@@ -1615,7 +1615,7 @@ async function run(engine: string, device?: string) {
     const row = page.locator('.row.user.pending', { hasText: 'Not sent' })
     await until(async () => (await row.count()) === 1)
     if (!(await page.locator('#about').isHidden())) throw new Error('the box still said it before the edit')
-    await row.locator('.meta button', { hasText: 'edit' }).click()
+    await row.locator('.meta button', { hasText: 'Edit' }).click()
     await until(async () => (await page.textContent('#about-text')) === 'Replying about fix-nav, step 1')
     await page.fill('#input', 'the logo is cut off')
     await page.click('#send')
@@ -1630,7 +1630,7 @@ async function run(engine: string, device?: string) {
     const row = page.locator('.row.user.pending', { hasText: 'Not sent' })
     await until(async () => (await row.count()) === 1)
     await page.fill('#input', 'and the footer too')
-    await row.locator('.meta button', { hasText: 'edit' }).click()
+    await row.locator('.meta button', { hasText: 'Edit' }).click()
     await until(async () => (await row.count()) === 0)
     const box = await page.inputValue('#input')
     if (box !== 'y'.repeat(8001) + '\n\nand the footer too') throw new Error('the box holds ' + JSON.stringify(box.slice(-40)))
@@ -1803,7 +1803,7 @@ async function run(engine: string, device?: string) {
     const row = page.locator('.row.agent').last()
     await until(async () => (await row.locator('.bubble').textContent()) === 'review the parser change')
     await until(async () => (await row.locator('.meta .agent-name').textContent()) === `e2e-${engine}`)
-    if ((await row.locator('.meta').textContent()).includes('send again')) throw new Error('offered to the user to send')
+    if ((await row.locator('.meta').textContent()).includes('Send again')) throw new Error('offered to the user to send')
     wb('chat', 'reply', '--to', sent.message.id, '--text', 'Reviewed: two nits.')
     const [, got] = await api(`/api/wait?after=${sent.message.id}&timeout=5`)
     if (got.replies.map((r: any) => r.text).join() !== 'Reviewed: two nits.') throw new Error(JSON.stringify(got))
@@ -1957,7 +1957,7 @@ async function run(engine: string, device?: string) {
     // the plugin's claim as chat.hold writes it: the server's pid (this process stands in), `tool` (#1319)
     writeFileSync(join(home, 'state/chat/listener.json'), JSON.stringify({ session: 'ses_e2e', tool: 'opencode', driver: 'opencode',
       cwd: '/home/u/project', pid: process.pid, busy: false }))
-    await until(async () => (await page.textContent('#presence-text')).startsWith('OpenCode · listening in ~/project'))
+    await until(async () => (await page.textContent('#presence-text')).startsWith('OpenCode is listening in ~/project'))
     const n = messages().length
     await page.fill('#input', 'over to OpenCode')
     await page.click('#send')
@@ -1970,7 +1970,7 @@ async function run(engine: string, device?: string) {
     if (JSON.stringify(messages().at(-1).driver) !== '{"tool":"opencode"}') throw new Error(JSON.stringify(messages().at(-1)))
     await until(async () => (await page.locator('.row.claude .meta').last().textContent()).startsWith('OpenCode · '))
     writeFileSync(join(home, 'state/chat/listener.json'), '{}')
-    await until(async () => (await page.textContent('#presence-text')).includes('no session listening'))
+    await until(async () => (await page.textContent('#presence-text')).includes('No session is listening'))
     await page.fill('#input', 'still there?')
     await page.click('#send')
     await until(async () => (await page.locator('.row.user .meta').last().textContent()).includes('Waiting for an OpenCode session'))
@@ -2015,7 +2015,7 @@ async function run(engine: string, device?: string) {
       writeFileSync(sw, JSON.stringify({ on: true, v: 2 }))
       writeFileSync(join(home, 'state/chat/listener.json'), '{}')
       // on again: none's line, how to start a driver (it shows `next` alone)
-      await until(async () => { const t = await line.textContent(); return !t.includes('is off') && t.includes('it answers here') })
+      await until(async () => { const t = await line.textContent(); return !t.includes('is off') && t.includes('in a terminal and run /workbench') })
     } finally {
       writeFileSync(sw, was)  // as the checks before left it
       writeFileSync(join(home, 'state/chat/listener.json'), '{}')
@@ -2160,7 +2160,7 @@ async function run(engine: string, device?: string) {
       await until(() => mine('answer for one')?.thread === 'claude:e2e-one')
       await until(async () => await page.locator('#th-pick').isHidden())
       // withdrawn: its end state, and no conversation gets it
-      await page.locator('.row.user', { hasText: 'answer for two' }).locator('.meta button', { hasText: 'withdraw' }).click()
+      await page.locator('.row.user', { hasText: 'answer for two' }).locator('.meta button', { hasText: 'Withdraw' }).click()
       await until(async () => (await meta('answer for two')).startsWith('Withdrawn'))
       // read by its own conversation, as its host claims and acks it
       const one = mine('answer for one')!.id

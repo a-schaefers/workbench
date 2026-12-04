@@ -14,19 +14,19 @@ const STORY_DRIVERS = {
         "answered": "in the terminal; with the user's Settings row Answer prompts here on, a permission is a card in the chat too, the first answer wins (never Always)",
         "raised": "here (or a permission on its card in the chat, when the user turned that on in Settings)",
         "orchestrator": "Claude Code",
-        "orchestrator_intro": "Claude Code, your orchestrator in the terminal,"
+        "orchestrator_intro": "Claude Code, the orchestrator agent in your terminal,"
     },
     "opencode": {
         "who": "OpenCode",
         "app": "OpenCode",
-        "listen": "and type in a session on the Workbench agent (/workbench)",
+        "listen": "and run /workbench",
         "grant": "opencode --auto",
         "reply": "the workbench_chat_reply tool",
         "prompts": "a permission, a question, an MCP server's form",
         "answered": "in the terminal; with the user's Settings row Answer prompts here on, a permission or a question is a card in the chat too, the first answer wins (never Always)",
         "raised": "here (or on its card in the chat, when the user turned that on in Settings)",
         "orchestrator": "OpenCode",
-        "orchestrator_intro": "OpenCode, your orchestrator in the terminal,"
+        "orchestrator_intro": "OpenCode, the orchestrator agent in your terminal,"
     },
     "any": {
         "who": "Claude or OpenCode",
@@ -37,23 +37,23 @@ const STORY_DRIVERS = {
         "prompts": "a permission, a question, a plan, an MCP server's form",
         "answered": "in the terminal",
         "raised": "here",
-        "orchestrator": "your orchestrator",
-        "orchestrator_intro": "your orchestrator (Claude Code or OpenCode, in your terminal)"
+        "orchestrator": "the orchestrator agent",
+        "orchestrator_intro": "the orchestrator agent in your terminal (Claude Code or OpenCode)"
     }
 };
 const STORY_TEXTS = {
-    "purpose": "Message {who} from anywhere: most work can run from here. A prompt {who} raises waits in its terminal (`ssh` + `tmux`); run {who} with permissions granted to skip those. Your settings live here too.",
+    "purpose": "Message {who} from anywhere: most work can run from here. A prompt it raises waits in its terminal, unless you run it with permissions granted.",
     "rule.terminal": "The terminal is where {who} lives, on this machine or over `ssh` + `tmux`: a prompt {who} raises (a permission, a question, a plan) is answered there, never here, and the line at the top of the chat says while one waits.",
     "rule.settings": "The web app's Settings are the source of truth: {who} changes one only when you ask for that change.",
     "receipt.blocked": "Waiting behind the prompt in the terminal",
     "lane": "This chat is a second lane to {who}, not a copy of the terminal: {who} answers here with what matters, and most work can run from here, more so with {who} run with permissions granted.",
-    "tour.welcome": "Workbench is a harness: {orchestrator_intro} hands work to agents running on your graphics card or on API models, then checks what they made. This page is its dashboard.",
-    "tour.terminal": "Open {orchestrator} in your project and type `/workbench`, then work as you always do: it hands the work out, reviews what comes back and tells you what landed. The status up here says whether it's listening.",
-    "tour.chat": "Away from the terminal? Message {orchestrator} here. Its replies and finished work show up here too, on your phone as well.",
-    "tour.stats": "What's running right now, and what was spent: API dollars, graphics card energy and {orchestrator}'s tokens.",
-    "tour.studio": "Pictures, sound, video and 3D. Here you'll find notes on how you like your work done (kept up to date by {orchestrator} as it learns you) and the tools it can use.",
-    "tour.settings": "Choose which models do the work for each role (on your graphics card or by API), when {orchestrator} asks you first, the daily spending cap, and the rest. What you set here is what {orchestrator} follows. Each row says what it does.",
-    "tour.done": "That's it. Everything else explains itself as you go. Show this tour again any time from Settings, under This device."
+    "tour.welcome": "In Workbench, {orchestrator_intro} hands work to subagents that run on your graphics card or on API models, then reviews what they make. This page follows that work.",
+    "tour.terminal": "Open {app} in your project, type `/workbench` and ask for work as you usually do. The line up here shows whether it is listening.",
+    "tour.chat": "Message {orchestrator} here while you're away from the terminal. Its replies and finished work arrive here, and on your phone.",
+    "tour.stats": "The tasks running now, and what this week's work has spent.",
+    "tour.studio": "Pictures, sound, video and 3D, and the tools {orchestrator} makes them with. Its notes on how you like your work done are here too, kept up to date as it learns.",
+    "tour.settings": "Choose the models for each kind of work, on your graphics card or by API, when {orchestrator} asks you first, and the daily spending cap. {Orchestrator} follows what you set here.",
+    "tour.done": "You can show this tour again from Settings, under This device."
 };
 const STORY_PROSE = ["listen", "prompts", "orchestrator", "orchestrator_intro"];
 function storyFill(t, fields, partial = false) {

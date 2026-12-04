@@ -131,13 +131,13 @@ class Asks(FakeDrivers):
         self.assertEqual((card["headless"], card["driver"], card["thread"], card["settled"]["how"]),
                          (True, "claude", t["thread"], "unanswered"))
         opened, closed = self.rows(t)                                            # the thread says which
-        self.assertRegex(opened, r"^Asks you on its card here: Bash rm -rf build\. Unanswered by \d\d:\d\d, it is refused\.$")
-        self.assertRegex(closed, r"^Asked at \d\d:\d\d: Bash rm -rf build\. Nobody answered, refused\.$")
+        self.assertRegex(opened, r"^Claude asks to use Bash \(rm -rf build\)\. Answer on its card here by \d\d:\d\d, or it is declined\.$")
+        self.assertRegex(closed, r"^Nobody answered Claude's request to use Bash \(rm -rf build\) by \d\d:\d\d, so it was declined\.$")
         replies = [r for r in chat.thread_rows(t["thread"]) if r.get("from") == "claude" and not r.get("ask")]
         self.assertEqual([r["text"] for r in replies], ["asked: deny"])         # the turn's own answer, still owed
         code, body = chat.ask_answer({"id": card["id"], "reply": "once"})       # a late answer
         self.assertEqual((code, body["code"], body["how"]), (409, "too_late", "unanswered"))
-        self.assertTrue(body["error"].startswith("Too late: nobody answered by "))
+        self.assertTrue(body["error"].startswith("Too late: nobody answered this by "))
         self.assertEqual(chat.asks_view()[0]["how"], "unanswered")
 
     def test_under_fail_the_same_ask_ends_the_turn_at_once_with_the_reason(self):
@@ -147,11 +147,10 @@ class Asks(FakeDrivers):
         self.assertLess(time.time() - began, 30)                                # the fake would hang 60 s
         self.assertEqual((got["behavior"], got["interrupt"]), ("deny", True))
         self.assertEqual((row["outcome"], row["unattended"]), ("error", "fail"))
-        self.assertRegex(row["why"], r"^it asked at \d\d:\d\d for Bash rm -rf build and nobody answered within "
-                                     r"[0-9.]+ min \(unattended: fail\)$")
-        self.assertTrue(self.rows(t)[-1].endswith("Nobody answered, refused, and its turn ends (unattended: fail)."))
+        self.assertRegex(row["why"], r"^nobody answered Claude's request to use Bash \(rm -rf build\) by \d\d:\d\d$")
+        self.assertTrue(self.rows(t)[-1].endswith(", so it was declined and the turn ended."))
         said = [r["text"] for r in chat.thread_rows(t["thread"]) if r.get("from") == "claude" and not r.get("ask")]
-        self.assertEqual(said, [f"(wb) This headless conversation's turn ended: {row['why']}."])
+        self.assertEqual(said, [f"Workbench ended the turn: {row['why']}."])
 
     def test_the_users_answer_on_the_page_allows_once_and_answers_a_question(self):
         t = self.thread()
@@ -289,8 +288,8 @@ class Asks(FakeDrivers):
         self.assertEqual((c["headless"], c["driver"], c["thread"], c["settled"]["how"], c["pid"]),
                          (True, "claude", t["thread"], "unanswered", os.getpid()))
         opened, closed = self.rows(t)                                            # the thread says which, as -p's
-        self.assertRegex(opened, r"^Asks you on its card here: Bash rm -rf build\. Unanswered by \d\d:\d\d, it is refused\.$")
-        self.assertRegex(closed, r"^Asked at \d\d:\d\d: Bash rm -rf build\. Nobody answered, refused\.$")
+        self.assertRegex(opened, r"^Claude asks to use Bash \(rm -rf build\)\. Answer on its card here by \d\d:\d\d, or it is declined\.$")
+        self.assertRegex(closed, r"^Nobody answered Claude's request to use Bash \(rm -rf build\) by \d\d:\d\d, so it was declined\.$")
         self.assertEqual(permit.asked_since(headless.thread_dir(t["thread"]), began)[-1]["how"], "unanswered")
         code, body = chat.ask_answer({"id": card, "reply": "once"})             # a late answer
         self.assertEqual((code, body["code"]), (409, "too_late"))
@@ -301,8 +300,8 @@ class Asks(FakeDrivers):
             card = self.live(t, "--tool=Bash", "--text=make deploy", "--pid", str(os.getpid()))
         got = self.wait_live(t, card)
         self.assertEqual((got["behavior"], got["interrupt"]), ("deny", True))  # the turn ends
-        self.assertTrue(self.rows(t)[-1].endswith("Nobody answered, refused, and its turn ends (unattended: fail)."))
-        self.assertIn("unattended: fail", store.read_json(headless.thread_dir(t["thread"]) / permit.FAILED, {})["why"])
+        self.assertTrue(self.rows(t)[-1].endswith(", so it was declined and the turn ended."))
+        self.assertIn("nobody answered", store.read_json(headless.thread_dir(t["thread"]) / permit.FAILED, {})["why"])
         self.assertIn("carries on", run_wb("chat", "token", "set", "hermes", "--unattended", "refuse"))
         card = self.live(t, "--tool=Bash", "--text=make", "--pid", str(os.getpid()))
         self.assertEqual(chat.ask_answer({"id": card, "reply": "once"})[0], 200)
@@ -392,7 +391,7 @@ class Asks(FakeDrivers):
                              driver="claude", headless=True, closes=store.now() - 1)
         code, body = chat.ask_answer({"id": late["id"], "reply": "once"})
         self.assertEqual((code, body["code"], body["how"]), (409, "too_late", "unanswered"))
-        self.assertTrue(body["error"].startswith("Too late: nobody answered by "))
+        self.assertTrue(body["error"].startswith("Too late: nobody answered this by "))
         self.assertIsNone(chat.ask_signed(late["id"]))                          # nothing written
         ok = chat.ask_open("permission", "Bash", "ls", t["session"], os.getpid(), thread=t["thread"],
                            driver="claude", headless=True, closes=store.now() + 60)
@@ -430,6 +429,25 @@ class Unattended(unittest.TestCase):
                                                                             "stages": [{"id": "a", "final": True}]})))
         self.assertEqual((permit.stricter("refuse", "fail"), permit.stricter("refuse"), permit.stricter()),
                          ("fail", "refuse", "refuse"))
+
+
+class AskRows(unittest.TestCase):
+    """What the thread says of an ask, in plain sentences."""
+
+    def test_a_questions_rows_quote_it_once_with_its_own_punctuation(self):
+        # the owner's unslop request (2026-12-04): the thread read "Asked at 09:20: a question:
+        # Which colour?. Nobody answered, refused."
+        a = permit.Ask(Path("/nonexistent"), "refuse", 600, "", "AskUserQuestion", "", "question",
+                       [{"question": "Which colour?"}], driver="opencode")
+        self.assertEqual(permit.OPEN_ROW.format(asks=a.asks, by="09:30", fail=""),
+                         "OpenCode asks: “Which colour?” Answer on its card here by 09:30, or it is declined.")
+        self.assertEqual(permit.CLOSED_ROW.format(what=a.line, by="09:30", fail=permit.FAIL_TAIL),
+                         "Nobody answered OpenCode's question “Which colour?” by 09:30, so it was declined and the "
+                         "turn ended.")
+        a = permit.Ask(Path("/nonexistent"), "refuse", 600, "", "AskUserQuestion", "", "question",
+                       [{"question": "Pick a colour"}, {"question": "Pick a size"}], driver="claude")
+        self.assertEqual(a.asks, "Claude asks: “Pick a colour” “Pick a size”.")
+        self.assertEqual(a.line, "Claude's questions “Pick a colour” “Pick a size”")
 
 
 class ServiceAsks(FakeDrivers):
@@ -497,11 +515,11 @@ class ServiceAsks(FakeDrivers):
         self.assertEqual(r["data"]["decision"], "reject")                            # never an approval
         self.assertIn("Nobody answered this on the web app", r["data"]["message"])
         self.assertRegex([x["text"] for x in chat.thread_rows(t["thread"]) if x.get("ask")][-1],
-                         r"^Asked at \d\d:\d\d: shell git push\. Nobody answered, refused\.$")
+                         r"^Nobody answered OpenCode's request to use shell \(git push\) by \d\d:\d\d, so it was declined\.$")
         (self.svc / "replies.jsonl").unlink()
         row, t = self.turn(unattended="fail", name="strict")
         self.assertEqual((row["outcome"], row["unattended"]), ("error", "fail"))
-        self.assertIn("(unattended: fail)", row["why"])
+        self.assertTrue(row["why"].startswith("nobody answered OpenCode's request to use shell"), row["why"])
 
     def test_an_ask_a_service_restart_dropped_is_gone(self):
         def restart(c):  # E6: pending asks live in the server's memory

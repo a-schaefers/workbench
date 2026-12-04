@@ -11,7 +11,7 @@
 // permission prompt is a card too (`driver: 'claude'`, #1712): the mod's PermissionRequest hook waits
 // for the answer while the terminal's dialog stays live (probe E1), and its Reject rejects only it.
 // A headless turn's ask (`headless`, #1710) has no terminal behind it: it waits here until `closes`,
-// then is refused (`unanswered`), and an answer after that is refused as too late.
+// then is declined (`unanswered`), and an answer after that is refused as too late.
 // A permission too long to show in full (`cut`, #1813) offers no Allow once: the card says so, and
 // Reject or the terminal answers it (cut unmarked at 2000, Allow once approved a tail never shown).
 // A thread's view (#t/<id>) shows its own cards; All shows every one. Without `asks` nothing here is made.
@@ -37,8 +37,8 @@
         terminal: () => t('Answered at the terminal.'),
         cancelled: c => t('Cancelled by {who} (dismissed, or its turn ended).', { who: who(c) }),
         refused: c => t("{who} didn't take the answer from here: answer it in the terminal.", { who: who(c) }),
-        gone: c => t('Gone: {who} stopped or restarted, so it no longer waits.', { who: who(c) }),
-        unanswered: c => t('Nobody answered by {at}: refused.', { at: at(c.closes) }),
+        gone: c => t('{who} stopped or restarted, so this no longer waits.', { who: who(c) }),
+        unanswered: c => t('Nobody answered by {at}, so it was declined.', { at: at(c.closes) }),
     };
     const at = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : t('its deadline');
     let cards = [];
@@ -91,8 +91,8 @@
         if (c.ask !== 'question' && c.text)
             node.append(el('pre', 'ask-what', c.text));
         node.append(el('p', 'ask-where', `${c.title}${c.where ? ` · ${c.where}` : ''} · ` + (c.headless
-            ? t('nobody is at a terminal: unanswered by {at}, it is refused.', { at: at(c.closes) })
-            : t('its terminal shows this too: the first answer wins.'))));
+            ? t('No terminal is open for this: answer by {at}, or it is declined.', { at: at(c.closes) })
+            : t('Its terminal shows this too: the first answer wins.'))));
         // a token that speaks as the user answered it (#1724): said, so the user sees who gave the yes
         const by = c.answer?.via ? ' ' + t('Answered by {via} (as you).', { via: c.answer.via }) : '';
         if (c.state === 'settled') {
@@ -111,8 +111,8 @@
             // what the card shows is all a yes from here may cover: a cut one is never allowed from here
             if (c.cut)
                 node.append(el('p', 'ask-cut', c.headless
-                    ? t("Too long to show here in full, so it can't be allowed from here: Reject it, or nobody answering refuses it.")
-                    : t("Too long to show here in full, so it can't be allowed from here: answer it in the terminal, or Reject it.")));
+                    ? t("Too long to show in full, so it can't be allowed from here: reject it, or it is declined at {at}.", { at: at(c.closes) })
+                    : t("Too long to show in full, so it can't be allowed from here: answer it in the terminal, or reject it.")));
             else
                 row.append(allow);
             row.append(reject);
