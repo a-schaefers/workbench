@@ -8624,17 +8624,20 @@ client; the server needs no browser.
 - **The Connect page** (#1724; `chat_static/src/connect.ts`, `connect.css`, the `#connect` view
   between Studio and Settings): which way in fits which job (the HTTP API, the MCP server, the
   skill, the wb CLI, the Claude Code mod, the OpenCode plugin), what each can do at each
-  authority, copy-paste setup for this machine, a "Give this to your agent" Markdown handoff per
-  way (the token in it only when ticked, and only one just made on the page), a live check
-  (reachable / no token / refused, by `GET /api/v1/health` with the token checked and no cookie;
-  listening for each host), info bubbles on its terms, links to docs/chat-api.md, the OpenAPI
-  file, the skill's README and this section, and the tokens: make one (a name, an agent's or
-  speaking as you), shown once with Copy, listed with made, last used and what it sent lately
+  authority, copy-paste setup for this machine, a "Copy for an AI tool" Markdown handoff per
+  way (the token in it only when ticked, and the tick only for one just made on the page), a live check
+  in Check a token alone (works / refused / not reachable, by `GET /api/v1/health` with the token checked and no cookie,
+  run at once for a token just made), whether each host is listening (its start line from the story's
+  driver words) and `wb` on PATH in their own cards, a `?` beside the term it explains (Tokens, a token that speaks
+  as you, MCP, A2A, the skill; never a row of them: the unslop pass, 2026-12-04), links to docs/chat-api.md, the OpenAPI
+  file, the skill's README and this section, and the tokens in the README's words (program tokens, and
+  user tokens: "speaks as you"): make one (a name, Program or Speaks as you), shown once with Copy, listed with made, last used and what it sent lately
   (`chat.tokens_view`: its rows in the thread's recent part, a delegate's by `via`), revoked in one
   click. Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
   with `agent_may` and `owner_only` per route (`chat.route_table`, its line from `ROUTE_SAYS`,
-  which a test holds to `ROUTES`), and the MCP server's own `TOOLS`, `TIER` and `TOOL_ROUTES`
-  (`chat.mcp_tools`, the script loaded by its path); its blocks are `chat.connect_blocks`
+  which a test holds to `ROUTES`, with no issue numbers), and the MCP server's own `TOOLS`, `TIER` and `TOOL_ROUTES`
+  (`chat.mcp_tools`, the script loaded by its path; each tool's line the page's own, `chat.TOOL_SAYS`,
+  as a tool's description is written for a model, else that description's first sentence); its blocks are `chat.connect_blocks`
   (curl, Python, the environment, `claude mcp add`, OpenCode's `opencode.json` `mcp`, an
   `mcpServers` map, the skill's link and client line, wb, the mod's and the plugin's installs),
   each reading the token from `WORKBENCH_TOKEN_FILE` (`chat.TOKEN_FILE_HINT`), never holding it;
@@ -9362,7 +9365,7 @@ runner is still running"), and its captured parts are kept as sent (a task named
 driver's prose fields (`story.PROSE`); the server's filled ones are `story.SERVED`. Never translated:
 a message or reply, a task's spec, report or summary, a file or model name, a command, what an agent
 or the driver wrote (an ask card's command and questions), and what goes to the driver or another
-agent (Studio's and Settings' Ask texts, `ASK`; Connect's Give this to your agent). The
+agent (Studio's and Settings' Ask texts, `ASK`; Connect's Copy for an AI tool). The
 manifest's name stays Workbench. `index.html`'s words are translated in place by `app.ts`'s
 `i18nDom` (another language only): an element whose content is text and `<code>` alone is one string,
 its code in backticks; else each text node; `aria-label`, `title`, `placeholder`, `alt`; never
@@ -16675,7 +16678,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   `chat.in_view`, `chat.agent_snapshot`, `chat.agent_may_read`, the doc's *An agent's view*. **A route an A2A
   method maps to, or what `/api/wait`, `/api/send` and `/api/withdraw` answer** → `chat.A2A_ROUTE`, `chat.a2a_task`,
   `Handler._a2a_send` (#1724), the doc's *A2A*; the card's fields → `chat.a2a_card`, the Connect page's A2A way.
-  **The MCP server's tools** (`TOOLS`, `TIER`, `USER_SCHEMA`, `TOOL_ROUTES`) → the Connect page (`chat.mcp_tools`), the
+  **The MCP server's tools** (`TOOLS`, `TIER`, `USER_SCHEMA`, `TOOL_ROUTES`) → the Connect page (`chat.mcp_tools`; a new tool's line in `chat.TOOL_SAYS`), the
   doc's *An MCP server*, the skill's *Over MCP instead*.
 - **settings-changes.jsonl's rows** (`settings.record`: `key`, `label`, `from`, `to`, `said`, `help`, `by`) → the mod's
   reader of it (#1283, which delivers `by: "web"` alone), *Files and formats*. **A Settings row's `wb route` call**

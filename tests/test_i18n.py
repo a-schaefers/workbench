@@ -82,7 +82,7 @@ class Catalogs(Base):
         # levels are studio.py's, which the card shows and the server-module scan never read
         from workbench import studio
         listed = web.strings()
-        for said, where in (("Give this to your agent", "src/connect.ts"), ("Allow once", "src/asks.ts"),
+        for said, where in (("Copy for an AI tool", "src/connect.ts"), ("Allow once", "src/asks.ts"),
                             ("Started in {repo}: {driver} runs it headless.", "src/app.ts"),
                             ("Switch to {level}", "src/settings.ts"), ("Open Asking first", "src/studio.ts"),
                             (studio.LEVEL_SAYS["normal"], "studio.py"), (studio.TOPICS["github"][0], "studio.py"),
