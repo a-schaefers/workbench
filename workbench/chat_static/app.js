@@ -1123,6 +1123,7 @@
             thView = '';
             if (location.hash.startsWith('#t/'))
                 history.replaceState(null, '', '#chat');
+            trayTo();
         }
         if (!on && !thNav)
             return; // one conversation, or none: nothing of this is made
@@ -2190,8 +2191,8 @@
     }, { passive: true });
     // ---- attachments (#623): picked, uploaded once by the id each got when picked, sent by id ----
     // The owner (2026-11-20, from the phone): simple, and never a file uploaded twice by a refresh.
-    // The draft's files (wb-chat-files: [{id, name, size, type, mod, state: up|retry|done|refused,
-    // why?}]) outlive a reload, their bytes in IndexedDB until the message carrying them lands; before
+    // The draft's files (wb-chat-files, a conversation's wb-chat-files:<thread>: [{id, name, size, type,
+    // mod, state: up|retry|done|refused, why?}]) outlive a reload, their bytes in IndexedDB until the message carrying them lands; before
     // it sends a byte the page asks whether the computer has the id, and the computer stores an id
     // once whatever is sent again (chat.save_upload)
     const FILES = 'wb-chat-files';
@@ -2220,8 +2221,42 @@
             del: (k) => run('readwrite', s => s.delete(k)).catch(() => { }),
         };
     })();
-    let draft = (load(FILES, []) || []).filter((d) => d && d.id);
-    const keepDraft = () => save(FILES, draft);
+    // Saved under the conversation the tab shows (#1793, 2026-12-04): one list for every tab, synced
+    // on each change, sent a file picked in Alpha's tab with the message typed in Beta's. Tabs on one
+    // conversation share its list; a tab that moves to another takes its tray along (trayTo), as the
+    // box keeps its words. Read at the address's first view (setView), never before
+    const filesKey = () => thView ? FILES + ':' + thView : FILES;
+    const loadFiles = (k) => (load(k, []) || []).filter((d) => d && d.id);
+    let draftKey = '', draft = [];
+    const keepDraft = () => { if (!draftKey)
+        return; if (draft.length)
+        save(draftKey, draft);
+    else
+        try {
+            localStorage.removeItem(draftKey);
+        }
+        catch { } };
+    function trayTo() {
+        const k = filesKey(), was = draftKey, mine = draft;
+        if (k === was)
+            return;
+        draftKey = k;
+        draft = loadFiles(k);
+        if (was && mine.length) { // moved here: the tray comes along, after what this conversation's list held
+            try {
+                localStorage.removeItem(was);
+            }
+            catch { }
+            for (const d of mine)
+                if (!draft.some(x => x.id === d.id))
+                    draft.push(d);
+            keepDraft();
+        }
+        drawTray();
+        armSend();
+        if (draft.length)
+            pump();
+    }
     const sendable = () => draft.filter(d => d.state !== 'refused');
     function armSend() { sendBtn.disabled = !(input.value.trim() || sendable().length); }
     class Refused extends Error {
@@ -2591,8 +2626,8 @@
                 addFiles([...e.dataTransfer.files]);
         }
     });
-    addEventListener('storage', e => { if (e.key === FILES) {
-        draft = (load(FILES, []) || []).filter((d) => d && d.id);
+    addEventListener('storage', e => { if (draftKey && e.key === draftKey) {
+        draft = loadFiles(draftKey);
         drawTray();
         armSend();
     } });
@@ -3448,6 +3483,7 @@
             thView = '';
         if (!VIEWS.includes(name))
             name = 'chat';
+        trayTo(); // the draft's files are this conversation's (#1793)
         if (thView !== had && curView === 'chat' && name === 'chat') {
             follow = true;
             render();

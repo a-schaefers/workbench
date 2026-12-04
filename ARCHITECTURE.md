@@ -9051,7 +9051,9 @@ line's Copy by a hit area past their edge (`::after`, as `.meta`'s buttons pad t
 `pointerdown`/`keydown`, only while `!document.hidden` and `document.hasFocus()`, on the Chat view
 (and on switching to it; never a press on `#tabbar`, #1374), at most every
 `ACTIVE_MS` 30 s, never retried on a timer (#959 review). Attachments: chips (`drawTray`) in
-`wb-chat-files`, bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
+`wb-chat-files` (All's) or `wb-chat-files:<thread>` (the conversation the tab shows, `filesKey`:
+one list for every tab sent a file picked in Alpha's tab with Beta's message, #1793; tabs on one
+conversation share it, and a tab that moves to another takes its tray along, `trayTo`), bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
 at a time (XHR; `STALL_MS` 30 s without progress retries the same id), after a `GET` asking whether the
 computer has it, given up after `POST_MS` (one that never answered held `pump` and `flush`, #1390); edit restores the files, the
 `about` (`setAbout`, #843) and the words before the box's (#958); thumbnails load near view

@@ -2072,6 +2072,45 @@ async function run(engine: string, device?: string) {
     wb('chat', 'reply', '--text', 'Addressed done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Addressed done.')
   })
+  await check("a file picked in one conversation's tab stays that conversation's: another tab's Send never takes it (#1793)", async () => {
+    // #1793 (2026-12-04): every tab shared one list of the draft's files, synced on each change, so
+    // Beta's tab sent the file just picked in Alpha's, and Alpha's draft lost it
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const beta = await ctx.newPage()
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await beta.goto(base + '#t/claude:e2e-beta')
+      for (const p of [page, beta]) await until(async () => (await p.locator('#th-list .th').count()) === 3 && await p.locator('#composer').isVisible())
+      await beta.fill('#input', 'status, Beta?')
+      await page.setInputFiles('#pick', { name: 'alpha-only.txt', mimeType: 'text/plain', buffer: Buffer.from('alpha') })
+      await until(async () => (await page.locator('#tray .att').count()) === 1)
+      await sleep(300)  // one list's storage event would have reached Beta's tab by now
+      if (await beta.locator('#tray .att').count()) throw new Error("Alpha's file in Beta's tray")
+      await beta.click('#send')
+      await until(() => mine('status, Beta?')?.thread === 'claude:e2e-beta')
+      if (mine('status, Beta?')!.files) throw new Error('Beta sent ' + JSON.stringify(mine('status, Beta?')!.files))
+      if ((await page.locator('#tray .att').count()) !== 1) throw new Error("Alpha's draft lost its file")
+      // Alpha's own Send takes it, to Alpha
+      await page.fill('#input', 'for Alpha')
+      await page.click('#send')
+      await until(() => mine('for Alpha')?.files?.[0]?.name === 'alpha-only.txt' && mine('for Alpha')!.thread === 'claude:e2e-alpha')
+        .catch(() => { throw new Error(JSON.stringify(mine('for Alpha'))) })
+    } finally {
+      await beta.close()
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Trays done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Trays done.')
+  })
   await check('New chat, turned on in Settings: a project Workbench knows and a driver, Start, and the headless conversation opens with its first reply (#1713)', async () => {
     // the server again with a fake `claude` first on its PATH (it prints claude -p's JSON result),
     // so a headless turn never runs a real one; the project, a task's of the last 30 days

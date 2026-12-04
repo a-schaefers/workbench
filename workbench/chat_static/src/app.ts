@@ -875,7 +875,7 @@
     // the list gone (one conversation left, the server's word): the address's conversation goes
     // with it, or a second one live again later filtered the page to it, the box hidden mid-draft
     // (the review, #1703, 2026-12-03). Only on the server's state, never the cached rows' first draw
-    if (!on && thView && live) { thView = ''; if (location.hash.startsWith('#t/')) history.replaceState(null, '', '#chat') }
+    if (!on && thView && live) { thView = ''; if (location.hash.startsWith('#t/')) history.replaceState(null, '', '#chat'); trayTo() }
     if (!on && !thNav) return  // one conversation, or none: nothing of this is made
     if (!thNav) threadsDom()
     const open = openThread(), all = state.threads || []
@@ -1671,8 +1671,8 @@
 
   // ---- attachments (#623): picked, uploaded once by the id each got when picked, sent by id ----
   // The owner (2026-11-20, from the phone): simple, and never a file uploaded twice by a refresh.
-  // The draft's files (wb-chat-files: [{id, name, size, type, mod, state: up|retry|done|refused,
-  // why?}]) outlive a reload, their bytes in IndexedDB until the message carrying them lands; before
+  // The draft's files (wb-chat-files, a conversation's wb-chat-files:<thread>: [{id, name, size, type,
+  // mod, state: up|retry|done|refused, why?}]) outlive a reload, their bytes in IndexedDB until the message carrying them lands; before
   // it sends a byte the page asks whether the computer has the id, and the computer stores an id
   // once whatever is sent again (chat.save_upload)
   const FILES = 'wb-chat-files'
@@ -1700,8 +1700,25 @@
       del: (k: string) => run('readwrite', s => s.delete(k)).catch(() => {}),
     }
   })()
-  let draft: DraftFile[] = (load(FILES, []) || []).filter((d: DraftFile) => d && d.id)
-  const keepDraft = () => save(FILES, draft)
+  // Saved under the conversation the tab shows (#1793, 2026-12-04): one list for every tab, synced
+  // on each change, sent a file picked in Alpha's tab with the message typed in Beta's. Tabs on one
+  // conversation share its list; a tab that moves to another takes its tray along (trayTo), as the
+  // box keeps its words. Read at the address's first view (setView), never before
+  const filesKey = () => thView ? FILES + ':' + thView : FILES
+  const loadFiles = (k: string): DraftFile[] => (load(k, []) || []).filter((d: DraftFile) => d && d.id)
+  let draftKey = '', draft: DraftFile[] = []
+  const keepDraft = () => { if (!draftKey) return; if (draft.length) save(draftKey, draft); else try { localStorage.removeItem(draftKey) } catch {} }
+  function trayTo() {
+    const k = filesKey(), was = draftKey, mine = draft
+    if (k === was) return
+    draftKey = k; draft = loadFiles(k)
+    if (was && mine.length) {  // moved here: the tray comes along, after what this conversation's list held
+      try { localStorage.removeItem(was) } catch {}
+      for (const d of mine) if (!draft.some(x => x.id === d.id)) draft.push(d)
+      keepDraft()
+    }
+    drawTray(); armSend(); if (draft.length) pump()
+  }
   const sendable = () => draft.filter(d => d.state !== 'refused')
   function armSend() { sendBtn.disabled = !(input.value.trim() || sendable().length) }
 
@@ -1954,7 +1971,7 @@
     document.body.classList.remove('dropping')
     if (dragsFiles(e)) { e.preventDefault(); if (keyed() && !$('composer').hidden) addFiles([...e.dataTransfer!.files]) }
   })
-  addEventListener('storage', e => { if (e.key === FILES) { draft = (load(FILES, []) || []).filter((d: DraftFile) => d && d.id); drawTray(); armSend() } })
+  addEventListener('storage', e => { if (draftKey && e.key === draftKey) { draft = loadFiles(draftKey); drawTray(); armSend() } })
 
   // ---- dictation (#1203): a voice clip in, its words in the box ----
   // The mic shows only while the computer has a listener (the state's `dictate`). In a secure
@@ -2516,6 +2533,7 @@
     if (th) { try { thView = decodeURIComponent(th[1]!) } catch { thView = th[1]! } name = 'chat' }
     else if (name === 'chat') thView = ''
     if (!VIEWS.includes(name)) name = 'chat'
+    trayTo()  // the draft's files are this conversation's (#1793)
     if (thView !== had && curView === 'chat' && name === 'chat') { follow = true; render(); toEnd(true) }
     if (name === curView) return
     const was = curView
