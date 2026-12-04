@@ -3354,10 +3354,12 @@ def threads(live: bool = True) -> list[dict]:
         for t in out:
             t["live"] = _thread_live(t, lst)
         # one Claude Code process runs one conversation: of two threads that name it (rows from
-        # before thread_register stood the other by), only the newest can take a message
+        # before thread_register stood the other by), only the newest can take a message. Only
+        # those a process runs: a headless one wb runs names none, and every one shared the key
+        # (None, None), so a second New chat made the first read-only (#1794, 2026-12-04)
         newest: dict[tuple, dict] = {}
         for t in out:
-            if t["live"] and t["driver"] == "claude":
+            if t["live"] and t["driver"] == "claude" and t.get("pid") and not dispatched(t):
                 k = (t.get("pid"), t.get("start"))
                 if k in newest:
                     older, t = sorted((newest[k], t), key=lambda x: x.get("ts") or 0)

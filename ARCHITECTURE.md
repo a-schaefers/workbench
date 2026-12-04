@@ -9362,7 +9362,8 @@ newest), sessions, pid, start, …, state: on|standby|closed, opened, ts, live}`
   in a new process), `open`s one. One process runs one conversation: a registration stands by
   every other thread still on in that process (`chat._thread_row`; an in-process `/resume` to an
   older thread left the one it came from on, the review of #1702), and of two that name one process
-  only the newest is live. A /clear in a process whose first thread a running `claude --resume`
+  only the newest is live; a headless one wb runs names no process and is never grouped so (every
+  one shared the empty key, and a second New chat made the first read-only: #1794). A /clear in a process whose first thread a running `claude --resume`
   took opens a thread of its own (`claude:<its new id>`, `chat._owned_elsewhere`), never takes it
   back. Nor is a new id ever an `alias` of, or an `attach` to, a thread wb opened for a token
   (`dispatch`, *Always on*): a /clear or an in-process `/resume` in the terminal that took one over
