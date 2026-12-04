@@ -212,7 +212,13 @@ curl -s "${auth[@]}" "$WORKBENCH_URL/api/wait?after=1795436900301-a1b2c3&timeout
   message waits in the queue, and is read once a session in workbench mode with the chat on
   listens. An OpenCode session listens only while a terminal shows it: with every OpenCode
   terminal closed it stops in about half a minute, and a Claude Code session may listen instead.
-  A message unread for 6 hours (`expire` in the state) is never passed on.
+  A message unread for 6 hours (`expire` in the state) is never passed on. A message
+  already read can still be answered with nobody listening (the session that took it, closed
+  since, or a later one, with `wb chat reply --to <id>`), so keep waiting: `/api/wait` answers at
+  once while nobody listens, so ask again after a pause (`ask_workbench.py` and the MCP server
+  look every 5 seconds). With nobody listening no turn's end is recorded: a reply is the answer
+  (both clients take it as such once nobody has listened for 10 seconds after it, so a listener
+  replaced mid-turn doesn't end the wait at "On it").
 - **What `done` means:** the driver's turn that took the message (or that wrote the newest reply
   returned) has ended; another session's turn never counts. The driver may still report later, after work it handed off: its reply says
   so, and `until=reply` waits for that report.
@@ -265,10 +271,16 @@ is said so, nothing sent). It listens on nothing but stdio. It refuses a `WORKBE
     `get_reply` shows it then.
   - `still working`.
   - `waiting on the user`: paused on the user's yes, not stuck.
-  - `queued`: no session listens yet.
+  - `replied`: a reply came and no session listens, so no turn's end is recorded: the reply is
+    the answer (a later report can still come, as with `done`).
+  - `queued`: not read yet, and no session listens.
   - `expired`: unread past 6 hours, never passed on (the chat's `410 expired`).
 
-  It holds up to `wait` seconds (default 20, at most 300) for the turn to end.
+  It holds up to `wait` seconds (default 20, at most 300) for the turn to end. `listening` says
+  whether a session listens now: with none, a request already read is `still working` (its reply
+  can still come, and the hold looks for it every 5 seconds) until a reply lands, then `replied`
+  once nobody has listened for 10 seconds more (a session that comes back meanwhile goes on to
+  `done`).
 - **`list_requests {}`**: the agent's 20 newest requests, how far each got, and which driver
   listens, if any.
 
@@ -375,6 +387,10 @@ A long poll for the driver's replies after the message `after` (a message's or a
   from a proxy in front meanwhile), and `503` passes. Wait again, after a short pause, with the
   same `after`: nothing was lost (`ask_workbench.py` does for up to two minutes in a row, then exits
   2 naming `--after`: a chat down that long is off, asleep or out of reach, not restarting).
+- `ask_workbench.py --after <id>` needs no listener: with `listener: null` it says so once and asks
+  again every 5 seconds until a reply (then, still with nobody listening 10 seconds on, exit 0),
+  `410 expired`, another error above (a `404` for an id it can't see, at once) or its `--timeout`
+  (#1697).
 
 ### `POST /api/send`
 JSON body, `Content-Type: application/json` (else 415 `json only`), at most 32 KB (else 413 `too

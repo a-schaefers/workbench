@@ -11,11 +11,12 @@ names before 2.2, still work. Standard library only.
 
 Prints each of the driver's replies to stdout as it comes, and on stderr the ids to follow up
 with and which driver answered ("[answered by OpenCode (<its model>)]", when the chat says).
-Exit status: 0 when the driver's turn is done, 1 on an error or the timeout (still at work: wait
-again with --after), 2 when no driver is listening, the message expired unread, or the chat stays
-unreachable, 3 when the token is refused. A send or a wait the server cuts (it restarts on an
-update) is asked again for up to two minutes; a send carries an Idempotency-Key, so it never
-lands twice. A send still unreachable then exits 2 naming its key: it may have landed, and the
+Exit status: 0 when the driver's turn is done (with no driver listening: a reply, then 10 s with
+none), 1 on an error or the timeout (still at work: wait again with --after), 2 when no driver is
+listening to a new request, the message expired unread, or the chat stays unreachable, 3 when the
+token is refused. Only a new request needs a listener: --after, and a wait whose driver goes away,
+wait on. A send or a wait the server cuts (it restarts on an update) is asked again for up to two
+minutes; a send carries an Idempotency-Key, so it never lands twice. A send still unreachable then exits 2 naming its key: it may have landed, and the
 same request again with --key K is answered with that message if it did, never sent twice.
 """
 from __future__ import annotations
@@ -50,6 +51,16 @@ URL_VARS, TOKEN_VARS = ("WORKBENCH_URL", "CLAUDE_WB_URL"), ("WORKBENCH_TOKEN", "
 DRIVERS = {"claude": "Claude Code", "opencode": "OpenCode"}
 RETRY_FIRST, RETRY_MOST = 1.0, 15.0
 OUTAGE_MOST = 120.0
+# With no driver listening the chat answers a wait at once, so the client looks again every
+# QUIET_PAUSE seconds: a driver that delegated the work and closed, or a later session that adopted
+# its tasks, can still reply (`wb chat reply --to <id>`). It gave up after 60 s, and `--after`
+# refused at once, though the reply could still come (#1697, 2026-12-03)
+QUIET_PAUSE = 5.0
+# with nobody listening no turn's end is recorded, so a reply is the answer once nobody has
+# listened for ALONE_GRACE after it: a listener that blinks out (`wb chat off`/on, the mod's
+# `wb events` child replaced) while its driver still works ended a follow at "On it" (#1697's
+# review, 2026-12-03); the MCP server's get_reply keeps the same grace
+ALONE_GRACE = 2 * QUIET_PAUSE
 class _Stay(urllib.request.HTTPRedirectHandler):
     """No redirect is followed: urllib sends the Authorization header on to wherever a 3xx points,
     so a redirect could carry the token off this machine (the chat never sends one: a 3xx comes
@@ -169,12 +180,20 @@ def send(text: str, files: list[str], key: str) -> dict:
 def follow(after: str, until: str, deadline: float) -> int:
     """Print the driver's replies after ``after`` until the turn is done (``until`` "reply": first
     a new reply, for a later report), and which driver answered, once and again when it changes."""
-    last, quiet_since, paused, pause, cut, cut_since = after, None, False, RETRY_FIRST, None, None
-    said = ""
+    last, alone, paused, pause, cut, cut_since = after, False, False, RETRY_FIRST, None, None
+    said, quiet = "", None  # quiet: when a reply came with nobody listening (final past ALONE_GRACE)
+
+    def answered() -> int:
+        print(f"[no driver is listening now: a later report comes with ask_workbench.py --after {last}]",
+              file=sys.stderr, flush=True)
+        return 0
     while True:
         left = deadline - time.monotonic()
+        if left <= 0 and quiet is not None:  # its reply is in, nobody listening: the answer
+            return answered()
         if left <= 0:
-            why = f"the chat didn't answer ({cut})" if cut else "the driver is still at work"
+            why = (f"the chat didn't answer ({cut})" if cut else "no driver is listening" if alone
+                   else "the driver is still at work")
             return _say(f"{why}: ask_workbench.py --after {last} waits on", 1)
         each = int(max(0, min(WAIT_EACH, left)))
         q = urlencode({"after": last, "timeout": each, "until": until})
@@ -210,13 +229,22 @@ def follow(after: str, until: str, deadline: float) -> int:
         if got.get("done") and until == "done":
             print(f"[done: follow up with ask_workbench.py --after {last}]", file=sys.stderr)
             return 0
-        if got.get("listener") is None:  # the session went away: give it a minute to come back
-            quiet_since = quiet_since or time.monotonic()
-            if time.monotonic() - quiet_since > 60:
-                return _say(f"the driver stopped listening; ask_workbench.py --after {last} waits on later", 2)
-            time.sleep(5)
-        else:
-            quiet_since = None
+        if got.get("listener") is not None:
+            alone, quiet = False, None
+            continue
+        if got.get("replies"):
+            # nobody listens, so no turn's end is recorded (a driver records it only while it
+            # listens): a reply is the answer, and a later one comes with --after (#1697), once
+            # nobody has listened for ALONE_GRACE (a listener back meanwhile goes on to `done`)
+            quiet = time.monotonic()
+        elif quiet is not None and time.monotonic() - quiet >= ALONE_GRACE:
+            return answered()
+        elif quiet is None and not alone:
+            # said once: the reply can still come, from the session that took it or a later one
+            alone = True
+            print("[no driver is listening now: waiting on; the session that took it, or a later "
+                  "one, can still reply]", file=sys.stderr, flush=True)
+        time.sleep(max(0, min(QUIET_PAUSE, deadline - time.monotonic())))
 
 
 def main(argv=None) -> int:
@@ -235,12 +263,12 @@ def main(argv=None) -> int:
         p.error("--key goes with a request: 1 to 64 printable characters, no spaces")
     deadline = time.monotonic() + a.timeout
     try:
+        if a.after:  # a message already sent: no listener needed, its reply can still come (#1697)
+            return follow(a.after, "reply", deadline)
         _, health = call("GET", "/api/health")
-        if not health.get("listening"):
+        if not health.get("listening"):  # only a new request needs a session to read it
             return _say("no driver is listening (no Claude Code or OpenCode session in workbench "
                         "mode with the web chat on): do it yourself, or try later", 2)
-        if a.after:
-            return follow(a.after, "reply", deadline)
         key = a.key or str(uuid.uuid4())
         sent = send(a.request, [upload(Path(f), key) for f in a.file], key)
         mid = sent["message"]["id"]
