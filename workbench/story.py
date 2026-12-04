@@ -82,7 +82,7 @@ DRIVERS: dict[str, dict[str, str]] = {
 # request too, which it keeps for after First run, #1606, 2026-11-27; SKILL.md's *First task*
 # reads its `[workbench-firstrun]` tag by name). `studio.*`: the studio's (`wb studio`,
 # studio.py): the Studio view's opening line and precedence footer, and what the driver asks before,
-# as the skill quotes it (`skill.asks`, below the table): Asking first's medium, the default (#1720,
+# as the skill quotes it (`skill.asks`, below the table): Asking first's normal, the default (#1720,
 # 2026-12-03: studio.asks, the level and the user's lines; `wb studio`'s first line is the live one),
 # so `asks.tail` and the view's fixed block went.
 # `tour.*`: the web app's tour (tour.ts), a slide each, in its order: what Workbench is,
@@ -95,7 +95,7 @@ TEXTS: dict[str, str] = {
     "rule.terminal": "The terminal is where {who} lives, on this machine or over `ssh` + `tmux`: a prompt {who} "
                      "raises (a permission, a question, a plan) is answered there, never here, and the line at the "
                      "top of the chat says while one waits.",
-    "rule.settings": "The web app's Settings are the source of truth: {who} changes one only when you ask and say yes.",
+    "rule.settings": "The web app's Settings are the source of truth: {who} changes one only when you ask for that change.",
     "state.none": "No session is listening: messages wait.",
     "state.idle": "{Who} is listening in {where}.",
     "state.working": "{Who} is working in {where}.",
@@ -113,7 +113,6 @@ TEXTS: dict[str, str] = {
     "wait.elicitation": "a form from {tool}",
     "wait.consent": "a yes for {tool}",
     "note.waiting": "{Who} is waiting for you in the terminal.",
-    "note.grant": "Run it with permissions granted to work from the chat.",
     "receipt.blocked": "Waiting behind the prompt in the terminal",
     "lane": "This chat is a second lane to {who}, not a copy of the terminal: {who} answers here with what "
             "matters, and most work can run from here, more so with {who} run with permissions granted.",
@@ -124,13 +123,17 @@ TEXTS: dict[str, str] = {
                       "/workbench-deepmode on turns it on.",
     "tasks.pickup": "Pick them up from here: `wb report <name>` for one (`wb run report <name>` for a run), "
                     "`wb wait <name>` to follow it until it needs you.",
+    # #1720 (2026-12-03, the nagcheck): one choice question, never a yes per install, and the
+    # request is never held behind setup; a first no ends it (`wb setup --done`), so it never repeats
     "firstrun.note": "[workbench-firstrun] A fresh install: setup was never completed here and no task has run. "
-                     "Run the skill's *First run* now, from its step 1, each install or download on the user's yes, "
-                     "and end it with `wb setup --done`; don't wait for a first request. A request given with "
-                     "/workbench waits until First run is done: then do it.",
+                     "Run the skill's *First run* now, from its step 1: its one question is the user's choice, each "
+                     "install or download after it said in a line as it starts. End it with `wb setup --done`, at "
+                     "their first no too; don't wait for a first request. A request given with /workbench is never "
+                     "held for it: start it as soon as a role can run.",
     "refusal.question": "The user is away: ask in the web chat ({reply}) and end your turn.",
     "refusal.plan": "Post the plan in the web chat and end your turn; approval is at the terminal.",
-    "refusal.consent": "{Who} is waiting on a workbench dialog in the terminal: answer it there.",
+    "refusal.consent": "Waiting on your yes (Settings › Asking first); {who} goes on with the rest, and asks "
+                       "again once you're back at the terminal:",
     "skill.rule": "The terminal is primary: it is where you live (this machine, or over `ssh` + `tmux`), the work "
                   "is asked for and reviewed here, and a prompt you raise is answered {raised}; "
                   "the web chat is a second lane for while the user is away, and most work still runs from it, "
@@ -160,28 +163,31 @@ TEXTS: dict[str, str] = {
     "skill.prompts": "Your prompts ({prompts}) are answered {answered}: the terminal "
                      "is where work gets done, the chat is for a message in a pinch. While one waits, the chat "
                      "shows one line at the top within seconds, \"{Who} is waiting for you in the terminal\" and "
-                     "what it is (a permission's adds the way to run you with permissions granted, `{grant}`, to "
-                     "copy); their phone is notified at once while they're away, after half a minute while they're "
-                     "at the terminal; it clears when the prompt is answered.",
+                     "what it is (the first permission on a device adds the way to run you with permissions "
+                     "granted, `{grant}`, to copy); their phone is notified only while they're away, never while "
+                     "they're at the terminal; it clears when the prompt is answered.",
 }
 
 # What asks first, as the skill's reference/creative.md quotes it to the driver: Asking first at
-# medium, the default (#1720, the owner, 2026-12-03: "never more annoying than Claude"; it was a fixed
-# list that asked before every paid call and every long GPU job). A `skill.*` key, so the OpenCode
-# plugin's skill.ts puts OpenCode's in its place. `wb studio`'s first line is the user's own, live
+# normal, the default (#1720, the owner, 2026-12-03: "never more annoying than Claude"; it was a fixed
+# list that asked before every paid call and every long GPU job; his levels, 2026-12-04: Never,
+# Normal, Careful). A `skill.*` key, so the OpenCode plugin's skill.ts puts OpenCode's in its place.
+# `wb studio`'s first line is the user's own, live
 _ASKS = {
-    "head": "At Asking first's default, medium, {Who} asks you first before:",
+    "head": "At Asking first's default, Normal, {Who} asks you first before:",
     "github": "Posting to GitHub for you",
-    "delete": "Deleting or overwriting your own files, models or local patches",
+    "merge": "Merging accepted work into your checkout (it waits on its branch, the merge command said)",
     "person": "Using a real person's face or voice, once per person",
+    "delete": "Erasing your own files, models or local patches for good",
     # How you work is the driver's to keep as it learns the user, each change said in a line (the
     # owner, 2026-12-02: "i'd prefer this stuff is automatically updated by claude/orchestrators")
-    "never": "Spending, long graphics card jobs and installs are asked at High, or past a paid limit you set; "
-             "your own lines in How you work's Asking section beat the level. It keeps How you work up to date "
-             "as it learns you, and tells you each change.",
+    "never": "Spending, installs, settings and long graphics card jobs are asked at Careful, or past a paid limit "
+             "you set; at Never nothing is asked and each act is said in one line; your own lines in How you "
+             "work's Asking section beat the level. It keeps How you work up to date as it learns you, and tells "
+             "you each change.",
 }
 TEXTS["skill.asks"] = "\n".join(["> " + _ASKS["head"],
-                                 *(f"> - {_ASKS[k]}" for k in ("github", "delete", "person")),
+                                 *(f"> - {_ASKS[k]}" for k in ("github", "merge", "person", "delete")),
                                  ">", "> " + _ASKS["never"]])
 
 # The drivers a key is said for, when not all: the grant names a command only those two have.

@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { CHAT_KEY_OWN, ELSEWHERE_NOTE, HANDOFF_MS, absolutePath, agentOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingSaid, splashTarget, taskOfPath, tasksNamed, usd, wrapWords } from './register.js'
+import { CHAT_KEY_OWN, ELSEWHERE_NOTE, HANDOFF_MS, absolutePath, agentOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -2383,15 +2383,16 @@ test('one very long transcript line is cut, and the lines before it still show',
   await ui.unmount()
 })
 
-test('the weekly model check is one toast, in a quiet moment of a session in use; /workbench-models asks now', async ($, on) => {
-  // #1322: it was a turn of its own, about 650 tokens, raised again every day until done
+test('the weekly model check is raised once, in a quiet moment of a session in use; /workbench-models asks now', async ($, on) => {
+  // #1322: it was a turn of its own, about 650 tokens, raised again every day until done; #1720:
+  // then a toast, now one line in the next prompt's context (its own test below)
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}
   fakeTasks(on, files, [], false)
-  const toasts: string[] = []
-  const due = () => toasts.filter(t => t === 'workbench: the weekly model check is due: /workbench-models')
-  on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+  on('ui.toast', () => ({ value: undefined }))
   on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('prompt.context', (_: any, e: any) => ({ blocks: e.blocks }))
+  const due = async () => (await $.prompt.context({ blocks: [] })).blocks.filter((b: any) => b.name === 'workbench-models-due')
   const asked: string[] = []
   on('prompt.submit', (_: any, e: any) => {
     asked.push(e.text)
@@ -2405,16 +2406,16 @@ test('the weekly model check is one toast, in a quiet moment of a session in use
   await $.turn.start({ text: 'hi', turnId: 't1' })
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't1', reason: 'answer' })
   await clock.advance(2000)
-  expect(due()).toEqual([])                          // not at once: Claude may have just asked something
+  expect(await due()).toEqual([])                    // not at once: Claude may have just asked something
   await clock.advance(90_000)                        // a quiet minute later
-  expect(due()).toHaveLength(1)
+  expect(await due()).toHaveLength(1)
   expect(asked).toEqual([])                          // no turn of its own
   expect(JSON.parse(files['/wb/scout.json']).offered_at).toBeGreaterThan(1_800_000_000)  // raised
 
   await $.turn.start({ text: 'hi', turnId: 't2' })
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' })
-  await clock.advance(120_000)                       // still due, a quiet minute after another turn: no second toast
-  expect(due()).toHaveLength(1)
+  await clock.advance(120_000)                       // still due, a quiet minute after another turn: not again
+  expect(await due()).toEqual([])
 
   // the user asks for it: Claude's turn, the steps without what wb scout says itself
   files['/wb/scout.json'] = JSON.stringify({ done_at: 1_800_000_010 })
@@ -4414,6 +4415,7 @@ function upstreamWorld(on: any, files: Record<string, string>) {
     push: '' as string, ghs: [] as string[][],         // what `gh api repos/<slug>` says of .permissions.push, and its calls
     pushBy: {} as Record<string, string>,              // a slug's own answer, over push
     ups: [] as string[][], askOut: '' as string,       // wb upstream's calls; what `wb upstream ask --json` prints
+    asks: '' as string,                                // what `wb studio asks --json` prints ('' : wb can't say)
     origins: {} as Record<string, string> }            // a directory's remote, as git says it (set below)
   files['/wb/patches.json'] = JSON.stringify({ source: SOURCE, upstream: SLUG })
   // the dialog per send (upstream.json's `ask`, no Settings stop): these tests are of that gate;
@@ -4439,6 +4441,7 @@ function upstreamWorld(on: any, files: Record<string, string>) {
       return { value: { exitCode: url ? 0 : 2, stdout: url ? `${url}\n` : '', stderr: url ? '' : 'error: No such remote' } }
     }
     if (e.argv[1] === 'chat') w.chats.push(e.argv.slice(1))
+    if (e.argv[1] === 'studio' && e.argv[2] === 'asks') return { value: { exitCode: 0, stdout: w.asks, stderr: '' } }
     if (e.argv[1] === 'upstream') {
       w.ups.push(e.argv.slice(1))
       if (e.argv[2] === 'ask') return { value: { exitCode: 0, stdout: w.askOut || '{"items": []}', stderr: '' } }
@@ -4489,6 +4492,34 @@ test('Posting to GitHub never holds work on a dialog: daily queues, never keeps 
   expect('/wb/send-ok.json' in files).toBe(false)
 })
 
+test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily stays where github is asked or wb can\'t say (#1720)', async ($, on) => {
+  // the owner, 2026-12-04: Never "asks nothing, not even before GitHub posts", each said in a line;
+  // the file's daily held them in the outbox and asked once a day, as the mod read upstream.json alone
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  const outbox: string[] = ['aaaa0001.json', 'aaaa0001.md']
+  fakeTasks(on, files, outbox)
+  const w = upstreamWorld(on, files)
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  await $.session.start({ cwd: SOURCE, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const call = async (e: Record<string, unknown>) => ((await $.tool.call(e as any)) as any).deny as string | undefined
+  const issue = { tool: 'Bash', command: 'gh issue create --title t --body-file b.md' }
+  const verdict = (ask: boolean) => JSON.stringify({ github: { ask, why: ask ? 'normal level' : 'never level: done and said in one line' } })
+  for (const [mode, asks, want] of [['daily', verdict(false), undefined], ['daily', verdict(true), 'once a day'],
+    ['daily', '', 'once a day'], ['never', verdict(false), 'Posting to GitHub is Never']] as const) {
+    files[UPSTREAM_JSON] = JSON.stringify({ mode, at: asks })          // the verdict's cache reads the file's size
+    w.asks = asks
+    const got = await call(issue)
+    expect([mode, asks, got]).toEqual([mode, asks, want === undefined ? undefined : expect.stringContaining(want)])
+  }
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  w.asks = verdict(false)
+  await $.prompt.submit({ text: 'morning' } as any)                 // auto: no daily dialog, wb upstream not run
+  for (let i = 0; i < 50; i++) await new Promise(r => setTimeout(r, 1))
+  expect([w.asked, w.ups]).toEqual([[], []])
+})
+
 test('Posting to GitHub: only the user writes upstream.json and the daily yes, never a file tool or a command', async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}
@@ -4531,7 +4562,7 @@ test('Posting to GitHub asks once a day, at the user\'s typed turn: Send all wri
   await $.prompt.submit({ text: 'next day' } as any)
   await settle()
   expect(w.asked.at(-1)).toContain('aaaa0001  issue on x/y: T')
-  expect(w.options.at(-1)).toEqual(['Send all', 'Not today'])
+  expect(w.options.at(-1)).toEqual(['Send all', 'Not today', "Send all, and don't ask again"])  // the way to stop it (#1720)
   expect('/wb/upstream-ok.json' in files).toBe(false)              // Not today: nothing sent
   w.answer = 'Send all'
   await $.prompt.submit({ text: 'and the next' } as any)
@@ -4575,7 +4606,7 @@ test('#1005: every command that would send to workbench upstream waits for the u
     expect(w.asked.slice(n)).toEqual([expect.stringContaining(`Claude wants to send this to GitHub (${SLUG}), publicly: ${command}`)])
   }
   expect(w.asked.every(q => q.endsWith('?'))).toBe(true)
-  expect(w.options.every(o => JSON.stringify(o) === JSON.stringify(['Send it', "Don't send"]))).toBe(true)
+  expect(w.options.every(o => JSON.stringify(o) === JSON.stringify(['Send it', "Don't send", "Send it, and don't ask again"]))).toBe(true)
 
   // "Send it" lets that one command go; the next asks again, nothing remembered
   w.answer = 'Send it'
@@ -5020,7 +5051,7 @@ test('in ask mode a queued pull request to another repo brings up the outbox dia
   expect(q).toContain(`bbbb0001  pull request pr/fix-scale on ${SKILLS_REPO}: Fix the scale step`)
   expect(q).toContain(`From branch pr/fix-scale of ${SKILLS}`)
   expect([q.includes('body line 20'), q.includes('body line 21')]).toEqual([true, false])
-  expect(w.options[0]).toEqual(['Send it', "Don't send"])
+  expect(w.options[0]).toEqual(['Send it', "Don't send", "Send it, and don't ask again"])  // the way to stop it (#1720)
   expect(yes in files).toBe(false)                               // a no: nothing sent, it waits in the outbox
   expect(w.ups).toEqual([])
   await $.prompt.submit({ text: 'again' } as any)                 // asked once this session
@@ -5071,10 +5102,10 @@ test('#1291: wb patch zip sends nothing, so the gate never asks about it, even i
   await clock.advance(1000)                                      // the poll the calls started ends here
 })
 
-test('#1005: with the user away on the web chat a send to upstream asks in the terminal, and the chat says it waits there', async ($, on) => {
-  // 2026-11-22: it was refused while they were away, a round trip for nothing; #1322's first cut
-  // asked on the chat page, which cut a long question at 2000 characters and left a user back at
-  // the terminal with no dialog. The owner's rule (#1340): consent is answered in the terminal.
+test('#1720: with the user away on the web chat a send to upstream opens no dialog: the chat gets one line and the post goes to the outbox', async ($, on) => {
+  // #1340: consent is answered in the terminal, never on the page; it waited there, and the work
+  // with it, while nobody watched (#1720, the owner, 2026-12-03: never more annoying than a
+  // default Claude Code session). Away, nothing waits: one line in the chat, the post queued.
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}
   fakeTasks(on, files, [])
@@ -5088,14 +5119,19 @@ test('#1005: with the user away on the web chat a send to upstream asks in the t
   await clock.advance(3000)
   files['/wb/chat/away.json'] = JSON.stringify({ at: clock.now() / 1000, by: 'page' })
   w.cwd = SOURCE
+  w.answer = 'Send it'                                                 // a dialog, were one shown, would say yes
   const r = await $.tool.call({ tool: 'Bash', command: 'git push' } as any) as any
-  expect(r.deny).toContain('not sent: the user did not approve it')    // their no, in the terminal
-  expect(w.asked.length).toBe(1)
-  expect(w.asked[0]).toContain(`Claude wants to send this to GitHub (${SLUG})`)
-  expect(w.chats.filter(a => a[1] === 'reply')).toEqual([['chat', 'reply', '--text=Claude is waiting on a workbench dialog in the terminal: answer it there.', '--to=user']])
+  expect(r.deny).toContain('not sent: the user is away')               // no yes assumed
+  expect(r.deny).toContain('Put it in the outbox and keep working: wb upstream post issue')
+  expect(w.asked).toEqual([])                                          // no dialog nobody watches
+  const said = w.chats.filter(a => a[1] === 'reply')
+  expect(said).toEqual([['chat', 'reply', expect.stringMatching(/^--text=Waiting on your yes \(Settings › Asking first\); Claude goes on with the rest/), '--to=user']])
+  expect(said[0]![2]).toContain(`Claude wants to send this to GitHub (${SLUG})`)
   expect(w.chats.some(a => a[1] === 'ask')).toBe(false)                // never asked on the page
-  w.answer = 'Send it'
+  // back at the terminal: the dialog asks, and a dismissal is a no
+  files['/wb/chat/away.json'] = JSON.stringify({ at: 0 })
   expect((await $.tool.call({ tool: 'Bash', command: 'git push' } as any) as any).deny).toBeUndefined()   // their yes
+  expect(w.asked.length).toBe(1)
   w.answer = null                                                      // dismissed (an interrupt): no
   expect((await $.tool.call({ tool: 'Bash', command: 'git push' } as any) as any).deny).toContain('not sent')
   await clock.advance(1000)                                      // the poll the calls started ends here
@@ -5813,6 +5849,9 @@ function routeWorld(on: any, files: Record<string, string>) {
     reply: { change: ROUTE_LINE, gate: true, approval: { argv: ROUTE_ARGV, change: ROUTE_LINE } } as Record<string, unknown>,
     replyFor: {} as Record<string, Record<string, unknown>>,  // one dry run's own reply, by its argv joined with spaces
     chats: [] as string[][],   // wb chat's calls: the line for an away user
+    // `wb studio asks --json` (#1720): unset, wb can't say (an older wb) and the gate asks as before
+    verdicts: null as null | Record<string, { ask: boolean; why: string }>,
+    studio: [] as string[][],  // `wb studio ask …`: the lines the dialog's "don't ask again" writes
   }
   on('session.cwd', () => ({ value: '/home/u/project' }))
   on('ui.toast', (_: any, e: any) => { w.toasts.push(e.text); return { value: undefined } })
@@ -5826,6 +5865,12 @@ function routeWorld(on: any, files: Record<string, string>) {
       return { value: { exitCode: w.code, stdout: w.code ? '' : JSON.stringify(reply), stderr: w.code ? 'wb: no day cap yet' : '' } }
     }
     if (e.argv[1] === 'chat') w.chats.push(e.argv.slice(1))
+    if (e.argv[1] === 'studio' && e.argv[2] === 'asks')
+      return { value: w.verdicts ? { exitCode: 0, stdout: JSON.stringify(w.verdicts), stderr: '' } : { exitCode: 2, stdout: '', stderr: 'wb: invalid choice' } }
+    if (e.argv[1] === 'studio' && e.argv[2] === 'ask') {
+      w.studio.push(e.argv.slice(1))
+      return { value: { exitCode: 0, stdout: `Added to How you work: never ask about ${e.argv[3]}`, stderr: '' } }
+    }
     return { value: { exitCode: 0, stdout: 'no open tasks', stderr: '' } }
   })
   on('tool.call', (_: any, e: any) => {
@@ -5838,6 +5883,10 @@ function routeWorld(on: any, files: Record<string, string>) {
   })
   return w
 }
+const STUDIO_JSON = '/home/u/.config/workbench/studio/studio.json'  // a file Asking first's verdict reads
+// Asking first's verdicts as `wb studio asks --json` prints them: the default level's, `asked` the topics asked
+const VERDICTS = (...asked: string[]) => Object.fromEntries(['github', 'spend', 'roles', 'installs', 'settings', 'delete', 'coding']
+  .map(t => [t, { ask: asked.includes(t), why: asked.includes(t) ? 'your line in How you work: always ask' : 'normal level' }]))
 
 async function routeProbe($: any, on: any, files: Record<string, string> = {}, surface: Surface = 'terminal') {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
@@ -6057,19 +6106,23 @@ test('#1287: two Settings rows nothing gates pass in one line; a gated one besid
   await clock.advance(1000)
 })
 
-test('#1014: away on the web chat a role change asks in the terminal, and the chat says it waits there', async ($, on) => {
-  // #1322: it was refused until they were back; the owner's rule (#1340): consent is the terminal's
+test('#1720: away on the web chat an asked role change opens no dialog: the chat says it waits on their yes, and Claude goes on', async ($, on) => {
+  // #1340 kept consent in the terminal, and the dialog waited there with the work while nobody
+  // watched; #1720 (the owner, 2026-12-03): away, nothing waits on the user, and no yes is assumed
   const files: Record<string, string> = chatOn({})
   const { clock, bash, w } = await routeProbe($, on, files)
+  w.verdicts = VERDICTS('roles')                                // the user's "always ask: roles"
+  w.answer = 'Allow'                                            // a dialog, were one shown, would say yes
   await $.skill.prompt({ skill: 'workbench', text: 'x', frontmatter: {}, source: 'userSettings' })
   files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_003, from: 'user', text: 'hi' }) + '\n'
   await clock.advance(3000)                                     // a web message: the user is away
   const r = await bash('wb route trivial deepseek/deepseek-flash --day-usd 5')
-  expect([r.asked, r.deny]).toEqual([1, expect.stringContaining('not changed: the user did not approve it')])
-  expect(w.chats.filter(a => a[1] === 'reply')).toEqual([['chat', 'reply', '--text=Claude is waiting on a workbench dialog in the terminal: answer it there.', '--to=user']])
-  expect('/wb/route-ok.json' in files).toBe(false)
-  w.answer = 'Allow'
-  expect((await bash('wb route trivial deepseek/deepseek-flash --day-usd 5')).deny).toBeUndefined()
+  expect([r.asked, r.deny]).toEqual([0, WAITING_YES(ROUTE_LINE)])
+  expect(w.chats.filter(a => a[1] === 'reply')).toEqual([['chat', 'reply', `--text=Waiting on your yes (Settings › Asking first); Claude goes on with the rest, and asks again once you\'re back at the terminal: ${ROUTE_LINE}`, '--to=user']])
+  expect('/wb/route-ok.json' in files).toBe(false)              // nothing approved
+  // back at the terminal (they typed there): the dialog asks, and Allow approves it
+  files['/wb/chat/away.json'] = JSON.stringify({ at: 0 })
+  expect((await bash('wb route trivial deepseek/deepseek-flash --day-usd 5'))).toMatchObject({ deny: undefined, asked: 1 })
   expect(JSON.parse(files['/wb/route-ok.json']!)).toEqual({ argv: ROUTE_ARGV, change: ROUTE_LINE, at: expect.any(Number) })
   await clock.advance(1000)
 })
@@ -6081,7 +6134,7 @@ test('#1014: routes.json and route-ok.json are never Claude\'s to edit, and no c
     { tool: 'Write', file_path: '/home/u/.config/workbench/routes.json', content: '{}' },
     { tool: 'Write', file_path: '/wb/route-ok.json', content: '{"argv": [], "change": "", "at": 1800000000}' },
     { tool: 'MultiEdit', file_path: '../.config/workbench/routes.json', edits: [] },
-  ]) expect([input.file_path, (await call(input)).deny]).toEqual([input.file_path, expect.stringContaining('the roles change only through wb route')])
+  ]) expect([input.file_path, (await call(input)).deny]).toEqual([input.file_path, expect.stringContaining('roles change through wb route')])
   expect('/wb/route-ok.json' in files).toBe(false)
   // through a link to it, by real path (2026-11-23 review: no test reached that branch)
   links['/home/u/dots/routes.json'] = '/home/u/.config/workbench/routes.json'
@@ -6089,7 +6142,7 @@ test('#1014: routes.json and route-ok.json are never Claude\'s to edit, and no c
   try {
     for (const file_path of ['/home/u/dots/routes.json', '/home/u/dots/ok.json'])
       expect([file_path, (await call({ tool: 'Edit', file_path, old_string: 'gpu', new_string: 'api' })).deny])
-        .toEqual([file_path, expect.stringContaining('the roles change only through wb route')])
+        .toEqual([file_path, expect.stringContaining('roles change through wb route')])
   } finally {
     delete links['/home/u/dots/routes.json']
     delete links['/home/u/dots/ok.json']
@@ -6200,9 +6253,10 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
   // a fresh conversation's (a /clear's, a compaction's) first block says them
   const block = (await $.prompt.context({ blocks: [] })).blocks.find((b: any) => b.name === 'workbench-routes')
   expect(block?.text).toBe('Roles (the user\'s, wb route): significant GPU (the router picks); trivial API deepseek/deepseek-flash, ' +
-    'thinking off; writing GPU (the router picks). Day cap $5. ' +
-    'Pick each task\'s role (--role) by what it is used for; a role marked [skills: …] gets the user\'s own skills, so pass it no --skill (#1652). Never pass --model for an API model or change a role without ' +
-    'the user\'s yes (the mod asks them in a dialog); recommend only.')
+    'thinking off; writing GPU (the router picks). Day cap $5. ' + ROUTES_RULE)
+  // #1720: the user's request is the yes; "recommend only" had Claude ask in chat before the dialog asked again
+  expect(ROUTES_RULE).not.toContain('recommend only')
+  expect(ROUTES_RULE).toContain('when the user asks (their words are the yes)')
   await clock.advance(POLLED)
   const before = rows.length
   // a change between polls, however made (here a hand edit): one row, then nothing more
@@ -6210,9 +6264,7 @@ test('#1014: the roles reach the conversation: a block while delegating with an 
   await clock.advance(POLLED)
   const changed = rows.slice(before).filter(r => r.includes('The roles changed'))
   expect(changed).toEqual(['[workbench] The roles changed: significant GPU (the router picks); trivial GPU (the router picks), ' +
-    'API kept: deepseek/deepseek-flash; writing GPU (the router picks). Day cap $5. ' +
-    'Pick each task\'s role (--role) by what it is used for; a role marked [skills: …] gets the user\'s own skills, so pass it no --skill (#1652). Never pass --model for an API model or ' +
-    'change a role without the user\'s yes (the mod asks them in a dialog); recommend only.'])
+    'API kept: deepseek/deepseek-flash; writing GPU (the router picks). Day cap $5. ' + ROUTES_RULE])
   await clock.advance(POLLED)
   expect(rows.slice(before).filter(r => r.includes('roles'))).toHaveLength(1)   // once per change
   // the cap alone (2026-11-23 review: it was in no summary, so Claude kept the old cap)
@@ -7056,7 +7108,7 @@ test('#1283: the opening animation\'s bar lands on the modeline\'s row, above th
   await ui.unmount()
 })
 
-test('#1283: Agent code navigation turned on in the web app without probe makes Claude offer to set it up, once', async ($, on) => {
+test('#1283: Agent code navigation turned on in the web app without probe makes Claude set it up, once', async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}
   fakeTasks(on, files, [])
@@ -7083,8 +7135,8 @@ test('#1283: Agent code navigation turned on in the web app without probe makes 
   const offers = () => woken.filter(t => t.includes('Agent code navigation'))
   expect(offers()).toEqual(['[workbench] The user changed Agent code navigation from off to on on the web app. ' +
     `wb said: probe: on, but not set up: no probe with symbols on PATH\n${help}\n` +
-    'Offer to help with it, and install or change nothing without their yes.'])
-  expect(toasts).toContain('workbench: Agent code navigation changed on the web app: Claude will offer to set it up')
+    'They turned it on: set it up now, and say what you did in one line.'])  // #1720: set up and said
+  expect(toasts).toContain('workbench: Agent code navigation changed on the web app: Claude will set it up')
   await clock.advance(31_000)
   expect(offers()).toHaveLength(1)
   expect(kept.settingsSeen).toBe(ts0 + 5)        // every session's mark: a reload or another session says it never again
@@ -7263,6 +7315,14 @@ test('#1283: a web change is the listening session\'s; a setting with no help is
   await clock.advance(31_000)
   expect(rows.filter(r => r.includes('on the web app'))).toHaveLength(1)
   expect(settingSaid({ key: 'x', from: 'a\nb', to: 'c' })).toBe('The user changed x from a b to c on the web app.')
+  // #1720: the turn follows the setup line wb wrote into the help (settings.setup_line): set up and
+  // said, or an offer only where Asking first asks about installs; never both, never a second offer
+  const ask = 'Offer to set it up, and install nothing without their yes.', doIt = 'They turned it on: set it up now, and say what you did in one line.'
+  expect(SETTING_HELP({ key: 'probe', from: 'off', to: 'on', help: `Not yet.\n${ask}` }).endsWith(`Not yet.\n${ask}`)).toBe(true)
+  expect(settingOffers({ key: 'probe', help: `Not yet.\n${ask}` })).toBe(true)
+  expect(SETTING_HELP({ key: 'probe', from: 'off', to: 'on', help: `Not yet.\n${doIt}` }).endsWith(`Not yet.\n${doIt}`)).toBe(true)
+  expect(settingOffers({ key: 'probe', help: `Not yet.\n${doIt}` })).toBe(false)
+  expect(SETTING_HELP({ key: 'probe', from: 'off', to: 'on', help: 'Not yet.' })).not.toContain('Offer to help')
 })
 
 test('#1283: a role changed in the web app reaches the conversation once, saying it was the user\'s, on the web app', { timeoutMs: 20_000 }, async ($, on) => {
@@ -7290,9 +7350,7 @@ test('#1283: a role changed in the web app reaches the conversation once, saying
   await clock.advance(31_000)
   expect(rows.filter(r => r.includes('The roles changed'))).toEqual(['[workbench] The roles changed: significant GPU (the router picks); ' +
     'trivial GPU (the router picks), API kept: deepseek/deepseek-flash; writing API deepseek/deepseek-flash, thinking off. Day cap $5 ' +
-    '(the user, on the web app). ' +
-    'Pick each task\'s role (--role) by what it is used for; a role marked [skills: …] gets the user\'s own skills, so pass it no --skill (#1652). Never pass --model for an API model or change a role without the user\'s yes (the mod asks them ' +
-    'in a dialog); recommend only.'])
+    '(the user, on the web app). ' + ROUTES_RULE])
   // a day cap set in the terminal stamps no role: the web app's older stamp is not this change's
   // (review of #1283, 2026-11-25)
   files[at] = JSON.stringify({ v: 1, day_usd: 9, roles: { trivial: { via: 'gpu', api: 'deepseek/deepseek-flash', thinking: 'off', by: 'dialog',
@@ -7712,4 +7770,176 @@ test('#1704: a message sent to this conversation is delivered here though anothe
   expect(claims.map(a => [a[2], ...a.slice(5)])).toEqual([['a2', '--thread', 'claude:sess-1']])
   expect(calls.find(a => a[1] === 'ack' && a[2] === 'a2')?.slice(-2)).toEqual(['--thread', 'claude:sess-1'])
   expect(JSON.parse(files['/wb/chat/listener.json']).session).toBe('other-key')   // the claim stands as it was
+})
+
+
+// --- Asking first (#1720, the owner, 2026-12-03: Workbench is never more annoying than a default
+// Claude Code session; one verdict, `wb studio asks`, decides every ask)
+
+test('#1720: at Asking first\'s default a role change and an API start run with no dialog, their change line toasted', async ($, on) => {
+  // the nagcheck: every API-side role change and every --model start on an API model popped a
+  // dialog, after the user had already named the model; Claude Code asks no one before running it
+  const { clock, bash, files, w } = await routeProbe($, on)
+  w.verdicts = VERDICTS('github', 'delete')                      // the normal level: roles and spend not asked
+  const r = await bash('wb route trivial deepseek/deepseek-flash --day-usd 5')
+  expect([r.deny, r.asked]).toEqual([undefined, 0])
+  expect(w.toasts).toContain(`workbench: ${ROUTE_LINE}`)        // said, not asked
+  expect('/wb/route-ok.json' in files).toBe(false)               // no yes forged: wb decides by the same verdict
+  const start = 'start fix on API deepseek/deepseek-flash (not a role\'s choice) · your code goes to DeepSeek · thinking off'
+  w.reply = { change: start, gate: true, approval: { start: { task: 'fix', model: 'deepseek/deepseek-flash' }, change: start } }
+  // bundled with another call: refused only while the dialog would ask (ROUTE_OWN)
+  const both = await bash('cd /home/u/project && wb start fix --spec s.md --model deepseek/deepseek-flash && wb status')
+  expect([both.deny, both.asked]).toEqual([undefined, 0])
+  const fed = "bash <<'EOF'\nwb route all api\nEOF"                // one the dialog can't show: wb decides
+  expect((await bash(fed)).deny).toBeUndefined()
+  // wb's own verdict on the dry run wins (its cost against the paid limit)
+  w.reply = { ...w.reply, ask: true }
+  expect((await bash('wb start fix --spec s.md --model deepseek/deepseek-flash')).asked).toBe(1)
+  // asked (an "always ask" line): one call at a time again, and the hidden one refused
+  w.reply = { change: ROUTE_LINE, gate: true, approval: { argv: ROUTE_ARGV, change: ROUTE_LINE } }
+  w.verdicts = VERDICTS('roles', 'spend')
+  files[STUDIO_JSON] = JSON.stringify({ ask_level: 'careful' })    // a file a verdict reads moved: read again
+  expect((await bash(fed)).deny).toContain('as a command of its own')
+  await clock.advance(1000)
+})
+
+test('#1720: an asked role change offers "don\'t ask again", which approves it and writes the user\'s line', async ($, on) => {
+  const { clock, bash, files, w } = await routeProbe($, on)
+  w.verdicts = VERDICTS('roles')                                 // the user's "always ask: roles", or careful
+  const no = await bash('wb route trivial deepseek/deepseek-flash --day-usd 5')
+  expect([no.asked, no.deny]).toEqual([1, expect.stringContaining('the user did not approve it')])
+  expect(w.options[0]).toEqual(['Allow', "Don't", "Allow, and don't ask again"])
+  expect(w.studio).toEqual([])
+  w.answer = "Allow, and don't ask again"
+  expect((await bash('wb route trivial deepseek/deepseek-flash --day-usd 5')).deny).toBeUndefined()
+  expect(JSON.parse(files['/wb/route-ok.json']!)).toEqual({ argv: ROUTE_ARGV, change: ROUTE_LINE, at: expect.any(Number) })
+  expect(w.studio).toEqual([['studio', 'ask', 'roles', 'never',
+    `--said=Allow, and don't ask again, in the workbench dialog: ${ROUTE_LINE}`]])
+  expect(w.toasts).toContain('workbench: Added to How you work: never ask about roles')
+  // asked by wb's own verdict alone (a request over the user's paid limit): no line could stop it,
+  // and `never ask: spend` would waive the limit they set, so no "don't ask again"
+  w.verdicts = VERDICTS()
+  files[STUDIO_JSON] = JSON.stringify({ ask_paid_over_usd: 1 })
+  w.reply = { ...w.reply, ask: true, why: 'over your paid limit' }
+  w.answer = 'Allow'
+  expect((await bash('wb route trivial deepseek/deepseek-flash --day-usd 5')).deny).toBeUndefined()
+  expect(w.options.at(-1)).toEqual(['Allow', "Don't"])
+  expect(w.studio.length).toBe(1)
+  // wb can't say (an older wb): the dialog asks as before, and offers no line it can't write
+  w.verdicts = null
+  files[STUDIO_JSON] = '{}'
+  w.answer = "Don't"
+  await bash('wb route trivial deepseek/deepseek-flash --day-usd 5')
+  expect(w.options.at(-1)).toEqual(['Allow', "Don't"])
+  await clock.advance(1000)
+})
+
+test('#1720: lifting a repo\'s local_only is one dialog, the user\'s click the yes; away, nobody is asked', async ($, on) => {
+  // the nagcheck: Claude was refused even after the user asked, and they had to hand-edit the file
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const conf = '/home/u/.config/workbench/commands.json'
+  const files: Record<string, string> = chatOn({
+    [conf]: JSON.stringify({ repos: { '~/src/client': { local_only: true } } }, null, 1),
+  })
+  fakeTasks(on, files)
+  on('process.run', () => ({ value: { exitCode: 0, stdout: '', stderr: '' } }))
+  const asked: string[][] = []
+  let answer = "Don't"
+  on('tool.call', (_: any, e: any) => {
+    if (e.tool !== 'AskUserQuestion') return { result: {}, text: '' }   // the engine's own tool
+    const q = e.questions[0]
+    asked.push(q.options.map((o: any) => o.label))
+    return { result: { questions: e.questions, answers: { [q.question]: answer } }, text: '' }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const lift = () => $.tool.call({ tool: 'Edit', file_path: conf, old_string: '"local_only": true', new_string: '"local_only": false' } as any) as Promise<any>
+  expect((await lift()).deny).toContain('the user said no in the dialog')
+  expect(asked).toEqual([['Let API models see it', "Don't"]])     // never "don't ask again": no line waives it
+  answer = 'Let API models see it'
+  expect((await lift()).deny).toBeUndefined()
+  files['/wb/chat/away.json'] = JSON.stringify({ at: clock.now() / 1000, by: 'page' })
+  const away = await lift()
+  expect(away.deny).toContain('the user is away, so nobody was asked')
+  expect(asked).toHaveLength(2)                                     // no dialog nobody watches
+})
+
+test('#1720: the weekly model check is one line in the next prompt\'s context, never a toast', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], false)                                  // never checked: due
+  const toasts: string[] = []
+  on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('prompt.context', (_: any, e: any) => ({ blocks: e.blocks }))
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.skill.prompt({ skill: 'workbench', text: 'delegate', frontmatter: {}, source: 'userSettings' })
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.turn.complete(endTurn('t1'))
+  await clock.advance(90_000)                                      // a quiet minute later: due
+  expect(toasts.filter(t => t.includes('model check'))).toEqual([])
+  expect(asked).toEqual([])                                        // no turn of its own
+  const blocks = (await $.prompt.context({ blocks: [] })).blocks
+  expect(blocks.filter((b: any) => b.name === 'workbench-models-due').map((b: any) => b.text)).toEqual([SCOUT_DUE])
+  expect(SCOUT_DUE).toContain('run it only when they ask')
+  const again = (await $.prompt.context({ blocks: [] })).blocks   // said once
+  expect(again.some((b: any) => b.name === 'workbench-models-due')).toBe(false)
+})
+
+// the same news came back at every load while behind (#1720): update-told.json, either host's, holds the line said
+const NEWS3 = 'update available: 3 new commit(s); /workbench-update (or wb update) installs it'
+for (const [what, told, said] of [['said at an earlier load is not said again', NEWS3, []],
+  ['newer than the one said is said, and remembered', NEWS3.replace('3', '2'), [`workbench: ${NEWS3}`]]] as const) {
+  test(`#1720: an update ${what}`, async ($, on) => {
+    const clock = mock.clock(on, { now: 1_800_000_000_000 })
+    const files: Record<string, string> = { '/wb/update-told.json': JSON.stringify({ said: told, at: 1_799_000_000 }) }
+    fakeTasks(on, files, [])
+    on('process.run', (_: any, e: any) => ({ value: { exitCode: 0, stdout: e.argv[1] === 'update' ? NEWS3 : '', stderr: '' } }))
+    const toasts: string[] = []
+    on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+    on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+    await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+    await $.turn.start({ text: 'hi', turnId: 't1' })
+    await $.turn.complete(endTurn('t1'))
+    await clock.advance(2000)
+    expect(toasts.filter(t => t.includes('update available'))).toEqual([...said])
+    expect(JSON.parse(files['/wb/update-told.json']!).said).toBe(NEWS3)
+  })
+}
+
+test('#1720: with no coding choice the coding gate follows Asking first, and "don\'t ask again" writes the user\'s line', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const ts = 1_800_000_000
+  const files: Record<string, string> = {
+    '/wb/tasks/fix-it/task.json': JSON.stringify({ name: 'fix-it', model: 'm', created_at: ts }),
+    '/wb/tasks/fix-it/status.json': JSON.stringify({ phase: 'review', round: 1, updated_at: ts }),
+  }
+  fakeTasks(on, files)
+  let verdicts = VERDICTS('github', 'delete')
+  const runs: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    runs.push(e.argv)
+    if (e.argv[1] === 'studio' && e.argv[2] === 'asks') return { value: { exitCode: 0, stdout: JSON.stringify(verdicts), stderr: '' } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  const asked: string[][] = []
+  on('tool.call', (_: any, e: any) => {
+    if (e.tool !== 'AskUserQuestion') return { result: {}, text: '' }
+    const q = e.questions[0]
+    asked.push(q.options.map((o: any) => o.label))
+    return { result: { questions: e.questions, answers: { [q.question]: "Allow, and don't ask again" } }, text: '' }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const edit = () => $.tool.call({ tool: 'Edit', file_path: '/wb/tasks/fix-it/worktree/a.py', old_string: 'a', new_string: 'b' } as any) as Promise<any>
+  expect((await edit()).deny).toBeUndefined()                      // normal: decides
+  expect(asked).toEqual([])
+  verdicts = VERDICTS('coding')                                    // careful, or "always ask: coding"
+  files['/home/u/.config/workbench/studio/how-you-work.md'] = '## Asking\n- always ask: coding\n'   // a verdict's file moved
+  expect((await edit()).deny).toBeUndefined()
+  expect(asked).toEqual([['Allow', "Don't", "Allow, and don't ask again"]])
+  expect(runs.filter(r => r[1] === 'studio' && r[2] === 'ask')).toEqual([['wb', 'studio', 'ask', 'coding', 'never',
+    "--said=Allow, and don't ask again, in the workbench dialog: Let Claude edit fix-it's code now?"]])
 })

@@ -71,7 +71,7 @@ export async function check(page: any, ctx: E2eCtx) {
     const topic = `${askCard} .sd-topic[data-topic="gpu-time"]`
     await until(async () => await page.locator(topic).isVisible())
     const state = () => page.locator(`${topic} .sd-tstate`).textContent()
-    if ((await state()) !== "doesn't ask") throw new Error('gpu-time at medium: ' + await state())
+    if ((await state()) !== "doesn't ask") throw new Error('gpu-time at normal: ' + await state())
     if ((await page.locator(`${askCard} .sd-topic`).count()) !== 13) throw new Error('not every topic shown')
     await page.locator(`${topic} [role=radio]`, { hasText: 'Always' }).click()
     await until(async () => /^- always ask: gpu-time\b/m.test(saved()[0]))

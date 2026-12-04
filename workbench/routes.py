@@ -130,7 +130,9 @@ USE_NAMES = {"gpu": "GPU", "api": "API", "both": "Both"}  # as the dialog and th
 # stops one before its next round (a round already running finishes)
 AGENTS_GPU = "Agents is GPU, so nothing spends"
 AGENTS_STOPS = "an API task already started stops before its next round"  # the change line's clause
-AGENTS_BACK = "Ask the user: Agents back to Both or API (wb route all both)"
+# the user's own switch, followed: said in one line, never a question (#1720, the nagcheck: "Ask the
+# user: Agents back to Both" for a switch they had just set). Their "Both" is then made at once
+AGENTS_BACK = "It waits: tell the user in one line; Agents on Both (wb route all both) lets it run"
 # When the GPU is busy (#1023, the owner's opt-in): routes.json `busy`, missing is "wait" (queue, as
 # before); "api" starts a role that has an API model on it instead, at wb start only (a
 # running task never moves, nor does anything go from API to the GPU, but by the role's fallback,
@@ -155,8 +157,8 @@ NO_CAP_SAID = "no day cap"
 DAY_USD_SUGGEST = 5  # the cap the first API role takes unless --day-usd gives one (#1322)
 ROUTE_OK = "route-ok.json"  # $WB_HOME/route-ok.json: the mod's dialog approved this one change
 ROUTE_OK_SECS = 120  # the dialog's yes is for the call it let through, run at once, as SEND_OK_SECS
-NO_CAP = (f"no day cap yet: ask the user for one (suggest ${DAY_USD_SUGGEST}), then add "
-          f"--day-usd {DAY_USD_SUGGEST}")
+# a fact and its fix, said in one line, never a question (#1720)
+NO_CAP = f"no day cap yet: add --day-usd {DAY_USD_SUGGEST} (the usual), and say the cap in one line"
 # A role's fallback (#1196): `wb route <role> fallback <id>|gpu|none`. `gpu` is the role's GPU side
 # (its pin, else the router's pick): it spends nothing and sends nothing off the machine, so it
 # needs no yes; an API id does, and a day cap. None is set by default, and Claude never sets one.
@@ -910,8 +912,36 @@ def _gpu_name(gpu: str) -> str:
 class Change:
     doc: dict            # the new document; nothing is written
     line: str            # the change, as the dialog shows it; "" for none
-    gated: bool          # it touches the API side or the cap: the user's yes in the dialog
+    gated: bool          # it touches the API side or raises the cap: asked when `topics` say (#1720)
     roles: list = field(default_factory=list)  # the roles it changes
+    # Asking first's topics it is one of (#1720): `roles` for a change to the API side, `spend` for
+    # one that starts paid API use or raises the cap (or takes it off). asked() reads them: at the
+    # default level neither asks, and the change is made on the driver's call and said in one line
+    topics: list = field(default_factory=list)
+
+    def __post_init__(self):
+        if self.gated and not self.topics:  # a driver pin, a workflow role following again: a role's
+            self.topics = ["roles"]
+
+
+def asked(topics) -> tuple[bool, str]:
+    """Whether a change of these Asking first ``topics`` waits for the user's yes in the host's
+    dialog (#1720, the nagcheck, 2026-12-03: every API-side change Claude ran popped a dialog
+    after the user had asked for it in words), and why in a few words. An agent's call (WB_TASK)
+    always waits: it never answers for the user. Otherwise the first topic studio.asks says to ask
+    about: at the default level none does, so the change is made and said."""
+    if not topics:
+        return False, ""
+    if store.caller_kind() == "agent":
+        return True, "an agent's call: the user's yes, at any level"
+    from . import studio  # it imports more than routes needs at its import
+    whys = []
+    for t in topics:
+        ask, why = studio.asks(t)
+        if ask:
+            return True, f"{t}: {why}"
+        whys.append(f"{t}: {why}")
+    return False, "; ".join(whys)
 
 
 def _role_part(r: str, old: dict, row: dict, cap, who: Callable[[str], str],
@@ -1218,7 +1248,7 @@ def _change(doc: dict, role: str | None, via: str | None, gpu: str | None, api: 
             raise RoutesError(f"busy is wait or api, not {busy!r}")
         new["busy"] = busy
     cap, was = _cap_was(new), _cap_was(doc)
-    parts, gated, changed = [], False, []
+    parts, gated, changed, spend = [], False, [], False
     if role not in (None, "all") and role not in doc["roles"]:
         raise RoutesError(f"no role {role!r}: the roles are {', '.join(roles_of(doc))}")
     for r in (roles_of(doc) if role == "all" else (role,) if role else ()):
@@ -1270,11 +1300,13 @@ def _change(doc: dict, role: str | None, via: str | None, gpu: str | None, api: 
     # priced model set later takes one then
     if to_api and cap is None and _priced(newly, new, free):
         raise _NoCap()
+    spend = to_api and _priced(newly, new, free)  # paid API use it starts: Asking first's `spend` (#1720)
     busy_line, g = _busy_part(doc, new, cap, free, thinks)
     capped = to_api or g  # a line that says "cap $N/day" already
     if busy_line:
         parts.append(busy_line)
         gated |= g
+        spend |= g
     elif busy_now := _busy_newly(doc, new):
         # with the opt-in on, a GPU role given an API model, or Agents back from GPU, can now send
         # code to API while the GPU is busy: the user's yes and a cap, as any role newly on API
@@ -1286,21 +1318,24 @@ def _change(doc: dict, role: str | None, via: str | None, gpu: str | None, api: 
                 *_thinking_on(busy_now, new, thinks), *([cap_said(cap)] if cap is not None else [])]
         parts.append(f"when the GPU is busy, {', '.join(busy_now)} {'starts' if len(busy_now) == 1 else 'start'} "
                      f"on {'its' if len(busy_now) == 1 else 'their'} API model ({'; '.join(said)})")
-        gated = capped = True
+        gated = capped = spend = True
     # `wb route cap off` (#1023) at any time: it was refused while a role could spend on API,
     # which assumed a budget the user may not keep (#1624, the owner, 2026-11-27: "what if i was
     # rich and didnt care?"); API spend stays metered and shown, only the daily limit goes
     if cap == NO_LIMIT and was != NO_LIMIT:
         parts.append(f"day cap {_cap_name(was)} → off: API tasks spend with no daily limit")
-        gated = True
+        spend = True
     elif cap != was:
-        gated = True
+        # raising it lets more be spent: `spend`; lowering it, or a first one, spends less and is
+        # never asked at any level (#1720, the nagcheck: every cap change took the dialog)
+        spend |= was is not None and cap is not None and cap > was
         # else the role's, its fallback's or busy's "cap $N/day" said it
         if was is not None or not (capped or cap_said(cap) in "; ".join(parts)):
             parts.append(f"day cap {_cap_name(was)} → {money(cap)}/day")
     if not changed and not agents and not busy_line and cap == was:
         return Change(new, "", False, [])
-    return Change(new, "; ".join(parts), gated, changed)
+    topics = [*(["roles"] if gated else []), *(["spend"] if spend else [])]
+    return Change(new, "; ".join(parts), bool(topics), changed, topics)
 
 
 def _fallback_check(r: str, fb: str, api: str | None) -> None:
@@ -1329,11 +1364,12 @@ def change_pairs(doc: dict, pairs: list, day_usd=None,
     significant: GPU → API b · your code goes to DeepSeek · thinking off · cap $5/day`."""
     for r, _, _ in pairs:  # a deep workflow's role still following: from the model it follows (#1652)
         doc = seeded(doc, r) if is_workflow(r, doc) else doc
-    new, roles, gated = doc, [], False
+    new, roles, gated, topics = doc, [], False, []
     for i, (r, via, api) in enumerate(pairs):
         ch = change(new, r, via=via, api=api, day_usd=day_usd if i == 0 else None, who=who, free=free, thinks=thinks)
         new, gated = ch.doc, gated or ch.gated
         roles += [x for x in ch.roles if x not in roles]
+        topics += [t for t in ch.topics if t not in topics]
     cap, was = _cap_was(new), _cap_was(doc)
     if not roles and cap == was:
         return Change(new, "", False, [])
@@ -1362,7 +1398,7 @@ def change_pairs(doc: dict, pairs: list, day_usd=None,
         parts.append(f"day cap {_cap_name(was)} → " + ("off" if cap == NO_LIMIT else f"{money(cap)}/day"))
     if held := _held(doc, new, roles, True):
         parts.append(held)
-    return Change(new, " · ".join(parts), gated, roles)
+    return Change(new, " · ".join(parts), gated, roles, topics)
 
 
 def stamp(ch: Change, by: str, now: float | None = None) -> dict:
@@ -1469,9 +1505,12 @@ class Refused(RoutesError):
     """wb start can't run the task as asked: the one line, and its exit code (3; 1 for a
     `--model` that names no model, as before roles)."""
 
-    def __init__(self, msg: str, code: int = 3):
+    def __init__(self, msg: str, code: int = 3, gpu_ok: bool = False):
         super().__init__(msg)
         self.code = code
+        # the role's API model can't run here (no key, not in the catalog): wb start runs this one
+        # task on the role's GPU side instead when it can, and says so (#1720, cli.pick_model)
+        self.gpu_ok = gpu_ok
 
 
 def role_and_size(role: str | None, size: str | None) -> tuple[str, str]:
@@ -1488,8 +1527,8 @@ def role_and_size(role: str | None, size: str | None) -> tuple[str, str]:
 
 
 def no_api_model(role: str) -> str:
-    return (f"{role} role has no API model, and Agents is set to API: ask the user to pick one (wb route "
-            f"{role} --api <id>) or set Agents to Both or GPU (wb route all both|gpu)")
+    return (f"{role} role has no API model, and Agents is set to API: tell the user in one line; it runs once "
+            f"the role has one (wb route {role} --api <id>) or Agents is Both or GPU (wb route all both|gpu)")
 
 
 def off_api(role: str | None, doc: dict | None = None) -> tuple[str, str, str] | None:
@@ -1524,13 +1563,31 @@ def off_api(role: str | None, doc: dict | None = None) -> tuple[str, str, str] |
 
 
 def cant_run(role: str, mid: str, why: str, fix: str, doc: dict) -> str:
-    """The one line for a role whose API model can't run: never another model (#1016)."""
+    """The one line for a role whose API model can't run and no GPU model can take the task
+    either: wb start runs it on the role's GPU side when one can (cli.pick_model, cmd_start: #1720,
+    the nagcheck, 2026-12-03: the driver was told to ask the user with a free local fix at hand).
+    So this is a fact said in one line, with what the user must provide. With Agents on API the
+    GPU is never tried (gpu_side_ok): the user's own switch keeps agents off it."""
     off = off_api(role, doc) or off_api(None)
-    other = (f"{off[1]} ({off[2]})" if doc.get("use") == "api"
-             else f"put the role on the GPU (wb route {role} gpu)")
+    api_only = doc.get("use") == "api"
+    other = f"{off[1]} ({off[2]})" if api_only else f"the role on the GPU (wb route {role} gpu) with a GPU model"
     said = fix and (fix in why or any(w in why for w in ("/connect", "opencode auth login", "top it up")))  # its own remedy
     return (f"{role} role: {mid} can't run: {why}" + (f" ({fix})" if fix and not said else "")
-            + f". Ask the user: fix that, or {other}")
+            + (". Tell" if api_only else ". No GPU model can take it either: tell")
+            + f" the user in one line; it runs once that is fixed, or {other}")
+
+
+def gpu_side_ok(doc: dict | None = None) -> bool:
+    """Whether wb start may run a role's task on the role's GPU side when its API side can't take
+    it (#1720): not while Agents is API, the user's own switch to keep agents off the GPU (the
+    nagcheck's review, 2026-12-03: the move ran them there anyway), nor when routes.json can't be
+    read."""
+    if doc is None:
+        try:
+            doc = read()
+        except RoutesError:
+            return False
+    return doc.get("use") != "api"
 
 
 def said_part(routed: dict) -> str:
@@ -1599,7 +1656,8 @@ def resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None
             gate(m)
         if why := meter.refusal(m, tokens=first, asked=True):  # before the dialog: never ask for a start that is refused
             raise Refused(why)
-        approved = store.under_model()  # the gate above asked (cli.start_gate), an agent's call too (#1310)
+        # cli.start_gate asks only when Asking first does (#1720), an agent's call always (#1310)
+        approved = store.under_model() and asked(["spend"])[0]
         return m, models.status(m), "asked for", {
             "via": "api", "role": role, "provider": m.provider, "provider_name": models.provider_name(m),
             "thinking": "off", "thinking_shown": thinking_of(m, "off"),
@@ -1612,7 +1670,7 @@ def resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None
                       "or set deep workflows to run as each role says (wb deepmode side roles)")
     if forced and via == "api" and not row.get("api"):
         raise Refused(f"{role} role has no API model, and deep workflows run on API only (wb deepmode side): "
-                      f"ask the user to pick one (wb route {role} --api <id>) or set deep workflows to run as "
+                      f"it runs once the role has one (wb route {role} --api <id>) or deep workflows run as "
                       "each role says (wb deepmode side roles)")
     if via == "gpu":
         if row["gpu"] != AUTO:  # the user's pin: that model, never the router's other pick
@@ -1622,10 +1680,16 @@ def resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None
             found = models.discover()
             m = found.get(row["gpu"])
             if m is None:
-                known = ", ".join(found) or f"none ({models.why_none()})"
-                raise Refused(f"{role} role: its GPU model {row['gpu']} isn't found (not in OpenCode's config "
-                              f"now; known: {known}). Ask the user: fix that, or let the router pick "
-                              f"(wb route {role} --gpu auto)")
+                # the router's pick for this task, said; the pin stays the user's (#1720, the
+                # nagcheck: "Ask the user: fix that, or let the router pick" with the pick at hand)
+                top, why = router.choose(size, stack, name, role=role)
+                gone = f"{role} role: its GPU model {row['gpu']} isn't found (not in OpenCode's config now"
+                if top is None:
+                    known = ", ".join(found) or f"none ({models.why_none()})"
+                    raise Refused(f"{gone}; known: {known}), and the router has none to pick ({why}): tell the "
+                                  "user in one line")
+                return top.model, top.state, (f"{gone}), so the router picked for this task; the pin stays "
+                                              f"(wb route {role} --gpu auto drops it) · {why}"), {"via": "gpu", "role": role}
             return m, models.status(m), f"the {role} role's GPU model (wb route)", {"via": "gpu", "role": role}
         # the writing role ranks on its own record (#1025), a coding role on its size's: choose
         # reads that from the role, which also names it in the refusal's API choice (#1024)
@@ -1638,7 +1702,8 @@ def resolve(role: str, size: str, wanted: str | None, stack=(), name: str | None
         raise Refused(no_api_model(role))
     m = models.lookup(mid)
     if m is None or m.kind != "api":  # a provider with no key named as such (#1529)
-        raise Refused(cant_run(role, mid, models.unlisted_why(mid), "", doc))
+        raise Refused(cant_run(role, mid, models.unlisted_why(mid), "", doc),
+                      gpu_ok=not forced and gpu_side_ok(doc))
     # a role on an unpriced model ran with no cap at all once #1016's path skipped this (wave 2's review)
     if why := meter.refusal(m, role, tokens=first):
         raise Refused(why)

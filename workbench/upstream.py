@@ -59,8 +59,6 @@ STOPS = [("auto", "Automatic", "Your orchestrator posts issues, comments and pul
          ("never", "Never", "Fixes stay local patches and posts stay drafts in the outbox: nothing is posted "
           "for you.")]
 SAID = {v: says for v, _, says in STOPS}
-ONLY_USER = ("only the user sets how the driver posts to GitHub: Settings › Posting to GitHub, or "
-             "wb upstream mode auto|daily|never in their own terminal")
 ONLY_USER_UNTRACK = "only the user untracks a clone, with wb upstream untrack DIR in their own terminal"
 AGENT = "an agent posts nothing upstream: ask the reviewer (ask_reviewer)"
 REPOS = "upstream-repos.json"  # the clones of other repos wb upstream tracks
@@ -84,12 +82,30 @@ def mode() -> str:
 
 
 def set_mode(m: str) -> str:
+    """The user's mode, written: from their terminal, the web's click, or the driver on their words
+    (#1720, the nagcheck, 2026-12-03: "stop asking me about GitHub posts" was refused to it, the
+    user sent to Settings); logged in settings-changes.jsonl by whom (cli.main) and undone in
+    Settings. Never an agent's (WB_TASK): it never answers for the user."""
     if m not in MODES:
         raise UpstreamError(f"{m!r}: the modes are {', '.join(MODES)}")
-    if store.under_model():
-        raise UpstreamError(f"not changed: {ONLY_USER}")
+    if store.caller_kind() == "agent":
+        raise UpstreamError(f"not changed: {AGENT}")
     store.write_json(path(), {"mode": m, "at": store.now()})
     return f"Posting to GitHub: {SAID[m]}"
+
+
+def effective_mode() -> str:
+    """How a post goes now, the mode read with Asking first's `github` (#1720): `never` as the user
+    set it; else `auto` when it isn't asked about (a "never ask: github" line, which writes the mode
+    through, or one written by hand); `ask` for a mode of auto that an "always ask" line overrides;
+    else the mode (daily, ask)."""
+    from . import studio  # it reads upstream.json through this module
+    m = mode()
+    if m == "never":
+        return m
+    if not studio.asks("github")[0]:
+        return "auto"
+    return "ask" if m == "auto" else m
 
 
 def default_repo() -> str:
@@ -182,7 +198,7 @@ def ask() -> list[dict]:
     """The posts to ask the user about now, marked asked for today: the daily dialog's, once a
     day (the local date), only in daily mode and only when something waits. Under a lock, so two
     hosts (both CLIs open) never both ask."""
-    if mode() != "daily":
+    if effective_mode() != "daily":
         return []
     with store.locked(_asked_path().with_name("upstream-asked.lock")):
         waiting = items()
@@ -200,7 +216,7 @@ def may_send(ids: list[str]) -> str:
     kind = store.caller_kind()
     if kind == "agent":
         return AGENT
-    if kind == "terminal" or mode() == "auto":
+    if kind == "terminal" or effective_mode() == "auto":
         return ""
     ok = store.take_approval(OK, OK_SECS)
     if ok is not None and sorted(ok.get("ids") or []) == sorted(ids):
@@ -208,7 +224,9 @@ def may_send(ids: list[str]) -> str:
     if mode() == "never":
         return "Posting to GitHub is Never (the user's Settings): the posts stay drafts in the outbox"
     return ("the posts wait for the user: they're asked at their first turn of the day, or send them from "
-            "Settings › Posting to GitHub, or with wb upstream send in their own terminal")
+            "Settings › Posting to GitHub, or with wb upstream send in their own terminal. A post the user "
+            "asked for this turn: wb upstream send <id> --now (their host asks them at once). If they say "
+            'not to ask about posts again: wb studio ask github never --said "<their words>"')
 
 
 def gh(*args: str, timeout: float = 120) -> subprocess.CompletedProcess:
@@ -278,8 +296,10 @@ def queued_line(row: dict) -> str:
     if mode() == "never":
         return (f"kept as a draft, not posted: {line(row)}. Posting to GitHub is Never (the user's Settings); "
                 "tell the user it is in the outbox (wb upstream).")
+    # a post the user asked for is asked about at once, never left for tomorrow (#1720, the nagcheck)
     return (f"queued, not posted yet: {line(row)}. The user is asked once a day, at their first turn; "
-            "keep working (wb upstream lists the outbox).")
+            f"keep working (wb upstream lists the outbox). If the user asked for this post: wb upstream send "
+            f"{row['id']} --now (their host asks them at once).")
 
 
 

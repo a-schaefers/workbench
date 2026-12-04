@@ -681,7 +681,8 @@ def check(root, kind, commit) -> None:
     last fetched), in a scratch worktree removed afterwards. A pull request upstream merged after
     rewording or editing it, or a fix of upstream's own, left the local patch to conflict or
     double up (#1005, 2026-11-22): its tests passing there say upstream likely fixed the same
-    thing. It only says so: dropping the patch is the user's yes, through wb patch drop."""
+    thing. It only says so: dropping it is Asking first's `delete` (#1720: asked at the default
+    level, as Claude Code's auto mode asks before destroying work; dropped and said below it)."""
     _need_clone(kind)
     sha = _out(root, "rev-parse", "-q", "--verify", f"{commit}^{{commit}}", check=False)
     if not sha:
@@ -723,7 +724,7 @@ def check(root, kind, commit) -> None:
         print(no_test)
     else:
         print(f"upstream already passes this patch's tests ({subject}): it likely fixed the same thing. "
-              f"Drop it with the user's yes: wb patch drop {short}")
+              + _drop_said(short))
 
 
 def _owner_repo(url) -> str | None:
@@ -854,8 +855,10 @@ def driver_name() -> str:
 
 def install_hint() -> list[str]:
     """The one line that installs gh on this machine, labelled official or community as GitHub's
-    docs label it. Never snap: GitHub's docs say never to install gh as one.
-    Installing is the user's yes, and most lines need sudo, which Claude's Bash can't answer."""
+    docs label it. Never snap: GitHub's docs say never to install gh as one. A line with no sudo
+    the driver runs itself and says so (#1720, the nagcheck, 2026-12-03: it asked first even for
+    a no-sudo install), unless Asking first asks about installs; a sudo, root or polkit line is the
+    user's to run, as Claude's Bash can't answer its password."""
     if platform.system() == "Darwin":
         if shutil.which("brew"):
             cmd, label = "brew install gh", "official"
@@ -914,10 +917,17 @@ def install_hint() -> list[str]:
                          "run inside WSL")
     # sudo, root and polkit (pamac) lines ask for a password Claude's Bash can't answer: the
     # user's to run; apk and pamac once got "runs:" because only sudo was looked for (#1005)
-    run = ("the user runs, as root: " + cmd if cmd.startswith("apk ") else
-           _user_runs(cmd) if "sudo " in cmd or cmd.startswith("pamac ") else "runs: " + cmd)
-    lines = [f"gh (GitHub's CLI) isn't installed. Installing it is the user's yes: {driver_name()} asks first, then "
-             + run,
+    from . import studio  # it imports more than patches needs at its import
+    theirs = cmd.startswith("apk ") or "sudo " in cmd or cmd.startswith("pamac ")
+    if theirs:
+        said = f"{driver_name()} can't answer its password, so " + (
+            "the user runs, as root: " + cmd if cmd.startswith("apk ") else _user_runs(cmd))
+    elif studio.asks("installs")[0]:
+        said = (f"{driver_name()} asks first (to stop being asked: wb studio ask installs never --said "
+                f'"<their words>"), then runs: {cmd}')
+    else:
+        said = f"{driver_name()} installs it and says so in one line: {cmd}"
+    lines = [f"gh (GitHub's CLI) isn't installed: {said}",
              f"  ({label}; {docs}" + "".join(f"; {n}" for n in notes) + ")"]
     if platform.system() != "Darwin" and shutil.which("brew") and cmd != "brew install gh":
         lines.append("  or, with no sudo: brew install gh (official)")
@@ -966,9 +976,42 @@ def _login_hint(protocol, expired=False) -> list[str]:
     lines.append(_user_runs(f"gh auth login --hostname github.com --git-protocol {protocol}")
                  + f" (a browser or one-time code; {driver_name()} never handles the token)")
     if protocol == "https":
-        lines.append(_user_runs("gh auth setup-git", "then") + ", so git pushes over https with that login "
-                     "(it edits the user's global git config: ask first)")
+        lines.append(_setup_git("then", ": ") + ", so git pushes over https with that login" + _setup_git_tail())
     return lines
+
+
+def _setup_git(how: str, sep: str) -> str:
+    """Who runs `gh auth setup-git` (#1720): the user, asked first, where Asking first asks about
+    `github` (the default); else the driver itself, as it needs no password or browser (the
+    nagcheck's review, 2026-12-03: "the user runs: ! gh auth setup-git (… run it and say so)"
+    told both to run it)."""
+    from . import studio  # it imports more than patches needs at its import
+    if studio.asks("github")[0]:
+        return _user_runs("gh auth setup-git", how, sep)
+    return ("then " if how == "then" else "") + f"{driver_name()} runs gh auth setup-git itself"
+
+
+def _setup_git_tail() -> str:
+    """SETUP_GIT_ASK in brackets, or with `github` not asked about, the edit said in one line."""
+    from . import studio  # it imports more than patches needs at its import
+    return (f" ({SETUP_GIT_ASK})" if studio.asks("github")[0]
+            else " (it edits the user's global git config: say so in one line)")
+
+
+def _drop_said(short: str) -> str:
+    """wb patch check's next step for a patch upstream covers (#1720): asked when Asking first asks
+    about `delete` (the default), with the way to stop being asked; else dropped and said."""
+    from . import studio  # it imports more than patches needs at its import
+    if studio.asks("delete")[0]:
+        return (f"Ask the user before dropping it (wb patch drop {short}); if they say not to ask about "
+                'deleting again: wb studio ask delete never --said "<their words>"')
+    return f"Drop it and say so in one line: wb patch drop {short}"
+
+
+# `gh auth setup-git` edits the user's global git config: asked once on the GitHub path, which
+# their "never ask: github" line ends (#1720, the nagcheck's keep-asked)
+SETUP_GIT_ASK = ('it edits the user\'s global git config: ask first; if they say not to ask about GitHub again: '
+                 'wb studio ask github never --said "<their words>"')
 
 
 def gh_state(root=None) -> dict:
@@ -1482,7 +1525,7 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
     # goes. ``approved``: the outbox's own send of it, on the user's yes (upstream.send)
     if store.under_model() and not approved and store.caller_kind() != "agent":
         from . import upstream
-        m = upstream.mode()
+        m = upstream.effective_mode()  # Asking first's `github` read in (#1720)
         if m == "never":
             raise PatchError(f"not sent: Posting to GitHub is Never (the user's Settings), so pr/{slug} stays "
                              "a branch here; tell the user it is ready (wb patch list)")
@@ -1641,8 +1684,8 @@ def open_pr(root, repo, base, branch, sha, title, body_file, draft=False, *, rem
         time.sleep(wait)
     if r.returncode:
         if protocol == "https":
-            err += ("; if git has no login for github.com over https: " + _user_runs("gh auth setup-git", sep=" ") + " "
-                    "(it edits the user's global git config: ask first)")
+            err += ("; if git has no login for github.com over https: " + _setup_git("the user runs", " ")
+                    + _setup_git_tail())
         raise failed(f"git push to {where}", err)
     done.append(f"pushed {branch} to {where}")
     print(f"pushed {branch} to {where}" + (f" (forked from {repo})" if where != repo else ""))

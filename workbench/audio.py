@@ -4,8 +4,8 @@ Claude writes the brief, `wb audio` has a local audio model make a few candidate
 one in the ways Claude can read: its length against the one asked for, its peak and clipping, its
 silences (a lead, a tail, a gap in the middle: a music model cut short), its loudness and a
 spectrogram picture (with ffmpeg), and for speech a listener (a speech recognition engine) that
-transcribes it back, scored against the script as a word error rate. Taste stays the user's: for
-music and a voice's character Claude shortlists and asks the user to listen.
+transcribes it back, scored against the script as a word error rate. Claude keeps its best by those
+checks and says which; the user listens first only when Asking first asks about media-picks (#1720).
 
 Engines are described in ~/.config/workbench/audio.json (`$WB_AUDIO`), name -> entry, shaped like
 images.json: {"command": "<argv template>"} or {"url": "<an OpenAI /v1/audio/speech server>"},

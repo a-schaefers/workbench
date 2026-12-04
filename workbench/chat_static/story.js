@@ -44,7 +44,7 @@ const STORY_DRIVERS = {
 const STORY_TEXTS = {
     "purpose": "Message {who} from anywhere: most work can run from here. A prompt {who} raises waits in its terminal (`ssh` + `tmux`); run {who} with permissions granted to skip those. Your settings live here too.",
     "rule.terminal": "The terminal is where {who} lives, on this machine or over `ssh` + `tmux`: a prompt {who} raises (a permission, a question, a plan) is answered there, never here, and the line at the top of the chat says while one waits.",
-    "rule.settings": "The web app's Settings are the source of truth: {who} changes one only when you ask and say yes.",
+    "rule.settings": "The web app's Settings are the source of truth: {who} changes one only when you ask for that change.",
     "receipt.blocked": "Waiting behind the prompt in the terminal",
     "lane": "This chat is a second lane to {who}, not a copy of the terminal: {who} answers here with what matters, and most work can run from here, more so with {who} run with permissions granted.",
     "tour.welcome": "Workbench is a harness: {orchestrator_intro} hands work to agents running on your graphics card or on API models, then checks what they made. This page is its dashboard.",

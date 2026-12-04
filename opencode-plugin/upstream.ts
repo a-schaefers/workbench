@@ -34,7 +34,7 @@ import {
   trackedWhere, upstreamAim, type Target, type Where,
 } from '../mod/hooks/shell.ts'
 import type { Asker, Before } from './consent.ts'
-import { NOT_SENT, SEND_ASK, SEND_VIA_TOOL, UPSTREAM_NEVER, UPSTREAM_QUEUE, places, upstreamFile, upstreamMode,
+import { NOT_SENT, SEND_ALWAYS, SEND_ASK, SEND_VIA_TOOL, UPSTREAM_AWAY, UPSTREAM_NEVER, UPSTREAM_QUEUE, places, upstreamFile, upstreamMode,
   type Env } from './gates.ts'
 
 export type Row = Record<string, unknown>
@@ -62,9 +62,18 @@ export interface UpstreamDeps {
   readonly approve?: (session: string, ids: string[]) => Promise<void>
   // a directory's entries' names ([] when it can't be read): ask mode's outbox form reads outbox/
   readonly list?: (dir: string) => string[]
+  // whether the user is away (consent.ts's, wb's chat.away): no form then, nothing waits (#1720)
+  readonly away?: (session: string) => Promise<boolean>
+  // whether Asking first asks about `github` (consent.ts's `wb studio asks` verdicts), null when wb
+  // can't say: daily, the default, is `auto` where it doesn't (the level Never, #1720, 2026-12-04)
+  readonly github?: (session: string) => Promise<boolean | null>
 }
 
-export const UPSTREAM_ASK = { yes: 'Send all', no: 'Not today' }
+// every remaining ask offers the way to stop it (#1720): "never ask: github", Posting to GitHub's
+// Automatic, written through by `wb studio ask`
+export const UPSTREAM_ASK = { yes: 'Send all', no: 'Not today', always: "Send all, and don't ask again" }
+export const SEND_ASK_ALWAYS = { ...SEND_ASK, always: SEND_ALWAYS }
+export { UPSTREAM_AWAY }
 
 // A no, or gh's silence, is asked again only after this (a yes holds for the server's life), so a
 // user's gated calls don't each wait on gh (the mod's PUSH_RECHECK_MS)
@@ -118,18 +127,23 @@ export class Upstream {
     return ok
   }
 
-  // Posting to GitHub's mode (upstream.json beside routes.json): never a form mid-work but in `ask`
-  private mode(env: Env): string {
-    return upstreamMode(this.d.read(upstreamFile(places(env, process.cwd()))))
+  // Posting to GitHub's mode (upstream.json beside routes.json): never a form mid-work but in `ask`;
+  // as wb reads it (upstream.effective_mode, the mod's upstreamMode): daily is `auto` where Asking
+  // first doesn't ask about github (Never: "not even before GitHub posts", #1720, 2026-12-04)
+  private async mode(env: Env, session: string): Promise<string> {
+    const m = upstreamMode(this.d.read(upstreamFile(places(env, process.cwd()))))
+    if (m !== 'daily' || !this.d.github) return m
+    return (await this.d.github(session).catch(() => null)) === false ? 'auto' : m
   }
 
   // The daily form (upstream.ask; the mod's dailyUpstream): at the user's typed prompt, once a day,
   // the posts the outbox holds, Send all or Not today; wb marks the day asked before it answers
   async daily(session: string): Promise<void> {
     if (this.asking || !this.d.wb) return
-    const mode = this.mode(this.d.env())
+    const mode = await this.mode(this.d.env(), session)
     if (mode === 'ask') return this.outbox(session)
     if (mode !== 'daily') return  // wb only when it could ask
+    if (await this.d.away?.(session)) return  // never a form nobody watches (#1720): wb's day stays unasked
     this.asking = true
     try {
       const r = await this.d.wb(['upstream', 'ask', '--json'], session)
@@ -139,7 +153,9 @@ export class Upstream {
       const n = rows.length
       const question = `Workbench has ${n} post${n === 1 ? '' : 's'} for GitHub waiting (Settings › Posting to GitHub ` +
         `is once a day):\n${rows.map(x => `• ${String(x.line ?? x.id)}`).join('\n')}\n\nSend ${n === 1 ? 'it' : 'them'} now?`
-      if (await this.d.asker.ask(session, { title: 'Workbench', question, ...UPSTREAM_ASK }) !== 'yes') return
+      const a = await this.d.asker.ask(session, { title: 'Workbench', question, ...UPSTREAM_ASK })
+      if (a !== 'yes' && a !== 'always') return
+      if (a === 'always') await this.never(session, UPSTREAM_ASK.always, `${n} post${n === 1 ? '' : 's'} for GitHub`)
       const ids = rows.map(x => String(x.id))
       await this.d.approve?.(session, ids)
       await this.d.wb(['upstream', 'send', ...ids], session)
@@ -156,6 +172,7 @@ export class Upstream {
   // life, a no leaving it in the outbox; a form not shown is asked again at the next prompt.
   async outbox(session: string): Promise<void> {
     if (this.asking || !this.d.wb || !this.d.list) return
+    if (await this.d.away?.(session)) return
     this.asking = true
     try {
       const root = places(this.d.env(), process.cwd()).home
@@ -174,10 +191,11 @@ export class Upstream {
           `Body:\n${body}\n\nSend it?`
         // a form never shown (no TUI in time) is no answer: asked again at the next prompt, which
         // a row marked asked first never was for the server's life (the review of PR 2, 2026-12-02)
-        const answer = await this.d.asker.ask(session, { title: 'Workbench', question, ...SEND_ASK })
+        const answer = await this.d.asker.ask(session, { title: 'Workbench', question, ...SEND_ASK_ALWAYS })
         if (answer === 'none') break
         this.asked.add(id)
-        if (answer !== 'yes') continue
+        if (answer !== 'yes' && answer !== 'always') continue
+        if (answer === 'always') await this.never(session, SEND_ALWAYS, line)  // as the mod's askOutbox (#1720)
         await this.d.approve?.(session, [id])
         await this.d.wb(['upstream', 'send', id], session)
       }
@@ -245,7 +263,7 @@ export class Upstream {
       }
     }
     if (!aim.why) return ''
-    const mode = this.mode(env)
+    const mode = await this.mode(env, session)
     if (aim.why === 'send') return mode === 'ask' ? SEND_VIA_TOOL : '' // wb patch send decides by the mode itself
     if (aim.why === 'plugin' && !aim.named && !originIs(await this.d.origin(aim.at), g.slugs)) return ''
     if (aim.why === 'slug' && await this.developer(aim.at, g)) return ''
@@ -266,7 +284,7 @@ export class Upstream {
   // its repo alone), the most specific clone deciding, then the mode; `wb patch send` is Workbench's
   private async tracked(session: string, command: string, cwd: string, g: Where & { home: string; root: string }): Promise<string> {
     const targets = this.targets(g)
-    if (!targets.length || this.mode(this.d.env()) === 'auto') return '' // auto: before any git or gh call
+    if (!targets.length || await this.mode(this.d.env(), session) === 'auto') return '' // auto: before any git or gh call
     // a place in no tracked clone: its remotes, for a worktree or another clone of a tracked repo
     const remotes = new Map<string, string>()
     const read = this.d.remotes ?? this.d.origin
@@ -282,7 +300,7 @@ export class Upstream {
   // patch, ask's form naming that repo
   private async decide(session: string, hits: { repo: string; shown: string }[]): Promise<string> {
     if (!hits.length) return ''
-    const mode = this.mode(this.d.env())
+    const mode = await this.mode(this.d.env(), session)
     if (mode === 'auto') return ''
     for (const { repo, shown } of hits) {
       if (await this.maintainer([repo])) continue
@@ -307,15 +325,22 @@ export class Upstream {
     if (!githubAimsUpstream(name, input, g.slugs)) return ''
     if (await this.developer(cwd, g)) return ''
     if (await this.maintainer(g.slugs)) return ''
-    const mode = this.mode(env)
+    const mode = await this.mode(env, session)
     if (mode === 'auto') return ''
     if (mode !== 'ask') return mode === 'never' ? UPSTREAM_NEVER : UPSTREAM_QUEUE
     return this.ask(session, `The driver wants to send this to GitHub (${g.slug}), publicly: ${tool} ${shownInput(input)}`)
   }
 
   private async ask(session: string, what: string): Promise<string> {
-    const a = await this.d.asker.ask(session, { title: 'Workbench', question: `${what}\n\nSend it?`, ...SEND_ASK })
+    if (await this.d.away?.(session)) return UPSTREAM_AWAY // to the outbox: nothing waits on the user (#1720)
+    const a = await this.d.asker.ask(session, { title: 'Workbench', question: `${what}\n\nSend it?`, ...SEND_ASK_ALWAYS })
     if (a === 'none') return NO_FORM_SENT
-    return a === 'yes' ? '' : NOT_SENT
+    if (a === 'always') await this.never(session, SEND_ASK_ALWAYS.always, what.split('\n')[0] ?? '')
+    return a === 'yes' || a === 'always' ? '' : NOT_SENT
+  }
+
+  // the user's "never ask: github" (wb studio ask), their click quoted
+  private async never(session: string, label: string, about: string): Promise<void> {
+    await this.d.wb?.(['studio', 'ask', 'github', 'never', `--said=${label}, in the workbench form: ${about}`], session)
   }
 }

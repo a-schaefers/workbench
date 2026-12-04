@@ -68,8 +68,10 @@ test("the patch procedure states OpenCode's facts, never Claude Code's: no `!` p
   expect(patching.match(/claude plugin install|restart of Claude|\bdialogs?\b|Once, on a marketplace install/g)).toEqual(null)
   // OpenCode's install can't keep a patch: wb patch says what makes a clone; the form asks for every send (upstream.ts)
   const says = ["`/reload-plugins` in Claude Code", "On a machine with Claude Code's install too, it found local changes",
-    '`wb patch` refuses there and prints the two commands that make one', 'The plugin holds\nevery send to workbench upstream', 'GitHub MCP tool yourself (those ask in\nthe same form',
-    'the form waits in the terminal for their answer', '**A GitHub MCP server is optional**']
+    '`wb patch` refuses there and prints the two commands that make one',
+    // #1720 (2026-12-03): a send waits on the form only where Posting to GitHub asks each time
+    '`ask` holds each send until the user approves that one call in a form', 'GitHub MCP tool yourself\n(those ask in the same form',
+    'while the form waits, tell them there what it would send', '**A GitHub MCP server is optional**']
   expect(says.filter((s) => !patching.includes(s))).toEqual([])
 })
 
@@ -237,7 +239,7 @@ test('when a config source\'s workbench wins (applied after plugins), the transf
 test("the media part names OpenCode on Studio's cards and in what Asking first asks before, as the view does (driver.who)", () => {
   const creative = (OPENCODE['workbench-creative'] ?? '').replace(/\s+/g, ' ')
   const says = ["Studio › OpenCode's notes", "Studio's What OpenCode can use", 'How OpenCode will choose',
-    "> At Asking first's default, medium, OpenCode asks you first before: > - Posting to GitHub for you"]
+    "> At Asking first's default, Normal, OpenCode asks you first before: > - Posting to GitHub for you"]
   expect(says.filter((s) => !creative.includes(s))).toEqual([])
   expect(creative.includes('<!-- story:skill.asks:claude-code -->')).toBe(false)
 })

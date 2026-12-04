@@ -29,8 +29,9 @@ Find the job, read that row, and read the vetting section below only before you 
 | ComfyUI, other local generators, upscaling | this file | Local generation |
 
 Each table row puts the pick first. "Open" says whether the user must have the app running (yes:
-creative.md's consult line for an app that must be open). Offer an install; never do one unasked
-(creative.md). Name a paid or online one as such.
+creative.md's consult line for an app that must be open). Install what a job needs and say it in
+one line (creative.md; asked first only where Asking first asks before `installs`). Name a paid or
+online one as such.
 
 ## Choosing how to drive an app
 

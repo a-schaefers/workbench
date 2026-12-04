@@ -226,6 +226,30 @@ test('Posting to GitHub never holds work on a form: daily queues, never keeps it
   } finally { t.done() }
 })
 
+test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily stays where github is asked or wb can\'t say (#1720)', async () => {
+  // the owner, 2026-12-04: Never "asks nothing, not even before GitHub posts", each said in a line;
+  // a hand-chosen ask or never is the user's row and stands
+  const t = setup('yes')
+  try {
+    const issue = t.shell('gh issue create --repo a-schaefers/workbench --title t --body-file b.md')
+    let github: boolean | null = false
+    const calls: string[][] = []
+    const up = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d,
+      github: async () => github, wb: async (args, session) => { calls.push([session, ...args]); return { code: 0, out: '{"items": []}' } } })
+    for (const [mode, asked, want] of [['daily', false, ''], [undefined, false, ''], ['daily', true, UPSTREAM_QUEUE],
+      ['daily', null, UPSTREAM_QUEUE], ['never', false, UPSTREAM_NEVER], ['auto', true, '']] as const) {
+      if (mode === undefined) rmSync(t.mode, { recursive: true, force: true })
+      else writeFileSync(t.mode, JSON.stringify({ mode }))
+      github = asked
+      expect([mode, asked, await up.refusal(issue)]).toEqual([mode, asked, want])
+    }
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    github = false
+    await up.daily('ses_1')                                            // auto: no daily form, wb not run
+    expect([calls, t.asked]).toEqual([[], []])
+  } finally { t.done() }
+})
+
 test('Posting to GitHub: upstream.json and the daily yes are the user\'s, guarded as routes.json is', () => {
   const p = places({ HOME: '/u', WB_HOME: '/u/state' }, '/')
   expect(guarded('/u/.config/workbench/upstream.json', p)).toBe('upstream')
@@ -438,7 +462,7 @@ test('in ask mode a queued pull request to another repo brings up the outbox for
       list: d => { try { return readdirSync(d) } catch { return [] } },
       wb: async (args, session) => { calls.push([session, ...args]); return { code: 0, out: args[1] === 'ask' ? '{"items": []}' : 'sent' } },
       approve: async (session, ids) => { approved.push([session, ids]) },
-      asker: { ask: async (_s, q) => { t.asked.push(q.question); expect([q.yes, q.no]).toEqual(['Send it', "Don't send"]); return answer } } })
+      asker: { ask: async (_s, q) => { t.asked.push(q.question); expect([q.yes, q.no, q.always]).toEqual(['Send it', "Don't send", "Send it, and don't ask again"]); return answer } } })
     await up.daily('ses_1')
     expect(t.asked.length).toBe(1)
     has(t.asked[0], 'open a pull request on GitHub (someone/skills)')
@@ -466,11 +490,43 @@ test('in ask mode a queued pull request to another repo brings up the outbox for
     has(t.asked[3], 'pull request pr/more')
     await up.daily('ses_1')
     expect(t.asked.length).toBe(4)
+    // #1720: the row's form offers the way to stop asking, as the mod's askOutbox: it sends, and
+    // writes the user's "never ask: github"
+    row('bbbb0005', { repo: 'someone/skills', dir: join(t.top, 'skills'), branch: 'pr/last', sha: 'c'.repeat(40), base: 'main', title: 'Last' })
+    answer = 'always'
+    await up.daily('ses_1')
+    expect(t.asked.length).toBe(5)
+    expect(calls.slice(-2).map(c => c.slice(0, 5))).toEqual([['ses_1', 'studio', 'ask', 'github', 'never'],
+      ['ses_1', 'upstream', 'send', 'bbbb0005']])
+    expect(approved.at(-1)).toEqual(['ses_1', ['bbbb0005']])
     // daily keeps its once-a-day form (wb upstream ask), never this one
     writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
     row('bbbb0003', { repo: 'someone/skills', dir: join(t.top, 'skills'), branch: 'b', title: 'T' })
     await up.daily('ses_1')
-    expect(t.asked.length).toBe(4)
+    expect(t.asked.length).toBe(5)
     expect(calls.at(-1)).toEqual(['ses_1', 'upstream', 'ask', '--json'])
+  } finally { t.done() }
+})
+
+test('#1720: a send asked per post offers don\'t ask again, which writes the user\'s line; away, no form and the post goes to the outbox', async () => {
+  const t = setup('always')
+  try {
+    const fix = join(t.root, 'upstream', 'fix')
+    const said: string[][] = []
+    let options: string[] = []
+    const d = (t.up as unknown as { d: Record<string, unknown> }).d
+    d.wb = async (args: string[]) => { said.push(args); return { code: 0, out: '' } }
+    d.asker = { ask: async (_s: string, q: { question: string; yes: string; no: string; always?: string }) => {
+      t.asked.push(q.question); options = [q.yes, q.no, ...(q.always ? [q.always] : [])]; return 'always' } }
+    expect(await t.up.refusal(t.shell('git push', fix))).toBe('')                 // sent
+    expect(options).toEqual(['Send it', "Don't send", "Send it, and don't ask again"])
+    expect(said.map(a => a.slice(0, 4))).toEqual([['studio', 'ask', 'github', 'never']])
+    has(said[0]![4], "--said=Send it, and don't ask again, in the workbench form: ")
+    d.away = async () => true
+    const away = await t.up.refusal(t.shell('git push', fix))
+    has(away, 'not sent: the user is away')
+    has(away, 'wb upstream post issue')
+    expect(t.asked.length).toBe(1)                                                 // no form nobody watches
+    expect(UPSTREAM_ASK.always).toBe("Send all, and don't ask again")
   } finally { t.done() }
 })

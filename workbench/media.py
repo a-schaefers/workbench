@@ -335,7 +335,7 @@ def online(e: dict) -> str:
 
 def online_mark(e: dict) -> str:
     """An online engine's mark in `wb image|audio|video --list`, or ""."""
-    return f" · online ({host}): the brief leaves this machine, one candidate unless asked" if (host := online(e)) else ""
+    return f" · online ({host}): the brief leaves this machine" if (host := online(e)) else ""
 
 
 def shares_gpu(host: str | None) -> bool:

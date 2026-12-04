@@ -3,8 +3,8 @@
 Claude writes the brief, `wb video` has a video model of the user's make a few candidates, and
 checks each one in the ways Claude can: its length and size against the ones asked for, measured by
 ffprobe when it is here, and a strip of frames across the clip (ffmpeg) that Claude looks at as it
-looks at an image. Motion and timing stay the user's to judge: Claude shortlists and asks the user
-to watch. The clip it keeps goes into the project, committed like any other change. Every clip gets
+looks at an image. Claude keeps its best by those and says which; the user watches first only when
+Asking first asks about media-picks (#1720). The clip it keeps goes into the project, committed like any other change. Every clip gets
 a .json sidecar with its prompt, seed, length, size and engine, so it can be made again.
 
 Engines are described in ~/.config/workbench/videos.json (`$WB_VIDEOS`), name -> entry, shaped

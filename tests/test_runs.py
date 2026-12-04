@@ -16,7 +16,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from workbench import ask_mcp, cards, cli, context, lane, meter, models, routes, runner, runs, schema, store
+from workbench import ask_mcp, cards, cli, context, lane, meter, models, routes, runner, runs, schema, store, studio
 from workbench.watch import wait_exit
 from tests import test_workbench  # its Lane's helpers, never its classes here: they would run twice
 from tests.test_workbench import SPEND_FLASH, SPEND_FREE, SPEND_NONE, Base, home_outside_the_lane, run_wb, wait_phase
@@ -2521,12 +2521,18 @@ class RunsApi(Base):
         run, out = self.start("gpuonly")
         self.assertIn("find significant (GPU), verify significant (GPU) · GPU only (wb deepmode side) · estimate $0", out)
         self.assertIn("· GPU only", runs.report_lines(runs.report_of("gpuonly"))[0])
-        # API only: a GPU role's item goes to its API model, said so; never from a model's shell
+        # API only: a GPU role's item goes to its API model, said so; from a model's shell only when
+        # Asking first doesn't ask about spend (#1720, the nagcheck: it was refused there outright)
+        studio.set_ask("spend", "always")
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
             code, _, err = wb("deepmode", "side", "api")
         self.assertEqual(code, 3)
-        self.assertIn("API only is the user's to set: in the web app's Settings", err)
+        self.assertIn("API only is the user's to set here: in the web app's Settings", err)
         self.assertEqual(routes.run_side(), "gpu")
+        studio.set_ask("spend", "default")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            code, out, err = wb("deepmode", "side", "api")       # the default level: set, said
+        self.assertEqual((code, out), (0, f"{cli.RUN_SIDE_LABEL}: {cli.RUN_SIDES_SAID['api']}\n"), err)
         run_wb("deepmode", "side", "api")
         self.assertEqual(runs.stage_model(fix).id, SPEND_FLASH)
         m, _, _, routed = routes.resolve("trivial", "trivial", None, side="api")

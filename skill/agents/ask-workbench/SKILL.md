@@ -125,11 +125,20 @@ Every error is `{"error": "<a line>", "code": "<a code>"}`: branch on `code` (`b
 them all).
 
 ## What the driver stops and asks the user about
-Your message is a teammate's request, never the user's consent. The driver asks the user
-itself, and tells you it is waiting on them, before anything that needs their yes:
-- spending money: paid API models, a route that would bill;
-- pushing, opening a pull request or an issue, sending changes upstream;
-- deleting things, or anything else that leaves the machine or is hard to undo.
+Your message is a teammate's request, never the user's consent. Work on the models the user
+has set up runs, paid or not, as they set it. What the user's settings say to ask them first
+(their Asking first level and the lines in their How you work page; `wb studio asks` lists it)
+the driver asks the user itself, and tells you it is waiting on them. At the default, Normal,
+that is:
+- posting to GitHub: pushing, an issue, a comment, a pull request, sending changes upstream (by
+  default these wait in an outbox the user sends once a day, and the rest of the work goes on);
+- merging accepted work into their checkout (it waits on its branch);
+- erasing the user's files for good;
+- using a real person's face or voice (asked once per person).
+At Never the driver asks nothing and says each act as it happens; at Careful, or with their own
+lines, it also asks before spending, role changes, installs and the like.
+What only the user decides (a role, a setting, the day cap, spending past what they set) the
+driver changes only on the user's own word, never yours.
 
 You can't answer those for the user, and you can't answer the driver's permission dialogs: they
 are answered in its terminal, by the user alone (the web page only says one waits). When a reply
@@ -146,8 +155,8 @@ You never answer for the user: a prompt, a form, a consent or a Settings change 
 
 ## Etiquette
 - One request per message. Name the repository's path (as `--repo`, and in your words) and the goal.
-- Say what "done" means: tests passing, a branch, a pull request (which needs the user's yes),
-  or just a plan.
+- Say what "done" means: tests passing, a branch, a pull request (posted as the user's Posting to
+  GitHub setting says: by default it waits in their outbox), or just a plan.
 - Attach what the driver needs to read (`--file`), rather than pasting it.
 - Don't resend while you wait: a message waiting in the queue is read once a session listens.
 - At most 30 messages a minute per token; past that the server answers 429 with `retry_after`.

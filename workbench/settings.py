@@ -30,10 +30,10 @@ type at their terminal is: the child isn't Claude, so `wb route` doesn't gate it
 file is written. It stamps a role change `by: "web"` (WB_ACTOR; CLAUDECODE, or an OpenCode driver's
 session id, wins over it).
 
-Claude writes through the same apply() (#1287, `wb settings set`, on the user's clear ask and yes
-in the conversation: the owner, 2026-11-24, "We trust Claude"), with by="claude": its child keeps
-Claude's environment, so a row that moves a role to API, or any other change `wb route` gates,
-still waits for the mod's dialog (route-ok.json), as `wb route` typed by Claude does. Each change
+Claude writes through the same apply() (#1287, `wb settings set`, when the user asks for the change
+in the conversation, their ask the yes: the owner, 2026-11-24, "We trust Claude"; #1720), with
+by="claude": its child keeps Claude's environment, so a change `wb route` gates (where Asking first
+asks about its topics) waits for the mod's dialog (route-ok.json), as `wb route` typed by Claude does. Each change
 that went through is a row of settings-changes.jsonl (record()), `by` who made it.
 """
 from __future__ import annotations
@@ -180,17 +180,28 @@ LOWEST_SAID = "thinking at its lowest effort"  # runner.THINKING_LOWEST's openin
 # set up"), with wb's own line; the mod's [workbench] turn says who changed what before it
 PROBE_HELP = (
     "Agent code navigation (the probe experiment) is on, but it can't work yet. wb says: {said}\n"
-    "Offer to set it up, and install nothing without their yes. probe (github.com/probelabs/probe) "
+    "{setup} probe (github.com/probelabs/probe) "
     "is a code-search command-line tool; the agents need its release binary, whose `probe --help` "
     "lists `symbols` (crates.io's probe-code 0.6.0 doesn't, though it reports the same version). "
     "Pick the asset for this OS and CPU from github.com/probelabs/probe/releases, put `probe` in a "
     "directory on the PATH you and wb run with (such as ~/.local/bin), then run `wb experiment "
     'probe` until it says "and working". Tasks started from then use it; running ones keep '
     "what they started with. If they would rather not, `wb experiment probe off`.")
+# What the driver does about a row the user turned on that needs setting up (#1720, the nagcheck,
+# 2026-12-03: it offered, then installed nothing without a second yes): sets it up and says so,
+# unless Asking first asks about installs (Careful, or the user's "always ask" line)
+SETUP_DO = "They turned it on: set it up now, and say what you did in one line."
+SETUP_ASK = "Offer to set it up, and install nothing without their yes."
+
+
+def setup_line() -> str:
+    """SETUP_ASK when Asking first asks about `installs`, else SETUP_DO."""
+    from . import studio  # studio imports more than the rows need at their import
+    return SETUP_ASK if studio.asks("installs")[0] else SETUP_DO
 
 
 def _probe_help(value, said: str) -> str | None:
-    return PROBE_HELP.format(said=said) if value == "on" and "not set up" in said else None
+    return PROBE_HELP.format(said=said, setup=setup_line()) if value == "on" and "not set up" in said else None
 
 
 # The decision model's setup (#1722; the owner, 2026-12-03: "if enabled, provide a simple way to set
@@ -1088,8 +1099,8 @@ def setup_rows() -> list[dict]:
 # Read from small files in-process, never a child: GET /api/settings?group=studio is this alone
 STUDIO_FOUND, STUDIO_NOTES, STUDIO_CHOOSE = "studio.found", "studio.learned", "studio.choose"
 STUDIO_DROP, STUDIO_ASKS, STUDIO_POINTER = "studio.drop", "studio.asks", "studio-pointer"
-# Asking first's three stops (#1720): the owner's words, studio.LEVEL_SAYS
-ASK_LEVEL_LABELS = {"low": "Low", "medium": "Medium (default)", "high": "High"}
+# Asking first's three stops (#1720, the owner's, 2026-12-04): Never, Normal, Careful, and his words, studio.LEVEL_SAYS
+ASK_LEVEL_LABELS = {"never": "Never", "normal": "Normal (default)", "careful": "Careful"}
 
 
 def _ask_levels() -> list:
@@ -1142,7 +1153,7 @@ def _newest_change(key: str) -> dict | None:
 def _limit_says(v: float | None, who: str) -> str:
     from . import studio
     if v is None:
-        return f"Off: no limit. Whether {who} asks before spending is Asking first's (asked at High)."
+        return f"Off: no limit. Whether {who} asks before spending is Asking first's (asked at Careful)."
     return f"{who} pays without asking up to {studio.money(v)} a request, on a service you named."
 
 
@@ -1932,9 +1943,12 @@ def offers(spend: bool, now: float | None = None) -> dict:
             if help:
                 got["offers"].append({
                     "ts": ts, "key": key, "label": label,
-                    "text": f"[workbench] {change_said(r)}\n{help[:4000]}\n"
-                            "Offer to help with it, and install or change nothing without their yes.",
-                    "toast": f"{label} changed on the web app: the driver will offer to set it up"})
+                    # the level now, not when the row was written: its note's sentence is swapped
+                    "text": f"[workbench] {change_said(r)}\n"
+                            + help[:4000].replace(SETUP_ASK, line := setup_line()).replace(SETUP_DO, line)
+                            + ("" if SETUP_ASK in help or SETUP_DO in help else f"\n{line}"),
+                    "toast": f"{label} changed on the web app: the driver will "
+                             + ("offer to set it up" if line == SETUP_ASK else "set it up")})
             elif not SAID_ELSEWHERE.fullmatch(key):
                 got["notes"].append({"ts": ts, "key": key, "text": change_said(r)})
         if spend and newest > mark:

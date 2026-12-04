@@ -24,9 +24,13 @@ const pw: any = createRequire(import.meta.url)(process.env.PLAYWRIGHT || 'playwr
 const home = mkdtempSync(join(tmpdir(), 'wbchat-'))
 // The user's roles, OpenCode config and OpenCode stay out too (#1286): the Settings rows run `wb
 // route --json` and `wb models --json`, and the user's catalog, read in the background into this
-// WB_HOME's hosted.json, renamed the Stats check's providers on the next engine
+// WB_HOME's hosted.json, renamed the Stats check's providers on the next engine. Their image and
+// video engines too (#1720, 2026-12-03): one in the user's images.json is `wb models --json`'s
+// `media`, which gives each role a generator row under More, and the #1553 check failed on any
+// machine that has one, though CI's has none
 const env = { ...process.env, WB_HOME: join(home, 'state'), WB_CHAT_TOKEN: join(home, 'token'),
   WB_CHAT_CONFIG: join(home, 'chat.json'), WB_SAVINGS: join(home, 'savings.json'), WB_AUDIO: join(home, 'audio.json'),
+  WB_IMAGES: join(home, 'images.json'), WB_VIDEOS: join(home, 'videos.json'),
   WB_ROUTES: join(home, 'routes.json'), WB_OPENCODE_CONFIG: join(home, 'opencode.json'), WB_OPENCODE_BIN: 'false',
   // a GPU listener's turn (#1203): the lease here, never a shared GPU's, and no model of the
   // user's unloaded for it (WB_FAKE_MODELS: free_gpu does nothing; no config of theirs read)
@@ -408,8 +412,10 @@ async function run(engine: string, device?: string) {
     const how = (await page.textContent('#how')).replace(/\s+/g, ' ')
     for (const want of ['This chat is a second lane to Claude', 'The terminal is where Claude lives',
                         'a prompt Claude raises (a permission, a question, a plan) is answered there, never here, and the line at the top of the chat says while one waits',
-                        'more so with Claude run with permissions granted', "Settings are the source of truth: Claude changes one only when you ask and say yes"])
+                        'more so with Claude run with permissions granted', "Settings are the source of truth: Claude changes one"])
       if (!how.includes(want)) throw new Error(how)
+    // #1720 (2026-12-03): the user's ask is the yes, Settings' rule never promises a second one
+    if (/say yes/.test(how)) throw new Error('Settings still wait on a yes: ' + how)
     if ((how.match(/answered there|in the terminal/g) || []).length !== 1) throw new Error('said more than once: ' + how)
     await goTo('chat')
     await until(async () => await page.locator('#settings').isHidden())
@@ -539,6 +545,12 @@ async function run(engine: string, device?: string) {
     if ((await line.textContent()).includes('permissions granted') || (await line.locator('button').count())) throw new Error('a plan names permissions')
     // settled there: the line clears
     if (!wb('chat', 'notice', '--done', plan).startsWith('answered')) throw new Error('not settled')
+    waits()
+    await until(async () => await line.isHidden())
+    // #1720: the way out (permissions granted) is said on a device's first permission, never again
+    waits({ kind: 'permission', tool: 'Bash', since: Date.now() / 1000, what: 'make deploy' })
+    await until(async () => (await line.isVisible()) && (await line.textContent()).includes('make deploy'))
+    if (await line.locator('.dstate-grant').count()) throw new Error('the grant said again: ' + await line.textContent())
     waits()
     await until(async () => await line.isHidden())
   })
@@ -2213,7 +2225,7 @@ async function swSays(state: object) {
   return ctx.what()
 }
 await check('a push for a prompt waiting in the terminal says so, with the command as it is (#959)', async () => {
-  const text = 'Claude is waiting for you in the terminal. Run it with permissions granted to work from the chat.'
+  const text = 'Claude is waiting for you in the terminal.'
   const note = { id: 'n1', ts: 250, from: 'notice', tool: 'Bash', what: 'rm -rf runs/*', text }
   const got = await swSays({ now: 300, push: {}, messages: [note] })
   if (got.title !== text || got.body !== 'rm -rf runs/*') throw new Error(JSON.stringify(got))

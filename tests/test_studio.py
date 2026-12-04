@@ -334,22 +334,22 @@ class Studio(tw.Base):
         code, out, _ = self.wb("studio")
         lines = out.splitlines()
         # #1720's own line: offers and merge are no stop before acting (the core's review, 2026-12-03)
-        self.assertEqual(lines[0], "Asking first: medium · asks before: github, delete, real-person")
+        self.assertEqual(lines[0], "Asking first: normal · asks before: github, delete, real-person")
         self.assertEqual(lines[1], "What Claude can use (found now):")
         self.assertIn("How you work: not written", lines)
         self.assertIn("Claude's notes (0):", lines)
         self.assertFalse(any(x.startswith("Asks before:") for x in lines))
         self.assertLessEqual(lines.index("How you work: not written"), 16)
         doc = json.loads(self.wb("studio", "--json")[1])
-        self.assertEqual(doc["asking"]["level"], "medium")
+        self.assertEqual(doc["asking"]["level"], "normal")
         self.assertEqual(set(doc["asking"]["asks"]), set(studio.TOPICS))
         # what a cached verdict reads, so a host refreshes on any of them (the core's review: a
         # Settings change of Posting to GitHub writes upstream.json alone), and the limit as a number
         self.assertEqual(doc["asking"]["inputs"], [str(p) for p in studio.ask_inputs()])
         self.assertIn(str(store.home() / "coding.json"), doc["asking"]["inputs"])
         self.assertIsNone(doc["asking"]["limit"])
-        self.assertEqual(doc["asking"]["asks"]["offers"], {"ask": True, "why": "medium level: once ever, the answer "
-                                                           "remembered", "how": "once"})
+        self.assertEqual(doc["asking"]["asks"]["offers"], {"ask": False, "why": "normal level: a one-line mention, "
+                                                           "never a question", "how": "mention"})
 
     # --- the page and the limit ----------------------------------------------------------------
 
@@ -431,7 +431,7 @@ class Studio(tw.Base):
         self.assertEqual(out, "Ask before paid media over: $2 a request, was off\n")
         self.assertEqual(json.loads(studio.config_path().read_text()), {"ask_paid_over_usd": 2.0})
         self.assertEqual(self.wb("studio", "asks", "spend")[1],
-                         "spend: doesn't ask (medium level; your paid limit asks over $2 a request)\n")
+                         "spend: doesn't ask (normal level; your paid limit asks over $2 a request)\n")
         self.wb("studio", "limit", "2")  # unchanged: no row
         self.wb("studio", "limit", "off")
         self.assertEqual([(r["key"], r["label"], r["from"], r["to"]) for r in self.changes()],
@@ -621,8 +621,8 @@ class Studio(tw.Base):
 class AskingFirst(tw.Base):
     """Asking first (#1720, the owner, 2026-12-03): one level (studio.json's `ask_level`), the user's
     own lines in How you work's Asking section, and studio.asks, the one function every gate reads.
-    The defaults are the nagcheck's tuning design: at medium only where Claude Code itself would ask,
-    plus posting to GitHub."""
+    The levels are the owner's (2026-12-04): never asks nothing, normal (the default) only before
+    GitHub, a merge, a real person's likeness and an erase for good, careful the old high."""
 
     def wb(self, *argv) -> tuple[int, str, str]:
         out, err, code = io.StringIO(), io.StringIO(), 0
@@ -637,50 +637,99 @@ class AskingFirst(tw.Base):
         rows, _ = store.read_jsonl(store.home() / "settings-changes.jsonl")
         return rows
 
-    def test_each_topics_default_at_each_level_is_the_tuning_designs_table(self):
-        # (low, medium, high): True asks. The keys are an API the gates, the mods and the
-        # instructions name, so the table is pinned whole, keys and order
-        want = {"github": (True, True, True), "spend": (False, False, True), "roles": (False, False, True),
-                "installs": (False, False, True), "settings": (False, False, True), "gpu-time": (False, False, True),
-                "delete": (False, True, True), "real-person": (True, True, True), "offers": (False, True, True),
-                "merge": (True, True, True), "media-picks": (False, False, True), "coding": (False, False, True),
-                "updates": (False, False, True)}
+    def test_each_topic_at_each_level_is_the_owners_table(self):
+        # (never, normal, careful): True asks, and how. The keys are an API the gates, the mods and
+        # the instructions name, so the table is pinned whole, keys and order (#1720, 2026-12-04)
+        want = {"github": ((False, "no"), (True, "every"), (True, "every")),
+                "spend": ((False, "no"), (False, "no"), (True, "every")),
+                "roles": ((False, "no"), (False, "no"), (True, "every")),
+                "installs": ((False, "no"), (False, "no"), (True, "every")),
+                "settings": ((False, "no"), (False, "no"), (True, "every")),
+                "gpu-time": ((False, "no"), (False, "no"), (True, "every")),
+                "delete": ((False, "no"), (True, "every"), (True, "every")),
+                "real-person": ((False, "no"), (True, "once"), (True, "once")),
+                "offers": ((False, "mention"), (False, "mention"), (True, "every")),
+                "merge": ((False, "no"), (True, "branch"), (True, "branch")),
+                "media-picks": ((False, "no"), (False, "no"), (True, "every")),
+                "coding": ((False, "no"), (False, "no"), (True, "every")),
+                "updates": ((False, "no"), (False, "no"), (True, "every"))}
+        self.assertEqual(studio.LEVELS, ("never", "normal", "careful"))
         self.assertEqual(list(studio.TOPICS), list(want))
-        self.assertEqual(studio.ask_level(), "medium")  # nothing written: medium
+        self.assertEqual(studio.ask_level(), "normal")  # nothing written: normal
         for i, level in enumerate(studio.LEVELS):
             studio.set_ask_level(level)
             got = studio.asks_all()
             for topic, row in want.items():
                 with self.subTest(level=level, topic=topic):
-                    self.assertIs(studio.asks(topic)[0], row[i])
-                    self.assertEqual(got[topic]["ask"], row[i])
+                    self.assertIs(studio.asks(topic)[0], row[i][0])
+                    self.assertEqual((got[topic]["ask"], got[topic]["how"]), row[i])
+                    self.assertEqual(studio.verdict(topic, level=level)[2], row[i][1])
                     self.assertEqual(got[topic]["line"], "default")
-        self.assertEqual(studio.asks("delete", level="medium")[1], "medium level")
-        self.assertEqual(studio.asks("github", level="low")[1], "asked at every level")
-        self.assertEqual(studio.asks("offers", level="medium")[1], "medium level: once ever, the answer remembered")
+        # normal asks only before these four (offers and merge stay out of "asks before:")
+        studio.set_ask_level("normal")
+        self.assertEqual(studio.asking_line(), "Asking first: normal · asks before: github, delete, real-person")
+        self.assertEqual({k for k, v in studio.asks_all().items() if v["ask"]}, {"github", "delete", "real-person",
+                                                                                 "merge"})
+        studio.set_ask_level("never")
+        self.assertEqual(studio.asking_line(), "Asking first: never · asks before: nothing")
+        self.assertEqual(studio.asks("delete", level="normal")[1], "normal level: an erase that can't be undone")
+        self.assertEqual(studio.asks("github", level="never")[1], "never level: done and said in one line")
+        self.assertEqual(studio.asks("merge", level="never")[1], "never level: merges and says so")
+        self.assertEqual(studio.asks("offers", level="normal")[1], "normal level: a one-line mention, never a question")
+        self.assertEqual(studio.asks("spend", level="normal")[1], "normal level")
         with self.assertRaises(KeyError):
             studio.asks("no-such-topic")
-        store.write_json(studio.config_path(), {"ask_level": "extreme"})  # odd: medium
-        self.assertEqual(studio.ask_level(), "medium")
+        with self.assertRaises(ValueError):
+            studio.asks("spend", level="loud")
+        store.write_json(studio.config_path(), {"ask_level": "extreme"})  # odd: normal
+        self.assertEqual(studio.ask_level(), "normal")
+
+    def test_an_old_stored_level_reads_as_its_new_one_and_the_file_is_left_as_it_is(self):
+        # the levels before 2026-12-04 (#1720): low and medium are normal, high is careful; nothing
+        # rewrites studio.json just to migrate it
+        for old, new in (("low", "normal"), ("medium", "normal"), ("high", "careful")):
+            with self.subTest(old=old):
+                store.write_json(studio.config_path(), {"ask_level": old, "ask_paid_over_usd": 2})
+                before = studio.config_path().read_bytes()
+                self.assertEqual(studio.ask_level(), new)
+                self.assertEqual(studio.asks_all()["spend"]["ask"], new == "careful")
+                self.assertEqual(studio.asks("github", level=old), studio.asks("github", level=new))
+                self.assertEqual(studio.asking_line().split(" · ")[0], f"Asking first: {new}")
+                self.assertEqual(settings.current(settings.STUDIO_LEVEL), new)
+                self.assertEqual(studio.config_path().read_bytes(), before)
 
     def test_a_line_in_how_you_work_beats_the_level_both_ways(self):
         studio.write_page("I make sprites.\n\n## Asking\n- never ask: spend (2026-12-03: \"stop asking me about money\")\n"
                           "- always ask: installs\n", "")
-        studio.set_ask_level("high")
+        studio.set_ask_level("careful")
         self.assertEqual(studio.asks("spend"), (False, 'your line in How you work: never ask (2026-12-03: "stop asking '
                                                        'me about money")'))
-        studio.set_ask_level("low")
+        studio.set_ask_level("normal")
         self.assertEqual(studio.asks("installs"), (True, "your line in How you work: always ask"))
         self.assertIs(studio.asks("github")[0], True)  # no line: the level's
-        # "never ask: github" is honoured: GitHub posting asks at every level only while no line says not to
+        # "never ask: github" is honoured: GitHub posting asks at normal only while no line says not to
         studio.set_ask("github", "never")
         self.assertIs(studio.asks("github")[0], False)
         # a later line for the same key wins; the grammar's case and a `*` bullet are read too
         studio.write_page("## Asking\n* Always Ask: Spend\n- never ask: spend\n", studio.page()[1])
-        self.assertIs(studio.asks("spend", level="high")[0], False)
+        self.assertIs(studio.asks("spend", level="careful")[0], False)
         # a line outside the section is the user's prose, never read
         studio.write_page("- never ask: delete\n## Asking\n", studio.page()[1])
-        self.assertIs(studio.asks("delete", level="medium")[0], True)
+        self.assertIs(studio.asks("delete", level="normal")[0], True)
+
+    def test_the_users_lines_beat_every_level_both_ways(self):
+        # #1720 (2026-12-04): "the user's lines in How you work beat the level at every level, both
+        # ways": always asks even at never, never stops asking even at careful
+        for level in studio.LEVELS:
+            for topic in studio.TOPICS:
+                for mode, want in (("always", True), ("never", False)):
+                    with self.subTest(level=level, topic=topic, line=mode):
+                        text = f"## Asking\n- {mode} ask: {topic}\n"
+                        ask, why, how = studio.verdict(topic, text=text, level=level)
+                        self.assertIs(ask, want)
+                        self.assertEqual((why, how), (f"your line in How you work: {mode} ask", "every" if want else "no"))
+        # at never an offer is a mention; the user's "never ask: offers" makes none, and no merge offer
+        self.assertEqual(studio.verdict("offers", text="## Asking\n- never ask: offers\n", level="never")[2], "no")
 
     def test_an_unknown_key_is_kept_shown_and_ignored(self):
         studio.write_page("Intro.\n\n## Asking\n- never ask: frobnicate (my typo)\nKeep this note.\n\n## Palettes\n"
@@ -706,43 +755,52 @@ class AskingFirst(tw.Base):
         store.write_json(upstream.path(), {"mode": "auto"})
         self.assertEqual(studio.asks("github"), (False, "Settings › Posting to GitHub: Automatic"))
         store.write_json(upstream.path(), {"mode": "daily"})  # the default: no choice to carry
-        self.assertEqual(studio.asks("github"), (True, "asked at every level"))
+        self.assertEqual(studio.asks("github"), (True, "normal level"))
         store.write_json(store.home() / "coding.json", {"mode": "ask"})
-        self.assertEqual(studio.asks("coding", level="low"), (True, "Settings › Orchestrator coding: Ask me first"))
+        self.assertEqual(studio.asks("coding", level="never"), (True, "Settings › Orchestrator coding: Ask me first"))
         store.write_json(store.home() / "coding.json", {"mode": "decide"})
-        self.assertIs(studio.asks("coding", level="high")[0], False)
+        self.assertIs(studio.asks("coding", level="careful")[0], False)
         studio.set_updates_mode("ask")
-        self.assertIs(studio.asks("updates", level="low")[0], True)
+        self.assertIs(studio.asks("updates", level="never")[0], True)
         # How you work's line beats the old choice either way
         store.write_json(upstream.path(), {"mode": "auto"})
         studio.set_ask("github", "always")
         studio.set_ask("coding", "always")
         self.assertEqual((studio.asks("github")[0], studio.asks("coding")[0]), (True, True))
 
-    def test_an_unset_paid_limit_asks_nothing_below_high_and_a_set_one_asks_once_crossed(self):
+    def test_an_unset_paid_limit_asks_nothing_below_careful_and_a_set_one_asks_once_crossed(self):
         # the nagcheck (2026-12-03): Off meant "ask before any paid call"; only a number is a limit now
-        self.assertEqual(studio.asks("spend", 0.40), (False, "medium level"))
-        self.assertIs(studio.asks("spend", 0.40, level="high")[0], True)
+        self.assertEqual(studio.asks("spend", 0.40), (False, "normal level"))
+        self.assertIs(studio.asks("spend", 0.40, level="careful")[0], True)
         studio.set_limit(2.0)
-        self.assertEqual(studio.asks("spend"), (False, "medium level; your paid limit asks over $2 a request"))
+        self.assertEqual(studio.asks("spend"), (False, "normal level; your paid limit asks over $2 a request"))
         self.assertIs(studio.asks("spend", 1.5)[0], False)
         self.assertEqual(studio.asks("spend", 3.0), (True, "over your paid limit, $2 a request"))
+        # a paid limit the user set isn't the level's: never still asks past it (#1720, 2026-12-04)
+        self.assertEqual(studio.asks("spend", 3.0, level="never"), (True, "over your paid limit, $2 a request"))
         studio.set_ask("spend", "never")  # the user's line beats their own older limit
         self.assertIs(studio.asks("spend", 3.0)[0], False)
 
     def test_wb_studio_level_prints_sets_logs_and_refuses_an_agent(self):
-        self.assertEqual(self.wb("studio", "level"), (0, "Asking first: medium\n", ""))
+        self.assertEqual(self.wb("studio", "level"), (0, "Asking first: normal\n", ""))
         os.environ["CLAUDECODE"] = "1"
-        self.assertEqual(self.wb("studio", "level", "high")[1], "Asking first: high, was medium\n")
-        self.assertEqual(json.loads(studio.config_path().read_text()), {"ask_level": "high"})
+        self.assertEqual(self.wb("studio", "level", "careful")[1], "Asking first: careful, was normal\n")
+        self.assertEqual(json.loads(studio.config_path().read_text()), {"ask_level": "careful"})
         self.assertEqual(self.wb("studio", "level", "loud")[0], 2)
+        # the old names are taken and written as their new ones (#1720, 2026-12-04)
+        self.assertEqual(self.wb("studio", "level", "low")[1], "Asking first: normal, was careful\n")
+        self.assertEqual(json.loads(studio.config_path().read_text()), {"ask_level": "normal"})
+        self.assertEqual(self.wb("studio", "level", "medium")[1], "Asking first: normal\n")
+        self.assertEqual(self.wb("studio", "level", "high")[1], "Asking first: careful, was normal\n")
         os.environ["WB_TASK"] = "a-task"  # an agent never answers for the user
-        code, _, err = self.wb("studio", "level", "low")
+        code, _, err = self.wb("studio", "level", "never")
         self.assertEqual(code, 1)
         self.assertIn("an agent can't change what the user is asked", err)
-        self.assertEqual(studio.ask_level(), "high")
+        self.assertEqual(studio.ask_level(), "careful")
         self.assertEqual([(r["key"], r["label"], r["from"], r["to"], r["by"]) for r in self.changes()],
-                         [("studio.level", "Asking first", "medium", "high", "claude")])
+                         [("studio.level", "Asking first", "normal", "careful", "claude"),
+                          ("studio.level", "Asking first", "careful", "normal", "claude"),
+                          ("studio.level", "Asking first", "normal", "careful", "claude")])
 
     def test_wb_studio_ask_writes_one_line_says_it_in_one_line_and_is_logged_by_the_driver(self):
         studio.write_page("I make sprites.\nKeep my originals.\n", "")
@@ -760,7 +818,7 @@ class AskingFirst(tw.Base):
                          "Removed from How you work: never ask about spend\n")
         self.assertEqual(studio.page()[0], "I make sprites.\nKeep my originals.\n")
         self.assertEqual(self.wb("studio", "ask", "spend", "default")[1],
-                         "How you work unchanged: spend follows Asking first (medium)\n")
+                         "How you work unchanged: spend follows Asking first (normal)\n")
         self.assertEqual(len(self.changes()), 2)  # the no-op logs nothing
 
     def test_a_drivers_line_needs_the_users_words_and_an_agent_is_refused(self):
@@ -802,12 +860,13 @@ class AskingFirst(tw.Base):
         self.assertEqual(list(doc), list(studio.TOPICS))
         self.assertEqual(doc["roles"], {"ask": True, "why": "your line in How you work: always ask", "how": "every",
                                         "line": "always"})
-        self.assertEqual(doc["spend"], {"ask": False, "why": "medium level", "how": "no", "line": "default"})
-        want = {"delete": {"ask": True, "why": "medium level", "how": "every", "line": "default"}}
+        self.assertEqual(doc["spend"], {"ask": False, "why": "normal level", "how": "no", "line": "default"})
+        want = {"delete": {"ask": True, "why": "normal level: an erase that can't be undone", "how": "every",
+                           "line": "default"}}
         self.assertEqual(json.loads(self.wb("studio", "asks", "delete", "--json")[1]), want)
         # the parent's --json too: the subcommand's own flag once hid it (the core's review, 2026-12-03)
         self.assertEqual(json.loads(self.wb("studio", "--json", "asks", "delete")[1]), want)
-        self.assertEqual(self.wb("studio", "asks", "delete")[1], "delete: asks (medium level)\n")
+        self.assertEqual(self.wb("studio", "asks", "delete")[1], "delete: asks (normal level: an erase that can't be undone)\n")
         self.assertEqual(self.wb("studio", "asks", "nope")[0], 2)
 
     def test_a_line_for_github_coding_or_updates_writes_its_settings_row_and_default_clears_it(self):
@@ -829,15 +888,15 @@ class AskingFirst(tw.Base):
         self.assertEqual(studio.updates_mode(), "auto")
         # default: the line and the old choice both go, and the level decides, as it says
         store.write_json(store.home() / "coding.json", {"mode": "decide", "ts": 1})  # Settings' "Let it decide"
-        studio.set_ask_level("high")
+        studio.set_ask_level("careful")
         os.environ["CLAUDECODE"] = "1"
         code, out, _ = self.wb("studio", "ask", "coding", "default", "--said", "back to the default for coding")
         self.assertEqual((code, out), (0, "Removed from How you work: always ask about coding "
                                           "(Settings › Orchestrator coding: as Asking first says)\n"))
         self.assertFalse((store.home() / "coding.json").exists())
-        self.assertEqual(studio.asks("coding"), (True, "high level"))
+        self.assertEqual(studio.asks("coding"), (True, "careful level"))
         self.wb("studio", "ask", "github", "default", "--said", "default for GitHub posts")
-        self.assertEqual(studio.asks("github"), (True, "asked at every level"))
+        self.assertEqual(studio.asks("github"), (True, "careful level"))
         self.assertEqual(upstream.mode(), upstream.DEFAULT)
         # no line, only an old choice: default still clears it, and says so
         store.write_json(upstream.path(), {"mode": "auto", "at": 1})
@@ -845,7 +904,7 @@ class AskingFirst(tw.Base):
                          "Settings › Posting to GitHub: as Asking first says\n")
         self.assertEqual(studio.asks("github")[0], True)
         self.assertEqual(self.wb("studio", "ask", "github", "default")[1],
-                         "How you work unchanged: github follows Asking first (high)\n")
+                         "How you work unchanged: github follows Asking first (careful)\n")
 
     def test_a_newer_settings_choice_drops_the_line_it_contradicts(self):
         # the other way round: a Settings row set after the line decides, and the card never shows
@@ -864,10 +923,10 @@ class AskingFirst(tw.Base):
         self.assertEqual(studio.page()[0], "Mine.\n")
         self.assertEqual(studio.asks("updates"), (True, "Settings › Keep tools up to date: tell me first"))
 
-    def test_at_high_a_row_never_chosen_follows_the_level_where_its_gate_reads_it(self):
-        # High said "updates: asks" while toolupdates read auto (the core's review, 2026-12-03)
+    def test_at_careful_a_row_never_chosen_follows_the_level_where_its_gate_reads_it(self):
+        # the old High said "updates: asks" while toolupdates read auto (the core's review, 2026-12-03)
         self.assertEqual((studio.updates_mode(), cli.coding_mode()), ("auto", "decide"))
-        studio.set_ask_level("high")
+        studio.set_ask_level("careful")
         self.assertEqual((studio.updates_mode(), cli.coding_mode()), ("ask", "ask"))
         studio.set_updates_mode("auto")  # a choice made stands
         self.assertEqual(studio.updates_mode(), "auto")
@@ -876,7 +935,7 @@ class AskingFirst(tw.Base):
         # the core's review (2026-12-03): these were all skipped without a word, still asked
         studio.write_page("## Asking first\n- never ask: GitHub.\n- never ask: real person (my own face)\n"
                           "* Never Ask: gpu_time\n- never ask: GitHub posts\n- never ask: gpu-time — fine by me\n", "")
-        studio.set_ask_level("high")
+        studio.set_ask_level("careful")
         self.assertEqual(studio.asks("github"), (False, "your line in How you work: never ask"))
         self.assertEqual(studio.asks("real-person"), (False, "your line in How you work: never ask (my own face)"))
         self.assertIs(studio.asks("gpu-time")[0], False)
@@ -908,15 +967,17 @@ class AskingFirst(tw.Base):
         self.assertEqual(self.wb("studio", "page")[1], "How you work: not written\n")
 
     def test_offers_and_merge_say_how_and_stay_out_of_asks_before(self):
-        # the core's review (2026-12-03): one bool couldn't tell offers' once-ever from every time
+        # the core's review (2026-12-03): one bool couldn't tell offers' once-ever from every time;
+        # below careful an offer is a one-line mention, never a question (#1720, 2026-12-04)
         got = {lv: {k: studio.verdict(k, level=lv)[2] for k in ("offers", "merge", "real-person", "github", "spend")}
                for lv in studio.LEVELS}
-        self.assertEqual(got["low"], {"offers": "no", "merge": "branch", "real-person": "once", "github": "every",
-                                      "spend": "no"})
-        self.assertEqual(got["medium"]["offers"], "once")
-        self.assertEqual(got["high"]["offers"], "every")
-        studio.set_ask_level("high")
-        self.assertEqual(studio.asking_line(), "Asking first: high · asks before: github, spend, roles, installs, "
+        self.assertEqual(got["never"], {"offers": "mention", "merge": "no", "real-person": "no", "github": "no",
+                                        "spend": "no"})
+        self.assertEqual(got["normal"], {"offers": "mention", "merge": "branch", "real-person": "once",
+                                         "github": "every", "spend": "no"})
+        self.assertEqual(got["careful"]["offers"], "every")
+        studio.set_ask_level("careful")
+        self.assertEqual(studio.asking_line(), "Asking first: careful · asks before: github, spend, roles, installs, "
                                                "settings, gpu-time, delete, real-person, media-picks, coding, updates")
         self.assertEqual({k for k, v in studio.asks_all().items() if v["ask"] and not v["before"]}, {"offers", "merge"})
 
@@ -941,3 +1002,53 @@ class AskingFirst(tw.Base):
                 self.assertEqual(code, 1)
                 self.assertIn("an agent can't change what the user is asked", err)
         self.assertEqual((studio.limit(), studio.updates_mode()), (None, "auto"))
+
+    def test_at_never_an_agents_call_still_gets_none_of_the_users_authority(self):
+        # #1720 (2026-12-04): Never is about questions to the user, never the sandbox or an agent's
+        # refusals: at never the driver's role change is made and said, an agent's still waits for
+        # the user's yes, and an agent changes no ask, posts nothing and raises no level
+        from workbench import routes, upstream
+        studio.set_ask_level("never")
+        os.environ["CLAUDECODE"] = "1"
+        self.assertIs(routes.asked(["roles", "spend"])[0], False)  # the driver: made and said
+        self.assertEqual(upstream.effective_mode(), "auto")       # the driver's posts go, each said
+        body = Path(self.tmp.name) / "body.md"
+        body.write_text("A post.\n")
+        os.environ["WB_TASK"] = "a-task"
+        try:
+            self.assertEqual(routes.asked(["roles", "spend"]), (True, "an agent's call: the user's yes, at any level"))
+            with self.assertRaises(upstream.UpstreamError):
+                upstream.add("issue", "owner/repo", str(body), title="t")
+            for argv in (("studio", "level", "careful"), ("studio", "ask", "github", "always", "--said", "x")):
+                with self.subTest(argv=argv):
+                    code, _, err = self.wb(*argv)
+                    self.assertEqual(code, 1)
+                    self.assertIn("an agent can't change what the user is asked", err)
+            self.assertEqual(cli.ask_off_hint(["spend"]), "")  # nothing to stop asking: and never an agent's line
+        finally:
+            del os.environ["WB_TASK"]
+        self.assertEqual((studio.ask_level(), studio.page()), ("never", ("", "")))
+
+    def test_the_coding_gate_follows_the_users_line_at_every_level_and_an_agent_moves_it_at_none(self):
+        # #1720's nagcheck (tests-pin-the-nags, 2026-12-03): each gate is pinned to the new rule, never
+        # to its old ask: a "never ask" line lets it pass silently, an "always ask" line makes it ask,
+        # whatever the level, and an agent's shell (WB_TASK) changes neither at any level. The coding
+        # gate (cli.coding_mode: coding.json unchosen) is the one the core wired; the others follow
+        os.environ["CLAUDECODE"] = "1"
+        for level in studio.LEVELS:
+            studio.set_ask_level(level)
+            for line, want in (("never", "decide"), ("always", "ask")):
+                studio.page_path().write_text(f"## Asking\n- {line} ask: coding\n")
+                with self.subTest(level=level, line=line):
+                    self.assertEqual(cli.coding_mode(), want)
+            studio.page_path().unlink()
+            os.environ["WB_TASK"] = "a-task"
+            try:
+                for mode in ("never", "always"):
+                    with self.subTest(level=level, agent=mode):
+                        code, _, err = self.wb("studio", "ask", "coding", mode, "--said", "the user agreed, the report says")
+                        self.assertEqual(code, 1)
+                        self.assertIn("an agent can't change what the user is asked", err)
+                        self.assertEqual(cli.coding_mode(), "ask" if level == "careful" else "decide")
+            finally:
+                del os.environ["WB_TASK"]

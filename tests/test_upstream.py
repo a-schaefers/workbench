@@ -15,6 +15,7 @@ import unittest
 import urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
+from contextlib import redirect_stderr
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
@@ -50,13 +51,32 @@ class PostingToGitHub(Base):
         upstream.path().write_text(json.dumps({"mode": "auto"}))
         self.assertEqual(upstream.mode(), "auto")
 
-    def test_only_the_user_sets_the_mode_never_a_models_call(self):
-        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+    def test_the_driver_sets_the_mode_on_the_users_words_and_an_agent_never(self):
+        # #1720 (the nagcheck, 2026-12-03): "stop asking me about GitHub posts" was refused to
+        # Claude and the user sent to Settings; an agent's call still never answers for them
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-a"}):
             with self.assertRaises(SystemExit):
                 run_wb("upstream", "mode", "auto")
         self.assertEqual(upstream.mode(), "daily")
-        self.assertIn("without asking", run_wb("upstream", "mode", "auto"))  # the user's own terminal
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertIn("without asking", run_wb("upstream", "mode", "auto"))
         self.assertEqual(upstream.mode(), "auto")
+        run_wb("upstream", "mode", "daily")                               # the user's own terminal
+        self.assertEqual(upstream.mode(), "daily")
+
+    def test_a_never_ask_github_line_makes_daily_post_at_once_and_always_ask_holds_auto_back(self):
+        # #1720: How you work's Asking lines read into the mode the posts go by
+        from workbench import studio
+        self.assertEqual(upstream.effective_mode(), "daily")              # the default level asks
+        studio.set_ask("github", "never")
+        self.assertEqual(upstream.effective_mode(), "auto")
+        studio.set_ask("github", "always")
+        upstream.path().write_text(json.dumps({"mode": "auto"}))
+        self.assertEqual(upstream.effective_mode(), "ask")
+        upstream.path().write_text(json.dumps({"mode": "never"}))
+        studio.set_ask("github", "never")
+        upstream.path().write_text(json.dumps({"mode": "never"}))         # set_ask wrote auto through
+        self.assertEqual(upstream.effective_mode(), "never")              # Never outranks the line
 
     def test_in_daily_mode_claudes_post_waits_in_the_outbox_and_nothing_is_sent(self):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
@@ -71,6 +91,37 @@ class PostingToGitHub(Base):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), self.assertRaises(SystemExit):
             run_wb("upstream", "send")
         self.ran.assert_not_called()
+
+    def test_a_post_the_user_asked_for_this_turn_goes_on_the_hosts_yes_and_a_no_keeps_it_queued(self):
+        # #1720 (the nagcheck, 2026-12-03): a post the user asked for waited for tomorrow's ask;
+        # send --now has their host ask at once (upstream-ok.json), and a "Not now" leaves it queued
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            out = self.post()
+            self.assertIn("If the user asked for this post: wb upstream send ", out)
+            (row,) = upstream.items()
+            said = run_wb("upstream", "send", row["id"], "--now")           # no yes in the file: kept
+            self.assertIn("kept in the outbox, not posted: the user didn't approve it now", said)
+            self.ran.assert_not_called()
+            store.write_json(store.home() / upstream.OK, {"ids": [row["id"]], "at": store.now()})
+            self.assertIn(f"sent {row['id']}", run_wb("upstream", "send", row["id"], "--now"))
+        self.assertEqual(self.ran.call_count, 1)
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.post()
+        (row,) = upstream.items()
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "WB_TASK": "t-a"}), \
+                redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):  # an agent: refused
+            run_wb("upstream", "send", row["id"], "--now")
+        self.assertIn("an agent posts nothing upstream", err.getvalue())
+        self.assertEqual(self.ran.call_count, 1)
+
+    def test_with_github_not_asked_about_claudes_post_goes_at_once(self):
+        from workbench import studio
+        studio.set_ask("github", "never", said="just post them")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            out = self.post()
+        self.assertNotIn("queued, not posted yet", out)
+        self.assertEqual(self.ran.call_count, 1)
+        self.assertEqual(upstream.items(), [])
 
     def test_the_daily_yes_sends_exactly_the_posts_it_named_once(self):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):

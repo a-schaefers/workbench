@@ -86,7 +86,7 @@ export const START_INPUT = object({
   role: { type: 'string', description: 'significant, trivial, writing, or a role of the user\'s own (wb route lists them, #1625): the kind of work, whose model the user set (--role)' },
   size: { type: 'string', enum: ['significant', 'trivial'], description: 'the slice and the GPU router\'s size (--size)' },
   test: STR('the acceptance command, run in the worktree after every round (--test)'),
-  model: STR('a model id or a fragment of one (--model): a GPU model only when the user names one or the record argues for it; an API model only the one the user named, and they are asked first'),
+  model: STR('a model id or a fragment of one (--model): a GPU model only when the user names one or the record argues for it; an API model only the one the user named (asked first only when they asked to be: wb studio asks)'),
   skill: STRS('library skills to hand the agent, 0-2 that fit (--skill)'),
   image: IMAGES,
   setup: STR('the command that sets the worktree up before the base check, e.g. npm ci (--setup)'),

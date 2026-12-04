@@ -279,8 +279,9 @@ export type StudioFound = { v: 1; ts: number; who: string; where: string; cwd: s
  * user's line in How you work's Asking section (never, always, or default: none), `about` what it covers */
 export type AskTopic = {
   topic: string; ask: boolean; why: string; line: 'never' | 'always' | 'default'; about: string
-  /** how it asks (studio.HOW): every time, once (the answer remembered), branch (merge: left on its branch), no */
-  how: 'every' | 'once' | 'branch' | 'no'
+  /** how it asks (studio.HOW): every time, once (the answer remembered), branch (merge: left on its branch),
+   * mention (offers below careful: said in one line, never waited on), no */
+  how: 'every' | 'once' | 'branch' | 'mention' | 'no'
   /** whether `wb studio`'s "asks before:" names it: asks, and isn't offers or merge (studio.NOT_BEFORE) */
   before: boolean
 }

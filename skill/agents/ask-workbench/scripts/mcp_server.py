@@ -73,9 +73,11 @@ TOOLS = [
          "or cross-cutting changes, design and review, or work that needs several agents; do "
          "small edits yourself. Name the repository's path (as `repo`, and in the text), the goal "
          "and what done means. Then "
-         "call get_reply with the id: the work can take minutes or hours. The driver asks the "
-         "user itself before anything that needs their yes (spending, pushing, deleting): you "
-         "can't give it."),
+         "call get_reply with the id: the work can take minutes or hours. Work on the user's "
+         "own models runs, paid or not; the driver asks the user itself before what their "
+         "settings say to ask first (by default posting to GitHub, merging, erasing their files "
+         "for good and a real person's face or voice), and changes a role, a setting or the day cap only on their "
+         "word: you can't give their yes."),
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "the request, 1 to 8000 characters"},
          "repo": {"type": "string", "description": (

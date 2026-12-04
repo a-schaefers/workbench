@@ -27,7 +27,11 @@
   // the pane's toast, when a choice needs the driver's help: named as the state names it (#1355:
   // OpenCode's user read that Claude would offer), else the story's `any`
   let who = STORY_DRIVERS['any']!.who  // the story's `any`: both named, never "your driver" (#1339)
-  const helpSaid = () => `${who.charAt(0).toUpperCase()}${who.slice(1)} will offer to set it up.`
+  // whether it offers or just sets it up is Asking first's `installs` (#1720), which wb wrote into the
+  // help as settings.SETUP_ASK ("Offer to set it up, …") or SETUP_DO, as the mod's settingOffers reads
+  // it: "will offer" was said where installs aren't asked and the driver set it up unasked
+  const helpSaid = (help: unknown) =>
+    `${who.charAt(0).toUpperCase()}${who.slice(1)} will ${String(help ?? '').includes('Offer to set it up') ? 'offer to set it up' : 'set it up'}.`
   // A row with a problem or a request (a note, `help`, `ask`): a link that hands it to the driver in
   // the chat's box, the fix being a terminal's that a phone can't run (the web app's review,
   // 2026-11-26: five findings asked for it). `ask` a string is the request itself
@@ -148,7 +152,7 @@
     const parts = [before.kind === 'action' ? `${before.label}: ${body.said || 'done'}` : `${before.label}: ${valueLabel(before, value)}`]
     if (after && after.says && after.says !== before.says) parts.push(after.says)
     if (body.page) parts.push(body.page)
-    if (body.help) parts.push(helpSaid())
+    if (body.help) parts.push(helpSaid(body.help))
     return parts.map(sentence).join(' ')
   }
   // a change in Recent changes: its values as its row's choices name them, not the raw values

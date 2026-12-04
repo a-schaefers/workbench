@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   AWAY_TAIL, JOB_MS, MIDTURN_NOTE, NoticeLane, SOURCE, WorkbenchNotices, noticeId, notices, routesPath, wakeText,
 } from '../notices.ts'
-import { QUIET_MS } from '../jobs.ts'
+import { QUIET_MS, SCOUT_NOTE } from '../jobs.ts'
 import { shown } from '../notices-tui.ts'
 import { ChatLane, lane as chatLane } from '../chat.ts'
 import { ACTIVE, CLOSED, NEEDS } from '../../mod/hooks/core.ts'
@@ -306,7 +306,26 @@ test('the jobs: the update check after a turn, the model check after a quiet min
   await w.lane.scan()
   await w.lane.scan()
   expect(w.calls.filter(c => c === 'scout --if-due').length).toBe(1)
-  expect(w.toasts.map(t => t.key)).toEqual(['scout'])
+  // #1720: no toast, a nag Claude Code has none of: one line the next turn reads (a steer that doesn't resume)
+  expect(w.toasts.map(t => t.key)).toEqual([])
+  const note = w.offered.filter(o => o.text.startsWith('[workbench] '))
+  expect(note.map(o => [o.sessionID, o.text, o.delivery, o.resume])).toEqual([['ses_drv', SCOUT_NOTE('the weekly model check is due: ask your driver to run it (wb scout lists what to check)'), 'steer', false]])
+})
+
+test('#1720: the update line is toasted once per news, by either host (update-told.json)', async () => {
+  const news = 'update available: 3 new commit(s); /workbench-update (or wb update) installs it'
+  for (const [told, said] of [[news, []], [news.replace('3', '2'), ['update']]] as const) {
+    const w = world()
+    w.files[`${HOME}/update-told.json`] = JSON.stringify({ said: told })
+    const run = w.lane.deps.run
+    ;(w.lane.deps as { run: typeof run }).run = async (args, session, ms) =>
+      args.join(' ') === 'update --check --if-due' ? { code: 0, out: news } : run(args, session, ms)
+    ;(w.lane.deps as { write?: (p: string, t: string) => void }).write = (p, t) => { w.files[p] = t }
+    await w.lane.ended('ses_drv')
+    await new Promise(r => setTimeout(() => r(undefined), 5))
+    expect(w.toasts.filter(t => t.key === 'update').map(t => t.key)).toEqual([...said])
+    expect(JSON.parse(w.files[`${HOME}/update-told.json`]!).said).toBe(news)
+  }
 })
 
 test('#1507: a 2.1 Dynamic workflows on is said once a load, its line toasted, and nothing once deepmode has its own key', async () => {

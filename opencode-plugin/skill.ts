@@ -70,9 +70,10 @@ export const TOOLS_NOTE = "Its everyday commands are typed tools here, each that
   + '`text`), `workbench_accept` and `workbench_discard`: use them wherever this says `wb start`, `wb status`, `wb diff`, '
   + "`wb feedback`, `wb accept` or `wb discard` (a flag is the field of its name; one start's fields lack goes in its `args`), "
   + 'and the shell for the rest of `wb`. `workbench_wait` holds the turn until a task needs you, for when no wake will come; '
-  + "a wait in the background stays the shell's `wb wait` with `background: true`. Four changes are the user's, through the tools that ask them "
-  + 'in a form first, never the shell, which refuses them: an API role (`workbench_route`), a start on an API model '
-  + "(`workbench_start`), a Settings row a role needs (`workbench_settings_set`) and a patch sent upstream (`workbench_patch_send`). "
+  + "a wait in the background stays the shell's `wb wait` with `background: true`. A role change (`workbench_route`), a start on "
+  + 'an API model (`workbench_start`) and a Settings row a role needs (`workbench_settings_set`) go through those tools, never the '
+  + "shell: they run on the user's ask (their words are the yes) and ask them in a form first only where Asking first asks "
+  + "(`wb studio asks`). A patch sent upstream goes through `workbench_patch_send`, as Posting to GitHub says. "
   + 'A `[web chat]` message is answered with `workbench_chat_reply`.'
 
 // The wake paragraph: the plugin's `[workbench]` wakes (notices.ts, #1313), or with its `wake`
@@ -142,13 +143,14 @@ export const HOST_LINES: readonly Rule[] = [
     'Approved: `workbench_accept` with the `task` and its `message`, a conventional commit subject, commits'),
   line('`wb discard <name> --reason "…"` drops it', '`workbench_discard` with the `task` and its `reason` drops it'),
   // the gated changes: the tools that ask the user in a form (consent.ts, #1314)
-  line("(the mod's dialog then asks them, and a \"not changed\" means no)", '(`workbench_start` then asks them in a form, and a "not changed" means no)'),
+  line("does the mod's dialog ask them first", 'does `workbench_route` or `workbench_start` ask them first in a form'),
   line('change, run it as a command of its own (`wb route trivial', "change, run it through `workbench_route`, a call of its own whose `args` are wb route's words (`wb route trivial"),
   line('the mod shows them the change in a dialog', 'it shows them the change in a form'),
   line('`wb settings set <key> <value>` applies it as the web app does', '`workbench_settings_set` with the `key` and the `value` applies it as the web app does'),
-  line("A role moved to API still goes through the mod's dialog, as `wb route` does:", 'A role moved to API still asks them in its form, as `workbench_route` does:'),
-  line('then the one `wb patch send` it printed, as a command of its own, `--title` and `--body-file` written out. The mod asks the user to approve that send in a dialog,',
-    "then the `wb patch send` it printed, through `workbench_patch_send` (`slug`, `title`, `body_file`, `draft` if they want one), never the shell. It asks the user to approve that send in a form,"),
+  line('A role moved to API goes as `wb route` does: a dialog only where', 'A role moved to API goes as `workbench_route` does: a form only where'),
+  line('then the one `wb patch send` it printed, as a command of its own, `--title` and `--body-file` written out.',
+    'then the `wb patch send` it printed, through `workbench_patch_send` (`slug`, `title`, `body_file`, `draft` if they want one), never the shell.'),
+  line('the mod asks the user to approve that send in a dialog,', 'it asks the user to approve that send in a form,'),
   line('Then run the printed `wb patch send <slug> --title "…" --body-file <f>` (`--draft` if they want one); the mod\'s dialog shows the title and the body\'s start, and the user approves it there. Run it as a command of its own, the flags spelled out (`--title`, `--body-file`, never shortened, never a `$VAR`): the dialog refuses what it can\'t show. If wb says the dialog approved none (the mod isn\'t loaded), the user runs that command in a terminal of their own.',
     "Then send what it printed through `workbench_patch_send` (`slug`, `title`, `body_file`, `draft` if they want one), never the shell; its form shows the title and the body's start, and the user approves it there. It refuses what it can't show. If it says no window was open to ask in, the user runs that command in a terminal of their own.", ['reference/patching.md']),
   // agents read OpenCode's global AGENTS.md (context.py, the project-config note), as the driver does
@@ -239,12 +241,12 @@ export const HOST_LINES: readonly Rule[] = [
     to: '1. Once, a clone the user owns: patches are commits on its branch `local`. OpenCode\'s own install\n'
       + "   of workbench (from Git, in OpenCode's package cache) can't keep one, as OpenCode replaces it\n"
       + '   when it updates: `wb patch` refuses there and prints the two commands that make one, a `git\n'
-      + "   clone` and that clone's `bin/wb setup --opencode`; run them on the user's yes. The plugin then\n"
+      + "   clone` and that clone's `bin/wb setup --opencode`; their yes to the patch covers them. The plugin then\n"
       + "   runs the clone's `wb`, and its own code stays OpenCode's install while OpenCode's `plugins`\n"
       + '   entry names that install (`wb doctor` says which copy loads, from which file): for a patch\n'
-      + "   under `opencode-plugin/`, that entry comes out of OpenCode's config (on the user's yes) and\n"
+      + "   under `opencode-plugin/`, that entry comes out of OpenCode's config (said in a line) and\n"
       + "   the clone's `bin/wb setup --opencode` runs again, which loads the clone's. Run from Claude\n"
-      + "   Code's marketplace install (a machine with both), `wb patch init` (on the user's yes; it\n"
+      + "   Code's marketplace install (a machine with both), `wb patch init` (their yes to the patch covers it; it\n"
       + '   refuses while tasks run) moves it to a full clone, `~/.local/share/workbench/source` or\n'
       + "   `--dir`/`WB_SOURCE`, OpenCode's plugin too when it ran from there, and the user runs\n"
       + '   `/reload-plugins` in Claude Code. On a clone the user already owns, `wb patch init` says so:\n'
@@ -253,18 +255,19 @@ export const HOST_LINES: readonly Rule[] = [
     files: ['reference/patching.md'] },
   line('copies the committed HEAD into the plugin cache), then `/reload-plugins`.',
     "copies the committed HEAD into the plugin cache), then `/reload-plugins`; one under `opencode-plugin/` reaches OpenCode through `wb update` too while OpenCode loads the plugin from this clone (step 1): a copy of what is committed, which it reloads by itself.", ['reference/patching.md']),
-  // the plugin's forms hold every send upstream, as the mod's dialog does: wb patch send's
-  // (consent.ts), and a gh write, a git push or a GitHub MCP tool's write (upstream.ts, #1296's
-  // row 14); while they are away the form waits (no NOT_SENT_AWAY)
-  { from: /The mod holds every send to\s+workbench upstream[\s\S]*?in the terminal for their answer\./,
-    to: 'The plugin holds\nevery send to workbench upstream (an issue, a comment, a fork, a push, a pull request) '
-      + "until\nthe user approves that one call in a form; a yes is never remembered. A pull request goes only\n"
-      + 'through `workbench_patch_send`, whose form shows its title and body, and wb refuses a send its\nform '
-      + "didn't approve, so never send one with gh, git or a GitHub MCP tool yourself (those ask in\nthe same "
-      + 'form, as an issue or a comment through gh in step 1 does). Show them what goes public\nfirst, so the '
-      + 'form only confirms what they have read. A "Don\'t send" is a no: tell them it\nwasn\'t sent and leave '
-      + 'it, unless they bring it up. If they are away on the web chat, tell them\nthere what it would send: '
-      + 'the form waits in the terminal for their answer.',
+  // the plugin's forms hold a send upstream where Posting to GitHub asks each time, as the mod's
+  // dialog does: wb patch send's (consent.ts), and a gh write, a git push or a GitHub MCP tool's
+  // write (upstream.ts, #1296's row 14); while they are away the form waits (no NOT_SENT_AWAY)
+  { from: /`ask` holds each send until[\s\S]*?in the terminal for\s+their answer\./,
+    to: "`ask` holds each send until the user approves that one call in a form, which shows its title and\n"
+      + "the body's start; `auto` (their `never ask: github` line sets it) sends at once; `never` keeps the\n"
+      + 'fix a local patch and a post a draft. A refusal that says queued or `Never` is the answer: tell\n'
+      + 'the user in a line and keep working. A pull request goes only through `workbench_patch_send`, and\n'
+      + "wb refuses a send nobody approved, so never send one with gh, git or a GitHub MCP tool yourself\n"
+      + '(those ask in the same form, as an issue or a comment through gh in step 1 does). A "Don\'t send"\n'
+      + "is a no: tell them it wasn't sent and leave it, unless they bring it up. If they are away on the\n"
+      + 'web chat while the form waits, tell them there what it would send: it waits in the terminal for\n'
+      + 'their answer.',
     files: ['reference/patching.md'] },
   // the marketplace clone's rescue is Claude Code's, met here only with both installed (#1321's
   // "checked and fine": it never fires on an OpenCode clone)

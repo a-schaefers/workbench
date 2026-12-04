@@ -7,7 +7,7 @@ import sys
 import textwrap
 import time
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -495,13 +495,21 @@ class Settings(Rows):
         self.assertEqual(json.loads(self.routes.read_text())["roles"]["trivial"]["by"], "web")
 
     def test_claude_setting_wb_actor_is_still_claude(self):
-        # CLAUDECODE wins: WB_ACTOR=web under Claude Code is no yes
-        from workbench import cli
+        # CLAUDECODE wins: WB_ACTOR=web under Claude Code is no yes. #1720 (2026-12-03): where Asking
+        # first asks about roles (careful) the change still waits for the dialog; at the default it
+        # goes, stamped Claude's, never the web's
+        from workbench import cli, studio
+        studio.set_ask_level("careful")
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "WB_ACTOR": "web"}), \
                 redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as e:
             cli.main(["route", "trivial", "api"])
         self.assertEqual(e.exception.code, 3)
         self.assertEqual(json.loads(self.routes.read_text())["roles"]["trivial"]["via"], "gpu")
+        studio.set_ask_level("normal")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "WB_ACTOR": "web"}), redirect_stdout(io.StringIO()):
+            cli.main(["route", "trivial", "api"])
+        row = json.loads(self.routes.read_text())["roles"]["trivial"]
+        self.assertEqual((row["via"], row["by"]), ("api", "claude"))
 
     def test_an_unknown_key_raises_key_error_and_a_value_off_the_choices_value_error(self):
         log = self.fake_wb()
@@ -596,7 +604,9 @@ class Settings(Rows):
             self.assertEqual(bool(row.get("ask")), status["available"] is False, status)
 
     def test_turning_probe_on_without_probe_returns_the_note_for_claude(self):
-        # #1279's addendum (the owner, 2026-11-24): the terminal still offers to help
+        # #1279's addendum (the owner, 2026-11-24): the terminal helps set it up. #1720 (2026-12-03,
+        # the nagcheck's settings-offer-wait-yes): the user turning it on is the ask, so at the
+        # default the driver sets it up and says what it did in one line; no offer waiting on a yes
         empty = Path(self.tmp.name) / "no-probe"
         empty.mkdir()
         with mock.patch.dict(os.environ, {"PATH": str(empty)}):  # wb runs by its full path
@@ -606,10 +616,28 @@ class Settings(Rows):
         self.assertIn("not set up", got["said"])
         self.assertTrue(got["help"].startswith("Agent code navigation (the probe experiment) is on, but it can't "
                                                "work yet. wb says: probe: on, but not set up"), got["help"])
-        self.assertIn("install nothing without their yes", got["help"])
+        # set up, said: never a second yes (#1720, the nagcheck, 2026-12-03)
+        self.assertIn("set it up now, and say what you did in one line", got["help"])
+        self.assertNotIn("without their yes", got["help"])
         self.assertEqual((row["value"], row["help"]), ("on", got["help"].replace(
             "; tasks already started keep theirs", "")))
         self.assertNotIn("help", settings.apply("probe", "off"))
+
+    def test_the_probe_note_asks_first_only_when_asking_first_asks_before_installs(self):
+        # #1720: "always ask: installs" in How you work (or the careful level) puts the yes back; the
+        # same note at the default is test_turning_probe_on_without_probe_returns_the_note_for_claude's
+        from workbench import studio
+        empty = Path(self.tmp.name) / "no-probe"
+        empty.mkdir()
+        studio.studio_dir().mkdir(parents=True, exist_ok=True)
+        with mock.patch.dict(os.environ, {"PATH": str(empty)}):
+            silent = settings.apply("probe", "on")["help"]
+            settings.apply("probe", "off")
+            studio.page_path().write_text("## Asking\n- always ask: installs\n")
+            self.assertTrue(studio.asks("installs")[0])
+            asked = settings.apply("probe", "on")["help"]
+        self.assertNotIn("yes", silent)
+        self.assertIn("yes", asked)
 
 
 def menu_model(provider: str, name: str, mid: str, price=None) -> dict:
@@ -823,7 +851,7 @@ class RunRows(Rows):
 
 
 class ClaudeSets(Rows):
-    """wb settings (#1287): Claude explains the rows and, on the user's clear ask and yes in the
+    """wb settings (#1287): Claude explains the rows and, when the user asks for it in the
     conversation, changes one through settings.apply, as the web app does; the owner, 2026-11-24:
     "We trust Claude", so only what wb route already gates waits for the mod's dialog."""
 
@@ -865,7 +893,9 @@ class ClaudeSets(Rows):
                                   "(wb models lists them)", lines)
         self.assertIn("  coding: Orchestrator coding: decide", lines)
         self.assertIn("  cap: API day cap: $5. API tasks stop for the day at $5 of spend. Takes a number, or off.", lines)
-        self.assertEqual(lines[-1], "wb settings set <key> <value> changes one, on the user's clear ask and yes")
+        # #1720 (the nagcheck's settings-change-needs-ask-and-yes): the user's ask is the yes
+        self.assertTrue(lines[-1].startswith("wb settings set <key> <value> changes one"), lines[-1])
+        self.assertNotIn("yes", lines[-1])
         self.assertEqual(json.loads(tw.run_wb("settings", "--json")), rows)
 
     def test_the_day_cap_row_sits_in_the_api_card_and_says_when_it_is_off_1624(self):
@@ -896,7 +926,8 @@ class ClaudeSets(Rows):
                           "said": out.strip(), "by": "claude"})
         self.assertNotIn("help", row)
 
-    def test_a_role_moved_to_api_by_claude_still_waits_for_the_mods_dialog(self):
+    def test_a_role_moved_to_api_by_claude_waits_for_the_mods_dialog_where_asking_first_asks(self):
+        tw.ask_first("roles")                  # the default level says it instead (#1720): its test, below
         self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {
             "significant": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}))
         with self.claude():
@@ -919,6 +950,29 @@ class ClaudeSets(Rows):
         self.assertEqual([(c["key"], c["from"], c["to"], c["by"]) for c in self.changes()],
                          [("role-significant", "gpu", "api", "claude")])
 
+    def test_at_the_default_level_claude_moves_a_role_to_api_said_with_no_dialog(self):
+        # #1720 (the nagcheck, 2026-12-03): every role move asked the user twice, once in the
+        # conversation and once in the dialog; at the default level Asking first doesn't ask about
+        # roles or spend: Claude changes it and says so, the dry run tells the mod no dialog
+        self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {
+            "significant": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}))
+        with self.claude():
+            q = json.loads(tw.run_wb("settings", "set", "--dry-run", "--json", "role-significant", "api"))
+            self.assertFalse(q["gate"], q)
+            self.assertEqual(q["topics"], ["roles", "spend"], q)
+            self.assertNotIn("approval", q)
+            out = tw.run_wb("settings", "set", "role-significant", "api")
+        self.assertTrue(out.startswith("changed: significant: GPU → API deepseek/deepseek-flash"), out)
+        self.assertEqual(json.loads(self.routes.read_text())["roles"]["significant"]["via"], "api")
+        self.assertFalse((store.home() / routes.ROUTE_OK).exists())
+        # an agent's call never has the user's authority, at any level
+        self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {
+            "significant": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}))
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-agent"}):
+            code, err = self.refused("settings", "set", "role-significant", "api")
+        self.assertEqual(code, 3, err)
+        self.assertEqual(json.loads(self.routes.read_text())["roles"]["significant"]["via"], "gpu")
+
     def test_a_change_wb_route_doesnt_gate_needs_no_dialog(self):
         with self.claude():
             for argv in (("coding", "ask"), ("splash", "off")):
@@ -936,7 +990,8 @@ class ClaudeSets(Rows):
         said, _, note = out.partition("\n")
         self.assertTrue(said.startswith("probe: on, but not set up"), out)
         self.assertTrue(note.startswith("Agent code navigation (the probe experiment) is on, but it can't work yet."), out)
-        self.assertIn("install nothing without their yes", note)
+        self.assertIn("set it up now, and say what you did in one line", note)
+        self.assertNotIn("without their yes", note)  # #1720: set up, said in one line
         [row] = self.changes()
         self.assertEqual((row["key"], row["to"], row["by"], row["help"]), ("probe", "on", "claude", note.strip()))
 
@@ -1047,6 +1102,7 @@ class OneWriter(Rows):
         self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {
             "significant": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}))
         err = io.StringIO()
+        tw.ask_first("roles")
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), redirect_stderr(err), self.assertRaises(SystemExit) as e:
             tw.run_wb("route", "significant", "api")  # gated: the mod's dialog approved none
         self.assertEqual(e.exception.code, 3, err.getvalue())
@@ -1098,7 +1154,7 @@ class StudioRows(Rows):
         self.assertEqual(choose["choose"], ["Sprites → the paint app (your page)"])
         self.assertTrue(choose["stale"])  # the page was written after the lines were
         asks = by[settings.STUDIO_ASKS]
-        self.assertEqual((asks["kind"], asks["level"]), ("asking", "medium"))  # Asking first's card (#1720)
+        self.assertEqual((asks["kind"], asks["level"]), ("asking", "normal"))  # Asking first's card (#1720)
         self.assertTrue(asks["intro"].startswith("Pictures, sound, video and 3D"))
         # every row of the table carries the group, after What your agents get, with Agents and roles' pointer;
         # Asking first's level is a Settings row of its own (Agents and roles), its card Studio's
@@ -1231,23 +1287,23 @@ class StudioRows(Rows):
             self.assertEqual(self.by()[settings.STUDIO_FOUND]["label"], "What Claude can use")
 
     def test_the_asking_first_row_has_the_owners_three_levels_and_writes_wb_studio_level(self):
-        # #1720 (the owner, 2026-12-03): "Asking first", low / medium / high, medium the default
+        # #1720 (the owner, 2026-12-04): "Asking first", Never / Normal / Careful, Normal the default,
+        # each with his words
         row = self.by()[settings.STUDIO_LEVEL]
-        self.assertEqual((row["label"], row["kind"], row["group"], row["value"]), ("Asking first", "choice", "shared", "medium"))
+        self.assertEqual((row["label"], row["kind"], row["group"], row["value"]), ("Asking first", "choice", "shared", "normal"))
         self.assertEqual([(c["value"], c["label"]) for c in row["choices"]],
-                         [("low", "Low"), ("medium", "Medium (default)"), ("high", "High")])
+                         [("never", "Never"), ("normal", "Normal (default)"), ("careful", "Careful")])
         self.assertEqual([c["says"] for c in row["choices"]], [
-            "I ask only when I can't go on without you: a choice only you can make, or something you told me to always "
-            "ask about.",
-            "I ask as little as I can: only where Claude Code itself would ask, and never twice about the same thing "
-            "unless something changed.",
-            "I ask before anything that spends money, touches privacy or security, installs or updates something, or "
-            "changes a setting."])
-        got = settings.apply(settings.STUDIO_LEVEL, "high")
+            "I never stop to ask; I tell you what I did.",
+            "I ask only before posting to GitHub, merging, using a real person's likeness, or erasing something for good.",
+            "I also ask before anything that spends, installs, changes a setting or runs long on the GPU."])
+        self.assertEqual(row["says"], "I ask only before posting to GitHub, merging, using a real person's likeness, "
+                                      "or erasing something for good.")
+        got = settings.apply(settings.STUDIO_LEVEL, "careful")
         self.assertTrue(got["ok"], got)
-        self.assertEqual(self.studio.ask_level(), "high")
+        self.assertEqual(self.studio.ask_level(), "careful")
         self.assertEqual([(r["key"], r["from"], r["to"], r["by"]) for r in self.changes()],
-                         [("studio.level", "medium", "high", "web")])
+                         [("studio.level", "normal", "careful", "web")])
         with self.assertRaises(ValueError):
             settings.apply(settings.STUDIO_LEVEL, "loud")
 
@@ -1257,11 +1313,11 @@ class StudioRows(Rows):
         card = self.by()[settings.STUDIO_ASKS]
         self.assertEqual([t["topic"] for t in card["topics"]], list(st.TOPICS))
         github = card["topics"][0]
-        self.assertEqual((github["ask"], github["why"], github["line"]), (True, "asked at every level", "default"))
-        self.assertEqual([c["value"] for c in card["levels"]], ["low", "medium", "high"])
+        self.assertEqual((github["ask"], github["why"], github["line"]), (True, "normal level", "default"))
+        self.assertEqual([c["value"] for c in card["levels"]], ["never", "normal", "careful"])
         self.assertEqual(card["version"], st.page()[1])
         # offers and merge are no stop before acting: out of "asks before" (#1720's line; the core's review)
-        self.assertEqual(card["text"], "Asking first: medium. Asks before: github, delete, real-person.")
+        self.assertEqual(card["text"], "Asking first: normal. Asks before: github, delete, real-person.")
         # a toggle is {topic, mode, base}: `wb studio ask`, the click the user's words
         got = settings.apply(settings.STUDIO_ASKS, json.dumps({"topic": "github", "mode": "never", "base": card["version"]}))
         self.assertTrue(got["ok"], got)
@@ -1286,7 +1342,7 @@ class StudioRows(Rows):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 settings._argv(card, bad)
         lines = "\n".join(cli.settings_lines(settings.studio_rows()))
-        self.assertIn("studio.asks: Asking first: medium. Asks before: delete, real-person.", lines)
+        self.assertIn("studio.asks: Asking first: normal. Asks before: delete, real-person.", lines)
 
     def test_a_studio_write_with_json_first_or_equals_flags_is_still_logged_as_its_row(self):
         # `wb studio --json limit 5` and `--base=` wrote unlogged (the integrated review, 2026-12-02)
@@ -1294,7 +1350,7 @@ class StudioRows(Rows):
                            (["studio", "limit", "5"], ("studio.limit", "5")),
                            (["studio", "page", "--base=", "--set-file=F"], ("studio.page", "edit")),
                            (["studio", "--json", "page", "--set-file", "F", "--base", "abc"], ("studio.page", "edit")),
-                           (["studio", "level", "high"], ("studio.level", "high")),
+                           (["studio", "level", "careful"], ("studio.level", "careful")),
                            (["studio", "ask", "--said", "x", "spend", "never"], ("studio.ask-spend", "never")),
                            (["studio", "ask", "spend", "always", "--base=abc"], ("studio.ask-spend", "always")),
                            (["studio", "asks", "spend"], None), (["studio", "level"], None),
@@ -1323,8 +1379,10 @@ class SettingsOffers(tw.Base):
         return json.loads(tw.run_wb("settings", "offers", "--json", *flags))
 
     def test_each_web_change_is_offered_once_with_its_help_and_the_rest_are_notes(self):
+        # #1720 (the nagcheck's settings-offer-wait-yes): the user turning a row on is the ask, so
+        # the turn has the driver set it up and say what it did, never offer and wait on a yes
         now = store.now()
-        self.change("probe", now - 5, help="It can't work yet: offer to set it up.", label="Agent code navigation")
+        self.change("probe", now - 5, help="It can't work yet: set it up.", label="Agent code navigation")
         self.change("splash", now - 4)
         self.change("coding", now - 3)          # its own rows say every change: not said twice
         self.change("role-trivial", now - 2)
@@ -1333,10 +1391,12 @@ class SettingsOffers(tw.Base):
         got = self.offers("--if-due")
         [offer] = got["offers"]
         self.assertEqual(offer["key"], "probe")
+        # set up and said, never a second yes (#1720, the nagcheck, 2026-12-03), unless Asking first asks
         self.assertEqual(offer["text"], "[workbench] The user changed Agent code navigation from off to on on the web "
-                         "app. wb said: probe: on\nIt can't work yet: offer to set it up.\nOffer to help with it, "
-                         "and install or change nothing without their yes.")
-        self.assertEqual(offer["toast"], "Agent code navigation changed on the web app: the driver will offer to set it up")
+                         "app. wb said: probe: on\nIt can't work yet: set it up.\n" + settings.SETUP_DO)
+        for nag in ("without their yes", "Offer to help"):
+            self.assertNotIn(nag, offer["text"])
+        self.assertEqual(offer["toast"], "Agent code navigation changed on the web app: the driver will set it up")
         self.assertEqual([n["key"] for n in got["notes"]], ["splash"])
         self.assertEqual(got["notes"][0]["text"], "The user changed Splash from off to on on the web app. wb said: splash: on")
         # said: never again, to this server or another

@@ -4,13 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { codingGate, gateOf } from '../../mod/hooks/core.ts'
 import {
-  ANSWER, Asker, CODING_SAID, Consent, Gates, NOT_CHANGED, NOT_SENT, NO_FORM, consent, formFields, gatedChange,
+  ALLOW_ALWAYS, ANSWER, Asker, CODING_SAID, CONSENT_WAITING, LOCAL_QUESTION, Consent, Gates, NOT_CHANGED, NOT_SENT, NO_FORM, WAITING_YES, askedFor,
+  consent, formFields, gatedChange, parseVerdicts, topicsOf, type Verdicts,
   tools, writeApproval, type Answer, type Deps, type GateDeps, type Ran,
 } from '../consent.ts'
 import { consentTui } from '../consent-tui.ts'
 import {
   APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, SEND_VIA_TOOL, VIA_TOOL, lineCommands, localOnlyPatchRefusal, localOnlyRefusal,
-  places, shellRefusal, type Places,
+  UPSTREAM_AWAY, places, shellRefusal, type Places,
 } from '../gates.ts'
 import { simpleWords } from '../words.ts'
 
@@ -228,6 +229,21 @@ test('the send tool shows the title and body, and writes what wb patch send chec
     has(said, "can't read")
     await no.execute({ slug: 'fix', title: 'Fix it', body_file: body }, { sessionID: 's' }).catch(e => { said = e.message })
     expect(said).toBe(NOT_SENT)
+    // #1720: "don't ask again" sends, then writes the user's "never ask: github"; away, no form and
+    // nothing waits on them: the outbox's way, as the mod's askToSend
+    const more: string[][] = []
+    let options: string[] = []
+    const always = tools({ ...deps(home, 'always', GATED, more), asker: { ask: async (_s: string, q: { yes: string; no: string; always?: string }) => {
+      options = [q.yes, q.no, ...(q.always ? [q.always] : [])]; return 'always' as const } } }).find(t => t.name === 'patch_send')!
+    const sent = await always.execute({ slug: 'fix', title: 'Fix it', body_file: body }, { sessionID: 'ses_c' }) as { content: string }
+    expect(options).toEqual(['Send it', "Don't send", "Send it, and don't ask again"])
+    expect(more.map(c => c.slice(0, 5))).toEqual([['ses_c', 'studio', 'ask', 'github', 'never'], ['ses_c', 'patch', 'send', 'fix', '--title']])
+    expect(sent.content.startsWith('ran patch\n')).toBe(true)
+    let formed = 0
+    const away = tools({ ...deps(home, 'yes', GATED, []), away: async () => true, asker: { ask: async () => { formed++; return 'yes' as const } } })
+      .find(t => t.name === 'patch_send')!
+    await away.execute({ slug: 'fix', title: 'Fix it', body_file: body }, { sessionID: 'ses_d' }).catch(e => { said = e.message })
+    expect([said, formed, existsSync(join(home, 'send-ok.ses_d.json'))]).toEqual([UPSTREAM_AWAY, 0, false])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -453,12 +469,24 @@ test('a cd OpenCode\'s scan leaves out is put back from the call\'s own line, an
   }
 })
 
-test('an edit of commands.json that lifts a repo\'s local_only is refused before it runs', async () => {
+test('an edit of commands.json that lifts a repo\'s local_only is refused before it runs, unless the user says yes in the form', async () => {
   const home = scratch()
   try {
     const conf = join(home, 'commands.json')
     writeFileSync(conf, JSON.stringify({ repos: { '/r': { local_only: true } } }, null, 2))
-    const g = new Gates(gateDeps(home, 'yes'))
+    const lift = { tool: 'edit', sessionID: 's', input: { path: conf, oldString: '"local_only": true', newString: '"local_only": false' } }
+    // #1720: the user's click is the yes (Claude was refused after they asked, and they hand-edited the file)
+    await new Gates(gateDeps(home, 'yes')).before(lift)            // no throw: lifted
+    let away = ''
+    const chats: string[] = []
+    await new Gates(gateDeps(home, 'yes', { away: async () => true, chat: async (_s, t) => { chats.push(t) } })).before(lift)
+      .catch(e => { away = e.message })
+    has(away, 'The user is away, so nobody was asked.')
+    expect(chats).toEqual([`${CONSENT_WAITING} ${LOCAL_QUESTION}`])                // the chat's one line, as the mod's
+    let closed = ''
+    await new Gates(gateDeps(home, 'none')).before(lift).catch(e => { closed = e.message })
+    has(closed, 'No OpenCode window is open to ask the user in.')
+    const g = new Gates(gateDeps(home, 'no'))
     let said = ''
     await g.before({ tool: 'edit', sessionID: 's', input: { path: conf, oldString: '"local_only": true', newString: '"local_only": false' } })
       .catch(e => { said = e.message })
@@ -591,4 +619,98 @@ test('the server part wires the tools, the RPC and both hooks, and nothing witho
   await stop!()
   expect(await consent({ options: {} } as never)).toBeUndefined()
   expect(places({ HOME: '/h' }, '/c').routes).toBe('/h/.config/workbench/routes.json')
+})
+
+// --- Asking first (#1720, the owner, 2026-12-03: never more annoying than a default Claude Code
+// session): `wb studio asks --json` decides every form
+const VERDICTS = (...asked: string[]): Verdicts => Object.fromEntries(['github', 'spend', 'roles', 'installs', 'coding']
+  .map(t => [t, { ask: asked.includes(t), why: asked.includes(t) ? 'your line' : 'normal level' }]))
+
+test('#1720: a verdict reads wb\'s own ask first, then the topics, and asks when wb can\'t say', () => {
+  expect(parseVerdicts(JSON.stringify(VERDICTS('roles')))?.roles?.ask).toBe(true)
+  expect(parseVerdicts('wb: invalid choice')).toBe(null)
+  expect(parseVerdicts('{"roles": {"ask": "yes"}}')).toBe(null)
+  expect(askedFor(VERDICTS(), ['roles'])).toEqual({ ask: false, topics: [], known: true })
+  expect(askedFor(VERDICTS('spend'), ['spend', 'roles'])).toEqual({ ask: true, topics: ['spend'], known: true })
+  expect(askedFor(null, ['roles'])).toEqual({ ask: true, topics: [], known: false })         // fail closed
+  expect(askedFor(VERDICTS(), ['roles'], { ask: true }).ask).toBe(true)                      // wb's verdict wins
+  // asked by wb's alone (over the user's paid limit): no line could stop it, so no "don't ask again"
+  expect(askedFor(VERDICTS(), ['spend'], { ask: true })).toEqual({ ask: true, topics: [], known: false })
+  expect(askedFor(VERDICTS('spend'), ['spend'], { ask: true })).toEqual({ ask: true, topics: ['spend'], known: true })
+  expect(topicsOf(['start', '--start', 'x'], {})).toEqual(['spend'])
+  expect(topicsOf(['route', '--dry-run'], {})).toEqual(['roles'])
+  expect(topicsOf(['route'], { topics: ['github'] })).toEqual(['github'])
+  const q = gatedChange({ code: 0, out: JSON.stringify({ ...JSON.parse(GATED.out), ask: false, why: 'normal', topics: ['roles'] }), err: '' })
+  expect([q?.ask, q?.why, q?.topics]).toEqual([false, 'normal', ['roles']])
+})
+
+test('#1720: not asked, a role change runs at once with no form and no approval written; asked, the form offers don\'t ask again', async () => {
+  const home = scratch()
+  try {
+    let verdicts: Verdicts | null = VERDICTS()
+    let asked: string[][] = []
+    const calls: string[][] = []
+    const d = { ...deps(home, 'always', GATED, calls), asks: async () => verdicts,
+      asker: { ask: async (_: string, q: { yes: string; no: string; always?: string }) => {
+        asked.push([q.yes, q.no, ...(q.always ? [q.always] : [])]); return 'always' as const } } }
+    const route = tools(d).find(t => t.name === 'route')!
+    expect(await route.execute({ args: ['trivial', 'x'] }, { sessionID: 'ses_a' })).toEqual({ content: 'ran route' })
+    expect(asked).toEqual([])
+    expect(existsSync(join(home, 'route-ok.ses_a.json'))).toBe(false)            // never a yes forged: wb decides too
+    verdicts = VERDICTS('roles')
+    calls.length = 0
+    const done = await route.execute({ args: ['trivial', 'x'] }, { sessionID: 'ses_a' }) as { content: string }
+    expect(asked).toEqual([['Allow', "Don't", ALLOW_ALWAYS]])
+    expect(existsSync(join(home, 'route-ok.ses_a.json'))).toBe(true)
+    expect(calls.map(c => c.slice(1, 5))).toEqual([['route', '--dry-run', '--json', 'trivial'],
+      ['studio', 'ask', 'roles', 'never'], ['route', 'trivial', 'x']])
+    expect(calls[1]![5]).toBe(`--said=${ALLOW_ALWAYS}, in the workbench form: trivial: GPU → API x`)
+    expect(done.content.startsWith('ran route\n')).toBe(true)                    // the line wb wrote, said
+    // wb can't say: the form, as before, with no third answer
+    verdicts = null
+    asked = []
+    await route.execute({ args: ['trivial', 'x'] }, { sessionID: 'ses_b' })
+    expect(asked).toEqual([['Allow', "Don't"]])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1720: away, an asked change opens no form: one line in the web chat, and a refusal that waits on nothing', async () => {
+  const home = scratch()
+  try {
+    const calls: string[][] = [], chats: string[] = []
+    let asked = 0
+    const d = { ...deps(home, 'yes', GATED, calls), asks: async () => VERDICTS('roles'), away: async () => true,
+      chat: async (_: string, t: string) => { chats.push(t) }, asker: { ask: async () => { asked++; return 'yes' as const } } }
+    let said = ''
+    await tools(d).find(t => t.name === 'route')!.execute({ args: ['trivial', 'x'] }, { sessionID: 'ses_a' }).catch(e => { said = e.message })
+    expect([said, asked, chats]).toEqual([WAITING_YES('trivial: GPU → API x'), 0, [`${CONSENT_WAITING} trivial: GPU → API x`]])
+    expect(existsSync(join(home, 'route-ok.ses_a.json'))).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1720: with no coding choice the coding gate follows the verdict, and don\'t ask again writes the user\'s line', async () => {
+  const home = scratch()
+  try {
+    mkdirSync(join(home, 'tasks', 't1', 'worktree'), { recursive: true })
+    writeFileSync(join(home, 'tasks', 't1', 'task.json'), '{}')
+    const file = join(home, 'tasks', 't1', 'worktree', 'a.py')
+    const run = async (d: GateDeps) => { const e = ev('edit', [file]); await new Gates(d).evaluate(e); return e }
+    let asked = 0
+    const never: string[][] = []
+    const d = (v: Verdicts) => gateDeps(home, 'always', { asks: async () => v, asker: { ask: async () => { asked++; return 'always' } },
+      never: async (_s, topics) => { never.push(topics); return '' } })
+    expect((await run(d(VERDICTS()))).effect).toBe('ask')                       // normal: the driver decides
+    expect(asked).toBe(0)
+    const e = await run(d(VERDICTS('coding')))                                   // careful, or "always ask: coding"
+    expect([e.effect, asked, never]).toEqual(['ask', 1, [['coding']]])
+    const g = gateDeps(home, 'yes', { asks: async () => VERDICTS('coding'), away: async () => true, chat: async () => {} })
+    expect((await run(g)).message).toBe(WAITING_YES("Let the driver edit t1's code now?"))
+    expect(g.allowed).toEqual([])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })

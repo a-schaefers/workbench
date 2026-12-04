@@ -56,14 +56,16 @@ agents: a window of 32K or more (16K at the least), tool calls on (vLLM `--enabl
 <provider>/<model> --url <its baseURL> --context N`, plus `--start`/`--stop` for one that runs one
 model a process (llama-server, vLLM). Ollama running with no provider: `wb model add
 ollama/<model>` writes it itself. `wb doctor` names each provider it skipped and why; one on
-another host that is the user's own server (WSL2's Windows host, a LAN box) needs their yes for
-`local: true`, set in models.json before `wb model add --url` (which refuses an address off this
-machine without it). Its server must listen on the LAN, firewalled to this machine (model servers
+another host that is the user's own server (WSL2's Windows host, a LAN box) needs `local: true`,
+set in models.json before `wb model add --url` (which refuses an address off this machine without
+it): set it when the user asks for that server, never on your own, and say in one line that their
+code goes to it over the network. Its server must listen on the LAN, firewalled to this machine (model servers
 have no login); plain HTTP carries the code unencrypted (a VPN encrypts it; its address still
-needs the flag). An Ollama there: `wb remote <host> [--context N]` does all of it, with the
-user's yes (`--remove` undoes it). Another machine adds a model beside this GPU's, never speed to one model. Ollama cloud models (`:cloud`) run off this machine: they are API models,
-never GPU candidates, run only through a role the user sets; never register one without
-the user's explicit yes. On WSL2, a server on Windows isn't reachable on 127.0.0.1 under the
+needs the flag). An Ollama there: `wb remote <host> [--context N]` does all of it, when the
+user asks for it, said in one line (`--remove` undoes it). Another machine adds a model beside this GPU's, never speed to one model. Ollama cloud models (`:cloud`) run off this machine: they are API models,
+never GPU candidates, run only through a role the user sets; register one only when the user
+asks (never volunteered), saying in one line that the code leaves the machine. A repo kept
+`local_only` stays off it either way. On WSL2, a server on Windows isn't reachable on 127.0.0.1 under the
 default NAT networking: `wb setup`/`wb scout` say when one answers at the Windows host, or give
 the two ways (mirrored networking, or 0.0.0.0 plus `wb remote`); don't propose a second server
 inside WSL for it.
@@ -78,11 +80,12 @@ role's GPU model (`wb route <role> --gpu <id>`, the user's) then picks its cards
 software as required: whichever the user runs, started that way, works.
 
 **Updating workbench.** The mod checks weekly and tells the user; `/workbench-update` is theirs.
-Asked to update it yourself: `wb update` (it refuses while tasks run; tell the user to restart
+Asked to update it yourself: `wb update` (while tasks run it refuses: say so in one line and run
+it again once they finish, no question; tell the user to restart
 Claude Code or run `/reload-plugins` after). A refusal over local changes in the marketplace
 clone, or a local patch that no longer applies: `reference/patching.md`.
 
-**The weekly model check.** Once a week the mod toasts that it is due; `/workbench-models` asks you
+**The weekly model check.** Once a week it is due (the mod says so); `/workbench-models` asks you
 to check the models for each role, GPU and API alike; the GPU side against this machine. `wb scout` gives the facts: GPU and VRAM, RAM,
 disk, what is installed and registered, real-task results, and the watch list
 (models set aside, with what each needs before it is tried again: check each against what is
@@ -100,21 +103,26 @@ above), then `wb model add … --context N`;
 `wb model add` reads the window from the server (Ollama, llama-server, LM Studio once the model
 is loaded, vLLM) and refuses when it can't say: then `--context N`, the window it was started
 with; ask the user if you don't know it. `wb doctor` flags an entry whose
-context differs from what the server serves, or that has none. Results first, then speed. Recommend briefly (keep / add / retire, with sizes and why), and
-only with a yes: on Ollama `wb model add <provider/model> --pull` (background); on another server,
+context differs from what the server serves, or that has none. Results first, then speed. Say
+briefly what changes (keep / add / retire, with sizes and why), then add what fits the disk, each
+said in a line as it starts (asked first only where Asking first asks before `installs`): on
+Ollama `wb model add <provider/model> --pull` (background); on another server,
 download it the server's own way (`lms get`, a GGUF from Hugging Face) and `wb model add`; `wb model sizes` for what it
-should take, `wb model retire <id> [--delete]`; a model now under another id (a provider or alias renamed, its old id retired): `wb model rename <old> <new>` keeps its record. Installed but unregistered models may belong to other tools: ask before touching
+should take, `wb model retire <id> [--delete]` (`--delete` removes weights they downloaded:
+Asking first's `delete`, asked at the default); a model now under another id (a provider or alias renamed, its old id retired): `wb model rename <old> <new>` keeps its record. Installed but unregistered models may belong to other tools: ask before touching
 them. When you set a model aside, `wb scout --watch "…"` records what would bring it back:
-the change to look for, and the test it must pass. A model you add: offer an overnight
-`wb bench run --model <id>` before its first real task.
+the change to look for, and the test it must pass. A model you add: start `wb bench run --model
+<id>` in the background before its first real task (it waits behind real tasks, stopped by one),
+said in one line with how long it holds the GPU (asked first only where Asking first asks before
+`gpu-time`).
 
 **API roles in the check.** For each role on API, `wb scout`'s API section gives its model's
 record (tasks, accepted, paid a task, rate-limited rounds) and the week's spend beside the day cap
 (`≈`: at the catalog's prices, an estimate; `wb model price` only if the user finds it off their bill),
 and a count of each connected provider's models. Look up the same providers' newer or cheaper
 models and any price change on the providers' own pages, and whether thinking would pay for
-`significant` from its record. Recommend in chat only: changing a role is the user's, in the
-dialog (on their words, `wb route`) or the web app's Settings. Name a free model only when the
+`significant` from its record. Recommend in chat only: changing a role is the user's, on their
+words (`wb route`) or in the web app's Settings. Name a free model only when the
 user asks, with what it does with the code (some keep or train on it).
 
 **The audio and image engines** are in the check too, when `wb scout` lists any (speech, sound
@@ -124,8 +132,8 @@ non-commercial mid-2026), and some are free only below a revenue line or need a 
 for a newer local model of that kind that fits this machine better (the runtime's releases too),
 and recommend keep / add / retire the same way, with the download size and what runs on the
 CPU. A kind the project uses with no engine, or speech with no listener (its takes go unchecked),
-is worth a line. Ask before downloading or removing anything; keep each engine's `notes` (its
-licence) true in audio.json or images.json.
+is worth a line. Downloads go ahead as above, each said in a line; removing an engine's model asks
+first (`delete`); keep each engine's `notes` (its licence) true in audio.json or images.json.
 
 **The tools you use** are in the check too, whether or not the user did media work this week:
 `wb upstream outdated`, then each update as `reference/patching.md`'s *Keeping them up to date*

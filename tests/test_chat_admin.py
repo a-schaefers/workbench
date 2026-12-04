@@ -149,11 +149,14 @@ class ChatAdmin(Base):
 
     def test_agent_code_navigation_turned_on_without_probe_carries_claudes_help_into_the_record(self):
         # #1280's addendum (the owner, 2026-11-24: "the terminal still offers to help"): the mod
-        # turns the row into a [workbench] turn where Claude offers to set probe up (#1283)
+        # turns the row into a [workbench] turn where Claude sets probe up (#1283); #1720
+        # (2026-12-03): turning it on was the ask, so no yes waits at the default
         code, r = self.call("/api/settings", {"key": "probe", "value": "on"}, token=self.user)
         self.assertEqual(code, 200, r)
         self.assertIn("not set up", r["said"])
-        self.assertIn("install nothing without their yes", r["help"])
+        self.assertIn("set it up now, and say what you did in one line", r["help"])  # set up, said (#1720)
+        self.assertIn("wb experiment probe", r["help"])
+        self.assertNotIn("without their yes", r["help"])
         rec = store.read_jsonl(chat.changes_path())[0][-1]
         self.assertEqual((rec["key"], rec["from"], rec["to"], rec["by"], rec["help"]), ("probe", "off", "on", "web", r["help"]))
 
@@ -264,8 +267,8 @@ class AdminSet(Base):
         studio_only = [{"key": settings.STUDIO_ASKS, "group": "studio"}]
         with mock.patch.object(settings, "rows", return_value=every), \
                 mock.patch.object(settings, "studio_rows", return_value=studio_only), \
-                mock.patch.object(settings, "apply", return_value={"ok": True, "said": "Asking first: high"}):
-            self.assertEqual(chat.admin_set(settings.STUDIO_LEVEL, "high")[1]["rows"], every)
+                mock.patch.object(settings, "apply", return_value={"ok": True, "said": "Asking first: careful"}):
+            self.assertEqual(chat.admin_set(settings.STUDIO_LEVEL, "careful")[1]["rows"], every)
             self.assertEqual(chat.admin_set(settings.STUDIO_LIMIT, "2")[1]["rows"], studio_only)
 
 

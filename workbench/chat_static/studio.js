@@ -838,7 +838,7 @@
     // Asking first (#1720, the owner, 2026-12-03): the level, then each topic, whether it is asked and why
     // (the level, or the user's own line), its toggle default / never / always
     function fillAsking() {
-        const r = row(ASKS), w = who(), topics = r?.topics || [], level = String(r?.level || 'medium');
+        const r = row(ASKS), w = who(), topics = r?.topics || [], level = String(r?.level || 'normal');
         askCard.box.hidden = !r;
         askCard.title.textContent = 'Asking first';
         const on = topics.filter(t => t.before).map(t => t.topic); // offers and merge aren't stops before acting
