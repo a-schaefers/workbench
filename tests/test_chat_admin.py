@@ -193,7 +193,8 @@ class ChatAdmin(Base):
                     continue
                 code, r = self.call(at, {} if method != "GET" else None, token=agent, method=method)
                 self.assertEqual(code, 403, f"{method} {at}")
-                self.assertTrue(r["error"].startswith("agent tokens can't "), r)
+                # the token routes say their own reason (#1724: only the user makes tokens)
+                self.assertTrue(r["error"].startswith(("agent tokens can't ", "only the user makes")), r)
                 refused += 1
         self.assertGreater(refused, 30)
         # the old wording where there was one

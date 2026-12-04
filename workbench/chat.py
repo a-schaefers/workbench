@@ -3441,6 +3441,7 @@ ROUTE_SAYS = {
     "POST /api/active": "the user is on this device now",
     "POST /api/settings": "change one setting, as a click in Settings",
     "POST /api/transcribe/": "a voice clip's words",
+    "POST /api/thread": "mute or unmute a conversation (#1703)",
     "POST /api/tokens": "make a token, or revoke one",
 }
 TOKEN_ACTIVITY_CLIP = 80  # characters of a token's newest message the page shows
