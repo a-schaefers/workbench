@@ -9767,7 +9767,8 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     `reject` with the refusal as its `message`, and under `fail` `session.interrupt` and the turn's
     end. An ask gone without wb's reply was answered at a TUI (`terminal`), or a service restart
     dropped it (`gone`: the service's pid changed). A service unreachable mid-turn ends the turn only
-    past `RESTART_S` (30 s). `--standalone` turns keep the deny-first rules: no client is there to ask.
+    past `RESTART_S` (30 s): any read of a look refused (`session.active`, or the messages just after
+    it, #1824) is a restart's seconds, never the turn's end. `--standalone` turns keep the deny-first rules: no client is there to ask.
 
 **The way back** (#1711, 2026-12-03). Only a headless conversation's send answer and list named the
 command that opens it in a terminal; a terminal one's, a scheduled run's, none, and a terminal that
