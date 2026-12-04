@@ -5927,7 +5927,8 @@ of: `… its GPU model <id>, isn't found (not in OpenCode's config now)`, #1573)
   `route` ends with the line. A fallback
   that can't take it either leaves the start as before after `note: the <role> role's fallback <id>
   can't …`. This keeps an overnight `--queue` backlog draining. A run's item (`--run`) is refused a paid API
-  fallback past its run's budget (*Budgets*, `runs.budget_hold`, #1798).
+  fallback past its run's budget (*Budgets*, `runs.budget_hold`, #1798): it runs on the role's GPU side when
+  one can take it, as below, else exit 3.
 - **In the runner** (`runner._fallback_move`, `FALLBACK_STOPS`): a round stopped as `quota`, or held
   (`rate_limited`/`outage`) again after its one revive, moves the task to the fallback, once and never
   back (task.json `fallback` set): task.json rewritten to the fallback (`model`, `opencode_model` with
@@ -5943,7 +5944,8 @@ of: `… its GPU model <id>, isn't found (not in OpenCode's config now)`, #1573)
   with `--image`'s pictures, which its fresh session sends again, one `models.takes_images` doesn't
   say yes to) leaves the
   provider's stop as before, a `fallback {moved: false}` event saying why. A run's item first waits, queued,
-  while a paid API fallback would pass its run's budget (`runner._budget_wait`, *Budgets*, #1798).
+  while a paid API fallback would pass its run's budget (`runner._budget_wait`, *Budgets*, #1798), and after
+  that wait moves only while its own provider's mark still holds (else the round goes on on its own model).
 - **Before a round** (`runner._credit_move`, the first round too, before the provider slot, again
   once in it, and before each later round): a task whose provider api-health.json marks `no_credit`
   (not `asked_by` it: a resumed task's turn to ask still asks) moves as above rather than wait in
@@ -13835,18 +13837,27 @@ or unreachable) and the role has an API fallback (*A fallback per role*) one req
 fallback (a task moved once, a `--model` or busy one, never moves again: its own). A role on a plan or free model
 priced every start at $0, and each item started on the paid fallback: a run with `--budget-usd 0.60` spent $2.00
 and never paused (#1798). The moves themselves are checked too (`runs.budget_hold(run, m)`: the run paused at its
-dollar budget, `runs.BUDGET_SAID`, or open and past it, which pauses it with the one `run_paused`): `wb start --run`
+dollar budget, `runs.BUDGET_SAID`, or open and past it, which pauses it with the one `run_paused`; or stopped or
+failed, `runs.HELD_PHASES`, past it, or at all for an item already waiting, never paused there): `wb start --run`
 refuses the role's paid fallback past the run's budget (`cli._fallback_start`: `note: the <role> role's fallback
-<id> can't take it: the run's budget: …`, exit 3), which `runs._start` reads as `budget` (the run pauses, the item
-stays pending, never `not_run`), and in the runner a move to it (`runner._fallback_move`, after a round's stop or
-before one, `_credit_move`) waits as below first, then asks the fallback again. **An item that hasn't begun its
+<id> can't take it: the run's budget: …`). The item then runs on the role's GPU side when a GPU model can take it
+(`gpu_side_ok`, #1720: exit 0, the run goes on); with none (workflows.json `side: api`, Agents on API, no GPU
+model that can run it) it exits 3, which `runs._start` reads as `budget` (the run pauses, the item stays pending,
+never `not_run`). In the runner a move to it (`runner._fallback_move`, after a round's stop or before one,
+`_credit_move`) waits as below first, then asks the primary's mark again (before a round `models.credit_turn`,
+after a round's stop `models.api_health`): cleared meanwhile (a plan's quota reset overnight, the mark's
+`CREDIT_RECHECK_SECS` past), the round goes on (again) on its own model, a `fallback {moved: false}` event saying
+so, never the paid fallback for good; held still, it asks the fallback again. **An item that hasn't begun its
 round waits**: before the first round a runner sends (after the lease, so a task that queued for a provider
 slot, beside `_agents_gpu` and `_cap_wait`), a run's item on a paid API model whose run `runs.budget_hold` holds
 waits as `phase: queued`, `last: waiting: its run <run> is paused at the run's budget: …; it goes on after wb run
 amend <run> --budget-usd N, then wb run resume <run> (wb stop gives up)` (one `load` event), its provider slot let
 go and taken again after (`runner._budget_wait`, watching the run's directory), until `wb run resume`: an amend
-alone never lets it go, and a resume still short pauses the run again. A refix sent under the budget and queued
-for a slot ran its paid round once one freed while the run read paused (#1798). Items already in a round finish
+alone never lets it go, and a resume still short pauses the run again. A run stopped or failed under it (`wb run
+stop` or `close`, `wb stop --all`, a reap, wb run resume's first step, the driver's crash) holds it still (`last:
+… is stopped, past the run's budget: …`, or `… is stopped; it goes on after wb run resume <run>` once amended):
+let go when the run left open, it sent its paid round before its `wb stop` came. A refix sent under the budget
+and queued for a slot ran its paid round once one freed while the run read paused (#1798). Items already in a round finish
 it, its auto-fix rounds, self-review, fresh sessions and a rate-limit rerun too, so a run can end past
 `--budget-usd` by what they spend (the day cap still stops every one); one the day cap stopped waits in its own
 runner (`_cap_wait`) and goes on at local midnight by itself, the run paused or not, unchecked against the run's

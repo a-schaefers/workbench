@@ -2548,6 +2548,85 @@ class RunsApi(Base):
         self.assertEqual(task.status["fallback_moved"]["to"], SPEND_FLASH)
         self.assertEqual(len(self.notices("pm")), 1)
 
+    def test_a_run_item_held_at_its_budget_starts_no_round_when_the_run_is_stopped_until_wb_run_resume(self):
+        # the review of #1798 (2026-12-04): budget_hold held only while the run was open, so the
+        # held item went on to its paid round the moment wb run stop (or a reap, or the driver's
+        # crash) wrote the run stopped, before its own wb stop came
+        run, _ = self.start("ps", "--budget-usd", "1")
+        task = self.run_item(run, "ps-find-1", SPEND_FLASH, FAKE_SCENARIO="ok", FAKE_STEP_IN="100")
+        self.spent(1.0, "ps-find-1")                                     # the run's budget, spent
+        runs._pause_at_budget(run, runs._budget_stop(run, {}, models.lookup(SPEND_FLASH)))
+        steps = lambda: [r for r in store.read_jsonl(meter.ledger_path())[0]  # noqa: E731
+                         if r.get("task") == "ps-find-1" and r.get("kind") == "step"]
+        spent = steps()                                                  # the spend above, its one row
+        self.assertEqual(len(spent), 1)
+        seen = []
+
+        def then(task):
+            run.set_status(phase="stopped", why="stopped (wb run stop)")  # stop()'s first write
+            time.sleep(1.5)
+            seen.append((task.status["phase"], task.status.get("round_started_at"), steps(), task.status["last"]))
+            run.amend(budget_usd=50)                                     # amended while stopped
+            time.sleep(1.5)
+            seen.append((task.status["phase"], steps(), task.status["last"]))
+            run.set_status(phase="running", why=None)                    # wb run resume's
+
+        self.drive_watching(task, then)
+        self.assertEqual(seen[0][:3], ("queued", None, spent), seen)     # no round, nothing paid
+        self.assertTrue(seen[0][3].startswith("waiting: its run ps is stopped, past the run's budget: $1.00 spent"),
+                        seen[0][3])
+        self.assertEqual(seen[1], ("queued", spent, "waiting: its run ps is stopped; it goes on after wb run resume ps "
+                                                 "(wb stop gives up)"))
+        self.assertEqual(task.status["phase"], "review", task.status.get("last"))
+        self.assertGreater(len(steps()), 1)                              # its round, after the resume
+
+    def held_over_its_mark(self, name, before):
+        """A plan role's item held at its run's budget on the way to the paid fallback (#1798),
+        its own provider's mark cleared while it waited: ``before`` the mark (no_credit) set before
+        the first round and expired meanwhile (an overnight hold past CREDIT_RECHECK_SECS), else
+        the first round's own 402 and the plan's quota back meanwhile."""
+        os.environ["FAKE_AUTH_EXPORT"] = json.dumps([
+            {"id": f"cred_{p}", "integrationID": p, "label": "main", "active": True,
+             "value": {"type": "key", "key": "sk-run-test"}} for p in ("meterco", "opencode-go")])
+        self.plan_with_fallback(SPEND_FLASH, cap=5)
+        run, _ = self.start(name, "--budget-usd", "1")
+        task = self.run_item(run, f"{name}-find-1", SPEND_GO, FAKE_SCENARIO="ok",
+                             **({} if before else {"WB_FAKE_API": "opencode-go=quota"}))
+        self.spent(1.0, f"{name}-find-1")
+        if before:
+            models.note_api("opencode-go", "no_credit", "HTTP 402: quota used")
+        seen = []
+
+        def then(task):
+            seen.append((task.status["phase"], task.spec["model"], run.status["phase"]))
+            if before:                                                   # the mark's until, past
+                doc = store.read_json(models.api_health_path(), {})
+                doc["opencode-go"]["until"] = time.time() - 1
+                store.write_json(models.api_health_path(), doc)
+            else:                                                        # the plan's quota back
+                os.environ.pop("WB_FAKE_API", None)
+                models.note_api("opencode-go", "ok", "")
+            run.amend(budget_usd=50)
+            run.set_status(phase="running", why=None)                    # amend, then wb run resume
+
+        self.drive_watching(task, then)
+        self.assertEqual(seen, [("queued", SPEND_GO, "paused")])
+        self.assertEqual((task.status["phase"], task.spec["model"]), ("review", SPEND_GO), task.status.get("last"))
+        self.assertFalse(task.spec.get("fallback"))
+        self.assertIsNone(task.status.get("fallback_moved"))
+        said = [e for e in store.read_jsonl(task.dir / "events.jsonl")[0] if e.get("kind") == "fallback"]
+        self.assertTrue(any("opencode-go's mark cleared while it waited at its run's budget" in e["text"]
+                            and e.get("moved") is False for e in said), said)
+
+    def test_a_run_item_held_before_its_round_runs_on_its_plan_once_the_marks_recheck_comes_round(self):
+        # the review of #1798: held overnight in _credit_move past CREDIT_RECHECK_SECS, the plan's
+        # quota reset by morning, the item still moved to the paid fallback for good after resume
+        self.held_over_its_mark("pb", before=True)
+
+    def test_a_run_item_held_after_its_rounds_402_runs_again_on_its_plan_once_the_quota_is_back(self):
+        # the review of #1798: the same after a round's quota stop (_fallback_move's other callers)
+        self.held_over_its_mark("pa", before=False)
+
     def test_a_review_at_the_day_cap_holds_its_refix_until_midnight_or_a_higher_cap(self):
         # #1589 (bar loop #1030, 2026-11-27): wb feedback's day-cap refusal was logged as the
         # review's output, done, the review accepted, and the run said done (`run_done`) with the

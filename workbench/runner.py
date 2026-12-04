@@ -5884,7 +5884,7 @@ MODEL_KEYS = ("provider", "provider_name", "thinking", "thinking_shown", "thinki
               "order", "busy", "weights_id", "thinking_review", "review_model")
 
 
-def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, lease=None) -> models.Model | None:
+def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, lease=None) -> models.Model | bool | None:
     """Round n stopped by its provider (FALLBACK_STOPS), or, ``before``, about to run while its
     provider is marked out of credit (_credit_move): the task moved to its role's fallback, that
     model returned for drive's next lease, or None (no fallback applies, it can't take the task
@@ -5892,7 +5892,9 @@ def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, le
     `fallback` event saying why). Only a task on its role's own API model (never a --model one,
     a busy-routed one, or one moved already). A run's item waits first while a paid API fallback
     would pass its run's budget (_budget_wait, ``lease`` let go meanwhile), its run paused: the
-    move went unchecked, so a plan's run spent past --budget-usd on the fallback (#1798)."""
+    move went unchecked, so a plan's run spent past --budget-usd on the fallback (#1798). False:
+    it waited there and its own provider's mark cleared meanwhile, so the round goes on (again,
+    after a round's stop) on its own model."""
     from types import SimpleNamespace
 
     from . import router, routes
@@ -5922,6 +5924,20 @@ def _fallback_move(task: store.Task, n: int, rnd: dict, before: bool = False, le
     got = pick()
     # a run's item: held queued at the run's budget until wb run resume, then asked again (#1798)
     while isinstance(got, tuple) and got[0].kind == "api" and _budget_wait(task, got[0], lease):
+        # the primary's mark asked again too: held overnight past CREDIT_RECHECK_SECS, the plan's
+        # quota reset by morning, the item still moved to the paid fallback for good (the review
+        # of #1798, 2026-12-04). Before a round the mark's own turn (credit_turn: one runner asks
+        # the provider again); after a round's stop, whether the provider's mark still holds
+        try:
+            mark = (models.credit_turn(primary.provider, task.name) if before
+                    else models.api_health(primary.provider))
+        except Exception:  # an unreadable file: the move, as before the wait
+            mark = True
+        if mark is None:
+            task.event({"ts": store.now(), "round": n, "kind": "fallback", "moved": False,
+                        "text": f"{primary.provider}'s mark cleared while it waited at its run's budget: "
+                                f"the round goes on on {primary.id}"})
+            return False
         try:
             doc = routes.read()
         except routes.RoutesError:
@@ -6016,8 +6032,8 @@ def _credit_move(task: store.Task, m: models.Model, lease=None):
         return None
     n = task.status.get("round") or 1
     rnd = {"guard": "quota", "stuck": f"{pid} is out of credit or quota ({row.get('why') or 'no detail'})"}
-    if (fb := _fallback_move(task, n, rnd, before=True, lease=lease)) is None:
-        return None
+    if not isinstance(fb := _fallback_move(task, n, rnd, before=True, lease=lease), models.Model):
+        return None  # False too: the mark cleared while it waited at its run's budget (#1798)
     return fb if _go_on(task, n, "the round on the role's fallback") else False
 
 
@@ -6036,13 +6052,20 @@ def _budget_wait(task: store.Task, m: models.Model, lease=None) -> bool:
         return False
     from . import runs
     waited, said = False, None
-    with Watcher(runs.run_dir(name)) as w:  # its status.json's writes: a resume, a pause
-        while why := runs.budget_hold(name, m):
+    with Watcher(runs.run_dir(name)) as w:  # its status.json's writes: a resume, a pause, a stop
+        # held on while the run is stopped or failed too, an amend made meanwhile included: it was
+        # let go the moment wb run stop wrote stopped, before its wb stop came (the review of #1798)
+        while why := runs.budget_hold(name, m, held=waited):
             if not waited and lease is not None:
                 lease.__exit__(None, None, None)  # the slot, for a task that may spend
             waited = True
-            msg = (f"waiting: its run {name} is paused at {why}; it goes on after wb run amend {name} "
-                   f"--budget-usd N, then wb run resume {name} (wb stop gives up)")
+            phase = runs.Run(name).status.get("phase")
+            budget = why.startswith(runs.BUDGET_SAID)
+            msg = (f"waiting: its run {name} is "
+                   + (f"paused at {why}" if phase == "paused" else
+                      f"{phase}, past {why}" if budget else str(phase))
+                   + "; it goes on after " + (f"wb run amend {name} --budget-usd N, then " if budget else "")
+                   + f"wb run resume {name} (wb stop gives up)")
             if msg != said:
                 task.set_status(phase="queued", last=msg)
                 if said is None:
@@ -6798,11 +6821,12 @@ def _leased(task: store.Task, m: models.Model, say):
                 # task queued behind an outage ran into it, revived it and woke Claude with the
                 # same stop (#1277, 2026-11-24); back to waiting instead, until an `ok` or the next turn.
                 # The role's fallback takes it first when the user set one (#1196), as below
-                if (fb := _fallback_move(task, n, rnd, lease=lease)) is not None:
+                if isinstance(fb := _fallback_move(task, n, rnd, lease=lease), models.Model):
                     return fb if _go_on(task, n, "the round on the role's fallback") else None
-                task.event({"ts": store.now(), "round": n, "kind": "load",
-                            "text": f"{provider_of(task)} still isn't answering: the task waits "
-                                    "as queued again"})
+                if fb is None:  # False: its mark cleared while it waited at its run's budget (#1798)
+                    task.event({"ts": store.now(), "round": n, "kind": "load",
+                                "text": f"{provider_of(task)} still isn't answering: the task waits "
+                                        "as queued again"})
                 _run_again(task, n, rnd)
                 if not _go_on(task, n, "the round again", lease):
                     return
@@ -6819,6 +6843,13 @@ def _leased(task: store.Task, m: models.Model, say):
             # held again after its one revive, or out of credit: on to the role's fallback, once,
             # never back, when the user set one (#1196); else the provider's stop, as before
             if rnd["guard"] in FALLBACK_STOPS and (fb := _fallback_move(task, n, rnd, lease=lease)) is not None:
+                if fb is False:
+                    # it waited at its run's budget and its provider's mark cleared meanwhile: the
+                    # round again on its own model, never the paid fallback for good (#1798)
+                    _run_again(task, n, rnd)
+                    if not _go_on(task, n, "the round again", lease):
+                        return
+                    continue
                 return fb if _go_on(task, n, "the round on the role's fallback") else None
             if rnd["guard"] == "quota" and getattr(lease, "recheck", "") == "quota" and not rnd["answered"]:
                 # it asked again past the 402's mark for the tasks waiting behind it, and met the

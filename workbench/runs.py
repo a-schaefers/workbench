@@ -2581,7 +2581,7 @@ def _pause_at_budget(run: Run, why: str) -> None:
                                  f"wb run resume {run.name}")
 
 
-def budget_hold(name: str | None, m, pause: bool = True) -> str:
+def budget_hold(name: str | None, m, pause: bool = True, held: bool = False) -> str:
     """Why a paid round of run ``name``'s item on API model ``m`` waits now, else "": its run
     paused at its dollar budget (until wb run resume: an amend alone never resumes it), or open
     and past it, which pauses it here (``pause``) with _pause_at_budget's one notice. The runner
@@ -2589,21 +2589,30 @@ def budget_hold(name: str | None, m, pause: bool = True) -> str:
     move to the role's paid fallback (runner._budget_wait), and wb start before a run item's
     start on that fallback (cli._fallback_start): only the driver's starts were checked, so a
     refix queued for a slot ran its paid round once one freed while the run read paused at its
-    budget, and a plan's item moved to the paid fallback unchecked (#1798, 2026-12-04). A plan or
-    free model, the GPU, a run gone or ended: ""."""
+    budget, and a plan's item moved to the paid fallback unchecked (#1798, 2026-12-04). A run
+    stopped or failed (wb run stop, close, wb stop --all: phase stopped first, its items' wb stop
+    after; reap, wb run resume's first step; the driver's crash) holds too, past its budget or
+    (``held``: the runner already waiting) at all, never paused here: only open was held, so its
+    waiting items went on to their paid rounds the moment wb run stop wrote stopped (the review
+    of #1798, 2026-12-04). A plan or free model, the GPU, a run gone, done or closed: ""."""
     if not name or m is None or getattr(m, "kind", None) != "api" or _paid(m) is None:
         return ""
     run = Run(name)
     st = run.status if run.exists else {}
-    if st.get("phase") not in OPEN:
+    phase = st.get("phase")
+    if phase not in (*OPEN, *HELD_PHASES):
         return ""
-    if st.get("phase") == "paused" and str(st.get("why") or "").startswith(BUDGET_SAID):
+    if phase == "paused" and str(st.get("why") or "").startswith(BUDGET_SAID):
         return str(st["why"])
-    if not (over := _budget_stop(run, {}, m)):
-        return ""
-    if pause:
+    over = _budget_stop(run, {}, m) or ""
+    if phase in HELD_PHASES:
+        return over or (f"run {name} is {phase}" if held else "")
+    if over and pause:
         _pause_at_budget(run, over)
     return over
+
+
+HELD_PHASES = ("stopped", "failed")  # a run wb run resume goes on from: its held items wait for it (#1798)
 
 
 def tick(run: Run) -> bool:
