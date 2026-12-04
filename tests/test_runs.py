@@ -3261,6 +3261,25 @@ class Wiring(Base):
         self.assertEqual(runs.Run("alpha").status["phase"], "stopped")
         self.assertEqual(runs.Run("beta").status["phase"], "running")
 
+    def test_wb_stop_all_from_a_monorepos_sibling_package_leaves_another_packages_run(self):
+        # #1792's review (2026-12-04): a directory anywhere inside the run's repo claimed it, so
+        # `--repo /mono/pkgB` (the mod's quit from a session there too) stopped pkgA's driver and
+        # left its items running, as _scope claims a task only from inside its package (#695)
+        mono = Path(self.tmp.name) / "mono"
+        for pkg in ("pkgA", "pkgB"):
+            (mono / pkg).mkdir(parents=True)
+        run = self.open_run("pkga")
+        store.write_json(run.dir / "run.json", run.spec | {
+            "repo": str(mono), "cwd": str(mono / "pkgA"), "package_dir": str(mono / "pkgA")})
+        env = {"CLAUDE_CODE_SESSION_ID": "", "OPENCODE_SESSION_ID": "", "WB_TASK": ""}
+        with mock.patch.dict(os.environ, env):
+            out = run_wb("stop", "--all", "--repo", str(mono / "pkgB"))
+            self.assertNotIn("wb run pkga", out)
+            self.assertEqual(runs.Run("pkga").status["phase"], "running")
+            out = run_wb("stop", "--all", "--repo", str(mono / "pkgA"))
+        self.assertIn("wb run pkga", out)
+        self.assertEqual(runs.Run("pkga").status["phase"], "stopped")
+
     def test_an_opencode_sessions_wb_stop_all_takes_its_own_run_and_leaves_another_sessions(self):
         # 2.2's merge: cli._caller gained the driver kind and _runs_in_scope crashed unpacking it;
         # a run an OpenCode session started records that session (#1309), as a task does

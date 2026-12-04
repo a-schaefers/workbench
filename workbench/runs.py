@@ -3362,10 +3362,14 @@ def dry_run(name: str, flow: dict, params: dict, exists: dict, ctx: str, base: s
 
 
 def _run_near(sp: dict, where) -> bool:
-    """Whether a run is in directory `where`'s scope, as cli._scope's directory rule takes a
-    task's: its `cwd` or `repo` is `where` or inside it, or `where` is inside its repo (real
-    paths, case folded where the file system ignores case). From ~ or /, only a run started in
-    that very directory. A run recording neither is everyone's."""
+    """Whether a run is in directory `where`'s scope, by cli._scope's directory rule for a task:
+    its `cwd` or `repo` is `where` or inside it, or `where` is inside the run's own spot: its
+    `package_dir`, else its `cwd` when that is inside the repo, else the repo (real paths, case
+    folded where the file system ignores case). Inside the repo alone, a monorepo's sibling
+    package claimed the run: `wb stop --all --repo /mono/pkgB` stopped pkgA's driver and left
+    its items, which _scope left pkgA's, running (#1792's review, 2026-12-04; #695 for tasks).
+    From ~ or /, only a run started in that very directory. A run recording neither is
+    everyone's."""
     cwd, repo = sp.get("cwd"), sp.get("repo")
     if not cwd and not repo:
         return True
@@ -3375,8 +3379,10 @@ def _run_near(sp: dict, where) -> bool:
     if here in (real(Path.home()), Path("/")):
         return bool(cwd) and real(cwd) == here
     cwd, repo = cwd and real(cwd), repo and real(repo)
+    pkg = sp.get("package_dir")
+    spot = repo and (real(pkg) if pkg else cwd if cwd and cwd.is_relative_to(repo) else repo)
     return bool(cwd and cwd.is_relative_to(here)
-                or repo and (repo.is_relative_to(here) or here.is_relative_to(repo)))
+                or repo and (repo.is_relative_to(here) or here.is_relative_to(spot)))
 
 
 def _runs_in_scope(a) -> list[Run]:
