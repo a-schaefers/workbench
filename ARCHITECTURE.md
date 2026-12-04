@@ -92,8 +92,11 @@ ack|claim|ended|log|url|notice|reply|mirror|thread|ask`, `stop --all --park-wait
 --user` with `--repo … --session …`, `update` and its weekly `update --check --if-due`, `optimize start
 --if-due` once a session, `deepmode` (`--moved` once a load while workflows.json holds 2.1's `mode: on`,
 `--rule`, the slash command's `on|off`), `setup` when the skill isn't linked, `route --json`, `models
---json`, `run flows --json`, `settings help`, `studio ask|asks`, `upstream ask|send`, `coding allow`),
-plus `kill -0` where there is no `/proc` and `tail -c`. A crash loses nothing; everything reads with `cat`.
+--json`, `run flows --json`, `settings help`, `studio ask|asks`, `upstream ask|send`, `coding allow`, and
+a gated call's dry runs, `route --dry-run --json [--start …]` and `settings set <key> <value> --dry-run
+--json`), plus the upstream gate's `git -C <dir>` (`log`'s `Scope` trailers, `remote -v`, `remote get-url
+origin`) and `gh api repos/<slug> --jq .permissions.push`, `kill -0` and `env LC_ALL=C [TZ=UTC0] ps -o
+lstart=` where there is no `/proc`, and `tail -c`. A crash loses nothing; everything reads with `cat`.
 
 `bin/wb` and `bin/wb-ask-mcp` check the interpreter first: below 3.11 they exec the newest
 `python3.N` (N ≥ 11) on PATH that runs with ctypes (a pyenv shim exits 127, #526), with `-X
