@@ -19,6 +19,7 @@ import errno
 import hashlib
 import hmac
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -49,6 +50,7 @@ LOCAL_NAMES = ("localhost", "127.0.0.1", "::1")  # Host names always answered
 # 127.0.0.1, so these tell another device's request from this machine's (#1616, 2026-11-27)
 FORWARDED = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Forwarded", "X-Real-IP", "Via",
              "True-Client-IP", "Cf-Connecting-Ip", "Tailscale-User-Login")
+DEFAULT_PORT = {"http": 80, "https": 443}  # an Origin's or Host's port when it names none
 LISTENING_FOR = 15      # seconds: a listener.json older than this means nobody is listening
 MAX_TEXT = 8000
 MAX_BODY = 32 * 1024
@@ -99,6 +101,25 @@ def chat_dir() -> Path:
 
 def token_path() -> Path:
     return Path(os.environ.get("WB_CHAT_TOKEN") or Path.home() / ".config" / "workbench" / "chat-token")
+
+
+def authority(value: str, scheme: str) -> tuple[str, int] | None:
+    """(name, port) of a Host header's "name[:port]" (a v6 address in brackets), lowercased, the
+    port ``scheme``'s default when it names none; None for one that isn't (#1724)."""
+    try:
+        u = urlsplit("//" + value.strip())
+        return ((u.hostname or "").lower(), u.port or DEFAULT_PORT[scheme]) if u.hostname else None
+    except ValueError:
+        return None
+
+
+def is_loopback(name: str) -> bool:
+    """`localhost`, or a loopback address (127.0.0.0/8, ::1): never a name that only starts with
+    `127.`, which anyone can register (`127.evil.com`: the review of 2026-12-03, #1724)."""
+    try:
+        return name == "localhost" or ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
 
 
 def config_path() -> Path:
@@ -3153,39 +3174,80 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _proxied_host(self) -> tuple[str | None, str | None]:
+        """(the Host a proxy says it received, its scheme): X-Forwarded-Host and -Proto, else the
+        first `Forwarded` element's host= and proto=; (None, None) when no proxy said. A page can't
+        send either header (not CORS-safelisted: a preflight, which nothing answers), so only the
+        proxy in front of the chat names them."""
+        def first(name: str) -> str | None:
+            v = (self.headers.get(name) or "").split(",")[0].strip().lower()
+            return v or None
+        host, proto = first("X-Forwarded-Host"), first("X-Forwarded-Proto")
+        if host is None:
+            for part in (self.headers.get("Forwarded") or "").split(",")[0].split(";"):
+                key, _, val = part.partition("=")
+                key, val = key.strip().lower(), val.strip().strip('"').lower()
+                if key == "host" and val:
+                    host = val
+                elif key == "proto" and val and proto is None:
+                    proto = val
+        return host, proto
+
     def _own_origin(self, origin: str) -> bool:
-        """Whether ``origin`` (an Origin header's scheme://host[:port]) is the page's own: the
-        request's own Host exactly (so a tunnel's name, the user's `hosts: ["*"]` and a port
-        forward all keep working), a loopback name at this server's port, or a name the user added
-        to chat.json's `hosts` (a proxy that rewrites the Host to localhost). Another localhost
-        port is never: SameSite ignores ports, so a dev server there is "same-site" (#1724)."""
+        """Whether ``origin`` (an Origin header's scheme://host[:port]) is the page's own, by name
+        and port: the request's own Host (so a port forward, a tunnel's name and `hosts: ["*"]`
+        keep working); the Host a proxy says it received (X-Forwarded-Host or `Forwarded`, at
+        X-Forwarded-Proto's scheme when it says one); a loopback address or `localhost` at this
+        server's port; or a name in chat.json's `hosts` at its scheme's default port, when a proxy
+        rewrote the Host and named none (#1724, 2026-12-03). Never another port of a name: SameSite
+        ignores ports, so a dev server on another localhost port, or another app on a `hosts` name's
+        port 3000, is "same-site" (the review of 2026-12-03 reached /api/send from the second);
+        and loopback is an address, never a name starting `127.` (`127.evil.com` passed it)."""
         try:
             u = urlsplit(origin)
-            port = u.port or (443 if u.scheme == "https" else 80)
+            port = u.port or DEFAULT_PORT.get(u.scheme, 0)
         except ValueError:  # a port that isn't one
             return False
-        if u.scheme not in ("http", "https") or not u.hostname or u.path or u.query or u.fragment \
+        if u.scheme not in DEFAULT_PORT or not u.hostname or u.path or u.query or u.fragment \
                 or u.username is not None:
             return False
-        if u.netloc.lower() == (self.headers.get("Host") or "").strip().lower():
+        me = (u.hostname.lower(), port)
+        host = authority(self.headers.get("Host") or "", u.scheme)
+        if me == host:
             return True
-        name, hosts = u.hostname.lower(), self._hosts_now()
-        if name in LOCAL_NAMES or name.startswith("127."):
+        fwd, proto = self._proxied_host()
+        if fwd is not None and proto in (None, u.scheme) and me == authority(fwd, u.scheme):
+            return True
+        if is_loopback(me[0]):
             return port == self.server.server_address[1]
-        return hosts is not None and name in hosts
+        hosts = self._hosts_now()
+        if hosts is None or me[0] not in hosts or fwd is not None or (host and host[0] == me[0]):
+            return False  # a proxy named another Host, or the Host is this name at another port
+        return port == DEFAULT_PORT[u.scheme]
 
     def _foreign(self) -> bool:
-        """Refuse (403 `foreign_origin`) a request a web page elsewhere made: an Origin present and
-        not the page's own (_own_origin), or Sec-Fetch-Site `cross-site`, or `same-site` from an
-        Origin not its own (another localhost port). The owner's requirement (#1724, 2026-12-03):
-        a page in the user's browser can never act on Workbench. A header bearer token already
-        kept it out; this holds once a cookie carries the page's token too (#1707). A script,
-        curl, the MCP server and ask_workbench.py send neither header and pass, by their token."""
+        """Refuse (403 `foreign_origin`) a request a web page elsewhere made: more than one Origin,
+        Sec-Fetch-Site `cross-site`, an Origin not the page's own (_own_origin), or `same-site`
+        without the page's own Origin (another localhost port). Sec-Fetch-Site `same-origin` is
+        the browser's word that the page is the chat's own, whatever a proxy did to the Host, and
+        no page can send a Sec- header: a tunnel that rewrites the Host under `hosts: ["*"]`, or a
+        local https proxy on another port, was refused every write (the review of 2026-12-03).
+        The owner's requirement (#1724, 2026-12-03): a page in the user's browser can never act
+        on Workbench. A header bearer token already kept it out; this holds once a cookie carries
+        the page's token too (#1707). A script, curl, the MCP server and ask_workbench.py send
+        neither header and pass, by their token."""
         origins = self.headers.get_all("Origin") or []
         origin = origins[0].strip() if origins else ""
         site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-        own = len(origins) == 1 and self._own_origin(origin)
-        if (origins and not own) or site == "cross-site" or (site == "same-site" and not own):
+        if len(origins) > 1 or site == "cross-site":
+            own = False
+        elif site == "same-origin":
+            own = True
+        else:
+            own = not origins or self._own_origin(origin)
+            if site == "same-site" and not origins:
+                own = False
+        if not own:
             self._json(403, {"error": f"refused: a request from a web page that isn't this chat's own"
                                       f" ({(origin or site)[:100]})", "code": "foreign_origin"})
             return True

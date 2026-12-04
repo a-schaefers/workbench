@@ -73,12 +73,18 @@ runs the new scripts.
 - **Origin check:** every `/api/` request, whatever its method, and every `PUT` and `POST`, is
   refused as a web page's when it comes from a page that isn't the chat's own, before the token
   is looked at: `403 {"error": "refused: a request from a web page that isn't this chat's own
-  (<origin>)", "code": "foreign_origin"}`. That is an `Origin` header that isn't the page's own,
-  `Sec-Fetch-Site: cross-site`, or `Sec-Fetch-Site: same-site` without the page's own `Origin`
-  (a page on another `localhost` port is same-site). The page's own origin is the request's
-  `Host` exactly (a port forward or a tunnel's name keeps working, and with `hosts: ["*"]` any
-  Host's own), `localhost`, `127.0.0.1` or `[::1]` at the server's port, or a name in
-  `chat.json`'s `hosts` (a proxy that rewrites the Host). A script, curl, the MCP server and
+  (<origin>)", "code": "foreign_origin"}`. That is more than one `Origin`, `Sec-Fetch-Site:
+  cross-site`, an `Origin` header that isn't the page's own, or `Sec-Fetch-Site: same-site`
+  without the page's own `Origin` (a page on another port of the same name is same-site).
+  `Sec-Fetch-Site: same-origin` always passes: the browser says the page is the chat's own,
+  whatever a proxy did to the `Host`. Otherwise the page's own origin, by name and port, is the
+  request's `Host` (a port forward or a tunnel's name keeps working, and with `hosts: ["*"]` any
+  Host's own); the Host a proxy says it received (`X-Forwarded-Host`, or `Forwarded: host=`, at
+  `X-Forwarded-Proto`'s scheme when it names one); `localhost` or a loopback address at the
+  server's port; or a name in `chat.json`'s `hosts` at its scheme's default port (a proxy that
+  rewrites the Host and names none). Another port of any of these never is. A browser too old to
+  send `Sec-Fetch-Site`, behind a proxy that rewrites the Host on another port without
+  `X-Forwarded-Host`, is refused: pass the Host on, or set that header. A script, curl, the MCP server and
   `ask_workbench.py` send neither header and are not affected. `OPTIONS`, `HEAD` and every
   method but `GET`, `PUT` and `POST` are `501 not_implemented`, with no CORS headers.
 - **Auth:** every `/api/` path wants `Authorization: Bearer <token>`. A missing or wrong token

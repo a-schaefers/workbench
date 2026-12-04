@@ -34526,6 +34526,60 @@ class ChatOrigin(Base):
             self.assertEqual(code, 501, method)
             self.assertFalse([k for k in resp.headers if k.lower().startswith("access-control-")], method)
 
+    def test_a_proxy_that_rewrites_the_host_still_lets_the_page_write_and_no_other_port_or_127_name_gets_in(self):
+        # the review of 2026-12-03 (#1724): a tunnel rewriting the Host under hosts: ["*"], and a
+        # local https proxy on another port, were refused every write; another port of a hosts
+        # name, and 127.evil.com at the chat's port, got through to the handler
+        user, conf = self.chat.token(), Path(os.environ["WB_CHAT_CONFIG"])
+
+        def seen(headers):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            c.request("POST", "/api/seen", json.dumps({"ids": []}), {
+                "Host": f"127.0.0.1:{self.port}", "Authorization": f"Bearer {user}",
+                "Content-Type": "application/json", **headers})
+            r = c.getresponse()
+            body = r.read()
+            c.close()
+            return r.status if r.status == 200 else (r.status, json.loads(body)["code"])
+
+        def config(hosts):
+            conf.write_text(json.dumps({"hosts": hosts}))
+            self.srv.RequestHandlerClass.hosts_seen = ()  # reread now, not by the file's stamp
+
+        refused = (403, "foreign_origin")
+        config(["*"])
+        tunnel = {"Origin": "https://chat.example.com", "X-Forwarded-For": "1.2.3.4"}
+        self.assertEqual(seen({**tunnel, "Sec-Fetch-Site": "same-origin"}), 200)   # the browser vouches
+        self.assertEqual(seen({**tunnel, "X-Forwarded-Host": "chat.example.com",
+                               "X-Forwarded-Proto": "https"}), 200)                  # the proxy names it
+        self.assertEqual(seen({**tunnel, "Forwarded": 'for=1.2.3.4;host="chat.example.com";proto=https'}), 200)
+        self.assertEqual(seen({**tunnel, "X-Forwarded-Host": "chat.example.com",
+                               "X-Forwarded-Proto": "http"}), refused)              # another scheme
+        self.assertEqual(seen({"Origin": "https://evil.example", "X-Forwarded-For": "1.2.3.4"}), refused)
+        self.assertEqual(seen({**tunnel, "Sec-Fetch-Site": "cross-site"}), refused)
+        self.assertEqual(seen({**tunnel, "Sec-Fetch-Site": "same-site"}), refused)
+        config(["box.example.ts.net"])
+        local = {"Origin": "https://localhost:8443"}                                 # nginx's default proxy_pass
+        self.assertEqual(seen({**local, "Sec-Fetch-Site": "same-origin"}), 200)
+        self.assertEqual(seen({**local, "X-Forwarded-Host": "localhost:8443"}), 200)
+        self.assertEqual(seen(local), refused)                                        # nothing says it's the proxy's
+        self.assertEqual(seen({"Origin": "http://localhost:3000", "X-Forwarded-Host": "localhost:8443",
+                               "Sec-Fetch-Site": "same-site"}), refused)             # a dev server through it
+        self.assertEqual(seen({"Origin": "https://box.example.ts.net"}), 200)        # rewritten, named in hosts
+        for host in ("box.example.ts.net", f"127.0.0.1:{self.port}"):                # another port of that name
+            for site in ({}, {"Sec-Fetch-Site": "same-site"}):
+                self.assertEqual(seen({"Host": host, "Origin": "http://box.example.ts.net:3000", **site}),
+                                 refused, (host, site))
+        self.assertEqual(seen({"Host": "box.example.ts.net:8443", "Origin": "https://box.example.ts.net"}),
+                         refused)                                                     # the chat on 8443, a page on 443
+        self.assertEqual(seen({"Origin": "https://box.example.ts.net", "X-Forwarded-Host": "other.example"}),
+                         refused)                                                     # the proxy named another
+        for name in ("127.evil.com", "127.0.0.1.evil.com", "127.1.evil"):            # names, not addresses
+            self.assertEqual(seen({"Host": f"localhost:{self.port}", "Origin": f"http://{name}:{self.port}"}),
+                             refused, name)
+        self.assertEqual(seen({"Origin": f"http://127.0.0.2:{self.port}"}), 200)     # loopback all the same
+        self.assertEqual(self.chat.thread(), [])
+
     def test_the_page_and_its_files_answer_without_the_token_and_nothing_else_does(self):
         # the routes that answer with no token (ARCHITECTURE.md, *CSRF and origin*): the page, its
         # static files and the manifest, which names the token only to one who sent it
