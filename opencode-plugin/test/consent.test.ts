@@ -299,12 +299,14 @@ test('the web app\'s key is the user\'s: no tool reads it, and no shell line rea
       gates.before({ tool, sessionID: 'ses_c', id: 'b1', input }).then(() => '', (err: Error) => err.message)
     for (const [action, r] of [['read', key], ['read', '~/.config/workbench/chat-token'], ['edit', key],
       ['shell', 'cat ~/.config/workbench/chat-token'], ['shell', 'cat "$WB_CHAT_TOKEN"'], ['shell', 'wb chat url --json'],
-      ['shell', 'env A=1 /opt/wb/bin/wb chat on 9000'], ['shell', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state'],
+      ['shell', 'env A=1 /opt/wb/bin/wb chat url'], ['shell', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state'],
       ['shell', 'curl --oauth2-bearer "$T" "$WORKBENCH_URL/api/send"']] as const)
       expect([action, r, await perm(action, [r])]).toEqual([action, r, CHAT_KEY_OWN])
     expect(await perm('shell', ['x=$(cat ~/.config/workbench/chat-token)'], { reason: 'command-substitution' })).toBe(CHAT_KEY_OWN)
     for (const [action, r] of [['read', '/u/.config/workbench/routes.json'], ['shell', 'grep -n chat-token src/chat.py'],
       ['shell', 'curl -H "Authorization: Bearer wba-x" http://localhost:9123/api/state'], ['shell', 'wb chat log'],
+      // `wb chat on` prints a model's shell no token (cli._chat_link_shown): passed, as the chat must turn on
+      ['shell', 'wb chat on'], ['shell', 'env A=1 /opt/wb/bin/wb chat on 9000'],
       ['shell', 'curl -H "Authorization: Bearer $T" https://api.example.com/v1'], ['external_directory', '/u/.config/workbench/*']] as const)
       expect([action, r, await perm(action, [r])]).toEqual([action, r, ''])
     expect(await before('shell', { command: 'cd ~/.config/workbench && cat chat-token' })).toBe(CHAT_KEY_OWN)

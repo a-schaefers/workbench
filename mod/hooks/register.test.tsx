@@ -4910,13 +4910,16 @@ test('the web app\'s key is the user\'s: no file tool on it, and no command that
     expect([e, await call(e)]).toEqual([e, CHAT_KEY_OWN])
   for (const command of ['cat ~/.config/workbench/chat-token', 'cat "$HOME/.config/workbench/chat-token"', `cat ${key}`,
     'cd ~/.config/workbench && cat chat-token', 'cat "$WB_CHAT_TOKEN"', 'wb chat url', '/home/u/bin/wb chat url --json',
-    'env X=1 wb chat on 9000', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state',
+    'env X=1 wb chat url', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state',
     'curl --oauth2-bearer "$T" "$WORKBENCH_URL/api/send"',
     `python3 -c "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:9123/api/settings', headers={'Authorization': 'Bearer ' + t}))"`])
     expect([command, await call({ tool: 'Bash', command })]).toEqual([command, CHAT_KEY_OWN])
   expect(['monitor', await call({ tool: 'Monitor', command: 'tail -f ~/.config/workbench/chat-token' })]).toEqual(['monitor', CHAT_KEY_OWN])
-  // a mention, another file, an agent's own token, another port: none is the key
+  // a mention, another file, an agent's own token, another port: none is the key; and `wb chat on`,
+  // which prints a model's shell its link without the token (cli._chat_link_shown): refused, an
+  // orchestrator couldn't turn the chat on when `wb chat listen` said it was off (fence-1707's review)
   for (const command of ['grep -n chat-token workbench/chat.py', 'wb chat log', 'git commit -m "wb chat url: the link"',
+    'wb chat on', 'env X=1 wb chat on 9000',
     'curl -H "Authorization: Bearer wba-abc" http://localhost:9123/api/state', 'curl http://localhost:9123/api/health',
     'curl -H "Authorization: Bearer $T" https://api.example.com:443/v1', 'cat ~/.config/workbench/routes.json'])
     expect([command, await call({ tool: 'Bash', command })]).toEqual([command, undefined])

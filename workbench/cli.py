@@ -8713,6 +8713,17 @@ def _chat_started() -> str:
     return chat.service_name()
 
 
+def _chat_link_shown(url: str) -> str:
+    """The link `wb chat on` prints: whole at the user's terminal, without its token to a model's
+    shell (#1707, 2026-12-03). The token is the user's key to the web app, never an orchestrator's;
+    the hosts' panes show the whole link (their own `wb chat url --json`, no tool call). Refusing
+    `wb chat on` instead left an orchestrator unable to turn the chat on when `wb chat listen` said
+    it was off (the review of fence-1707)."""
+    if not store.under_model() or "#" not in url:
+        return url
+    return url.split("#", 1)[0] + " (its key is the user's: the link in the pane, or `wb chat url` in their terminal)"
+
+
 def _chat_writer() -> dict:
     """The Claude Code session writing a `wb chat reply`, as task.json records it (`session`,
     `claude_pid`, `claude_start`, `claude_machine`): the user's answer to the row is that
@@ -8799,8 +8810,9 @@ def cmd_chat(a):
             if got["state"] == "failed" and not why.startswith(chat.service_name()):
                 why = f"its server didn't start: {why} ({chat.chat_dir() / 'serve.log'})"
             die(f"web chat {said}: {why}")
-        print(f"web chat on: {got['url']}" if got["state"] == "up" else
-              f"web chat on: started its server ({_chat_started()}): {got['url']}")
+        link = _chat_link_shown(got["url"])  # a model's shell: no token (#1707)
+        print(f"web chat on: {link}" if got["state"] == "up" else
+              f"web chat on: started its server ({_chat_started()}): {link}")
         for why in logout_stops():  # its unit is a user service: a logout stops it (#351)
             print(f"--  {why}")
     elif a.action == "off":

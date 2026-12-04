@@ -15,8 +15,8 @@ asset at review), and make it once the GPU is free.
    it yourself only when you see images (`wb studio` says): never pick by filename.
 3. Keep one, or rewrite the prompt for what was wrong and go again. A seed you liked comes back
    with `--seed` and a changed prompt. Stop after three rounds and show the user the best.
-   **Asking them to pick** (taste, or you can't see images): with the web chat on (its link on
-   the modeline), `wb chat listen <img>… --check "<measured facts>"… --text "<which you'd keep and why>"`
+   **Asking them to pick** (taste, or you can't see images): with the web chat on (`wb chat
+   listen` says when it is off), `wb chat listen <img>… --check "<measured facts>"… --text "<which you'd keep and why>"`
    (up to 8, one `--check` per image in order; a render over 8 MB goes as a preview, more than 8
    as a labelled montage). They see numbered tiles with Keep; the pick comes back as `[web chat]
    (keeps image <n> of the shortlist: <path>) Keep <n>: …`: use that file.

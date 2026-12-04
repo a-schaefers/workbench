@@ -34725,6 +34725,23 @@ class ChatSession(Base):
         self.assertTrue(self.chat.agent_may("POST", "/api/send"))                 # a teammate's send, as ever
         code, r, _ = self._ask("POST", "/api/settings", self.chat.token())        # the user's own: past the gate
         self.assertNotEqual(r.get("code"), "agent_forbidden")
+        # an agent's own routes (its send, wait, stream, uploads) are never one the user alone answers
+        self.assertEqual([(m, p) for m, p in self.chat.AGENT_MAY if self.chat.user_only(m, p)], [])
+
+    def test_wb_chat_on_prints_a_models_shell_its_link_without_the_token_and_the_users_terminal_all_of_it(self):
+        # the review of fence-1707 (2026-12-03): both hosts refused an orchestrator's `wb chat on`, as
+        # it printed the token, so when `wb chat listen` said the chat was off nothing could turn it
+        # on; now it prints a model's shell the link without its key, and the hosts let it run
+        from workbench import cli
+        link = self.chat.url(self.port)
+        self.assertIn("#token=", link)
+        self.assertEqual(cli._chat_link_shown(link), link)                   # the user's terminal
+        for marks in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_d"}, {"AI_AGENT": "x"}):
+            with mock.patch.dict(os.environ, marks):
+                shown = cli._chat_link_shown(link)
+            self.assertTrue(shown.startswith(f"http://localhost:{self.port}/ "), (marks, shown))
+            self.assertNotIn(self.chat.token(), shown, marks)
+            self.assertNotIn("#", shown, marks)
 
 
 class AgentMcp(Base):

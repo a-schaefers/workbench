@@ -7661,7 +7661,8 @@ and nothing else (the phone link and its QR code went with #1616).
 - **The switch.** `chat/switch.json` `{on, v, port?}` (`port`: the user's, `wb chat on <port>`, kept across on and off) (absent: on, `chat.is_on`; `{"on": false}` only after
   `wb chat off`, and the user's off stays off; `v`, `chat.SWITCH_V`, marks 2.0's writes: a bare
   `{"on": false}` with no `chat/port.json` is an older wb's failed `wb chat on`, read as never set
-  and removed once, #1405). `on` turns it on and runs `chat.ensure`; when that
+  and removed once, #1405). `on` turns it on and runs `chat.ensure`, its line `web chat on: <link>` (a model's
+  shell, `store.under_model`, gets the link without its token: `cli._chat_link_shown`, *The web app's key*); when that
   ends neither `up` nor `started` the switch goes back as it was (`web chat left off: …` from off,
   `web chat not up: …` from on: left on when it died, the pane read On and pinned a dead link,
   #690), but for `blocked` on the user's own port (`chosen_port`): the switch stays on, `web chat on, not up yet:
@@ -9821,8 +9822,9 @@ it: the mod's `chatKeyRefusal`, on every tool call (anyone's: Claude's, a subage
 with `CHAT_KEY_OWN` a file tool on it (`Read`'s, `Write`'s or `Edit`'s `file_path`, `Grep`'s `path` on it or
 its directory, by real path too), and a Bash or Monitor command (`chatKeyUse`) that names it (its path through
 `~`, `$HOME` or as written; its name with its directory in the line or run there; `$WB_CHAT_TOKEN`), prints it
-(`wb chat url` or `wb chat on`, by the words of each simple command, `runs`: a mention in a commit message passes;
-the mod's own `wb chat url --json` is no tool call), or sends an `Authorization` bearer (`--oauth2-bearer` too) to
+(`wb chat url`, by the words of each simple command, `runs`: a mention in a commit message passes;
+the mod's own `wb chat url --json` is no tool call; `wb chat on` runs, as it prints a model's shell the link
+without its token, `cli._chat_link_shown`: refused, nothing could turn the chat on when `wb chat listen` said it was off), or sends an `Authorization` bearer (`--oauth2-bearer` too) to
 the web app's port (`chat/port.json`'s, else `switch.json`'s, else 8090) or `$WORKBENCH_URL`, but for an agent's
 own token (`wba-…`, no user authority). The OpenCode plugin's is the same rule (*The OpenCode plugin*). It stops
 a mistake and casual misuse, never a determined process: the file is the user's, their own shell reads it, and a

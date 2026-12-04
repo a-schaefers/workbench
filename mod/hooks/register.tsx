@@ -865,13 +865,13 @@ const realPath = async ($: any, p: string): Promise<string> =>
 // --- the web app's key (#1707, 2026-12-03)
 // The user's web chat token (~/.config/workbench/chat-token, $WB_CHAT_TOKEN) speaks for them in
 // the web app: Settings without the dialogs, and soon the answers to asks. No orchestrator reads
-// it (a file tool on it, a command naming it or $WB_CHAT_TOKEN), prints it (`wb chat url`, `wb
-// chat on`: the mod's own call isn't a tool call) or sends a bearer to the web app's port with
-// it. This stops a mistake and casual misuse, never a determined process: the file is the user's,
+// it (a file tool on it, a command naming it or $WB_CHAT_TOKEN), prints it (`wb chat url`: the
+// mod's own call isn't a tool call; `wb chat on` prints a model's shell no token, cli.py) or sends
+// a bearer to the web app's port with it. This stops a mistake and casual misuse, never a determined process: the file is the user's,
 // and their own shell, or a command spelled to slip past these words, still reads it. The OpenCode
 // plugin's gates.ts (chatKeyUse) holds the same rule.
 export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) is the user's alone: no " +
-  'orchestrator reads it, prints it (wb chat url, wb chat on) or sends it as a bearer to the web app. Tell ' +
+  'orchestrator reads it, prints it (wb chat url) or sends it as a bearer to the web app. Tell ' +
   'the user what you wanted done there; they do it in the web app or their own terminal. Another agent ' +
   'gets a token of its own, which the user makes (wb chat token add).'
 export interface ChatKey { file: string; home: string; cwd: string; port: number }
@@ -887,7 +887,7 @@ export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<s
   if (new RegExp(`(?:^|[\\s'"=<>(:/])${esc}(?![\\w.-])`).test(line) && (line.includes(rel) || k.cwd === dir)) return true
   for (const w of commands) {
     const i = w.findIndex(x => !/^[A-Za-z_]\w*=/.test(x) && !WRAPPERS.includes(x))
-    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && w[i + 1] === 'chat' && ['url', 'on'].includes(w[i + 2] ?? '')) return true
+    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && w[i + 1] === 'chat' && w[i + 2] === 'url') return true
   }
   // a bearer to the web app (its port, or $WORKBENCH_URL), but an agent's own token (wba-…)
   const bearers = line.match(/authorization["']?\s*[:=,]\s*["']?\s*bearer\b|--oauth2-bearer\b/gi)?.length ?? 0
