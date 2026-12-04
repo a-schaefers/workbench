@@ -40,8 +40,8 @@ you. Each step is sized to the model that writes it ([why](ARCHITECTURE.md#why-i
 
 ## What's new in 2.6
 
-[2.6](https://github.com/a-schaefers/workbench/releases/tag/v2.6), released December 3, 2026, adds
-the Studio, the orchestrator agent's work with media and creative apps.
+[2.6](https://github.com/a-schaefers/workbench/releases/tag/v2.6), released December 3, 2026, takes
+Workbench well beyond code.
 
 | Work | What the orchestrator agent does |
 |---|---|
@@ -53,18 +53,27 @@ the Studio, the orchestrator agent's work with media and creative apps.
 | Your tools | Keeps the apps and tools it uses up to date |
 | Other projects | Prepares fixes for bugs it finds in those tools, to send upstream |
 
-Besides FFmpeg and ImageMagick, the Studio works with the [ArtCraft](https://getartcraft.com) apps
-(PhotoCraft, VectorCraft, FilmCraft, SoundCraft and others, open source and offline) through two
-sets of skills made for them. It also uses Aseprite for 2D game sprites, ComfyUI for generative
-work, Kokoro and Qwen for local speech, MOSS for sound effects and ACE-Step for music, and any app
-you connect through an MCP server, such as Blender. Paid generation goes through a service you
-connect, such as VidLab, whose one key reaches video, image and voice models including Seedance,
-Kling, Veo, Wan, Nano Banana and GPT Image.
+**The Studio goes far beyond ffmpeg and ImageMagick.** It has deep support for the ArtCraft suite:
+PhotoCraft, VectorCraft, FilmCraft, LightCraft, TextureCraft, MaterialCraft, and SoundCraft. Blender
+with its MCP server. Aseprite for 2D game sprites. Generative work through ComfyUI. Local speech with
+Kokoro and Qwen, sound effects with MOSS, music with ACE-Step, and a lot more. It knows the general
+landscape of tools, can help set them up, keep your stack up to date, and make recommendations for
+your flow.
 
-When several tools could do a job, the orchestrator agent checks what this machine has and chooses
-in a fixed order: what you say in the chat, the project's recipe, the *How you work* page in the
-web app's Studio, its notes on your tools, and then the simplest tool that can do the job. The
-Studio page shows how it will choose.
+It is also fully in tune with generative multimedia API providers such as VidLab and Higgsfield, and
+others. These give you **more than 130 models from over twenty makers**, including Seedance, Kling,
+Veo, and Wan for video, Nano Banana Pro and GPT Image for stills, and ElevenLabs for voice.
+
+All of this Studio support begged a question, and we developed a solution. **Should we use local
+tools, API tools, or both? How does it know what you want?** Once a machine has a real creative
+stack, almost any request can be done by several tools. They overlap, work differently, and cost
+differently. A list in the code can't know what's installed on your machine or which tool you'd reach
+for. An orchestrator agent left to guess would choose differently from one session to the next, and
+could spend money you didn't mean to spend.
+
+Workbench **checks what this machine actually has, then decides in a fixed order**: what you say in
+the chat, the project's recipe, the *How you work* page in the web app's Studio, its notes on your
+tools, and finally the simplest tool that can do the job. The Studio page shows how it will choose.
 
 ## What you need
 
@@ -115,7 +124,7 @@ terminal open.
 
 The subagents run on any model OpenCode can reach: API models from any provider, local models on
 your GPUs, or an OpenAI-compatible server elsewhere on your network. Workbench mixes them and runs
-many subagents in parallel.
+many subagents in parallel, each in its own copy of the project.
 
 ### Roles
 
@@ -165,8 +174,8 @@ announced with a way to undo it, and undoing one records your choice, so it isn'
 
 On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
 from your results which local model suits each kind of work. Once a week it checks for better ones.
-Ollama has the fullest support, and [other servers](ARCHITECTURE.md#running-your-own-server) work
-too.
+Ollama has the fullest support; [other servers](ARCHITECTURE.md#running-your-own-server) and a
+GitHub Copilot sign-in work too.
 
 The web app's Stats show what each week's tasks used: GPU energy, API spend and, under Claude Code,
 the orchestrator agent's tokens. You can set a daily [limit on API
