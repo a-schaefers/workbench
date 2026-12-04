@@ -5,6 +5,7 @@ import dataclasses
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -24,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a scri
 
 from unittest import mock
 
-from workbench import context, images, media, models, results, router, runner, store, watch
+from workbench import cli, context, images, media, models, results, router, runner, store, watch
 from tests.test_workbench import Base, FAKE, TEST_CMD, ThreadingHTTPServer, run_wb, wait_phase  # listens at once (#950)
 
 
@@ -4040,6 +4041,167 @@ class Budgets(Base):
         self.assertEqual(router.thinking_stall(m.id, {**entry, "reasoning": False}), "")
         server = {"reasoning": True, "limit": {"context": 32768, "output": 16384}}  # not Ollama
         self.assertIn("16384-token output cap", router.thinking_stall(m.id, server))
+
+
+class Completion(Base):
+    """Shell completion and the man page (completion.py), generated from wb's own parser: a
+    friend's CLI (Tureen) had both, and wb had neither (2026-12-03)."""
+
+    def test_each_script_names_every_command_and_option_the_parser_has(self):
+        # the walk is the parser's, not a list kept beside it: a new flag can't be missed
+        import argparse
+        from workbench import completion
+        words = set()
+
+        def walk(p):
+            for a in p._actions:
+                if isinstance(a, argparse._SubParsersAction):
+                    for name, sp in a.choices.items():
+                        words.add(name)
+                        walk(sp)
+                elif a.option_strings and a.help != argparse.SUPPRESS:
+                    words.update(a.option_strings)
+        walk(cli.parser())
+        self.assertIn("--self-review", words)
+        for shell in completion.SHELLS:
+            text = completion.script(shell)
+            missing = sorted(w for w in words if not re.search(rf"(?<![\w-]){re.escape(w)}(?![\w-])", text))
+            self.assertEqual(missing, [], shell)
+        page = completion.man_page()
+        roff = lambda w: w.replace("-", "\\-")
+        self.assertEqual(sorted(w for w in words if roff(w) not in page), [])
+        # every positional or option that takes live names names one live() answers
+        found = {(n["path"], a.dest) for n in completion.tree() for a in n["parser"]._actions}
+        self.assertEqual(sorted(k for k in completion.KINDS if k not in found), [])
+        self.assertEqual(set(completion.KINDS.values()) - set(completion.LIVE), set())
+        # a choice is offered as one, a path as a file: `wb start --size <TAB>`, `--spec <TAB>`
+        start = next(n for n in completion.tree() if n["path"] == ("start",))
+        spec = {s: sp for strings, _, takes, sp in start["opts"] for s in strings}
+        self.assertEqual((spec["--size"], spec["--spec"], spec["--role"]),
+                         ("w:trivial,significant", "f", "w:@roles"))
+
+    def test_the_bash_script_completes_commands_choices_and_live_task_names(self):
+        from workbench import completion
+        for name in ("alpha", "beta-2"):
+            store.write_json(store.task_dir(name) / "status.json", {"phase": "review"})
+        script = Path(self.tmp.name) / "wb.bash"
+        script.write_text(completion.script("bash"))
+        probe = (f"source {script}\n"
+                 "t() { COMP_WORDS=(\"$@\"); COMP_CWORD=$((${#COMP_WORDS[@]}-1)); COMPREPLY=(); _wb; "
+                 "echo \"${COMPREPLY[*]}\"; }\n"
+                 "t wb sto; t wb log ''; t wb start x --size ''; t wb run stat\n")
+        bindir = str(runner.PKG_ROOT / "bin")
+        r = subprocess.run(["bash", "-c", probe], capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "PATH": bindir + os.pathsep + os.environ["PATH"]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["stop", "alpha beta-2", "trivial significant", "status"])
+
+    def test_the_zsh_and_fish_scripts_parse_in_their_own_shells(self):
+        from workbench import completion
+        checked = []
+        for shell, argv in (("zsh", ["zsh", "-n"]), ("fish", ["fish", "--no-execute"]), ("bash", ["bash", "-n"])):
+            if not shutil.which(shell):
+                continue
+            path = Path(self.tmp.name) / f"wb.{shell}"
+            path.write_text(completion.script(shell))
+            r = subprocess.run([*argv, str(path)], capture_output=True, text=True, timeout=60)
+            self.assertEqual((r.returncode, r.stderr), (0, ""), shell)
+            checked.append(shell)
+        if "fish" in checked:  # fish's own completion engine, as a TAB runs it
+            store.write_json(store.task_dir("alpha") / "status.json", {"phase": "review"})
+            r = subprocess.run(["fish", "--no-config", "-c", f"source {Path(self.tmp.name) / 'wb.fish'}; "
+                                "complete -C 'wb log '; complete -C 'wb start --size='; complete -C 'wb ru'; "
+                                "complete -C 'wb skill hand '"],
+                               capture_output=True, text=True, timeout=60,
+                               env={**os.environ, "PATH": f"{runner.PKG_ROOT / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+            self.assertEqual(r.stdout.splitlines()[:3], ["alpha", "--size=significant", "--size=trivial"])
+            self.assertTrue(r.stdout.splitlines()[3].startswith("run\t"), r.stdout)
+            self.assertEqual(r.stdout.splitlines()[4:], ["alpha"])                  # two levels down
+        if checked == ["bash"]:
+            self.skipTest("neither zsh nor fish is on PATH: only bash's script was parsed here")
+
+    def test_wb_complete_prints_the_tasks_alone_and_nothing_on_an_unreadable_state(self):
+        for name in ("alpha", "beta-2"):
+            store.write_json(store.task_dir(name) / "status.json", {"phase": "review"})
+        (store.tasks_dir() / "half-made").mkdir()                         # no status.json yet
+        wb = [sys.executable, str(runner.PKG_ROOT / "bin/wb"), "complete"]
+        run = lambda *a: subprocess.run([*wb, *a], capture_output=True, text=True, timeout=60)
+        r = run("tasks")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "alpha\nbeta-2\n", ""))
+        self.assertEqual(run("tasks", "b").stdout, "beta-2\n")
+        self.assertEqual(run("tasks", "al").stdout, "alpha\n")
+        os.environ["WB_HOME"] = str(Path(self.tmp.name) / "a-file")       # a state that can't be read
+        Path(os.environ["WB_HOME"]).write_text("not a directory")
+        for kind in ("tasks", "runs", "schedules", "no-such-kind"):
+            r = run(kind)
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), kind)
+        self.assertEqual(run().returncode, 0)                               # no kind at all
+        from workbench import completion
+        self.assertEqual(completion.names("tasks"), [])                    # in-process too
+        # a name a shell can't insert as it is is dropped, never quoted
+        with mock.patch.dict(completion.LIVE, tasks=lambda: ["ok-name", "two words", "$(x)"]):
+            self.assertEqual(completion.names("tasks"), ["ok-name"])
+        # the paths it reads without importing runs or schedule are theirs
+        from workbench import runs, schedule
+        self.assertEqual((completion.runs_dir(), completion.schedules_dir()), (runs.runs_dir(), schedule.root()))
+        self.assertEqual(completion.flow_dirs(), [d for _, d in runs.flow_places()])
+
+    def test_the_man_page_renders_without_a_warning(self):
+        groff = shutil.which("groff")
+        if not groff:
+            self.skipTest("groff isn't on PATH: the page's render can't be checked here")
+        page = Path(self.tmp.name) / "wb.1"
+        page.write_text(run_wb("man"))
+        r = subprocess.run([groff, "-ww", "-z", "-man", str(page)], capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        text = page.read_text()
+        for section in ("NAME", "SYNOPSIS", "DESCRIPTION", "COMMANDS", "ENVIRONMENT", "FILES", "SEE ALSO"):
+            self.assertIn(f".SH {section}\n", text)
+        from workbench import completion
+        self.assertIn(completion.PITCH, text)
+        # the pitch is the README's, and every variable the page lists is one ARCHITECTURE.md has
+        readme = (runner.PKG_ROOT / "README.md").read_text()
+        self.assertEqual(" ".join(readme.split("\n# ", 1)[1].split("\n\n")[1].split()), completion.PITCH)
+        arch = (runner.PKG_ROOT / "ARCHITECTURE.md").read_text()
+        self.assertEqual([v for v in completion.env_vars() if f"`{v}`" not in arch], [])
+        self.assertNotIn("WB_FAKE", text)
+
+    def test_wb_setup_writes_the_four_files_once_and_wb_doctor_says_so_in_one_line(self):
+        home = Path(self.tmp.name) / "home"
+        os.environ.update(HOME=str(home), SHELL="/bin/zsh")
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        from workbench import completion
+        files = [home / ".local/share/bash-completion/completions/wb", home / ".local/share/zsh/site-functions/_wb",
+                 home / ".config/fish/completions/wb.fish", home / ".local/share/man/man1/wb.1"]
+        self.assertEqual([p for _, p in completion.targets()], files)
+        with mock.patch.object(cli.optimize, "start", return_value=[]):
+            out = self.run_setup()
+            self.assertTrue(all(p.is_file() for p in files), out)
+            self.assertEqual(files[0].read_text(), run_wb("completion", "bash"))
+            self.assertEqual(files[3].read_text(), run_wb("man"))
+            said = [ln for ln in out.splitlines() if "completion" in ln]
+            self.assertEqual(said, ["--  wrote wb's bash, zsh, fish completion and the man page wb(1) "
+                                    "(~/.local/share, ~/.config/fish)", completion.ZSH_FPATH])
+            stamps = [p.stat().st_mtime_ns for p in files]
+            out = self.run_setup()                                            # again: nothing written
+            self.assertEqual([p.stat().st_mtime_ns for p in files], stamps)
+            self.assertEqual([ln for ln in out.splitlines() if "completion" in ln], [])
+        self.assertEqual(completion.doctor_line()[0], True)
+        files[2].write_text("an older wb's\n")                               # after wb update
+        files[3].unlink()
+        self.assertEqual(completion.doctor_line(),
+                         (False, "shell completion and man page: missing: man; out of date: fish (wb setup writes them)"))
+        self.assertEqual(completion.install(refresh=True),                   # wb update's: no new file
+                         ["--  wrote wb's fish completion (~/.local/share, ~/.config/fish)"])
+        self.assertFalse(files[3].exists())
+        (home / ".zshrc").write_text("fpath=(~/.local/share/zsh/site-functions $fpath)\n")
+        self.assertFalse(completion.zsh_unset())
+
+    def run_setup(self) -> str:
+        buf = io.StringIO()
+        with redirect_stdout(buf), self.assertRaises(SystemExit):
+            cli.main(["setup", "--no-service"])
+        return buf.getvalue()
 
 
 if __name__ == "__main__":
