@@ -2111,6 +2111,50 @@ async function run(engine: string, device?: string) {
     wb('chat', 'reply', '--text', 'Trays done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Trays done.')
   })
+  await check("a tab leaving a conversation another tab shows takes along only the files it picked itself (#1793)", async () => {
+    // the review of #1793 (2026-12-04): two tabs on Alpha share its list; the one that hadn't picked
+    // the file moved to Beta, took the whole list along, emptied Alpha's tray and sent the file
+    // with Beta's message
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const two = await ctx.newPage()
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await two.goto(base + '#t/claude:e2e-alpha')
+      for (const p of [page, two]) await until(async () => (await p.locator('#th-list .th').count()) === 3 && await p.locator('#composer').isVisible())
+      await page.setInputFiles('#pick', { name: 'alpha-shared.txt', mimeType: 'text/plain', buffer: Buffer.from('alpha') })
+      await until(async () => (await two.locator('#tray .att').count()) === 1)  // Alpha's one list, in both of its tabs
+      await two.click('#th-list .th[data-thread="claude:e2e-beta"]')
+      await until(async () => (await two.evaluate(() => location.hash)) === '#t/claude:e2e-beta')
+      if (await two.locator('#tray .att').count()) throw new Error("the file the other tab picked came along to Beta")
+      await sleep(300)  // the old list's removal would have reached Alpha's tab by now
+      if ((await page.locator('#tray .att').count()) !== 1) throw new Error("Alpha's tray lost its file")
+      await two.fill('#input', 'Beta, from the second tab')
+      await two.click('#send')
+      await until(() => mine('Beta, from the second tab')?.thread === 'claude:e2e-beta')
+      if (mine('Beta, from the second tab')!.files) throw new Error('Beta sent ' + JSON.stringify(mine('Beta, from the second tab')!.files))
+      // the tab that picked it takes it along, as its box keeps its words
+      await page.click('#th-list .th[data-thread="claude:e2e-beta"]')
+      await until(async () => (await page.evaluate(() => location.hash)) === '#t/claude:e2e-beta' && (await page.locator('#tray .att').count()) === 1)
+      await page.fill('#input', 'Beta, with the picked file')
+      await page.click('#send')
+      await until(() => mine('Beta, with the picked file')?.files?.[0]?.name === 'alpha-shared.txt' && mine('Beta, with the picked file')!.thread === 'claude:e2e-beta')
+        .catch(() => { throw new Error(JSON.stringify(mine('Beta, with the picked file'))) })
+    } finally {
+      await two.close()
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Shared trays done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Shared trays done.')
+  })
   await check("a message sent before the conversations load goes to the one the address names, and from All waits for the list, then asks which (#1795)", async () => {
     // #1795 (2026-12-04): on a slow reload of Alpha's link, Send went before the list came, with no
     // conversation, for whichever session listens (another project's too). The server's state is
@@ -2156,6 +2200,50 @@ async function run(engine: string, device?: string) {
     }
     wb('chat', 'reply', '--text', 'Early sends done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Early sends done.')
+  })
+  await check("a message held from All in a slow tab is addressed there, never by another tab's open conversation (#1795)", async () => {
+    // the review of #1795 (2026-12-04): every tab sends every tab's outbox, and a tab showing Beta's
+    // conversation addressed a message held in a reloading tab on All by its own view: words typed
+    // in All went to Beta's project unasked. The second tab's state is held back 1.5 s by its fetch
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const slow = await ctx.newPage()
+    await slow.addInitScript(() => {
+      const real = window.fetch
+      window.fetch = (u, o) => /\/api\/(state|stream)$/.test(String(u)) ? new Promise(r => setTimeout(r, 1500)).then(() => real(u, o)) : real(u, o)
+    })
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-beta' })
+      await until(async () => (await page.locator('#th-list .th').count()) === 3 && await page.locator('#composer').isVisible())
+      await slow.goto(base + '#chat', { waitUntil: 'domcontentloaded' })
+      const said = await slow.evaluate((t: string) => {  // typed and sent at once, before the list
+        if (document.getElementById('threads')?.offsetParent) return 'the list came first'
+        const i = document.getElementById('input') as HTMLTextAreaElement
+        i.value = t; i.dispatchEvent(new Event('input'))
+        ;(document.getElementById('send') as HTMLButtonElement).click()
+        return ''
+      }, 'deploy alpha')
+      if (said) throw new Error(said)
+      await until(async () => await slow.locator('#th-pick').isVisible())
+      if (mine('deploy alpha')) throw new Error('sent before a conversation was chosen: ' + JSON.stringify(mine('deploy alpha')))
+      if (await page.locator('#th-pick').isVisible()) throw new Error("the picker opened in the tab it wasn't typed in")
+      await slow.click('#th-pick button[data-thread="claude:e2e-alpha"]')
+      await until(() => mine('deploy alpha')?.thread === 'claude:e2e-alpha')
+        .catch(() => { throw new Error(JSON.stringify(mine('deploy alpha'))) })
+    } finally {
+      await slow.close()
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Held sends done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Held sends done.')
   })
   await check('New chat, turned on in Settings: a project Workbench knows and a driver, Start, and the headless conversation opens with its first reply (#1713)', async () => {
     // the server again with a fake `claude` first on its PATH (it prints claude -p's JSON result),
@@ -2223,6 +2311,36 @@ async function run(engine: string, device?: string) {
       const two = messages().find(m => m.text === 'Beta, instead.')!.thread
       if (two === messages().find(m => m.text === 'Alpha, first.')!.thread) throw new Error('the first conversation reopened')
       await until(async () => (await page.evaluate(() => location.hash)) === '#t/' + two)
+      await page.unroute('**/api/thread/new')
+      // its review (2026-12-04): the answer lost for a start in a project not first in the list,
+      // Cancel and New chat again set the Project select back with no `change`, and Start sent the
+      // kept id with the first project: "that cid was another request's". The dialog keeps the
+      // project chosen, and Start again is the retry, answered with the conversation it opened
+      const first = await page.$eval('#nc-repo option', (x: HTMLOptionElement) => x.value)
+      const other = first === repo ? repo2 : repo
+      posts = 0
+      await page.route('**/api/thread/new', async (route: any) => {
+        if (route.request().method() !== 'POST' || posts++) return route.fallback()
+        await route.fetch(); await route.abort('connectionreset')
+      })
+      await page.click('#newchat')
+      await until(async () => await page.locator('#nc').isVisible())
+      await page.selectOption('#nc-repo', other)
+      await page.fill('#nc-text', 'Reopened, then Start.')
+      await page.click('#nc-start')
+      await until(() => messages().some(m => m.text === 'Reopened, then Start.'))
+      await until(async () => (await page.textContent('#toast')).includes("didn't answer") && !(await page.locator('#nc-start').isDisabled()))
+      await page.click('#nc .nc-cancel')
+      await page.click('#newchat')
+      await until(async () => await page.locator('#nc').isVisible())
+      if ((await page.inputValue('#nc-repo')) !== other) throw new Error('reopened on ' + await page.inputValue('#nc-repo'))
+      await page.click('#nc-start')
+      const name = other.split('/').pop()
+      await until(async () => (await page.textContent('#toast')).startsWith(`Started in ${name}: `))
+        .catch(async () => { throw new Error(await page.textContent('#toast')) })
+      const sent = messages().filter(m => m.text === 'Reopened, then Start.')
+      if (sent.length !== 1 || sent[0].repo !== other) throw new Error(JSON.stringify(sent))
+      await until(async () => (await page.evaluate(() => location.hash)) === '#t/' + sent[0].thread)
       await page.unroute('**/api/thread/new')
     } finally {
       await page.unroute('**/api/thread/new').catch(() => {})

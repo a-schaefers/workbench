@@ -826,7 +826,7 @@ first message, and starts its first turn → `{message, thread, routed: "headles
 the conversation is in the state's `threads` at once, with its `resume` and spend. A `cid` sent
 before with the same `repo`, `driver` and `text` answers with the conversation it opened, opening
 none; with another of those it is `409 cid_reused`, opening none (#1796: an edited request takes a
-new `cid`). `403 new_chat_off` while Settings'
+new `cid`; the web app takes one and sends again once). `403 new_chat_off` while Settings'
 New chat is off, `400 unknown_project`, `409 driver_unavailable` (with why); an agent token's is
 `403 agent_forbidden`, a delegate's goes as the user's (`via`). Later messages to it: `POST /api/send`
 with its `thread`.

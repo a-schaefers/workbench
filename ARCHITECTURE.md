@@ -9053,7 +9053,9 @@ line's Copy by a hit area past their edge (`::after`, as `.meta`'s buttons pad t
 `ACTIVE_MS` 30 s, never retried on a timer (#959 review). Attachments: chips (`drawTray`) in
 `wb-chat-files` (All's) or `wb-chat-files:<thread>` (the conversation the tab shows, `filesKey`:
 one list for every tab sent a file picked in Alpha's tab with Beta's message, #1793; tabs on one
-conversation share it, and a tab that moves to another takes its tray along, `trayTo`), bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
+conversation share it, and a tab that moves to another takes along the files it put in a tray
+itself, `picked`, and leaves the rest, `trayTo`: the whole shared list, taken by a second tab on
+Alpha, emptied Alpha's tray and went with Beta's message, the #1793 review), bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
 at a time (XHR; `STALL_MS` 30 s without progress retries the same id), after a `GET` asking whether the
 computer has it, given up after `POST_MS` (one that never answered held `pump` and `flush`, #1390); edit restores the files, the
 `about` (`setAbout`, #843) and the words before the box's (#958); thumbnails load near view
@@ -9655,7 +9657,11 @@ names the project and driver of the conversation it answers with. A `cid` sent b
 same project, driver and message answers with its conversation, opening none; with another one it
 is 409 `cid_reused` (#1796, 2026-12-04: Start kept its id across an edit, so after an answer lost
 an edited request reopened the first conversation and the page said it started in the other
-project). The dialog takes a new id whenever its project, driver or message changes. Its first turn's prompt says the
+project). The dialog's id is one request's: Start again with the same project, driver and message
+is its retry, anything else takes a new id (`dataset.ask`, keyed on the request, not on `change`
+events: reopening the dialog set the Project select back with none, and the kept id met another
+project, the #1796 review); reopened, it keeps the project and driver chosen while still offered,
+and a `cid_reused` still answered takes a new id once, never the user's to act on. Its first turn's prompt says the
 user started it from the web app (`headless.SOURCE_WEB`; an agent's, `SOURCE`). Opt-in: chat.json
 `new_chat: true` (`chat.new_chat_on`, `set_new_chat`; Settings' New chat row in Web app, `wb chat
 newchat on|off`, `on` refused in a model's shell, `cli.NEWCHAT_REFUSED`), off by default: the
@@ -10049,8 +10055,12 @@ conversation, and the hosts honour it:
   isn't known (#1795, 2026-12-04: a send on a slow reload of Alpha's link went with none, for
   another project's listener to take): the address's conversation (`#t/<id>`, `thView`) is the
   destination from the first paint; from All the item waits in the outbox (`Outgoing.wait`, `WAIT`)
-  and `address` settles it once that state came (`apply` flushes it), as the box would then, the
-  picker asking with two or more (its Cancel leaves it not sent, a retry asking again).
+  and `address` settles it once that state came (`apply` flushes it), as All's box would then
+  (`fromAll`), whichever tab sends it, the picker asking with two or more, only in the tab it was
+  typed in (`Outgoing.tab`, `TAB`, sessionStorage `wb-chat-tab`, kept across its reloads); another
+  tab's row says `Not sent yet: to which conversation?` with a `choose` button (the #1795 review:
+  every tab sends every tab's outbox, and one on Beta's conversation addressed it by its own view).
+  Its Cancel leaves it not sent, a retry asking again.
 - **The hosts** deliver an addressed message only into their own conversation, listening or not
   (`mod/hooks/deliver.ts`, both hosts': `addressedTo`; the mod's `listen`, the plugin's
   `ChatLane.addressed`: *The mod, inside*, *The web chat on OpenCode*), and never through the
@@ -16268,7 +16278,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   #1704 retries any refusal but ` expired: `); `lateNote` (`LATE_MS`) in both hosts' prompts; `chat.withdraw` and its receipt
   (`how: "withdrawn"`) ↔ `chat.thread`'s `withdrawn` ↔ `app.ts`'s `addressedMeta` ↔ docs/chat-api.md and chat-api.yaml;
   `chat.taken_in` ↔ the hosts' acks (`--how now`, the thread on the receipt) and turn ends; `test_chat_threads.Addressed`'s
-  `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 and #1795 checks ↔ `sendTo`, `askTo`, `address`, `#th-pick`, `#th-ro`.
+  `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 and #1795 checks ↔ `sendTo`, `askTo`, `address`, `fromAll`, `Outgoing.tab`, `#th-pick`, `#th-ro`.
 - **Owed answers** (#1705): `chat.OWED_HOW` ↔ the hosts' ack `--how` words; `chat.answers` ↔ the mod's `owedAtTurnEnd` and
   `chat.owed` (one rule, by conversation there); `wb status`'s `owed: ` opening ↔ the mod's prompt.context and the plugin's
   `openListed` (kept after `no open tasks`); `chat.owed_note` ↔ `Task.notify`'s kinds and the skill's *Agents on the web chat*;

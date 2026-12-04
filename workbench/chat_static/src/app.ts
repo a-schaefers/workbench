@@ -136,6 +136,14 @@
   // used. A single shared array was each tab's own copy saved over the others': two tabs offline,
   // and only the second tab's message ever reached the server (#199, the 2026-11-19 audit).
   const OUT = 'wb-chat-out-'
+  // this tab, across its reloads (sessionStorage is the tab's own): a message held from All is
+  // addressed by the tab it was typed in when the user must pick (`address`, #1795)
+  const TAB = (() => {
+    let t = ''
+    try { t = sessionStorage.getItem('wb-chat-tab') || '' } catch {}
+    if (!t) { t = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2); try { sessionStorage.setItem('wb-chat-tab', t) } catch {} }
+    return t
+  })()
   const outItems = () => {
     const out: Outgoing[] = []
     try {
@@ -375,7 +383,7 @@
         ed.onclick = () => {
           drop(m.cid!)
           if (m.about) setAbout(m.about)  // what it was about comes back with it (#843)
-          for (const f of m.files || []) if (!draft.some(d => d.id === f.id)) draft.push({ ...f, mod: 0, state: 'up' })
+          for (const f of m.files || []) if (!draft.some(d => d.id === f.id)) { draft.push({ ...f, mod: 0, state: 'up' }); picked.add(f.id) }
           keepDraft(); drawTray(); pump()
           // what the box holds now is kept after the old words, never replaced: typed after the
           // refusal, it was lost, the undo history with it (2026-11-21, the audit of #958)
@@ -385,7 +393,16 @@
           render(); input.focus()
         }
         meta.append(b, span('', ' · '), ed, span('', ' · '), d)
-      } else meta.append(span('', online ? 'Sending…' : 'Waiting for the connection…'))
+      } else {
+        // held from All in another tab, the list here now: where it goes is the user's (#1795)
+        const o = outbox.find(x => x.cid === m.cid)
+        if (o && o.wait && live && !asksHere(o) && fromAll(o) === null) {
+          meta.append(span('', 'Not sent yet: to which conversation? · '))
+          const c = document.createElement('button'); c.textContent = 'choose'
+          c.onclick = () => askTo(t => { settleTo(o, t); render(); flush(true) })
+          meta.append(c)
+        } else meta.append(span('', online ? 'Sending…' : 'Waiting for the connection…'))
+      }
       return meta
     }
     if (m.withdrawn) { meta.append(span('', 'Withdrawn · ' + clock(m.withdrawn))); return meta }  // taken back (#1704)
@@ -818,7 +835,7 @@
   // then the address's conversation (or the row's it answers), else WAIT, held in the outbox
   // until that state says (`address`)
   const WAIT = '\u0000wait'
-  const toFields = (to: string) => to === WAIT ? { wait: true } : to ? { thread: to } : {}
+  const toFields = (to: string) => to === WAIT ? { wait: true, tab: TAB } : to ? { thread: to } : {}
   function sendTo(pref = ''): string | null {
     if (!live) return thView || pref || WAIT
     if (!threadsOn()) return ''
@@ -975,13 +992,8 @@
     f.append(h, mk('p', 'nc-lead', "Workbench runs it here with nobody at a terminal, each turn at its driver's cost; " +
       'its resume command opens it in one.'), field('Project', repo), field('Driver', driver), why, field('Message', text), row)
     f.addEventListener('submit', e => { e.preventDefault(); void startNewChat() })
-    // an edit is a new request, with a new id: Start kept its first one, and after an answer lost
-    // the server took the edited request (another project, other words) for a retry, reopened the
-    // first conversation, and the page said it started in the other project (#1796, 2026-12-04)
-    const edited = () => { delete start.dataset.cid; ncReady() }
-    repo.addEventListener('change', edited)
-    driver.addEventListener('change', edited)
-    text.addEventListener('input', edited)
+    driver.addEventListener('change', () => ncReady())
+    text.addEventListener('input', () => ncReady())
     d.append(f); document.body.append(d)
     return d
   }
@@ -998,11 +1010,14 @@
       ncOpts = await r.json() as NewChatOptions
     } catch { toast("New chat: the computer didn't answer. Try again.", { error: true }); return }
     const o = ncOpts!, repo = $('nc-repo') as HTMLSelectElement, driver = $('nc-driver') as HTMLSelectElement
+    const had = { repo: repo.value, driver: driver.value }  // what the user chose last time, kept while still offered
     repo.replaceChildren(...o.projects.map(p => { const x = mk('option', null, p.name + ' · ' + p.repo.replace(/^\/home\/[^/]+/, '~')); x.value = p.repo; return x }))
     driver.replaceChildren(...o.drivers.map(d => {
       const x = mk('option', null, (DRIVER_NAMES[d.driver] || d.driver) + (d.ok ? '' : " (can't run here)")); x.value = d.driver; x.disabled = !d.ok; return x
     }))
     if (o.driver) driver.value = o.driver
+    if (o.projects.some(p => p.repo === had.repo)) repo.value = had.repo
+    if (o.drivers.some(d => d.driver === had.driver && d.ok)) driver.value = had.driver
     const why = $('nc-why'), said = [
       ...(o.projects.length ? [] : ['No project yet: Workbench knows one once a conversation or a task ran in it, or commands.json names it.']),
       ...(o.drivers.length ? o.drivers.filter(d => !d.ok).map(d => `${DRIVER_NAMES[d.driver] || d.driver}: ${d.why}.`)
@@ -1018,12 +1033,22 @@
     const box = $('nc-text') as HTMLTextAreaElement, text = box.value.trim(), start = $('nc-start') as HTMLButtonElement
     if (!text || start.disabled) return
     start.disabled = true
-    // one id for this click: a retry of it answers with the conversation it opened, never a second
-    const cid = (start.dataset.cid ||= newId())
+    // one id for one request: Start again on the same project, driver and words is a retry, answered
+    // with the conversation it opened, never a second. Anything else is a new request with a new id:
+    // the first one's id again, after an answer lost, reopened the first conversation and the page
+    // said it started in the other project (#1796, 2026-12-04). Keyed on the request itself, not on
+    // `change` events: reopening the dialog set the Project select back with none, the kept id met
+    // another project, and the toast said "that cid was another request's" (its review, 2026-12-04)
+    const ask = JSON.stringify([repo, driver, text])
+    if (!start.dataset.cid || start.dataset.ask !== ask) { start.dataset.cid = newId(); start.dataset.ask = ask }
     try {
-      const r = await post('/api/thread/new', { repo, driver, text, cid }), j = await r.json()
+      let r = await post('/api/thread/new', { repo, driver, text, cid: start.dataset.cid }), j = await r.json()
+      if (r.status === 409 && j.code === 'cid_reused') {  // never the user's to act on: a new id, once
+        start.dataset.cid = newId()
+        r = await post('/api/thread/new', { repo, driver, text, cid: start.dataset.cid }); j = await r.json()
+      }
       if (!r.ok) { if (j.code === 'cid_reused') delete start.dataset.cid; toast(j.error || 'Not started.', { error: true }); return }
-      delete start.dataset.cid; box.value = ''
+      delete start.dataset.cid; delete start.dataset.ask; box.value = ''
       ncDlg!.close()
       if (j.state) apply(j.state, { reply: true })
       if (j.thread) toThread(j.thread)
@@ -1711,18 +1736,24 @@
   })()
   // Saved under the conversation the tab shows (#1793, 2026-12-04): one list for every tab, synced
   // on each change, sent a file picked in Alpha's tab with the message typed in Beta's. Tabs on one
-  // conversation share its list; a tab that moves to another takes its tray along (trayTo), as the
-  // box keeps its words. Read at the address's first view (setView), never before
+  // conversation share its list; a tab that moves to another takes along the files it picked itself
+  // (trayTo), as the box keeps its words, and leaves the rest. It took the whole shared list: a
+  // second tab on Alpha, its tray synced from the first's pick, moved to Beta, emptied Alpha's tray
+  // and sent the file with Beta's message (the review of #1793, 2026-12-04). Read at the address's
+  // first view (setView), never before
   const filesKey = () => thView ? FILES + ':' + thView : FILES
   const loadFiles = (k: string): DraftFile[] => (load(k, []) || []).filter((d: DraftFile) => d && d.id)
+  const saveFiles = (k: string, list: DraftFile[]) => { if (list.length) save(k, list); else try { localStorage.removeItem(k) } catch {} }
   let draftKey = '', draft: DraftFile[] = []
-  const keepDraft = () => { if (!draftKey) return; if (draft.length) save(draftKey, draft); else try { localStorage.removeItem(draftKey) } catch {} }
+  const picked = new Set<string>()  // the ids this tab put in a tray (picked, or an unsent message's taken back)
+  const keepDraft = () => { if (draftKey) saveFiles(draftKey, draft) }
   function trayTo() {
-    const k = filesKey(), was = draftKey, mine = draft
+    const k = filesKey(), was = draftKey, mine = draft.filter(d => picked.has(d.id))
     if (k === was) return
     draftKey = k; draft = loadFiles(k)
-    if (was && mine.length) {  // moved here: the tray comes along, after what this conversation's list held
-      try { localStorage.removeItem(was) } catch {}
+    if (was && mine.length) {  // moved here: this tab's own files come along, after what this conversation's list held
+      const ids = new Set(mine.map(d => d.id))
+      saveFiles(was, loadFiles(was).filter(d => !ids.has(d.id)))
       for (const d of mine) if (!draft.some(x => x.id === d.id)) draft.push(d)
       keepDraft()
     }
@@ -1829,7 +1860,7 @@
         : file.size > room ? `over the message's ${fmtSize(lim.message)}: send it in the next one` : ''
       if (why) Object.assign(d, { state: 'refused', why })
       else { bytes.set(d.id, file); db.put(d.id, file) }
-      draft.push(d)
+      draft.push(d); picked.add(d.id)
     }
     keepDraft(); drawTray(); armSend(); pump()
   }
@@ -2171,15 +2202,23 @@
       }
     }
   }
-  // a message held for the server's first state (WAIT, #1795): addressed once it came, as the box
-  // would have then; with two or more conversations from All, the user picks (unless the picker is
-  // up already), and Cancel leaves it not sent, a retry asking again. True once it can go
+  // a message held for the server's first state (WAIT, #1795): addressed once it came, as All's box
+  // would have then, where it was typed, whichever tab sends it; with two or more conversations,
+  // the user picks in the tab it was typed in (unless the picker is up already), and Cancel leaves
+  // it not sent, a retry asking again. True once it can go. Every tab sends every tab's outbox, and
+  // one showing Beta's conversation addressed another's held message by its own view, sending
+  // words typed in All to Beta unasked; one on All opened the picker for a message typed elsewhere
+  // (the review of #1795, 2026-12-04). Another tab's row offers the choice instead ("choose")
   const picking = () => { const b = document.getElementById('th-pick'); return !!b && !b.hidden }
+  const fromAll = (o: Outgoing): string | null => { const pref = aboutThread(o.about); return !threadsOn() ? '' : liveThread(pref) ? pref : null }
+  const settleTo = (o: Outgoing, t: string) => { delete o.wait; delete o.tab; if (t) o.thread = t; if (o !== held) keep(o) }
+  const asksHere = (o: Outgoing) => o === held || o.tab === TAB
   function address(o: Outgoing): boolean {
     if (!live) return false
-    const to = sendTo(aboutThread(o.about))
-    const settle = (t: string) => { delete o.wait; if (t) o.thread = t; if (o !== held) keep(o) }
+    const to = fromAll(o)
+    const settle = (t: string) => settleTo(o, t)
     if (to !== null) { settle(to); return true }
+    if (!asksHere(o)) return false
     if (!picking()) askTo(t => { settle(t); render(); flush(true) }, () => {
       if (o === held) { held = null; armSend(); banner('Not sent: no conversation chosen. Your message is still in the box.', true) }
       else { o.error = 'no conversation chosen'; keep(o); render() }
