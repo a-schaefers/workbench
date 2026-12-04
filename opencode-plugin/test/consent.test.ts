@@ -168,6 +168,25 @@ test('the route tool refuses on a no, and fails closed with no TUI, writing no a
   }
 })
 
+test('the settings tool passes the user\'s words as --said to the dry run and the call, and nothing for none (#1733)', async () => {
+  // #1733's second review: busy and an Undo run on the user's words, which settings_set couldn't pass
+  const home = scratch()
+  try {
+    const calls: string[][] = []
+    const t = tools(deps(home, 'none', { code: 0, out: '{"change": "", "gate": false}', err: '' }, calls))
+    const set = t.find(x => x.name === 'settings_set')!
+    expect(await set.execute({ key: 'busy', value: 'api', said: "don't make me wait" }, { sessionID: 's' })).toEqual({ content: 'ran settings' })
+    expect(await set.execute({ key: 'theme', value: 'dark', said: ' ' }, { sessionID: 's' })).toEqual({ content: 'ran settings' })
+    expect(calls).toEqual([
+      ['s', 'settings', 'set', 'busy', 'api', '--said', "don't make me wait", '--dry-run', '--json'],
+      ['s', 'settings', 'set', 'busy', 'api', '--said', "don't make me wait"],
+      ['s', 'settings', 'set', 'theme', 'dark', '--dry-run', '--json'],
+      ['s', 'settings', 'set', 'theme', 'dark']])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('the typed start (#1335) asks on an API model with its typed argv, writes the approval, then starts with the spec on stdin', async () => {
   const home = scratch()
   try {

@@ -5,9 +5,11 @@ are the scarce resource, and by a person at a terminal.
 """
 import argparse
 import contextlib
+import copy
 import datetime
 import fnmatch
 import functools
+import hashlib
 import io
 import ipaddress
 import json
@@ -29,7 +31,7 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from . import (__version__, ask_mcp, audio, bench, cards, chat, completion, context, driver, gitops, hardware, images, lane,
-               lessons, media, models, ocplugin, optimize, patches, progress, results, router, routes, runs,
+               lessons, media, models, ocplugin, optimize, patches, progress, results, roster, router, routes, runs,
                savings, scan, skills, stats, store, story, studio, transcript, tuning, upstream, verify, videos,
                webpush)
 from .watch import Watcher, wait_exit
@@ -603,6 +605,9 @@ def reap(task: store.Task, quiet: bool = False) -> bool:
         except (ProcessLookupError, PermissionError):
             pass
     runner.sweep(task)
+    # what its keyhole had in flight, billed all the same: the ledger's now (#1801, 2026-12-04),
+    # claimed, so another machine's runner that was only asleep books none of it again on waking
+    meter.book_left(task)
     if not far:  # a self-review's edits aside, as wb stop's (#1610); another machine's tree isn't here
         runner.stopped_aside(task, "its runner died")
     runner.hands_off(task)  # the agent is gone: what is written next is Claude's (#1179)
@@ -619,7 +624,9 @@ def reap(task: store.Task, quiet: bool = False) -> bool:
     task.notify("failed", f"task {task.name}: the runner{' on ' + far if far else ''} died "
                 f"without a report ({silent}killed, out of memory or a reboot{'; the disk has ' + store.gb(free) + ' free' if full else ''}); "
                 f"see {task.dir / 'runner.log'}. wb resume {task.name} "
-                "continues it in a fresh session", round=st.get("round"), cause="died")  # #582
+                # a generator's: the candidates it made are kept (#1801, 2026-12-04)
+                + (runner.resume_words(task) if generator_task(task.spec) else "continues it in a fresh session"),
+                round=st.get("round"), cause="died")  # #582
     return True
 
 
@@ -2469,7 +2476,7 @@ def _no_agent(task: store.Task, what: str, why: str = "has no one to reach") -> 
     refusal named only --pick, of candidates that were never made (the review, 2026-11-28)."""
     if gen := generator_task(task.spec):
         name, phase = task.name, task.status.get("phase")
-        then = (f"wb resume {name} makes its candidates again; wb discard {name} drops it"
+        then = (f"wb resume {name} {runner.resume_words(task)}; wb discard {name} drops it"
                 if phase in ("stuck", "failed") else
                 f"wb wait {name}: its review notice names the candidates" if phase in LIVE else
                 f"wb accept {name} --pick <file> keeps a candidate; wb discard {name}, then a new "
@@ -3803,6 +3810,7 @@ def _stop_runner(task):
         if runner_alive(task):
             die(f"{task.name} runs on {where}, which shares this state directory: stop it there "
                 f"(once its runner stops beating for {BEAT_DEAD // 60} min, here too)")
+        meter.book_left(task)  # what it had in flight (#1801): claimed, so a wake there books none
         return  # dead there (#872): nothing to signal, and nothing of it runs here to sweep
     if pid and runner_alive(task):
         task.set_status(stopping=True)  # wb's stop, not a shutdown's (runner.SIGNAL_STOP)
@@ -3819,6 +3827,11 @@ def _stop_runner(task):
                     except (ProcessLookupError, PermissionError):
                         pass
     runner.sweep(task)  # whatever the agent left running, the runner dead or alive
+    # The runner is dead by now. One that outlived SIGTERM and was SIGKILLed above, or died (the
+    # OOM killer, a power loss) before any reap, never closed its keyhole, and the stuck phase wb
+    # stop sets next is never reaped: wb discard, accept, takeover or a bench's preemption left
+    # its requests in flight unbooked for good (#1801's review, 2026-12-04)
+    meter.book_left(task)
     runner.hands_off(task)  # a runner killed before its own mark: Claude's from now (#1179)
 
 
@@ -3929,7 +3942,7 @@ def cmd_stop(a):
     aside = _stop_aside(task, "wb stop")
     task.set_status(phase="stuck", last="stopped by the reviewer", pid=None)
     _ack_all(task)  # else the mod's safety net wakes Claude about the stop it just made
-    print(f"stopped {a.name}; " + ("wb resume makes its candidates again, wb discard drops it"
+    print(f"stopped {a.name}; " + (f"wb resume {runner.resume_words(task)}, wb discard drops it"
                                    if generator_task(task.spec) else  # no agent to correct (#1652)
                                    "wb resume continues it in a fresh session, wb feedback with "
                                    "corrections, wb discard drops it"))
@@ -4055,14 +4068,16 @@ def _resume(task: store.Task) -> None:
         die(why)
     if runner_alive(task):
         die(f"{name}'s runner is still running")
-    if generator_task(task.spec):  # #1652: its engine makes the candidates again, from the brief
+    if generator_task(task.spec):  # #1652: its engine makes the candidates from the brief
         handled = store.now()
+        # the candidates made before are kept, only the rest made (#1801, 2026-12-04), and said so
+        does = runner.resume_words(task)
         task.set_status(phase="queued", last="resumed by the reviewer", round_for="resume")
         task.event({"ts": store.now(), "round": st.get("round", 1), "kind": "resumed",
-                    "text": f"{_actor()} resumed the task: its engine makes the candidates again"})
+                    "text": f"{_actor()} resumed the task: its engine {does}"})
         spawn_runner(task)
         _ack_all(task, upto=handled)
-        print(f"resumed {name}: its engine makes the candidates again")
+        print(f"resumed {name}: its engine {does}")
         return
     if not _rechecks_out(task):
         _need_worktree(task)
@@ -4129,13 +4144,17 @@ def _left_out(task: store.Task, wrote: list[str], include: bool) -> list[str]:
         return []
 
 
-LEFT_KEPT_MAX = 64 << 20  # bytes of left-out files wb accept copies before the worktree goes
+LEFT_KEPT_MAX = 64 << 20  # bytes of left-out files wb accept copies; past it the worktree stays
 
 
-def _keep_left(task: store.Task, left: list[str]) -> str:
+def _keep_left(task: store.Task, left: list[str]) -> tuple[str, bool]:
     """wb accept's note for the files the commit leaves out (_left_out), a copy of them kept in
-    the task's `left-out/` first, as the worktree goes next; an install's worth (past
-    NEW_FILES_MAX files or LEFT_KEPT_MAX bytes) isn't copied, and the note says so."""
+    the task's `left-out/` first, as the worktree goes next. With it, whether the worktree must
+    stay: a copy that failed (a read-only left-out/, a full disk) was passed over, "a copy is in"
+    said, and the worktree removed with the only one (#1787, 2026-12-04); past NEW_FILES_MAX files
+    or LEFT_KEPT_MAX bytes nothing is copied and the worktree stays too: "they go with the
+    worktree" removed a 70 MB measurements file in the same command (the fix's review). An
+    install's or a test run's files never reach here (runner.hand_left filters them)."""
     root, dest = Path(task.worktree), task.dir / "left-out"
     sizes = {}
     for p in left:
@@ -4143,14 +4162,18 @@ def _keep_left(task: store.Task, left: list[str]) -> str:
             if stat.S_ISREG((st := os.lstat(root / p)).st_mode):
                 sizes[p] = st.st_size
     if not sizes:
-        return gitops.left_out_line(left, task.worktree)
+        return gitops.left_out_line(left, task.worktree), False
     if len(sizes) > gitops.NEW_FILES_MAX or sum(sizes.values()) > LEFT_KEPT_MAX:
-        return gitops.left_out_line(left, task.worktree, gone=True)
+        return gitops.left_out_line(left, task.worktree, gone=True), True
+    unsaved, why = [], ""
     for p in sizes:
-        with contextlib.suppress(OSError):
+        try:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / p, dest / p, follow_symlinks=False)
-    return gitops.left_out_line(left, task.worktree, kept=dest)
+        except OSError as e:
+            unsaved.append(p)
+            why = why or (e.strerror or str(e))
+    return gitops.left_out_line(left, task.worktree, kept=dest, unsaved=unsaved, why=why), bool(unsaved)
 
 
 def _resume_prompt(asks: list[str], notes: str) -> str:
@@ -4506,7 +4529,8 @@ def settings_lines(rows: list[dict]) -> list[str]:
             out.append(f"  {r['key']} (read-only): {r['label']}: {now} (wb studio looks again)")
             continue
         if kind == "learned":
-            out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('notes') or [])} (wb studio learned)")
+            out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('notes') or [])} (wb studio learned); "
+                       f"standing notes: {len(r.get('user_notes') or [])} (wb notes)")
             continue
         if kind == "choose":
             out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('choose') or [])} lines"
@@ -4519,6 +4543,11 @@ def settings_lines(rows: list[dict]) -> list[str]:
         choices = r.get("choices") or []
         if kind == "action":
             out.append(f"  {r['key']}: {r['text']}")
+            if r["key"] == settings.STUDIO_USER_DROP:
+                # a Drop per wb note was up to 20 lines of 300 characters that the driver's
+                # user-notes block already holds (#1751's second review, 2026-12-04): the learned
+                # row's count says how many, `wb notes` lists them
+                continue
         else:
             out.append(f"  {r['key']}: {r['label']}: {r['value'] if r['value'] is not None else 'none'}")
             if r["value"] not in [c["value"] for c in choices] and r.get("says"):
@@ -4563,18 +4592,26 @@ def cmd_settings(a):
         rows = settings.rows(fresh=True)
         print(json.dumps(rows) if a.json else "\n".join(settings_lines(rows)))
         return
+    said = a.said if a.said is None or a.said.strip() else die("--said is the user's own words", 2)
+    # #1733's second review: busy and an Undo became wb route busy|undo, which a model's call runs
+    # only on the user's words, and wb settings set had no way to pass them: the user's own ask
+    # was refused. Said here in this command's own words, before anything runs
     # a setting is the user's (#1762): never another agent's request or a backlog's text
     if refused := user_decides("a setting changes", f"wb settings set {a.key} {a.value}"):
         die(refused, 3)
     try:
+        if store.under_model() and said is None and (a.key == "busy" or a.key.startswith("undo-")):
+            settings._argv(settings._row(a.key), a.value)  # a key or value it doesn't take: that refusal first
+            die(f"{a.key} changes only on the user's words: wb settings set {a.key} {a.value} --said "
+                "\"<their words>\"", 2)
         if a.dry_run:  # the mod's dialog: what the change's wb route --dry-run --json says
-            code, out, err = settings.dry_run(a.key, a.value)
+            code, out, err = settings.dry_run(a.key, a.value, said=said)
             print(out, end="")
             print(err, end="", file=sys.stderr)
             if code:
                 sys.exit(code)
             return
-        done = settings.apply(a.key, a.value, by="claude")
+        done = settings.apply(a.key, a.value, by="claude", said=said)
     except KeyError:
         die(f"no setting {a.key!r}: wb settings lists them", 2)
     except ValueError as e:
@@ -4949,6 +4986,9 @@ def _route_show(as_json: bool) -> None:
                 f" ({_who(fb)})" if fb != routes.FALLBACK_GPU else "")
                 + (" (not used while Agents is API)" if routes.fallback_of(doc, r) is None else ""))
         print(f"{r:<{width}}" + " · ".join(bits))
+        if isinstance(rec := row.get("learned"), dict):  # the orchestrator's own change, and its undo (#1733)
+            print(f"{'':<{width}}learned {time.strftime('%m-%d', time.localtime(rec['ts']))}: {rec['why']} "
+                  f"(wb route undo {r})")
         # what the orchestrator agent picks the role by, and whose skills it gets (#1652): the
         # OpenCode plugin's roles note is this output
         if routes.is_workflow(r, doc):  # #1652: its card is what it's for; a flow's stages pick it
@@ -5105,6 +5145,13 @@ def cmd_route(a):
             die("--start goes with --dry-run (the mod's dialog for wb start --model)")
         return _route_start(a)
     what, target = a.what, a.target
+    _route_roster_checks(a)  # #1733: who may add, learn or undo a role, and what --learned may change
+    if what == "seen":
+        return _route_seen(a)
+    if what == "learn":
+        return _route_learn(a)
+    if what == "undo":
+        return _route_undo(a)
     if what is None:
         if any(v is not None for v in (target, a.gpu, a.api, a.thinking, a.thinking_review, a.day_usd, a.order)):
             die("name a role: wb route <role> gpu|api|<provider/model>, wb route all gpu|api|both, wb route cap <usd>, "
@@ -5146,6 +5193,11 @@ def cmd_route(a):
             die("wb route busy wait|api: when the GPU is busy, wait (queue, as before) or start a role "
                 "that has an API model on it")
         busy = target
+        # #1733 (the owner, 2026-12-04): it newly spends money, so a driver changes it only on the
+        # user's words ("don't make me wait for the GPU", "keep it local"), never from a guess
+        if store.under_model() and not (a.said or "").strip():
+            die(f"the busy-GPU fallback changes only on the user's words: wb route busy {busy} --said "
+                "\"<their words>\"", 2)
     elif what == "all":
         role = "all"
         if a.gpu or a.api:
@@ -5197,7 +5249,10 @@ def cmd_route(a):
                 _route_api(kept, r)
         return ch
 
-    _route_apply(a, argv, changed)
+    if what == "busy":
+        return _route_apply(a, argv, changed, after=_busy_after(a, busy))
+    _route_apply(a, argv, _learned_change(a, role, changed),
+                 after=_said_after(a, [role] if role not in (None, "all") else []))
 
 
 def _seeded(doc: dict, roles: list) -> dict:
@@ -5258,7 +5313,7 @@ def _route_follow(a) -> None:
         except routes.RoutesError as e:
             die(str(e), 3)
 
-    _route_apply(a, argv, changed)
+    _route_apply(a, argv, changed, after=_said_after(a, [role]))
 
 
 def _route_custom(a) -> None:
@@ -5281,14 +5336,32 @@ def _route_custom(a) -> None:
             die("wb route remove <name> takes the name alone")
         argv = ["route", "remove", name]
 
+    before: dict = {}
+
     def changed(doc) -> routes.Change:
+        before["row"] = copy.deepcopy(doc["roles"].get(name))
         try:
             return routes.add_change(doc, name, a.label, a.about, a.like) if a.what == "add" \
                 else routes.remove_change(doc, name)
         except routes.RoutesError as e:
             die(str(e), 3)
 
-    _route_apply(a, argv, changed)
+    stale = _lines_after([name])
+
+    def removed(ch) -> None:
+        # a learned role the user removes is never proposed again (#1733): their terminal or the web,
+        # or a driver on their words (--said)
+        if a.said is not None:
+            return _said_after(a, [name])(ch)
+        if (((before.get("row") or {}).get("learned") or {}).get("added") and not store.under_model()
+                and name not in ch.doc["roles"]):
+            said = studio.set_role_line("no-role", name, name, where=_said_where("removed"))
+            _say(said and f"Added to How you work: {said}")
+            return
+        stale(ch)  # their own role gone: its `role <name>:` line goes with it (#1733's second review)
+
+    _route_apply(a, argv, _learned_change(a, name, changed),
+                 after=_said_after(a, [name]) if a.what == "add" else removed)
 
 
 def _generator_why(gen: str) -> str:
@@ -5367,7 +5440,7 @@ def _route_describe(a) -> None:
         except routes.RoutesError as e:
             die(str(e), 3)
 
-    _route_apply(a, argv, changed)
+    _route_apply(a, argv, _learned_change(a, role, changed), after=_said_after(a, [role]))
 
 
 def _route_fallback(a) -> None:
@@ -5392,7 +5465,7 @@ def _route_fallback(a) -> None:
         except routes.RoutesError as e:
             die(str(e), 3)
 
-    _route_apply(a, argv, changed)
+    _route_apply(a, argv, changed, after=_said_after(a, [role]))
 
 
 def _route_driver(a) -> None:
@@ -5477,20 +5550,301 @@ def _route_pairs(a) -> None:
                 _route_api(ch.doc["roles"][r]["api"], r)
         return ch
 
-    _route_apply(a, argv, changed)
+    _route_apply(a, argv, changed, after=_said_after(a, [r for r, _, _ in pairs]))
+
+
+# What a --learned change may be (#1733): a role added, or a role's model (its side, GPU or API
+# model, generator). The rest moves only on the user's words: money (the cap, busy), where the code
+# may go when a provider is down (a fallback), the Agents switch, thinking, skills, the driver pin,
+# a removal; local_only and the paid limit have no wb route path at all
+NOT_LEARNED = ("a learned change is a role added or a role's model, never the day cap, the busy GPU, the Agents "
+               "switch, a fallback, thinking, skills, a deep workflow's role, the driver or a removal: those "
+               "change only on the user's words")
+
+
+def _route_roster_checks(a) -> None:
+    """#1733's refusals before anything is read: an agent's call never tallies, adds, learns, undoes
+    or removes a role, nor speaks for the user (--said); --learned only where NOT_LEARNED allows;
+    --said only where a role's (or the busy GPU's) line is written."""
+    what = a.what
+    if store.caller_kind() == "agent" and (what in ("seen", "add", "undo", "remove")
+                                           or a.learned is not None or a.said is not None):
+        die(roster.AGENT_REFUSED, 3)
+    if (a.what_line is not None or a.makes is not None) and what != "seen":
+        die("--what and --makes go with wb route seen <kind>", 2)
+    if a.learned is not None:
+        if a.said is not None:
+            die("--learned is your own initiative, --said the user's words: one or the other", 2)
+        if not a.learned.strip() or len(" ".join(a.learned.split())) > routes.ABOUT_MAX:
+            die(f"--learned is the evidence, one line of at most {routes.ABOUT_MAX} characters", 2)
+        if what in (None, "cap", "busy", "all", "driver", "remove", "seen", "learn", "undo") \
+                or a.target in ("fallback", routes.FOLLOW, routes.OWN) or (what in routes.WORKFLOW and what != "add") \
+                or a.thinking or a.thinking_review or a.skills is not None or a.skill_from is not None \
+                or a.order is not None or a.day_usd is not None or a.more or a.start is not None \
+                or (a.about is not None and what != "add"):
+            die(NOT_LEARNED, 3)
+    if a.said is not None:
+        if what in (None, "cap", "all", "driver", "seen", "learn"):
+            die("--said writes the user's own line for a role or the busy GPU (How you work's Roles section): "
+                "with a change of one", 2)
+        if not a.said.strip():
+            die("--said is the user's own words", 2)
+
+
+def _said_where(verb: str) -> str:
+    """A Roles line's note when no words came with it: where it was done (#1733)."""
+    if store.web_child():
+        return f"{verb} in Settings"
+    return f"{verb} on the user's ask" if store.under_model() else f"{verb} in the terminal"
+
+
+def _lines_after(roles: list):
+    """A change without --said or --learned keeps How you work's Roles lines true (#1733's second
+    review): a role whose model this change moved, or that it removed, had its `role <name>:` line
+    left saying the old model (or a role gone), and that stale line then refused the second half of a
+    later learned proposal (a role added, its engine refused as "the user set" it). A line is
+    rewritten to the new model (the newer choice decides; a change made in the terminal, in Settings
+    or on the user's ask is theirs) or dropped with its role; a line whose role's model this change
+    didn't move is the user's text, kept byte for byte."""
+    try:
+        was = {r: roster.side_text(row) for r, row in routes.read()["roles"].items() if r in roles}
+    except routes.RoutesError:
+        was = {}
+
+    def after(ch: routes.Change) -> None:
+        if not roles:
+            return
+        try:
+            doc = routes.read()
+        except routes.RoutesError:
+            doc = ch.doc
+        have = studio.role_lines()["roles"]
+        for r in roles:
+            if r not in have:
+                continue
+            row = doc["roles"].get(r)
+            if row is None:
+                studio.set_role_line("role", r, None)
+                print(f"Removed from How you work: role {r}: {have[r]} (the role is gone)")
+            elif (now := roster.side_text(row)) != was.get(r) and now != have[r]:
+                said = studio.set_role_line("role", r, now, where=_said_where("changed"))
+                _say(said and f"Changed in How you work: {said} (the newer choice decides)")
+    return after
+
+
+def _said_after(a, roles: list):
+    """--said's after (#1733): each of ``roles``' line in How you work, `role <name>: <its model>`, or
+    `no role: <name>` for one gone. Without --said, _lines_after (a --learned change: None, as one
+    never reaches a role the user has a line for: roster.learned_refusal)."""
+    if a.said is None:
+        return None if getattr(a, "learned", None) is not None else _lines_after(roles)
+
+    def after(ch: routes.Change) -> None:
+        try:
+            doc = routes.read()
+        except routes.RoutesError:
+            doc = ch.doc
+        for r in roles:
+            row = doc["roles"].get(r)
+            said = studio.set_role_line("role", r, roster.side_text(row), a.said) if row is not None else \
+                studio.set_role_line("no-role", r, r, a.said)
+            _say(said and f"Added to How you work: {said}")
+    return after
+
+
+def _busy_after(a, busy: str):
+    """`wb route busy`'s after (#1733): on the user's words (--said) their `GPU busy:` line; a change
+    from the terminal or the web removes one that says the other (the newer choice decides)."""
+    def after(ch: routes.Change) -> None:
+        if (a.said or "").strip():
+            said = studio.set_role_line("busy", "", busy, a.said)
+            _say(said and f"Added to How you work: {said}")
+            return
+        had = studio.role_lines()["busy"]
+        if had and had != busy and not store.under_model():
+            studio.set_role_line("busy", "", None)
+            print(f"Removed from How you work: GPU busy: {had} (the newer choice decides)")
+    return after
+
+
+def _online_gen(gen: str) -> bool:
+    """Whether generator ``gen`` ("image:<engine>") is an online engine (media.online): a service the
+    work goes to, which may bill (#1733)."""
+    kind, _, name = gen.partition(":")
+    mod = {"image": images, "audio": audio, "video": videos}.get(kind)
+    try:
+        e = mod.engines().get(name) if mod else None
+    except (RuntimeError, OSError, ValueError):
+        e = None
+    return bool(e and media.online(e))
+
+
+def _learned_change(a, role, changed):
+    """``changed`` as a --learned change (#1733): checked by roster.learned_refusal (exit 3, nothing
+    written), its line ending with the evidence and its undo, gated as a role change is (Asking
+    first's `roles`, and `spend` where it newly pays, with what a task costs on its model for the
+    paid limit). ``changed`` itself without --learned."""
+    if a.learned is None:
+        return changed
+    why = " ".join(a.learned.split())
+
+    def wrapped(doc) -> routes.Change:
+        ch = changed(doc)
+        if not ch.line:
+            return ch
+        if refused := roster.learned_refusal(doc, ch, role, online=_online_gen):
+            die(refused, 3)
+        ch.line += f" · learned: {why} · undo: wb route undo {role}"
+        ch.gated = True
+        ch.topics = list(dict.fromkeys(["roles", *ch.topics]))
+        new, old = ch.doc["roles"].get(role) or {}, doc["roles"].get(role) or {}
+        gen = new.get("generator")
+        if gen and gen != old.get("generator") and _online_gen(gen):
+            ch.topics = list(dict.fromkeys([*ch.topics, "spend"]))
+            ch.usd, ch.usd_unknown = None, True  # a service's price isn't metered here
+        elif "spend" in ch.topics and new.get("api"):
+            ch.usd = roster.median_cost(store.results(generators=True), role, new["api"])
+            ch.usd_unknown = ch.usd is None
+        return ch
+    return wrapped
+
+
+def _ready_engines(kind: str) -> list[str]:
+    """The engines of ``kind`` (image, audio, video) that can run here (_generator_why)."""
+    mod = {"image": images, "audio": audio, "video": videos}[kind]
+    try:
+        have = mod.engines()
+    except (RuntimeError, OSError, ValueError):
+        return []
+    return [n for n in have if not _generator_why(f"{kind}:{n}")]
+
+
+def _route_seen(a) -> None:
+    """`wb route seen <kind> --what "<one line>" [--makes image|audio|video]` (#1733): a job no role's
+    Used for fitted, tallied in roles-seen.jsonl; its line proposes the role at the third in a week
+    (roster.seen_line). Its dry run writes nothing."""
+    kind = a.target
+    if not kind or a.more or a.what_line is None or a.gpu or a.api or a.thinking or a.thinking_review \
+            or a.order is not None or a.day_usd is not None or a.label or a.about is not None or a.generator \
+            or a.skills is not None or a.skill_from is not None:
+        die('wb route seen <kind> --what "<the job, one line>" [--makes image|audio|video]: <kind> the role '
+            "you would name for it, the same name for the same kind of work", 2)
+    try:
+        doc = routes.read()
+    except routes.RoutesError as e:
+        die(routes.unreadable(e), 3)
+    if why := roster.kind_why(kind, doc):
+        die(why, 3)
+    what = " ".join(a.what_line.split())
+    if not what or len(what) > routes.ABOUT_MAX:
+        die(f"--what is the job in one line, at most {routes.ABOUT_MAX} characters", 2)
+    if a.dry_run:
+        print(json.dumps({"change": "", "gate": False}) if a.json else "")
+        return
+    roster.record_seen(kind, what, a.makes)
+    rows = roster.seen_rows(kind)
+    makes = a.makes or next((r.get("makes") for r in reversed(rows) if r.get("makes") in roster.MAKES), None)
+    engines, runnable, api = None, "", None
+    if makes:
+        engines = _ready_engines(makes)
+        if not engines:
+            runnable = f"no {makes} engine here can run (wb {makes} --list)"
+    elif not models.discover():
+        # #1733's second review: with no GPU model, a user whose roles are on API gets the role on
+        # the API model their roles already use; a GPU-only user, none
+        api = roster.api_for_new(doc, ok=lambda mid: not _can_run_target(mid))
+        if not api:
+            runnable = "no GPU model here, and a role starts on the GPU"
+    print(roster.seen_line(kind, doc, rows, studio.role_lines(), runnable, engines, api))
+
+
+def _can_run_target(target: str) -> str:
+    """Why a model or engine can't take a role's work here now, or "" (roster.learn's can_run)."""
+    if routes.GENERATOR_RE.match(target):
+        return _generator_why(target)
+    m = models.lookup(target)
+    if m is not None and m.kind == "api":
+        return ""
+    return "" if target in models.discover() else f"{target} isn't found here"
+
+
+def _route_learn(a) -> None:
+    """`wb route learn [--json]` (#1733): each role's model from its own record (roster.learn), one
+    line a role with something to say; it changes nothing (the printed command does)."""
+    if a.target or a.more or a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None \
+            or a.day_usd is not None or a.label or a.about is not None or a.generator:
+        die("wb route learn [--json]: it reads the roles' records and changes nothing", 2)
+    if a.dry_run:
+        print(json.dumps({"change": "", "gate": False}) if a.json else "")
+        return
+    try:
+        doc = routes.read()
+    except routes.RoutesError as e:
+        die(routes.unreadable(e), 3)
+    rows = store.results(generators=True)
+    props = roster.learn(doc, rows, can_run=_can_run_target)
+    now = store.now()
+    n = sum(1 for r in rows if r.get("role") and isinstance(r.get("ts"), (int, float))
+            and now - r["ts"] <= roster.LEARN_DAYS * 86400)
+    if a.json:
+        print(json.dumps({"proposals": props, "roles": len(routes.roles_of(doc)), "rows": n}))
+        return
+    for p in props:
+        print(p["line"])
+    if not props:
+        print(f"nothing to learn ({len(routes.roles_of(doc))} roles, {n} rows in {roster.LEARN_DAYS} days)")
+
+
+def _route_undo(a) -> None:
+    """`wb route undo <role> [--said "<the user's words>"]` (#1733): a learned change reverted
+    (roster.undo_change), then the user's line written so it is never learned again: `no role:
+    <name>` for an added role, else `role <name>: <its model>`. A driver's undo is on the user's
+    words (--said); the terminal's and the web's are the user's own."""
+    role = a.target
+    if not role or a.more or a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None \
+            or a.day_usd is not None or a.label or a.about is not None or a.generator:
+        die('wb route undo <role> [--said "<the user\'s words>"]', 2)
+    if store.under_model() and not (a.said or "").strip():
+        die(f'wb route undo {role} --said "<the user\'s words>": a driver undoes a learned change on the '
+            "user's words (their \"undo that\")", 2)
+    before: dict = {}
+
+    def changed(doc) -> routes.Change:
+        before["row"] = copy.deepcopy(doc["roles"].get(role))
+        try:
+            return roster.undo_change(doc, role, who=_who, free=_free, thinks=_thinks)
+        except routes.RoutesError as e:
+            die(str(e), 3)
+
+    def after(ch: routes.Change) -> None:
+        rec = (before.get("row") or {}).get("learned") or {}
+        where = _said_where("undone")
+        if role not in ch.doc["roles"] or rec.get("added"):
+            said = studio.set_role_line("no-role", role, role, a.said, where)
+        else:
+            said = studio.set_role_line("role", role, roster.side_text(ch.doc["roles"][role]), a.said, where)
+        _say(said and f"Added to How you work: {said}")
+
+    _route_apply(a, ["route", "undo", role], changed, after=after)
 
 
 class _Unchanged(Exception):
     """Nothing to write: leaves routes.editing without a write."""
 
 
-def _route_apply(a, argv: list[str], changed) -> None:
+def _route_apply(a, argv: list[str], changed, after=None) -> None:
     """A change of wb route's, ``changed`` (doc -> routes.Change) computed on routes.json as it is:
     --dry-run prints it (the mod's dialog when `gate`), else it is written under the lock. A
     model's call waits for the dialog's approval of exactly ``argv`` and its line only when Asking
     first asks about the change's topics (routes.asked, #1720: at the default level it is made on
     the driver's call and its `changed:` line is what the driver tells the user), or always from an
-    agent's shell. One role or several (#1024)."""
+    agent's shell. One role or several (#1024). ``after``: what the change does once written (or
+    found unchanged), the user's line in How you work (--said, #1733); a --learned change's argv
+    carries its evidence, and its roles their `learned` record (roster.record)."""
+    learned = " ".join(a.learned.split()) if getattr(a, "learned", None) else ""
+    if learned:
+        argv = [*argv, "--learned", learned]
+
     def noted(ch: routes.Change, broken: str) -> routes.Change:
         if broken and ch.line:  # never a silent start over: the line (the dialog) says it
             ch.line = f"routes.json couldn't be read ({broken}), so every role starts over on the GPU: {ch.line}"
@@ -5514,7 +5868,7 @@ def _route_apply(a, argv: list[str], changed) -> None:
         if a.json:
             # `gate`: whether the host's dialog asks now (Asking first, #1720), so a change it
             # doesn't ask about runs with no dialog and the host shows its line instead
-            ask, why = routes.asked(ch.topics) if ch.gated else (False, "")
+            ask, why = routes.asked(ch.topics, ch.usd, ch.usd_unknown) if ch.gated else (False, "")
             print(json.dumps({"change": ch.line, "gate": ask,
                               # what Asking first decided it by: the host's toast says the line
                               **({"topics": ch.topics, "asks": why} if ch.gated else {}),
@@ -5534,6 +5888,8 @@ def _route_apply(a, argv: list[str], changed) -> None:
             ch = noted(changed(held[0]), held[1])
             if not ch.line:
                 print(f"unchanged: {routes.summary(held[0])}")
+                if after is not None:
+                    after(ch)  # the user's words, said of what already is (#1733)
                 raise _Unchanged
             # a model's call, never the web's click, and only on a topic Asking first asks about.
             # Lowering the cap, or a first one, has no topic, but an agent's call changes no cap at
@@ -5542,7 +5898,8 @@ def _route_apply(a, argv: list[str], changed) -> None:
             capped = routes._cap_was(ch.doc) != routes._cap_was(held[0]) and (
                 store.caller_kind() == "agent" or bool(store.unattended()))
             if (ch.gated or capped) and (store.under_model() or store.unattended()) \
-                    and routes.asked(ch.topics or ["spend"])[0]:
+                    and routes.asked(ch.topics or ["spend"], ch.usd,
+                                                                             ch.usd_unknown)[0]:
                 if refused := user_decides("a role changes", "wb " + shlex.join(argv)):
                     die(refused, 3)
                 ok = routes.approved({"argv": argv, "change": ch.line})
@@ -5550,12 +5907,18 @@ def _route_apply(a, argv: list[str], changed) -> None:
                     die(gate_refusal("a role changes", "wb " + shlex.join(argv), topics=ch.topics), 3)
                 by = "pane" if ok.get("by") == "pane" else "dialog"
             # each role's `thinks` read again: what the mod says of its thinking (#1263)
+            was = copy.deepcopy(held[0]["roles"])
             new = routes.with_thinks(routes.stamp(ch, by))
+            if learned:  # the orchestrator's own change (#1733): its undo, which stamp dropped for any other
+                for r in (r for r in ch.roles if r in new["roles"]):
+                    new["roles"][r]["learned"] = roster.record(was.get(r), learned)
             held[0].clear()
             held[0].update(new)
     except _Unchanged:
         return
     print(f"changed: {ch.line}")
+    if after is not None:
+        after(ch)
 
 
 def _driver_text(d: dict) -> list[str]:
@@ -6153,6 +6516,7 @@ def cmd_accept(a):
         if pick:  # into the worktree before anything reads it (#1652)
             _place_pick(task, *pick)
         measured = results.step(task, landed=True, gaps=a.spec_gap)  # recorded below (#904)
+        keep_tree = False  # _keep_left's
         try:
             commit, reused = _landed(task), False
             if not commit:
@@ -6175,7 +6539,8 @@ def cmd_accept(a):
                         commit = gitops.git(task.worktree, "rev-parse", "--short", "HEAD").strip()
                         reused = True
                     if left:  # kept before the worktree goes (#1179's review)
-                        print(_keep_left(task, left))
+                        line, keep_tree = _keep_left(task, left)
+                        print(line)
             # the branch must hold it before the worktree goes: on a detached HEAD the commit was
             # left in no branch at all (#417, the audit of 1.8)
             gitops.put_on_branch(repo, spec["branch"], commit, task.worktree)
@@ -6194,6 +6559,8 @@ def cmd_accept(a):
             into = gitops.current_branch(repo)
         close = {"commit": commit, "step": measured, "merge": bool(a.merge), "merge_into": into,
                  "merge_as": a.merge_as or "merge", "sign": _signed(spec, a)}
+        if keep_tree:  # a left-out file it didn't copy: the worktree is its only copy (#1787)
+            close["keep_worktree"] = True
         if reused:  # no commit of accept's: its message for a squash, and said unused otherwise (#1393)
             close["message"] = msg
         task.set_status(closing=close, tip=tip,  # before anything is removed
@@ -6207,7 +6574,9 @@ def cmd_accept(a):
         task.set_status(accepted_ref_gone=True)
     else:
         gitops.keep_accepted(repo, a.name, tip)
-    if warn := gitops.remove_worktree(repo, task.worktree):  # committed: the rest is cleanup
+    if close.get("keep_worktree"):  # said in the left-out line, a retry's too (#1787)
+        pass
+    elif warn := gitops.remove_worktree(repo, task.worktree):  # committed: the rest is cleanup
         print(f"wb: {warn}", file=sys.stderr)
     context.drop_runtime_dir(task)
     context.drop_opencode_scratch(task)  # its OpenCode's snapshots; the sessions stay (#1010)
@@ -6275,7 +6644,8 @@ def cmd_accept(a):
         extra["merge_refused"] = refused[:300]
     task.set_status(phase="accepted", last=f"accepted as {commit}" +
                     (f", merged {merged}" if merged else ", not merged" if refused else ""),
-                    unrecorded={"outcome": "accepted", "step": measured, "extra": extra}, closing=None)
+                    unrecorded={"outcome": "accepted", "step": measured, "extra": extra}, closing=None,
+                    **({"kept_worktree": True} if close.get("keep_worktree") else {}))  # gc's archive leaves it (#1787)
     row = results.record(task, "accepted", measured, **extra)
     task.set_status(unrecorded=None)
     # a best-of attempt's siblings discarded before this pick: their rows lost (#1568, 2026-11-26)
@@ -6308,8 +6678,21 @@ def cmd_accept(a):
         print(offer)
     _say(checked)
     _say(lessons.nudge(task, "accepted"))
+    _say(_learn_note(row))
     if refused:  # accepted, not merged: a script or Claude reading 0 went on as if main had it
         sys.exit(NOT_MERGED)  # (#247, the audit of 1.2)
+
+
+def _learn_note(row: dict) -> str:
+    """After an accept or a discard (#1733): a note when the row just written tipped its role's record
+    to a model `wb route learn` now proposes (or recommends), "" otherwise and on any failure: a
+    close never fails on its note."""
+    if not isinstance(row, dict) or not row.get("role") or row.get("trial"):
+        return ""
+    try:
+        return roster.tipped(row, routes.read(), store.results(generators=True), can_run=_can_run_target)
+    except (routes.RoutesError, OSError, ValueError):
+        return ""
 
 
 def _picked(task: store.Task, a) -> tuple[Path, str]:
@@ -6485,7 +6868,7 @@ def _finish_record(task: store.Task) -> bool:
     todo = task.status.get("unrecorded")
     if not todo:
         return False
-    if not any(r.get("task") == task.name for r in store.results(trials=True)):  # once
+    if not any(r.get("task") == task.name for r in store.results(trials=True, generators=True)):  # once
         results.record(task, todo["outcome"], todo.get("step"), **(todo.get("extra") or {}))
     task.set_status(unrecorded=None)
     _ack_all(task)
@@ -7003,6 +7386,7 @@ def cmd_discard(a):
     _closed(task)
     print(f"discarded {a.name}{said}" + (f" · {p}" if (p := savings.paid(row)) else ""))
     _say(lessons.nudge(task, "discarded"))
+    _say(_learn_note(row))
 
 
 def cmd_models(a):
@@ -7611,12 +7995,27 @@ def cmd_scout(a):
     print(f"  OpenCode's default: {cfg.get('model') or '(none)'}")
     for line in scout_api_lines():  # the roles and API models, when any (#1024)
         print(line)
+    for line in scout_learn_lines():  # each role's model from its own record (#1733)
+        print(line)
     for line in studio.scout_lines():  # pictures, sound and video tools, when a look or the page is there
         print(line)
     print("\nreal results (wb stats)")
     print(results.table())
     print("\nnext: compare with what is newest and best for this hardware, recommend to the user, "
           "and when done: wb scout --done --notes \"…\"")
+
+
+def scout_learn_lines() -> list[str]:
+    """wb scout's `Roles learned` (#1733): roster.learn's lines, so the weekly check runs each learned
+    change it prints with a command (and recommends the rest); none when there is nothing to learn."""
+    try:
+        props = roster.learn(routes.read(), store.results(generators=True), can_run=_can_run_target)
+    except routes.RoutesError:
+        return []
+    if not props:
+        return []
+    return ["", "Roles learned (wb route learn): run each command, say each in one line with its undo; "
+                "recommend the rest"] + [f"  {p['line']}" for p in props]
 
 
 SCOUT_API_DAYS = 30    # wb scout: an API model's record, over this many days (#1024)
@@ -8051,6 +8450,8 @@ def cmd_skill_import(a):
 
 
 NOTES_MAX, NOTE_CHARS = 20, 300  # the mod puts them in every workbench-mode prompt: keep them few
+DECLINED_MAX = 30  # `declined:` lines, apart from NOTES_MAX: the 31st drops the oldest one, as the studio's
+#                  notes held them before #1751 (its second review, 2026-12-04)
 
 
 def _notes() -> list[str]:
@@ -8067,37 +8468,105 @@ def _notes() -> list[str]:
     return [n for n in notes if n]
 
 
+def note_id(text: str) -> str:
+    """A wb note's id (#1751): its text's sha256, 6 hex, so Studio's Drop names the line it showed,
+    never a number that a note added or dropped meanwhile moves; a line edited by hand gets a new
+    one, and a Drop of the old one is refused, never another line dropped."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:6]
+
+
+def user_notes() -> list[dict]:
+    """The notes as Studio's notes card lists them (#1751): [{id, text}], in wb notes' order."""
+    return [{"id": note_id(n), "text": n} for n in _notes()]
+
+
+def _write_notes(notes: list[str]) -> None:
+    store.replace_bytes(store.home() / "notes.md", "".join(f"- {n}\n" for n in notes).encode("utf-8"))  # #734
+
+
+def _notes_lock():
+    return store.locked(store.home() / "notes.lock")
+
+
+def add_note(text: str) -> tuple[str, bool]:
+    """`wb notes add`'s note, under the lock: (the note, whether it is new; one already there word
+    for word is kept as it was). ValueError for an empty one, one past NOTE_CHARS, or a 21st
+    preference. A declined offer (`declined: …`) counts apart, against DECLINED_MAX, and is never
+    refused: the newest DECLINED_MAX are kept, the oldest dropped. #1751's second review
+    (2026-12-04): counted with the preferences, a declined offer was refused at 20 (`wb studio
+    learn "declined: …"` had always succeeded), so the driver had to drop one of the user's own
+    notes or lose the no and make the offer again, and declined lines used up the user's 20."""
+    text = " ".join(text.split())
+    if not text:
+        raise ValueError('wb notes add "<what the user wants, in any project>"')
+    if len(text) > NOTE_CHARS:
+        raise ValueError(f"{len(text)} chars (max {NOTE_CHARS}): one preference, in a sentence")
+    with _notes_lock():
+        notes = _notes()
+        if text in notes:
+            return text, False
+        if studio.is_declined(text):
+            old = [i for i, n in enumerate(notes) if studio.is_declined(n)]
+            gone = set(old[:max(0, len(old) - (DECLINED_MAX - 1))])
+            notes = [n for i, n in enumerate(notes) if i not in gone]
+        elif sum(not studio.is_declined(n) for n in notes) >= NOTES_MAX:
+            raise ValueError(f"{NOTES_MAX} notes already (declined offers not counted): drop or merge one "
+                             "first (wb notes drop N)")
+        _write_notes(notes + [text])
+    return text, True
+
+
+def keep_notes(texts: list[str]) -> list[str]:
+    """``texts`` appended to notes.md under its lock, each one not already there word for word,
+    past NOTES_MAX and DECLINED_MAX too: a move into wb notes (studio.move_declined, #1751) loses no line. The ones
+    appended."""
+    with _notes_lock():
+        notes = _notes()
+        new = [t for t in dict.fromkeys(" ".join(t.split()) for t in texts) if t and t not in notes]
+        if new:
+            _write_notes(notes + new)
+    return new
+
+
 def cmd_notes(a):
     """What Claude has learned about how the user wants delegation run, in any project: the mod
-    hands them to every workbench-mode session, so they follow the user from repo to repo."""
-    path = store.home() / "notes.md"
-    with store.locked(store.home() / "notes.lock"):
+    hands them to every workbench-mode session, so they follow the user from repo to repo. Answers
+    to offers, `declined:` ones too, are kept here alone (#1751): any studio/notes.json still holds
+    is moved here first."""
+    try:
+        studio.move_declined()
+    except OSError:
+        pass  # notes.md as it is: the move waits for the next call
+    if a.action == "add":
+        try:
+            add_note(" ".join(a.args))
+        except ValueError as e:
+            die(str(e))
+    with _notes_lock():
         notes = _notes()
-        if a.action == "add":
-            text = " ".join(" ".join(a.args).split())
-            if not text:
-                die('wb notes add "<what the user wants, in any project>"')
-            if len(text) > NOTE_CHARS:
-                die(f"{len(text)} chars (max {NOTE_CHARS}): one preference, in a sentence")
-            if len(notes) >= NOTES_MAX:
-                die(f"{NOTES_MAX} notes already: drop or merge one first (wb notes drop N)")
-            notes.append(text)
-        elif a.action == "drop":
-            try:
-                gone = sorted({int(n) for n in a.args}, reverse=True)
-                for n in gone:
-                    if not 1 <= n <= len(notes):
-                        raise ValueError
-            except ValueError:
-                die(f"wb notes drop N: a number from 1 to {len(notes)}" if notes else "no notes yet")
-            for n in gone:
-                del notes[n - 1]
-        if a.action:
-            store.replace_bytes(path, "".join(f"- {n}\n" for n in notes).encode("utf-8"))  # #734
+        if a.action == "drop":
+            ids = {}
+            for i, n in enumerate(notes, 1):
+                ids.setdefault(note_id(n), i)
+            gone = set()
+            for x in a.args:
+                if x.lower() in ids:  # Studio's Drop names the note by its id (#1751)
+                    gone.add(ids[x.lower()])
+                elif x.isdigit() and 1 <= int(x) <= len(notes):
+                    gone.add(int(x))
+                elif NOTE_ID.fullmatch(x.lower()):
+                    die(f"no note {x}: it was dropped or changed since it was listed (wb notes lists them)")
+                else:
+                    die(f"wb notes drop N: a number from 1 to {len(notes)}" if notes else "no notes yet")
+            notes = [n for i, n in enumerate(notes, 1) if i not in gone]
+            _write_notes(notes)
     if not notes:
         print("no notes yet: wb notes add \"<what the user wants, in any project>\"")
     for i, n in enumerate(notes, 1):
         print(f"{i}. {n}")
+
+
+NOTE_ID = re.compile(r"[0-9a-f]{6}")
 
 
 def cmd_lessons(a):
@@ -9438,10 +9907,11 @@ def chat_ask(a) -> None:
     asking conversation's session posts a card and prints its id (`off` while the web's answers are
     off: nothing written); the mod's, a permission, names its Claude Code (`--pid`) and session
     (`--session`); `--wait=<id>` waits up to chat.ASK_WAIT_S for the web's answer (the mod's hook:
-    once, reject, settled, off or waiting, chat.ask_wait); `--answer-of=<id>` looks once (the
+    once, reject, answer (a headless question's, #1806), settled, off or waiting, chat.ask_wait); `--answer-of=<id>` looks once (the
     OpenCode plugin's, #1776: the signed answer as JSON, `none` or `settled`, chat.ask_answered);
     `--done <id> --ended web|terminal|cancelled|refused [--reply once|reject|answer]` settles one. `wb chat ask list`:
-    the cards not settled, one JSON line each. Never an agent's."""
+    the cards not settled, one JSON line each. Never an agent's. `--headless`: the mod's hook in a
+    Claude Code live in tmux (WB_HEADLESS, #1710; chat_ask_headless)."""
     if a.id == "list":
         for c in chat.asks_open():
             print(json.dumps(c))
@@ -9450,6 +9920,8 @@ def chat_ask(a) -> None:
         die("wb chat ask: list, or flags only")
     if store.caller_kind() == "agent":
         die("wb chat ask: a driver's, never an agent's")
+    if a.headless:
+        return chat_ask_headless(a)
     oc = store.opencode_session()
     driver = "opencode" if oc and not a.session else "claude"  # the mod names its session (#1712)
     if a.wait:
@@ -9487,6 +9959,31 @@ def chat_ask(a) -> None:
     print(row["id"] if row else "off")
 
 
+def chat_ask_headless(a) -> None:
+    """`wb chat ask --headless`, the mod's PermissionRequest hook in a headless conversation's
+    Claude Code live in tmux (#1710; WB_HEADLESS, headless.caller_thread): `--tool <t> --text <what>
+    [--questions <json>] --pid <Claude Code> --session <id>` posts the ask's card and its thread's
+    row (permit.hook_open) and prints its id, or with the web's answers off the deny, JSON;
+    `--wait=<id>` waits a step (chat.ASK_WAIT_S, never past its permit.ASK_WAIT deadline) and prints
+    `waiting` or the decision, JSON (permit.hook_step: unanswered at the deadline, a deny)."""
+    from . import permit
+    t = _headless_caller()
+    if not t or not t.get("thread"):
+        die("wb chat ask --headless: a headless conversation's own (WB_HEADLESS)")
+    if a.wait:
+        try:
+            got = permit.hook_step(a.wait, t)
+        except KeyError:
+            die(f"wb chat ask --headless --wait: no ask {a.wait[:64]} of {t['thread']}")
+        print("waiting" if got is None else json.dumps(got))
+        return
+    if not a.tool:
+        die("wb chat ask --headless needs --tool")
+    if not a.pid or a.pid not in store._lineage():
+        die(f"wb chat ask: --pid {a.pid or '?'} isn't a process this wb runs under")
+    print(permit.hook_open(t, a.tool, a.text or "", a.questions, a.pid, a.session or ""))
+
+
 # The web app's New chat (#1713): a conversation started from the page runs headless at the
 # user's cost, so only the user turns it on, as only the user lets a token dispatch (#1710)
 NEWCHAT_REFUSED = ("wb chat newchat on: only the user turns New chat on, in the web app's Settings "
@@ -9508,10 +10005,37 @@ def chat_newchat(value: str | None) -> None:
     print("web app New chat: " + ("on" if chat.new_chat_on() else "off (default)"))
 
 
+def chat_lang(code: str | None) -> None:
+    """`wb chat lang [auto|<code>]`: say the web app's language, or set it for every device
+    (chat.json `lang`): `auto` (the default) is each browser's own, else English; a code needs a
+    catalog (docs/translations.md). An open page loads again in it. With none installed (none
+    ships: the owner, 2026-12-04) there is nothing to choose, and it says how to add one."""
+    if chat.langs() == ["en"]:
+        say = f"no translations installed: {chat.LANG_HOWTO}"
+        if code not in (None, chat.LANG_DEFAULT):
+            die(f"wb chat lang {code}: {say}")
+        print(say)
+        return
+    if code is not None:
+        try:
+            chat.set_lang(code)
+        except ValueError as e:
+            die(f"wb chat lang {e}")
+        except chat.ConfigError as e:
+            die(str(e))
+    now = chat.lang()
+    print("web app language: " + ("auto, the browser's own (default)" if now == chat.LANG_DEFAULT
+                                  else f"{chat.LANGS[now]} ({now})"))
+
+
 def cmd_chat(a):
     """The web chat: the user's side door to Claude while away from the terminal."""
     if a.more and a.action not in ("listen", "ended"):
         die(f"wb chat {a.action}: too many arguments")
+    if a.action == "lang":  # the web app's language: Settings' Language row runs this
+        if a.verdict is not None:
+            die("wb chat lang: one language at most")
+        return chat_lang(a.id)
     if a.action == "theme":  # the web app's theme (#1719): Settings' Theme row runs this
         if a.verdict is not None:
             die("wb chat theme: one theme at most")
@@ -9620,7 +10144,7 @@ def cmd_chat(a):
         print("sent to the web chat" + (f": {' '.join(to)}" if a.if_owed else ""))
     elif a.action == "token":  # other agents' tokens (#1042)
         chat_token(a.id, a.verdict, a.as_user, a.repo, a.thread, a.dispatch, a.driver, a.new_under,
-                   a.no_new_under, a.no_boot)
+                   a.no_new_under, a.no_boot, a.unattended)
     elif a.action == "boot":  # always on (#1748): Settings' Start at boot runs it too
         if a.verdict is not None or a.id not in (None, "on", "off"):
             die("wb chat boot [on|off]")
@@ -10121,8 +10645,11 @@ AS_USER_SAID = ("its holder's words count as yours, a model's included; give it 
 LEND_REFUSED = ("wb chat token lend: a conversation is lent to another agent only by the user, in "
                 "their own terminal")
 TOKEN_USAGE = ("wb chat token add <name> [--as-user] [--repo <path>]... [--dispatch [--driver claude|opencode] "
-               "[--new-under <dir>]... [--no-boot]] | set <name> --new-under <dir>... | --no-new-under | "
-               "list | revoke <name> | lend|unlend <name> --thread <id>")
+               "[--new-under <dir>]... [--unattended refuse|fail] [--no-boot]] | set <name> --new-under <dir>... | "
+               "--no-new-under | --unattended refuse|fail | list | revoke <name> | lend|unlend <name> --thread <id>")
+# what an ask nobody answers does in an agent's conversations (#1710): only the user sets it
+UNATTENDED_REFUSED = ("wb chat token --unattended: only the user says what an unanswered ask does, "
+                      "in their own terminal")
 # A token whose sends may open a headless conversation (#1710): each turn is a driver run at the
 # user's cost, so only the user lets one, as only the user makes a delegate's token.
 DISPATCH_REFUSED = ("wb chat token add --dispatch: only the user lets an agent open headless conversations, "
@@ -10134,14 +10661,17 @@ NEW_UNDER_REFUSED = ("wb chat token --new-under: only the user lets an agent's c
 
 def chat_token(what: str | None, name: str | None, as_user: bool = False, repos: list | None = None,
                thread: str | None = None, dispatch: bool = False, driver: str | None = None,
-               new_under: list | None = None, no_new_under: bool = False, no_boot: bool = False) -> None:
+               new_under: list | None = None, no_new_under: bool = False, no_boot: bool = False,
+               unattended: str | None = None) -> None:
     """`wb chat token add|list|revoke <name>`: another agent's token for the web chat's API
     (#1042), or with --as-user a delegate's, which speaks as the user (#1724); printed once by
     add, only its sha256 kept. ``repos`` (add's --repo): the projects its sends reach (#1709).
     ``dispatch`` (add's --dispatch, ``driver`` its --driver): its sends may open a headless
     conversation where none can take them (#1710); with it ``new_under`` (--new-under), where its
     sends may have wb make a new project, and the web app made to start at boot unless ``no_boot``
-    (#1748). `set <name> --new-under DIR... | --no-new-under` changes where.
+    (#1748), and ``unattended`` (--unattended), what an ask nobody answers on the page does in its
+    conversations (#1710). `set <name> --new-under DIR... | --no-new-under | --unattended MODE`
+    changes them.
     `lend|unlend <name> --thread <id>`: a conversation its sends may name (#1709)."""
     if as_user and what != "add":
         die("--as-user goes with wb chat token add <name>")
@@ -10153,16 +10683,28 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
         die(NEW_UNDER_REFUSED)
     if (new_under and what not in ("add", "set")) or (no_new_under and what != "set") or (new_under and no_new_under):
         die("--new-under <dir> goes with wb chat token add|set <name>, --no-new-under with set")
+    if unattended and (what not in ("add", "set") or (what == "add" and not dispatch)):
+        die("--unattended refuse|fail goes with wb chat token add <name> --dispatch, or token set <name>")
+    if unattended and store.under_model():
+        die(UNATTENDED_REFUSED)
     if what == "set":
-        if not name or not (new_under or no_new_under):
-            die("wb chat token set <name> --new-under <dir>... | --no-new-under")
-        try:
-            if not chat.token_new_under(name, None if no_new_under else new_under):
+        if not name or not (new_under or no_new_under or unattended):
+            die("wb chat token set <name> --new-under <dir>... | --no-new-under | --unattended refuse|fail")
+        said = []
+        try:  # both when both are given (#1710's review: --unattended beside --new-under was dropped)
+            if (new_under or no_new_under) and not chat.token_new_under(name, None if no_new_under else new_under):
+                die(f"no token named {name}")
+            if unattended and not chat.token_unattended(name, unattended):
                 die(f"no token named {name}")
         except ValueError as e:
             die(f"wb chat token set: {e}")
-        roots = chat.token_roots(chat.agent_tokens()[name])
-        print(f"{name} may make new projects under {', '.join(roots)}" if roots else f"{name} makes no new projects")
+        if new_under or no_new_under:
+            roots = chat.token_roots(chat.agent_tokens()[name])
+            said.append(f"{name} may make new projects under {', '.join(roots)}" if roots else f"{name} makes no new projects")
+        if unattended:
+            said.append(f"{name}: an ask nobody answers on the web app is "
+                        + ("refused and its turn ends" if unattended == "fail" else "refused, and its conversation carries on"))
+        print("\n".join(said))
         return
     if what in ("lend", "unlend"):
         if not (name and thread):
@@ -10184,7 +10726,8 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
         from . import headless
         try:
             secret = chat.agent_add(name, as_user=as_user, repos=repos,
-                                    dispatch=headless.pick_driver(driver) if dispatch else None, new_under=new_under)
+                                    dispatch=headless.pick_driver(driver) if dispatch else None, new_under=new_under,
+                                    unattended=unattended)
         except ValueError as e:
             die(f"wb chat token add: {e}")
         print(secret)
@@ -10207,6 +10750,7 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
                   + (f"last used {day(rec['used'])}" if rec.get("used") else "never used")
                   + (f"  repos {' '.join(chat.token_scopes(rec))}" if chat.token_scopes(rec) else "")
                   + (f"  dispatch {rec.get('driver') or 'claude'}" if rec.get("dispatch") is True else "")
+                  + (f"  unattended {rec['unattended']}" if rec.get("unattended") in chat.UNATTENDED else "")
                   + (f"  lent {' '.join(rec['threads'])}" if rec.get("threads") else ""))
         if not agents:
             print("no tokens (wb chat token add <name>)")
@@ -11267,6 +11811,10 @@ def cmd_update(a):
         try:
             _fetch_origin()
             behind = int(gitops.git(PKG_ROOT, "rev-list", "--count", "HEAD..@{u}"))
+            # the commit checked is the one merged: `git pull` fetched again after the files in
+            # its way were saved and the tasks stopped, so a push meanwhile went in unchecked (the
+            # #1789 fix's review, 2026-12-04)
+            tip = gitops.git(PKG_ROOT, "rev-parse", "--verify", "@{u}^{commit}").strip()
         except (gitops.GitError, ValueError) as e:
             die(f"couldn't check for an update: {e}")
         # only a clone behind and diverged: one only ahead (a local patch) has nothing to pull,
@@ -11302,7 +11850,14 @@ def cmd_update(a):
             die(f"{PKG_ROOT} has commits its upstream hasn't: a fast-forward pull can't update it "
                 "(push or rebase them, then wb update)")
         elif behind:  # nothing to pull: no task needs stopping, the plugin steps still run
-            steps.insert(0, ["git", "-C", str(PKG_ROOT), "pull", "-q", "--ff-only"])
+            try:  # an untracked file in the way: refused now, as the rebased patches' is. The
+                # merge refused it only after --stop, and "writes over files of yours" was said
+                # of a pull that wrote nothing (the #1789 fix's review, 2026-12-04)
+                patches.check_move(PKG_ROOT, tip, "upstream's news")
+            except patches.PatchError:
+                say_later()
+                raise
+            steps.insert(0, ["git", "-C", str(PKG_ROOT), "merge", "-q", "--ff-only", tip])
     live = [t for t in store.all_tasks() if runner_alive(t)] if behind != 0 or rebased else []
     if live and not a.stop and getattr(a, "when_idle", False):  # #1720: queued, said in one line
         say_later()
@@ -11316,6 +11871,19 @@ def cmd_update(a):
         die(f"tasks are running ({_running(live, a)}): wb update --when-idle runs it once they finish "
             "(say so in one line), or wb update --stop stops them now (each one's session is told to wb "
             "resume it)")
+    wrote_over = None  # said once HEAD has moved: a refused merge wrote over nothing (the fix's review)
+    if kind == "clone" and (rebased or behind):
+        # git writes upstream's new file over one it ignores here, the pull and the patches' move
+        # alike: a user's data became the template, said "updated" (#1789, 2026-12-04). Copied
+        # first, before any task stops: a copy that fails (a full disk) refuses with nothing moved
+        try:
+            kept, saved = patches.save_in_the_way(PKG_ROOT, rebased.tip if rebased else tip)
+        except (gitops.GitError, OSError) as e:
+            say_later()
+            die(f"couldn't save the files the update would write over, so nothing changed: {e}")
+        if saved:
+            wrote_over = (f"upstream's update wrote over files of yours git doesn't track "
+                          f"({', '.join(gitops.brief(saved))}): a copy of each is in {kept}")
     stopped = ""
     if live:
         print(_stop_for_update(live))
@@ -11335,6 +11903,8 @@ def cmd_update(a):
             die(f"{e}{stopped}")
         store.write_json(path, {"checked_at": time.time(), "behind": 0, "kind": kind})
         pulled = done
+        if wrote_over:
+            later.insert(0, wrote_over)
     for step in steps:
         try:
             r = subprocess.run(step, capture_output=True, text=True, timeout=300)
@@ -11349,6 +11919,8 @@ def cmd_update(a):
         if step[0] == "git":  # landed: the count is 0 whatever the claude steps do next
             store.write_json(path, {"checked_at": time.time(), "behind": 0, "kind": kind})
             pulled = done
+            if wrote_over:
+                later.insert(0, wrote_over)
     after = gitops.git(PKG_ROOT, "rev-parse", "HEAD").strip()
     store.write_json(path, {"checked_at": time.time(), "behind": 0, "kind": kind})
     if before == after:
@@ -12412,7 +12984,7 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("notes", help="what the driver learned about how the user wants delegation "
                        "run, carried into every project")
     s.add_argument("action", nargs="?", choices=["add", "drop"])
-    s.add_argument("args", nargs="*", help="the note (add), or its numbers (drop)")
+    s.add_argument("args", nargs="*", help="the note (add), or its numbers or ids (drop)")
     s.set_defaults(f=cmd_notes)
     s = sub.add_parser("studio", help="what the driver makes pictures, sound, video and 3D with: look and "
                        "report (found.json), How you work, the paid limit, tool updates, Asking first, its notes, How it will "
@@ -12693,6 +13265,9 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--context-file", metavar="FILE", help="the same, from a file")
     x.add_argument("--trial", action="store_true", help="its items are trials: kept from the learners")
     x.add_argument("--no-claude-md", action="store_true", help="for a repo without a committed CLAUDE.md")
+    x.add_argument("--unattended", choices=["refuse", "fail"], help="what an ask nobody answers on the web app "
+                   "does in the conversation that started it (default: the flow's, else refuse; a repo's flow "
+                   "only tightens it)")
     x = rs.add_parser("status", help="each open run, or one: its phase, stages and spend")
     x.add_argument("name", nargs="?"); x.add_argument("--all", action="store_true", help="closed runs too")
     x.add_argument("--json", action="store_true")
@@ -12765,11 +13340,13 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(f=cards.cmd_card)
     s = sub.add_parser("route", help="the roles: which model each kind of work goes to (show, or "
                        "change one on the user's yes)")
-    s.add_argument("what", nargs="?", metavar="role|all|cap|busy|driver|add|remove",
+    s.add_argument("what", nargs="?", metavar="role|all|cap|busy|driver|add|remove|seen|learn|undo",
                    help="significant, trivial, writing, a deep workflow's (find, verify, judge, fix, review, "
                    "build, choose, critic: #1652) or a role of the user's own; all (the Agents switch); "
                    "cap (the day cap); busy (when the GPU is busy); driver (the OpenCode path's standing "
-                   "driver, #1316); add <name> or remove <name>: a role of the user's own (#1625)")
+                   "driver, #1316); add <name> or remove <name>: a role of the user's own (#1625); seen "
+                   "<kind>: a job no role fitted, tallied (a role proposed at the third in a week); learn: "
+                   "each role's model from its own record; undo <role>: a learned change reverted (#1733)")
     s.add_argument("target", nargs="?", metavar="gpu|api|both|wait|fallback|own|follow|<provider/model>|<usd>",
                    help="a role: gpu or api flips its selector, an API model's exact id sets it and goes to "
                    "API, own|follow (a deep workflow's role: a model of its own, or the role it follows, #1652), "
@@ -12805,6 +13382,14 @@ def parser() -> argparse.ArgumentParser:
                    "(none: its chat model again, #1652)")
     s.add_argument("--day-usd", type=float, metavar="N", help="the day cap in dollars ($"
                    f"{routes.DAY_USD_SUGGEST:g} when the first role goes to API, unless set)")
+    s.add_argument("--learned", metavar="EVIDENCE", help="the orchestrator's own change, on this evidence "
+                   "(#1733): a role added or a role's model, never one the user set, the cap, the busy GPU, "
+                   "Agents, a fallback or thinking; said with its undo (wb route undo <role>)")
+    s.add_argument("--said", metavar="WORDS", help="the user's words this change is made on (#1733): written "
+                   "as their line in How you work's Roles section, which nothing learned reverses")
+    s.add_argument("--what", dest="what_line", metavar="TEXT", help="seen: the job, in one line")
+    s.add_argument("--makes", choices=roster.MAKES, help="seen: the job makes images, audio or video "
+                   "(a role proposed for it runs an engine)")
     s.add_argument("--json", action="store_true", help="show: the roles as JSON, each API model's "
                    "status; --dry-run: the change, whether it needs the dialog, and its approval")
     s.add_argument("--dry-run", action="store_true", help="print the change line and write nothing "
@@ -12852,6 +13437,8 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--dry-run", action="store_true", help="the change as JSON, whether it needs the "
                    "mod's dialog, and its approval; nothing written (the mod's dialog reads it)")
     x.add_argument("--json", action="store_true", help="with --dry-run: JSON (it always is)")
+    x.add_argument("--said", metavar="WORDS", help="the user's words, passed to the row's wb route as its "
+                   "--said: busy and undo-<role> need them from a model's call (#1733), a role's rows take them")
     s = sub.add_parser("stop",help="stop a running task (wb resume or wb feedback continues it)")
     s.add_argument("name", nargs="?")
     s.add_argument("--all", action="store_true", help="every running agent")
@@ -12986,7 +13573,7 @@ def parser() -> argparse.ArgumentParser:
                        "an answer (owed), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|set|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
-                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the web app's New chat "
+                       "OpenCode plugin's claim on it (listener), away and back, its theme (theme) and language (lang), the web app's New chat "
                        "(newchat on|off), the hosts' conversations (thread; thread list; thread attach <id>: continue one in a terminal), whether it answers "
                        "prompts (answers on|off) and the plugin's cards for them (ask; ask list), whether each turn's answer shows "
                        "there too (mirror on|off), whether it starts with the machine (boot on|off) and carries on a conversation a "
@@ -12994,12 +13581,12 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
                                       "away", "back", "theme", "newchat", "thread", "answers", "ask", "owed", "mirror", "boot", "carry-on",
-                                      "live"], nargs="?",
+                                      "live", "lang"], nargs="?",
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
                    "list, revoke, lend or unlend; theme: opencode-dark (default), claude-light or claude-dark; newchat: on or off "
-                   "(default); ended: the messages the "
+                   "(default); lang: auto (default) or a language code with a catalog (en, de, ar, zh-CN, …); ended: the messages the "
                    f"turn took; on: the port to keep (default {chat.PORT})")
     s.add_argument("verdict", nargs="?", help="token: the agent's name")
     s.add_argument("--as-user", action="store_true", help="token add: a token that speaks as you (wbu-), "
@@ -13013,6 +13600,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--new-under", action="append", metavar="DIR", help="token add --dispatch, token set: a "
                    "directory its sends may have wb make a new project directly under (again for more)")
     s.add_argument("--no-new-under", action="store_true", help="token set: it makes no new projects")
+    s.add_argument("--unattended", choices=["refuse", "fail"], help="token add --dispatch, token set: what an ask "
+                   "nobody answers on the web app does in its conversations (refuse, the default: the driver "
+                   "carries on without it; fail: the turn ends)")
     s.add_argument("--no-boot", action="store_true", help="token add --dispatch: leave the web app's start "
                    "at boot as it is (by default it is turned on: wb chat boot on)")
     s.add_argument("--boot", action="store_true", help="on: and start it with the machine (its service enabled; "
@@ -13053,7 +13643,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory
     s.add_argument("--follows", help=argparse.SUPPRESS)  # thread: the session an OpenCode /new left
     s.add_argument("--title", help=argparse.SUPPRESS)  # thread: its title
-    s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)  # thread: no person at it
+    # thread: no person at it; ask: the mod's hook in a Claude Code live in tmux (#1710)
+    s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--standby", action="store_true", help=argparse.SUPPRESS)  # thread: workbench mode off
     s.add_argument("--close", action="store_true", help=argparse.SUPPRESS)  # thread: the conversation ended
     # the OpenCode plugin's cards (#1708): a prompt the web may answer, and how it ended
@@ -13181,6 +13772,8 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--driver", choices=schedule.DRIVERS, help="--file: who runs the backlog headless, claude "
                    "(claude -p) or opencode (opencode run); default: the driver you run this from, else the "
                    "one on PATH (claude when both)")
+    x.add_argument("--unattended", choices=["refuse", "fail"], help="what an ask nobody answers on the web app "
+                   "does (refuse, the default: the driver carries on without it; fail: the fire ends)")
     ss.add_parser("list", help="each schedule and its last run (tasks, API dollars, the driver's tokens)")
     x = ss.add_parser("rm", help="remove a schedule and its timer"); x.add_argument("name")
     x = ss.add_parser("run", help="fire a schedule now, in the background"); x.add_argument("name")

@@ -48,7 +48,7 @@ from datetime import date
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, media, patches, progress, routes, store, transcript, videos  # noqa: E402
+from workbench import runner, ask_mcp, audio, cli, context, events, gitops, hardware, lane, media, patches, progress, results, roster, routes, store, transcript, videos  # noqa: E402
 
 class _Listens:
     """A test server that listens as soon as it is made. HTTPServer's own server_bind looks the
@@ -3786,6 +3786,58 @@ class Lifecycle(Base):
         self.assertIn(f"(lib/answers.csv): a copy is in {t.dir / 'left-out'}", out)
         self.assertFalse(t.worktree.exists())
         self.assertEqual((t.dir / "left-out" / "lib" / "answers.csv").read_text(), "42\n")
+
+    def test_a_left_out_file_accept_couldnt_copy_keeps_the_worktree_and_is_named(self):
+        # #1787 (Astra's review, 2026-12-04): with left-out/ read-only, the copy's OSError was
+        # passed over, accept said "a copy is in", and removed the worktree with the only copy
+        self.ignore_lib()
+        self.start("t-ro", "ok", "--test", TEST_CMD)
+        wait_phase("t-ro", {"review"})
+        t = store.Task("t-ro")
+        run_wb("takeover", "t-ro")
+        (t.worktree / "lib").mkdir()
+        (t.worktree / "lib" / "measurements.csv").write_text("42\n")
+        (t.worktree / "main.py").write_text("print(42)\n")
+        kept = t.dir / "left-out"
+        kept.mkdir()
+        kept.chmod(0o555)
+        self.addCleanup(kept.chmod, 0o755)
+        out = run_wb("accept", "t-ro", "-m", "feat: one", "--merge")
+        self.assertIn("accepted t-ro", out)
+        self.assertIn(f"(lib/measurements.csv): couldn't copy lib/measurements.csv to {kept} (Permission "
+                      f"denied), so the worktree stays, with them in it: {t.worktree}", out)
+        self.assertNotIn("a copy is in", out)
+        self.assertEqual((t.worktree / "lib" / "measurements.csv").read_text(), "42\n")
+        self.assertEqual(t.status["phase"], "accepted")
+        self.assertFalse((kept / "lib").exists())
+
+    def test_left_out_files_too_large_to_copy_keep_the_worktree_and_are_named(self):
+        # #1787's review (2026-12-04): past LEFT_KEPT_MAX (or NEW_FILES_MAX files) nothing was
+        # copied, the line said "they go with the worktree", and accept removed it in the same
+        # command: a 70 MB measurements file Claude wrote was the only copy
+        self.ignore_lib()
+        self.start("t-big", "ok", "--test", TEST_CMD)
+        wait_phase("t-big", {"review"})
+        t = store.Task("t-big")
+        run_wb("takeover", "t-big")
+        (t.worktree / "lib").mkdir()
+        (t.worktree / "lib" / "measurements.csv").write_text("42,43,44\n")
+        (t.worktree / "main.py").write_text("print(42)\n")
+        with mock.patch.object(cli, "LEFT_KEPT_MAX", 4):
+            out = run_wb("accept", "t-big", "-m", "feat: one", "--merge")
+        self.assertIn("accepted t-big", out)
+        self.assertIn(f"(lib/measurements.csv): too many or too large to copy, so the worktree stays, with "
+                      f"them in it: {t.worktree}", out)
+        self.assertEqual((t.worktree / "lib" / "measurements.csv").read_text(), "42,43,44\n")
+        self.assertEqual(t.status["phase"], "accepted")
+        self.assertFalse((t.dir / "left-out").exists())
+        # and gc's archive leaves it where the line said while the worktree stays (#1787's review:
+        # archive/<task> took it, the printed path led nowhere and git's registration dangled)
+        self.assertTrue(t.status["kept_worktree"])
+        self.assertNotIn("t-big", store.archive(days=0))
+        self.assertTrue((t.worktree / "lib" / "measurements.csv").is_file())
+        shutil.rmtree(t.worktree)                                # the user is done with it
+        self.assertIn("t-big", store.archive(days=0))
 
     def test_a_test_runs_bytecode_and_an_installs_files_are_not_named_at_accept(self):
         # #1179's review (2026-11-24): hand_left had no filter: after Claude imported the repo's
@@ -23912,24 +23964,24 @@ class ScheduledRuns(Base):
         out = self.add("night", "Sun 02:00", "--max-turns", "50")
         self.assertIn("scheduled night: Sun 02:00", out)
         units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
-        timer = (units / "wb-schedule-night.timer").read_text()
+        timer = (units / f"wb-schedule-night-{schedule.profile_tag()}.timer").read_text()
         self.assertIn("OnCalendar=Sun *-*-* 02:00:00\n", timer)
         self.assertIn("Persistent=true\n", timer)
-        service = (units / "wb-schedule-night.service").read_text()
+        service = (units / f"wb-schedule-night-{schedule.profile_tag()}.service").read_text()
         self.assertIn('"schedule" "fire" "night"', service)
         self.assertIn(f'"{ROOT / "bin" / "wb"}"', service)
         self.assertIn(f'Environment="PATH={os.environ["PATH"]}"', service)  # where claude was found
         self.assertIn(f'Environment="WB_HOME={store.home()}"', service)
         self.assertIn("KillMode=process", service)
         self.assertEqual(self.calls.read_text().splitlines(),
-                         ["--user daemon-reload", "--user enable --now wb-schedule-night.timer"])
+                         ["--user daemon-reload", f"--user enable --now wb-schedule-night-{schedule.profile_tag()}.timer"])
         self.assertEqual(schedule.read("night")["max_turns"], 50)
         self.assertEqual(run_wb("schedule", "list").splitlines()[1], "  never fired yet")
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             self.add("night")  # a name is one schedule
         self.assertIn("removed schedule night", run_wb("schedule", "rm", "night"))
-        self.assertFalse((units / "wb-schedule-night.timer").exists())
-        self.assertIn("--user disable --now wb-schedule-night.timer", self.calls.read_text())
+        self.assertFalse((units / f"wb-schedule-night-{schedule.profile_tag()}.timer").exists())
+        self.assertIn(f"--user disable --now wb-schedule-night-{schedule.profile_tag()}.timer", self.calls.read_text())
         self.assertIn("no schedules", run_wb("schedule", "list"))
 
     def test_a_user_manager_that_refuses_the_timer_leaves_nothing_behind(self):
@@ -23950,13 +24002,13 @@ class ScheduledRuns(Base):
         with mock.patch.object(schedule, "_macos", return_value=True), \
                 mock.patch.object(Path, "home", return_value=home):
             self.add("night", "Sat,Sun 02:00")
-            plist = plistlib.loads((home / "Library/LaunchAgents/workbench.schedule.night.plist").read_bytes())
+            plist = plistlib.loads((home / f"Library/LaunchAgents/workbench.schedule.night-{schedule.profile_tag()}.plist").read_bytes())
             self.assertEqual(plist["StartCalendarInterval"], [{"Hour": 2, "Minute": 0, "Weekday": 6},
                                                               {"Hour": 2, "Minute": 0, "Weekday": 0}])
             self.assertEqual(plist["ProgramArguments"][-3:], ["schedule", "fire", "night"])
             self.assertIn(f"launchctl bootstrap gui/{os.getuid()} ", self.calls.read_text())
             run_wb("schedule", "rm", "night")
-            self.assertFalse((home / "Library/LaunchAgents/workbench.schedule.night.plist").exists())
+            self.assertFalse((home / f"Library/LaunchAgents/workbench.schedule.night-{schedule.profile_tag()}.plist").exists())
 
     def test_on_macos_a_repo_in_documents_is_noted_at_add_and_in_doctor_until_a_fire_runs(self):
         # #1539, 2026-11-26: macOS privacy keeps a launchd job out of ~/Documents (GitHub Desktop's
@@ -24387,10 +24439,119 @@ class ScheduledRuns(Base):
     def test_doctor_says_when_a_schedules_unit_is_gone(self):
         from workbench import schedule
         self.add()
-        (Path(os.environ["XDG_CONFIG_HOME"]) / "systemd/user/wb-schedule-night.timer").unlink()
+        (Path(os.environ["XDG_CONFIG_HOME"]) / f"systemd/user/wb-schedule-night-{schedule.profile_tag()}.timer").unlink()
         [(ok, said)] = schedule.doctor_lines()
         self.assertFalse(ok)
         self.assertIn("its unit is gone", said)
+
+    def test_two_profiles_schedules_of_one_name_get_a_timer_each_and_removing_one_leaves_the_other(self):
+        # #1797 (2026-12-04): the unit was named after the schedule alone, so a second WB_HOME's
+        # nightly overwrote the first's timer, and removing the first's deleted the one both listed
+        from workbench import schedule
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        other = Path(self.tmp.name) / "other-home"
+        self.add("nightly", "01:00")
+        mine = schedule.profile_tag()
+        with mock.patch.dict(os.environ, {"WB_HOME": str(other)}):
+            self.add("nightly", "04:00")
+            theirs = schedule.profile_tag()
+        self.assertNotEqual(mine, theirs)
+        self.assertIn("01:00:00", (units / f"wb-schedule-nightly-{mine}.timer").read_text())
+        self.assertIn("04:00:00", (units / f"wb-schedule-nightly-{theirs}.timer").read_text())
+        self.assertIn(f'Environment="WB_HOME={other}"', (units / f"wb-schedule-nightly-{theirs}.service").read_text())
+        run_wb("schedule", "rm", "nightly")
+        self.assertFalse((units / f"wb-schedule-nightly-{mine}.timer").exists())
+        self.assertTrue((units / f"wb-schedule-nightly-{theirs}.timer").exists())
+        self.assertNotIn(f"disable --now wb-schedule-nightly-{theirs}.timer", self.calls.read_text())
+        with mock.patch.dict(os.environ, {"WB_HOME": str(other)}):
+            [(ok, said)] = schedule.doctor_lines()
+        self.assertTrue(ok, said)
+
+    def test_a_schedule_from_before_1797_keeps_its_old_unit_and_rm_removes_it_only_when_this_profiles(self):
+        # #1797: a schedule.json without `unit` names its unit by the schedule alone; that unit may
+        # since have been overwritten by another profile's schedule of the same name, which rm and
+        # doctor read from the unit's WB_HOME
+        from workbench import schedule
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        other = Path(self.tmp.name) / "other-home"
+
+        def legacy(home):
+            self.add("nightly", "01:00")
+            s = schedule.read("nightly")
+            for p in schedule.unit_files(s["unit"]):
+                p.unlink()
+            del s["unit"]
+            store.write_json(schedule.sched_dir("nightly") / "schedule.json", s)
+            for file, text in schedule.systemd_units("nightly", {**s, "env": {**s["env"], "WB_HOME": str(home)}}).items():
+                (units / file).write_text(text)
+
+        legacy(store.home())
+        [(ok, said)] = schedule.doctor_lines()
+        self.assertTrue(ok, said)
+        self.assertIn("removed schedule nightly (its timer too", run_wb("schedule", "rm", "nightly"))
+        self.assertFalse((units / "wb-schedule-nightly.timer").exists())
+        self.assertIn("disable --now wb-schedule-nightly.timer", self.calls.read_text())
+        legacy(other)  # another profile's nightly took the old unit over
+        [(ok, said)] = schedule.doctor_lines()
+        self.assertFalse(ok)
+        self.assertIn("its unit fires another profile's nightly", said)
+        self.calls.write_text("")
+        self.assertIn("its timer was another profile's nightly by then, left", run_wb("schedule", "rm", "nightly"))
+        self.assertTrue((units / "wb-schedule-nightly.timer").exists())
+        self.assertEqual(self.calls.read_text(), "")
+
+    def test_a_pre_1797_unit_whose_wb_home_was_written_with_a_tilde_or_relative_is_still_this_profiles(self):
+        # #1797's review (2026-12-04): unit_env copies WB_HOME as set (`~/wbA`, or relative, which
+        # the fire resolves against the unit's WorkingDirectory), and _ours compared that raw text
+        # with the real path: rm left this profile's own timer firing a schedule gone ("another
+        # profile's nightly by then, left"), doctor said BAD, and an add never moved it
+        from workbench import schedule
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        home = store.home()
+        for written, workdir, mine in ((f"~/{home.name}", "/", True), (home.name, str(home.parent), True),
+                                       (home.name, self.tmp.name + "/elsewhere", False)):
+            self.add("nightly", "01:00")
+            s = schedule.read("nightly")
+            for p in schedule.unit_files(s["unit"]):
+                p.unlink()
+            del s["unit"]
+            store.write_json(schedule.sched_dir("nightly") / "schedule.json", s)
+            for file, text in schedule.systemd_units(
+                    "nightly", {**s, "repo": workdir, "env": {**s["env"], "WB_HOME": written}}).items():
+                (units / file).write_text(text)
+            with mock.patch.dict(os.environ, {"HOME": str(home.parent)}):
+                [(ok, said)] = schedule.doctor_lines()
+                self.assertEqual(ok, mine, (written, said))
+                out = run_wb("schedule", "rm", "nightly")
+            self.assertEqual((units / "wb-schedule-nightly.timer").exists(), not mine, (written, out))
+            self.assertEqual("by then, left" in out, not mine, out)
+            for p in schedule.unit_files("nightly"):
+                p.unlink(missing_ok=True)
+        import plistlib
+        plist = Path(self.tmp.name) / "macos-home"
+        with mock.patch.object(schedule, "_macos", return_value=True), \
+                mock.patch.object(Path, "home", return_value=plist):
+            schedule.plist_path("nightly").parent.mkdir(parents=True)
+            schedule.plist_path("nightly").write_bytes(plistlib.dumps(
+                {"EnvironmentVariables": {"WB_HOME": home.name}, "WorkingDirectory": str(home.parent)}))
+            self.assertTrue(schedule._ours("nightly"))
+
+    def test_writing_a_schedule_moves_this_profiles_unit_off_its_old_name_and_leaves_another_profiles(self):
+        # #1797: a unit under the schedule's name alone is this profile's to remove once the
+        # schedule is written under its own name, but never another WB_HOME's
+        from workbench import schedule
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        units.mkdir(parents=True)
+        old = units / "wb-schedule-nightly.service"
+        for home, gone in ((Path(self.tmp.name) / "other-home", False), (store.home(), True)):
+            old.write_text(f'[Service]\nEnvironment="WB_HOME={home}"\n')
+            (units / "wb-schedule-nightly.timer").write_text("[Timer]\n")
+            self.calls.write_text("")
+            self.add("nightly", "01:00")
+            self.assertTrue((units / f"wb-schedule-nightly-{schedule.profile_tag()}.timer").exists())
+            self.assertEqual(old.exists(), not gone)
+            self.assertEqual("disable --now wb-schedule-nightly.timer" in self.calls.read_text(), gone)
+            run_wb("schedule", "rm", "nightly")
 
     def test_on_wsl_add_says_the_distro_stops_once_no_terminal_is_open_and_how_to_keep_it_running(self):
         # #1511: WSL stops the distro about 15 s after the last terminal closes, its timers with it,
@@ -24420,7 +24581,7 @@ class ScheduledRuns(Base):
         first = generation("1")
         with mock.patch.object(schedule, "PKG_ROOT", first):
             self.add()
-        unit = (Path(os.environ["XDG_CONFIG_HOME"]) / "systemd/user/wb-schedule-night.service").read_text()
+        unit = (Path(os.environ["XDG_CONFIG_HOME"]) / f"systemd/user/wb-schedule-night-{schedule.profile_tag()}.service").read_text()
         argv = shlex.split(re.search(r"^ExecStart=(.*)$", unit, re.M)[1])
         shutil.rmtree(key / "1")                       # OpenCode updated twice and collected the first
         for n in ("2", "10"):
@@ -27882,6 +28043,41 @@ class LocalPatches(Base):
                 if case == "branch":
                     self.g(self.copy, "branch", "-q", "-D", "side")
 
+    def test_a_merge_commit_no_remote_has_is_reported_and_saved_whole_on_another_branch_or_on_head(self):
+        # #1791 (Astra's review, 2026-12-04): the scan read history --no-merges, so a branch (or
+        # HEAD) whose only commit of its own is a merge, both parents on the remote and a file in
+        # the merge alone, counted as nothing: wb update let Claude Code's re-clone erase it
+        self.g(self.origin, "switch", "-q", "-c", "feature", self.base)
+        self.commit(self.origin, "feature.txt", "feature\n", "a feature")
+        self.g(self.origin, "switch", "-q", "main")
+        self.g(self.copy, "fetch", "-q", "origin")
+        here = self.g(self.copy, "branch", "--show-current")
+        for case, theirs, saved_as, said in (
+                ("branch", "origin/feature", "branch-side.bundle", "1 commit(s) on other local branches (side)"),
+                ("head", "origin/main", "head.bundle", "1 local merge commit(s)")):
+            with self.subTest(case):
+                if case == "branch":
+                    self.g(self.copy, "switch", "-q", "-c", "side", self.base)
+                self.g(self.copy, "merge", "-q", "--no-ff", "--no-commit", theirs)
+                (self.copy / "merged-only.txt").write_text(f"resolved on {case}\n")
+                self.g(self.copy, "add", "merged-only.txt")
+                self.g(self.copy, "commit", "-qm", "integrate")
+                tip = self.g(self.copy, "rev-parse", "HEAD")
+                if case == "branch":
+                    self.g(self.copy, "switch", "-q", here)
+                self.assertEqual(self.g(self.copy, "status", "--porcelain"), "")
+                out = self.wb("update")
+                self.assertIn("Claude Code's update re-clones it and would wipe them", out)
+                self.assertIn(said, out)
+                self.assertFalse(self.calls.exists())                                 # nothing updated
+                saved = Path(re.search(r"Saved in (\S+);", out).group(1))
+                fresh = Path(self.tmp.name) / f"fresh-{case}"                         # what a re-clone leaves
+                self.g(self.tmp.name, "clone", "-q", str(self.origin), str(fresh))
+                self.g(fresh, "fetch", "-q", str(saved / saved_as), f"{tip}:refs/heads/back")
+                self.assertEqual(self.g(fresh, "show", "back:merged-only.txt"), f"resolved on {case}")
+                self.g(self.copy, "reset", "-q", "--hard", self.base)
+                self.g(self.copy, "branch", "-q", "-D", "side") if case == "branch" else None
+
     def test_the_check_on_a_marketplace_clone_with_local_changes_says_wb_update_would_refuse(self):
         # #1005: --check said "up to date" (or only the news) of a clone Claude Code would wipe
         (self.copy / "README.md").write_text("edited\n")
@@ -27959,6 +28155,105 @@ class LocalPatches(Base):
         self.assertIn(f"the local patch {mine[:7]} a local fix no longer applies", out)
         self.assertNotIn("stopped", out.replace("nothing changed", ""))
         self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), mine)
+
+    def test_an_ignored_file_upstream_starts_tracking_is_copied_to_rescued_before_the_pull_writes_over_it(self):
+        # #1789 (Astra's review, 2026-12-04): the user's data in a file git ignored here became
+        # upstream's new template at that path, and wb update said "updated"; git's pull --ff-only
+        # overwrites an ignored file without a word
+        self.as_clone("mine")                                   # no patches: the fast-forward path
+        (self.copy / ".git/info/exclude").write_text("measurements.csv\n")
+        (self.copy / "measurements.csv").write_text("the user's data\n")
+        self.commit(self.origin, "measurements.csv", "a template\n", "a template")
+        out = self.wb("update")
+        self.assertIn("updated clone", out)
+        self.assertEqual((self.copy / "measurements.csv").read_text(), "a template\n")
+        [saved] = (store.home() / "rescued").glob("*/measurements.csv")
+        self.assertEqual(saved.read_text(), "the user's data\n")
+        self.assertIn(f"(measurements.csv): a copy of each is in {saved.parent}", out)
+        self.assertLess(out.index("updated clone"), out.index("a copy of each"))  # the mod reads "updated" first
+
+    def test_ignored_files_in_the_rebased_patches_way_are_copied_to_rescued_before_the_branch_moves(self):
+        # #1789 (2026-12-04): reset --keep writes over ignored files as the pull does, a file
+        # standing where upstream now has a directory too
+        self.as_clone()
+        self.commit(self.copy, "mine.txt", "mine\n", "a local fix")
+        (self.copy / ".git/info/exclude").write_text("measurements.csv\ndata\n")
+        (self.copy / "measurements.csv").write_text("the user's data\n")
+        (self.copy / "data").write_text("the user's notes\n")
+        self.commit(self.origin, "measurements.csv", "a template\n", "a template")
+        (self.origin / "data").mkdir()
+        self.commit(self.origin, "data/x.txt", "x\n", "a directory")
+        out = self.wb("update")
+        self.assertIn("1 local patch(es) on top of upstream", out)
+        self.assertEqual((self.copy / "measurements.csv").read_text(), "a template\n")
+        [kept] = (store.home() / "rescued").iterdir()
+        self.assertEqual((kept / "measurements.csv").read_text(), "the user's data\n")
+        self.assertEqual((kept / "data").read_text(), "the user's notes\n")
+        self.assertIn(f"(data, measurements.csv): a copy of each is in {kept}", out)
+
+    def test_an_untracked_file_in_the_fast_forwards_way_refuses_before_any_task_stops_and_nothing_is_said_written_over(self):
+        # the #1789 fix's review (2026-12-04): upstream's news adds new.txt over an untracked new.txt;
+        # "writes over files of yours" was queued before the pull, said beside the pull's own
+        # refusal, which came only after --stop had stopped the tasks
+        self.as_clone("mine")                                   # no patches: the fast-forward path
+        before = self.g(self.copy, "rev-parse", "HEAD")
+        (self.copy / "new.txt").write_text("the user's own\n")
+        with mock.patch.object(store, "all_tasks", lambda: [types.SimpleNamespace(name="t-up", spec={})]), \
+                mock.patch.object(cli, "runner_alive", lambda t: True), \
+                mock.patch.object(cli, "_stop_for_update", side_effect=AssertionError("stopped")):
+            out = self.wb("update", "--stop")
+        self.assertIn(f"moving mine of {self.copy} to upstream's news would overwrite files in its tree, "
+                      "so nothing changed", out)
+        self.assertIn("new.txt", out)
+        self.assertNotIn("wrote over", out)
+        self.assertNotIn("writes over", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), before)
+        self.assertEqual((self.copy / "new.txt").read_text(), "the user's own\n")
+        self.assertFalse((store.home() / "rescued").exists())
+        self.assertFalse(self.calls.exists())
+
+    def test_a_directory_upstream_makes_a_file_is_the_users_only_for_what_in_it_git_doesnt_track(self):
+        # the #1789 fix's review (2026-12-04): upstream deletes tracked d/x.txt and adds a file d;
+        # ls-files lists a directory's files, never the directory, so d was said to be the user's
+        # and git's own d/x.txt was copied to rescued/
+        self.as_clone("mine")
+        (self.origin / "d").mkdir()
+        self.commit(self.origin, "d/x.txt", "x\n", "a directory")
+        self.g(self.copy, "pull", "-q", "--ff-only")
+        self.g(self.origin, "rm", "-q", "d/x.txt")
+        self.commit(self.origin, "d", "a file now\n", "d is a file")
+        self.g(self.copy, "fetch", "-q")
+        self.assertEqual(patches.in_the_way(self.copy, "@{u}"), [])
+        (self.copy / ".git/info/exclude").write_text("data.csv\n")
+        (self.copy / "d/data.csv").write_text("the user's data\n")
+        self.assertEqual(patches.in_the_way(self.copy, "@{u}"), ["d/data.csv"])
+        out = self.wb("update")
+        self.assertIn("updated clone", out)
+        self.assertEqual((self.copy / "d").read_text(), "a file now\n")
+        [kept] = (store.home() / "rescued").iterdir()
+        self.assertEqual(sorted(str(p.relative_to(kept)) for p in kept.rglob("*") if p.is_file()), ["d/data.csv"])
+        self.assertEqual((kept / "d/data.csv").read_text(), "the user's data\n")
+        self.assertIn(f"(d/data.csv): a copy of each is in {kept}", out)
+
+    def test_the_fast_forward_takes_the_commit_checked_not_a_push_that_lands_while_tasks_stop(self):
+        # the #1789 fix's review (2026-12-04): `git pull` fetched again after the files in its way
+        # were saved and the tasks stopped, so a push meanwhile that adds a path the clone ignores
+        # was pulled unchecked and written over without a word
+        self.as_clone("mine")
+        checked = self.g(self.origin, "rev-parse", "HEAD")
+        (self.copy / ".git/info/exclude").write_text("late.csv\n")
+        (self.copy / "late.csv").write_text("the user's data\n")
+        save = patches.save_in_the_way
+
+        def push_meanwhile(root, to):
+            out = save(root, to)
+            self.commit(self.origin, "late.csv", "a template\n", "pushed while the tasks stopped")
+            return out
+        with mock.patch.object(patches, "save_in_the_way", side_effect=push_meanwhile):
+            out = self.wb("update")
+        self.assertIn("updated clone", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), checked)
+        self.assertEqual((self.copy / "late.csv").read_text(), "the user's data\n")
 
     def test_an_untracked_file_in_the_rebased_patches_way_refuses_before_any_task_is_stopped(self):
         # #1005 (2026-11-22): upstream's news added new.txt, the tree had an untracked new.txt:
@@ -28081,6 +28376,25 @@ class LocalPatches(Base):
         self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), c)
         self.assertEqual(self.worktrees(), 1)
 
+    def test_patch_drop_copies_an_ignored_file_it_would_write_over_to_rescued_first(self):
+        # #1789's second review (2026-12-04): a patch that stopped tracking settings.json and ignored
+        # it, dropped, brought upstream's file back over the user's own with nothing in rescued/
+        self.commit(self.origin, "settings.json", "upstream-default\n", "a settings template")
+        self.g(self.copy, "fetch", "-q", "origin")
+        self.as_clone()
+        self.g(self.copy, "rm", "-q", "--cached", "settings.json")
+        gi = self.copy / ".gitignore"
+        gi.write_text((gi.read_text() if gi.exists() else "") + "settings.json\n")
+        a = self.commit(self.copy, ".gitignore", gi.read_text(), "my settings stay mine")
+        (self.copy / "settings.json").write_text("MY-CUSTOM\n")
+        out = self.wb("patch", "drop", a)
+        self.assertIn(f"dropped {a[:7]} my settings stay mine", out)
+        self.assertEqual((self.copy / "settings.json").read_text(), "upstream-default\n")
+        [saved] = (store.home() / "rescued").glob("*/settings.json")
+        self.assertEqual(saved.read_text(), "MY-CUSTOM\n")
+        self.assertIn(f"the drop wrote over files of yours git doesn't track (settings.json): a copy of each "
+                      f"is in {saved.parent}", out)
+
     def test_patch_upstream_prepares_a_branch_from_fresh_upstream_and_pushes_nothing(self):
         self.as_clone()
         self.g(self.copy, "remote", "set-url", "origin", self.URL)
@@ -28109,7 +28423,11 @@ class LocalPatches(Base):
         self.assertEqual((noted["source"], noted["upstream"]), (str(self.copy), "a-schaefers/workbench"))
         self.assertEqual(noted["prepared"], {"fix-thing": {
             "author": "t", "email": "t@t", "subject": "fix the thing",
-            "date": int(self.g(self.copy, "log", "-1", "--format=%at", fix))}})   # what wb update drops later
+            "date": int(self.g(self.copy, "log", "-1", "--format=%at", fix)),
+            "local": self.g(self.copy, "rev-parse", fix),                       # #1788: the commit picked,
+            "patch_id": subprocess.run(["git", "patch-id", "--stable"],                 # and its patch-id
+                                       input=self.g(self.copy, "show", fix), capture_output=True,
+                                       text=True).stdout.split()[0]}})                 # what wb update drops later
         self.assertIn("already prepared", self.wb("patch", "upstream", fix, "--name", "fix-thing"))
         self.assertIn("lowercase letters", self.wb("patch", "upstream", fix, "--name", "Fix_It"))
 
@@ -28192,6 +28510,62 @@ class LocalPatches(Base):
         self.assertTrue(list((store.home() / "rescued").iterdir()))       # and a copy kept
         self.assertEqual(store.read_json(store.home() / "patches.json"),  # for the mod (#1005)
                          {"source": str(dest), "upstream": None})
+
+    def test_patch_init_saves_an_edit_only_in_the_index_and_says_it_was_not_carried(self):
+        # #1790 (Astra's review, 2026-12-04): an edit staged and then restored in the worktree
+        # lived only in the index; the rescue's git add -A replaced it with the worktree's version,
+        # so init carried 0 patches, wrote an empty uncommitted.diff and the edit was gone
+        (self.copy / "README.md").write_text("staged\n")
+        self.g(self.copy, "add", "README.md")
+        self.g(self.copy, "restore", "--source=HEAD", "README.md")  # the worktree back at HEAD
+        (self.copy / "notes.txt").write_text("on disk\n")          # and a change that is on disk
+        dest = Path(self.tmp.name) / "source"
+        out = self.wb("patch", "init", "--dir", str(dest))
+        self.assertIn("1 patch(es) carried over", out)            # what was on disk, as before
+        self.assertEqual((dest / "notes.txt").read_text(), "on disk\n")
+        saved = Path(re.search(r"kept only in (\S+): the index's own version of 1 file\(s\) \(staged\.diff\)",
+                               out).group(1))
+        self.assertIn("+staged", (saved / "staged.diff").read_text())
+        self.g(dest, "apply", "--check", str(saved / "staged.diff"))   # and it applies there
+        # an index the worktree agrees with is in uncommitted.diff already: nothing staged apart
+        (dest / "README.md").write_text("both\n")
+        self.g(dest, "add", "README.md")
+        self.assertEqual(patches.local_changes(dest).staged, ())
+
+    def test_a_stash_whose_index_differs_from_its_worktree_is_saved_with_its_index_version(self):
+        # #1790's review (Astra, 2026-12-04): git stash show diffs the stash's worktree commit only,
+        # so a staged edit restored on disk before git stash was saved as an empty stash-0.diff,
+        # init said the stash was kept there, and the re-clone deleted the stash
+        (self.copy / "README.md").write_text("STAGED\n")
+        self.g(self.copy, "add", "README.md")
+        self.g(self.copy, "restore", "--source=HEAD", "README.md")
+        self.g(self.copy, "stash", "-q")
+        dest = Path(self.tmp.name) / "source"
+        out = self.wb("patch", "init", "--dir", str(dest))
+        saved = Path(re.search(r"kept only in (\S+): 1 stash\(es\) \(stash-<n>\.diff, stash-<n>-staged\.diff\)",
+                               out).group(1))
+        self.assertIn("+STAGED", (saved / "stash-0-staged.diff").read_text())
+        self.g(dest, "apply", "--check", str(saved / "stash-0-staged.diff"))
+        self.assertEqual((saved / "stash-0.diff").read_text(), "")   # the worktree commit: nothing
+
+    def test_an_edit_to_a_file_marked_skip_worktree_or_assume_unchanged_is_counted_and_saved(self):
+        # #1790's review (Astra, 2026-12-04): status, add -A and diff read past a file git is told
+        # to ignore, so local_changes found nothing, wb update re-cloned and the edit was wiped
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            with self.subTest(flag):
+                self.g(self.copy, "update-index", flag, "README.md")
+                (self.copy / "README.md").write_text("my local settings\n")
+                found = patches.local_changes(self.copy)
+                self.assertEqual(found.dirty, [" M README.md (marked skip-worktree or assume-unchanged)"])
+                self.assertIn("+my local settings", patches.uncommitted_diff(self.copy).decode())
+                self.assertIn(("S " if flag == "--skip-worktree" else "h ") + "README.md",
+                              self.g(self.copy, "ls-files", "-v", "README.md"))   # the user's index as it was
+                self.g(self.copy, "update-index", "--no-" + flag[2:], "README.md")
+                self.g(self.copy, "checkout", "--", "README.md")
+        # a marked file not on disk (a sparse checkout's) is nothing to save
+        self.g(self.copy, "update-index", "--skip-worktree", "README.md")
+        (self.copy / "README.md").unlink()
+        self.assertFalse(patches.local_changes(self.copy))
 
     def test_patch_init_moves_opencodes_plugin_to_the_new_clone_too(self):
         # #1321's finding N2: init re-linked Claude Code's side alone, so an OpenCode plugin set up
@@ -28979,6 +29353,26 @@ class LocalPatches(Base):
         self.assertEqual(patches.retire_landed(self.copy), [])
         self.assertIn("pr/mine", self.g(self.copy, "branch", "--list", "pr/*"))
 
+    def test_an_amend_after_the_merge_keeping_author_date_and_subject_keeps_its_branch_until_upstream_has_it(self):
+        # #1788 (Astra's review, 2026-12-04): a review fix amended onto pr/<slug> after its commit
+        # merged kept the author, date and subject, which _landed_pr took as proof it landed: wb
+        # update removed the worktree and branch -D took the only copy of the fix
+        wt, _ = self.prepared()
+        self.g(self.origin, "fetch", "-q", str(self.copy), "pr/fix-thing")
+        self.g(self.origin, "cherry-pick", "FETCH_HEAD")        # upstream merged it
+        (wt / "mine.txt").write_text("mine\nreview fix\n")
+        self.g(wt, "commit", "-qa", "--amend", "--no-edit")
+        amended = self.g(wt, "rev-parse", "HEAD")
+        out = self.wb("update")
+        self.assertIn("landed upstream, dropped from local: fix the thing", out)
+        self.assertNotIn("removed pr/fix-thing", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "refs/heads/pr/fix-thing"), amended)
+        self.assertEqual((wt / "mine.txt").read_text(), "mine\nreview fix\n")
+        # once upstream's contents are the fix's too, however it got there, the branch goes
+        self.commit(self.origin, "mine.txt", "mine\nreview fix\n", "the review fix")
+        self.assertIn("landed upstream, removed pr/fix-thing, its worktree and its body file", self.wb("update"))
+        self.assertFalse(wt.exists())
+
     # --- what became of the user's pull request, and wb patch check (#1005, 2026-11-22): a
     # squashed, reworded or edited merge left the local patch in place, to conflict or double up
 
@@ -29006,13 +29400,18 @@ class LocalPatches(Base):
                 if case == "exists":
                     os.environ["FAKE_GH_FAIL"] = "exists"
                 self.send(body, slug=slug)
-                fix = self.g(wt, "rev-parse", "HEAD")
+                fix, local = self.g(wt, "rev-parse", "HEAD"), self.g(self.copy, "rev-parse", "HEAD")
                 n = 7 if case == "new" else 1
+                # and the local commit picked, by sha and patch id (#1788's second review)
+                pid = subprocess.run(["git", "-C", str(self.copy), "patch-id", "--stable"], check=True,
+                                     capture_output=True, text=True, input=self.g(
+                                         self.copy, "diff-tree", "-p", local) + "\n").stdout.split()[0]
                 self.assertEqual(self.noted_sent()[slug], {
                     "repo": "a-schaefers/workbench", "pr": n,
                     "url": f"https://github.com/a-schaefers/workbench/pull/{n}",
                     "author": "t", "email": "t@t", "subject": self.g(wt, "log", "-1", "--format=%s"),
-                    "date": int(self.g(wt, "log", "-1", "--format=%at", fix)), "pushed": fix})
+                    "date": int(self.g(wt, "log", "-1", "--format=%at", fix)), "local": local,
+                    "patch_id": pid, "pushed": fix})
         noted = store.read_json(store.home() / "patches.json")
         self.assertEqual((noted["source"], noted["upstream"]), (str(self.copy), "a-schaefers/workbench"))
 
@@ -29061,6 +29460,81 @@ class LocalPatches(Base):
         out = self.wb("update")                                 # said once, never retired by landing
         self.assertNotIn("pr/fix-thing", out)
         self.assertEqual(self.g(self.copy, "rev-parse", "refs/heads/pr/fix-thing"), fix)
+
+    def test_a_local_patch_amended_after_its_pull_request_merged_is_kept_not_dropped_by_its_ident(self):
+        # #1788's review (Astra, 2026-12-04): a review fix amended onto the patch on local with
+        # --amend --no-edit kept the author, date and subject wb patch send recorded, so wb update
+        # dropped it as merged and said so, and the fix the pull request never carried was gone
+        wt, body = self.sent_pr()
+        self.commit(self.origin, "mine.txt", "mine\n", "Fix the thing (#7)")   # merged as sent
+        (self.copy / "mine.txt").write_text("mine\nreview fix\n")
+        self.g(self.copy, "commit", "-qa", "--amend", "--no-edit")
+        amended = self.g(self.copy, "rev-parse", "HEAD")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=self.g(wt, "rev-parse", "HEAD"))
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged, but the local patch fix the thing holds changes it didn't "
+                      "carry (amended since?): kept it", out)
+        self.assertNotIn("dropped the local patch", out)
+        self.assertIn("no longer applies on upstream's", out)    # the rebase refuses: nothing lost
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), amended)
+        self.assertEqual((self.copy / "mine.txt").read_text(), "mine\nreview fix\n")
+        self.assertTrue(self.noted_sent()["fix-thing"]["kept_said"])
+        self.assertNotIn("holds changes it didn't carry", self.wb("update"))   # said once
+        # the patch as it was sent is dropped, as before, even after a squash that edited it
+        self.g(self.copy, "reset", "-q", "--hard", "HEAD@{1}")
+        self.assertIn("your pull request #7 merged: dropped the local patch fix the thing", self.wb("update"))
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), self.g(self.origin, "rev-parse", "HEAD"))
+
+    def test_a_local_patch_amended_with_a_change_of_its_own_after_the_merge_keeps_only_that_change(self):
+        # #1788's second review (2026-12-04): the skill said the rebase stops on such a patch; an
+        # amend that adds a hunk of its own replays cleanly, what upstream merged merging away
+        wt, body = self.sent_pr()
+        self.commit(self.origin, "mine.txt", "mine\n", "Fix the thing (#7)")   # merged as sent
+        (self.copy / "review.txt").write_text("review fix\n")
+        self.g(self.copy, "add", "review.txt")
+        self.g(self.copy, "commit", "-q", "--amend", "--no-edit")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=self.g(wt, "rev-parse", "HEAD"))
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged, but the local patch fix the thing holds changes it didn't "
+                      "carry (amended since?): kept it", out)
+        self.assertNotIn("no longer applies", out)
+        self.assertIn("1 local patch(es) on top of upstream", out)
+        self.assertEqual(self.g(self.copy, "diff", "--name-only", "@{u}", "HEAD"), "review.txt")
+        self.assertEqual((self.copy / "mine.txt").read_text(), "mine\n")
+
+    def test_a_patch_whose_send_needed_a_conflict_resolved_is_dropped_once_its_pull_request_merged(self):
+        # #1788's second review (2026-12-04): pr/<slug>'s cherry-pick conflicted and was resolved by
+        # hand, so no ref held the local patch's own hunk: wb update said it "holds changes it didn't
+        # carry", kept it, and every wb update after refused on its conflict until a wb patch drop
+        (self.origin / ".github").mkdir(exist_ok=True)
+        self.commit(self.origin, ".github/pull_request_template.md", "## What and why\n", "the template")
+        self.as_clone()
+        self.g(self.copy, "remote", "set-url", "origin", self.URL)
+        self.g(self.copy, "config", f"url.{self.origin}.insteadOf", self.URL)
+        fix = self.commit(self.copy, "mine.txt", "mine\n", "fix the thing\n\nScope: everybody")
+        self.commit(self.origin, "mine.txt", "theirs\n", "upstream's own mine.txt")
+        self.assertIn("conflicts there", self.wb("patch", "upstream", fix, "--name", "fix-thing"))
+        wt, body = store.home() / "upstream/fix-thing", patches.body_path("fix-thing")
+        (wt / "mine.txt").write_text("theirs\nmine\n")         # resolved by hand
+        self.g(wt, "add", "mine.txt")
+        self.g(wt, "-c", "core.editor=true", "cherry-pick", "--continue")
+        body.write_text("## What and why\nIt fixes the thing.\n")
+        self.gh_auth(login="a-schaefers")
+        self.assertIn("opened https://github.com/a-schaefers/workbench/pull/7", self.send(body))
+        self.assertEqual(self.noted_sent()["fix-thing"]["local"], fix)
+        self.g(self.origin, "fetch", "-q", str(self.copy), "pr/fix-thing")
+        self.g(self.origin, "merge", "-q", "--no-ff", "-m", "Merge pull request #7", "FETCH_HEAD")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=self.g(wt, "rev-parse", "HEAD"))
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged: dropped the local patch fix the thing\n", out)
+        self.assertNotIn("didn't carry", out)
+        self.assertNotIn("no longer applies", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), self.g(self.origin, "rev-parse", "HEAD"))
+        self.assertEqual((self.copy / "mine.txt").read_text(), "theirs\nmine\n")
+        # the same patch rebased cleanly before the merge (a new sha, the same patch id) goes too
+        row = {"local": "0" * 40, "patch_id": patches._patch_id(self.copy, fix)}
+        self.assertTrue(patches._as_sent(self.copy, fix, row))
+        self.assertFalse(patches._as_sent(self.copy, fix, {"local": "0" * 40, "patch_id": "1" * 40}))
 
     def maintainers_commit_on(self, wt, refs=True):
         """A maintainer's commit pushed onto pull request #7's branch (GitHub's allow edits by
@@ -32551,9 +33025,11 @@ class WebChat(Base):
         self.assertEqual(calls[1:], [[flaky]])                             # the phone alone, again
         self.assertEqual(pusher.tick(t + chat.PUSH_RETRY + 2), [])
         self.assertEqual(len(calls), 2)                                    # each device once
-        app = self.call("/manifest.webmanifest?k=" + tok)[1]                # the installed app opens keyed
-        self.assertEqual(json.loads(app)["start_url"], "/?token=" + tok)
-        self.assertEqual(json.loads(self.call("/manifest.webmanifest?k=wrong")[1])["start_url"], "/")
+        ikey = chat.install_key(tok)                                        # the installed app opens keyed (#1707)
+        app = self.call("/manifest.webmanifest?k=" + ikey)[1]
+        self.assertEqual(json.loads(app)["start_url"], "/?install=" + ikey)
+        for k in ("wrong", tok):                                            # never the token itself
+            self.assertEqual(json.loads(self.call("/manifest.webmanifest?k=" + k)[1])["start_url"], "/")
         self.assertEqual(json.loads(self.call("/manifest.webmanifest")[1])["start_url"], "/")
         page = self.call("/sw.js")
         self.assertEqual(page[0], 200)
@@ -34870,6 +35346,10 @@ class ChatSession(Base):
         c.close()
         return r.status, (json.loads(data) if data and r.getheader("Content-Type") == "application/json" else data), r
 
+    def _cookie(self):
+        """The session cookie's name for this chat's token (chat.session_cookie, #1707)."""
+        return self.chat.session_cookie(self.chat.token())
+
     def _session(self):
         """The cookie the page's first request with the token is answered with: (its value, the header)."""
         value, said, _ = self._session_proved()
@@ -34881,7 +35361,7 @@ class ChatSession(Base):
         code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers=page)
         self.assertEqual(code, 200)
         said = r.getheader("Set-Cookie") or ""
-        self.assertTrue(said.startswith(f"{self.chat.SESSION_COOKIE}="), said)
+        self.assertTrue(said.startswith(f"{self._cookie()}="), said)
         return said.split(";")[0].split("=", 1)[1], said, r.getheader(self.chat.SESSION_HEADER) or ""
 
     def test_the_pages_first_request_with_the_token_sets_an_httponly_strict_session_it_uses_in_place_of_the_bearer(self):
@@ -34893,7 +35373,7 @@ class ChatSession(Base):
         self.assertNotIn(self.chat.token(), said)                                # a session secret, never the token
         self.assertTrue(proof)
         self.assertNotIn(proof, said)                                            # never in the cookie (#1764)
-        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}", self.chat.SESSION_HEADER: proof}
+        jar = {"Cookie": f"{self._cookie()}={value}", self.chat.SESSION_HEADER: proof}
         own = {**jar, "Sec-Fetch-Site": "same-origin"}
         code, state, r = self._ask("GET", "/api/state", headers=own)             # no bearer: the cookie and its proof
         self.assertEqual(code, 200)
@@ -34907,12 +35387,97 @@ class ChatSession(Base):
         self.assertEqual((code, r["code"]), (401, "bad_token"))
         issued, nonce, mac = value.split(".")
         for forged in (f"{issued}.{nonce}.{'0' * len(mac)}", f"{int(issued) + 1}.{nonce}.{mac}", self.chat.token(), ""):
-            code, r, _ = self._ask("GET", "/api/state", headers={"Cookie": f"{self.chat.SESSION_COOKIE}={forged}",
+            code, r, _ = self._ask("GET", "/api/state", headers={"Cookie": f"{self._cookie()}={forged}",
                                                                   self.chat.SESSION_HEADER: proof})
             self.assertEqual((code, r["code"]), (401, "bad_token"), forged)
         # older than SESSION_DAYS: refused, and the link makes a new one
         old = self.chat.session_value(self.chat.token(), now=time.time() - self.chat.SESSION_DAYS * 86400 - 60)
         self.assertFalse(self.chat.session_valid(self.chat.token(), old))
+
+    def test_a_page_keyed_by_its_session_alone_gets_an_install_key_whose_app_opens_a_session_of_its_own_1707(self):
+        # #1707's review (2026-12-04): the page keeps no token past its first answer, so a later
+        # visit's manifest was unkeyed, and the app installed from it (an iPhone app's cookies and
+        # storage are its own) asked for the link: the user's complaint of 2026-11-18
+        value, _, proof = self._session_proved()
+        page = {"Cookie": f"{self._cookie()}={value}", self.chat.SESSION_HEADER: proof, "Sec-Fetch-Site": "same-origin"}
+        code, d, _ = self._ask("GET", "/api/install", headers=page)              # the session alone, no token
+        self.assertEqual(code, 200)
+        key = d["key"]
+        self.assertTrue(key.startswith(self.chat.INSTALL_PREFIX), key)
+        self.assertNotIn(self.chat.token(), key)
+        manifest = lambda k: json.loads(self._ask("GET", "/manifest.webmanifest?k=" + k)[1])["start_url"]
+        self.assertEqual(manifest(key), "/?install=" + key)
+        forged = key[:-1] + ("0" if key[-1] != "0" else "1")
+        for k in (self.chat.token(), "wrong", forged):
+            self.assertEqual(manifest(k), "/", k)
+        # the app's first request, from its own browser with no cookie: a session of its own
+        app = {"Sec-Fetch-Site": "same-origin"}
+        code, _, r = self._ask("GET", "/api/state", key, headers=app)
+        self.assertEqual(code, 200)
+        said = r.getheader("Set-Cookie") or ""
+        self.assertTrue(said.startswith(f"{self._cookie()}="), said)
+        mine = said.split(";")[0].split("=", 1)[1]
+        self.assertNotEqual(mine, value)
+        own = {"Cookie": f"{self._cookie()}={mine}", self.chat.SESSION_HEADER: r.getheader(self.chat.SESSION_HEADER),
+               **app}
+        self.assertEqual(self._ask("GET", "/api/state", headers=own)[0], 200)   # and keyed from then on
+        # nothing to a script or curl (no browser's header), nor forged, from the future or another token's
+        ahead = self.chat.install_key(self.chat.token(), now=time.time() + 3600)
+        for k, h in ((key, {}), (forged, app), (ahead, app), (self.chat.install_key("another-token"), app)):
+            code, r, _ = self._ask("GET", "/api/state", k, headers=h)
+            self.assertEqual((code, r["code"]), (401, "bad_token"), k)
+        self.assertEqual(manifest(ahead), "/")
+        # it opens the user's own session, so the user's own token or page alone asks for one
+        for tok in (self.chat.agent_add("hermes", as_user=True), self.chat.agent_add("ci-bot")):
+            code, r, _ = self._ask("GET", "/api/install", tok)
+            self.assertEqual((code, r["code"]), (403, "agent_forbidden"), tok[:4])
+        self.assertEqual(self._ask("GET", "/api/install", self.chat.token())[0], 200)
+
+    def test_an_app_installed_or_left_unused_for_a_year_still_opens_keyed_by_its_install_key_1707(self):
+        # #1707's second review (2026-12-04): the install key lived 30 days from its making, so an
+        # app installed and first opened after a month, or one whose session ended after a holiday
+        # (the app sends its key again then), asked for the link inside the app: the user's
+        # complaint of 2026-11-18. Like the ?token= start_url it replaced, only a new token ends it
+        tok = self.chat.token()
+        old = self.chat.install_key(tok, now=time.time() - 365 * 86400)
+        self.assertTrue(self.chat.install_valid(tok, old))
+        start = json.loads(self._ask("GET", "/manifest.webmanifest?k=" + old)[1])["start_url"]
+        self.assertEqual(start, "/?install=" + old)
+        code, _, r = self._ask("GET", "/api/state", old, headers={"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(code, 200)
+        self.assertTrue((r.getheader("Set-Cookie") or "").startswith(f"{self._cookie()}="))
+        self.assertFalse(self.chat.install_valid("a-new-token", old))            # a new token ends it
+
+    def test_a_page_left_unused_for_months_is_still_keyed_by_its_session_for_up_to_400_days_1707(self):
+        # #1707's second review (2026-12-04): a session unused 30 days was refused, so a page or an
+        # installed app (notifications off) left over a holiday asked for the link, where the
+        # stored token never had. The cookie now lives Chrome's cap on Max-Age, 400 days
+        tok = self.chat.token()
+        old = self.chat.session_value(tok, now=time.time() - 200 * 86400)
+        page = {"Sec-Fetch-Site": "same-origin", self.chat.SESSION_HEADER: self.chat.session_proof(tok, old),
+                "Cookie": f"{self._cookie()}={old}"}
+        code, _, r = self._ask("GET", "/api/state", headers=page)
+        self.assertEqual(code, 200)
+        self.assertIn(f"Max-Age={400 * 86400}", r.getheader("Set-Cookie") or "")  # renewed, for 400 days
+        gone = self.chat.session_value(tok, now=time.time() - 401 * 86400)
+        self.assertFalse(self.chat.session_valid(tok, gone))
+
+    def test_the_pages_token_over_plain_http_to_a_proxy_name_gets_its_session_on_its_first_get_1707(self):
+        # #1707's second review (2026-12-04): over http to the user's own name (chat.json `hosts`) a
+        # browser sends no Sec-Fetch-Site and, on a same-origin GET, no Origin, so only a POST set
+        # the session; a tab opened in the background, or onto Settings, never sent one, and its
+        # reload asked for the link. The page says SESSION_ASK in X-WB-Session beside its token
+        ask = {self.chat.SESSION_HEADER: self.chat.SESSION_ASK}
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers=ask)
+        self.assertEqual(code, 200)
+        said = r.getheader("Set-Cookie") or ""
+        self.assertTrue(said.startswith(f"{self._cookie()}="), said)
+        value, proof = said.split(";")[0].split("=", 1)[1], r.getheader(self.chat.SESSION_HEADER)
+        self.assertTrue(self.chat.session_pair(self.chat.token(), value, proof))
+        jar = {"Cookie": f"{self._cookie()}={value}", self.chat.SESSION_HEADER: proof}
+        self.assertEqual(self._ask("GET", "/api/state", headers=jar)[0], 200)   # the reload: keyed, no token
+        # a script with the token, which asks for none, still gets no cookie
+        self.assertIsNone(self._ask("GET", "/api/state", self.chat.token())[2].getheader("Set-Cookie"))
 
     def test_the_session_cookie_replayed_alone_from_another_localhost_port_is_refused_on_every_route(self):
         # #1764 (#1737's scan, 2026-12-04): a browser sends the cookie to every localhost port (no
@@ -34920,7 +35485,7 @@ class ChatSession(Base):
         # no Origin, no Sec-Fetch-Site, and was the user: POST /api/tokens minted a `wbu-` token.
         # A cookie alone never authorizes: the page's own value (X-WB-Session) must come with it.
         value, _ = self._session()
-        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}"}
+        jar = {"Cookie": f"{self._cookie()}={value}"}
         for headers in (jar, {**jar, "Sec-Fetch-Site": "same-origin"}, {**jar, "Origin": f"http://localhost:{self.port}"},
                         {**jar, self.chat.SESSION_HEADER: value}, {**jar, self.chat.SESSION_HEADER: ""}):
             for method, path in (("GET", "/api/state"), ("POST", "/api/tokens"), ("POST", "/api/seen")):
@@ -34930,7 +35495,7 @@ class ChatSession(Base):
 
     def test_the_session_is_refused_from_another_sites_page_on_every_route(self):
         value, _ = self._session()
-        jar = f"{self.chat.SESSION_COOKIE}={value}"
+        jar = f"{self._cookie()}={value}"
         for method, paths in self.chat.ROUTES.items():
             for path in paths:
                 path += "abcdefgh-1" if path.endswith("/") else ""
@@ -34942,7 +35507,7 @@ class ChatSession(Base):
 
     def test_a_new_token_ends_every_session(self):
         value, _, proof = self._session_proved()
-        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}", self.chat.SESSION_HEADER: proof}
+        jar = {"Cookie": f"{self._cookie()}={value}", self.chat.SESSION_HEADER: proof}
         self.assertEqual(self._ask("GET", "/api/state", headers=jar)[0], 200)
         # rotation as it is today: chat-token deleted, the server started again on the new one
         Path(os.environ["WB_CHAT_TOKEN"]).unlink()
@@ -34952,7 +35517,61 @@ class ChatSession(Base):
         code, _, resp = self._ask("GET", "/api/state", self.chat.token(), headers={"Sec-Fetch-Site": "same-origin"},
                                   port=port)
         self.assertEqual(code, 200)                                              # the new link: a new session
-        self.assertIn(f"{self.chat.SESSION_COOKIE}=", resp.getheader("Set-Cookie") or "")
+        self.assertIn(f"{self._cookie()}=", resp.getheader("Set-Cookie") or "")
+
+    def test_a_session_in_use_is_renewed_from_now_with_the_same_proof_so_the_page_never_needs_its_token_again(self):
+        # #1707's cookie-only page (2026-12-04): the page drops the token after its first answer and
+        # keeps only the proof, so a session in use must outlive SESSION_DAYS without the link
+        tok = self.chat.token()
+        old = self.chat.session_value(tok, now=time.time() - self.chat.SESSION_RENEW - 60)
+        proof = self.chat.session_proof(tok, old)
+        page = {"Sec-Fetch-Site": "same-origin", self.chat.SESSION_HEADER: proof}
+        code, _, r = self._ask("GET", "/api/state", headers={**page, "Cookie": f"{self._cookie()}={old}"})
+        self.assertEqual(code, 200)
+        said = r.getheader("Set-Cookie") or ""
+        self.assertTrue(said.startswith(f"{self._cookie()}="), said)
+        new = said.split(";")[0].split("=", 1)[1]
+        self.assertNotEqual(new, old)
+        self.assertLess(self.chat.session_age(new), 60)                          # from now
+        self.assertEqual(r.getheader(self.chat.SESSION_HEADER), proof)           # the page's proof holds
+        code, _, r = self._ask("GET", "/api/state", headers={**page, "Cookie": f"{self._cookie()}={new}"})
+        self.assertEqual(code, 200)
+        self.assertIsNone(r.getheader("Set-Cookie"))                             # renewed: none again today
+        # the proof is the nonce's: another session's never pairs with it
+        other = self.chat.session_value(tok)
+        self.assertFalse(self.chat.session_pair(tok, other, proof))
+        self.assertTrue(self.chat.session_pair(tok, other, self.chat.session_proof(tok, other)))
+
+    def test_the_token_from_a_browser_without_its_sessions_proof_is_answered_with_that_proof_and_with_it_nothing(self):
+        # the page sends the token until an answer gives a proof (#1707): a cookie still live but its
+        # proof not sent (a page whose storage throws, a new tab's link) must get one, or the page
+        # could never drop the token, and the cookie's own, or a new cookie strands the browser's
+        # other tabs, whose proof is the old one (e2e_chat's storage-throws page, 2026-12-04)
+        value, _, proof = self._session_proved()
+        page = {"Sec-Fetch-Site": "same-origin", "Cookie": f"{self._cookie()}={value}"}
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers=page)
+        self.assertEqual(code, 200)
+        self.assertTrue((r.getheader("Set-Cookie") or "").startswith(f"{self._cookie()}="))
+        self.assertEqual(r.getheader(self.chat.SESSION_HEADER), proof)
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers={"Sec-Fetch-Site": "same-origin"})
+        self.assertNotIn(r.getheader(self.chat.SESSION_HEADER), (None, "", proof))  # none live: a new one
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers={**page, self.chat.SESSION_HEADER: proof})
+        self.assertEqual(code, 200)
+        self.assertIsNone(r.getheader("Set-Cookie"))                             # live with its proof: none
+        self.assertIsNone(r.getheader(self.chat.SESSION_HEADER))
+
+    def test_two_chats_on_one_host_name_their_session_cookies_apart_so_neither_ends_the_others(self):
+        # a cookie has no port: a forwarded chat beside this one, under one name, overwrote this
+        # one's session, and the page, which keeps no token now (#1707), had to ask for the link
+        a, b = self.chat.session_cookie("token-a"), self.chat.session_cookie("token-b")
+        self.assertNotEqual(a, b)
+        for name, tok in ((a, "token-a"), (b, "token-b")):
+            self.assertTrue(name.startswith(self.chat.SESSION_COOKIE + "_"))
+            self.assertNotIn(tok, name)
+        value, _, proof = self._session_proved()
+        jar = f"{self.chat.SESSION_COOKIE}=stale; {b}={self.chat.session_value('token-b')}; {self._cookie()}={value}"
+        code, _, _ = self._ask("GET", "/api/state", headers={"Cookie": jar, self.chat.SESSION_HEADER: proof})
+        self.assertEqual(code, 200)
 
     def test_agent_tokens_get_403_on_every_route_that_answers_for_the_user_even_if_agent_may_named_it(self):
         with contextlib.redirect_stderr(io.StringIO()):
@@ -35109,10 +35728,10 @@ class ChatDelegates(Base):
         self.assertEqual([t["name"] for t in d["tools"]], [t["name"] for t in mcp.TOOLS])
         self.assertLessEqual(len(mcp.TOOLS), mcp.MAX_TOOLS)
         for t in mcp.TOOLS:                                  # each tool's routes served, and its tier may call them
-            tier = mcp.TIER.get(t["name"], "agent")
-            for m, r in mcp.TOOL_ROUTES[t["name"]]:
+            for m, r, *only in mcp.TOOL_ROUTES[t["name"]]:  # a route marked "user": a user-tier token's call alone
+                tier = "user" if only == ["user"] else mcp.TIER.get(t["name"], "agent")
                 self.assertIn((m, r), served, t["name"])
-                self.assertTrue(self.chat.agent_may(m, r) if tier == "agent" else not self.chat.owner_only(m, r),
+                self.assertTrue(self.chat.agent_may(m, r) if tier == "agent" else self.chat.delegate_may(m, r),
                                 (t["name"], m, r))
         self.assertEqual(d["url"], f"http://localhost:{self.port}")
 
@@ -35133,6 +35752,11 @@ class ChatDelegates(Base):
             first, second = r.stdout.split("}{", 1) if "}{" in r.stdout else (r.stdout, "")
             self.assertEqual(json.loads(first + "}")["caller"], {"tier": "user", "name": "hermes"})
             self.assertEqual(json.loads("{" + second)["message"]["via"], "hermes")
+            for k in ("a2a_card", "a2a_send"):                     # the A2A door's two lines (#1724)
+                r = subprocess.run(["sh", "-c", blocks[k]], env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, (k, r.stderr))
+                got = json.loads(r.stdout)
+                self.assertTrue(got["supportedInterfaces"] if k == "a2a_card" else got["result"]["task"]["id"], (k, got))
         r = subprocess.run([sys.executable, "-I", "-c", blocks["python"]], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("'tier': 'user'", r.stdout)
@@ -35229,9 +35853,10 @@ class AgentMcp(Base):
         self.assertIn("tools", init["capabilities"])
         rpc("notifications/initialized", notify=True)                    # no reply to a notification
         tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(set(tools), {"ask_workbench", "get_reply", "list_requests", "thread_state"})  # #1748
+        self.assertEqual(set(tools), {"ask_workbench", "get_reply", "list_requests"})  # thread_state: get_reply's (#1724)
         self.assertEqual(tools["ask_workbench"]["inputSchema"]["required"], ["text"])
-        self.assertEqual(tools["get_reply"]["inputSchema"]["required"], ["id"])
+        self.assertLessEqual({"id", "thread"}, set(tools["get_reply"]["inputSchema"]["properties"]))
+        self.assertNotIn("new", tools["ask_workbench"]["inputSchema"]["properties"])  # a user-tier token's alone
         self.assertEqual(rpc("ping")["result"], {})
         self.assertTrue(rpc.lines.empty())                               # the notification had none
         self.assertEqual(rpc("tools/call", {"name": "nope"})["error"]["code"], -32602)
@@ -35243,13 +35868,13 @@ class AgentMcp(Base):
         def names(rpc):
             return {t["name"] for t in rpc("tools/list")["result"]["tools"]}
         agent = self._server()
-        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests", "thread_state"})
+        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests"})
         self.assertEqual(agent("tools/call", {"name": "workbench_settings"})["error"]["code"], -32602)
+        self.assertEqual(agent("tools/call", {"name": "answer"})["error"]["code"], -32602)
         f = Path(self.tmp.name) / "hermes.token"
         f.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
         user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
-        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "thread_state",
-                                       "workbench_settings"})
+        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "workbench_settings", "answer"})
         got = user.tool("workbench_settings")
         self.assertFalse(got["isError"], got)
         self.assertIn("cap", {r["key"] for r in got["structuredContent"]["rows"]})
@@ -35259,6 +35884,43 @@ class AgentMcp(Base):
         mine = user.tool("list_requests")["structuredContent"]["requests"]
         self.assertEqual([r["id"] for r in mine], [sent["structuredContent"]["id"]])  # its own, by `via`
         self.assertEqual(self.chat.thread()[-1]["via"], "hermes")
+
+    def test_a_user_tier_token_answers_a_card_and_starts_a_new_chat_over_mcp_and_an_agents_does_neither(self):
+        # #1724: answer (the #1708/#1712 cards) and ask_workbench's `new` (#1713's New chat) for a
+        # token that speaks as the user; the chat records the answer by the token's name
+        self.chat.set_answers(True)
+        f = Path(self.tmp.name) / "hermes.token"
+        f.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
+        user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
+        self.assertEqual(user.tool("answer")["content"][0]["text"], "No prompt waits on the user.")
+        with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_root"}), contextlib.redirect_stderr(io.StringIO()):
+            cid = run_wb("chat", "ask", "--ask=permission", "--tool=shell", "--text=rm -rf build",
+                         "--pid", str(os.getpid())).strip()
+        listed = user.tool("answer")
+        self.assertEqual([c["id"] for c in listed["structuredContent"]["cards"]], [cid])
+        self.assertIn("rm -rf build", listed["content"][0]["text"])
+        self.assertTrue(user.tool("answer", id=cid, reply="always")["isError"])          # the terminal's alone
+        got = user.tool("answer", id=cid, reply="once")
+        self.assertFalse(got["isError"], got)
+        self.assertEqual(self.chat.asks_view()[0]["answer"]["via"], "hermes")
+        self.assertTrue(user.tool("answer", id=cid, reply="reject")["isError"])          # the first answer wins
+        made = {}
+
+        def new_chat(body, via=None):
+            made.update(body, via=via)
+            return 200, {"message": {"id": "m-new"}, "thread": "claude:s-new", "routed": "headless",
+                         "resume": "cd /p && claude --resume s-new"}
+        opts = {"on": True, "projects": [{"repo": "/p", "name": "p"}],
+                "drivers": [{"driver": "claude", "ok": True}], "driver": "claude"}
+        with mock.patch.object(self.chat, "new_chat", new_chat), mock.patch.object(self.chat, "new_chat_options", lambda: opts):
+            got = user.tool("ask_workbench", text="start the parser", repo="/p", new=True)
+            self.assertFalse(got["isError"], got)
+            self.assertEqual((made["repo"], made["driver"], made["text"], made["via"]), ("/p", "claude", "start the parser", "hermes"))
+            self.assertIn("to conversation claude:s-new (headless)", got["content"][0]["text"])
+            agent = self._server()
+            refused = agent.tool("ask_workbench", text="start one", repo="/p", new=True)
+            self.assertTrue(refused["isError"])
+            self.assertIn("speaks as the user", refused["content"][0]["text"])
 
     def _outside(self) -> int:
         """A live process that is no ancestor of the MCP server: a driver it runs outside."""
@@ -43654,7 +44316,7 @@ class Routes(Base):
                       self.dry("trivial", free, "significant", "deepseek/deepseek-flash")["change"])
         # the busy opt-in with only free API models: no cap either, the free mark said
         self.route("trivial", "--api", free)
-        busy = self.dry("busy", "api")["change"]
+        busy = self.dry("busy", "api", "--said", "don't make me wait")["change"]  # a driver's: the user's words (#1733)
         self.assertIn(f"{privacy.FREE_LINE} (trivial)", busy)
         self.assertNotIn("cap", busy)
 
@@ -43995,7 +44657,7 @@ class Routes(Base):
         os.environ["CLAUDECODE"] = "1"
         self.assertEqual(self.route("trivial", "--thinking", "on")[:2],
                          (0, "changed: trivial: thinking off → on\n"))
-        for argv in (("all", "api"), ("busy", "api")):
+        for argv in (("all", "api"), ("busy", "api", "--said", "don't make me wait")):  # busy: their words (#1733)
             with self.subTest(argv=argv):
                 asked = self.dry(*argv)
                 self.assertTrue(asked["gate"])
@@ -49997,6 +50659,179 @@ class ApiSpendKeyhole(_KeyholeTest):
             self.assertEqual(self.up.seen, [], provider)               # nothing went upstream
 
 
+    def in_flight(self, kh, m):
+        """A request to ``kh`` that streamed one delta and waits on a silent provider, as a
+        runner's keyhole holds one when it is killed (#1801); its note under the task."""
+        delta = {"model": m.name, "choices": [{"index": 0, "delta": {"content": "x" * 40}}]}
+        self.up.mode, self.up.status, self.up.ctype = "raw", 200, "text/event-stream"
+        self.up.pieces, self.up.tail = [f"data: {json.dumps(delta)}\n\n".encode()], 3
+        size = self.cut(kh, read=20)
+        flying = self.task.dir / "flying"
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            notes = list(flying.glob("*.json"))
+            if notes and json.loads(notes[0].read_text()).get("out"):
+                return size, notes[0]
+            time.sleep(0.05)
+        self.fail(f"no note of the request in flight: {list(flying.glob('*'))}")
+
+    def test_a_request_in_flight_is_noted_beside_its_task_until_booked_and_never_left_for_the_reap(self):
+        # #1801 (2026-12-04): the requests in flight lived in the runner's memory alone, so a
+        # runner killed hard took them with it; each is now noted under the task until booked
+        from workbench import meter
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        usage = []
+        kh = self.keyhole(m, on_usage=usage.append)
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0):
+            size, note = self.in_flight(kh, m)
+        rec = json.loads(note.read_text())
+        self.assertEqual((rec["model"], rec["provider"], rec["cost"], rec["tokens"], rec["started"]),
+                         (m.id, "deepinfra", [{"input": 3, "output": 15}], -(-size // 4), True))
+        self.assertGreaterEqual(rec["out"], 10)                  # the delta's 40 characters
+        self.assertEqual(usage, [])
+        kh.close()                                               # drive's finally books it
+        self.assertEqual(len(usage), 1)
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])  # booked: no note
+        self.assertEqual(meter.book_left(self.task), 0.0)        # so the reap books it never again
+        self.assertEqual(store.read_jsonl(meter.ledger_path())[0], [])
+        ok = self.keyhole(m, on_usage=usage.append)
+        self.up.mode = "ok"
+        self.assertEqual(self.post(ok)[0], 200)                  # a whole answer leaves none either
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])
+
+    def test_a_runner_killed_with_a_request_in_flight_has_it_booked_as_cut_by_the_reap_once(self):
+        # #1801 (2026-12-04): only Keyhole.close(), from drive's finally, booked a request in
+        # flight, and SIGKILL, the OOM killer or a power loss skip it: the provider billed the
+        # request while the ledger, the day cap's room, a run's budget and wb spend said $0
+        from workbench import cli, meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 100, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        usage = []
+        kh = self.keyhole(m, on_usage=usage.append)
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0):
+            _, note = self.in_flight(kh, m)
+        left = note.read_bytes()
+        kh.close()                                               # what the close would have booked
+        (cut,) = usage
+        note.write_bytes(left)                                   # the note a killed runner leaves
+        queued = note.with_name("queued.json")                   # one still in the provider's queue
+        queued.write_text(json.dumps({**json.loads(left), "queued": True, "started": False}))
+        self.task.set_status(phase="running", pid=None, round=2)
+        backdate(self.task.name)
+        self.assertTrue(cli.reap(self.task))
+        (row,) = store.read_jsonl(meter.ledger_path())[0]
+        want = meter.usage_tokens(cut)
+        self.assertEqual((row["kind"], row["source"], row["cut"], row["task"], row["model"], row["round"],
+                          row["tok"]), ("step", "keyhole", True, self.task.name, m.id, 2, want))
+        self.assertAlmostEqual(row["usd"], (want["in"] * 3 + want["out"] * 15) / 1e6)
+        self.assertGreater(row["usd"], 0)
+        self.assertEqual(meter.run_total([self.task.name]), round(row["usd"], 10))  # a run's budget
+        self.assertEqual(meter.today()["usd"], round(row["usd"], 6))                # the day cap's room
+        self.assertEqual(self.task.status["api"]["usd"], round(row["usd"], 6))
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])
+        self.assertEqual(meter.book_left(self.task), 0.0)        # once: the next runner books nothing
+        self.assertFalse(cli.reap(self.task))
+        self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
+    def test_a_request_the_reap_booked_while_its_runner_was_asleep_elsewhere_is_never_booked_again_by_its_close(self):
+        # #1801's review (2026-12-04): a reap on another machine sharing the state directory takes
+        # a runner that stopped beating for dead and books its notes; the runner was asleep, and
+        # when it woke its drive's finally closed the keyhole, which booked each request again
+        from workbench import cli, meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 100, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        kh = self.keyhole(m, on_usage=meter.Meter(self.task, m).on_usage)
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0):
+            self.in_flight(kh, m)
+        self.task.set_status(phase="running", pid=999999, machine="other-box", beat=60, round=1)
+        backdate(self.task.name)
+        self.assertTrue(cli.reap(self.task))                     # its beat stopped: taken for dead
+        self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
+        kh.close()                                               # it wakes: drive's finally
+        (row,) = store.read_jsonl(meter.ledger_path())[0]
+        self.assertTrue(row["cut"])
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])
+
+    def test_a_runner_wb_stop_had_to_sigkill_has_its_requests_in_flight_booked_by_the_stop(self):
+        # #1801's review (2026-12-04): _stop_runner SIGKILLs a runner that outlives SIGTERM by 15 s
+        # (wb stop, discard, takeover, update --stop, a bench's preemption) and wb stop then sets
+        # phase stuck, which the reap never looks at: its notes were left unbooked for good
+        from workbench import cli, meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 100, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        usage = []
+        kh = self.keyhole(m, on_usage=usage.append)
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0):
+            _, note = self.in_flight(kh, m)
+        left = note.read_bytes()
+        kh.close()
+        note.write_bytes(left)                                   # the note a killed runner leaves
+        deaf = subprocess.Popen(
+            [sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+             "print('up', flush=True); time.sleep(60)", "workbench.runner", self.task.name],
+            stdout=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(deaf.wait)
+        self.addCleanup(lambda: deaf.poll() is None and deaf.kill())
+        deaf.stdout.readline()                                   # SIGTERM ignored from here
+        self.task.set_status(phase="running", pid=deaf.pid, round=1)
+        self.assertTrue(cli.runner_alive(self.task))
+        real = cli.wait_exit
+        with mock.patch.object(cli, "wait_exit", lambda pid, _t: real(pid, 0.3)):
+            cli._stop_runner(self.task)
+        self.assertEqual(deaf.wait(10), -signal.SIGKILL)
+        (row,) = store.read_jsonl(meter.ledger_path())[0]
+        self.assertTrue(row["cut"])
+        self.assertGreater(row["usd"], 0)
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])
+        self.task.set_status(phase="stuck", pid=None)            # cmd_stop's, never reaped
+        backdate(self.task.name)
+        self.assertFalse(cli.reap(self.task))
+        self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
+
+    def test_a_queued_request_that_starts_is_noted_started_at_once_so_a_kill_in_its_silence_books_it(self):
+        # #1801's review (2026-12-04): the note was rewritten at most every FLYING_EVERY_S at the
+        # top of the read loop, so one last noted while it sat in the provider's queue, whose first
+        # event came within that and which then worked silently (DeepInfra's tool calls, #1349),
+        # kept a note saying queued, and book_left booked $0 for a request the provider bills
+        from workbench import meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 100, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        kh = self.keyhole(m, on_usage=meter.Meter(self.task, m).on_usage)
+        flying = self.task.dir / "flying"
+
+        def notes():
+            return [json.loads(p.read_text()) for p in flying.glob("*.json")]
+
+        def pieces():
+            yield b": keep-alive\n\n"                           # its queue
+            deadline = time.monotonic() + 10
+            while not any(n.get("queued") for n in notes()) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.kh_mod.FLYING_EVERY_S = 1e9                    # its next write is throttled away
+            delta = {"model": m.name, "choices": [{"index": 0, "delta": {"content": "x" * 40}}]}
+            yield f"data: {json.dumps(delta)}\n\n".encode()     # it starts, then works silently
+
+        self.up.mode, self.up.status, self.up.ctype = "raw", 200, "text/event-stream"
+        self.up.pieces, self.up.tail = pieces(), 6             # its silence outlasts the wait below
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0), \
+                mock.patch.object(self.kh_mod, "QUEUED_AFTER_S", 0):
+            def ask():
+                with contextlib.suppress(Exception):  # its connection closed by the cleanups
+                    self.post(kh)
+            threading.Thread(target=ask, daemon=True).start()
+            deadline = time.monotonic() + 3
+            while not any(n.get("started") for n in notes()) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual([(n["queued"], n["started"]) for n in notes()], [(True, True)])
+            self.assertGreater(meter.book_left(self.task), 0)    # a kill now: billed, booked
+            kh.close()
+        self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
+
+
 class Privacy(_KeyholeTest):
     """Privacy for API roles (#1021): a per-repo or per-task local_only, a standing copy that
     holds a credential refused, token
@@ -52658,6 +53493,45 @@ class RoleResolution(Base):
         with self.assertRaisesRegex(routes.RoutesError, "find is a deep workflow's role"):
             routes.read()
 
+    def test_an_accept_or_discard_that_tips_a_generator_roles_record_ends_with_wb_route_learns_note_1733(self):
+        # #1733 (2026-12-04): the close that moves a role's record says so, once, so the driver runs
+        # wb route learn then and not only at the weekly check; both closes, end to end
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_engine.py"
+        fake.write_text("import sys\nopen(sys.argv[1], 'wb').write(" + repr(IMAGE_PNG) + ")\n")
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        eng = {"command": f"{sys.executable} {fake} {{out}}"}
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": eng, "other": eng}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:sketch")
+        results_file = store.home() / "results.jsonl"
+
+        def kept(model, ok, n):
+            for i in range(n):
+                store.append_jsonl(results_file, {"ts": time.time() - 86400, "task": f"g-{model}-{i}", "role": "icons",
+                                                  "outcome": "accepted" if i < ok else "discarded", "model": model,
+                                                  "generator": True, "n": 2, "ran": True})
+        note = "note: the icons role's record now argues for image:sketch: wb route learn"
+        # accept: the role moved to another engine while t-a ran; t-a's kept take is sketch's third
+        kept("image:sketch", 2, 2)
+        kept("image:other", 1, 3)
+        self.assertEqual(self.begin("t-a", "--role", "icons")[0], 0)
+        self.set_role("icons", "--generator", "image:other")
+        runner.drive(store.Task("t-a"))
+        pick = cli.candidates_of(store.Task("t-a"))[0].name
+        code, out, err = self.wb("accept", "t-a", "--pick", pick, "--as", "icons/a.png", "-m", "A")
+        self.assertEqual(code, 0, err)
+        self.assertIn(note, out)
+        # discard: level records, and the role's engine's discard tips them to the other
+        results_file.write_text("")
+        kept("image:sketch", 3, 3)
+        kept("image:other", 3, 3)
+        self.assertEqual(self.begin("t-d", "--role", "icons")[0], 0)
+        runner.drive(store.Task("t-d"))
+        code, out, err = self.wb("discard", "t-d")
+        self.assertEqual(code, 0, err)
+        self.assertIn(note, out)
+
     def test_a_generator_roles_task_runs_detached_reaches_review_with_its_candidates_and_accept_pick_commits_one_1652(self):
         # #1652 (2026-11-28): wb start --role on a role whose model is an image engine runs it as a
         # task (it was refused, exit 2), no agent and no model; the chosen file lands as a commit
@@ -52783,6 +53657,185 @@ class RoleResolution(Base):
             self.assertEqual(code, 2, argv)
             self.assertIn(f"no agent: wb {argv[0]} has no code to", err)
             self.assertNotIn("damaged", err)
+
+    def test_resuming_a_generator_task_keeps_the_candidates_it_made_and_makes_only_the_rest_from_the_next_seed_1801(self):
+        # #1801 (2026-12-04): a resume emptied candidates/ and made all n again: an online engine that
+        # failed after two of four images was paid for seven. The ones made are kept, the rest made
+        # from the seed after the last, all of them at review, and the failure and resume say so
+        tmp = Path(self.tmp.name)
+        fake, calls, broken = tmp / "fake_engine.py", tmp / "calls.log", tmp / "broken"
+        fake.write_text(
+            "import sys, pathlib\n"
+            f"calls = pathlib.Path({str(calls)!r})\n"
+            "n = len(calls.read_text().split()) if calls.exists() else 0\n"
+            "calls.open('a').write(sys.argv[2] + '\\n')\n"
+            f"if n >= 2 and pathlib.Path({str(broken)!r}).exists():\n"
+            "    sys.exit('the service is down')\n"
+            "open(sys.argv[1], 'wb').write(" + repr(IMAGE_PNG) + ")\n")
+        broken.touch()
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps(
+            {"paid": {"command": f"{sys.executable} {fake} {{out}} {{seed}}", "online": True}}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:paid")
+        self.assertEqual(self.begin("t-gen", "--role", "icons", "--candidates", "4")[0], 0)
+        task = store.Task("t-gen")
+        runner.drive(task)
+        self.assertEqual(store.Task("t-gen").status["phase"], "failed")
+        first = cli.candidates_of(task)
+        self.assertEqual(len(first), 2)
+        made = {p: p.read_bytes() for p in first}
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]["text"]
+        self.assertIn("2 of 4 candidate(s) are made and kept. Once it can run, wb resume t-gen keeps the 2 "
+                      "candidate(s) made and makes the other 2", notice)
+        code, _, err = self.wb("feedback", "t-gen", "--text", "carry on")
+        self.assertEqual(code, 2)
+        self.assertIn("wb resume t-gen keeps the 2 candidate(s) made and makes the other 2", err)
+        out = task.dir / runner.GENERATED
+        (out / ".wb-image-cut").mkdir()                 # what a run killed mid-candidate leaves
+        (out / "half-made-99.json").touch()
+        broken.unlink()
+        code, said, err = self.wb("resume", "t-gen")
+        self.assertEqual(code, 0, err)
+        self.assertIn("resumed t-gen: its engine keeps the 2 candidate(s) made and makes the other 2", said)
+        runner.drive(store.Task("t-gen"))
+        st = store.Task("t-gen").status
+        self.assertEqual(st["phase"], "review", st.get("last"))
+        seeds = [int(s) for s in calls.read_text().split()]
+        # 5 calls, not 2 + 1 + 4; the resume from after the 4 seeds the first run took (#1801's review)
+        self.assertEqual(seeds, [seeds[0] + i for i in (0, 1, 2, 4, 5)])
+        picks = cli.candidates_of(task)
+        self.assertEqual(len(picks), 4)
+        self.assertEqual(sorted(json.loads(p.with_suffix(".json").read_text())["seed"] for p in picks),
+                         [seeds[0] + i for i in (0, 1, 4, 5)])
+        self.assertEqual({p: p.read_bytes() for p in first}, made)
+        self.assertFalse((out / ".wb-image-cut").exists() or (out / "half-made-99.json").exists())
+        self.assertEqual(sorted(st["candidates"]), sorted(p.name for p in picks))
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]
+        self.assertEqual(notice["kind"], "review")
+        self.assertIn("made 4 candidate(s)", notice["text"])
+        for p in picks:
+            self.assertIn(str(p), notice["text"])
+        self.assertEqual(notice["text"].count("(made before the resume)"), 2)
+        # cut off after the last one was made: a resume makes none and raises their review
+        store.Task("t-gen").set_status(phase="failed")
+        code, said, err = self.wb("resume", "t-gen")
+        self.assertIn("its engine keeps the 4 candidate(s) made and raises their review", said)
+        runner.drive(store.Task("t-gen"))
+        self.assertEqual((store.Task("t-gen").status["phase"], len(calls.read_text().split())), ("review", 5))
+        self.assertEqual(len(cli.candidates_of(task)), 4)
+
+    def _paid_image_role(self, script: str) -> Path:
+        """An online image role, icons, whose engine is a fake running ``script`` with argv
+        out, seed (each call's seed appended to calls.log first); calls.log's path."""
+        tmp = Path(self.tmp.name)
+        fake, calls = tmp / "fake_engine.py", tmp / "calls.log"
+        fake.write_text("import sys, pathlib\n"
+                        f"calls = pathlib.Path({str(calls)!r})\n"
+                        "calls.open('a').write(sys.argv[2] + '\\n')\n"
+                        "seed = int(sys.argv[2])\n" + script
+                        + "open(sys.argv[1], 'wb').write(" + repr(IMAGE_PNG) + ")\n")
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps(
+            {"paid": {"command": f"{sys.executable} {fake} {{out}} {{seed}}", "online": True}}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:paid")
+        return calls
+
+    def test_a_resumed_generator_task_never_tries_again_the_seed_its_engine_failed_on_1801(self):
+        # #1801's review (2026-12-04): a resume went on from the last kept candidate's seed, so it
+        # tried the one that failed first again, and an engine that always fails on one seed (an
+        # online service's content filter, an incomplete image) never got past it, resume after resume
+        tmp = Path(self.tmp.name)
+        first = tmp / "first"
+        calls = self._paid_image_role(
+            f"first = pathlib.Path({str(first)!r})\n"
+            "first.exists() or first.write_text(str(seed))\n"
+            "if seed == int(first.read_text()) + 2:\n"
+            "    sys.exit('NSFW content detected for this seed')\n")
+        self.assertEqual(self.begin("t-gen", "--role", "icons", "--candidates", "4")[0], 0)
+        runner.drive(store.Task("t-gen"))
+        self.assertEqual(store.Task("t-gen").status["phase"], "failed")
+        code, _, err = self.wb("resume", "t-gen")
+        self.assertEqual(code, 0, err)
+        runner.drive(store.Task("t-gen"))
+        st = store.Task("t-gen").status
+        self.assertEqual(st["phase"], "review", st.get("last"))
+        seeds = [int(s) for s in calls.read_text().split()]
+        self.assertEqual(len(seeds), len(set(seeds)), seeds)         # no seed tried twice
+        self.assertNotIn(seeds[0] + 2, [json.loads(p.with_suffix(".json").read_text())["seed"]
+                                        for p in cli.candidates_of(store.Task("t-gen"))])
+        self.assertEqual(len(cli.candidates_of(store.Task("t-gen"))), 4)
+        self.assertEqual(st["next_seed"], max(seeds) + 1)
+
+    def test_a_resumed_generator_tasks_failure_quotes_only_its_own_engine_log_1801(self):
+        # #1801's review (2026-12-04): engine.log was kept across runs, and an engine's error quotes
+        # its last lines, so a resumed run killed for memory (exit 137, nothing said) reported the
+        # first run's "the service is down" as its own
+        tmp = Path(self.tmp.name)
+        mode = tmp / "mode"
+        mode.write_text("down")
+        self._paid_image_role(
+            f"mode = pathlib.Path({str(mode)!r}).read_text()\n"
+            "if len(calls.read_text().split()) > 2 and mode == 'down':\n"
+            "    sys.exit('the service is down')\n"
+            "if mode == 'killed':\n"
+            "    sys.exit(137)\n")
+        self.assertEqual(self.begin("t-gen", "--role", "icons", "--candidates", "4")[0], 0)
+        runner.drive(store.Task("t-gen"))
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]["text"]
+        self.assertIn("the service is down", notice)
+        mode.write_text("killed")
+        code, _, err = self.wb("resume", "t-gen")
+        self.assertEqual(code, 0, err)
+        runner.drive(store.Task("t-gen"))
+        st = store.Task("t-gen").status
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]["text"]
+        self.assertEqual(st["phase"], "failed")
+        self.assertIn("exited 137 without an image", notice)
+        self.assertNotIn("the service is down", notice + st["last"])
+        self.assertIn("2 of 4 candidate(s) are made and kept", notice)
+        log = store.Task("t-gen").dir / runner.GENERATED / "engine.log"
+        self.assertNotIn("the service is down", log.read_text() if log.exists() else "")
+
+    def test_a_clips_frames_left_without_its_clip_is_never_kept_as_a_candidate_by_a_resume_1801(self):
+        # #1801's review (2026-12-04): media.publish moves the sidecar, then a clip's .png, then the
+        # clip; a runner killed between the last two left stem.json (with its seed) and stem.png,
+        # which cli.candidates_of lists, and a resume kept the frame strip as a video (or a
+        # spectrogram as an audio) candidate, counted it, and wb accept --pick could commit it
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_video.py"
+        fake.write_text("import sys\nopen(sys.argv[1], 'wb').write(" + repr(Videos.MP4) + ")\n")
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": {"command": f"{sys.executable} {fake} {{out}}"}}))
+        self.set_role("add", "clips", "--label", "Clips", "--used-for", "short trailers")
+        self.set_role("clips", "--generator", "video:motion")
+        self.assertEqual(self.begin("t-vid", "--role", "clips")[0], 0)
+        task = store.Task("t-vid")
+        out = task.dir / runner.GENERATED
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "a-trailer-5.json").write_text(json.dumps({"seed": 5, "format": "mp4", "seconds": 5,
+                                                          "width": 1280, "height": 720}))
+        (out / "a-trailer-5.png").write_bytes(IMAGE_PNG)
+        self.assertEqual([p.name for p in cli.candidates_of(task)], ["a-trailer-5.png"])
+        self.assertEqual(runner.kept_candidates(task), [])
+        self.assertEqual(runner.resume_words(task), "makes its candidates again")
+        with mock.patch.object(videos, "_exe", lambda name: None):
+            runner.drive(task)
+        self.assertEqual(store.Task("t-vid").status["phase"], "review", store.Task("t-vid").status.get("last"))
+        self.assertEqual([p.suffix for p in cli.candidates_of(task)], [".mp4", ".mp4"])
+        self.assertFalse((out / "a-trailer-5.png").exists() or (out / "a-trailer-5.json").exists())
+        self.assertNotIn("(made before the resume)", [r for r in store.notices() if r["task"] == "t-vid"][-1]["text"])
+        # an audio task's spectrogram the same; its clip and an image's file are kept
+        for kind, files, kept in (("audio", ("hello-5.png",), []), ("audio", ("hello-5.wav", "hello-5.png"), ["hello-5.wav"]),
+                                  ("image", ("icon-5.png",), ["icon-5.png"])):
+            t = store.Task(f"t-{kind}-{len(files)}")
+            (t.dir / runner.GENERATED).mkdir(parents=True)
+            store.write_json(t.dir / "task.json", {"via": "generator", "generator": f"{kind}:x", "n": 2})
+            store.write_json(t.dir / runner.GENERATED / files[0].replace(Path(files[0]).suffix, ".json"),
+                             {"seed": 5, **({"format": "png"} if kind == "image" else {})})
+            for f in files:
+                (t.dir / runner.GENERATED / f).write_bytes(b"x")
+            self.assertEqual([p.name for p, _ in runner.kept_candidates(t)], kept, (kind, files))
 
     def test_a_generator_role_on_an_online_engine_makes_one_candidate_and_is_refused_in_a_local_only_repo(self):
         # The owner, 2026-12-02: a paid service as a role's engine, run as a task, as wb image does it
@@ -54107,24 +55160,25 @@ class SettingsRoles(Base):
         self.assertTrue(out.endswith("; cap $5/day)\n"), out)         # said once
         self.set_role("trivial", "--api", "deepseek/deepseek-flash", "--day-usd", "5")  # kept on the GPU
         os.environ["CLAUDECODE"] = "1"
-        code, out, err = self.wb("route", "--dry-run", "--json", "busy", "api")
+        said = ("--said", "don't make me wait for the GPU")  # a driver's change is on the user's words (#1733)
+        code, out, err = self.wb("route", "--dry-run", "--json", "busy", "api", *said)
         asked = json.loads(out)
         self.assertEqual((asked["gate"], asked["approval"]["argv"]), (True, ["route", "busy", "api"]))
         self.assertEqual(asked["change"], "When the GPU is busy: wait → the role's API model (a role with an "
                                           "API model (trivial) starts on it while the GPU is busy; cap $5/day)")
-        code, out, err = self.wb("route", "busy", "api")
+        code, out, err = self.wb("route", "busy", "api", *said)
         self.assertEqual(code, 3)                                     # no yes: unchanged
         self.assertIn("approved none for this change", err)
         self.assertEqual(routes.read()["busy"], "wait")
         store.write_json(self.ok, {**asked["approval"], "at": time.time(), "by": "pane"})
-        code, out, err = self.wb("route", "busy", "api")
-        self.assertEqual((code, out), (0, f"changed: {asked['change']}\n"), err)
+        code, out, err = self.wb("route", "busy", "api", *said)
+        self.assertEqual((code, out), (0, f"changed: {asked['change']}\nAdded to How you work: GPU busy: api\n"), err)
         self.assertEqual(routes.read()["busy"], "api")
         self.assertIn("When the GPU is busy: a role with an API model starts on it", self.wb("route")[1])
-        back = json.loads(self.wb("route", "--dry-run", "--json", "busy", "wait")[1])
+        back = json.loads(self.wb("route", "--dry-run", "--json", "busy", "wait", "--said", "keep it local")[1])
         self.assertEqual((back["gate"], back["change"]),
                          (False, "When the GPU is busy: the role's API model → wait (queue, as before)"))
-        code, out, err = self.wb("route", "busy", "wait")             # no dialog to stop spending
+        code, out, err = self.wb("route", "busy", "wait", "--said", "keep it local")  # no dialog to stop spending
         self.assertEqual((code, routes.read()["busy"]), (0, "wait"), err)
         self.assertEqual(self.wb("route", "busy", "maybe")[0], 1)
 
@@ -56002,6 +57056,560 @@ class ChatBoot(Base):
                 self.assertIn("only the user makes the web app start with the machine", err.getvalue())
         self.assertEqual(len(self.ran()), calls)
 
+
+
+class RolesGrow(Base):
+    """Roles that grow with use (#1733, the owner, 2026-12-04): the orchestrator proposes a role for
+    work that keeps coming with none, learns a role's model from its own record and says each change
+    in one line with its undo; the user's words and undos stick, and the guards (an agent's call, a
+    role the user set, the cap, GPU-only users, new providers, money) hold in wb, not the skill."""
+    catalog = ApiHarness.catalog
+    wb = RoleResolution.wb
+    FLASH, PRO, HAIKU = "deepseek/deepseek-flash", "deepseek/deepseek-v4-pro", "anthropic/claude-haiku-5-5"
+
+    def setUp(self):
+        super().setUp()
+        self.catalog(ROLE_CATALOG, ROLE_AUTH)
+        self.routes = Path(os.environ["WB_ROUTES"])
+        self.n = 0
+
+    def ok(self, *argv):
+        code, out, err = self.wb(*argv)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def refused(self, code_wanted, said, *argv):
+        code, out, err = self.wb(*argv)
+        self.assertEqual(code, code_wanted, (argv, out, err))
+        self.assertIn(said, err)
+        return err
+
+    def hand(self, doc):
+        """routes.json as written by hand: no stamp, so a role in it was never changed through wb."""
+        self.routes.write_text(json.dumps({"v": 1, **doc}))
+
+    def done(self, role, model, outcome, cost=None, ago=1.0, **extra):
+        self.n += 1
+        row = {"ts": time.time() - ago * 86400, "task": f"t{self.n}", "outcome": outcome, "role": role,
+               "model": model, "ran": True, "steps": [],
+               **({"kind": "api", "api": {"cost": cost, "source": "usage"}} if cost is not None else {"kind": "gpu"}),
+               **extra}
+        store.append_jsonl(store.home() / "results.jsonl", row)
+        return row
+
+    def record(self, role, model, ok, n, cost=None, **extra):
+        for i in range(n):
+            self.done(role, model, "accepted" if i < ok else "discarded", cost, **extra)
+
+    def on_flash(self, **more):
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "api", "api": self.FLASH}}, **more})
+
+    def page(self):
+        from workbench import studio
+        return studio.page()[0]
+
+    # --- the tally and its proposal ---
+
+    def test_a_kind_seen_three_times_in_a_week_with_no_role_proposes_one(self):
+        store.append_jsonl(roster.seen_path(), {"ts": time.time() - 9 * 86400, "kind": "sprite-edit", "what": "old"})
+        for what in ("edit the knight sprite", "recolor the slime"):
+            self.ok("route", "seen", "sprite-edit", "--what", what)
+        out = self.ok("route", "seen", "sprite-edit", "--what", "fix the knight's outline")
+        self.assertTrue(out.startswith("sprite-edit: 3 in 7 days, no role fits (fix the knight's outline; recolor "
+                                       "the slime; edit the knight sprite): wb route add sprite-edit --label "), out)
+        self.assertIn("--learned '3 sprite-edit jobs since", out)
+        self.assertIn("then say it in one line with its undo (wb route undo sprite-edit)", out)
+        self.assertNotIn("sprite-edit", routes.read()["roles"])      # proposed, never added by the tally
+        rows = roster.seen_rows("sprite-edit")
+        self.assertEqual([r["by"] for r in rows], ["terminal"] * 3)
+
+    def test_a_kind_seen_twice_proposes_nothing_yet(self):
+        self.ok("route", "seen", "sprite-edit", "--what", "edit the knight sprite")
+        self.assertEqual(self.ok("route", "seen", "sprite-edit", "--what", "recolor"), "sprite-edit: 2 in 7 days\n")
+        self.refused(3, "is a role already", "route", "seen", "trivial", "--what", "x")
+        self.refused(3, "a word of wb route's", "route", "seen", "learn", "--what", "x")
+
+    def test_a_kind_the_user_said_no_role_for_is_never_proposed(self):
+        from workbench import studio
+        studio.set_role_line("no-role", "sprite-edit", "sprite-edit", said="no, keep that in trivial")
+        for _ in range(3):
+            out = self.ok("route", "seen", "sprite-edit", "--what", "edit a sprite")
+        self.assertIn("the user said no role for it (How you work)", out)
+        self.assertNotIn("wb route add", out)
+
+    def test_a_kind_with_no_engine_that_can_run_proposes_no_role(self):
+        os.environ["WB_IMAGES"] = str(Path(self.tmp.name) / "images.json")
+        for _ in range(3):
+            out = self.ok("route", "seen", "sprite-gen", "--what", "a knight sprite", "--makes", "image")
+        self.assertIn("no image engine here can run (wb image --list): none proposed", out)
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"pix": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        out = self.ok("route", "seen", "sprite-gen", "--what", "a slime sprite", "--makes", "image")
+        self.assertIn("wb route add sprite-gen", out)
+        self.assertIn("then wb route sprite-gen --generator image:<the engine images.md would pick: pix>", out)
+
+    # --- an agent's call ---
+
+    def test_an_agents_call_never_tallies_adds_learns_or_undoes_a_role(self):
+        self.on_flash()
+        before = self.routes.read_text()
+        os.environ["WB_TASK"] = "t-agent"
+        for argv in (("seen", "sprite-edit", "--what", "x"), ("add", "sprites", "--label", "S", "--used-for", "x"),
+                     ("undo", "trivial"), ("remove", "trivial"), ("trivial", self.PRO, "--learned", "x"),
+                     ("trivial", "gpu", "--said", "keep it local")):
+            with self.subTest(argv=argv):
+                self.refused(3, roster.AGENT_REFUSED, "route", *argv)
+        self.assertEqual(self.routes.read_text(), before)
+        self.assertFalse(roster.seen_path().exists())
+
+    # --- learned changes and their undo ---
+
+    def test_a_learned_add_starts_on_the_gpu_and_records_its_undo(self):
+        os.environ["CLAUDECODE"] = "1"
+        out = self.ok("route", "add", "sprite-edit", "--label", "Sprite edit", "--used-for", "editing 2D sprites",
+                      "--learned", "3 sprite-edit jobs since 12-01")
+        self.assertEqual(out, "changed: sprite-edit: added, Sprite edit, used for editing 2D sprites, on the GPU (the "
+                              "router picks) · learned: 3 sprite-edit jobs since 12-01 · undo: wb route undo sprite-edit\n")
+        row = routes.read()["roles"]["sprite-edit"]
+        self.assertEqual((row["via"], row["gpu"]), ("gpu", routes.AUTO))
+        self.assertEqual({k: row["learned"][k] for k in ("why", "was", "added")},
+                         {"why": "3 sprite-edit jobs since 12-01", "was": None, "added": True})
+        self.assertIn("learned " + time.strftime("%m-%d") + ": 3 sprite-edit jobs since 12-01 (wb route undo sprite-edit)",
+                      self.ok("route"))
+        self.assertIn('"learned"', self.ok("route", "--json"))
+
+    def test_undo_of_a_learned_add_removes_the_role_and_writes_no_role_in_how_you_work(self):
+        self.ok("route", "add", "sprite-edit", "--label", "Sprite edit", "--used-for", "editing sprites", "--learned", "3 jobs")
+        out = self.ok("route", "undo", "sprite-edit")
+        self.assertTrue(out.startswith("changed: sprite-edit: removed, undoing its learned add of "), out)
+        self.assertIn("Added to How you work: no role: sprite-edit\n", out)
+        self.assertNotIn("sprite-edit", routes.read()["roles"])
+        self.assertIn(f"- no role: sprite-edit ({time.strftime('%Y-%m-%d')}: undone in the terminal)", self.page())
+        for _ in range(3):
+            out = self.ok("route", "seen", "sprite-edit", "--what", "edit a sprite")
+        self.assertIn("the user said no role", out)
+
+    def test_undo_of_a_learned_model_change_restores_the_row_before_it(self):
+        self.on_flash()
+        self.ok("route", "trivial", self.PRO, "--learned", "accepted 4/4 vs 1/4")
+        self.assertEqual(routes.read()["roles"]["trivial"]["api"], self.PRO)
+        out = self.ok("route", "undo", "trivial")
+        self.assertIn("changed: trivial: back as before its learned change of ", out)
+        self.assertIn(f"API {self.PRO} → API {self.FLASH}", out)
+        row = routes.read()["roles"]["trivial"]
+        self.assertEqual((row["via"], row["api"], row.get("learned")), ("api", self.FLASH, None))
+        self.assertIn(f"- role trivial: API {self.FLASH} (", self.page())
+        # now the user's: a learned change never touches it again
+        self.refused(3, "the user set trivial (your line in How you work: role trivial: API", "route", "trivial",
+                     self.PRO, "--learned", "again")
+
+    def test_undo_with_no_learned_change_is_refused(self):
+        self.on_flash()
+        self.refused(3, "trivial has no learned change to undo", "route", "undo", "trivial")
+        self.refused(3, "no role 'nope'", "route", "undo", "nope")
+
+    def test_undo_from_a_driver_needs_the_users_words(self):
+        self.ok("route", "add", "sprite-edit", "--label", "S", "--used-for", "sprites", "--learned", "3 jobs")
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(2, "a driver undoes a learned change on the user's words", "route", "undo", "sprite-edit")
+        self.refused(2, "--said", "route", "--dry-run", "--json", "undo", "sprite-edit")
+        self.assertIn("sprite-edit", routes.read()["roles"])
+        self.ok("route", "undo", "sprite-edit", "--said", "undo that")
+        self.assertIn(f'- no role: sprite-edit ({time.strftime("%Y-%m-%d")}: "undo that")', self.page())
+
+    def test_removing_a_learned_role_writes_no_role_so_it_isnt_proposed_again(self):
+        self.ok("route", "add", "sprite-edit", "--label", "S", "--used-for", "sprites", "--learned", "3 jobs")
+        out = self.ok("route", "remove", "sprite-edit")
+        self.assertIn("Added to How you work: no role: sprite-edit", out)
+        self.assertIn("(" + time.strftime("%Y-%m-%d") + ": removed in the terminal)", self.page())
+        # a role the user added themselves, removed: no line (nothing was proposed)
+        self.ok("route", "add", "mine", "--label", "Mine", "--used-for", "x")
+        self.assertNotIn("How you work", self.ok("route", "remove", "mine"))
+
+    def test_a_roles_line_follows_the_users_later_change_and_goes_with_the_role_they_remove(self):
+        # #1733's second review: --said wrote `role trivial: API <pro>`, the user then put trivial on
+        # flash from their terminal, and How you work still said pro; a removed role's line stayed too
+        self.on_flash()
+        self.ok("route", "trivial", self.PRO, "--said", "use pro")
+        out = self.ok("route", "trivial", self.FLASH)
+        self.assertIn(f"Changed in How you work: role trivial: API {self.FLASH} (the newer choice decides)", out)
+        self.assertIn(f"- role trivial: API {self.FLASH} ({time.strftime('%Y-%m-%d')}: changed in the terminal)",
+                      self.page())
+        self.assertNotIn(self.PRO, self.page())
+        # a change that doesn't move the role's model keeps the user's own words byte for byte
+        from workbench import studio
+        studio.set_role_line("role", "trivial", "the cheap one", said="keep it cheap")
+        page = self.page()
+        self.ok("route", "trivial", "--used-for", "small fixes")
+        self.assertEqual(self.page(), page)
+        self.ok("route", "add", "sprites", "--label", "Sprites", "--used-for", "2D sprites", "--said", "add a sprites role")
+        self.assertIn("- role sprites: GPU (the router picks)", self.page())
+        out = self.ok("route", "remove", "sprites")
+        self.assertIn("Removed from How you work: role sprites: GPU (the router picks) (the role is gone)", out)
+        self.assertNotIn("role sprites", self.page())
+
+    def test_a_role_the_user_removed_can_be_proposed_again_and_its_engine_set_both_halves(self):
+        # #1733's second review: the stale line made the proposal's second half (its engine) exit 3 as
+        # "the user set sprites", a role added with no engine for the work it was proposed for
+        os.environ["WB_IMAGES"] = str(Path(self.tmp.name) / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"pix": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        self.ok("route", "add", "sprites", "--label", "Sprites", "--used-for", "2D sprites", "--said", "add a sprites role")
+        self.ok("route", "remove", "sprites")
+        for what in ("a knight", "a slime", "a door"):
+            out = self.ok("route", "seen", "sprites", "--what", what, "--makes", "image")
+        self.assertIn("wb route add sprites", out)
+        os.environ["CLAUDECODE"] = "1"
+        self.ok("route", "add", "sprites", "--label", "Sprites", "--used-for", "2D sprites", "--learned", "3 jobs")
+        self.ok("route", "sprites", "--generator", "image:pix", "--learned", "3 jobs")
+        self.assertEqual(routes.read()["roles"]["sprites"]["generator"], "image:pix")
+
+    def test_a_kind_the_user_has_a_line_for_is_recommended_never_half_added(self):
+        from workbench import studio
+        studio.set_role_line("role", "sprites", "generator image:pix", said="sprites go to pix")
+        for what in ("a knight", "a slime", "a door"):
+            out = self.ok("route", "seen", "sprites", "--what", what)
+        self.assertIn("How you work has the user's line for it (role sprites: generator image:pix): recommend", out)
+        self.assertNotIn("wb route add", out)
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(3, "the user has a line for sprites in How you work", "route", "add", "sprites", "--label", "S",
+                     "--used-for", "2D sprites", "--learned", "3 jobs")
+        self.assertNotIn("sprites", routes.read()["roles"])
+
+    def test_with_no_gpu_model_a_users_api_roles_give_a_proposed_role_their_api_model(self):
+        # #1733's second review: a laptop whose roles are all API was told "none proposed" on every
+        # third job, forever; a GPU-only user with no GPU model still gets none
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "api", "api": self.FLASH},
+                                           "significant": {"via": "api", "api": self.PRO}}})
+        with mock.patch.object(cli.models, "discover", return_value={}):
+            for what in ("draft the changelog", "draft the release notes", "draft the FAQ"):
+                out = self.ok("route", "seen", "drafts", "--what", what)
+            self.assertIn(f"then wb route drafts {self.PRO} --learned '3 drafts jobs since", out)
+            os.environ["CLAUDECODE"] = "1"
+            self.ok("route", "add", "drafts", "--label", "Drafts", "--used-for", "drafting docs", "--learned", "3 jobs")
+            self.ok("route", "drafts", self.PRO, "--learned", "3 jobs")
+            row = routes.read()["roles"]["drafts"]
+            self.assertEqual((routes.effective_via(routes.read(), "drafts"), row["api"]), ("api", self.PRO))
+            del os.environ["CLAUDECODE"]
+            self.hand({"roles": {}})
+            for what in ("a", "b", "c"):
+                out = self.ok("route", "seen", "notes", "--what", what)
+            self.assertIn("no GPU model here, and a role starts on the GPU: none proposed", out)
+
+    # --- the user's choices stick ---
+
+    def test_a_learned_change_never_touches_a_role_the_user_set(self):
+        self.ok("route", "trivial", self.FLASH, "--day-usd", "5")          # the user's, from their terminal
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(3, "the user set trivial (set by you " + time.strftime("%m-%d") + "): a learned change never "
+                     "reverses it", "route", "trivial", self.PRO, "--learned", "accepted 4/4 vs 1/4")
+        self.assertEqual(routes.read()["roles"]["trivial"]["api"], self.FLASH)
+
+    def test_a_learned_change_never_reverses_the_users_line_in_how_you_work(self):
+        from workbench import studio
+        self.on_flash()
+        studio.set_role_line("role", "trivial", f"API {self.FLASH}", said="use flash for small fixes")
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(3, f'your line in How you work: role trivial: API {self.FLASH}', "route", "trivial", self.PRO,
+                     "--learned", "accepted 4/4 vs 1/4")
+
+    def test_a_change_on_the_users_words_writes_their_line_and_drops_learned(self):
+        self.on_flash()
+        self.ok("route", "trivial", self.PRO, "--learned", "accepted 4/4 vs 1/4")
+        os.environ["CLAUDECODE"] = "1"
+        out = self.ok("route", "trivial", self.FLASH, "--said", "use flash for trivial")
+        self.assertIn(f"Added to How you work: role trivial: API {self.FLASH}", out)
+        row = routes.read()["roles"]["trivial"]
+        self.assertEqual((row["api"], row.get("learned")), (self.FLASH, None))
+        self.assertIn(f'- role trivial: API {self.FLASH} ({time.strftime("%Y-%m-%d")}: "use flash for trivial")',
+                      self.page())
+        self.refused(2, "one or the other", "route", "trivial", self.PRO, "--said", "x", "--learned", "y")
+
+    # --- guards ---
+
+    def test_a_learned_change_never_gives_a_gpu_only_user_an_api_model_or_online_engine(self):
+        self.hand({"roles": {}})
+        self.refused(3, "the user keeps to the GPU: a learned change never gives a role an API model", "route",
+                     "trivial", self.FLASH, "--learned", "x")
+        os.environ["WB_IMAGES"] = str(Path(self.tmp.name) / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({
+            "cloud": {"command": f"{sys.executable} -c pass {{out}}", "online": True},
+            "local": {"command": f"{sys.executable} -c pass {{out}}"}}))
+        self.ok("route", "add", "sprites", "--label", "Sprites", "--used-for", "2D sprites", "--learned", "3 jobs")
+        self.refused(3, "image:cloud is an online engine", "route", "sprites", "--generator", "image:cloud", "--learned", "x")
+        out = self.ok("route", "sprites", "--generator", "image:local", "--learned", "3 jobs")
+        self.assertIn("sprites: makes images with local (a generator, no agent) · learned: 3 jobs", out)
+        rec = routes.read()["roles"]["sprites"]["learned"]
+        self.assertEqual((rec["added"], rec["was"]), (True, None))        # still the learned add: one undo removes it
+
+    def test_a_learned_change_never_sends_code_to_a_provider_no_role_uses(self):
+        self.on_flash()
+        self.refused(3, "anthropic, which none of the user's roles uses: a new provider is their yes", "route",
+                     "writing", self.HAIKU, "--learned", "x")
+        self.ok("route", "writing", self.PRO, "--learned", "deepseek is in use")   # a provider in use: made
+
+    def test_a_learned_change_never_sets_the_cap_busy_agents_fallback_or_thinking(self):
+        self.on_flash()
+        before = self.routes.read_text()
+        for argv in (("cap", "9"), ("busy", "api"), ("all", "api"), ("trivial", "fallback", "gpu"),
+                     ("trivial", "--thinking", "on"), ("trivial", self.PRO, "--day-usd", "9"), ("driver", "session"),
+                     ("trivial", "--skills", "auto"), ("remove", "trivial"), ("find", "own"), ("find", "gpu")):
+            with self.subTest(argv=argv):
+                self.refused(3, cli.NOT_LEARNED, "route", *argv, "--learned", "x")
+        self.assertEqual(self.routes.read_text(), before)
+
+    def test_a_learned_change_that_would_set_a_first_day_cap_is_refused(self):
+        self.hand({"busy": "api", "roles": {"significant": {"via": "gpu", "api": self.PRO}}})
+        self.refused(3, "a learned change never sets or raises the day cap", "route", "trivial", self.FLASH,
+                     "--learned", "x")
+        self.assertIsNone(routes.read()["day_usd"])
+
+    # --- money ---
+
+    def test_a_learned_role_change_asks_at_careful_and_is_said_at_normal(self):
+        from workbench import studio
+        self.on_flash()
+        os.environ["CLAUDECODE"] = "1"
+        q = json.loads(self.ok("route", "--dry-run", "--json", "trivial", self.PRO, "--learned", "4/4 vs 1/4"))
+        self.assertEqual((q["gate"], q["topics"]), (False, ["roles", "spend"]), q)
+        self.assertTrue(q["change"].endswith(" · learned: 4/4 vs 1/4 · undo: wb route undo trivial"), q)
+        studio.set_ask_level("careful")
+        q = json.loads(self.ok("route", "--dry-run", "--json", "trivial", self.PRO, "--learned", "4/4 vs 1/4"))
+        self.assertTrue(q["gate"], q)
+        self.assertEqual(q["approval"]["argv"], ["route", "trivial", self.PRO, "--learned", "4/4 vs 1/4"])
+        self.refused(3, "approved none for this change", "route", "trivial", self.PRO, "--learned", "4/4 vs 1/4")
+        self.assertEqual(routes.read()["roles"]["trivial"]["api"], self.FLASH)
+        store.write_json(store.home() / routes.ROUTE_OK, {**q["approval"], "at": time.time()})
+        self.ok("route", "trivial", self.PRO, "--learned", "4/4 vs 1/4")
+        self.assertEqual(routes.read()["roles"]["trivial"]["api"], self.PRO)
+        # a GPU pin takes no yes as the user's own; learned, it is a role change Careful asks before
+        self.assertFalse(json.loads(self.ok("route", "--dry-run", "--json", "writing", "--gpu", "ollama/qwen3.8-27b"))["gate"])
+        q = json.loads(self.ok("route", "--dry-run", "--json", "writing", "--gpu", "ollama/qwen3.8-27b", "--learned", "3/3 vs 0/3"))
+        self.assertEqual((q["gate"], q["topics"]), (True, ["roles"]), q)
+
+    def test_a_learned_change_over_the_paid_limit_asks_at_every_level(self):
+        from workbench import studio
+        self.on_flash()
+        os.environ["CLAUDECODE"] = "1"
+        studio.set_limit(0.05)
+        self.record("trivial", self.PRO, 3, 3, cost=0.10)
+        for level in ("never", "normal"):
+            with self.subTest(level=level):
+                studio.set_ask_level(level)
+                q = json.loads(self.ok("route", "--dry-run", "--json", "trivial", self.PRO, "--learned", "x"))
+                self.assertTrue(q["gate"], q)
+                self.assertIn("over your paid limit, $0.05", q["asks"])
+        # a model with no known cost asks while a limit is set
+        q = json.loads(self.ok("route", "--dry-run", "--json", "writing", self.PRO, "--learned", "x"))
+        self.assertTrue(q["gate"], q)
+        self.assertIn("its cost a task unknown, with your paid limit $0.05", q["asks"])
+        studio.set_limit(None)
+        self.assertFalse(json.loads(self.ok("route", "--dry-run", "--json", "writing", self.PRO, "--learned", "x"))["gate"])
+
+    # --- learning ---
+
+    def test_learn_proposes_the_model_with_clearly_more_accepts_on_the_role(self):
+        self.on_flash()
+        self.record("trivial", self.FLASH, 1, 4, cost=0.01)
+        self.record("trivial", self.PRO, 4, 4, cost=0.02)
+        self.record("significant", self.HAIKU, 4, 4, cost=0.02)     # another role's record says nothing here
+        self.done("trivial", self.PRO, "accepted", 0.02, ago=40)     # past LEARN_DAYS
+        out = self.ok("route", "learn")
+        self.assertEqual(out, f"trivial: {self.FLASH} → {self.PRO} (accepted 4/4 vs 1/4 on trivial, 30 days): wb route "
+                              f"trivial {self.PRO} --learned 'accepted 4/4 vs 1/4 on trivial, 30 days'\n")
+        (p,) = json.loads(self.ok("route", "learn", "--json"))["proposals"]
+        self.assertEqual((p["kind"], p["to"]), ("learn", self.PRO))
+        changed = self.ok(*shlex.split(p["command"])[1:])
+        self.assertIn("· learned: accepted 4/4 vs 1/4 on trivial, 30 days · undo: wb route undo trivial", changed)
+        self.assertEqual(self.ok("route", "learn"), "nothing to learn (3 roles, 12 rows in 30 days)\n")
+
+    def test_learn_proposes_the_cheaper_model_when_accepts_are_level(self):
+        self.on_flash()
+        self.record("trivial", self.FLASH, 3, 4, cost=0.40)
+        self.record("trivial", self.PRO, 3, 4, cost=0.10)
+        out = self.ok("route", "learn")
+        self.assertIn(f"trivial: {self.FLASH} → {self.PRO} (accepted 3/4 vs 3/4 on trivial, 30 days, $0.13 vs $0.53 "
+                      "an accepted task)", out)
+        self.record("trivial", self.HAIKU, 3, 4, cost=0.39)          # not cheaper enough: never proposed
+        self.assertNotIn(self.HAIKU, self.ok("route", "learn"))
+
+    def test_learn_needs_three_tasks_on_each_model(self):
+        self.on_flash()
+        self.record("trivial", self.FLASH, 0, 2, cost=0.01)
+        self.record("trivial", self.PRO, 5, 5, cost=0.01)
+        self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
+        self.done("trivial", self.FLASH, "discarded", 0.01)
+        self.record("trivial", self.HAIKU, 2, 2, cost=0.01)
+        out = self.ok("route", "learn")
+        self.assertIn(f"→ {self.PRO}", out)
+        self.assertNotIn(self.HAIKU, out)
+
+    def test_learn_only_recommends_for_a_role_the_user_set(self):
+        self.ok("route", "trivial", self.FLASH, "--day-usd", "5")
+        self.record("trivial", self.FLASH, 1, 4, cost=0.01)
+        self.record("trivial", self.PRO, 4, 4, cost=0.01)
+        out = self.ok("route", "learn")
+        self.assertEqual(out, f"trivial: set by you {time.strftime('%m-%d')}; its record argues for {self.PRO} (accepted "
+                              "4/4 vs 1/4 on trivial, 30 days): recommend it, never change it\n")
+        self.assertNotIn("--learned", out)
+
+    def test_learn_proposes_no_api_model_to_a_gpu_only_user(self):
+        # Agents on the GPU: an API model's better record is neither run nor recommended (no nag)
+        gpu = "ollama/mimo-v2.6:9b-q8_0"
+        self.hand({"use": "gpu", "day_usd": 5, "roles": {"trivial": {"via": "gpu", "gpu": gpu, "api": self.FLASH}}})
+        self.record("trivial", gpu, 0, 4)
+        self.record("trivial", self.FLASH, 4, 4, cost=0.01)
+        self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
+
+    def test_learn_leaves_a_gpu_role_on_the_routers_pick_to_the_router(self):
+        self.hand({"roles": {}})
+        self.record("trivial", "ollama/mimo-v2.6:9b-q8_0", 0, 4)
+        self.record("trivial", "ollama/qwen3.8-27b", 4, 4)
+        self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
+        # pinned, it's the role's own model: learned like any
+        self.hand({"roles": {"trivial": {"via": "gpu", "gpu": "ollama/mimo-v2.6:9b-q8_0"}}})
+        self.assertIn("wb route trivial --gpu ollama/qwen3.8-27b --learned", self.ok("route", "learn"))
+
+    def test_learn_counts_a_generator_roles_kept_takes_per_engine(self):
+        self.hand({"roles": {"sprites": {"custom": True, "label": "Sprites", "about": "2D sprites",
+                                         "generator": "image:a"}}})
+        self.record("sprites", "image:a", 1, 4, generator=True)
+        self.record("sprites", "image:b", 4, 4, generator=True)
+        self.record("sprites", self.PRO, 4, 4, cost=0.01)           # a chat model never replaces an engine
+        (p,) = roster.learn(routes.read(), store.results(generators=True), lines=from_page())
+        self.assertEqual((p["kind"], p["to"]), ("learn", "image:b"))
+        self.assertTrue(p["command"].startswith("wb route sprites --generator image:b --learned 'accepted 4/4 vs 1/4"))
+        self.assertEqual(roster.learn(routes.read(), store.results(), lines=from_page()), [])  # the default leaves them out
+
+    def test_an_accept_that_tips_a_roles_record_notes_wb_route_learn(self):
+        self.on_flash()
+        self.record("trivial", self.FLASH, 1, 4, cost=0.01)
+        self.record("trivial", self.PRO, 2, 2, cost=0.01)
+        self.assertEqual(cli._learn_note(self.done("trivial", self.HAIKU, "accepted", 0.01)), "")
+        row = self.done("trivial", self.PRO, "accepted", 0.01)
+        self.assertEqual(cli._learn_note(row), f"note: the trivial role's record now argues for {self.PRO}: wb route learn")
+        self.assertEqual(cli._learn_note(self.done("trivial", self.PRO, "accepted", 0.01)), "")  # said once
+
+    def test_scout_lists_the_learned_proposals(self):
+        self.on_flash()
+        self.assertEqual(cli.scout_learn_lines(), [])
+        self.record("trivial", self.FLASH, 1, 4, cost=0.01)
+        self.record("trivial", self.PRO, 4, 4, cost=0.01)
+        lines = cli.scout_learn_lines()
+        self.assertEqual(lines[1], "Roles learned (wb route learn): run each command, say each in one line with its undo; "
+                                   "recommend the rest")
+        self.assertTrue(lines[2].startswith(f"  trivial: {self.FLASH} → {self.PRO}"), lines)
+        out = self.ok("scout")                                      # where the weekly check reads them
+        self.assertIn("\n".join(lines[1:]), out)
+
+    # --- generator rows ---
+
+    def test_a_generator_tasks_pick_is_a_row_the_router_never_reads(self):
+        task = store.Task("t-gen")
+        task.dir.mkdir(parents=True)
+        store.write_json(task.dir / "task.json", {"name": "t-gen", "via": "generator", "generator": "image:a",
+                                                  "role": "sprites", "n": 4, "created_at": time.time()})
+        row = results.record(task, "accepted", commit="abc")
+        self.assertEqual({k: row[k] for k in ("outcome", "role", "model", "generator", "n", "commit")},
+                         {"outcome": "accepted", "role": "sprites", "model": "image:a", "generator": True, "n": 4,
+                          "commit": "abc"})
+        self.assertEqual([r["task"] for r in store.results(trials=True, reports=True, generators=True)], ["t-gen"])
+        self.assertEqual(store.results(trials=True, reports=True), [])   # the router, slices, tuning, stats, spend
+
+    # --- the busy GPU ---
+
+    def test_busy_from_a_driver_needs_the_users_words(self):
+        self.on_flash()
+        os.environ["CLAUDECODE"] = "1"
+        for argv in (("busy", "api"), ("--dry-run", "--json", "busy", "api"), ("busy", "wait")):
+            with self.subTest(argv=argv):
+                self.refused(2, "the busy-GPU fallback changes only on the user's words", "route", *argv)
+        self.refused(3, cli.NOT_LEARNED, "route", "busy", "api", "--learned", "the GPU was busy 5 times")
+        self.assertEqual(routes.read()["busy"], "wait")
+        # --said is a role's or the busy GPU's line: never a cap, the Agents switch or the driver
+        for argv in (("cap", "9"), ("all", "api"), ("driver", "session"), ("learn",)):
+            with self.subTest(said=argv):
+                self.refused(2, "--said writes the user's own line", "route", *argv, "--said", "spend more")
+        self.assertEqual(routes.read()["day_usd"], 5)
+
+    def test_busy_from_the_users_words_writes_their_line(self):
+        self.on_flash()
+        os.environ["CLAUDECODE"] = "1"
+        out = self.ok("route", "busy", "api", "--said", "don't make me wait for the GPU")
+        self.assertIn("Added to How you work: GPU busy: api", out)
+        self.assertEqual(routes.read()["busy"], "api")
+        self.assertIn(f'- GPU busy: api ({time.strftime("%Y-%m-%d")}: "don\'t make me wait for the GPU")', self.page())
+        self.ok("route", "busy", "wait", "--said", "keep it local")
+        from workbench import studio
+        self.assertEqual(studio.role_lines()["busy"], "wait")
+        self.assertEqual(self.page().count("GPU busy"), 1)
+
+    def test_a_settings_change_of_busy_drops_the_opposite_line(self):
+        from workbench import studio
+        self.on_flash()
+        studio.set_role_line("busy", "", "api", said="don't make me wait")
+        os.environ["WB_ACTOR"] = "web"
+        out = self.ok("route", "busy", "wait")
+        self.assertIn("Removed from How you work: GPU busy: api (the newer choice decides)", out)
+        self.assertIsNone(studio.role_lines()["busy"])
+
+    # --- formats and plumbing ---
+
+    def test_the_roles_section_of_how_you_work_parses_and_keeps_the_rest_as_written(self):
+        from workbench import studio
+        text = ("# How I work\r\nShort answers.\r\n\r\n## Roles\r\n- role sprites: generator image:pix (2026-12-04: "
+                '"use pix for sprites")\r\nkeep 3D on the GPU\r\n- no role: photo-edit\r\n- GPU busy: API.\r\n'
+                "\r\n## Asking\r\n- never ask: spend\r\n")
+        got = studio.role_lines(text)
+        self.assertEqual((got["roles"], got["no_role"], got["busy"]),
+                         ({"sprites": "generator image:pix"}, {"photo-edit"}, "api"))
+        again = studio.with_role_line(text, "role", "photo-edit", "GPU (the router picks)", "2026-12-05: undone")
+        self.assertIn("keep 3D on the GPU\r\n- GPU busy: API.\r\n- role photo-edit: GPU (the router picks) "
+                      "(2026-12-05: undone)\r\n\r\n## Asking", again)
+        self.assertNotIn("no role: photo-edit", again)
+        # a model said with its own parenthesis keeps it: the note is the dated one (#1733's second review)
+        self.assertEqual(studio.role_lines(again)["roles"]["photo-edit"], "GPU (the router picks)")
+        self.assertEqual(studio.role_lines(again)["notes"][("role", "photo-edit")], "2026-12-05: undone")
+        self.assertEqual(studio.overrides(again), studio.overrides(text))   # the Asking section as it was
+        gone = studio.with_role_line(studio.with_role_line(studio.with_role_line(
+            "Short.\n", "busy", "", "api"), "busy", "", None), "busy", "", None)
+        self.assertEqual(gone, "Short.\n")
+        # a driver's whole-page write keeps the Roles lines (only wb route writes them)
+        studio._put_page(text)
+        f = Path(self.tmp.name) / "page.md"
+        f.write_text(text.replace("- no role: photo-edit\r\n", ""))
+        os.environ["CLAUDECODE"] = "1"
+        self.refused(2, "the Roles section's through wb route", "studio", "page", "--set-file", str(f),
+                     "--base", studio.page()[1])
+
+    def test_routes_json_keeps_a_learned_record_and_refuses_a_broken_one(self):
+        rec = {"ts": 1.0, "why": "3 jobs", "was": {"via": "api", "api": self.FLASH}, "added": False}
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "gpu", "learned": rec}}})
+        got = routes.read()["roles"]["trivial"]["learned"]
+        self.assertEqual((got["why"], got["was"]["api"], got["was"]["via"]), ("3 jobs", self.FLASH, "api"))
+        for bad in ({**rec, "why": 3}, {**rec, "why": "x" * (routes.ABOUT_MAX + 1)}, {**rec, "added": True},
+                    {**rec, "was": {**rec["was"], "learned": rec}}, {**rec, "was": {"via": "api"}}, {**rec, "more": 1},
+                    "x"):
+            with self.subTest(bad=bad):
+                self.hand({"roles": {"trivial": {"via": "gpu", "learned": bad}}})
+                with self.assertRaisesRegex(routes.RoutesError, "learned"):
+                    routes.read()
+
+    def test_seen_learn_and_undo_are_not_role_names(self):
+        for name in ("seen", "learn", "undo"):
+            with self.subTest(name=name):
+                self.assertIn("is taken", routes.custom_why(name, "x"))
+        self.assertTrue(self.ok("route").startswith("significant"))      # wb route alone still shows them
+
+    def test_the_dry_run_of_seen_and_learn_changes_nothing(self):
+        for argv in (("seen", "sprite-edit", "--what", "x"), ("learn",)):
+            with self.subTest(argv=argv):
+                self.assertEqual(json.loads(self.ok("route", "--dry-run", "--json", *argv)), {"change": "", "gate": False})
+        self.assertFalse(roster.seen_path().exists())
+
+
+def from_page() -> dict:
+    """How you work's Roles section, as roster reads it (none in a test that wrote no page)."""
+    from workbench import studio
+    return studio.role_lines()
 
 if __name__ == "__main__":
     unittest.main()

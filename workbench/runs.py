@@ -45,7 +45,7 @@ SHIPPED = PKG_ROOT / "agent" / "flows"
 RUN_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}\Z")
 STAGE_RE = re.compile(r"^[a-z][a-z0-9]{0,7}\Z")
 FLOW_KEYS = ("v", "name", "description", "params", "budget_usd", "budget_min", "context", "stages",
-             "command", "from")
+             "command", "from", "unattended")
 STAGE_KEYS = ("id", "card", "kind", "role", "items", "from", "split", "keep", "flow", "batch",
               "attempts", "schema", "tools", "skills", "ask", "setup", "test", "refix", "on_failure",
               "max_items", "claude", "final", "prompt", "compare", "escalate", "unless_exists", "question",
@@ -506,6 +506,8 @@ def validate(flow) -> list[str]:
             errs.append(f"{k}: a number")
     if "context" in flow and not isinstance(flow["context"], str):
         errs.append("context: text")
+    if "unattended" in flow and flow["unattended"] not in ("refuse", "fail"):  # #1710, permit.MODES
+        errs.append("unattended: refuse or fail (what an ask nobody answers on the web app does)")
     st = stages(flow)
     if not st or len(st) != len(flow.get("stages") or ()):
         return errs + ["stages: a list of stage objects"]
@@ -1171,15 +1173,85 @@ def _items_of(stage: dict, run: Run, params: dict) -> list:
     return list(items or [])
 
 
+def _refixes(rows: list) -> dict:
+    """(stage, src key) -> the journal's refix rows in order, less each one a `refix_cancelled`
+    row (its stage, src and review `key`) took back. A refix is journalled before its wb feedback,
+    as an item before its wb start (_start): written after, a driver that died between the two
+    (wb run stop's SIGTERM, an update, a kill) left the refix sent and unjournalled, so the review
+    sent the same must_fix again once the coder's round reached review, a second paid round past
+    refix's max (#1801, 2026-12-04)."""
+    out: dict = {}
+    for r in rows:
+        if r.get("kind") == "refix":
+            out.setdefault((r.get("stage"), r.get("src")), []).append(r)
+        elif r.get("kind") == "refix_cancelled":
+            got = out.get((r.get("stage"), r.get("src"))) or []
+            for i in range(len(got) - 1, -1, -1):
+                if got[i].get("key") == r.get("key"):
+                    del got[i]
+                    break
+    return out
+
+
+def _refix_fed(row: dict) -> bool:
+    """Whether the wb feedback a `refix` row announced reached its coder: its round past the one
+    reviewed (wb feedback writes round n + 1 to a task in review before it spawns the runner)."""
+    return (store.Task(str(row.get("task"))).status.get("round") or 0) > (row.get("round") or 0)
+
+
+def _resume_reached(name: str, since: float, until: float | None = None) -> bool:
+    """Whether a wb resume of task ``name`` ran at or after ``since`` (and before ``until``, the
+    next `resuming` row's, whose own resume is that row's): its `resumed` event (cli._resume
+    writes one each time, before it spawns the runner)."""
+    t = store.Task(name)
+    if not t.exists:
+        return False
+    return any(isinstance(e, dict) and e.get("kind") == "resumed" and (e.get("ts") or 0) >= since
+               and (until is None or (e.get("ts") or 0) < until)
+               for e in store.read_jsonl(t.dir / "events.jsonl")[0])
+
+
+def _settled(rows: list) -> list:
+    """The journal with each `resuming` row settled: the `resumed` or `held` row after it ends
+    it; one with neither (the driver died around its wb resume) is a `resumed` ok row if the
+    task's events say that resume ran, and nothing if they don't. Journalled only after wb
+    resume, a resume made by a driver that then died was never counted, so a second stop from
+    outside resumed it again, a paid round, where it is Claude's checkpoint (#1801, 2026-12-04);
+    counted unseen, one that never ran would end wb run stop's hold, and the next tick took the
+    report item as null (#1612). Only a dead driver's row reads the task's events. A dead
+    driver's row is settled by the next `resuming` of its task too, on the events before that
+    row: overwritten, it was dropped once wb run resume took the task up again, and the driver's
+    resume, uncounted, came back as a third (the review of #1801, 2026-12-04)."""
+    out: list = []
+    pending: dict = {}  # task -> index in out of its `resuming` row
+
+    def adopt(i: int, until: float | None) -> None:
+        r = out[i]
+        out[i] = {**r, "kind": "resumed", "ok": True, "why": "adopted"} \
+            if _resume_reached(str(r.get("task")), r.get("ts") or 0, until) else None
+
+    for r in rows:
+        if r.get("kind") == "resuming" and r.get("task") in pending:
+            adopt(pending.pop(r.get("task")), r.get("ts") or 0)
+        if r.get("kind") == "resuming":
+            pending[r.get("task")] = len(out)
+        elif r.get("kind") in ("resumed", "held") and r.get("task") in pending:
+            out[pending.pop(r.get("task"))] = None
+        out.append(r)
+    for i in pending.values():
+        adopt(i, None)
+    return [r for r in out if r is not None]
+
+
 def state(run: Run) -> dict:
     """{stage id: [Item, …]} in the flow's order, each item's state from the journal and its
     task; a barrier stage whose inputs aren't all in yet has None."""
     spec = run.spec
     flow, params = spec.get("flow") or {}, spec.get("params") or {}
-    rows = run.journal()
+    rows = _settled(run.journal())
     started = {}   # (stage, key) -> journal row
     final = {}     # (stage, key) -> (state, why)
-    refixes: dict = {}  # (stage, src key) -> [refix rows]
+    refixes = _refixes(rows)  # (stage, src key) -> [refix rows], a cancelled one left out (#1801)
     fed = {}
     escalated = set()  # (code stage, key): a review's asks left past refix's max sent it on (_take)
     run_stopped = set()  # tasks wb run stop stopped, not resumed since (_run_stopped, _live's, #1612)
@@ -1193,8 +1265,6 @@ def state(run: Run) -> dict:
             final.pop(k, None)
         elif r.get("kind") in ("output", "null", "not_run"):
             final[k] = (r.get("state") or r["kind"], r.get("why") or "")
-        elif r.get("kind") == "refix":
-            refixes.setdefault((r.get("stage"), r.get("src")), []).append(r)
         elif r.get("kind") == "fed":
             fed[r.get("stage")] = r
         elif r.get("kind") == "escalate":  # the trigger; "escalated" is the next role's start
@@ -1991,10 +2061,19 @@ def _take(run: Run, stage: dict, it: Item) -> None:
         if state == "done" and refix and it.src is not None:
             asks = get_path(obj, refix["path"])
             src_item = next((i for i in _src_items(run, stage) if i.key == it.src), None)
-            fixes = [r for r in run.journal() if r.get("kind") == "refix" and r.get("stage") == stage["id"]
-                     and r.get("src") == it.src]
+            fixes = _refixes(run.journal()).get((stage["id"], it.src)) or []
+            # this review's own refix, journalled before its wb feedback (#1801, 2026-12-04): a
+            # driver that died after it took the review up again here, so it is the review's end
+            # if the coder got it, never a second send; taken back and sent now if it didn't
+            mine = next((r for r in fixes if r.get("key") == it.key), None)
+            if mine and not _refix_fed(mine):
+                run.log(kind="refix_cancelled", stage=stage["id"], key=it.key, src=it.src,
+                        why="the driver stopped before wb feedback reached the coder")
+                fixes, mine = [r for r in fixes if r is not mine], None
             src_stage = stage_by(run.flow, stage.get("from")) or {}
-            if isinstance(asks, list) and asks and src_item and len(fixes) >= int(refix.get("max", 1)) \
+            if mine:
+                state, why = "superseded", f"refix {mine.get('count')} sent to {mine.get('task')}"
+            elif isinstance(asks, list) and asks and src_item and len(fixes) >= int(refix.get("max", 1)) \
                     and escalation(it.src) < len(src_stage.get("escalate") or []):
                 # past refix's max with asks left: the next role tries it from the base, this
                 # attempt kept for Claude (its task stays in review)
@@ -2023,18 +2102,21 @@ def _take(run: Run, stage: dict, it: Item) -> None:
                 if capped := _refix_held(run, stage, it, code):
                     _pause_at_cap(run, capped)
                     return
+                # journalled first, as _start journals an item (_refixes, #1801, 2026-12-04)
+                row = {"kind": "refix", "stage": stage["id"], "key": it.key, "src": it.src,
+                       "task": src_item.task, "count": len(fixes) + 1, "round": was}
+                run.log(**row)
                 r = _wb(["feedback", src_item.task, "--text", text], run)
-                if r.returncode == 3 and meter.RESETS in (r.stderr or "") + (r.stdout or ""):
-                    # its day, cap and model, so the next pass doesn't run wb feedback again while they hold
-                    run.log(kind="refix_held", stage=stage["id"], key=it.key, src=it.src, task=src_item.task,
-                            day=meter.day(), cap=meter.cap(), model=code.spec.get("model"), why=_last_line(r))
-                    _pause_at_cap(run, _last_line(r))
-                    return
-                if r.returncode == 0:
-                    run.log(kind="refix", stage=stage["id"], src=it.src, task=src_item.task,
-                            count=len(fixes) + 1, round=was)
+                if r.returncode == 0 or (r.returncode == 124 and _refix_fed(row)):
                     state, why = "superseded", f"refix {len(fixes) + 1} sent to {src_item.task}"
                 else:
+                    run.log(kind="refix_cancelled", stage=stage["id"], key=it.key, src=it.src, why=_last_line(r))
+                    if r.returncode == 3 and meter.RESETS in (r.stderr or "") + (r.stdout or ""):
+                        # its day, cap and model, so the next pass doesn't run wb feedback again while they hold
+                        run.log(kind="refix_held", stage=stage["id"], key=it.key, src=it.src, task=src_item.task,
+                                day=meter.day(), cap=meter.cap(), model=code.spec.get("model"), why=_last_line(r))
+                        _pause_at_cap(run, _last_line(r))
+                        return
                     why = f"refix not sent: {_last_line(r)}"
         run.log(kind="output", stage=stage["id"], key=it.key, state=state, why=why, task=it.task)
         _decide_outcome(run, stage, it, state)
@@ -2223,7 +2305,7 @@ def _run_stopped(run: Run, name: str) -> bool:
     own `wb stop <item>` leaves the same `last`, and wb run resume took that one up too (the
     review of #1278, 2026-11-25). Only a resume that ran ends it: wb run resume's refused at the day
     cap (an old journal's `resumed` ok false) let the next tick take the item as null (#1623)."""
-    kinds = [r.get("kind") for r in run.journal() if r.get("task") == name and (
+    kinds = [r.get("kind") for r in _settled(run.journal()) if r.get("task") == name and (
         r.get("kind") == "stopped" or (r.get("kind") == "resumed" and r.get("ok")))]
     return bool(kinds) and kinds[-1] == "stopped"
 
@@ -2273,30 +2355,51 @@ def _resume_items(run: Run) -> list[str]:
 
 def _resume_held(run: Run, stage: dict, it: Item, by: str) -> bool:
     """`wb resume` of held item ``it``, by the driver (_held) or wb run resume (_resume_items):
-    True when it runs again (journal `resumed` ok, ``by``). Every refusal keeps it held where it
+    True when it runs again (journal `resuming` before wb resume, then `resumed` ok, ``by``:
+    _settled). Every refusal keeps it held where it
     stopped, its state and work kept, until a resume that runs it: past the run's budget (a resume
     is a start, #1600) the run pauses there; refused with exit 3 (the day cap, which clears at
     midnight; a repo made local-only, Agents on the GPU: the user's to lift) it is journalled
-    `held` and the run paused, or under --overnight at the cap tried again each pass; refused
+    `held` and the run paused, or under --overnight at the cap tried again past midnight or a
+    raised cap (the cap's `held` has its `day`, `cap` and the task's `model`); refused
     otherwise it is Claude's checkpoint. wb run resume's refusal journalled `resumed` ok false, which
     ended wb run stop's hold, so the next tick took a report item as null, its paid work dropped,
     and read a code item as null, escalated to the paid role unasked; the driver's own refusal
     other than exit 3 was its null (#1623, 2026-11-27)."""
+    from . import cli
+    if not cli.runner_alive(t := store.Task(it.task)):
+        # what its killed runner left in flight, booked before the budget is asked: the run
+        # resumed it with room only the ledger thought it had (#1801, 2026-12-04)
+        meter.book_left(t)
     if over := _budget_stop(run, stage, paid_model(stage, it)):
         _pause_at_budget(run, over)
         return False
-    r = _wb(["resume", it.task], run)
-    if r.returncode == 0:
-        run.log(kind="resumed", task=it.task, by=by, ok=True, why="")
-        return True
-    why = _last_line(r)
-    mine = [x for x in run.journal() if x.get("task") == it.task]
-    if not (mine and mine[-1].get("kind") == "held" and mine[-1].get("code", 3) == r.returncode):
-        run.log(kind="held", task=it.task, by=by, code=r.returncode, why=why)  # once a refusal: _held reads its code
-    if r.returncode != 3:
+    mine = [x for x in _settled(run.journal()) if x.get("task") == it.task]
+    last = mine[-1] if mine else {}
+    model = store.Task(it.task).spec.get("model")
+    if last.get("kind") == "held" and last.get("day") == meter.day() and last.get("cap") == meter.cap() \
+            and last.get("model") == model:
+        # the day cap's refusal, that day, cap and model: no wb resume and no row, as _refix_held
+        # holds a refix. Each pass's `resuming` and `held` rows would wake the driver at once (#1543)
+        code, why, resets = 3, last.get("why") or f"the day cap ({meter.RESETS})", True
+    else:
+        # journalled first, settled by the `resumed` or `held` row after it (_settled, #1801,
+        # 2026-12-04): a driver that died after wb resume left the resume uncounted
+        since = store.now()
+        run.log(kind="resuming", task=it.task, by=by)
+        r = _wb(["resume", it.task], run)
+        if r.returncode == 0 or (r.returncode == 124 and _resume_reached(it.task, since)):
+            run.log(kind="resumed", task=it.task, by=by, ok=True, why="")
+            return True
+        code, why = r.returncode, _last_line(r)
+        resets = code == 3 and meter.RESETS in (r.stderr or "") + (r.stdout or "")
+        # _held reads its code; the cap's its day, cap and model too
+        run.log(kind="held", task=it.task, by=by, code=code, why=why,
+                **({"day": meter.day(), "cap": meter.cap(), "model": model} if resets else {}))
+    if code != 3:
         _checkpoint(run, f"{it.task}'s resume was refused ({why}); its work is kept: wb run resume "
                          f"{run.name} tries it again, or wb discard {it.task}", item=True)
-    elif not (meter.RESETS in (r.stderr or "") + (r.stdout or "") and run.spec.get("overnight")) and \
+    elif not (resets and run.spec.get("overnight")) and \
             run.set_status_if(lambda x: x.get("phase") == "running", phase="paused", why=why):
         run.notify("run_paused", f"paused: {why}. Done work is kept, and {it.task} waits where it stopped: "
                                  f"wb run resume {run.name} once that allows")
@@ -2309,7 +2412,7 @@ def _held(run: Run, stage: dict, it: Item) -> bool:
     for wb run resume while it doesn't.
     A resume refused with exit 3 (the day cap, which clears at midnight; a repo made local-only,
     Agents on the GPU: the user's to lift) holds it too, the run paused, or under --overnight
-    tried again each pass while the cap's refusal stands. A second stop from outside after the
+    tried again past midnight or a raised cap (_resume_held). A second stop from outside after the
     driver's resume is a checkpoint, Claude's call, never a loop of resumes (a spend stop aside:
     one a night, each past midnight). False for any other item. Every refusal holds it (_resume_held,
     #1623); past the run's budget the run pauses there: --overnight waits past the day cap only,
@@ -2320,7 +2423,7 @@ def _held(run: Run, stage: dict, it: Item) -> bool:
         return False
     if not _going(run.status):
         return True
-    mine = [r for r in run.journal() if r.get("task") == it.task]
+    mine = [r for r in _settled(run.journal()) if r.get("task") == it.task]
     if mine and mine[-1].get("kind") == "held" and mine[-1].get("code", 3) != 3:
         return True  # refused otherwise: at Claude's item checkpoint, which goes on, wb run resume's to retry
     why_out = cli.stopped_outside(st) or st.get("last") or "stopped"
@@ -3154,6 +3257,19 @@ def _budget(flow: dict, a, said: list, clamped: list | None = None) -> tuple[flo
     return usd_, mins
 
 
+def _unattended(flow: dict, given: str | None, clamped: list | None) -> str:
+    """The run's `unattended` (#1710): --unattended, else the flow's, else refuse. A repo's flow
+    (``clamped``, tighten's list) may only tighten it: its `refuse` under the user's `fail` is
+    clamped, and said."""
+    from . import permit
+    mine = flow.get("unattended") if permit.valid(flow.get("unattended")) else None
+    if clamped is None:
+        return given or mine or permit.DEFAULT
+    if mine and given and permit.stricter(mine, given) != mine:
+        clamped.append(f"unattended {mine} -> {given} (your --unattended)")
+    return permit.stricter(given or permit.DEFAULT, mine or permit.DEFAULT)
+
+
 def cmd_start(a) -> None:
     from . import cli, context
     if not RUN_RE.match(a.name or ""):
@@ -3207,6 +3323,7 @@ def cmd_start(a) -> None:
             if m is not None and not (meter.is_plan(m) or meter.is_free(m)) and meter.cap() is None:
                 _die(f"stage {s['id']} runs on {m.id} (role {item_role(s, probe)}), and {meter.no_cap()}")
     usd_, mins = _budget(flow, a, said, clamped)
+    unattended = _unattended(flow, getattr(a, "unattended", None), clamped)
     if clamped:  # one line, never asked (#1720): what this repo's flow asked past your settings
         said.insert(0, "repo flow: " + "; ".join(clamped))
     ctx = a.context or ""
@@ -3247,12 +3364,18 @@ def cmd_start(a) -> None:
     spec = {"name": a.name, "flow": flow, "flow_name": flow["name"], "flow_sha": sha, "source": source,
             "params": params, **({"exists": exists} if exists else {}),
             "context": ctx, "repo": str(repo),
-            **({"package_dir": str(start_dir)} if start_dir != repo else {}), "base": base,
+            # and the package its items get (cli._package from it, wb start's walk: their
+            # `subdir`, null for a plain subdirectory): the run's directory scope (_run_near)
+            **({"package_dir": str(start_dir), "subdir": _package_of(repo, start_dir, base)}
+               if start_dir != repo else {}), "base": base,
             # the branch it started from: its items get --base <sha>, which records no branch,
             # and wb accept --merge merged one into whatever branch was checked out by then
             # (#1541, 2026-11-26); null for a detached HEAD, tag or commit, as a task's
             "base_ref": a.base, "base_branch": gitops.start_branch(repo, a.base or "HEAD"), "cwd": os.getcwd(), "budget_usd": usd_, "budget_min": mins,
             "overnight": bool(a.overnight), "trial": bool(a.trial), "no_claude_md": bool(a.no_claude_md),
+            # what an ask nobody answers does in the conversation that started it (#1710, permit.thread_mode)
+            "unattended": unattended,
+            **({"headless_thread": ht["thread"]} if (ht := cli._headless_caller()) else {}),
             "side": routes.run_side(),  # as it started; the items read it live (#1627)
             "created": store.now(), "driver": {"python": sys.executable, "machine": store.machine()},
             **({"session": sid} if (sid := os.environ.get("CLAUDE_CODE_SESSION_ID")) else {}),
@@ -3342,16 +3465,61 @@ def dry_run(name: str, flow: dict, params: dict, exists: dict, ctx: str, base: s
     return out
 
 
+def _package_of(repo, start_dir, base) -> str | None:
+    """The package (repo-relative, or None) that wb start gives a run's items: they start with
+    `--repo <package_dir>` from the run's `cwd`, and cli._package walks up from there."""
+    from . import cli
+    try:
+        return cli._package(Path(repo), Path(start_dir), base or "HEAD")
+    except (OSError, ValueError):
+        return None
+
+
+def _run_near(sp: dict, where) -> bool:
+    """Whether a run is in directory `where`'s scope, by cli._scope's directory rule for its
+    items' tasks: its `cwd` or `repo` is `where` or inside it, or `where` is inside the spot its
+    items get: their package (run.json `subdir`, repo/subdir), else its `cwd` when that is inside
+    the repo, else the repo (real paths, case folded where the file system ignores case).
+    Inside the repo alone, a monorepo's sibling package claimed the run: `wb stop --all --repo
+    /mono/pkgB` stopped pkgA's driver and left its items, which _scope left pkgA's, running
+    (#1792's review, 2026-12-04; #695 for tasks). Its `package_dir` (where `wb run start` ran,
+    each item's --repo) is no spot of its own: from /r with --repo /r/src, or from
+    /mono/pkgA/src, `--repo /r/lib` or `/mono/pkgA/test` stopped every item and left the driver
+    starting more (the second review, 2026-12-04). A run from before `subdir` was recorded has
+    its package found again from `package_dir`. From ~ or /, only a run started in that very
+    directory. A run recording neither is everyone's."""
+    cwd, repo = sp.get("cwd"), sp.get("repo")
+    if not cwd and not repo:
+        return True
+    fold = store.folds_case(where)
+    real = lambda p: Path(os.path.realpath(p).lower() if fold else os.path.realpath(p))  # noqa: E731
+    here = real(where)
+    if here in (real(Path.home()), Path("/")):
+        return bool(cwd) and real(cwd) == here
+    sub = sp["subdir"] if "subdir" in sp else \
+        repo and sp.get("package_dir") and _package_of(repo, sp["package_dir"], sp.get("base"))
+    spot = repo and (real(Path(repo) / sub) if sub else None)
+    cwd, repo = cwd and real(cwd), repo and real(repo)
+    spot = repo and (spot or (cwd if cwd and cwd.is_relative_to(repo) else repo))
+    return bool(cwd and cwd.is_relative_to(here)
+                or repo and (repo.is_relative_to(here) or here.is_relative_to(spot)))
+
+
 def _runs_in_scope(a) -> list[Run]:
+    """The runs of the caller's scope (cli._caller): a run a session recorded is that session's;
+    any other, or every run when no session is given (`--repo` alone, from a terminal), goes by
+    directory. `--repo` without a session id scoped nothing, so `wb stop --all --repo alpha`
+    stopped beta's run too (#1792, 2026-12-04)."""
     from . import cli
     where, sessions, _ = cli._caller(a)
     out = []
     for n in all_runs():
         run = Run(n)
         sp = run.spec
-        if sessions and sp.get("session") and sp["session"] not in sessions:
-            continue
-        if sessions and not sp.get("session") and where and sp.get("cwd") != where:
+        if sessions and sp.get("session"):
+            if sp["session"] not in sessions:
+                continue
+        elif where and not _run_near(sp, where):
             continue
         out.append(run)
     return out

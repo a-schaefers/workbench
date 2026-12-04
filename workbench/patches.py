@@ -21,6 +21,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -134,21 +135,31 @@ def remote_of(root) -> str:
 
 class Changes(NamedTuple):
     """What a clone has that its upstream hasn't: commits (sha, subject), oldest first; the
-    porcelain lines of uncommitted changes (untracked files too, never ignored ones); the commit
+    porcelain lines of uncommitted changes (untracked files too, never ignored ones, and an edit
+    to a file marked skip-worktree or assume-unchanged, said so: `_scratch_index`); the commit
     they all stand on; its stashes ("stash@{n}: <message>"); and each other local branch's
     commits no remote has ({branch: [(sha, subject)]}). Claude Code's re-clone deletes stashes
-    and branches as well: a check of HEAD's commits alone let wb update wipe them (#1005)."""
+    and branches as well: a check of HEAD's commits alone let wb update wipe them (#1005).
+    ``staged``: the paths whose index holds a version of its own, neither HEAD's nor the
+    worktree's, which uncommitted.diff (the worktree's) can't carry (#1790). ``merges``: HEAD's
+    merge commits beside ``commits`` (format-patch skips merges); a branch's rows count its
+    merges too: a merge holds work of its own (a conflict resolved, a file added in it), and
+    one read past erased it (#1791)."""
     commits: list
     dirty: list
     base: str
     stashes: list
     branches: dict
+    staged: tuple = ()
+    merges: tuple = ()
 
     def __bool__(self):
-        return bool(self.commits or self.dirty or self.stashes or self.branches)
+        return bool(self.commits or self.dirty or self.stashes or self.branches or self.merges)
 
     def say(self) -> str:
         parts = [f"{len(self.commits)} local commit(s)"] if self.commits else []
+        if self.merges:
+            parts.append(f"{len(self.merges)} local merge commit(s)")
         if self.dirty:
             parts.append(f"{len(self.dirty)} uncommitted change(s)")
         if self.stashes:
@@ -159,14 +170,20 @@ class Changes(NamedTuple):
         return ", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else "".join(parts)
 
 
-def _commits(root, *span) -> list:
-    rows = _out(root, "log", "--reverse", "--no-merges", "--format=%H%x00%s", *span, "--")
+def _commits(root, *span, merges="--no-merges") -> list:
+    """(sha, subject) of ``span``'s commits, oldest first: ``merges`` "--no-merges" (the patches
+    format-patch writes), "--merges" (the merges alone) or "" (every one)."""
+    rows = _out(root, "log", "--reverse", *([merges] if merges else []), "--format=%H%x00%s", *span, "--")
     return [tuple(r.split("\0", 1)) for r in rows.splitlines() if r]
 
 
 def local_changes(root) -> Changes:
     up = _upstream(root)
-    commits = _commits(root, *([f"{up}..HEAD"] if up else ["HEAD", "--not", "--remotes"]))  # no upstream: what no remote has
+    span = [f"{up}..HEAD"] if up else ["HEAD", "--not", "--remotes"]  # no upstream: what no remote has
+    commits = _commits(root, *span)
+    # a merge no remote has is work too: --no-merges alone read a merge-only branch, or HEAD, as
+    # nothing, and the re-clone erased it (#1791, Astra's review, 2026-12-04)
+    merges = _commits(root, *span, merges="--merges")
     if up:  # HEAD's own base: a fetch (wb update --check's) moves the upstream ahead of it
         base = _out(root, "merge-base", "HEAD", up)
     else:
@@ -176,14 +193,25 @@ def local_changes(root) -> Changes:
     here, others = branch(root), {}
     for b in _out(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/").splitlines():
         if b and b != here:  # HEAD's own are `commits` above
-            if rows := _commits(root, f"refs/heads/{b}", "--not", "--remotes", "HEAD"):
+            if rows := _commits(root, f"refs/heads/{b}", "--not", "--remotes", "HEAD", merges=""):
                 others[b] = rows
-    return Changes(commits, [d for d in dirty if d], base, stashes, others)
+    # an edit staged and then undone on disk is in the index alone: the rescue's diff, the
+    # worktree's, lost it (#1790, Astra's review, 2026-12-04)
+    staged = _names(root, "diff", "--cached", "HEAD") & _names(root, "diff")
+    with _scratch_index(root) as (env, hidden):  # edits git is told to ignore are edits too (#1790)
+        hidden = sorted({os.fsdecode(p) for p in _git(root, "diff", "--name-only", "-z", "--no-renames", "--",
+                                                     *hidden, env=env).stdout.split(b"\0") if p} if hidden else ())
+    dirty += [f" M {p} (marked skip-worktree or assume-unchanged)" for p in hidden]
+    return Changes(commits, [d for d in dirty if d], base, stashes, others, tuple(sorted(staged)), tuple(merges))
 
 
-def uncommitted_diff(root) -> bytes:
-    """The worktree against HEAD, new untracked files included, as a binary diff `git apply`
-    takes: built in a scratch index, so the user's own index is never touched."""
+@contextmanager
+def _scratch_index(root):
+    """A copy of ``root``'s index, as (env naming it, the paths cleared in it): each file
+    `git update-index --skip-worktree` or `--assume-unchanged` marks, when it is on disk, has the
+    mark cleared there, so git sees its edits. status, add -A and diff read past them, and the
+    re-clone wiped a local edit to one, unsaved (#1790's review, 2026-12-04). One not on disk (a
+    sparse checkout's) is left marked: nothing of it to save. The user's own index is never written."""
     with tempfile.TemporaryDirectory() as scratch:
         index = Path(_out(root, "rev-parse", "--git-path", "index"))
         index = index if index.is_absolute() else Path(root) / index
@@ -191,15 +219,30 @@ def uncommitted_diff(root) -> bytes:
         if index.exists():
             shutil.copy2(index, tmp)
         env = {"GIT_INDEX_FILE": tmp}
+        marked = [os.fsdecode(r[2:]) for r in _git(root, "ls-files", "-v", "-z").stdout.split(b"\0")
+                  if r[:1] == b"S" or r[:1].islower()]
+        marked = [m for m in marked if os.path.lexists(os.path.join(root, m))]
+        for flag in ("--no-skip-worktree", "--no-assume-unchanged") if marked else ():  # one per call: the last wins
+            _git(root, "update-index", "-q", flag, "--", *marked, env=env)
+        yield env, marked
+
+
+def _names(root, *diff) -> set:
+    return {os.fsdecode(p) for p in _git(root, *diff, "--name-only", "-z", "--no-renames", "--").stdout.split(b"\0") if p}
+
+
+def uncommitted_diff(root) -> bytes:
+    """The worktree against HEAD, new untracked files included, and a file marked skip-worktree
+    or assume-unchanged (`_scratch_index`), as a binary diff `git apply` takes: built in a scratch
+    index, so the user's own index is never touched."""
+    with _scratch_index(root) as (env, _):
         _git(root, "add", "-A", env=env)
         return _git(root, *DIFF_PLAIN, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv",
                     "HEAD", "--", env=env).stdout
 
 
-def rescue(root, found: Changes) -> Path:
-    """Save ``found`` under $WB_HOME/rescued/<UTC time>/: a format-patch file per commit,
-    uncommitted.diff, and `base` (the commit they apply to); stash-<n>.diff for each stash
-    (its untracked files too), and branch-<name>/ with each other branch's commits."""
+def rescued_dir() -> Path:
+    """A new $WB_HOME/rescued/<UTC time>/, made."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     parent = store.home() / "rescued"
     parent.mkdir(parents=True, exist_ok=True)
@@ -208,25 +251,105 @@ def rescue(root, found: Changes) -> Path:
         d = parent / (stamp if n == 1 else f"{stamp}-{n}")
         try:
             d.mkdir()
-            break
+            return d
         except FileExistsError:
             n += 1
+
+
+def in_the_way(root, to) -> list[str]:
+    """The paths in the clone's tree, untracked or ignored, that moving HEAD to ``to`` writes over:
+    a file (or a link) on a path ``to`` adds, one standing where ``to`` puts a directory, and a
+    directory where it puts a file. git refuses an untracked one but overwrites an ignored one
+    without a word, both `pull --ff-only` and `reset --keep`: a user's data in an ignored file
+    became upstream's new template, and wb update said "updated" (#1789, 2026-12-04)."""
+    added = _git(root, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", "HEAD", to,
+                 "--").stdout.decode("utf-8", "surrogateescape").split("\0")
+    found = set()
+    for path in filter(None, added):
+        parts = path.split("/")
+        for i in range(1, len(parts) + 1):
+            rel = "/".join(parts[:i])
+            try:
+                st = os.lstat(Path(root) / rel)
+            except OSError:
+                break  # nothing there, nor under it
+            if i == len(parts) or not stat.S_ISDIR(st.st_mode):
+                found.add(rel)
+                break
+    dirs = {p for p in found if stat.S_ISDIR(os.lstat(Path(root) / p).st_mode)}
+    out = set()
+    if found - dirs:  # a file HEAD tracks that `to` makes a directory is git's, not the user's
+        out = (found - dirs) - set(_git(root, "--literal-pathspecs", "ls-files", "-z", "--",
+                                        *(found - dirs)).stdout.decode("utf-8", "surrogateescape").split("\0"))
+    if dirs:  # a directory `to` makes a file: only what in it git doesn't track, never a directory
+        # whole. ls-files names a tracked directory's files, never the directory, so `d` was said
+        # to be the user's and its tracked d/x.txt copied (the #1789 fix's review, 2026-12-04).
+        # --others without --exclude-standard lists the ignored too; a repo inside ends in "/"
+        out |= {o.rstrip("/") for o in _git(root, "--literal-pathspecs", "ls-files", "-z", "--others",
+                                            "--", *dirs).stdout.decode("utf-8", "surrogateescape").split("\0")
+                if o}
+    return sorted(out)
+
+
+def save_in_the_way(root, to) -> tuple[Path | None, list[str]]:
+    """Copy in_the_way's paths under a new rescued/ directory, at their paths in the clone, before
+    the move writes over them (#1789); (that directory, the paths), or (None, []) for none. An
+    OSError (a full disk) propagates: nothing has moved yet, and nothing may."""
+    paths = in_the_way(root, to)
+    if not paths:
+        return None, []
+    d = rescued_dir()
+    for rel in paths:
+        src, dst = Path(root) / rel, d / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if stat.S_ISDIR(os.lstat(src).st_mode):
+            shutil.copytree(src, dst, symlinks=True)
+        else:
+            shutil.copy2(src, dst, follow_symlinks=False)
+    return d, paths
+
+
+def rescue(root, found: Changes) -> Path:
+    """Save ``found`` under $WB_HOME/rescued/<UTC time>/: a format-patch file per commit, and
+    head.bundle when HEAD has merges of its own; uncommitted.diff (the worktree's), staged.diff
+    (the index's, when it holds versions of its own: `Changes.staged`), and `base` (the commit
+    they apply to); stash-<n>.diff for each stash
+    (its untracked files too), stash-<n>-staged.diff when its index differs from it, and branch-<name>/ with each other branch's commits (every one,
+    merges too, in branch-<name>.bundle)."""
+    d = rescued_dir()
     for i, (sha, _) in enumerate(found.commits, 1):
         _git(root, *DIFF_PLAIN, "format-patch", "-q", "--no-signature", "-1", f"--start-number={i}",
              "-o", str(d), sha)
     if found.dirty:
         (d / "uncommitted.diff").write_bytes(uncommitted_diff(root))
+    if found.staged:  # the index against HEAD, the user's own index read, never written
+        (d / "staged.diff").write_bytes(_git(root, *DIFF_PLAIN, "diff", "--cached", "--binary", "--no-ext-diff",
+                                             "--no-textconv", "HEAD", "--").stdout)
     for n in range(len(found.stashes)):
         show = (*DIFF_PLAIN, "stash", "show", "-p", "--binary", "--no-ext-diff", "--no-textconv")
         r = _git(root, *show, "--include-untracked", f"stash@{{{n}}}", check=False)
         if r.returncode:  # a git before 2.32 has no --include-untracked: the tracked part at least
             r = _git(root, *show, f"stash@{{{n}}}")
         (d / f"stash-{n}.diff").write_bytes(r.stdout)
-    for b, rows in found.branches.items():
+        # git stash show diffs the stash's worktree commit alone: a staged version of a file that
+        # differs from its worktree one (staged, then restored on disk) was in no file, and the
+        # re-clone deleted the stash (#1790, Astra's review, 2026-12-04). Its index commit (^2) too
+        s = f"stash@{{{n}}}"
+        if _git(root, "diff", "--quiet", "--no-ext-diff", "--no-textconv", f"{s}^2", s, "--", check=False).returncode:
+            (d / f"stash-{n}-staged.diff").write_bytes(_git(
+                root, *DIFF_PLAIN, "diff", "--binary", "--no-ext-diff", "--no-textconv", f"{s}^1", f"{s}^2", "--").stdout)
+    # a bundle holds every commit no remote has, merges too, which format-patch skips (#1791):
+    # git fetch <bundle> <sha>:refs/heads/<name> takes it back into any clone of the remote
+    if found.merges:  # the span local_changes read them in, so the bundle is never empty
+        up = _upstream(root)
+        _git(root, "bundle", "create", "-q", str(d / "head.bundle"),
+             *([f"{up}..HEAD"] if up else ["HEAD", "--not", "--remotes"]))
+    for b in found.branches:
         out = d / ("branch-" + b.replace("/", "-"))
-        for i, (sha, _) in enumerate(rows, 1):
-            _git(root, *DIFF_PLAIN, "format-patch", "-q", "--no-signature", "-1", f"--start-number={i}",
-                 "-o", str(out), sha)
+        out.mkdir(exist_ok=True)
+        _git(root, *DIFF_PLAIN, "format-patch", "-q", "--no-signature", "-o", str(out),
+             f"refs/heads/{b}", "--not", "--remotes", "HEAD")
+        _git(root, "bundle", "create", "-q", f"{out}.bundle", f"refs/heads/{b}", "--not", "--remotes")
     (d / "base").write_text(found.base + "\n")
     return d
 
@@ -359,6 +482,21 @@ def _ident(root, sha) -> dict:
     return {"author": author, "email": email, "date": int(date), "subject": subject}
 
 
+def _patch_id(root, sha) -> str | None:
+    """``sha``'s `git patch-id --stable`: its change, line numbers and whitespace aside, which an
+    amend that changes what it does moves and a rebase that replays it cleanly keeps; None when
+    git gives none (an empty change)."""
+    diff = _git(root, *DIFF_PLAIN, "diff-tree", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", sha,
+                check=False).stdout
+    try:
+        r = subprocess.run(["git", "-C", str(root), *gitops.PLAIN, "patch-id", "--stable"], input=diff,
+                           capture_output=True, start_new_session=True)
+    except OSError:
+        return None
+    out = r.stdout.decode("utf-8", "replace").split()
+    return out[0] if not r.returncode and out and re.fullmatch(r"[0-9a-f]{40,64}", out[0]) else None
+
+
 def _ident_row(ident) -> str | None:
     """``ident`` (patches.json's) as an _ident_rows row; None when it isn't one."""
     try:
@@ -431,15 +569,16 @@ def landed_lines(rb: Rebased) -> list[str]:
             + [f"{rb.kept} local patch(es) on top of upstream ({PATCH_BRANCH})"])
 
 
-def check_move(root, tip) -> None:
+def check_move(root, tip, onto="the rebased patches") -> None:
     """Refuse, changing nothing, when moving the live tree to ``tip`` would overwrite a file in
     it: an untracked file on a path ``tip`` adds made `reset --keep` fail only after wb update
     had stopped the tasks, saying "the pull is done" of a branch that never moved (#1005,
-    2026-11-22). The dry run is the same two-tree merge `reset --keep` does."""
+    2026-11-22). The dry run is the same two-tree merge `reset --keep` and a fast-forward do;
+    like them it passes over an ignored file (save_in_the_way's). ``onto``: what ``tip`` is."""
     r = _git(root, "read-tree", "-m", "-u", "-n", "HEAD", tip, check=False)
     if r.returncode:
         err = " ".join((r.stderr or r.stdout).decode("utf-8", "replace").split())
-        raise PatchError(f"moving {branch(root) or 'HEAD'} of {root} to the rebased patches would overwrite "
+        raise PatchError(f"moving {branch(root) or 'HEAD'} of {root} to {onto} would overwrite "
                          f"files in its tree, so nothing changed: {err[:400]} (move or remove them, then again)")
 
 
@@ -521,6 +660,8 @@ def list_patches(root, kind) -> None:
         print("the marketplace clone can't keep patches: Claude Code re-clones it on update")
         for sha, subject in found.commits:
             print(f"  local commit {sha[:7]}  {subject}")
+        for sha, subject in found.merges:
+            print(f"  local merge {sha[:7]}  {subject}")
         for line in found.dirty:
             print(f"  uncommitted {line}")
         for line in found.stashes:
@@ -560,9 +701,19 @@ def drop(root, kind, commit) -> None:
     if stopped:
         raise PatchError(f"without {what}, the later patch {stopped} doesn't apply: nothing changed")
     check_move(root, tip)  # a dropped deletion brings its file back, over an untracked one
+    # and over an ignored one without a word, as wb update's move does: a patch that stopped
+    # tracking the user's settings file and ignored it, dropped, put upstream's back over theirs
+    # (#1789's second review, 2026-12-04). Copied first: a copy that fails refuses, nothing moved
+    try:
+        kept, saved = save_in_the_way(root, tip)
+    except (gitops.GitError, OSError) as e:
+        raise PatchError(f"couldn't save the files the drop would write over, so nothing changed: {e}") from None
     move_branch(root, old, tip)
     print(f"dropped {what}; the tip before is kept at {BEFORE} (git reflog {BEFORE}: the earlier ones). "
           "wb update refreshes the mod")
+    if saved:
+        print(f"the drop wrote over files of yours git doesn't track ({', '.join(gitops.brief(saved))}): "
+              f"a copy of each is in {kept}")
 
 
 # --- wb patch check: has upstream fixed it another way? (#1005, 2026-11-22) ---------------------
@@ -1260,7 +1411,10 @@ def upstream(root, kind, commit, slug) -> None:
     # prepared row for wb update and no body file (the #1329 review, 2026-11-25)
     note_install(root)
     with _noting() as noted:  # the local commit wb update later drops when its pull request merges
-        _table(noted, "prepared")[slug] = _ident(root, sha)
+        # and the commit itself, by sha and patch id: a send that needed a conflict resolved carries
+        # a hunk of its own, held by no ref, so only this tells the merged patch from an amend (#1788)
+        _table(noted, "prepared")[slug] = {**_ident(root, sha), "local": sha,
+                                           **({"patch_id": pid} if (pid := _patch_id(root, sha)) else {})}
     # the body outside the worktree: a file left in it is an uncommitted change send refuses
     body, template = body_path(slug), wt / ".github/pull_request_template.md"
     had = body.exists()
@@ -1741,6 +1895,7 @@ def note_sent(root, slug, repo, url, pushed=None) -> None:
         if ident is not None:
             _table(noted, "sent")[slug] = {"repo": repo, "pr": number, "url": url,
                                            **{k: ident[k] for k in ("author", "email", "date", "subject")},
+                                           **{k: ident[k] for k in ("local", "patch_id") if isinstance(ident.get(k), str)},
                                            **({"pushed": pushed} if pushed else {})}
 
 
@@ -1782,7 +1937,8 @@ def _pr_state(repo, number, up, root) -> tuple[str | None, str, str | None]:
 def settle_sent(root) -> Settled:
     """wb update, on PATCH_BRANCH, before the rebase (never --check: the mod runs that on a timer,
     and it never asks GitHub): each pull request wb patch send opened, asked of gh once,
-    GH_SECS at most. Merged: its local commit (by ident) goes in ``skip``, and the row is marked
+    GH_SECS at most. Merged: its local commit (by ident; the one picked, `_as_sent`, or one whose
+    change the merge holds, `_holds`) goes in ``skip``, and the row is marked
     merged so a later run needn't ask again; `retire_sent` removes it once the commit is gone.
     Closed: said once, after the move (`closed_lines`). Open: nothing. Not asked: one line, the
     patch kept."""
@@ -1798,7 +1954,7 @@ def settle_sent(root) -> Settled:
         if ident is None or not isinstance(row.get("pr"), int) or not isinstance(row.get("repo"), str):
             continue
         n, subject = row["pr"], row["subject"]
-        sha = next((s for s, r in mine if r == ident), None)
+        sha, head = next((s for s, r in mine if r == ident), None), row.get("head")
         if not row.get("merged"):
             state, why, head = _pr_state(row["repo"], n, up, root)
             if state is None:
@@ -1815,7 +1971,17 @@ def settle_sent(root) -> Settled:
                     closed.append((slug, n, subject, ident))
                 continue
             marks[slug] = {"merged": True, **({"head": head} if head else {})}  # retire_sent's measure
-        if sha:
+        if sha and not _as_sent(root, sha, row) and not any(
+                _holds(root, sha, x) for x in (f"refs/heads/pr/{slug}", row.get("pushed"), head, up)):
+            # author, date and subject alone prove nothing: an amend after the merge (a review fix
+            # with --amend --no-edit) keeps all three, and the drop took what it added (#1788,
+            # Astra's review, 2026-12-04): kept, and the rebase replays it; what upstream has
+            # already merges away, the new part stays a patch, and only a real conflict stops it
+            if not row.get("kept_said"):
+                lines.append(f"your pull request #{n} merged, but the local patch {subject} holds changes it "
+                             "didn't carry (amended since?): kept it; wb patch list shows it")
+                marks[slug] = {**(marks.get(slug) or {}), "kept_said": True}
+        elif sha:
             skip.add(sha)
             dropped.append(f"your pull request #{n} merged: dropped the local patch {subject}")
     if marks:
@@ -1827,6 +1993,39 @@ def settle_sent(root) -> Settled:
                 elif isinstance(table.get(slug), dict):
                     table[slug].update(change)
     return Settled(skip, lines, dropped, closed)
+
+
+def _as_sent(root, sha, row) -> bool:
+    """Whether local commit ``sha`` is still the one wb patch upstream picked for the sent pull
+    request (its `sent` ``row``'s `local` sha, or the same `patch_id`): an amend that changes what
+    it does moves both. A send whose cherry-pick needed a conflict resolved carries a hunk of its
+    own, which neither pr/<slug>, the pushed commit, gh's head nor upstream holds as the local
+    patch has it, so _holds alone kept it after the merge and every wb update then refused on its
+    conflict (#1788's second review, 2026-12-04)."""
+    if sha == row.get("local"):
+        return True
+    pid = row.get("patch_id")
+    return isinstance(pid, str) and bool(pid) and _patch_id(root, sha) == pid
+
+
+def _holds(root, sha, x) -> bool:
+    """Whether commit ``x`` holds local commit ``sha``'s change: every path ``sha`` changed reads in
+    ``x`` as at ``sha``, or its diff reverse-applies to ``x``'s tree (its hunks' new lines are there,
+    beside other changes); ``x`` missing (None, or a commit this clone hasn't got) holds nothing."""
+    if not isinstance(x, str) or not x or _git(root, "cat-file", "-e", f"{x}^{{commit}}", check=False).returncode:
+        return False
+    paths = _names(root, "diff", f"{sha}^", sha)
+    if not paths:  # an empty commit: nothing in it to lose
+        return True
+    if _git(root, "--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--no-renames",
+            x, sha, "--", *sorted(paths), check=False).returncode == 0:
+        return True
+    with tempfile.TemporaryDirectory() as scratch:
+        patch, env = os.path.join(scratch, "patch"), {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
+        Path(patch).write_bytes(_git(root, *DIFF_PLAIN, "diff", "--binary", "--no-ext-diff", "--no-textconv",
+                                     "--no-renames", f"{sha}^", sha, "--").stdout)
+        _git(root, "read-tree", x, env=env)
+        return _git(root, "apply", "--cached", "--reverse", "--check", patch, env=env, check=False).returncode == 0
 
 
 def closed_lines(root, settled) -> list[str]:
@@ -1948,9 +2147,12 @@ def _worktrees(root) -> dict:
 
 def _landed_pr(root, slug, up) -> bool:
     """Whether every commit pr/<slug> added since wb patch upstream cut it is upstream's (``up``):
-    merged as it was, rebased (same author, date and subject, as `rebase_patches` tells), or
-    squashed into the same diff. The cut is the branch's first reflog entry; with no reflog,
-    or nothing committed yet (a cherry-pick still in conflict), it hasn't landed."""
+    merged as it was, cherry-picked or rebased cleanly (the same patch id, `git cherry`), or its
+    contents there however they got there (squashed, a conflict resolved): every path the
+    branch changed reads in ``up`` as at its tip. Author, date and subject alone prove nothing:
+    an amend keeps all three, and a review fix amended after the merge was taken as landed and
+    its branch deleted with it (#1788, 2026-12-04). The cut is the branch's first reflog entry;
+    with no reflog, or nothing committed yet (a cherry-pick still in conflict), it hasn't landed."""
     pr = f"refs/heads/pr/{slug}"
     if not up or not _out(root, "rev-parse", "-q", "--verify", up, check=False):
         return False
@@ -1966,8 +2168,10 @@ def _landed_pr(root, slug, up) -> bool:
     cherry = _out(root, "cherry", up, pr, cut, check=False).splitlines()
     if cherry and all(r.startswith("-") for r in cherry):
         return True
-    theirs = set(_ident_rows(root, f"{cut}..{up}"))
-    return all(row in theirs for row in mine)
+    paths = [os.fsdecode(p) for p in _git(root, "diff", "--name-only", "-z", "--no-renames", cut, pr,
+                                          check=False).stdout.split(b"\0") if p]
+    return bool(paths) and _git(root, "--literal-pathspecs", "diff", "--quiet", "--no-ext-diff", "--no-textconv",
+                                "--no-renames", up, pr, "--", *paths, check=False).returncode == 0
 
 
 def _carried(root, slug, row, remote) -> bool | None:
@@ -2129,9 +2333,13 @@ def init(root: Path, dest: Path) -> None:
     note_install(dest)
     print(f"workbench runs from {dest} now, branch {PATCH_BRANCH} tracking origin/{track}; "
           f"{carried} patch(es) carried over from the marketplace clone{keep}")
-    if found.stashes or found.branches:  # the marketplace clone is gone: rescued/ is their only copy
-        what = [f"{len(found.stashes)} stash(es) (stash-<n>.diff)"] if found.stashes else []
-        what += [f"branch {b} (branch-{b.replace('/', '-')}/)" for b in found.branches]
+    if found.stashes or found.branches or found.staged or found.merges:  # the marketplace clone is gone: rescued/ is their only copy
+        what = [f"{len(found.merges)} merge commit(s) (head.bundle)"] if found.merges else []
+        what += [f"the index's own version of {len(found.staged)} file(s) (staged.diff)"] if found.staged else []
+        what += [f"{len(found.stashes)} stash(es) (stash-<n>.diff"
+                 + (", stash-<n>-staged.diff" if any(saved.glob("stash-*-staged.diff")) else "") + ")"
+                 ] if found.stashes else []
+        what += [f"branch {b} (branch-{(n := b.replace('/', '-'))}/, branch-{n}.bundle)" for b in found.branches]
         print(f"not carried over, kept only in {saved}: {', '.join(what)}")
     print("patches are commits on it (wb patch list); wb update rebases them onto upstream's news. "
           "/reload-plugins (or a restart) loads the mod from it"

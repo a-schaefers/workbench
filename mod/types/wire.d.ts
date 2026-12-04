@@ -163,15 +163,18 @@ export type ChatThread = {
 /** one of the state's `asks` (chat.asks_view, #1708): an OpenCode permission ask or question form,
  * or a Claude Code permission prompt (`driver: 'claude'`, #1712), the web may answer, only while
  * Settings' Web app row has it on. `state` open (answer it), answering
- * (the web's answer on its way to OpenCode) or settled (`how`: web, terminal, cancelled, refused or
- * gone; `reply` what OpenCode took); a question's `questions` and its `answer` once given */
+ * (the web's answer on its way to OpenCode) or settled (`how`: web, terminal, cancelled, refused,
+ * gone or unanswered; `reply` what OpenCode took); a question's `questions` and its `answer` once given (`via`: the
+ * token that speaks as the user which gave it, #1724) */
 export type AskQuestion = { header: string; question: string; multiple: boolean; custom: boolean
   options: { label: string; description?: string }[] }
 export type AskCard = {
   id: string; ask: 'permission' | 'question'; tool: string; text: string; questions?: AskQuestion[]
   thread?: string; driver?: 'claude'; title: string; where: string; ts: number
-  state: 'open' | 'answering' | 'settled'; answer?: { reply?: string; answers?: string[][]; ts?: number }
-  how?: 'web' | 'terminal' | 'cancelled' | 'refused' | 'gone'; reply?: string
+  /** a headless turn's ask (#1710): no terminal behind it, refused unanswered at `closes` */
+  headless?: boolean; closes?: number
+  state: 'open' | 'answering' | 'settled'; answer?: { reply?: string; answers?: string[][]; via?: string; ts?: number }
+  how?: 'web' | 'terminal' | 'cancelled' | 'refused' | 'gone' | 'unanswered'; reply?: string
 }
 /** chat.open_runs: the runs strip's (runs.snapshot's rows, #1278): each stage's counts by state */
 export type OpenRun = {
@@ -205,6 +208,8 @@ export type ChatState = {
   driver?: DriverState | null; settings?: SettingsRev | null
   /** chat.theme (#1719): the web app's theme, opencode-dark (default), claude-light or claude-dark */
   theme?: string
+  /** chat.lang: the web app's language setting, a code with a catalog (chat.LANGS); absent at `auto`, the default */
+  lang?: string
   /** the orchestrator conversations (#1703), absent with fewer than two that can take a message
    * and none wb runs headless (#1713) */
   threads?: ChatThread[]
@@ -261,7 +266,8 @@ export type SettingRow = {
   view?: string
   /** the `studio` group's (settings.studio_rows, the Studio view): `page` How you work (`value` its text,
    * `version` sha256[:12] or "" for not written, `lines`, `max` bytes, `ts` the file's mtime, `edited` its newest
-   * logged change); `found` (`found` found.json or null, `age` seconds); `learned` (`notes`, newest first);
+   * logged change); `found` (`found` found.json or null, `age` seconds, `defaults` each media kind's default engine
+   * as Settings › GPU has it, #1751); `learned` (`notes`, newest first; `user_notes` wb notes, in their order, #1751);
    * `choose` (`choose` its lines, `ts`, `stale`: the page changed after they were written); `studio.asks` (kind
    * `asking`, Asking first, #1720, group `asking` in Settings: `level` the level (under Custom its base), `custom` whether every topic is the
    * user's to set (#1747), `drops` what choosing each level would drop now (lines, Settings choices), `levels` its
@@ -269,6 +275,7 @@ export type SettingRow = {
    * page's; `intro`, `precedence`, `who`: the view's words) */
   version?: string; lines?: number; choose?: string[]; max?: number; ts?: number | null; edited?: { ts: number; by: string } | null
   found?: StudioFound | null; age?: number | null; notes?: StudioNote[]; stale?: boolean
+  defaults?: MediaDefault[]; user_notes?: UserNote[]
   level?: string; custom?: boolean; drops?: Record<string, string[]>; levels?: SettingChoice[]; topics?: AskTopic[]; unknown?: string[]
   /** Asking first's card (group `asking`, in Settings since the owner-approved review, 2026-12-04): `mirror` the
    * Settings row drawn as a topic's control in place of its switch, `under` the rows drawn under a topic */
@@ -310,6 +317,10 @@ export type AskTopic = {
 }
 /** one of $WB_HOME/studio/notes.json's notes (studio.learn) */
 export type StudioNote = { id: string; ts: number; text: string }
+/** one of wb notes (notes.md, cli.user_notes, #1751): `id` its text's sha256[:6], which `wb notes drop` takes */
+export type UserNote = { id: string; text: string }
+/** a media kind's default engine as Settings › GPU's row has it (settings.media_defaults, #1751): `key` that row's */
+export type MediaDefault = { kind: string; label: string; name: string; key: string }
 /** `wb settings offers --json` (settings.offers): the web's changes due a word, with help (offers)
  * or without (notes) */
 export type SettingsOffers = {

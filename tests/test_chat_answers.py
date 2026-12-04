@@ -276,15 +276,13 @@ class Route(Home):
         c.close()
         return out
 
-    def test_the_user_answers_a_card_and_an_agents_or_a_delegates_token_never_sees_or_answers_one_1708(self):
+    def test_the_user_answers_a_card_and_an_agents_token_never_sees_or_answers_one_1708(self):
         chat.set_answers(True)
         cid = self.card()
-        agent, delegate = chat.agent_add("helper"), chat.agent_add("hermes", as_user=True)
-        for tok in (agent, delegate):
-            with self.subTest(tok=tok[:4]):
-                code, said = self.call("POST", "/api/ask", {"id": cid, "reply": "once"}, tok=tok)
-                self.assertEqual((code, said["code"]), (403, "agent_forbidden"))
-                self.assertNotIn("asks", self.call("GET", "/api/state", tok=tok)[1])
+        agent = chat.agent_add("helper")
+        code, said = self.call("POST", "/api/ask", {"id": cid, "reply": "once"}, tok=agent)
+        self.assertEqual((code, said["code"]), (403, "agent_forbidden"))
+        self.assertNotIn("asks", self.call("GET", "/api/state", tok=agent)[1])
         self.assertEqual([c["id"] for c in self.call("GET", "/api/state")[1]["asks"]], [cid])
         self.assertEqual(self.call("POST", "/api/ask", {"id": cid, "reply": "once"}), (200, {"id": cid, "state": "answering"}))
         self.assertEqual(self.call("POST", "/api/v1/ask", {"id": cid, "reply": "reject"})[0], 409)
@@ -292,6 +290,20 @@ class Route(Home):
         self.assertTrue(chat.user_only("POST", "/api/ask") and not chat.agent_may("POST", "/api/ask"))
         run_wb("chat", "answers", "off")
         self.assertEqual(self.call("POST", "/api/ask", {"id": cid, "reply": "once"})[0], 409)
+
+    def test_a_delegate_sees_and_answers_a_card_as_the_user_and_the_card_says_which_token_1724(self):
+        # #1724's Decision: a token that speaks as the user is the user's tier, so it answers a card
+        # (#1708 had kept it out while that tier was planned); its answer is recorded by its name,
+        # signed as the page's is, so the mod's hook takes it (#1712)
+        chat.set_answers(True)
+        cid = self.card()
+        wbu = chat.agent_add("hermes", as_user=True)
+        self.assertEqual([c["id"] for c in self.call("GET", "/api/state", tok=wbu)[1]["asks"]], [cid])
+        self.assertEqual(self.call("POST", "/api/ask", {"id": cid, "reply": "once"}, tok=wbu), (200, {"id": cid, "state": "answering"}))
+        card = next(c for c in chat.asks_view() if c["id"] == cid)
+        self.assertEqual((card["state"], card["answer"]["via"]), ("answering", "hermes"))
+        self.assertEqual(chat.ask_wait(cid, 0.2), "once")
+        self.assertTrue(chat.delegate_may("POST", "/api/ask") and not chat.delegate_may("POST", "/api/tokens"))
 
 
 class Row(Home):

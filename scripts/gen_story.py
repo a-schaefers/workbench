@@ -45,11 +45,14 @@ function storyFill(t: string, fields: Record<string, string>, partial = false): 
   })
 }
 // One of the page's sentences for the driver (`claude-code`, `opencode`, `any`), the fields the
-// caller has beside the driver's own; one it lacks stays as written
+// caller has beside the driver's own; one it lacks stays as written. In the page's language
+// (i18n.ts's t): the sentence, then the driver's words (STORY_PROSE), never its names
 function storyText(key: string, driver: string = 'any', fields: Record<string, string> = {}): string {
-  const t = STORY_TEXTS[key]
-  if (t === undefined) throw new Error('story: no key ' + key)
-  return storyFill(t, { ...(STORY_DRIVERS[driver] || STORY_DRIVERS['any']!), ...fields }, true)
+  const said = STORY_TEXTS[key]
+  if (said === undefined) throw new Error('story: no key ' + key)
+  const own: Record<string, string> = { ...(STORY_DRIVERS[driver] || STORY_DRIVERS['any']!) }
+  for (const k of STORY_PROSE) if (own[k]) own[k] = t(own[k])
+  return storyFill(t(said), { ...own, ...fields }, true)
 }
 """
 
@@ -61,6 +64,7 @@ def page_ts() -> str:
             + "// the fill. A plain script, as app.ts is: its names are the page's globals.\n"
             + f"const STORY_DRIVERS: Record<string, Record<string, string>> = {json.dumps(story.DRIVERS, indent=2)}\n"
             + f"const STORY_TEXTS: Record<string, string> = {json.dumps(texts, indent=2)}\n"
+            + f"const STORY_PROSE: string[] = {json.dumps(list(story.PROSE))}\n"
             + FILL_TS)
 
 

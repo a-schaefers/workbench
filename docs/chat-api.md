@@ -30,6 +30,7 @@ runs the new scripts.
 - [The agent flow, end to end](#the-agent-flow-end-to-end)
 - [An agent's view](#an-agents-view)
 - [An MCP server](#an-mcp-server)
+- [A2A](#a2a)
 - [Endpoints](#endpoints)
 - [Rows: messages](#rows-messages)
 - [The stream's events](#the-streams-events)
@@ -91,14 +92,19 @@ runs the new scripts.
   is `401 {"error": "bad or missing token: open the link from `wb chat url`", "code":
   "bad_token"}`; a revoked agent token is `401` with `"code": "token_revoked"`.
 - **The page's session:** the web app's own page, on its first request with the user's token
-  (the link's) from a browser, is answered with a cookie, `wb_session` (`HttpOnly`,
-  `SameSite=Strict`, `Path=/`, 30 days), and its proof in the `X-WB-Session` header of the same
-  answer; it may send the two together in place of the bearer, never the cookie alone (a browser
+  (the link's) from a browser, is answered with a cookie, `wb_session_<id>` (`HttpOnly`,
+  `SameSite=Strict`, `Path=/`, 400 days, set again while in use), and its proof in the `X-WB-Session`
+  header of the same answer; it sends the two together in place of the bearer from then on, keeping
+  no token, never the cookie alone (a browser
   sends a cookie to every port of `localhost`, so another server there may hold it). It holds a
   session secret, never the token. A request with an `Authorization` header is judged by that
   header alone. A new user token (`chat-token` deleted and the server started again) ends every
   session. A client never needs it: it is not sent to a request without a browser's
-  `Sec-Fetch-Site` or `Origin` header.
+  `Sec-Fetch-Site` or `Origin` header, or the page's `X-WB-Session` (`new` beside the token while it
+  has none). The installed app (an iPhone app has cookies of its own)
+  opens with an install key (`wbi-…`, from `GET /api/install`) in its `start_url`, which its first
+  request sends as the bearer: from a browser it opens the app's own session as the token does, and
+  is nothing else (401 to a script).
 - **Two kinds of token:**
   - **The user's** (`~/.config/workbench/chat-token`, or `$WB_CHAT_TOKEN`): everything here.
   - **An agent's** (`wb chat token add <name>`, printed once and kept only as its sha256 in
@@ -106,8 +112,8 @@ runs the new scripts.
     and `-`). It can check health, send, upload, wait for replies, and read its own conversation
     (*An agent's view*): never the user's messages or the user's settings.
     - It works on an allow-list: `GET /api/health`, `/api/wait`, `/api/state`, `/api/stream`,
-      `/api/thread/state`, `/api/upload/<id>` and `/api/file/<id>`; `PUT /api/upload/<id>`; `POST /api/send` (each
-      at `/api/v1/` too). Every other path and method is `403 {"error": "agent tokens can't …",
+      `/api/thread/state`, `/api/upload/<id>` and `/api/file/<id>`; `PUT /api/upload/<id>`; `POST /api/send`
+      and `POST /api/a2a` (*A2A*: its methods as these routes; each at `/api/v1/` too). Every other path and method is `403 {"error": "agent tokens can't …",
       "code": "agent_forbidden"}`: `use <path>` for most, the older wording where there was one
       (`change notifications` for `/api/push`, `mark the user away` for `/api/active`, `mark
       what the user has seen` for `/api/seen`, `read the user's notifications` for
@@ -124,8 +130,8 @@ runs the new scripts.
       (`a new conversation is the user's own click`), and any route whose
       first segment after `/api/` (or `/api/v1/`) is `answer`, `ask`, `form`, `consent`,
       `permission`, `question` or `approval` (singular or plural) or `replies`: `POST /api/ask`
-      (workbench 2.6.3), and any one added later. A delegate's token (`wbu-`) is refused there too,
-      and its state carries no `asks`: an answer to a prompt is the user's own yes.
+      (workbench 2.6.3), and any one added later. A delegate's token (`wbu-`) speaks as the user
+      there too: it sees the state's `asks` and answers them, its answer recorded by its name.
     - It works only from this machine: a loopback peer with no proxy's forwarding header. A
       request with an agent token that comes through a tunnel or proxy (it carries
       `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `Via`,
@@ -140,11 +146,13 @@ runs the new scripts.
   - **A delegate's** (`wb chat token add <name> --as-user`, or the web app's Connect page;
     `wbu-…`, kept as an agent's is): speaks as the user, for a client of the user's own (a script,
     Hermes, another Claude Code or OpenCode used as a client). It reaches every route the user's
-    token does, but `GET /api/connect` and `POST /api/tokens` (the user's own token or the page's
+    token does, but `GET /api/connect`, `GET /api/install` and `POST /api/tokens` (the user's own token or the page's
     session alone: a token never makes another), and works wherever the user's token works. Its
     messages are the user's (`from: "user"`), stamped `via: "<name>"`; the driver gets them as
     `[web chat] (via <name>) …` and treats them as the user's, and they never mark the user away.
-    A Settings change it makes is recorded `by: "web", via: "<name>"`. It never lifts a repo's
+    A Settings change it makes is recorded `by: "web", via: "<name>"`, and a prompt it answers
+    (`POST /api/ask`) `via: "<name>"` too, the page's card saying "Answered by <name> (as you)".
+    Give one only to a client you trust as your own terminal: its words are your yes. It never lifts a repo's
     local-only, the day cap or a paid limit: those are the user's settings, which hold for the user
     too. Only the user makes one: `--as-user` is refused in a model's shell (Claude Code's, an
     OpenCode driver's, an agent's). Revoked as an agent's is, at once.
@@ -212,6 +220,8 @@ too (an unsupported method, a malformed request line):
 | 403 | `new_chat_off` | `POST /api/thread/new` while Settings' New chat is off (the default) |
 | 400 | `unknown_project` | `POST /api/thread/new` naming a project Workbench doesn't know (*GET /api/thread/new*) |
 | 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local) |
+| 409 | `too_late` | `POST /api/ask` answering a headless conversation's ask after it closed unanswered: it was refused, nothing allowed |
+| 409 | `cid_reused` | `POST /api/thread/new` with a `cid` sent before for another project, driver or message: an edited request takes a new `cid` |
 | 410 | `expired` | a message never passed to the driver (unread past 6 hours: send it again), or a screenshot pruned with its task |
 | 411 | `length_required` | an upload without its `Content-Length` |
 | 413 | `too_large` | a body, file or message over its limit (or a request line or headers too long) |
@@ -310,7 +320,7 @@ curl -s "${auth[@]}" "$WORKBENCH_URL/api/wait?after=1795436900301-a1b2c3&timeout
 An agent's token reads only its own conversation:
 - **`/api/state` and `/api/stream`** carry `{api, messages, listener, uploads, expire, now}`, and
   `messages` holds only its own messages and the driver's rows whose `to` names it. No
-  `push`, `spend`, `build`, `tasks`, `runs`, `commands`, `dictate`, `driver`, `settings` or `theme`: those are the user's. `/api/send`'s `state` is the same view.
+  `push`, `spend`, `build`, `tasks`, `runs`, `commands`, `dictate`, `driver`, `settings`, `theme` or `lang`: those are the user's. `/api/send`'s `state` is the same view.
 - **`/api/wait`** on an id that is neither its own message nor a reply to it is `404 {"error":
   "no such message"}`.
 - **Files:** `GET /api/upload/<id>` and `/api/file/<id>` answer only for a file it uploaded or one
@@ -325,7 +335,7 @@ The user's own token reads everything, as below.
 
 ## An MCP server
 
-`skill/agents/ask-workbench/scripts/mcp_server.py` puts the agent flow behind three MCP tools (four for a delegate's token),
+`skill/agents/ask-workbench/scripts/mcp_server.py` puts the agent flow behind three MCP tools (five for a delegate's token),
 for an agent or tool that speaks MCP. It is a stdio server (newline-delimited JSON-RPC), standard
 library only, started by the agent's MCP client. It reads the same `WORKBENCH_URL` and
 `WORKBENCH_TOKEN` as `ask_workbench.py`, from its environment (`CLAUDE_WB_URL` and
@@ -345,7 +355,10 @@ is said so, nothing sent). It listens on nothing but stdio. It refuses a `WORKBE
   -`; a new one per call by default) goes as the send's `cid` and its `Idempotency-Key` header, so
   a retry under the same key lands once: it answers `replayed: true` and says it was not sent
   again. A send cut off by a restart is sent again under it. The same key on another request is
-  refused (`idempotency_key_reused`), nothing sent.
+  refused (`idempotency_key_reused`), nothing sent. A delegate's token also takes `new: true`
+  (and `driver?`, `claude` or `opencode`): it starts a new conversation in `repo` with this request
+  as its first message, as the web app's New chat does (`GET` then `POST /api/thread/new`; Settings'
+  New chat must be on), and answers with that conversation.
 - **`get_reply {id, wait?}`**: the driver's replies to that request, which driver answered
   (`driver`, each reply's too), and its status:
   - `done`: the turn that took it has ended. A later report can still come (its reply says so);
@@ -364,13 +377,19 @@ is said so, nothing sent). It listens on nothing but stdio. It refuses a `WORKBE
   `done`).
 - **`list_requests {}`**: the agent's 20 newest requests, how far each got, and which driver
   listens, if any (a delegate's: its own, by `via`).
-- **`thread_state {thread}`**: a conversation Workbench runs for the agent, as `GET
-  /api/thread/state` answers it (*A conversation's state*), its `say` first.
+- **`get_reply {thread}`**: with `thread` in place of `id`, a conversation Workbench runs for the
+  agent, as `GET /api/thread/state` answers it (*A conversation's state*), its `say` first. Its
+  name before, `thread_state {thread}`, still answers, unlisted.
 - **`workbench_settings {key?, value?}`** (a delegate's token only, `wbu-…`; an agent's never
   lists it): the Settings rows, or with `key` and `value` one row changed as the page's click
   changes it (`POST /api/settings`).
+- **`answer {id?, reply?, answers?}`** (a delegate's token only): with no `id`, the prompts
+  waiting on the user's yes (the state's `asks` that are open: a permission or a question, with
+  its options), or, while Settings' *Answer prompts here* is off, that it is off. With `id` and
+  `reply` (`once` or `reject`) or `answers` (a question's: one list per question), that prompt
+  answered as the user (`POST /api/ask`): the first answer wins, the terminal's included.
 
-The tools follow the token's tier, at most five.
+The tools follow the token's tier, at most five: an agent's sees three.
 
 The config, one line. For OpenCode (`opencode.json`; `codemode: false` offers the tools as
 themselves, not behind `execute`):
@@ -388,6 +407,62 @@ For clients that read an `mcpServers` map (Cursor's `mcp.json`, Gemini CLI's `se
 The token is the agent's own (`wb chat token add <name>`), with an agent's view and limits, in
 the file `WORKBENCH_TOKEN_FILE` names (`WORKBENCH_TOKEN` holding it works too). The web app's
 Connect page fills these in for this machine.
+
+## A2A
+
+Workbench publishes an [A2A](https://a2a-protocol.org) Agent Card, so an A2A client finds it and
+hands it work with no code of its own. It is a second door onto this same API, not a second API:
+each method is the route it maps to, with that route's checks (the token, the Origin check, an
+agent token's allow-list), and an A2A caller is an agent unless its token is a delegate's.
+
+- **The card:** `GET /.well-known/agent-card.json`, no token (it holds nothing of the user's; the
+  Host check holds). It names the skill, the endpoint (`<base>/api/v1/a2a`, JSON-RPC, A2A `1.0`
+  and `0.3`: `supportedInterfaces`, and 0.3's `url`, `preferredTransport` and `protocolVersion`
+  beside them) and bearer auth (`securitySchemes.bearer`), streaming on, push notifications off.
+- **The endpoint:** `POST /api/v1/a2a` (`/api/a2a`), one JSON-RPC 2.0 request a call (no batch),
+  `Authorization: Bearer <token>` as everywhere. A2A 1.0's method names answer in 1.0's shapes
+  (`TASK_STATE_WORKING`, `ROLE_AGENT`, text parts `{text}`); 0.3's slash names in 0.3's (`kind`,
+  `working`, `agent`, `{kind: "text", text}`). An `A2A-Version` header other than 1.0 or 0.3 is
+  `-32009` (VersionNotSupported). A task is one request: its `id` the message's id, its `history`
+  the request and the driver's replies to it, its `contextId` the conversation it went to
+  (`workbench`: none, the queue).
+  - `SendMessage` (`message/send`) is `POST /api/send`: the message's text parts are the text
+    (another part is `-32005`: a file goes through `PUT /api/v1/upload/<id>`), its `messageId`
+    the `cid` and the `Idempotency-Key`, unique per token: the same id again from the same token
+    lands once, another token's never collides with it, and one this token sent with another
+    text, or more than 24 hours ago, is refused (`-32602`, `data.status` 422: a new message
+    needs a new id); its `contextId` the
+    conversation when this token may name it (*Where a send goes*), else `metadata.thread` or
+    `metadata.repo`, else that conversation's project as `repo` (a conversation it may not name:
+    its project's live one, never the queue). It answers at once with the task as it stands (`{task}` in 1.0, the task in
+    0.3), whatever `returnImmediately` says: the work takes minutes to hours.
+  - `GetTask` (`tasks/get`, `historyLength?`) is the request's state, read as `GET /api/wait`
+    reads it: `SUBMITTED` (not read yet), `WORKING` (its replies so far; the status's message
+    says when it waits on the user's yes; a reply that has stood 10 s with no driver listening
+    stays `WORKING`, its word `replied`, as the real answer can still come), `COMPLETED` (the turn
+    that took it ended; its replies are the `reply` artifact too), `FAILED` (unread past 6 hours)
+    or `CANCELED` (withdrawn). `metadata.workbench` has `status` (the MCP server's word), `listening`, `thread`, `routed` and `resume`.
+  - `SendStreamingMessage` (`message/stream`) is that send held as `GET /api/wait` holds:
+    server-sent events, each a JSON-RPC answer, the task first, then a status update for each
+    reply and each change of state, the last at its end (0.3's `final: true`). It closes after an
+    hour; `SubscribeToTask` (`tasks/resubscribe`) holds again on a task not ended.
+  - `CancelTask` (`tasks/cancel`) is `POST /api/withdraw`: the user's and a delegate's, for a
+    request no conversation has yet (`CANCELED`); an agent's token, or a request already taken or
+    ended, is `-32002` (TaskNotCancelable).
+  - An unknown task, or another token's, is `-32001` (TaskNotFound); push notifications, task
+    lists and the extended card are `-32004` (UnsupportedOperation). A refusal of the route under
+    it (a rate limit, a project out of the token's scope) is `-32602` with `data: {status, code,
+    retry_after?}`, the API's own. A missing, revoked or foreign request is the API's HTTP 401 or
+    403, before any JSON-RPC.
+
+```sh
+curl -sS http://localhost:8090/.well-known/agent-card.json
+curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" -H "Content-Type: application/json" \
+  -H "A2A-Version: 1.0" http://localhost:8090/api/v1/a2a -d '{"jsonrpc": "2.0", "id": 1, "method": "SendMessage",
+  "params": {"message": {"messageId": "a fresh UUID", "role": "ROLE_USER", "parts": [{"text": "status?"}]}}}'
+# {"jsonrpc": "2.0", "id": 1, "result": {"task": {"id": "1795436900218-c2fe2e", "contextId": "workbench",
+#  "status": {"state": "TASK_STATE_SUBMITTED", …}, "history": […], "metadata": {"workbench": {…}}}}}
+```
 
 ## Endpoints
 
@@ -455,6 +530,9 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   `claude-dark` (Settings' Theme row, `wb chat theme`): an open page wears it when it moves.
 - `new_chat?`: `true` while Settings' New chat is on (`wb chat newchat on`, chat.json `new_chat`;
   absent while off, the default): the page draws New chat (*POST /api/thread/new*).
+- `lang?`: the web app's language setting for every device, a language code with a catalog (Settings'
+  Language row, `wb chat lang`; docs/translations.md); absent at `auto`, the default (each browser's
+  own when there is a catalog for it, else English): an open page loads again when it moves.
 - `expire`: seconds a message waits before it is never passed on (21600).
 - `threads?` (workbench 2.6.3): the orchestrator conversations, only while two or more can take a
   message, or one wb runs headless (absent with one, or none, that isn't): `[{thread, title, repo, driver: "claude"|"opencode", status,
@@ -473,12 +551,17 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   session's permission prompts (`driver: "claude"`), the web may answer, only
   while Settings' Web app row, *Answer prompts here* (`wb chat answers on`), has it on
   (absent while off): `[{id, ask: "permission"|"question", tool, text, questions?, thread?, driver?,
-  title, where, state: "open"|"answering"|"settled", answer?, how?, reply?, ts}]`, each open one and each
+  headless?, closes?, title, where, state: "open"|"answering"|"settled", answer?, how?, reply?, ts}]`, each open one and each
   settled in the last 5 minutes, oldest first. `questions`: `[{header, question, multiple, custom,
   options: [{label, description?}]}]`; `how`, once settled: `web` (answered here), `terminal`,
   `cancelled` (dismissed, or its turn ended), `refused` (OpenCode didn't take the answer from here)
-  or `gone` (OpenCode stopped or restarted); `reply` what OpenCode took (`once`, `reject`, `answer`).
-  Answer one with `POST /api/ask`. Never in an agent's or a delegate's state.
+  or `gone` (OpenCode stopped or restarted), and `unanswered` (a headless conversation's ask nobody
+  answered by `closes`: refused); `reply` what OpenCode took (`once`, `reject`, `answer`).
+  `headless: true` (workbench 2.6.3, #1710): an ask of a conversation wb runs headless, with no
+  terminal behind it, Claude Code's (a question too) or OpenCode's; it waits here until `closes`
+  (10 minutes after it was asked), then is refused, never approved.
+  Answer one with `POST /api/ask`. Never in an agent's state; a delegate's has it. `answer.via`:
+  the delegate that answered it (#1724).
 - `now`: the server's time (seconds).
 
 ### `GET /api/stream`
@@ -568,7 +651,10 @@ A message names its project or conversation, or neither (#1709). Decided when it
   token add <name> --dispatch`, workbench 2.6.3) gets a headless conversation there instead
   (`routed: "headless"`): wb runs the driver (Claude Code's `claude -p`, or OpenCode's `opencode
   run`) one turn at a time in that project, a message sent mid-turn waits for the next, and the
-  turn's last words come back as its reply, then `done`. Its asks are refused, never approved; it
+  turn's last words come back as its reply, then `done`. Its asks are never approved by wb: with the
+  user's Web app row answering prompts, each waits for the user on the page (`asks`, `headless`) for
+  10 minutes, else it is refused at once; refused, the driver carries on and says what it skipped
+  (or, with the token's `--unattended fail`, the turn ends, its reply saying why). It
   never merges. Its next sends to that project go on in it, however long after, and no other agent
   joins it; when the user took it over in a terminal and closed it, wb runs it again (workbench
   2.6.3, #1748). A turn a restart cut is answered once, `(wb) Cut off by a restart: …`, and goes on
@@ -713,17 +799,19 @@ ever gets it → `{id, withdrawn: true, state}`; its row then says `withdrawn: <
 old (its delivery comes; an OpenCode session renews its claim while the message waits in its
 inbox), and `… is not waiting …` once it was read, expired or withdrawn.
 
-### `POST /api/ask` (user only)
+### `POST /api/ask` (user only; a delegate's too)
 `{id, reply: "once"|"reject"}` for a permission card, `{id, answers: [[label or typed text], …]}`
 (one list a question, in order; at most one where the question takes one) or `{id, reply:
 "reject"}` (dismiss) for a question card (workbench 2.6.3) → `{id, state: "answering"}`; the
 OpenCode plugin hands it to OpenCode (a Claude Code card's, the workbench mod's hook to Claude
 Code), and the card's `how` says how it ended. The first answer
-wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone, and `409` while
+wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone (a headless
+conversation's ask past its `closes`, settled or not yet: `409 too_late`, `Too late: nobody answered by HH:MM, so it was
+refused. Nothing was allowed.`), and `409` while
 the Web app row has answering off; `400` for `reply: "always"` (it saves a rule for the project:
 only the terminal offers it) or another shape; `404` for no such card. A Reject also rejects that
-session's other waiting asks (OpenCode's own; a Claude Code card's Reject is that prompt's alone). An agent's or a delegate's token: `403
-agent_forbidden`.
+session's other waiting asks (OpenCode's own; a Claude Code card's Reject is that prompt's alone). An agent's token: `403
+agent_forbidden`. A delegate's answers as the user, its answer recorded `via: "<name>"`.
 
 ### `GET /api/thread/new` (user only)
 What the page's New chat offers (workbench 2.6.3, #1713) → `{on, projects: [{repo, name}], drivers:
@@ -740,7 +828,9 @@ conversation wb runs (*Where a send goes*, `headless`) in `repo`, one `GET /api/
 (a subdirectory names its repository; never another path), on `driver`, with `text` as the user's
 first message, and starts its first turn → `{message, thread, routed: "headless", resume, state}`:
 the conversation is in the state's `threads` at once, with its `resume` and spend. A `cid` sent
-before answers with the conversation it opened, opening none. `403 new_chat_off` while Settings'
+before with the same `repo`, `driver` and `text` answers with the conversation it opened, opening
+none; with another of those it is `409 cid_reused`, opening none (#1796: an edited request takes a
+new `cid`; the web app takes one and sends again once). `403 new_chat_off` while Settings'
 New chat is off, `400 unknown_project`, `409 driver_unavailable` (with why); an agent token's is
 `403 agent_forbidden`, a delegate's goes as the user's (`via`). Later messages to it: `POST /api/send`
 with its `thread`.
@@ -783,9 +873,14 @@ closed (its `text` the run's flow, phase, stage counts and spend; its choices `s
 `lines`, `max` (8,000 bytes), `ts` (the file's mtime), `edited: {ts, by}|null` (its newest recorded change), and
 the view's `intro`, `precedence`, `pointer` (Asking first is in Settings) and `who`: the driver they name, the
 state's `driver` when one is known); `studio.found` (`kind:
-found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds); `studio.learned` (`kind:
-learned`: `notes: [{id, ts, text}]`, newest first) and, with any, `studio.drop` (an action, a `Drop` choice per
-note, its value the note's id); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
+found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds; `defaults: [{kind, label,
+name, key}]`, each media kind's default engine as Settings' row `key` (`media-<kind>`) has it, read-only, a kind
+only while that row is drawn, #1751); `studio.learned` (`kind: learned`: `notes: [{id, ts, text}]`, the driver's
+notes, newest first; `user_notes: [{id, text}]`, the user's standing notes (`wb notes`, declined offers among
+them) in their order, handed to workbench-mode sessions, #1751) and, with any driver's note, `studio.drop` (an
+action, a `Drop` choice per note, its value the note's id: `wb studio learn --drop <id>`) and, with any standing
+note, `studio.user-drop` (an action, a `Drop` choice per note, its value the note's id, the first 6 hex of its
+text's sha256: `wb notes drop <id>`); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
 `ts`; `stale`: the page changed after them).
 
 Asking first's rows are in the full table, group `asking` (Settings' card after the role cards, since the
@@ -844,11 +939,18 @@ terminal is `by: "terminal"`). Each recorded change moves the state's `settings`
 ### `GET /api/connect` (the user's own)
 The web app's Connect page's data: `url` (this machine's base), `routes` (every route: `method`,
 `path`, `says`, `agent` whether an agent's token may call it, `delegate` whether a delegate's
-token may), `tools` (the MCP server's: `name`, `tier`, `says`, `routes`), `tokens` (each one's
+token may), `tools` (the MCP server's: `name`, `tier`, `says`, `routes`, a route only a delegate's
+token calls marked `(speaks as you)`), `a2a` (`card`, `endpoint`, `versions`), `tokens` (each one's
 `name`, `tier`, `ts`, `used`, `sent`, `last`: never a secret), `blocks` (copy-paste setup for this
 machine, each reading the token from `WORKBENCH_TOKEN_FILE`), `paths`, `links` and `found` (whether
 the mod and the OpenCode plugin are installed). 403 `agent_forbidden` to an agent's or a delegate's
 token.
+
+### `GET /api/install` (the user's own)
+`{key}`: a key for the installed app (`wbi-…`), of any age, ended only by a new user token. The page names it in its manifest's link, `/manifest.webmanifest?k=<key>`, whose
+`start_url` is then `/?install=<key>` (any other `k`, the token too, gives `/`); the app's first
+request sends it as its bearer, and from a browser it opens the app's own session. 403
+`agent_forbidden` to an agent's or a delegate's token: it opens a session of the user's own.
 
 ### `POST /api/tokens` (the user's own)
 `{name, authority: "agent"|"user", repos?: [absolute paths]}` makes a token: 200 `{name,
@@ -864,6 +966,11 @@ The Stats view's history: `{"feed": <wb stats --json>, "routes": <wb route --jso
 "models": <wb models --json, or null>}`. `routes` and `models` name the models (and `routes`'
 `spend_today` and `day_usd` give Now's `API today` line); both come from
 the Settings rows' cache (10 s), null when wb couldn't read them.
+
+### `POST /api/a2a`
+A2A's JSON-RPC (*A2A*): `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask` and
+`SubscribeToTask` (and 0.3's `message/send`, `message/stream`, `tasks/get`, `tasks/cancel`,
+`tasks/resubscribe`), each as the route it maps to for the caller's token.
 
 ### `GET /api/top` (user only)
 The live view, as server-sent events (`text/event-stream`; send the bearer header, so `fetch`,
@@ -881,9 +988,14 @@ One `wb top` runs per server, whoever watches; it stops 15 s after the last view
 
 ### The page itself (no token)
 `GET /` (or `/index.html`) and the page's files (`/app.js`, `/app.css`, `/sw.js`, icons,
-`/manifest.webmanifest`); anything else is 404. The page comes in the user's theme (`<html
+`/manifest.webmanifest`), and the A2A Agent Card, `GET /.well-known/agent-card.json` (*A2A*);
+anything else is 404. The page comes in the user's theme (`<html
 data-theme>`, the `theme-color` meta its background), and the manifest's `theme_color` and
-`background_color` are that background too.
+`background_color` are that background too. It comes in the web app's language (`lang`, or under
+`auto` the request's `Accept-Language`): `<html lang>` (and `dir="rtl"` for Arabic) and, for a
+language other than English, its catalog as data before `</head>`, `<script type="application/json"
+id="wb-i18n">{"lang", "catalog", "server"}</script>` (`server`: the catalog's keys the page matches a
+server string against); in English the page is as it always was.
 
 Any other `/api/` path wants the token too (401 without it, 403 `agent_forbidden` for an
 agent's) and is then `404 {"error": "not found", "code": "not_found"}`; any other method is `501

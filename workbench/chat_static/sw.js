@@ -2,13 +2,27 @@
 // The web chat's service worker: notifications only. It caches nothing and answers no fetch, so
 // the page always comes from the computer (another app's offline caching gave iOS installed apps
 // white screens). A push carries no payload (workbench/webpush.py): the worker fetches the state
-// with the key the page left it and shows the newest thing that needs the user.
+// with the page's session, its cookie and the proof the page left it (#1707: never the token),
+// and shows the newest thing that needs the user.
 'use strict';
+// the page's translations (i18n.ts, its own script): the language and catalog the page left in the
+// cache beside the key, so a notification is in the page's language
+importScripts('/i18n.js');
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 async function key() {
     const r = await (await caches.open('wb-chat')).match('/key');
     return r ? r.text() : '';
+}
+async function words() {
+    try {
+        const r = await (await caches.open('wb-chat')).match('/i18n');
+        const d = r ? await r.json() : null;
+        i18nSet(d && d.lang, d && d.catalog, d && d.server);
+    }
+    catch {
+        i18nSet('en', null);
+    }
 }
 const plain = (t) => String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/[`*_#>]/g, '').replace(/\s+/g, ' ').trim();
 const cut = (t, n) => t.length > n ? t.slice(0, n - 1) + '…' : t;
@@ -20,9 +34,10 @@ const named = (d) => (d && NAMES[d.tool]) || '';
 const driver = (s) => named(s.listener && s.listener.driver)
     || (s.listener ? (s.listener.tool === 'opencode' ? 'OpenCode' : 'Claude') : 'Workbench');
 async function what() {
-    const token = await key();
+    const proof = await key();
+    await words();
     // Claude's last word only: the whole state was up to a megabyte (#755)
-    const r = await fetch('/api/latest', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+    const r = await fetch('/api/latest', { headers: { 'X-WB-Session': proof }, credentials: 'same-origin', cache: 'no-store' });
     if (!r.ok)
         throw new Error('HTTP ' + r.status);
     const s = await r.json();
@@ -31,15 +46,15 @@ async function what() {
     const last = (s.messages || []).filter(m => m.from === 'claude' || m.from === 'notice').at(-1);
     const test = s.push && s.push.test;
     if (test && now - test < 120 && test >= (last?.ts || 0))
-        return { title: 'Notifications work', body: `You'll hear from ${driver(s)} here while you're away.` };
+        return { title: t('Notifications work'), body: t("You'll hear from {who} here while you're away.", { who: driver(s) }) };
     // the command as it is: plain() would drop the `*` of `rm -rf runs/*`
     const at = last && last.thread ? { thread: last.thread } : {};
     if (last && last.from === 'notice')
-        return { title: last.text,
-            body: cut(String(last.what || '').replace(/\s+/g, ' ').trim() || 'Answer it in the terminal.', 180), ...at };
+        return { title: t(last.text),
+            body: cut(String(last.what || '').replace(/\s+/g, ' ').trim() || t('Answer it in the terminal.'), 180), ...at };
     if (last)
         return { title: named(last.driver) || driver(s), body: cut(plain(last.text), 180), ...at };
-    return { title: driver(s), body: 'Something new in the chat.' };
+    return { title: driver(s), body: t('Something new in the chat.') };
 }
 self.addEventListener('push', e => {
     e.waitUntil((async () => {
@@ -48,7 +63,7 @@ self.addEventListener('push', e => {
             n = await what();
         }
         catch {
-            n = { title: 'Workbench', body: 'Something new in the chat.' };
+            n = { title: 'Workbench', body: t('Something new in the chat.') };
         }
         await self.registration.showNotification(n.title, {
             body: n.body, icon: '/icon-192.png', badge: '/badge-96.png', tag: n.thread ? 'wb-chat-' + n.thread : 'wb-chat',

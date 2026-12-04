@@ -188,7 +188,8 @@ USED_EVERY = 60  # seconds: a token's `used` is written at most this often (a st
 # (method, path) an agent token may call; a path ending in "/" covers what starts with it
 AGENT_MAY = {("GET", "/api/health"), ("GET", "/api/wait"), ("GET", "/api/state"), ("GET", "/api/stream"),
              ("GET", "/api/thread/state"),
-             ("GET", "/api/upload/"), ("PUT", "/api/upload/"), ("GET", "/api/file/"), ("POST", "/api/send")}
+             ("GET", "/api/upload/"), ("PUT", "/api/upload/"), ("GET", "/api/file/"), ("POST", "/api/send"),
+             ("POST", "/api/a2a")}  # A2A (#1724): each method checked again as the route it maps to
 # Only the wording of a refusal, kept from the deny-lists for the paths they named ("agent tokens
 # can't <this>"); any other path is "agent tokens can't use <path>". AGENT_MAY alone decides.
 AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user away",
@@ -210,7 +211,8 @@ USER_ONLY = {("POST", "/api/settings"), ("POST", "/api/thread/new")}  # the new:
 # What only the user's own token or the page's session reaches (#1724): the tokens themselves. A
 # delegate speaks as the user but makes, lists and revokes none, so a leaked one can't mint a
 # successor that outlives its own revoke; nor does any agent.
-OWNER_ONLY = {("GET", "/api/connect"), ("POST", "/api/tokens")}
+# The install key (#1707) too: it opens a page session, the user's own.
+OWNER_ONLY = {("GET", "/api/connect"), ("POST", "/api/tokens"), ("GET", "/api/install")}
 ANSWER_WORDS = re.compile(r"^/api/(?:answers?|asks?|forms?|consents?|permissions?|questions?|approvals?|replies)(?:/|$)")
 
 
@@ -225,10 +227,11 @@ def owner_only(method: str, path: str) -> bool:
 
 
 def delegate_may(method: str, path: str) -> bool:
-    """Whether a delegate's token (#1724) may call ``method`` ``path``: not the tokens (OWNER_ONLY),
-    nor a prompt's answer (ANSWER_WORDS, #1708: a yes to a prompt is the user's own, and a delegate
-    may be another model's hand)."""
-    return not owner_only(method, path) and not ANSWER_WORDS.search(path)
+    """Whether a delegate's token (#1724) may call ``method`` ``path``: every route but the tokens'
+    own (OWNER_ONLY). A prompt's answer (ANSWER_WORDS, #1708) too: #1724's Decision makes a
+    delegate the user's tier, so it answers a card as the user would, its answer recorded `via` its
+    name; #1708 had kept it out while that tier was only planned."""
+    return not owner_only(method, path)
 
 
 def _covers(rule: str, path: str) -> bool:
@@ -281,15 +284,17 @@ def _agents_write(agents: dict, revoked: dict | None = None) -> None:
 
 
 def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispatch: str | None = None,
-              new_under: list | None = None) -> str:
+              new_under: list | None = None, unattended: str | None = None) -> str:
     """A new token for ``name``, returned once: only its sha256 is kept. ``as_user``: a
     delegate's (`wbu-`, `authority: "user"`, #1724), else an agent's (`wba-`). ``repos``: the
     projects its sends may reach (#1709: `repos`, each a repository or a directory over some, kept
     as named; none, every one). ``dispatch``: the driver (claude, opencode) of the headless
     conversations its sends may open where none can take them (#1710: `dispatch: true`, `driver`).
     ``new_under``: the directories it may make a new project directly under (#1748, `new_under`,
-    with ``dispatch`` only). ValueError for a bad or reserved name, one that has a token already (revoke it
-    first: there is no promote), or a repository path not absolute."""
+    with ``dispatch`` only). ``unattended``: what an ask nobody answers on the page does in its
+    conversations, refuse or fail (#1710, `unattended`, with ``dispatch`` only). ValueError for a bad
+    or reserved name, one that has a token already (revoke it first: there is no promote), or a
+    repository path not absolute."""
     if dispatch is not None and dispatch not in DRIVER_TOOLS:
         raise ValueError(f"the driver is {' or '.join(DRIVER_TOOLS)}")
     if not (isinstance(name, str) and AGENT_NAME.fullmatch(name)):
@@ -310,6 +315,8 @@ def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispa
         raise ValueError(f"at most {REPOS_MAX} repositories a token")
     if new_under and not dispatch:
         raise ValueError("--new-under goes with --dispatch: only a conversation wb runs makes a project")
+    if unattended is not None and (not dispatch or unattended not in UNATTENDED):
+        raise ValueError("--unattended refuse|fail goes with --dispatch: only a conversation wb runs asks unattended")
     roots = _new_under_roots(new_under or [])
     with store.locked(agents_path().with_name("chat-agents.lock")):
         agents = agent_tokens()
@@ -319,9 +326,30 @@ def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispa
         agents[name] = {"sha256": hashlib.sha256(secret.encode()).hexdigest(), "ts": store.now(),
                         **({"authority": "user"} if as_user else {}), **({"repos": scopes} if scopes else {}),
                         **({"dispatch": True, "driver": dispatch} if dispatch else {}),
-                        **({"new_under": roots} if roots else {})}
+                        **({"new_under": roots} if roots else {}),
+                        **({"unattended": unattended} if unattended else {})}
         _agents_write(agents)
     return secret
+
+
+UNATTENDED = ("refuse", "fail")  # permit.MODES, a token's `unattended` (#1710)
+
+
+def token_unattended(name: str, mode: str) -> bool:
+    """Set what an ask nobody answers does in token ``name``'s conversations (`wb chat token set
+    <name> --unattended refuse|fail`, #1710). False: no such token. ValueError for a token that
+    doesn't dispatch, or another mode."""
+    if mode not in UNATTENDED:
+        raise ValueError("--unattended is refuse or fail")
+    with store.locked(agents_path().with_name("chat-agents.lock")):
+        agents = agent_tokens()
+        if name not in agents:
+            return False
+        if agents[name].get("dispatch") is not True:
+            raise ValueError(f"{name} doesn't dispatch: only a conversation wb runs asks unattended")
+        agents[name]["unattended"] = mode
+        _agents_write(agents)
+    return True
 
 
 # A new project from a dispatch (#1748, 2026-12-03): a token the user lets dispatch may name a
@@ -498,40 +526,96 @@ def delegate_for(secret: str) -> str | None:
 # there got it and replayed it as a plain client, no Origin, no Sec-Fetch-Site, as the user (a
 # `wbu-` token minted). The answer that sets it also says SESSION_HEADER, the session's proof
 # (session_proof), which no browser sends by itself: the page's request names it beside the cookie.
-SESSION_COOKIE = "wb_session"
+# The page keeps only that proof (#1707's cookie-only page, 2026-12-04): the token is dropped after
+# its first answer, so a session in use is renewed (SESSION_RENEW) with its nonce, and so its
+# proof, unchanged; the cookie's name carries the token's identity, so two chats on one host (a
+# forwarded one beside this one: a cookie has no port) never overwrite each other's session.
+SESSION_COOKIE = "wb_session"  # its name's prefix: session_cookie
 SESSION_HEADER = "X-WB-Session"
-SESSION_DAYS = 30  # a session older than this is refused: the link again makes a new one
+# A page or installed app left unused over a holiday must not ask for the link (#1707's second
+# review, 2026-12-04: 30 days asked again after a month away, where the stored token never had):
+# Chrome caps a cookie's Max-Age at 400 days, so that is the idle cap; a new token ends it anyway
+SESSION_DAYS = 400  # a session unused this long is refused: the link again makes a new one
+SESSION_RENEW = 86400  # a session in use older than this is set again, from now
+SESSION_ASK = "new"  # what the page's SESSION_HEADER says beside a token while it has no proof (_browser)
 
 
-def session_value(secret: str, now: float | None = None) -> str:
-    """A new session's cookie value for the server keyed by ``secret`` (the user's token)."""
+def session_cookie(secret: str) -> str:
+    """The session cookie's name for the server keyed by ``secret``: SESSION_COOKIE and identity's start."""
+    return f"{SESSION_COOKIE}_{identity(secret)[:12]}"
+
+
+def _session_parts(value: str) -> tuple[str, str, str]:
+    issued, _, rest = (value or "").partition(".")
+    nonce, _, mac = rest.partition(".")
+    return issued, nonce, mac
+
+
+def session_value(secret: str, now: float | None = None, nonce: str = "") -> str:
+    """A session's cookie value for the server keyed by ``secret`` (the user's token): a new one,
+    or with ``nonce`` an old one renewed (its proof the same)."""
     issued = str(int(time.time() if now is None else now))
-    nonce = secrets.token_urlsafe(18)
+    nonce = nonce or secrets.token_urlsafe(18)
     mac = hmac.new(secret.encode(), f"session {issued} {nonce}".encode(), "sha256").hexdigest()
     return f"{issued}.{nonce}.{mac}"
 
 
+def session_age(value: str, now: float | None = None) -> float:
+    """Seconds since session ``value`` was set (or renewed); a malformed one is infinitely old."""
+    issued = _session_parts(value)[0]
+    return (time.time() if now is None else now) - int(issued) if issued.isdigit() else float("inf")
+
+
 def session_valid(secret: str, value: str, now: float | None = None) -> bool:
     """Whether ``value`` is a session this token made, under SESSION_DAYS old."""
-    issued, _, rest = (value or "").partition(".")
-    nonce, _, mac = rest.partition(".")
+    issued, nonce, mac = _session_parts(value)
     if not (secret and issued.isdigit() and nonce and mac):
         return False
-    age = (time.time() if now is None else now) - int(issued)
     want = hmac.new(secret.encode(), f"session {issued} {nonce}".encode(), "sha256").hexdigest()
-    return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= age <= SESSION_DAYS * 86400
+    return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= session_age(value, now) <= SESSION_DAYS * 86400
 
 
 def session_proof(secret: str, value: str) -> str:
-    """The proof that goes with session cookie ``value`` in SESSION_HEADER (#1764): an HMAC of it
-    keyed by the token, so only the answer that set the cookie gives it, never the cookie itself."""
-    return hmac.new(secret.encode(), f"proof {value}".encode(), "sha256").hexdigest()
+    """The proof that goes with session cookie ``value`` in SESSION_HEADER (#1764): an HMAC of its
+    nonce keyed by the token, so only an answer that sets the cookie gives it, never the cookie
+    itself, and a renewal keeps it (#1707)."""
+    return hmac.new(secret.encode(), f"proof {_session_parts(value)[1]}".encode(), "sha256").hexdigest()
 
 
 def session_pair(secret: str, cookie: str, proof: str, now: float | None = None) -> bool:
     """Whether a session cookie and its SESSION_HEADER proof together are the user's page (#1764)."""
     return (session_valid(secret, cookie, now) and bool(proof)
             and hmac.compare_digest(proof.encode(), session_proof(secret, cookie).encode()))
+
+
+# The installed app's key (#1707's review, 2026-12-04). An iPhone app has its own cookies and
+# storage, not Safari's, so it opens keyed only by its manifest's start_url (the user, 2026-11-18:
+# no key to paste in the app). The page keeps no token past its first answer, so a page keyed by
+# its session alone (any later visit) asks GET /api/install for this key and names it in the
+# manifest's link: the manifest gives `start_url: "/?install=<it>"`, and the app's first request
+# sends it as its bearer, from a browser only, which opens the app's own session, as the link's
+# token does. Never the token: `wbi-<issued>-<HMAC of "install <issued>" keyed by the token>`, no
+# store, of any age (an app installed and first opened a month later asked for the link: #1707's
+# second review, 2026-12-04) and ended only by a new token, as the ?token= start_url it replaces;
+# it opens a session and is nothing to a script or curl. The app sends it again whenever its own
+# session ends, so an app unused past SESSION_DAYS opens keyed too.
+INSTALL_PREFIX = "wbi-"
+
+
+def install_key(secret: str, now: float | None = None) -> str:
+    """A key the installed app's start_url carries (#1707), for the server keyed by ``secret``."""
+    issued = str(int(time.time() if now is None else now))
+    return f"{INSTALL_PREFIX}{issued}-" + hmac.new(secret.encode(), f"install {issued}".encode(), "sha256").hexdigest()
+
+
+def install_valid(secret: str, key: str, now: float | None = None) -> bool:
+    """Whether ``key`` is an install key this token made, of any age, none from the future (constant time)."""
+    issued, _, mac = (key or "").removeprefix(INSTALL_PREFIX).partition("-")
+    if not (secret and (key or "").startswith(INSTALL_PREFIX) and issued.isascii() and issued.isdigit() and mac):
+        return False
+    want = hmac.new(secret.encode(), f"install {issued}".encode(), "sha256").hexdigest()
+    age = (time.time() if now is None else now) - int(issued)
+    return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= age
 
 
 def cookie_of(header: str, name: str) -> str:
@@ -1482,13 +1566,16 @@ def wait_state(after: str, caller: str) -> dict | None:
     # reply that says this message waits for a terminal (`handed`: wb attach --stop's, #1771)
     # answers it nothing: its wait goes on to that terminal's turn, never done by the stop's end
     mine = [r for r in replies if after not in (r.get("handed") or ())]
-    me, turns = (mine or rows[at:at + 1])[-1], _turns()
-    # a reply's: a turn of the session that wrote it (`turn_by`; an older or another session's
-    # row has none: any), never another session's turn ending meanwhile (#1303)
+    return {"replies": replies, "done": turn_done((mine or rows[at:at + 1])[-1], _turns())}
+
+
+def turn_done(me: dict, turns: list[dict]) -> bool:
+    """Whether a turn has ended since row ``me``: for a message to the driver, a turn that took
+    it; for a reply, a turn of the session that wrote it (`turn_by`; an older or another session's
+    row has none: any), never another session's turn ending meanwhile (#1303)."""
     by = me.get("turn_by")
-    done = (any(me["id"] in (t.get("ids") or []) for t in turns) if _inbound(me)
+    return (any(me["id"] in (t.get("ids") or []) for t in turns) if _inbound(me)
             else any(t.get("ended", 0) >= me.get("ts", 0) and (not by or t.get("by") == by) for t in turns))
-    return {"replies": replies, "done": done}
 
 
 def _wait_thread_state(after: str) -> dict:
@@ -1559,6 +1646,9 @@ def snapshot() -> dict:
             "tasks": tasks, "runs": open_runs(), "commands": flow_commands(), "dictate": dictate_ready(),
             "settings": settings_rev(), "theme": theme(),  # #1719: an open page follows a change
             **({"new_chat": True} if new_chat_on() else {}),  # #1713: the page draws New chat
+            # the language setting, absent at auto (the default): an open page loads again in a new
+            # one; a state with no translation chosen reads as before them (the threads' golden)
+            **({"lang": now_lang} if (now_lang := lang()) != LANG_DEFAULT else {}),
             **({"threads": thread_list(roster, lst, rows, tasks)} if shown else {}),
             **({"asks": asks} if (asks := asks_view()) is not None else {}),  # #1708: only while on
             "now": store.now()}
@@ -2104,6 +2194,10 @@ def build() -> str:
     alone changes no page."""
     files = [(f.name, f.stat().st_mtime_ns, f.stat().st_size) for f in sorted(STATIC.iterdir())
              if f.is_file() and f.suffix in TYPES]
+    # and the catalogs the page is served with: a translation fixed reaches an open page too
+    # (a language's own file only: anything else there is never served, and changes no page)
+    files += [(str(f), f.stat().st_mtime_ns, f.stat().st_size) for d in i18n_dirs()
+              for f in (d / f"{c}.json" for c in LANGS if c != "en") if f.is_file()]
     return format(zlib.crc32(repr(files).encode()), "x")  # not hash(): it differs per process
 
 
@@ -2195,8 +2289,9 @@ def notice_done(msg_id: str, thread: str | None = None) -> bool:
 # hands that answer to OpenCode through its own reply path (`ctx.permission.reply`, a form's through
 # `opencode api`), then settles the card with how it ended. wb never answers OpenCode itself and
 # never holds its service password. `always` is withheld: it saves a rule for the project, which
-# is the terminal's to make. An agent's token, and a delegate's (#1724: the user's words, maybe
-# another model's hand), never sees or answers a card: an answer is the user's yes alone.
+# is the terminal's to make. An agent's token never sees or answers a card: an answer is the
+# user's yes. A delegate's (#1724's Decision: the user's tier) sees and answers them as the user,
+# its answer row stamped `via` its name.
 # chat/asks.jsonl, appended through store.append_jsonl: `open` (the plugin's card), `answer` (the
 # web's, first one wins under the file's lock), `settled` (how it ended: web, terminal, cancelled,
 # refused, gone).
@@ -2214,7 +2309,8 @@ def notice_done(msg_id: str, thread: str | None = None) -> bool:
 ASKS = "asks.jsonl"
 ASK_KINDS = ("permission", "question")
 ASK_REPLIES = ("once", "reject")  # never "always": it saves a project rule, the terminal's to make
-ASK_HOW = ("web", "terminal", "cancelled", "refused", "gone")
+# `unanswered`: a headless turn's ask nobody answered within permit.ASK_WAIT, refused (#1710)
+ASK_HOW = ("web", "terminal", "cancelled", "refused", "gone", "unanswered")
 ASK_SHOWN_FOR = 300       # a settled card stays on the page this long, saying how it ended (s)
 ASK_OPEN_MAX = 86400      # an open card older than this is gone: its ask can't be waiting still
 ASK_QUESTIONS_MAX = 8     # a question form's questions, and each one's options, as the page draws them
@@ -2262,14 +2358,17 @@ def _ask_questions(raw) -> list[dict]:
 
 
 def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=None,
-             thread: str | None = None, driver: str = "opencode") -> dict | None:
+             thread: str | None = None, driver: str = "opencode", headless: bool = False,
+             closes: float | None = None) -> dict | None:
     """The OpenCode plugin's card for a prompt waiting in ``session``'s terminal (`wb chat ask`):
     the `open` row as written, or None with the web's answers off (nothing written). ``pid``: its
     server, whose end makes the card gone (a restarted service drops its asks with no event, E6).
-    ``driver`` "claude": the mod's, a Claude Code permission (#1712), ``pid`` its Claude Code."""
+    ``driver`` "claude": the mod's, a Claude Code permission (#1712), ``pid`` its Claude Code.
+    ``headless``: a headless turn's ask (#1710, permit.py), no terminal behind it, refused unanswered
+    at ``closes``; a Claude Code one may be a question (AskUserQuestion, E4)."""
     if kind not in ASK_KINDS:
         raise ValueError(f"kind: one of {', '.join(ASK_KINDS)}")
-    if driver not in ASK_DRIVERS or driver == "claude" and kind != "permission":
+    if driver not in ASK_DRIVERS or driver == "claude" and kind != "permission" and not headless:
         raise ValueError("a Claude Code card is a permission")
     if not answers_on():
         return None
@@ -2277,7 +2376,8 @@ def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=
     row = {"kind": "open", "id": f"{int(time.time() * 1000)}-{secrets.token_hex(3)}", "ask": kind,
            "tool": tool[:200], "text": text[:ASK_TEXT], **({"questions": qs} if qs else {}),
            "session": session, "pid": pid, "start": _started(pid), "machine": store.machine(),
-           **({"driver": driver} if driver != "opencode" else {}), **stamp(thread), "ts": store.now()}
+           **({"driver": driver} if driver != "opencode" else {}), **stamp(thread),
+           **({"headless": True, "closes": closes} if headless else {}), "ts": store.now()}
     return store.append_jsonl(asks_path(), row)
 
 
@@ -2291,16 +2391,39 @@ def _signed(r: dict, key: str) -> bool:
     """An `answer` row the server wrote (#1712, #1776): its `sig` is answer_sig of its id and reply
     under ``key`` (the user's web app key). A row a model's shell appended by hand is not."""
     reply, sig = r.get("reply"), r.get("sig")
+    text = _signed_text(reply, r.get("answers") if reply == "answer" else None)  # #1710's answers too
     return reply in (*ASK_REPLIES, "answer") and isinstance(sig, str) \
-        and hmac.compare_digest(sig, answer_sig(r["id"], reply, key))
+        and hmac.compare_digest(sig, answer_sig(r["id"], text, key))
+
+
+def _signed_text(reply: str, answers=None) -> str:
+    """What an answer's `sig` covers: the reply, and a question's answers too (#1710: a headless
+    turn hands them to Claude Code, so they are the user's as much as the reply)."""
+    return reply if answers is None else f"{reply}\n{json.dumps(answers, separators=(',', ':'))}"
+
+
+def ask_card(ask_id: str) -> dict | None:
+    """Card ``ask_id`` as its rows fold (_asks: the `open` row, with `answer` and `settled` once
+    there), else None."""
+    return _asks(store.read_jsonl_tail(asks_path(), ASK_TAIL)).get(ask_id)
+
+
+def ask_signed(ask_id: str) -> dict | None:
+    """The web's answer to card ``ask_id`` when the server signed it: `{reply, answers?}`; None for
+    none, or one without its mark. The card's as its rows fold (_asks: the first signed answer), so
+    a row a model's shell appended first is no answer and never hides the user's (#1806), and every
+    reader takes the same one as ask_wait."""
+    a = (ask_card(ask_id) or {}).get("answer")
+    return {k: a[k] for k in ("reply", "answers") if k in a} if a else None
 
 
 def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
     """The mod's hook, waiting on its card (`wb chat ask --wait=<id>`, #1712): the web's answer,
-    `once` or `reject`, while the card isn't settled; `settled` once it is (or gone: its Claude Code
-    ended); `off` with web answers off; `waiting` after ``timeout`` seconds with none of these. An
-    answer row without the server's mark (answer_sig: not the user's) is no answer (_asks, #1776):
-    the wait goes on. Woken by the chat directory's changes. KeyError: no such card."""
+    `once` or `reject`, or `answer` for a headless turn's question (#1710: permit.verdict reads its
+    answers, ask_signed), while the card isn't settled; `settled` once it is (or gone: its Claude
+    Code ended); `off` with web answers off; `waiting` after ``timeout`` seconds with none of these.
+    An answer row without the server's mark (answer_sig: not the user's) is no answer (_asks,
+    #1776): the wait goes on. Woken by the chat directory's changes. KeyError: no such card."""
     deadline = time.monotonic() + timeout
     w = Watcher(chat_dir())  # before the first look, so an answer between the two isn't missed
     try:
@@ -2311,7 +2434,9 @@ def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
                 raise KeyError(ask_id)
             if "settled" in c or _ask_gone(c, store.now()):
                 return "settled"
-            if "answer" in c and c["answer"].get("reply") in ASK_REPLIES:
+            # `answer` too (#1806, 2026-12-04): #1776 took only ASK_REPLIES here, so a question the
+            # user answered on the page was `waiting` to its headless turn until the 12 h turn cap
+            if "answer" in c and c["answer"].get("reply") in (*ASK_REPLIES, "answer"):
                 return c["answer"]["reply"]
             if not answers_on():
                 return "off"
@@ -2335,7 +2460,7 @@ def _asks(rows: list[dict]) -> dict[str, dict]:
             cards.setdefault(r["id"], dict(r))
         elif (c := cards.get(r["id"])) is not None and r.get("kind") == "answer":
             if "answer" not in c and _signed(r, key := key or token()):
-                c["answer"] = {k: r[k] for k in ("reply", "answers", "ts") if k in r}
+                c["answer"] = {k: r[k] for k in ("reply", "answers", "via", "ts") if k in r}
         elif c is not None and r.get("kind") == "settled":
             c.setdefault("settled", {k: r[k] for k in ("how", "reply", "ts") if k in r})
     return cards
@@ -2367,6 +2492,29 @@ def ask_answered(ask_id: str) -> dict | str:
     return {k: c["answer"][k] for k in ("reply", "answers") if k in c["answer"]}
 
 
+def _ask_late(c: dict, now: float) -> bool:
+    """A headless turn's card (#1710) whose `closes` has passed: no answer is taken for it now."""
+    closes = c.get("closes")
+    return bool(c.get("headless")) and isinstance(closes, (int, float)) and not isinstance(closes, bool) \
+        and now >= float(closes)
+
+
+def ask_expire(ask_id: str) -> bool:
+    """A headless ask's deadline (#1710): its card settled `unanswered` unless an answer came first,
+    in one look under asks.jsonl's lock, so an answer ask_answer took before `closes` is never
+    overruled by a settling a moment later. False when an answer is on it (the caller takes that);
+    True otherwise (settled now, already, or no such card)."""
+    path = asks_path()
+    with store.locked(store._lock_of(path)):
+        c = _asks(store.read_jsonl_tail(path, ASK_TAIL)).get(ask_id)
+        if c is None or "settled" in c:
+            return True
+        if "answer" in c:
+            return False
+        store.append_locked(path, {"kind": "settled", "id": ask_id, "how": "unanswered", "ts": store.now()})
+    return True
+
+
 def ask_settle(ask_id: str, how: str, reply: str | None = None) -> bool:
     """The card's ask ended (`wb chat ask --done`): ``how`` one of ASK_HOW, ``reply`` what OpenCode
     took (once, reject, answer). The first settling stands; False for no such card."""
@@ -2383,11 +2531,12 @@ def ask_settle(ask_id: str, how: str, reply: str | None = None) -> bool:
     return True
 
 
-def ask_answer(body: dict) -> tuple[int, dict]:
+def ask_answer(body: dict, via: str | None = None) -> tuple[int, dict]:
     """POST /api/ask (#1708): the web's answer to a card, `{id, reply: once|reject}` for a
     permission, `{id, answers: [[label or typed text], …]}` (one list a question) or `{id, reply:
     reject}` for a question form. The first answer wins, the terminal's included: a card answered
-    or settled is 409, saying how. (status, body)."""
+    or settled is 409, saying how. ``via``: the delegate that answered as the user (#1724), on the
+    row and the card ("answered by <name> (as you)"). (status, body)."""
     if not answers_on():
         return 409, {"error": "answering prompts from the web is off: Settings, Web app"}
     ask_id, reply, answers = body.get("id"), body.get("reply"), body.get("answers")
@@ -2401,8 +2550,16 @@ def ask_answer(body: dict) -> tuple[int, dict]:
         c = _asks(store.read_jsonl_tail(path, ASK_TAIL)).get(ask_id)
         if c is None:
             return 404, {"error": f"no ask {ask_id[:64]}"}
-        if "settled" in c or _ask_gone(c, store.now()):
-            how = (c.get("settled") or {}).get("how") or "gone"
+        now = store.now()
+        # a headless turn's past its close is late even before its driver settles it (its poll
+        # comes every few seconds): only an answer written before `closes` is the user's in time
+        late = "settled" not in c and "answer" not in c and _ask_late(c, now)
+        if late or "settled" in c or _ask_gone(c, now):
+            how = "unanswered" if late else (c.get("settled") or {}).get("how") or "gone"
+            if how == "unanswered":  # a headless turn's, closed at its deadline (#1710): said so
+                from .permit import TOO_LATE
+                at = time.strftime("%H:%M", time.localtime(float(c.get("closes") or (c.get("settled") or {}).get("ts") or 0)))
+                return 409, {"error": TOO_LATE.format(at=at), "how": how, "code": "too_late"}
             return 409, {"error": f"that ask has ended ({how})", "how": how}
         if "answer" in c:
             return 409, {"error": "that ask was answered already", "how": "web"}
@@ -2415,8 +2572,9 @@ def ask_answer(body: dict) -> tuple[int, dict]:
         elif c.get("ask") == "question" and reply == "once":
             return 400, {"error": "a question is answered with answers, or reject to dismiss it"}
         row = {"kind": "answer", "id": ask_id, "reply": reply or "answer",
-               **({"answers": answers} if answers is not None else {}), "by": "web",
-               "sig": answer_sig(ask_id, reply or "answer"), "ts": store.now()}  # taken only signed (#1712, #1776)
+               **({"answers": answers} if answers is not None else {}), "by": "web", **({"via": via} if via else {}),
+               # taken only signed (#1712, #1776); a question's answers signed with it (#1710)
+               "sig": answer_sig(ask_id, _signed_text(reply or "answer", answers)), "ts": store.now()}
         store.append_locked(path, row)
     return 200, {"id": ask_id, "state": "answering"}
 
@@ -2443,7 +2601,8 @@ def asks_view() -> list[dict] | None:
         if done and now - float(done.get("ts") or 0) > ASK_SHOWN_FOR:
             continue
         t = roster.get(c.get("thread") or "")
-        out.append({k: c[k] for k in ("id", "ask", "tool", "text", "questions", "thread", "driver", "ts") if k in c}
+        out.append({k: c[k] for k in ("id", "ask", "tool", "text", "questions", "thread", "driver", "headless", "closes",
+                                      "ts") if k in c}
                    | {"title": thread_title(t) if t else ASK_DRIVERS.get(c.get("driver") or "opencode", "OpenCode"),
                       "where": Path((t or {}).get("repo") or (t or {}).get("cwd") or "").name,
                       "state": "settled" if done else "answering" if "answer" in c else "open"}
@@ -3207,10 +3366,12 @@ def threads(live: bool = True) -> list[dict]:
         for t in out:
             t["live"] = _thread_live(t, lst)
         # one Claude Code process runs one conversation: of two threads that name it (rows from
-        # before thread_register stood the other by), only the newest can take a message
+        # before thread_register stood the other by), only the newest can take a message. Only
+        # those a process runs: a headless one wb runs names none, and every one shared the key
+        # (None, None), so a second New chat made the first read-only (#1794, 2026-12-04)
         newest: dict[tuple, dict] = {}
         for t in out:
-            if t["live"] and t["driver"] == "claude":
+            if t["live"] and t["driver"] == "claude" and t.get("pid") and not dispatched(t):
                 k = (t.get("pid"), t.get("start"))
                 if k in newest:
                     older, t = sorted((newest[k], t), key=lambda x: x.get("ts") or 0)
@@ -3881,7 +4042,8 @@ def new_chat(body, via: str | None = None) -> tuple[int, dict]:
     """POST /api/thread/new `{repo, driver, text, cid?}`: a headless conversation in ``repo`` (one
     known_projects names) on ``driver``, opened with ``text`` as the user's first message (a
     delegate's: ``via``), and its first turn started. (status, body): 200 `{message, thread,
-    routed: "headless", resume}`; a cid sent before answers its first conversation, opening none.
+    routed: "headless", resume}`; a cid sent before with the same repo, driver and text answers its
+    first conversation, opening none, and with another one is 409 `cid_reused` (#1796).
     403 `new_chat_off` while chat.json says off; 400 for a bad body or a project it doesn't know
     (`unknown_project`); 409 `driver_unavailable` for a driver that can't run here, with why."""
     from . import headless
@@ -3897,6 +4059,12 @@ def new_chat(body, via: str | None = None) -> tuple[int, dict]:
     if cid and (had := _by_cid(cid)):  # a retry: the conversation its first try opened, never a second
         if had.get("from") != "user":
             return 409, {"error": "that cid is another sender's", "code": "conflict"}
+        # only the same request again: an edited one (another project, driver or message) under the
+        # first one's cid was answered with the first conversation, never opening its own (#1796,
+        # 2026-12-04)
+        if (had.get("text"), had.get("repo"), str(had.get("thread") or "").partition(":")[0]) != \
+                (text, named_repo_or_none(body.get("repo")), body.get("driver")):
+            return 409, {"error": "that cid was another request's: a new one takes a new cid", "code": "cid_reused"}
         return 200, {"message": had, **route_view(had)}
     repo = named_repo_or_none(body.get("repo"))
     if not repo or repo not in known_projects():
@@ -4416,6 +4584,155 @@ def themed(page: bytes, name: str | None = None) -> bytes:
     return _META_SCHEME.sub(rb"\g<1>" + t["scheme"].encode() + rb"\g<2>", page, count=1)
 
 
+# The web app's language (the owner, 2026-12-03, an idea from a friend's GNOME app, our own code):
+# English, the source, and each language a catalog is written for (chat_static/i18n/<code>.json,
+# docs/translations.md), each named in itself on Settings' Language row. chat.json `lang`: `auto`
+# (the default: the browser's languages, its first with a catalog, else English) or a code; one
+# choice for every device, set as the theme is (`wb chat lang`). The page is served in it (`<html
+# lang dir>`, the catalog inline as JSON), so its first paint is in that language; `auto` reads
+# the request's Accept-Language, which the browser sends from the list navigator.languages gives.
+# A catalog of the user's own beside chat.json (i18n/<code>.json) adds to or fixes the shipped one
+# key by key: a translation tried on the page before its pull request. Only the page's own words
+# are translated: never a message, a reply, a spec, a file or a model name (i18n.ts).
+LANGS = {"en": "English", "ar": "العربية", "de": "Deutsch", "el": "Ελληνικά", "es": "Español",
+         "fr": "Français", "hi": "हिन्दी", "it": "Italiano", "ja": "日本語", "ko": "한국어",
+         "pt": "Português", "sw": "Kiswahili", "tr": "Türkçe", "uk": "Українська", "zh-CN": "简体中文"}
+LANG_DEFAULT = "auto"
+LANG_HOWTO = "docs/translations.md says how to add one"  # `wb chat lang`'s, with no catalog or not this one
+LANG_RTL = ("ar",)  # laid out right to left (app.css's logical properties)
+I18N = STATIC / "i18n"
+
+
+def i18n_dirs() -> list[Path]:
+    """Where catalogs are read from: the shipped ones, then the user's beside chat.json (theirs win)."""
+    return [I18N, config_path().parent / "i18n"]
+
+
+def catalog(code: str) -> dict | None:
+    """``code``'s catalog, {English source: its translation (a string, or a plural's forms)},
+    the user's keys over the shipped ones; None for English or a language with neither file. An
+    entry of another shape is left out (the page shows its English), and a file that doesn't parse
+    counts as none: the page must load whatever a hand-edit left (as theme() reads chat.json)."""
+    if code not in LANGS or code == "en":
+        return None
+    out, found = {}, False
+    for d in i18n_dirs():
+        f = d / f"{code}.json"
+        try:
+            got = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(got, dict):
+            continue
+        found = True
+        for k, v in got.items():
+            if isinstance(k, str) and (isinstance(v, str) or isinstance(v, dict) and v
+                                       and all(isinstance(x, str) for x in v.values())):
+                out[k] = v
+    return out if found else None
+
+
+def langs() -> list[str]:
+    """English and each language with a catalog, in LANGS' order: the Language row's choices."""
+    return [c for c in LANGS if c == "en" or any((d / f"{c}.json").is_file() for d in i18n_dirs())]
+
+
+def lang() -> str:
+    """chat.json `lang`: `auto` (LANG_DEFAULT) when missing or not `auto` or one of LANGS. Read raw,
+    as theme() is: it is in every snapshot and every page load."""
+    conf = store.read_json(config_path(), {})
+    got = conf.get("lang") if isinstance(conf, dict) else None
+    return got if isinstance(got, str) and (got == LANG_DEFAULT or got in LANGS) else LANG_DEFAULT
+
+
+def set_lang(code: str) -> None:
+    """Keep ``code`` (`auto`, or a language with a catalog) as chat.json `lang`, the file's other
+    keys as they were; ValueError for another, ConfigError for a chat.json it can't keep (as
+    set_theme)."""
+    if code != LANG_DEFAULT and code not in langs():
+        known = f"{code} has no catalog yet ({LANG_HOWTO})" if code in LANGS else code
+        raise ValueError(f"{known}: one of {', '.join([LANG_DEFAULT, *langs()])}")
+    path = config_path()
+    try:
+        conf = json.loads(path.read_text()) if path.exists() else {}
+    except (ValueError, OSError) as err:
+        raise ConfigError(f"{path} can't be read ({err}): fix it, then set the language") from None
+    if not isinstance(conf, dict):
+        raise ConfigError(f"{path} isn't a JSON object: fix it, then set the language")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store.write_json(path, {**conf, "lang": code})
+
+
+def pick_lang(accept: str | None, setting: str | None = None) -> str:
+    """The language a page is served in: ``setting`` (default: lang()) when it has a catalog, else
+    under `auto` the first of the Accept-Language header's languages (by its q, then its order)
+    that is English or has one, a region falling back to its language (de-AT: de; zh, zh-SG or
+    zh-Hans: zh-CN, never Traditional Chinese's zh-TW, zh-HK or zh-Hant), else English."""
+    setting = lang() if setting is None else setting
+    have = langs()
+    if setting != LANG_DEFAULT:
+        return setting if setting in have else "en"
+    tags = []
+    for i, part in enumerate((accept or "").split(",")[:32]):
+        tag, _, rest = part.strip().partition(";")
+        q = 1.0
+        m = re.search(r"q=([0-9.]+)", rest)
+        if m:
+            try:
+                q = float(m[1])
+            except ValueError:
+                q = 0.0
+        if tag and tag != "*" and q > 0:
+            tags.append((-q, i, tag.lower()))
+    for _, _, tag in sorted(tags):
+        head = tag.split("-")[0]
+        if head == "zh":
+            if any(x in tag.split("-")[1:] for x in ("tw", "hk", "mo", "hant")):
+                continue
+            tag = "zh-cn"
+        for code in have:
+            if code.lower() == tag or code.split("-")[0].lower() == head and head != "zh":
+                return code
+    return "en"
+
+
+_HTML_LANG = re.compile(rb'(<html\b[^>]*?\s)lang="[^"]*"')
+_PLACEHOLDER = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
+_SCRIPTS: tuple[str, str] = ("", "")  # (build(), the page's scripts as one text)
+
+
+def server_keys(cat: dict) -> list[str]:
+    """``cat``'s keys with a `{name}` that no page script says: the server's own sentences (a
+    Settings row's, a refusal, a story line), sent filled, which i18n.ts matches as patterns. The
+    page's own templates never: '{n} running' took a refusal ending in "running" (the 2026-12-04
+    review). Read from the built scripts as served, so no list is kept beside them."""
+    global _SCRIPTS
+    at = build()
+    if _SCRIPTS[0] != at:
+        _SCRIPTS = (at, "".join(f.read_text(encoding="utf-8", errors="replace")
+                                for f in sorted(STATIC.glob("*.js"))))
+    js = _SCRIPTS[1]
+    return [k for k in cat if isinstance(cat[k], str) and _PLACEHOLDER.search(k)
+            and not any(f in js for f in (k, k.replace("'", "\\'"), json.dumps(k, ensure_ascii=False)[1:-1]))]
+
+
+def localized(page: bytes, code: str) -> bytes:
+    """index.html as served in ``code``: `<html lang>` (and `dir="rtl"` for LANG_RTL's) and, for a
+    language other than English, its catalog inline before `</head>` as `<script type=
+    "application/json" id="wb-i18n">` {lang, catalog, server} (server_keys), data the page reads
+    before it draws (the CSP runs no inline script; this one is never run). English is the page as
+    it was."""
+    cat = catalog(code) if code != "en" else None
+    if cat is None:
+        return page
+    attrs = f'lang="{code}"' + (' dir="rtl"' if code in LANG_RTL else "")
+    page = _HTML_LANG.sub(lambda m: m[1] + attrs.encode(), page, count=1)
+    # every `<` as JSON's \u003c: nothing in a catalog can close the block or open a comment in it
+    data = json.dumps({"lang": code, "catalog": cat, "server": server_keys(cat)}, ensure_ascii=False).replace("<", "\\u003c")
+    block = f'<script type="application/json" id="wb-i18n">{data}</script>\n'.encode()
+    return page.replace(b"</head>", block + b"</head>", 1)
+
+
 def upload_name(name: str) -> str:
     """The name a file is saved under. One that is a path (a `/` or `\\`), or `.`/`..`, is refused:
     no browser sends one. Otherwise unprintable characters become `_`, leading dots go (the
@@ -4820,6 +5137,7 @@ ROUTE_SAYS = {
     "GET /api/stats": "the Stats view's feed",
     "GET /api/top": "the live view of GPUs, tasks and models",
     "GET /api/connect": "this page's data: the ways in and the tokens",
+    "GET /api/install": "a key for the installed app's start_url, which opens its own session",
     "PUT /api/upload/": "upload a file before the message that carries it",
     "POST /api/send": "send the driver a message",
     "POST /api/seen": "mark messages seen on this device",
@@ -4833,6 +5151,7 @@ ROUTE_SAYS = {
     "GET /api/thread/new": "what New chat offers: the projects and the drivers (#1713)",
     "POST /api/thread/new": "start a headless conversation in a project, with its first message (#1713)",
     "POST /api/tokens": "make a token, or revoke one",
+    "POST /api/a2a": "A2A's JSON-RPC: SendMessage, SendStreamingMessage, GetTask, CancelTask, each as its route (#1724)",
 }
 TOKEN_ACTIVITY_CLIP = 80  # characters of a token's newest message the page shows
 
@@ -4866,7 +5185,9 @@ def mcp_tools() -> list[dict]:
         return []
     return [{"name": t["name"], "says": t["description"].split(". ")[0].rstrip(".") + ".",
              "tier": mod.TIER.get(t["name"], "agent"),
-             "routes": [f"{m} {API_V1}{r[len('/api/'):]}" for m, r in mod.TOOL_ROUTES.get(t["name"], ())]}
+             # a route marked "user" is called only for a user-tier token (ask_workbench's `new`)
+             "routes": [f"{r[0]} {API_V1}{r[1][len('/api/'):]}" + (" (speaks as you)" if r[2:] == ("user",) else "")
+                        for r in mod.TOOL_ROUTES.get(t["name"], ())]}
             for t in mod.TOOLS]
 
 
@@ -4927,6 +5248,13 @@ def connect_blocks(url: str, mcp: str, skill: str) -> dict:
         "wb": "wb status\nwb chat token list\nwb chat token add {name} --as-user   # in your own terminal",
         "mod": "claude plugin marketplace add a-schaefers/workbench\nclaude plugin install workbench@workbench",
         "opencode_plugin": "wb setup --opencode",
+        # A2A (#1724): the card needs no token; a call is JSON-RPC with the bearer, as the API's
+        "a2a_card": f"curl -sS {url}{A2A_CARD}",
+        "a2a_send": (f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
+                     f'-H "Content-Type: application/json" -H "A2A-Version: 1.0" '
+                     f'-d \'{{"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {{"message": '
+                     f'{{"messageId": "\'"$(python3 -c \'import uuid; print(uuid.uuid4())\')"\'", "role": "ROLE_USER", '
+                     f'"parts": [{{"text": "status?"}}]}}}}}}\' {url}/api/v1/a2a'),
     }
 
 
@@ -4943,12 +5271,14 @@ def connect_data(port: int) -> dict:
     blob, raw = f"https://github.com/{REPO}/blob/main/", f"https://raw.githubusercontent.com/{REPO}/main/"
     base = f"http://localhost:{port}"
     return {"url": base, "port": port, "api": API_VERSION, "routes": route_table(),
+            "a2a": {"card": base + A2A_CARD, "endpoint": base + API_V1 + "a2a",  # #1724's A2A door
+                    "versions": list(A2A_VERSIONS.values())},
             "tools": mcp_tools(), "tokens": tokens_view(), "token_file": TOKEN_FILE_HINT,
             "blocks": connect_blocks(base, str(files["mcp"]), str(files["skill"])),
             "paths": {k: str(v) for k, v in files.items() if v.exists()},
             "links": {"api": blob + "docs/chat-api.md", "openapi": raw + "docs/chat-api.yaml",
                       "skill": blob + "skill/agents/ask-workbench/SKILL.md",
-                      "architecture": blob + "ARCHITECTURE.md#the-web-chat"},
+                      "architecture": blob + "ARCHITECTURE.md#the-web-chat", "a2a": blob + "docs/chat-api.md#a2a"},
             "found": {"wb": shutil.which("wb") is not None, "listening": listener_driver(lst) if lst else None}}
 
 
@@ -4987,6 +5317,238 @@ def tokens_post(body) -> tuple[int, dict]:
     return 200, {"ok": True, "name": body["name"], "authority": tier, "token": secret, "tokens": tokens_view()}
 
 
+# ---- A2A: a second door onto the same API (#1724's addition of 2026-12-04) ----
+# An Agent Card at /.well-known/agent-card.json and a thin JSON-RPC endpoint, POST /api/a2a (and
+# /api/v1/a2a), so any A2A client finds Workbench and hands it work with no custom code. One
+# contract still: each method is the chat route it maps to, with that route's checks (the token,
+# the Origin check, AGENT_MAY, delegate_may), and an A2A caller is an agent unless its token is a
+# delegate's. The spec checked at the source on 2026-12-04 (a2a-protocol.org/latest, 1.0.0; the
+# a2a-sdk 1.4.0 client): 1.0's PascalCase methods answered in 1.0's shapes, and 0.3's slash names,
+# which the issue named, in 0.3's (`kind`, lowercase states), the card listing both versions.
+# - SendMessage (message/send) is POST /api/send: its text parts the text, messageId the cid and
+#   the Idempotency-Key (a retry lands once), contextId the conversation (`thread`) when this token
+#   may name it, else metadata's `repo` or `thread`, else that conversation's project (`repo`).
+#   Workbench's work takes minutes to hours, so it answers at once with the task as it stands,
+#   whatever returnImmediately says.
+# - SendStreamingMessage (message/stream) is that send, then GET /api/wait held: the task, a status
+#   update for each reply to it, and the last one at its end (closed by A2A_STREAM_MAX: the client
+#   subscribes again). SubscribeToTask (tasks/resubscribe) is the same hold on a task sent before.
+# - GetTask (tasks/get) is the request's state and replies (a2a_task); CancelTask (tasks/cancel) is
+#   POST /api/withdraw, the user's and a delegate's, never an agent's (TaskNotCancelable).
+# A task is one request: its id the message's, its history the request and the driver's replies
+# to it, its contextId the conversation it went to (A2A_CONTEXT: none).
+A2A_CARD = "/.well-known/agent-card.json"
+A2A_VERSIONS = {(1, 0): "1.0", (0, 3): "0.3"}  # what A2A-Version may say (missing: by the method's name)
+A2A_CONTEXT = "workbench"     # a task's contextId when it went to no conversation (the queue)
+A2A_STREAM_MAX = 3600         # seconds a stream holds before it closes: the client subscribes again
+A2A_ALONE = 10.0              # a reply with nobody listening is "replied" once this old (mcp_server's ALONE_GRACE)
+A2A_LOOK = 5.0                # a held stream looks again this often without news (a revoked token, the clock)
+A2A_METHODS = {"SendMessage": "send", "message/send": "send", "SendStreamingMessage": "stream",
+               "message/stream": "stream", "GetTask": "get", "tasks/get": "get", "CancelTask": "cancel",
+               "tasks/cancel": "cancel", "SubscribeToTask": "subscribe", "tasks/resubscribe": "subscribe"}
+# A2A's other methods: no push notifications, no task listing, no extended card (UnsupportedOperation)
+A2A_UNSUPPORTED = {"ListTasks", "tasks/list", "GetExtendedAgentCard", "agent/getAuthenticatedExtendedCard",
+                   "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig",
+                   "ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig",
+                   "tasks/pushNotificationConfig/set", "tasks/pushNotificationConfig/get",
+                   "tasks/pushNotificationConfig/list", "tasks/pushNotificationConfig/delete"}
+# each method's route, whose checks it takes for the caller's tier
+A2A_ROUTE = {"send": ("POST", "/api/send"), "stream": ("POST", "/api/send"), "get": ("GET", "/api/wait"),
+             "subscribe": ("GET", "/api/wait"), "cancel": ("POST", "/api/withdraw")}
+A2A_CODES = {"parse": -32700, "request": -32600, "method": -32601, "params": -32602, "internal": -32603,
+             "not_found": -32001, "not_cancelable": -32002, "unsupported": -32004, "content_type": -32005,
+             "version": -32009}
+A2A_TERMINAL = ("TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED")
+A2A_WAITING = ("Waiting on the user's yes in the terminal (a permission, a plan or a question): only the user "
+               "can answer it. Not stuck.")
+
+
+class A2AError(Exception):
+    """A JSON-RPC error answer: ``kind`` one of A2A_CODES, ``data`` beside the message."""
+
+    def __init__(self, kind: str, message: str, data: dict | None = None):
+        super().__init__(message)
+        self.kind, self.data = kind, data
+
+
+def a2a_card(base: str) -> dict:
+    """The Agent Card (GET /.well-known/agent-card.json) for the chat at ``base``: A2A 1.0's fields
+    (supportedInterfaces, securitySchemes as httpAuthSecurityScheme, securityRequirements) with 0.3's
+    beside them (url, protocolVersion, preferredTransport, the scheme's type, security), as the
+    a2a-sdk serves its own, so a client of either version reads it. Nothing of the user's."""
+    from . import __version__
+    from .ocplugin import REPO
+    endpoint = base + API_V1 + "a2a"
+    return {
+        "name": "Workbench",
+        "description": ("The user's coding harness on this machine: its driver (a Claude Code or OpenCode session "
+                        "in workbench mode) plans, delegates to coding agents, reviews and reports. Hand it one "
+                        "request with the repository's path and what done means; the reply can take minutes or "
+                        "hours. An agent token's request is a teammate's: work on the user's own models runs, "
+                        "the driver asks the user itself before what their settings say to ask first, and you "
+                        "can't give their yes."),
+        "version": __version__,
+        "documentationUrl": f"https://github.com/{REPO}/blob/main/docs/chat-api.md#a2a",
+        "supportedInterfaces": [{"url": endpoint, "protocolBinding": "JSONRPC", "protocolVersion": v}
+                                for v in A2A_VERSIONS.values()],
+        "url": endpoint, "preferredTransport": "JSONRPC", "protocolVersion": "0.3.0",  # 0.3's
+        "capabilities": {"streaming": True, "pushNotifications": False},
+        "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
+        "securitySchemes": {"bearer": {"httpAuthSecurityScheme": {"scheme": "Bearer"},
+                                       "type": "http", "scheme": "bearer",  # 0.3's
+                                       "description": "a token from `wb chat token add <name>` or the web app's Connect page"}},
+        "securityRequirements": [{"schemes": {"bearer": {"list": []}}}],
+        "security": [{"bearer": []}],  # 0.3's
+        "skills": [{"id": "ask-workbench", "name": "Ask Workbench",
+                    "description": ("Large or cross-cutting changes, design and review, or work that needs several "
+                                    "agents, in one of the user's repositories: name its absolute path (in the text, "
+                                    "or as the message's metadata.repo), the goal and what done means."),
+                    "tags": ["coding", "delegation", "review"],
+                    "examples": ["In /home/me/app: add a --json flag to the export command, with tests. Done when "
+                                 "they pass."]}],
+    }
+
+
+def _a2a_time(ts) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(float(ts or 0))) + f".{int(float(ts or 0) * 1000) % 1000:03d}Z"
+
+
+def _a2a_msg(row: dict, ctx: str, task: str, role: str) -> dict:
+    """One of the thread's rows as an A2A 1.0 Message (the request's messageId the sender's own:
+    an A2A send's `mid`, else the cid /api/send was given, where it sent one)."""
+    own = next((row[k] for k in ("mid", "cid") if isinstance(row.get(k), str) and row[k]), None)
+    mid = own if role == "ROLE_USER" and own else row.get("id")
+    return {"messageId": str(mid), "contextId": ctx, "taskId": task, "role": role,
+            "parts": [{"text": str(row.get("text") or "")}],
+            **({"metadata": {"driver": row["driver"]}} if isinstance(row.get("driver"), dict) else {})}
+
+
+def may_name(tid, name: str | None, rec: dict | None) -> bool:
+    """Whether a send from token ``name`` (its entry ``rec``; None for the user's own) may name
+    conversation ``tid``, as route() checks it, without its refusal: the roster knows it, an
+    agent's only one its request opened or the user lent it, and within the token's repositories."""
+    if not (isinstance(tid, str) and store.THREAD_RE.fullmatch(tid)):
+        return False
+    t = next((x for x in threads() if x["thread"] == tid), None)
+    if t is None:
+        return False
+    if rec is not None and token_tier(rec) == "agent" and not (_created(t, name) or tid in (rec.get("threads") or [])):
+        return False
+    scopes = token_scopes(rec)
+    return not scopes or _within(_where(t), scopes)
+
+
+def a2a_task(rid, caller: str, history: int | None = None) -> dict | None:
+    """Request ``rid`` as an A2A 1.0 Task for ``caller`` ("user", a delegate too, or an agent's
+    name), or None when it is no request in the caller's view: its state (SUBMITTED unread, WORKING,
+    COMPLETED once the turn that took it ended, FAILED expired unread, CANCELED withdrawn; a reply
+    that has stood A2A_ALONE with nobody listening stays WORKING, its word "replied"), the newest
+    reply (or what it waits on) as the status's message, the request and its replies as the
+    history (the newest ``history`` of them), the replies as the `reply` artifact once complete,
+    and metadata.workbench `{status (the MCP server's word), listening, thread, routed, resume}`."""
+    if not (isinstance(rid, str) and 0 < len(rid) <= 64):
+        return None
+    got = wait_state(rid, caller)
+    req = next(iter(thread(keep=lambda r: isinstance(r, dict) and r.get("id") == rid, stamps=True)), None)
+    if got is None or req is None or not _inbound(req):
+        return None
+    replies, turns = got["replies"], _turns()
+    mine = [r for r in replies if rid in (r.get("re") or [])]
+    n = max((k for k, r in enumerate(replies) if rid in (r.get("re") or [])), default=-1)
+    at, line = float(req.get("ts") or 0), (req.get("thread") or "", *(req.get(k) for k in ("from", "role", "via")))
+
+    def later(m) -> bool:
+        # a request of the same sender's to the same conversation, sent after this one: its reply
+        # came from a later turn of that conversation (one runs at a time). Only those: a user-tier
+        # caller sees every reply to the user, and one to what the user typed on the page, or to
+        # a request in another conversation, said nothing of this one (the #1724 review)
+        return isinstance(m, dict) and float(m.get("ts") or 0) > at and \
+            (m.get("thread") or "", *(m.get(k) for k in ("from", "role", "via"))) == line
+    # done: a turn that took it ended, or one of the session that wrote its newest reply ended
+    # after it (never the newest reply of the caller's whole view: another conversation's), or
+    # its sender's later request in the same conversation was answered
+    done = turn_done(req, turns) or bool(mine and turn_done(mine[-1], turns)) or any(
+        later(inbound_at(i)) for r in replies[n + 1:] for i in r.get("re") or [] if i != rid)
+    lst = listener()
+    ctx = req.get("thread") if isinstance(req.get("thread"), str) and req.get("thread") else A2A_CONTEXT
+    note = None
+    if req.get("withdrawn"):
+        state, word, note = "TASK_STATE_CANCELED", "withdrawn", "Withdrawn before any conversation took it."
+    elif got.get("expired") or req.get("expired"):
+        state, word = "TASK_STATE_FAILED", "expired"
+        note = "It waited unread past 6 hours and was never passed on: send it again if it still matters."
+    elif done:
+        state, word = "TASK_STATE_COMPLETED", "done"
+    elif mine and lst is None and store.now() - float(mine[-1].get("ts") or 0) >= A2A_ALONE:
+        # nobody listens, so no turn's end may come: its reply is the answer so far, as the MCP
+        # server's non-final "replied". Never a terminal state: the real answer can still come (an
+        # interim "On it" was the artifact, its stream closed and SubscribeToTask refused, the
+        # #1724 review); a headless turn records its end and completes it
+        state, word = "TASK_STATE_WORKING", "replied"
+    elif not mine and not req.get("received"):
+        state, word = "TASK_STATE_SUBMITTED", "queued"
+    else:
+        state, word = "TASK_STATE_WORKING", "still working"
+        if lst is not None and waiting_on_user():
+            word, note = "waiting on the user", A2A_WAITING
+    said = _a2a_msg(mine[-1], ctx, rid, "ROLE_AGENT") if mine and not note else (
+        {"messageId": f"{rid}-{word.replace(' ', '-')}", "contextId": ctx, "taskId": rid, "role": "ROLE_AGENT",
+         "parts": [{"text": note}]} if note else None)
+    status = {"state": state, "timestamp": _a2a_time(store.now()), **({"message": said} if said else {})}
+    hist = [_a2a_msg(req, ctx, rid, "ROLE_USER")] + [_a2a_msg(r, ctx, rid, "ROLE_AGENT") for r in mine]
+    if history is not None:
+        hist = hist[-history:] if history > 0 else []
+    return {"id": rid, "contextId": ctx, "status": status, **({"history": hist} if hist else {}),
+            **({"artifacts": [{"artifactId": f"{rid}-reply", "name": "reply",
+                               "parts": [{"text": "\n\n".join(str(r.get("text") or "") for r in mine)}]}]}
+               if state == "TASK_STATE_COMPLETED" and mine else {}),
+            "metadata": {"workbench": {"status": word, "listening": lst is not None, **route_view(req)}}}
+
+
+def a2a_inbound(msg) -> tuple[str, str, str | None, dict]:
+    """A SendMessage's message, either version's: (its text parts joined, its messageId, its
+    contextId or None, its metadata). A2AError for no text, or a part that isn't text (files go
+    through PUT /api/v1/upload/<id> and /api/send's `files`)."""
+    if not isinstance(msg, dict) or not isinstance(msg.get("parts"), list):
+        raise A2AError("params", "params.message is {messageId, role, parts: [{text}]}")
+    texts = []
+    for p in msg["parts"]:
+        if not isinstance(p, dict) or not isinstance(p.get("text"), str) or p.get("kind", "text") != "text" \
+                or any(k in p for k in ("raw", "url", "data", "file")):
+            raise A2AError("content_type", "only text parts: a file goes through PUT /api/v1/upload/<id> and "
+                                           "POST /api/v1/send's files")
+        texts.append(p["text"])
+    text = "\n".join(texts).strip()
+    if not text or len(text) > MAX_TEXT:
+        raise A2AError("params", f"a message is 1 to {MAX_TEXT} characters of text")
+    mid = msg.get("messageId")
+    ctx = msg.get("contextId")
+    meta = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
+    return text, mid if isinstance(mid, str) else "", ctx if isinstance(ctx, str) and ctx else None, meta
+
+
+_A2A_STATES_03 = {"TASK_STATE_SUBMITTED": "submitted", "TASK_STATE_WORKING": "working",
+                  "TASK_STATE_COMPLETED": "completed", "TASK_STATE_FAILED": "failed",
+                  "TASK_STATE_CANCELED": "canceled", "TASK_STATE_INPUT_REQUIRED": "input-required",
+                  "TASK_STATE_REJECTED": "rejected", "TASK_STATE_AUTH_REQUIRED": "auth-required"}
+
+
+def a2a_v03(obj: dict, what: str) -> dict:
+    """An A2A 1.0 Task, Message or status as 0.3 has it (``what``: task, message, status):
+    `kind` on each, lowercase states, roles `user`/`agent`, text parts `{kind: "text", text}`."""
+    parts = lambda ps: [{"kind": "text", "text": p.get("text", "")} for p in ps]  # noqa: E731
+    if what == "message":
+        return {**obj, "kind": "message", "role": "user" if obj.get("role") == "ROLE_USER" else "agent",
+                "parts": parts(obj.get("parts") or [])}
+    if what == "status":
+        return {**obj, "state": _A2A_STATES_03.get(obj.get("state"), "unknown"),
+                **({"message": a2a_v03(obj["message"], "message")} if obj.get("message") else {})}
+    return {**obj, "kind": "task", "status": a2a_v03(obj["status"], "status"),
+            **({"history": [a2a_v03(m, "message") for m in obj["history"]]} if obj.get("history") else {}),
+            **({"artifacts": [{**a, "parts": parts(a.get("parts") or [])} for a in obj["artifacts"]]}
+               if obj.get("artifacts") else {})}
+
+
 # ---- the server ----
 
 # One shape for every error answer (#1138): {"error": the plain line, "code": a stable code}.
@@ -5003,7 +5565,9 @@ ERROR_CODES = {400: "bad_request", 401: "bad_token", 403: "forbidden", 404: "not
 ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", "bad_idempotency_key",
                "not_audio", "foreign_origin", "not_yours", "out_of_scope", "no_thread",
                "not_allowed_here", "bad_name", "name_the_project", "cannot_create",  # a new project (#1748)
-               "new_chat_off", "unknown_project", "driver_unavailable")  # the last three: New chat's (#1713)
+               "new_chat_off", "unknown_project", "driver_unavailable",  # New chat's (#1713)
+               "cid_reused",  # New chat's cid sent again with another request (#1796)
+               "too_late")  # an answer to a headless turn's ask after it closed unanswered (#1710)
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
 # and a test checks it both ways and that each is a branch of its do_<method>; a route ending in
@@ -5011,10 +5575,10 @@ API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#11
 # it (an agent's token on any path outside AGENT_MAY is 403, as it was)
 ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api/upload/", "/api/file/",
                   "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
-                  "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new"),
+                  "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new", "/api/install"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
-                   "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask")}
+                   "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask", "/api/a2a")}
 
 
 def routed(method: str, path: str) -> bool:
@@ -5228,6 +5792,8 @@ class Handler(BaseHTTPRequestHandler):
     delegate: str | None = None  # the delegate calling (a `wbu-` token, #1724): the user, via <name>
     agent_token = ""  # that token, so a held wait or stream ends once it is revoked (_revoked)
     new_session = ""  # a session cookie this answer sets (_authed: the page's first request with the token)
+    capture: list | None = None  # an A2A call's inner route: its answers kept here, not written (_a2a)
+    a2a_mid: str | None = None  # an A2A send's messageId, kept on its row (a2a_task's ROLE_USER message)
 
     def log_message(self, *args):  # the journal needn't hold every poll
         pass
@@ -5235,7 +5801,7 @@ class Handler(BaseHTTPRequestHandler):
     def _security_headers(self, cache: str = "no-store") -> None:
         self.send_header(MARK, identity(self.secret))
         if self.new_session:  # once: a keep-alive connection's next answer sets none
-            self.send_header("Set-Cookie", f"{SESSION_COOKIE}={self.new_session}; Path=/; HttpOnly; "
+            self.send_header("Set-Cookie", f"{session_cookie(self.secret)}={self.new_session}; Path=/; HttpOnly; "
                                            f"SameSite=Strict; Max-Age={SESSION_DAYS * 86400}")
             self.send_header(SESSION_HEADER, session_proof(self.secret, self.new_session))  # #1764
             self.new_session = ""
@@ -5249,6 +5815,9 @@ class Handler(BaseHTTPRequestHandler):
                          "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
     def _send(self, code: int, body: bytes, ctype: str, headers: dict | None = None) -> None:
+        if self.capture is not None:  # the route an A2A method maps to answered: _a2a reads it
+            self.capture.append((code, body))
+            return
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -5427,23 +5996,44 @@ class Handler(BaseHTTPRequestHandler):
         return (peer == "::1" or peer.startswith("127.")) and not self._forwarded()
 
     def _browser(self) -> bool:
-        """Whether a browser sent the request: it names Sec-Fetch-Site (every current one does)
-        or an Origin. A script, curl and the agents' clients send neither."""
-        return bool(self.headers.get("Sec-Fetch-Site") or self.headers.get("Origin"))
+        """Whether a browser sent the request: it names Sec-Fetch-Site (every current one does, to
+        a trustworthy origin) or an Origin, or the page's SESSION_HEADER (its proof, or SESSION_ASK
+        beside its token). Over plain http to the user's own proxy name (chat.json `hosts`) a
+        browser sends neither on a GET, so only a POST set the session, and a page reloaded before
+        one asked for the link (#1707's second review, 2026-12-04). A script, curl and the agents'
+        clients send none of them."""
+        return bool(self.headers.get("Sec-Fetch-Site") or self.headers.get("Origin")
+                    or self.headers.get(SESSION_HEADER))
 
     def _authed(self) -> str | None:
         """Who calls: "user" for the user's token, or with none for the page's session cookie and
         its proof (#1707, #1764); "agent <name>" for an agent's (and ``agent`` set, #1042); else None, answered 401.
-        The user's token from a browser without a live session is answered with a new one."""
+        The user's token from a browser without a live session and its proof is answered with one
+        (a live cookie's own, else new); a session in use older than SESSION_RENEW, renewed (#1707:
+        the page keeps no token)."""
         auth = self.headers.get("Authorization") or ""
         got = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
         self.agent, self.delegate, self.new_session = None, None, ""
+        cookie = cookie_of(self.headers.get("Cookie"), session_cookie(self.secret)) if self.secret else ""
+        proof = (self.headers.get(SESSION_HEADER) or "").strip()
         if self.secret and got and hmac.compare_digest(got.encode(), self.secret.encode()):
-            if self._browser() and not session_valid(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE)):
-                self.new_session = session_value(self.secret)
+            if self._browser() and not session_pair(self.secret, cookie, proof):
+                # the page drops its token once it has the proof; a cookie still live is set again
+                # with its own nonce, so the proof is the one this browser's other tabs hold (a new
+                # one overwrote the cookie under them: a page whose storage throws, 2026-12-04)
+                live = session_valid(self.secret, cookie)
+                self.new_session = session_value(self.secret, nonce=_session_parts(cookie)[1] if live else "")
             return "user"
-        if not auth and session_pair(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE),
-                                     (self.headers.get(SESSION_HEADER) or "").strip()):
+        if self.secret and got and self._browser() and install_valid(self.secret, got):
+            # the installed app's start_url (#1707's review): it opens the app's session, a browser's
+            # only; a live session and its proof sent beside it keep theirs
+            if not session_pair(self.secret, cookie, proof):
+                live = session_valid(self.secret, cookie)
+                self.new_session = session_value(self.secret, nonce=_session_parts(cookie)[1] if live else "")
+            return "user"
+        if not auth and session_pair(self.secret, cookie, proof):
+            if session_age(cookie) > SESSION_RENEW:
+                self.new_session = session_value(self.secret, nonce=_session_parts(cookie)[1])
             return "user"  # the page's session, never its cookie alone (#1764): a bearer sent decides alone
         if got and (name := delegate_for(got)):
             # the user's authority, where the user's own token works (a tunnel of theirs too: the
@@ -5487,13 +6077,11 @@ class Handler(BaseHTTPRequestHandler):
                 **({"driver_pids": pids} if pids else {})}
 
     def _snap(self) -> dict:
-        """The state for whoever calls: the whole of it for the user, an agent's own view (#1042)."""
+        """The state for whoever calls: the whole of it for the user and a delegate (its cards
+        too: it answers them as the user, #1724), an agent's own view (#1042)."""
         if self.agent:
             return agent_snapshot(self.agent)
-        snap = snapshot()
-        if self.delegate:  # a card is the user's to answer, never a delegate's to see (#1708)
-            snap.pop("asks", None)
-        return snap
+        return snapshot()
 
     def _gate(self, method: str, path: str) -> bool:
         """Every /api/ request and every PUT and POST, before its path's own handler: a web page
@@ -5515,10 +6103,6 @@ class Handler(BaseHTTPRequestHandler):
             self._json(403, {"error": "agent tokens can't answer for the user: " + (
                 "a new conversation is the user's own click (#1713)" if path == "/api/thread/new" else
                 "a prompt, a form, a consent or a Settings change is the user's own"), "code": "agent_forbidden"})
-            return False
-        if self.delegate and not delegate_may(method, path):  # #1708: a yes to a prompt is the user's own
-            self._json(403, {"error": "only the user answers a prompt, in the web app or the terminal: "
-                                      "a token that speaks as the user can't", "code": "agent_forbidden"})
             return False
         if self.agent and not agent_may(method, path):
             self._json(403, {"error": agent_refusal(path), "code": "agent_forbidden"})
@@ -5605,15 +6189,19 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._versioned()
         path = self.path.split("?")[0]
+        if path == A2A_CARD:  # the A2A Agent Card (#1724): no token, nothing of the user's, as the page's files
+            fwd, proto = self._proxied_host()
+            host = fwd or (self.headers.get("Host") or "").strip() or f"localhost:{self.server.server_address[1]}"
+            return self._json(200, a2a_card(f"{proto if proto in DEFAULT_PORT else 'http'}://{host}"))
         if path.startswith("/api/") and not self._gate("GET", path):  # the token; agents' allow-list
             return
         if path.startswith("/api/") and not routed("GET", path):  # off ROUTES: none (#1138)
             return self._json(404, {"error": "not found"})
-        if path == "/manifest.webmanifest":  # with the key, it opens the installed app keyed
+        if path == "/manifest.webmanifest":  # with an install key, it opens the installed app keyed
             k = (parse_qs(urlsplit(self.path).query).get("k") or [""])[0]
             m = json.loads((STATIC / "manifest.webmanifest").read_text())
-            if self.secret and k and hmac.compare_digest(k.encode(), self.secret.encode()):
-                m["start_url"] = f"/?token={k}"
+            if install_valid(self.secret, k):  # never the token (#1707's review): the page holds none
+                m["start_url"] = f"/?install={k}"
             bg = THEMES[theme()]["bg"]  # the installed app's bars and splash in the theme (#1719)
             m["theme_color"] = m["background_color"] = bg
             return self._send(200, json.dumps(m).encode(), TYPES[".webmanifest"])
@@ -5680,12 +6268,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, new_chat_options())
         if path == "/api/connect":  # the Connect page (#1724): the ways in, from ROUTES and the MCP tools
             return self._json(200, connect_data(self.server.server_address[1]))
+        if path == "/api/install":  # the installed app's key, for the manifest's link (#1707's review)
+            return self._json(200, {"key": install_key(self.secret)})
         name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
         f = STATIC / name
         if "/" in name or f.suffix not in TYPES or not f.is_file():
             return self._json(404, {"error": "not found"})
         body = f.read_bytes()
-        self._send(200, themed(body) if name == "index.html" else body, TYPES[f.suffix])
+        if name == "index.html":  # in the user's theme and language, for the first paint (#1719; i18n)
+            body = localized(themed(body), pick_lang(self.headers.get("Accept-Language")))
+        self._send(200, body, TYPES[f.suffix])
 
     def _stream(self):
         """Server-sent events: the whole state on connect (`state`), then only what changed
@@ -5941,6 +6533,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(413, {"error": "too long"})
         if n < 0:
             return self._json(400, {"error": "bad length"})
+        if self.path == "/api/a2a":  # A2A's JSON-RPC (#1724): each method as the route it maps to
+            return self._a2a(self.rfile.read(n))
         try:
             body = json.loads(self.rfile.read(n) or b"{}")
             text, cid = str(body.get("text", "")).strip(), body.get("cid")
@@ -5962,7 +6556,7 @@ class Handler(BaseHTTPRequestHandler):
             mark_seen(ids, "page", endpoint)
             return self._json(200, {})
         if self.path == "/api/ask":  # an OpenCode prompt's card answered (#1708): the plugin hands it on
-            return self._json(*ask_answer(body))  # the hub hears asks.jsonl change: every page sees it
+            return self._json(*ask_answer(body, self.delegate))  # the hub hears asks.jsonl change: every page sees it
         if self.path == "/api/thread":  # a conversation muted or not (#1703): no push for its news
             tid, muted = body.get("thread"), body.get("muted")
             if set(body) != {"thread", "muted"} or not isinstance(muted, bool) or not isinstance(tid, str):
@@ -6081,6 +6675,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             msg = send(text, self.agent or "user", cid, about=about, files=files, role="agent" if self.agent else None,
                        via=self.delegate,  # a delegate's: the user's row, saying which client (#1724)
+                       mid=self.a2a_mid,  # an A2A send's messageId, its own: the cid is scoped by caller
                        thread=to["thread"], repo=to["repo"], held=held)
         except ValueError as e:
             return self._json(409, {"error": str(e)})
@@ -6099,6 +6694,202 @@ class Handler(BaseHTTPRequestHandler):
         guarantee, #1694)."""
         asked = self.agent or self.delegate or body.get("repo") is not None or body.get("thread") is not None
         return route_view(msg) if asked else {}
+
+    # ---- A2A (#1724): JSON-RPC onto the routes above; a2a_task and the rest at module level ----
+
+    def _rpc(self, rid, result=None, error: A2AError | None = None) -> None:
+        """One JSON-RPC answer, HTTP 200 either way (JSON-RPC's errors are in the body)."""
+        if error is not None:
+            out = {"jsonrpc": "2.0", "id": rid, "error": {"code": A2A_CODES[error.kind], "message": str(error),
+                                                          **({"data": error.data} if error.data else {})}}
+        else:
+            out = {"jsonrpc": "2.0", "id": rid, "result": result}
+        self._send(200, json.dumps(out).encode(), "application/json")
+
+    def _a2a(self, raw: bytes) -> None:
+        """POST /api/a2a: one JSON-RPC request (no batch), answered in its method's version's shapes
+        (1.0 for a PascalCase name, 0.3 for a slash one). A method is allowed exactly when the route
+        it maps to is (A2A_ROUTE) for this caller's tier: an agent's token cancels nothing."""
+        try:
+            req = json.loads(raw or b"null")
+        except ValueError:
+            return self._rpc(None, error=A2AError("parse", "not JSON"))
+        rid = req.get("id") if isinstance(req, dict) else None
+        if not isinstance(req, dict) or req.get("jsonrpc") != "2.0" or not isinstance(req.get("method"), str) \
+                or not isinstance(rid, (str, int, type(None))) or isinstance(rid, bool):
+            return self._rpc(rid if isinstance(rid, (str, int)) else None,
+                             error=A2AError("request", "one JSON-RPC 2.0 request: {jsonrpc, id, method, params}"))
+        method, params = req["method"], req.get("params")
+        params = params if isinstance(params, dict) else {}
+        said = (self.headers.get("A2A-Version") or "").strip()
+        try:
+            if said and tuple(int(x) for x in said.split(".")[:2]) not in A2A_VERSIONS:
+                raise ValueError
+        except ValueError:
+            return self._rpc(rid, error=A2AError("version", f"A2A-Version {said[:20]} isn't spoken here",
+                                                 {"supportedVersions": list(A2A_VERSIONS.values())}))
+        kind, v03 = A2A_METHODS.get(method), "/" in method
+        if kind is None:
+            if method in A2A_UNSUPPORTED:
+                return self._rpc(rid, error=A2AError("unsupported", f"{method} isn't offered here: no push "
+                                                     "notifications, task list or extended card"))
+            return self._rpc(rid, error=A2AError("method", f"no method {method[:60]}"))
+        m, route = A2A_ROUTE[kind]
+        if not (delegate_may(m, route) if self.delegate else agent_may(m, route) if self.agent else True):
+            return self._rpc(rid, error=A2AError(
+                "not_cancelable" if kind == "cancel" else "unsupported",
+                "only the user takes a request back (the web app's Withdraw): an agent's token can't"
+                if kind == "cancel" else f"this token can't {route}"))
+        caller = self.agent or "user"
+        try:
+            if kind in ("send", "stream"):
+                task = self._a2a_send(params)
+            else:
+                hl = params.get("historyLength")
+                task = a2a_task(params.get("id"), caller, hl if type(hl) is int and hl >= 0 else None)
+                if task is None:
+                    raise A2AError("not_found", f"no task {str(params.get('id'))[:64]} of this token's",
+                                   {"reason": "TASK_NOT_FOUND"})
+            if kind == "cancel":
+                task = self._a2a_cancel(task)
+            if kind in ("stream", "subscribe"):
+                if kind == "subscribe" and task["status"]["state"] in A2A_TERMINAL:
+                    raise A2AError("unsupported", f"task {task['id']} has ended: GetTask reads it")
+                return self._a2a_stream(rid, task, v03)
+        except A2AError as e:
+            return self._rpc(rid, error=e)
+        if v03:
+            return self._rpc(rid, a2a_v03(task, "task"))
+        return self._rpc(rid, {"task": task} if kind == "send" else task)
+
+    def _a2a_send(self, params: dict) -> dict:
+        """SendMessage's POST /api/send, as that route answers this caller (its refusals an
+        A2AError, `data` the API's status and code): the task it made."""
+        text, mid, ctx, meta = a2a_inbound(params.get("message"))
+        name = self.agent or self.delegate
+        rec = agent_tokens().get(name) if name else None
+        body: dict = {"text": text}
+        if ctx and ctx != A2A_CONTEXT and may_name(ctx, name, rec):  # its conversation, where this token may name it
+            body["thread"] = ctx
+        elif isinstance(meta.get("thread"), str):
+            body["thread"] = meta["thread"]
+        elif isinstance(meta.get("repo"), str):
+            body["repo"] = meta["repo"]
+        elif ctx and (t := thread_record(ctx)):
+            # a conversation this token may not name: a stock client continues with the contextId
+            # alone, as the task it got back said, and fell to the queue, whichever session listens,
+            # maybe in another project (the #1724 review). Its project's live one, as the send that
+            # found it by repo; with no project, route()'s own refusal (403 not_yours), as /api/send's
+            body["repo" if _where(t) else "thread"] = _where(t) or ctx
+        key = mid if IDEM_KEY.fullmatch(mid or "") else ""
+        # the cid is the messageId scoped by its caller, as idem_key scopes the Idempotency-Key: a
+        # messageId is unique per sender, and every user-tier caller (the user's token, the page,
+        # each delegate) sends as "user", so two delegates' messageId "1" read as one retry and the
+        # second request was dropped unseen, handed the first one's task (the #1724 review)
+        caller = self.agent or (f"via:{self.delegate}" if self.delegate else "user")
+        cid = hashlib.sha256(f"{caller}\n{key}".encode()).hexdigest()[:32] if key else None
+        if cid:
+            body["cid"] = cid
+        self.capture, self.a2a_mid = [], key or None
+        try:
+            if key:
+                with store.locked(chat_dir() / "idempotency.lock"):
+                    if (had := _by_cid(cid)) and (had.get("text") != text or store.now() - float(had.get("ts") or 0) >= IDEM_FOR):
+                        # a messageId this caller used for another message, or past IDEM_FOR (a
+                        # counter that restarted at "1"): the old task back was a false result,
+                        # often COMPLETED with yesterday's answer (the #1724 review)
+                        self._json(422, {"error": "that messageId went with another message, or more than "
+                                                  "24 hours ago: use a new messageId for a new message"})
+                    else:
+                        self._send_once(body, text, cid, key)
+            else:
+                self._send_message(body, text, cid)
+        finally:
+            got, self.capture, self.a2a_mid = self.capture, None, None
+        code, out = (got[0][0], json.loads(got[0][1])) if got else (500, {"error": "no answer"})
+        if code != 200:
+            raise A2AError("params" if code < 500 else "internal", str(out.get("error") or f"HTTP {code}"),
+                           {"status": code, **{k: out[k] for k in ("code", "retry_after") if k in out}})
+        task = a2a_task((out.get("message") or {}).get("id"), self.agent or "user")
+        if task is None:
+            raise A2AError("internal", "sent, but its task can't be read back: GetTask it by the message's id",
+                           {"id": (out.get("message") or {}).get("id")})
+        return task
+
+    def _a2a_cancel(self, task: dict) -> dict:
+        """CancelTask: POST /api/withdraw's take-back, for a request no conversation has yet."""
+        got = withdraw(task["id"], f"via:{self.delegate}" if self.delegate else "user")
+        if got != "withdrawn":
+            why = "it has ended" if task["status"]["state"] in A2A_TERMINAL else (
+                "a conversation has it" if got == "not waiting" else got)
+            raise A2AError("not_cancelable", f"task {task['id']} can't be withdrawn now: {why}")
+        return a2a_task(task["id"], self.agent or "user") or task
+
+    def _a2a_stream(self, rid, task: dict, v03: bool) -> None:
+        """SendStreamingMessage and SubscribeToTask: server-sent events, each a JSON-RPC answer to
+        ``rid``: the task, then a status update for each new reply to it and for each change of its
+        state, the last at its end (0.3's `final`). Held on the hub, as GET /api/wait is, in one of
+        its slots; closed at A2A_STREAM_MAX, or when the token is revoked or the client hangs up."""
+        if not self.waits.acquire(blocking=False):
+            return self._rpc(rid, error=A2AError("internal", "too many waits open: try again in a moment"))
+        hub, caller = self.hub, self.agent or "user"
+
+        def emit(result) -> None:
+            self.wfile.write(f"data: {json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': result})}\n\n".encode())
+            self.wfile.flush()
+
+        def update(t: dict, status: dict) -> None:
+            ended = status["state"] in A2A_TERMINAL
+            if v03:
+                emit({"kind": "status-update", "taskId": t["id"], "contextId": t["contextId"],
+                      "status": a2a_v03(status, "status"), "final": ended})
+            else:
+                emit({"statusUpdate": {"taskId": t["id"], "contextId": t["contextId"], "status": status}})
+        try:
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self._security_headers()
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            emit(a2a_v03(task, "task") if v03 else {"task": task})
+            told = {m["messageId"] for m in task.get("history") or [] if m["role"] == "ROLE_AGENT"}
+            state, ping = task["status"]["state"], time.monotonic()
+            deadline = ping + A2A_STREAM_MAX
+            while state not in A2A_TERMINAL and time.monotonic() < deadline:
+                with hub.cond:
+                    seen = hub.version
+                looked = time.monotonic()
+                while hub.version == seen and time.monotonic() - looked < A2A_LOOK:
+                    if self._gone():
+                        return
+                    with hub.cond:
+                        hub.cond.wait_for(lambda: hub.version != seen, timeout=WAIT_LOOK)
+                if self._revoked() or hub.closed.is_set():
+                    return
+                t = a2a_task(task["id"], caller)
+                if t is None:
+                    return
+                new = [m for m in t.get("history") or [] if m["role"] == "ROLE_AGENT" and m["messageId"] not in told]
+                told.update(m["messageId"] for m in new)
+                moved = t["status"]["state"] != state or t["status"]["state"] in A2A_TERMINAL
+                said = (t["status"].get("message") or {}).get("messageId")
+                for m in new:  # each new reply, as it came; the one a change of state carries, once
+                    if not (moved and m["messageId"] == said):
+                        update(t, {"state": "TASK_STATE_WORKING", "timestamp": t["status"]["timestamp"], "message": m})
+                        ping = time.monotonic()
+                if moved:
+                    state = t["status"]["state"]
+                    update(t, t["status"])
+                    ping = time.monotonic()
+                elif time.monotonic() - ping >= PING_EVERY:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    ping = time.monotonic()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.waits.release()
 
 
 def _kept_take(path: str) -> None:

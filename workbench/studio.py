@@ -17,7 +17,10 @@ with and for the user, and it is described in the dashboard, no secret magic").
    and the driver never erase each other.
 3. **The driver's notes** (`$WB_HOME/studio/notes.json`): short tool facts that change a future
    choice, at most NOTES_MAX, each with a short id so a Drop from the phone can't remove the wrong
-   line. Not settings; not logged.
+   line. Not settings; not logged. A declined offer is no tool fact: it goes to `wb notes` with the
+   rest of Asking's `offers` answers (notes.md, handed to every workbench-mode session), and one
+   written here before is moved there (move_declined, #1751); `wb studio`, `wb studio learned` and
+   `wb scout` print the declined ones, so a session in any mode that reads them doesn't offer again.
 
 Discovery names no tool, service or model (the stack changes weekly: the owner's grew nine
 connected servers and five apps in one morning): the OS's own catalogue of apps (freedesktop
@@ -518,10 +521,11 @@ def _split(text: str) -> list[str]:
     return lines[:-1] if lines and lines[-1] == "" else lines
 
 
-def _section(lines: list[str]) -> tuple[int, int] | None:
-    """(heading index, end index) of the first `## Asking` section in ``lines``: it runs to the next
-    heading of any level, or the end. None for no section."""
-    head = next((i for i, x in enumerate(lines) if ASKING_SECTION.match(x)), None)
+def _section(lines: list[str], heading: re.Pattern = ASKING_SECTION) -> tuple[int, int] | None:
+    """(heading index, end index) of the first section in ``lines`` whose heading ``heading``
+    matches (`## Asking` by default, `## Roles`: ROLES_SECTION): it runs to the next heading of any
+    level, or the end. None for no section."""
+    head = next((i for i, x in enumerate(lines) if heading.match(x)), None)
     if head is None:
         return None
     end = next((j for j in range(head + 1, len(lines)) if HEADING.match(lines[j])), len(lines))
@@ -836,6 +840,129 @@ def set_ask(topic: str, mode: str, said: str | None = None,
     return now, new, setting, became
 
 
+# --- How you work's Roles section (#1733) ---------------------------------------------------------
+# The user's own word on their roles, which a learned change never reverses: `- role <name>: <its
+# model>` (their "use X for sprites", or an undo that restored a role), `- no role: <name>` (an
+# added role they undid or removed: never proposed again) and `- GPU busy: api|wait` (their "don't
+# make me wait for the GPU" or "keep it local"). wb route writes them (--said, undo, remove, busy),
+# each with its date and the user's words or where it was done; the only parsed lines of the
+# section, the rest of it kept as written. A driver's whole-page write keeps them (_rules).
+ROLES_HEAD = "## Roles"
+ROLES_SECTION = re.compile(r"^##\s+roles\s*:?\s*$", re.I)
+ROLE_LINE = re.compile(r"^\s*[-*]\s*(?:role\s+([a-z][a-z0-9-]{1,23})|(no)\s+role|(gpu)\s+busy)\s*:\s*(.*?)\s*$", re.I)
+ROLE_KINDS = ("role", "no-role", "busy")
+# a Roles line's note: the last parenthesis, opened by the date wb writes (_said_note, set_role_line),
+# so a model said with its own parenthesis keeps it: `GPU (the router picks) (2026-12-04: …)` once
+# read as `GPU`, and a role's line never matched what wb route writes for it (#1733's second review)
+ROLE_NOTE = re.compile(r"^(.*?)\s*\((\d{4}-\d{2}-\d{2}[^()]*)\)$")
+
+
+def parse_role_line(line: str) -> dict | None:
+    """``line`` read as a Roles rule: {kind (role, no-role, busy), name (the role; "" for busy),
+    value, note}, or None for a line that is no rule (kept as the user's text)."""
+    m = ROLE_LINE.match(line)
+    if not m:
+        return None
+    rest, note = m.group(4), ""
+    if n := ROLE_NOTE.match(rest):
+        rest, note = n.group(1), n.group(2).strip()
+    rest = rest.strip()
+    if m.group(1):
+        return {"kind": "role", "name": m.group(1).lower(), "value": rest, "note": note}
+    if m.group(2):
+        name = rest.lower().rstrip(".,;:!?")
+        return {"kind": "no-role", "name": name, "value": name, "note": note} if name else None
+    word = rest.lower().split(" ", 1)[0].rstrip(".,;:!?") if rest else ""
+    return {"kind": "busy", "name": "", "value": word if word in ("api", "wait") else rest, "note": note}
+
+
+def _role_rules(text: str) -> list[dict]:
+    lines = _split(text)
+    sec = _section(lines, ROLES_SECTION)
+    return [r for x in (lines[sec[0] + 1:sec[1]] if sec else []) if (r := parse_role_line(x))]
+
+
+def role_lines(text: str | None = None) -> dict:
+    """How you work's Roles section as wb reads it: {roles: {name: what the user set}, no_role: the
+    role names they said no to, busy: "api", "wait" or None, notes: {(kind, name): note}}, a later
+    line for the same role winning."""
+    text = page()[0] if text is None else text
+    out: dict = {"roles": {}, "no_role": set(), "busy": None, "notes": {}}
+    for r in _role_rules(text):
+        if r["kind"] == "role":
+            out["roles"][r["name"]] = r["value"]
+            out["no_role"].discard(r["name"])
+        elif r["kind"] == "no-role":
+            out["no_role"].add(r["name"])
+            out["roles"].pop(r["name"], None)
+        else:
+            out["busy"] = r["value"] if r["value"] in ("api", "wait") else None
+        out["notes"][(r["kind"], r["name"])] = r["note"]
+    return out
+
+
+def with_role_line(text: str, kind: str, name: str, value: str | None, note: str = "") -> str:
+    """``text`` with the Roles section's line for ``kind`` and ``name`` set (``value``; None removes
+    it), every other line byte for byte: a `role <name>` line replaces a `no role: <name>` one and
+    the other way round (the newer word decides). The section is made at the end when there is
+    none, and dropped, heading too, when its last line goes and nothing else is in it."""
+    if kind not in ROLE_KINDS:
+        raise ValueError(f"{kind!r}: {'|'.join(ROLE_KINDS)}")
+    nl = "\r\n" if "\r\n" in text else "\n"
+    cr = nl[:-1]
+    lines = _split(text)
+    sec = _section(lines, ROLES_SECTION)
+    said = f" ({note})" if note else ""
+    new = None if value is None else (f"- role {name}: {value}{said}" if kind == "role" else
+                                      f"- no role: {name}{said}" if kind == "no-role" else f"- GPU busy: {value}{said}")
+
+    def same(x: str) -> bool:
+        r = parse_role_line(x)
+        if not r:
+            return False
+        if kind == "busy":
+            return r["kind"] == "busy"
+        return r["kind"] in ("role", "no-role") and r["name"] == name
+    if sec is None:
+        if new is None:
+            return text
+        body = text.rstrip("\r\n")
+        return (body + nl + nl if body else "") + f"{ROLES_HEAD}{nl}{new}{nl}"
+    head, end = sec
+    inside = [x for x in lines[head + 1:end] if not same(x)]
+    if new is not None:
+        last = max((i for i, x in enumerate(inside) if x.strip()), default=-1)
+        inside.insert(last + 1, new + cr)
+    if not any(x.strip() for x in inside):
+        rest = lines[:head]
+        if end == len(lines):
+            while rest and not rest[-1].strip():
+                rest.pop()
+        out_lines = rest + lines[end:]
+    else:
+        out_lines = lines[:head + 1] + inside + lines[end:]
+    return "\n".join(out_lines) + "\n" if out_lines else ""
+
+
+def set_role_line(kind: str, name: str, value: str | None, said: str | None = None, where: str = "") -> str:
+    """Write (or with ``value`` None remove) a Roles line in How you work, nothing else on the page
+    touched, under the studio lock. Its note is today's date and the user's words (``said``,
+    quoted, at most SAID_CHARS), else where it was done (``where``: `undone in Settings`). The line
+    as written, without its note ("" when it was removed or nothing changed)."""
+    note = _said_note(said) if (said or "").strip() else (f"{time.strftime('%Y-%m-%d')}: {where}" if where else
+                                                          time.strftime('%Y-%m-%d'))
+    with _lock():
+        old = page_bytes()
+        text = (old or b"").decode("utf-8", errors="replace")
+        new = with_role_line(text, kind, name, value, note if value is not None else "")
+        if new == text:
+            return ""
+        _put_page(new)
+    if value is None:
+        return ""
+    return f"role {name}: {value}" if kind == "role" else f"no role: {name}" if kind == "no-role" else f"GPU busy: {value}"
+
+
 def view_texts(driver: str = "any") -> dict:
     """The Studio view's fixed sentences: its opening line and the precedence footer."""
     return {"intro": story.text("studio.intro", driver), "precedence": story.text("studio.precedence", driver)}
@@ -855,12 +982,58 @@ def _write_notes(rows: list[dict]) -> None:
     store.write_json(notes_path(), {"v": 1, "notes": rows})
 
 
+DECLINED = "declined:"  # a declined offer's line: `declined: <offer>, <MM-DD>`, kept in wb notes (#1751)
+
+
+def is_declined(text: str) -> bool:
+    return text.strip().lower().startswith(DECLINED)
+
+
+def move_declined() -> int:
+    """Declined offers kept in one store (#1751, the owner-approved Studio vs Settings review,
+    2026-12-04): a `declined:` note here (where creative.md once had the driver write them) moved
+    to wb notes (notes.md, handed to every workbench-mode session, with Asking's other `offers`
+    answers; wb studio and wb scout print the declined ones: declined_line), each
+    line kept, past wb notes' cap too. notes.md is written first, so a crash between the two writes
+    leaves a line in both, moved the next time, never in neither. The number moved; nothing written
+    when there is none."""
+    if not notes_path().exists():
+        return 0
+    with _lock():
+        rows = notes()
+        moving = [r for r in rows if is_declined(r["text"])]
+        if not moving:
+            return 0
+        from .cli import keep_notes
+        keep_notes([r["text"] for r in moving])
+        _write_notes([r for r in rows if not is_declined(r["text"])])
+    return len(moving)
+
+
+def declined() -> list[str]:
+    """The declined offers kept in wb notes (#1751), in their order."""
+    from .cli import _notes
+    return [n for n in _notes() if is_declined(n)]
+
+
+def declined_line(rows: list[str] | None = None) -> str | None:
+    """The declined offers in one line, for `wb studio` and `wb studio learned` (#1751's review,
+    2026-12-04): before the move they were among the driver's notes these print, and wb notes reach
+    only workbench-mode sessions, so a session in another mode that reads the studio still sees
+    them and doesn't make one again. None when there is none."""
+    rows = declined() if rows is None else rows
+    return f"Declined offers (never made again; wb notes): {'; '.join(rows)[:300]}" if rows else None
+
+
 def learn(text: str) -> tuple[dict, bool]:
     """Add a note: (the note, whether it is new). One already there word for word is kept as it
-    was. ValueError for an empty one or one over NOTE_CHARS. The 31st drops the oldest."""
+    was. ValueError for an empty one, one over NOTE_CHARS or a declined offer (wb notes' to keep,
+    #1751: cmd_studio hands it there). The 31st drops the oldest."""
     text = " ".join(text.split())
     if not text:
         raise ValueError('wb studio learn "<a tool fact that changes a future choice>"')
+    if is_declined(text):
+        raise ValueError('a declined offer goes to wb notes add "declined: <offer>, <MM-DD>", with the other answers to offers')
     if len(text) > NOTE_CHARS:
         raise ValueError(f"{len(text)} characters (at most {NOTE_CHARS}): one fact, in a sentence")
     with _lock():
@@ -1508,7 +1681,9 @@ def page_lines(text: str, version: str) -> list[str]:
 
 
 def _rules(text: str) -> list[tuple[str, str]]:
-    return [(r["mode"], r["key"]) for r in asking_lines(text)]
+    # the Roles section's lines too (#1733): only wb route writes them, on the user's words
+    return [(r["mode"], r["key"]) for r in asking_lines(text)] + \
+        [(r["kind"], f"{r['name']}={r['value']}") for r in _role_rules(text)]
 
 
 def cmd_studio(a) -> None:
@@ -1517,6 +1692,11 @@ def cmd_studio(a) -> None:
     and How Claude will choose, and the checks a text-only model reads."""
     from .cli import die, read_text
     sub = getattr(a, "studio_cmd", None)
+    if sub in (None, "learn", "learned"):
+        try:
+            move_declined()  # the driver's own calls (never an agent's check, whose lane can't write $WB_HOME)
+        except OSError:
+            pass
     if sub is None:
         doc, written = look()
         text, ver = page()
@@ -1526,7 +1706,8 @@ def cmd_studio(a) -> None:
         if a.json:
             print(json.dumps({"found": doc, "written": written,
                               "page": {"version": ver, "lines": line_count(text), "text": text},
-                              "notes": list(reversed(rows)), "recipe": str(rec) if rec else None,
+                              "notes": list(reversed(rows)), "declined": declined(),
+                              "recipe": str(rec) if rec else None,
                               "asking": {"level": ask_level(), "custom": is_custom(text), "limit": limit(),
                                          "inputs": [str(p) for p in ask_inputs()],
                                          "asks": {k: {"ask": v["ask"], "why": v["why"], "how": v["how"]}
@@ -1537,6 +1718,8 @@ def cmd_studio(a) -> None:
         out = [asking_line(verdicts)] + report(doc, written) + page_lines(text, ver)
         out.append(f"{_cap(driver_name())}'s notes ({len(rows)}):")
         out += note_lines(rows, NOTES_SHOWN)
+        if said := declined_line():
+            out.append(said)
         if rec:
             out.append(f"Recipe: {rec}")
         from . import toolupdates  # the cache alone: no network here (`wb upstream outdated` asks)
@@ -1581,7 +1764,8 @@ def cmd_studio(a) -> None:
             # only from the user's words, through `wb studio ask --said` (#1720's review, 2026-12-03:
             # the routine end-of-job merge could add `- never ask: github` with nothing said)
             die("the Asking section's never/always lines change only through wb studio ask <topic> "
-                "never|always|default --said \"<the user's words>\": keep them as they are here", 2)
+                "never|always|default --said \"<the user's words>\", and the Roles section's through wb route "
+                "… --said \"<the user's words>\" (#1733): keep them as they are here", 2)
         try:
             old, new, added, dropped, changed = write_page(text, base, a.allow_empty)
         except Clash as e:
@@ -1632,6 +1816,11 @@ def cmd_studio(a) -> None:
                 gone = drop(a.drop)
                 print(f"Dropped {gone['id']}: {gone['text']}")
                 return
+            if is_declined(a.text):  # declined offers are wb notes' (#1751): kept there, said so
+                from .cli import add_note
+                text, fresh = add_note(a.text)
+                print(f"{'Noted' if fresh else 'Already noted'} in wb notes, with the other answers to offers: {text}")
+                return
             note, fresh = learn(a.text)
         except ValueError as e:
             die(str(e), 2)
@@ -1642,6 +1831,8 @@ def cmd_studio(a) -> None:
         print(f"{_cap(driver_name())}'s notes ({len(rows)}):")
         if rows:
             print("\n".join(note_lines(rows)))
+        if said := declined_line():
+            print(said)
         return
     if sub == "check":
         pal = None
@@ -2165,9 +2356,12 @@ def scout_lines() -> list[str]:
                    f"{c.get('generators', 0)} generators · {c.get('howtos', 0)} how-tos")
     out.append(f"  How you work: {lines_word(line_count(text)) if ver else 'not written'}"
                f" · paid limit: {limit_said(limit())}")
-    declined = [r["text"] for r in notes() if r["text"].lower().startswith("declined:")]
-    if declined:
-        out.append(f"  declined before (never suggest again): {'; '.join(declined)[:300]}")
+    try:
+        move_declined()
+    except OSError:
+        pass
+    if rows := declined():  # wb notes' (#1751)
+        out.append(f"  declined before (never suggest again): {'; '.join(rows)[:300]}")
     out.append("  step: run wb studio, research better tools for what How you work says the user makes, and "
                "offer at most 3 suggestions (retire or try), each backed by their own use; change nothing "
                "without their yes, never re-suggest a declined one, never suggest a looser money limit")

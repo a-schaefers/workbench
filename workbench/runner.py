@@ -6573,6 +6573,8 @@ def drive(task: store.Task) -> None:
     task.set_status(last="starting" if api else "waiting for the GPU")
     CURRENT["api"] = api  # no GPU power to sample, no keep-alive to renew (run_round)
     pin_api(task, m)  # an API task's caps, read from the task from now on (#1017)
+    if api:  # a killed runner's requests in flight, booked before the meter reads the ledger (#1801)
+        meter.book_left(task)
     meter.for_task(task, m)  # an API task's meter (#1019): the ledger, the spend guard, the keyhole's hooks
     # the GPU is not ours to measure when the model is remote; an API model's isn't a GPU's at
     # all, and its savings line is its own (#1015)
@@ -6985,6 +6987,65 @@ def generator_pick(kind: str) -> str:
     return GENERATOR_ASK.get(kind, GENERATOR_ASK["audio"]) if studio.asks("media-picks")[0] else GENERATOR_PICK
 
 
+def generator_n(task: store.Task) -> int:
+    """How many candidates a generator task makes in all (task.json `n`)."""
+    kind = str(task.spec.get("generator") or "").partition(":")[0]
+    return int(task.spec.get("n") or {"image": 4, "audio": 3, "video": 2}.get(kind, 3))
+
+
+def kept_candidates(task: store.Task) -> list[tuple[Path, dict]]:
+    """A generator task's candidates a run before this one published, each with its sidecar
+    (cli.candidates_of's, whose sidecar holds the seed it was made from). A resume keeps them and
+    makes only the rest (#1801, 2026-12-04): it emptied candidates/ and made all n again, so an
+    online engine that failed after two of four was paid for seven images, which wb spend never
+    shows."""
+    from . import cli  # cli imports this module
+    kind = str(task.spec.get("generator") or "").partition(":")[0]
+    got = []
+    for p in cli.candidates_of(task):
+        side = store.read_json(p.with_suffix(".json"))
+        if (isinstance(side, dict) and isinstance(side.get("seed"), int) and not isinstance(side["seed"], bool)
+                and _whole_candidate(kind, p, side)):
+            got.append((p, side))
+    return got
+
+
+def _whole_candidate(kind: str, p: Path, side: dict) -> bool:
+    """Whether p is the file its sidecar is of, by its suffix: media.publish moves the sidecar,
+    then a clip's .png (spectrogram or frames), then the clip, so a runner killed between the last
+    two left stem.json and stem.png with no clip, and cli.candidates_of lists that .png. Kept, a
+    resume counted it as an audio or video candidate and wb accept --pick could commit it (#1801's
+    review, 2026-12-04): it is cleared and its candidate made again."""
+    if kind == "image":  # images.generate publishes under its format's suffix (#744)
+        return p.suffix == images.SUFFIX.get(side.get("format"), p.suffix) and p.suffix in images.SUFFIX.values()
+    if kind == "video":
+        return p.suffix == videos.FORMATS.get(side.get("format"), p.suffix) and p.suffix in videos.FORMATS.values()
+    return p.suffix != ".png"  # audio: a .wav (audio.generate), never its spectrogram
+
+
+def resume_words(task: store.Task) -> str:
+    """What wb resume does for a generator task, after `wb resume <task> ` (#1801): the candidates
+    it keeps and how many it makes."""
+    n, have = generator_n(task), len(kept_candidates(task))
+    if not have:
+        return "makes its candidates again"
+    if have >= n:
+        return f"keeps the {have} candidate(s) made and raises their review"
+    return f"keeps the {have} candidate(s) made and makes the other {n - have}"
+
+
+def _kept_line(kind: str, p: Path, side: dict) -> str:
+    """A kept candidate's line in the review (#1801): its path and, for a clip, the check line
+    its sidecar holds, as the run that made it said."""
+    try:
+        check = (audio.summary(side, side.get("seconds")) if kind == "audio" else
+                 videos.summary(side, float(side["seconds"]), (side["width"], side["height"]))
+                 if kind == "video" else "")
+    except (KeyError, TypeError, ValueError):
+        check = ""
+    return f"{p}  (made before the resume)" + (f"\n  {check}" if check else "")
+
+
 def generate(task: store.Task) -> None:
     """drive for a generator role's task: the status as drive starts it, the checkout, the
     engine's candidates, the review (or failed) notice."""
@@ -6996,9 +7057,27 @@ def generate(task: store.Task) -> None:
     if not checkout(task):
         return
     kind, _, engine = str(task.spec.get("generator") or "").partition(":")
-    role, n = task.spec.get("role"), int(task.spec.get("n") or {"image": 4, "audio": 3, "video": 2}.get(kind, 3))
+    role, n = task.spec.get("role"), generator_n(task)
     out = task.dir / GENERATED
-    shutil.rmtree(out, ignore_errors=True)  # a resumed run makes a fresh set, never beside the last
+    # a resume keeps what a run before published and makes only the rest (#1801, 2026-12-04: it
+    # emptied this and paid for every candidate again); what a run cut off left half made (its
+    # temporary directory, a name claimed by an empty sidecar) goes, and engine.log too: an
+    # engine's error quotes the log's last lines, and a resumed run's failure said an earlier
+    # run's words as its own (#1801's review)
+    have = kept_candidates(task)
+    keep = {q for p, _ in have for q in (p, p.with_suffix(".json"), p.with_suffix(".png"))}
+    for p in out.iterdir() if out.is_dir() else ():
+        if p not in keep:
+            shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink(missing_ok=True)
+    left = max(0, n - len(have))
+    # from the seed after every one a run before took (status `next_seed`), the one it failed on
+    # too: from the last kept one's, a seed an engine always fails on (a content filter, an
+    # incomplete image) was tried on every resume and the task never got past it (#1801's review)
+    before = task.status.get("next_seed")
+    starts = [s["seed"] + 1 for _, s in have] + ([before] if type(before) is int else [])
+    seed = max(starts) if starts else int(time.time()) % 1_000_000  # the engines' own first seed
+    if left:  # claimed before the engine runs: a run killed mid-candidate took its seeds too
+        task.set_status(next_seed=seed + left)
     said: list[str] = []
 
     def say(msg) -> None:
@@ -7006,25 +7085,26 @@ def generate(task: store.Task) -> None:
         task.set_status(last=(str(msg).splitlines() or [""])[0][:200])
 
     task.set_status(phase="running", round_started_at=store.now(),
-                    last=f"{kind} engine {engine}: making {n} candidate(s)")
+                    last=f"{kind} engine {engine}: making {left} candidate(s)"
+                    + (f", {len(have)} kept" if have else ""))
     try:
         brief = (task.dir / BRIEF).read_text(encoding="utf-8").strip()
-        if kind == "image":
-            made = images.generate(brief, out, n=n, name=engine, say=say, wait=True)
-        elif kind == "audio":
-            made = audio.generate(brief, out, n=n, name=engine, say=say, wait=True)
-        elif kind == "video":
-            made = videos.generate(brief, out, n=n, name=engine, say=say, wait=True)
-        else:
+        if kind not in ("image", "audio", "video"):
             raise RuntimeError(f"task.json's generator is {routes.GENERATOR_SAID}, not {kind!r}")
+        made = [] if not left else {"image": images, "audio": audio, "video": videos}[kind].generate(
+            brief, out, n=left, seed=seed, name=engine, say=say, wait=True)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         why = " ".join(str(e).strip("'\"").split()).rstrip(":")  # an engine's empty log said "…audio:\n"
         task.set_status(phase="failed", last=f"{kind} engine {engine}: {why}"[:200], infra="model")
+        got = len(kept_candidates(task))  # what this run made before it failed too (#1801)
         task.notify("failed", f"task {task.name}: the {role} role's {kind} engine {engine} failed: {why}. "
-                    f"Once it can run, wb resume {task.name} makes the candidates again; wb discard "
+                    + (f"{got} of {n} candidate(s) are made and kept. " if got else "")
+                    + f"Once it can run, wb resume {task.name} {resume_words(task)}; wb discard "
                     f"{task.name} drops the task", cause="model")
         return
-    lines = [m for m in said if any(m.startswith(str(p)) for p in made)] or [str(p) for p in made]
+    lines = ([_kept_line(kind, p, side) for p, side in have]
+             + ([m for m in said if any(m.startswith(str(p)) for p in made)] or [str(p) for p in made]))
+    made = [p for p, _ in have] + made
     how = GENERATOR_LOOK.get(kind, GENERATOR_LOOK["audio"])
     text = (f"task {task.name}: the {role} role's {kind} engine {engine} made {len(made)} candidate(s) "
             f"from the brief:\n" + "\n".join(lines) + f"\n{how}; {generator_pick(kind)}: wb accept {task.name} --pick <file> "
@@ -7409,9 +7489,13 @@ def _signal_notice(task: store.Task, at: float) -> None:
         ts = store.now()
         # the steps `wb next` committed, which a discard keeps (#494), for each task they are in
         kept = [line for t in batch if (line := steps_line(t))]
+        # a generator's candidates made before the signal are kept by wb resume (#1801, 2026-12-04)
+        kept += [f"{t.name}: wb resume {resume_words(t)}" for t in batch if len(batch) > 1
+                 and t.spec.get("via") == "generator" and kept_candidates(t)]
         row = batch[0].notify("stuck", (
-            f"task {task.name}: {SIGNAL_STOP}. wb resume {task.name} continues it in a fresh "
-            f"session, wb discard {task.name} drops it" if len(batch) == 1 else
+            f"task {task.name}: {SIGNAL_STOP}. wb resume {task.name} "
+            + (resume_words(task) if task.spec.get("via") == "generator" else "continues it in a fresh session")
+            + f", wb discard {task.name} drops it" if len(batch) == 1 else
             f"{len(batch)} tasks' runners were stopped by a signal (a shutdown, a logout or a "
             f"kill), not by wb stop: {', '.join(names)}. wb resume {' '.join(names)}"
             # by name: `--all --repo <cwd>` resumed nothing for a session in ~, and another

@@ -49,7 +49,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import chat, schedule, store
+from . import chat, permit, schedule, store
 
 DIR = "headless"         # chat/headless/<thread, ':' as '-'>/: turn.json, turn.lock, turns.jsonl, turn.log
 DRIVERS = ("claude", "opencode")
@@ -60,7 +60,8 @@ TITLE = "from {name}"    # its roster title (the plan: "labelled from <agent>")
 FIRST = """\
 A headless workbench conversation in {repo}: {source}, and nobody is at a terminal ({how}). {first} \
 In it, follow the section *Headless: a conversation an agent opened*. You may run wb commands and \
-read files, nothing else; what isn't allowed is refused, not asked.
+read files, nothing else; what isn't allowed is refused (or asked on the web app, and refused when \
+nobody answers): carry on without it and say what you skipped.
 
 """
 SOURCE = "{who} wrote the message(s) below through the web chat's API"
@@ -372,6 +373,16 @@ def prompt(t: dict, msgs: list[dict], first: bool, cut: dict | None = None, host
         + (NEW_PROJECT if t.get("created") else "") + body
 
 
+def claude_permissions(d: Path, mode: str, thread: str = "") -> list[str]:
+    """claude -p's permission flags and tool list (a headless turn's, a schedule's fire's): with the
+    web's answers on (#1710's asks, permit.py), the default mode with wb's prompt tool, so an ask
+    waits for the user on the page, and AskUserQuestion among the tools; off, dontAsk, every ask
+    refused at once, as before. Never auto, bypass or accept-all."""
+    if chat.answers_on():
+        return [*permit.claude_flags(d, mode, thread), "--tools", f"{schedule.TOOLS},{permit.QUESTION_TOOL}"]
+    return ["--permission-mode", "dontAsk", "--tools", schedule.TOOLS]
+
+
 def _argv(t: dict, text: str, resumed: bool, model: str) -> tuple[list[str], dict]:
     """The turn's command and what its environment adds."""
     session = t["session"]
@@ -380,8 +391,8 @@ def _argv(t: dict, text: str, resumed: bool, model: str) -> tuple[list[str], dic
         # turn's steps while it waits for it; the result is the last line, as `json`'s was the whole
         return [shutil.which("claude") or "claude", "-p", "--output-format", "stream-json", "--verbose",
                 "--max-turns", str(schedule.TURNS),
-                "--permission-mode", "dontAsk", "--tools", schedule.TOOLS, "--allowedTools", *schedule.ALLOWED,
-                "--disallowedTools", *schedule.DENIED,
+                *claude_permissions(thread_dir(t["thread"]), permit.thread_mode(t), t["thread"]),
+                "--allowedTools", *schedule.ALLOWED, "--disallowedTools", *schedule.DENIED,
                 *(("--resume", session) if resumed else ("--session-id", session)), "--", text], {}
     wb = schedule._fire_wb(os.environ)
     return [*(schedule._opencode_bin() or ["opencode"]), "run", "--standalone", "--agent", schedule.FIRE_AGENT,
@@ -517,7 +528,9 @@ def _opencode_outcome(code: int, out: str, err: str) -> dict:
 # service doesn't come up: --standalone, as before.
 SERVICE_TIMEOUT = 60  # seconds one `opencode api` call, or `opencode service start`, may take
 POLL_S = 2            # a service turn's session.active is read this often
+PLUGIN_GRACE = 8      # an ask wb cards only once the OpenCode plugin (its CARD_AFTER_MS, 2 s, and a poll) made none
 QUIET_S = 30          # an idle session with no answer this long after the prompt: the turn ended without one
+RESTART_S = 30        # the service unreachable this long mid-turn: the turn ends (a restart's seconds pass, #1710)
 OWN_CONFIG = ("opencode.json", "opencode.jsonc", ".opencode")
 # A takeover's rules (E12): `[]` puts the Workbench agent's own back (OpenCode's defaults and its
 # question tool, the user's own config), as in any session the user starts. Never null (E5: the
@@ -646,12 +659,23 @@ def _svc(op: str, data: dict | None = None, **params) -> dict:
     return doc
 
 
+# What a service turn's asks never reach (#1710): Claude's turn denies them by name (schedule.DENIED)
+ASK_DENY = ("git push", "git push *", "gh", "gh *")
+
+
 def dispatch_rules() -> list[dict]:
     """DISPATCH_RULES, a wb turn's rules on the service: the schedule's (schedule.fire_rules:
     everything denied, then reading, wb alone in the shell, the plugin's tools), as its --standalone
     turns run under. A redirect after wb (`wb status > f`) still writes there, as on --standalone
-    (E16): no deny narrow enough to keep it out without refusing a spec that holds `>`."""
-    return schedule.fire_rules(schedule._fire_wb(service_env()))
+    (E16): no deny narrow enough to keep it out without refusing a spec that holds `>`. With the
+    web's answers on (#1710's asks): everything else asks instead (E5: an API-made session asks
+    only by a rule), the user answering on the page (_ServiceAsks), and what Claude's turn denies
+    by name denied."""
+    rules = schedule.fire_rules(schedule._fire_wb(service_env()))
+    if not chat.answers_on():
+        return rules
+    return [{"action": "*", "resource": "*", "effect": "ask"}, *rules[1:],
+            *({"action": "shell", "resource": r, "effect": "deny"} for r in ASK_DENY)]
 
 
 def _model_ref(model: str) -> dict:
@@ -707,12 +731,15 @@ def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
                                 "metadata": {"wb_thread": tid}, "permissions": rules})
     _mark(tid, since_ms=since)
     _svc("session.prompt", {"text": text, "metadata": {"wb": True}}, sessionID=sid)
+    asks = _ServiceAsks(t, sid)
     try:
-        return _service_wait(tid, sid, since)
+        return _service_wait(tid, sid, since, asks)
     except BaseException:
         with contextlib.suppress(ServiceError, ValueError, OSError):
             _svc("session.interrupt", sessionID=sid)
         raise
+    finally:
+        asks.finish()
 
 
 def _service_hold(sid: str) -> int | None:
@@ -733,17 +760,29 @@ def _service_hold(sid: str) -> int | None:
         time.sleep(POLL_S)
 
 
-def _service_wait(tid: str, sid: str, since: int) -> dict:
+def _service_wait(tid: str, sid: str, since: int, asks: "_ServiceAsks | None" = None) -> dict:
     """The service turn's end: session.active every POLL_S (its pending asks and forms into
-    turn.json `asking` meanwhile), then its outcome from its messages."""
-    deadline, quiet, asked = time.monotonic() + TURN_HOURS * 3600, None, -1
+    turn.json `asking` meanwhile, each a card the user answers on the page: ``asks``), then its
+    outcome from its messages."""
+    deadline, quiet, asked, down = time.monotonic() + TURN_HOURS * 3600, None, -1, None
     while True:
         time.sleep(POLL_S)
-        active = sid in (_svc("session.active").get("data") or {})
-        waits = _pending(sid) if active else 0
+        try:
+            active = sid in (_svc("session.active").get("data") or {})
+        except ServiceError:  # a restart (E6) is seconds: the turn ends only once it stays down
+            down = down or time.monotonic()
+            if time.monotonic() - down > RESTART_S:
+                raise
+            continue
+        down = None
+        pending = _pending_asks(sid) if active else []
+        waits = len(pending)
         if waits != asked:
             _mark(tid, asking=waits)
             asked = waits
+        if active and asks is not None and (why := asks.poll(pending)):
+            _svc("session.interrupt", sessionID=sid)  # unattended: fail
+            return {"why": why}
         if not active:
             if (got := service_outcome(sid, since)) is not None:
                 return got
@@ -761,13 +800,203 @@ def _service_wait(tid: str, sid: str, since: int) -> dict:
             return {"why": f"stopped after {TURN_HOURS} h"}
 
 
+def _pending_asks(sid: str) -> list[dict]:
+    """The permission asks and forms of session ``sid`` waiting for an answer, each with `kind`
+    permission|question."""
+    out = []
+    for op, kind in (("session.permission.list", "permission"), ("session.form.list", "question")):
+        with contextlib.suppress(ServiceError):
+            out += [{**r, "kind": kind} for r in _svc(op, sessionID=sid).get("data") or []
+                    if isinstance(r, dict) and isinstance(r.get("id"), str)]
+    return out
+
+
 def _pending(sid: str) -> int:
     """How many permission asks and forms of session ``sid`` wait for an answer."""
-    n = 0
-    for op in ("session.permission.list", "session.form.list"):
-        with contextlib.suppress(ServiceError):
-            n += len(_svc(op, sessionID=sid).get("data") or [])
-    return n
+    return len(_pending_asks(sid))
+
+
+def _svc_call(method: str, path: str, data: dict | None = None) -> bool:
+    """`opencode api <METHOD> <path> [--data]`, the OpenCode plugin's way to answer an ask (answers.ts
+    relay): whether the service took it."""
+    try:
+        p = _oc(["api", method, path, *(("--data", json.dumps(data)) if data is not None else ())])
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
+def _form_questions(form: dict) -> tuple[list[dict], list[dict]]:
+    """A question form's questions as a card carries them, and its fields (`q<n>`: OpenCode's question
+    tool, the plugin's questionsOf)."""
+    import re
+    fields = [f for f in form.get("fields") or [] if isinstance(f, dict) and re.fullmatch(r"q\d+", str(f.get("key")))]
+    opts = lambda f: [o for o in f.get("options") or [] if isinstance(o, dict) and isinstance(o.get("label"), str)]  # noqa: E731
+    qs = [{"header": str(f.get("title") or ""), "question": str(f.get("description") or ""),
+           "multiple": f.get("type") == "multiselect", "custom": f.get("custom") is not False,
+           "options": [{"label": o["label"], **({"description": str(o["description"])} if o.get("description") else {})}
+                       for o in opts(f)]} for f in fields]
+    return qs, [{"key": str(f["key"]), "multiple": f.get("type") == "multiselect",
+                 "values": {o["label"]: str(o.get("value", o["label"])) for o in opts(f)}} for f in fields]
+
+
+def _form_answer(fields: list[dict], answers: list) -> dict:
+    """The form's answer from the page's (a label each, or typed text: the plugin's formAnswer)."""
+    out: dict = {}
+    for i, f in enumerate(fields):
+        picked = [f["values"].get(str(a), str(a)) for a in (answers[i] if i < len(answers) and isinstance(answers[i], list) else [])]
+        if picked:
+            out[f["key"]] = picked if f["multiple"] else picked[0]
+    return out
+
+
+class _ServiceAsks:
+    """A service turn's asks waiting for the user on the page (#1710, permit.py): each pending
+    permission ask or form a card (unless the OpenCode plugin made one for it: #1708's, it hands
+    that answer on itself), the user's signed answer relayed over `opencode api`, and each closed
+    unanswered at permit.ASK_WAIT: rejected, and under `fail` the turn interrupted. With the web's
+    answers off, each is rejected at once (permit.DENY `off`): the session may still ask under the
+    rules a turn began with (session.update applies from the next turn on), and nothing else would
+    end it. One gone without wb's reply was answered at a TUI, or lost with a service restart (E6:
+    gone)."""
+
+    def __init__(self, t: dict, sid: str):
+        self.t, self.sid, self.tid = t, sid, t["thread"]
+        self.mode = permit.thread_mode(t)
+        self.open: dict[str, permit.Ask] = {}
+        self.seen: dict[str, float] = {}     # an ask not carded yet: when it was first seen (store.now)
+        self.done: set[str] = set()          # asks this turn ended: never carded or refused twice
+        self.claimed: set[str] = set()       # the plugin's cards each one of this turn's asks holds
+
+    def _base(self, kind: str, rid: str) -> str:
+        sid = self.sid.replace("/", "")
+        return f"/api/session/{sid}/{'permission' if kind == 'permission' else 'form'}/{rid.replace('/', '')}"
+
+    def _reply(self, a: permit.Ask, rid: str, how: str, answers=None, message: str = "") -> bool:
+        base = self._base(a.kind, rid)
+        if a.kind == "permission":
+            return _svc_call("POST", base + "/reply", {"decision": how, **({"message": message} if message else {})})
+        if how == "answer":
+            return _svc_call("POST", base + "/reply", {"answer": _form_answer(getattr(a, "fields", []), answers or [])})
+        return _svc_call("DELETE", base)
+
+    def _ask(self, r: dict, at: float | None = None) -> permit.Ask:
+        """OpenCode's pending ask ``r`` as a permit.Ask (not posted), its deadline from ``at``."""
+        if r["kind"] == "question":
+            qs, fields = _form_questions(r)
+            a = permit.Ask(thread_dir(self.tid), self.mode, permit.ASK_WAIT, self.tid, "question", "",
+                           "question", qs, session=self.sid, pid=service_pid(), driver="opencode")
+            a.fields = fields  # type: ignore[attr-defined]
+        else:
+            what = " ".join(str(x) for x in r.get("resources") or r.get("patterns") or [] if isinstance(x, str))
+            a = permit.Ask(thread_dir(self.tid), self.mode, permit.ASK_WAIT, self.tid,
+                           str(r.get("action") or r.get("permission") or "permission")[:200], what[:chat.ASK_TEXT],
+                           session=self.sid, pid=service_pid(), driver="opencode")
+        if at is not None:
+            a.at = at
+        a.plugin = ""  # type: ignore[attr-defined]  # the plugin's card it holds, when wb made none
+        return a
+
+    def _plugin_card(self, kind: str, what: str, since: float) -> str:
+        """The OpenCode plugin's open card (#1708) for an ask of this session first seen at ``since``,
+        not another of this turn's asks': of its kind, one naming ``what`` first, then the oldest;
+        else "". The plugin cards an ask CARD_AFTER_MS after it comes up, so one made since it was
+        seen (less a poll) is its."""
+        mine = [c for c in chat.asks_open() if c.get("session") == self.sid and not c.get("headless")
+                and c.get("ask", "permission") == kind and c.get("id") not in self.claimed
+                and float(c.get("ts") or 0) >= since - POLL_S - 1]
+        named = lambda c: 0 if what and what in str(c.get("text") or "") else 1  # noqa: E731
+        return min(mine, key=lambda c: (named(c), float(c.get("ts") or 0)))["id"] if mine else ""
+
+    def _off(self, now: dict) -> None:
+        """The web's answers are off: every pending ask refused at once, its card (if any) settled."""
+        for rid, r in now.items():
+            if rid in self.done:
+                continue
+            a = self.open.pop(rid, None) or self._ask(r)
+            self.seen.pop(rid, None)
+            permit.close(a.card or getattr(a, "plugin", ""), "refused")
+            a.ended("off")
+            self._reply(a, rid, "reject", message=permit.DENY["off"])
+            self.done.add(rid)
+
+    def poll(self, pending: list[dict]) -> str:
+        """One look: new asks carded, answers relayed, the overdue closed; under `fail` the reason
+        the turn ends, else ""."""
+        now = {r["id"]: r for r in pending}
+        for rid in [x for x in self.seen if x not in now]:
+            del self.seen[rid]
+        if not chat.answers_on():
+            self._off(now)
+        clock = store.now()
+        for rid, r in now.items():
+            if rid in self.open or rid in self.done:
+                continue
+            first = self.seen.setdefault(rid, clock)
+            what = " ".join(str(x) for x in r.get("resources") or r.get("patterns") or [] if isinstance(x, str))
+            claim = self._plugin_card(r["kind"], what, first)
+            if not claim and clock - first < min(PLUGIN_GRACE, permit.ASK_WAIT / 2):
+                continue  # the plugin may card it yet: one card an ask, never two
+            del self.seen[rid]
+            a = self._ask(r, first)
+            if claim:
+                a.plugin = claim  # type: ignore[attr-defined]
+                self.claimed.add(claim)
+            else:
+                with contextlib.suppress(OSError, ValueError):
+                    a.post()
+            self.open[rid] = a
+        for rid, a in list(self.open.items()):
+            plugin = getattr(a, "plugin", "")
+            if rid not in now:  # answered at a TUI or the plugin's card, or a restart dropped it (E6)
+                how = "gone" if service_pid() != a.pid else "web" if plugin and chat.ask_signed(plugin) else "terminal"
+                permit.close(a.card, how)
+                a.ended(how)
+                del self.open[rid]
+                self.done.add(rid)
+                continue
+            got = chat.ask_signed(a.card) if a.card else None
+            if got:  # written before its close: chat.ask_answer refuses one after it
+                reply = got.get("reply")
+                if reply == "once" and a.kind == "permission" or reply == "answer" and a.kind == "question":
+                    ok = self._reply(a, rid, reply, got.get("answers"))
+                else:
+                    reply = "reject"
+                    ok = self._reply(a, rid, "reject", message=permit.DENY["reject"])
+                permit.close(a.card, "web" if ok else "refused", reply)
+                a.ended("web" if ok else "refused", reply)
+                del self.open[rid]
+                self.done.add(rid)
+                continue
+            if a.card and any(c.get("id") == a.card and "answer" in c for c in chat.asks_open()):
+                permit.close(a.card, "refused")  # an answer the server didn't sign: never the user's
+                a.ended("unsigned")
+                self._reply(a, rid, "reject", message=permit.DENY["unsigned"])
+                del self.open[rid]
+                self.done.add(rid)
+                continue
+            if a.left() <= 0:
+                # an answer that came just before the close is taken: wb's card's on the next look,
+                # the plugin's by the plugin (its card for this ask alone settles: never another's)
+                if not a.expire() or plugin and not chat.ask_expire(plugin):
+                    continue
+                text = a.unanswered()
+                self._reply(a, rid, "reject", message=text)
+                del self.open[rid]
+                self.done.add(rid)
+                if self.mode == "fail":
+                    return (permit.failed_since(thread_dir(self.tid), a.at) or {}).get("why") or text
+        return ""
+
+    def finish(self) -> None:
+        """The turn ended with asks still carded: they went with it, or with the service when it
+        restarted under them (E6: a turn that ended before the next look closed a dropped ask as
+        cancelled, #1819's CI, 2026-12-04)."""
+        for a in self.open.values():
+            how = "gone" if service_pid() != a.pid else "cancelled"
+            permit.close(a.card, how)
+            a.ended(how)
+        self.open.clear()
 
 
 def _typed(m: dict) -> bool:
@@ -875,7 +1104,7 @@ def _owed(tid: str, msgs: list[dict], since: float) -> list[str]:
     """Which of ``msgs`` no row of the driver's in thread ``tid`` since ``since`` answered: by
     `re`, or (the user's) one to the user that answers none in particular."""
     rows = [r for r in chat.thread_rows(tid, 1000) if r.get("from") == "claude" and not r.get("mirror")
-            and r.get("ts", 0) >= since]  # a turn's mirrored answer (#1706) answers nothing
+            and not r.get("ask") and r.get("ts", 0) >= since]  # a turn's mirrored answer (#1706), an ask's row (#1710): nothing
     out = []
     for m in msgs:
         user = m.get("from") == "user"
@@ -898,6 +1127,7 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     cut_at = thread_dir(tid) / "interrupted.json"
     cut = store.read_json(cut_at, None)
     cut_at.unlink(missing_ok=True)  # quoted once, run or not
+    (thread_dir(tid) / permit.FAILED).unlink(missing_ok=True)
     if why := unavailable(driver):
         row["why"] = why
     elif driver == "opencode" and on_service(t):  # live on OpenCode's background service (#1748)
@@ -924,8 +1154,14 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     if driver == "opencode" and row.get("outcome") == "ran":
         row["session"] = session  # its id is wb's (--session): it exists now
     text = row.pop("text", "")
+    # its asks (#1710's, permit.py): how each ended; under `fail`, one nobody answered ended it
+    if asked := permit.asked_since(thread_dir(tid), began):
+        row["asks"] = [{k: a[k] for k in ("tool", "how", "reply") if a.get(k)} for a in asked]
+    if failed := permit.failed_since(thread_dir(tid), began):
+        row.update(outcome="error", why=failed.get("why") or "an ask nobody answered", unattended="fail")
+        text = ""
     store.append_jsonl(thread_dir(tid) / "turns.jsonl", {**row, "end": store.now()})
-    said = text.strip() if row["outcome"] == "ran" else \
+    said = text.strip() if row["outcome"] == "ran" else FAIL_REPLY.format(why=row["why"]) if failed else \
         f"(wb) This headless conversation's turn didn't run: {row.get('why') or 'no answer'}."
     # a carried-on turn (nothing new: resume_after_restart) answers what the cut one had taken
     answers = msgs or ([m for m in cut.get("messages") or [] if isinstance(m, dict) and m.get("id")]
@@ -936,6 +1172,9 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     if ended := ids or [m["id"] for m in answers]:
         chat.turn_ended(ended, by=session, thread=tid)
     return row
+
+
+FAIL_REPLY = "(wb) This headless conversation's turn ended: {why}."  # unattended: fail (#1710)
 
 
 def _hand_off(msgs: list[dict]) -> None:
@@ -1216,7 +1455,8 @@ def follow(tid: str, seconds: float | None, say=print) -> bool:
 # session, mid-turn. Never required: without tmux, or off, everything runs as before.
 # - Safety: `--permission-mode default` always (the owner's own default is `auto`), the -p turn's
 #   tool set, never dontAsk, auto or bypass; wb never types into it (no send-keys): what isn't
-#   allowed is a dialog that waits for the user, in the pane (or, with #1712, the web). A folder
+#   allowed is a dialog in the pane, and the mod's hook makes it the web's card with permit.ASK_WAIT's
+#   end (#1710: permit.hook_open, hook_step), refused unanswered, at once with the web's answers off. A folder
 #   Claude Code doesn't trust yet (`~/.claude.json`, read only, E17) runs as -p, and so does one
 #   whose pane shows the trust dialog anyway (the session killed, host.json `trust: needed`).
 # - Delivery is the mod's, never a prompt argument or keys: the session id is in index.json, so the
@@ -1243,7 +1483,8 @@ WORKING_SCREEN = ("esc to interrupt",)
 LIVE_FIRST = """\
 A workbench conversation in {repo} that {who} opened through the web chat's API. It runs \
 interactively in a tmux session wb started, and nobody may be at it: anything you aren't allowed \
-asks the user in a dialog that waits until they answer, so keep to wb commands and reading files. \
+asks the user on the web app, and is refused if nobody answers within minutes, so keep to wb commands \
+and reading files. \
 {first} In it, follow the section *Headless: a conversation an agent opened*.
 """
 
@@ -1344,8 +1585,14 @@ def tmux_hosted(t: dict | None) -> str:
 
 def claude_host(t: dict) -> str:
     """Where a Claude turn of thread ``t`` runs: "tmux" when live_on, tmux is found, Claude Code
-    trusts its project, and its tmux host didn't fail to register within TMUX_RETRY; else "print"."""
+    trusts its project, and its tmux host didn't fail to register within TMUX_RETRY; else "print".
+    Never tmux under `unattended: fail` (#1710's review): an interactive Claude Code has no prompt
+    tool (`--permission-prompt-tool` is -p's); the mod's hook ends its asks (permit.hook_step, with
+    `interrupt` should a run tighten it to fail mid-conversation), but a turn's failed.json, FAIL_REPLY
+    and `unattended: fail` row are the -p driver's (turn)."""
     if t.get("driver") != "claude" or not live_on() or not tmux_bin() or not trusted(chat._where(t)):
+        return "print"
+    if permit.thread_mode(t) == "fail":
         return "print"
     h = host_record(t["thread"])
     failed = h.get("host") == "print" and not h.get("trust") and store.now() - float(h.get("ts") or 0) < TMUX_RETRY
@@ -1721,7 +1968,10 @@ def doctor_lines() -> list[tuple[bool, str]]:
                 said = subprocess.run(["claude", "--help"], capture_output=True, text=True, timeout=30).stdout
             except (OSError, subprocess.SubprocessError):
                 said = ""
-            if gone := [f for f in ("--session-id", "--resume", "--permission-mode", "dontAsk") if f not in said]:
+            # with the web's answers on, an ask waits on the page through wb's prompt tool (#1710)
+            need = ("--session-id", "--resume", "--permission-mode", "dontAsk",
+                    *(("--permission-prompt-tool", "--mcp-config") if chat.answers_on() else ()))
+            if gone := [f for f in need if f not in said]:
                 why = f"claude --help doesn't name {', '.join(gone)}"
         where = ""
         if not why and driver == "opencode":  # the service answers (#1748), never started from here

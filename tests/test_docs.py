@@ -225,7 +225,8 @@ class DocsMatchTheCode(unittest.TestCase):
         # `/workbench … --model <id>` (the skill's argument-hint), the start cli.start_gate and the
         # mod's dialog were built for. #1720 (2026-12-03, the nagcheck): the user's words are the
         # yes, and the dialog asks only where Asking first asks before spend or roles (it asked in
-        # chat, then the dialog asked again)
+        # chat, then the dialog asked again). #1733 (2026-12-04): roles grow with use, so the
+        # orchestrator's own initiative covers the learned changes and nothing more
         skill = (ROOT / "skill/workbench/SKILL.md").read_text()
         self.assertIn("[--model <id>]", skill[:skill.index("\n---", 4)])
         choosing = " ".join(section(skill, "## 1. Pick the role; the user's roles pick the model").split())
@@ -233,8 +234,9 @@ class DocsMatchTheCode(unittest.TestCase):
                      "only on the user's words in this conversation. Their words are the yes",
                      "only where Asking first asks before `spend` or `roles` (`wb studio asks`) does the mod's dialog "
                      'ask them first, and a "not changed" there means no',
-                     "Change a role, or start on an API model, when the user asks (their words are the yes), never on "
-                     "your own initiative"):
+                     "Change a role, or start on an API model, when the user asks (their words are the yes); on your "
+                     "own initiative only the learned changes below (*Roles grow with use*): otherwise recommend",
+                     "Only a role added and a role's model are ever learned"):
             self.assertIn(said, choosing)
         for nag in ("recommend only", "without the user's yes", "(the mod's dialog then asks them"):
             self.assertNotIn(nag, choosing)
@@ -507,7 +509,7 @@ class DocsMatchTheCode(unittest.TestCase):
         # #1042: docs/chat-api.md is the page another agent is handed; a path the server answers
         # that it doesn't name is one nobody can find
         doc = (ROOT / "docs/chat-api.md").read_text()
-        paths = set(re.findall(r'"(/api/[a-z][a-z.-]*/?)', (ROOT / "workbench/chat.py").read_text()))
+        paths = set(re.findall(r'"(/api/[a-z][a-z0-9.-]*/?)', (ROOT / "workbench/chat.py").read_text()))  # /api/a2a
         self.assertGreater(len(paths), 10)
         missing = sorted(p for p in paths if p not in doc)
         self.assertEqual(missing, [], "add these to docs/chat-api.md")
@@ -529,7 +531,7 @@ class DocsMatchTheCode(unittest.TestCase):
                        if isinstance(n, ast.ClassDef) and n.name == "Handler")
         for fn in (n for n in handler.body if isinstance(n, ast.FunctionDef) and n.name.startswith("do_")):
             branches = {n.value for n in ast.walk(fn) if isinstance(n, ast.Constant)
-                        and isinstance(n.value, str) and re.fullmatch(r"/api/[a-z][a-z.-]*(?:/[a-z][a-z.-]*)?(?:/[a-z][a-z.-]*)?/?", n.value)}  # /api/thread/new: #1713
+                        and isinstance(n.value, str) and re.fullmatch(r"/api/[a-z][a-z0-9.-]*(?:/[a-z][a-z.-]*)?(?:/[a-z][a-z.-]*)?/?", n.value)}  # /api/thread/new: #1713; /api/a2a: #1724
             self.assertEqual(sorted(branches), sorted(chat.ROUTES[fn.name[3:]]), fn.name)
 
     def test_the_openapi_file_is_whole_with_one_error_shape_bearer_auth_and_the_idempotency_key(self):

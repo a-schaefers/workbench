@@ -19,6 +19,7 @@ or review, outside wb's runner and so outside the lane and the keyhole.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import plistlib
@@ -48,8 +49,11 @@ FIRE_HOURS = 12       # a fire's driver is stopped past this, whatever its turns
 # whole conversation each, and a long GPU night ran out of TURNS (#1602); polled every 280 s, a
 # batch held at the day cap still paid ~140 idle turns until the 12 h stop (#1622, 2026-11-27)
 BASH_TIMEOUT_MS = dict.fromkeys(("BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS"), str(FIRE_HOURS * 3600_000))
-UNIT = "wb-schedule-"             # systemd: wb-schedule-<name>.timer / .service
-LABEL = "workbench.schedule."     # launchd: workbench.schedule.<name>
+UNIT = "wb-schedule-"             # systemd: wb-schedule-<unit>.timer / .service
+LABEL = "workbench.schedule."     # launchd: workbench.schedule.<unit>
+# <unit> is <name>-<profile_tag()>, schedule.json `unit`. The name alone was every profile's: a
+# second WB_HOME's `nightly` overwrote the first's timer, and removing either deleted the one
+# both listed (#1797, 2026-12-04). A schedule.json without `unit` is older: its unit is <name>
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 LAUNCHD_DAY = {"Sun": 0, "Mon": 1, "Tue": 2, "Wed": 3, "Thu": 4, "Fri": 5, "Sat": 6}
 # What headless Claude may use: wb, and reading. No Edit or Write (a spec goes to `wb start --spec -`
@@ -233,14 +237,60 @@ def unit_dir() -> Path:
     return Path(base) / "systemd" / "user"
 
 
-def plist_path(name: str) -> Path:
-    return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}{name}.plist"
+def profile_tag() -> str:
+    """What makes this profile's unit names its own: 8 hex digits of its WB_HOME's real path."""
+    return hashlib.sha256(os.path.realpath(store.home()).encode()).hexdigest()[:8]
 
 
-def unit_files(name: str) -> list[Path]:
+def unit_name(name: str, s: dict) -> str:
+    """The <unit> of a schedule's units (UNIT, LABEL): schedule.json `unit`, else (one written
+    before #1797) the name alone."""
+    return s.get("unit") or name
+
+
+def plist_path(unit: str) -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}{unit}.plist"
+
+
+def unit_files(unit: str) -> list[Path]:
     if _macos():
-        return [plist_path(name)]
-    return [unit_dir() / f"{UNIT}{name}.timer", unit_dir() / f"{UNIT}{name}.service"]
+        return [plist_path(unit)]
+    return [unit_dir() / f"{UNIT}{unit}.timer", unit_dir() / f"{UNIT}{unit}.service"]
+
+
+def _unit_home(unit: str) -> str | None:
+    """The WB_HOME a unit fires in, as its own environment says (the default when it names none),
+    resolved as the fired wb's store.home() resolves it: `~` expanded, a relative one against the
+    unit's WorkingDirectory, where the fire runs. None when there is no such unit. unit_env copies
+    WB_HOME as it was set, `~/wbA` or relative (store.PATH_VARS), and the raw text against the
+    real path called this profile's own pre-#1797 unit another's: rm left its timer firing a
+    schedule gone, doctor said BAD, an add never moved it (#1797's review, 2026-12-04)."""
+    try:
+        if _macos():
+            plist = plistlib.loads(plist_path(unit).read_bytes())
+            home = (plist.get("EnvironmentVariables") or {}).get("WB_HOME")
+            cwd = plist.get("WorkingDirectory")
+        else:
+            lines = unit_files(unit)[1].read_text(encoding="utf-8").splitlines()
+            line = next((l for l in lines if l.startswith('Environment="WB_HOME=')), None)
+            # _sd_quote's escapes undone: %% and a backslash before any character
+            home = line and re.sub(r"\\(.)", r"\1", line[len('Environment="WB_HOME='):-1].replace("%%", "%"))
+            # written unquoted, only % doubled (systemd_units)
+            cwd = next((l[len("WorkingDirectory="):].replace("%%", "%") for l in lines
+                        if l.startswith("WorkingDirectory=")), None)
+    except (OSError, ValueError, plistlib.InvalidFileException, AttributeError):
+        return None
+    if not home:
+        return str(Path.home() / ".local/state/workbench")
+    home = os.path.expanduser(home)
+    return os.path.join(cwd, home) if cwd and not os.path.isabs(home) else home
+
+
+def _ours(unit: str) -> bool:
+    """Whether a unit under a pre-#1797 name fires in this profile: another WB_HOME's schedule of
+    the same name may have overwritten it, and it is that one's to remove (#1797)."""
+    home = _unit_home(unit)
+    return home is None or os.path.realpath(home) == os.path.realpath(store.home())
 
 
 # A fire from OpenCode's install: the newest generation's bin/wb under the cache key, found at
@@ -320,13 +370,14 @@ def systemd_units(name: str, s: dict) -> dict[str, str]:
              f"[Timer]\nOnCalendar={s['at']['calendar']}\n"
              # a fire missed while the machine was off or asleep runs once when it is back
              "Persistent=true\n\n[Install]\nWantedBy=timers.target\n")
-    return {f"{UNIT}{name}.service": service, f"{UNIT}{name}.timer": timer}
+    unit = unit_name(name, s)
+    return {f"{UNIT}{unit}.service": service, f"{UNIT}{unit}.timer": timer}
 
 
 def launchd_plist(name: str, s: dict) -> bytes:
     when = s["at"]["launchd"]
     log = str(sched_dir(name) / "fire.log")
-    return plistlib.dumps({"Label": f"{LABEL}{name}", "ProgramArguments": fire_argv(name, s),
+    return plistlib.dumps({"Label": f"{LABEL}{unit_name(name, s)}", "ProgramArguments": fire_argv(name, s),
                            "EnvironmentVariables": s["env"], "WorkingDirectory": s["repo"],
                            "StartCalendarInterval": when[0] if len(when) == 1 else when,
                            "StandardOutPath": log, "StandardErrorPath": log})
@@ -342,18 +393,20 @@ def _run(argv: list[str]) -> tuple[int, str]:
 
 def install(name: str, s: dict) -> None:
     """Write the unit and have the service manager take it; ScheduleError, files undone, when it
-    won't."""
+    won't. Then this profile's unit of the same schedule under its pre-#1797 name, if any, goes."""
+    unit = unit_name(name, s)
     if _macos():
         if not shutil.which("launchctl"):
             raise ScheduleError("no launchctl here")
-        path = plist_path(name)
+        path = plist_path(unit)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(launchd_plist(name, s))
-        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}{name}"])  # an earlier one, if any
+        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}{unit}"])  # an earlier one, if any
         code, said = _run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(path)])
         if code:
             path.unlink(missing_ok=True)
             raise ScheduleError(f"launchctl bootstrap refused it: {said[:300]}")
+        _drop_old(name, unit)
         return
     if not shutil.which("systemctl"):
         raise ScheduleError(NO_SYSTEMD.format(name=name, why="no systemctl"))
@@ -364,13 +417,21 @@ def install(name: str, s: dict) -> None:
         (d / file).write_text(text, encoding="utf-8")
         written.append(d / file)
     for argv in (["systemctl", "--user", "daemon-reload"],
-                 ["systemctl", "--user", "enable", "--now", f"{UNIT}{name}.timer"]):
+                 ["systemctl", "--user", "enable", "--now", f"{UNIT}{unit}.timer"]):
         code, said = _run(argv)
         if code:
             for p in written:
                 p.unlink(missing_ok=True)
             _run(["systemctl", "--user", "daemon-reload"])
             raise ScheduleError(NO_SYSTEMD.format(name=name, why=f"{' '.join(argv[1:])}: {said[:300]}"))
+    _drop_old(name, unit)
+
+
+def _drop_old(name: str, unit: str) -> None:
+    """A schedule's unit under its pre-#1797 name (the name alone), moved now that it is written
+    under its own: removed when it fires in this profile, another profile's left alone."""
+    if unit != name and any(p.exists() for p in unit_files(name)) and _ours(name):
+        _uninstall(name)
 
 
 NO_SYSTEMD = ("no systemd user manager takes the timer here ({why}): wb schedule needs one (WSL2: "
@@ -378,14 +439,24 @@ NO_SYSTEMD = ("no systemd user manager takes the timer here ({why}): wb schedule
               "own cron")
 
 
-def uninstall(name: str) -> None:
+def uninstall(name: str, s: dict) -> bool:
+    """Remove a schedule's units; False, nothing touched, for a pre-#1797 one whose unit another
+    profile's schedule of the same name has taken over (_ours, #1797)."""
+    unit = unit_name(name, s)
+    if not s.get("unit") and not _ours(unit):
+        return False
+    _uninstall(unit)
+    return True
+
+
+def _uninstall(unit: str) -> None:
     if _macos():
-        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}{name}"])
-        plist_path(name).unlink(missing_ok=True)
+        _run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}{unit}"])
+        plist_path(unit).unlink(missing_ok=True)
         return
     if shutil.which("systemctl"):
-        _run(["systemctl", "--user", "disable", "--now", f"{UNIT}{name}.timer"])
-    for p in unit_files(name):
+        _run(["systemctl", "--user", "disable", "--now", f"{UNIT}{unit}.timer"])
+    for p in unit_files(unit):
         p.unlink(missing_ok=True)
     if shutil.which("systemctl"):
         _run(["systemctl", "--user", "daemon-reload"])
@@ -491,8 +562,10 @@ def pick_driver(given: str | None, path: str) -> str:
 
 
 def add(name: str, file: str | None, repo: str, at: str, turns: int | None = None, flow: str | None = None,
-        params: list[str] | None = None, budget_usd: float | None = None, driver: str | None = None) -> list[str]:
-    """`wb schedule add`: schedule.json and the unit. Returns the lines to print."""
+        params: list[str] | None = None, budget_usd: float | None = None, driver: str | None = None,
+        unattended: str | None = None) -> list[str]:
+    """`wb schedule add`: schedule.json and the unit. Returns the lines to print. ``unattended``
+    (#1710): what an ask nobody answers on the page does in its fires, refuse (default) or fail."""
     from . import gitops
     if not NAME_RE.match(name):
         raise ScheduleError("a schedule name is lowercase letters, digits and hyphens, at most 34 "
@@ -507,6 +580,8 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
         raise ScheduleError("--driver goes with --file: a flow's run has its own driver")
     if driver and driver not in DRIVERS:
         raise ScheduleError(f"--driver is {' or '.join(DRIVERS)}")
+    if unattended is not None and unattended not in ("refuse", "fail"):
+        raise ScheduleError("--unattended is refuse or fail")
     path = None
     if file:
         path = Path(file).expanduser().resolve()
@@ -524,7 +599,8 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
     env = unit_env()
     s = {"name": name, **({"file": str(path)} if path else fl), "repo": str(top), "at": parse_at(at),
          **({} if flow else {"max_turns": turns or TURNS, "driver": pick_driver(driver, env["PATH"])}),
-         "env": env, **unit_wb(), "created_at": store.now()}
+         **({"unattended": unattended} if unattended else {}),
+         "env": env, **unit_wb(), "unit": f"{name}-{profile_tag()}", "created_at": store.now()}
     d = sched_dir(name)
     d.mkdir(parents=True, exist_ok=True)
     try:
@@ -586,15 +662,16 @@ def needs(s: dict) -> tuple[str, ...]:
 
 
 def remove(name: str) -> str:
-    if read(name) is None:
+    if (s := read(name)) is None:
         raise ScheduleError(f"no schedule {name!r} (wb schedule list)")
     if (r := running(name)) is not None:
         raise ScheduleError(f"{name}'s fire is running (pid {r.get('pid', '?')}): wait for it, or "
                             f"stop it (kill {r.get('pid', '<pid>')}), then wb schedule rm {name}")
-    uninstall(name)
+    own = uninstall(name, s)
     shutil.rmtree(sched_dir(name), ignore_errors=True)
     lock_path(name).unlink(missing_ok=True)
-    return f"removed schedule {name} (its timer too; the tasks it started stay)"
+    return (f"removed schedule {name} (its timer too; the tasks it started stay)" if own else
+            f"removed schedule {name} (its timer was another profile's {name} by then, left; the tasks it started stay)")
 
 
 def summary(row: dict) -> str:
@@ -824,6 +901,8 @@ def _fire_flow(name: str, s: dict, started: float) -> int:
             "--repo", s["repo"], "--overnight", "--budget-usd", f"{float(s.get('budget_usd') or 0):g}"]
     for kv in s.get("params") or ():
         argv += ["--param", kv]
+    if s.get("unattended") in ("refuse", "fail"):  # the run's own (#1710): a repo's flow only tightens it
+        argv += ["--unattended", s["unattended"]]
     try:
         p = subprocess.run(argv, cwd=s["repo"], env=_fire_env(name), capture_output=True, text=True, timeout=115)
         ok, said = p.returncode == 0, (p.stdout if p.returncode == 0 else p.stderr or p.stdout).strip()
@@ -1071,11 +1150,14 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
         env.update(opencode_fire_env(s["repo"], turns, _fire_wb(env)))
         last = "last.jsonl"
     else:
+        from . import headless, permit
         prompt = PROMPT.format(name=name, skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md", batch=batch,
                                repo=s["repo"], file=s["file"], text=text.strip())
+        # with the web's answers on, an ask waits for the user on the page up to permit.ASK_WAIT (#1710)
+        (sched_dir(name) / permit.FAILED).unlink(missing_ok=True)
         argv = [*exe, "-p", "--output-format", "json", "--max-turns", str(turns),
-                "--permission-mode", "dontAsk", "--tools", TOOLS, "--allowedTools", *ALLOWED,
-                "--disallowedTools", *DENIED, "--", prompt]
+                *headless.claude_permissions(sched_dir(name), s.get("unattended") or permit.DEFAULT),
+                "--allowedTools", *ALLOWED, "--disallowedTools", *DENIED, "--", prompt]
         last = "last.json"
     try:
         p = media.run_group(argv, FIRE_HOURS * 3600, cwd=s["repo"], env=env,
@@ -1104,6 +1186,12 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
         row["why"] = "stopped by a signal"
     finally:
         signal.signal(signal.SIGTERM, old)
+        if driver == "claude":  # its asks (#1710): how each ended, and under `fail` the one that ended it
+            from . import permit
+            if asked := permit.asked_since(sched_dir(name), started):
+                row["asks"] = [{k: a[k] for k in ("tool", "how", "reply") if a.get(k)} for a in asked]
+            if failed := permit.failed_since(sched_dir(name), started):
+                row.update(outcome="error", why=failed.get("why") or "an ask nobody answered", unattended="fail")
         tasks, usd = _tasks_of(batch)
         _row(name, {**row, "end": store.now(), "tasks": tasks, **({"api_usd": usd} if usd is not None else {})})
         (sched_dir(name) / "fire.json").unlink(missing_ok=True)
@@ -1125,8 +1213,10 @@ def doctor_lines() -> list[tuple[bool, str]]:
         if newest_wb(s) is None:  # the unit's own, not this wb's (#1497): it said ok while each fire exited 2
             where = s["wb_cache"][0] if s.get("wb_cache") else s.get("wb") or PKG_ROOT / "bin" / "wb"
             gaps.append(f"its wb is gone ({where}): wb schedule rm {name}, then add")
-        if not all(p.exists() for p in unit_files(name)):
+        if not all(p.exists() for p in unit_files(unit_name(name, s))):
             gaps.append("its unit is gone (wb schedule rm, then add)")
+        elif not s.get("unit") and not _ours(name):  # a pre-#1797 name another profile took
+            gaps.append(f"its unit fires another profile's {name} (wb schedule rm {name}, then add)")
         # until a fire has run: one launchd kept out writes no row (#1539); a hand run's row clears it too
         if not any(r.get("outcome") != "error" for r in rows) and (note := privacy_note(s)):
             gaps.append(note)
@@ -1141,7 +1231,7 @@ def cmd(a) -> None:
     try:
         if a.action == "add":
             print("\n".join(add(a.name, a.file, a.repo, a.at, a.max_turns, a.flow, a.param, a.budget_usd,
-                                  a.driver)))
+                                  a.driver, a.unattended)))
         elif a.action == "list":
             print("\n".join(listing()))
         elif a.action == "rm":

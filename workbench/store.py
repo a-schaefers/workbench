@@ -1260,12 +1260,13 @@ def append_locked(path: Path, row: dict) -> None:
 _results_seen: dict = {}  # path -> (inode, size, mtime_ns), rows: results() parses a file once
 
 
-def results(trials: bool = False, reports: bool | None = None) -> list[dict]:
+def results(trials: bool = False, reports: bool | None = None, generators: bool = False) -> list[dict]:
     """results.jsonl's rows: the evidence the router and the skill records learn from, which a
     trial run (a check of workbench itself on a scratch repo) is not, unless asked for, nor a
     report task's row (`report`, #1278: a finder's or a judge's, no coding step), unless
     ``reports`` (by default as ``trials``: the money readers ask for every row, and a report
-    task's dollars were spent like any other's).
+    task's dollars were spent like any other's), nor a generator role's (`generator`, #1733: an
+    engine's takes, kept or not, which only roster.learn reads), unless ``generators``.
     The file is parsed again only when it changed (its inode, size or mtime): the router, the
     slice and `wb tune` asked for it per model, size and knob, and at 20,000 rows `wb models`
     read it 9 times (2.9 s) and `wb tune` 25 (7.8 s) (#727). Callers don't change the rows."""
@@ -1283,7 +1284,8 @@ def results(trials: bool = False, reports: bool | None = None) -> list[dict]:
         _results_seen.clear()  # one file at a time: a test's WB_HOME, then the next one's
         _results_seen[path] = (stamp, rows)
     reports = trials if reports is None else reports
-    return [r for r in rows if (trials or not r.get("trial")) and (reports or not r.get("report"))]
+    return [r for r in rows if (trials or not r.get("trial")) and (reports or not r.get("report"))
+            and (generators or not r.get("generator"))]
 
 
 def notices(runs: bool = False) -> list[dict]:
@@ -1629,11 +1631,16 @@ def archive(days: float = ARCHIVE_DAYS) -> list[str]:
     """Move the tasks closed and untouched for ``days`` to archive/, with their locks gone: every
     wb wait wake, wb events minute and wb start read each task's two files, which after 101 tasks
     in three days was most of what they did (the 2026-11-19 audit). Task(name) still finds them
-    (task_dir), so wb report, bench add and the results keep working; names stay taken."""
+    (task_dir), so wb report, bench add and the results keep working; names stay taken. One whose
+    worktree wb accept kept (status `kept_worktree`) stays while that worktree does (#1787)."""
     cutoff, moved = time.time() - days * 86400, []
     for t in all_tasks():
         st = t.status
         if st.get("phase") not in CLOSED or st.get("unrecorded") or (st.get("updated_at") or 0) > cutoff:
+            continue
+        # a worktree wb accept kept, with the only copy of files it couldn't save, stays where
+        # its line said, and registered with git, until the user removes it (#1787's review)
+        if st.get("kept_worktree") and t.worktree.is_dir():
             continue
         archive_dir().mkdir(parents=True, exist_ok=True)
         try:

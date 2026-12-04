@@ -3,6 +3,7 @@ each one makes, as a child that isn't Claude."""
 import io
 import json
 import os
+import re
 import sys
 import textwrap
 import time
@@ -35,9 +36,12 @@ def expected(key: str, value) -> list[str]:
              "newchat": ["chat", "newchat", value],  # New chat from the web app (#1713)
              "web-mirror": ["chat", "mirror", value],  # each turn's answer in the chat (#1706)
              "web-boot": ["chat", "boot", value], "web-carry-on": ["chat", "carry-on", value],  # always on (#1748)
-             "web-live": ["chat", "live", value]}  # Claude live in tmux (#1748's PR 5)
+             "web-live": ["chat", "live", value],  # Claude live in tmux (#1748's PR 5)
+             "lang": ["chat", "lang", value]}  # its language (docs/translations.md)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
+    if head == "undo":  # a learned change's undo (#1733)
+        return ["route", "undo", rest]
     if key in fixed:
         return fixed[key]
     return {"role": ["route", rest, value], "gpu": ["route", rest, "--gpu", value],
@@ -764,6 +768,52 @@ class Theme(Rows):
         self.assertEqual(self.conf().read_text(), broken)
 
 
+class Language(Rows):
+    """The web app's language (docs/translations.md, 2026-12-03): Auto by default, then English and
+    each language with a catalog, each in its own name; one choice for every device, chat.json `lang`.
+    None ships (the owner, 2026-12-04: the groundwork alone), and with none there is no row."""
+
+    def setUp(self):
+        super().setUp()
+        # whatever languages ship (a pull request's): these tests' catalogs are their own (the
+        # 2026-12-04 review)
+        from workbench import chat
+        old = chat.I18N
+        chat.I18N = Path(self.tmp.name) / "shipped-none"
+        self.addCleanup(setattr, chat, "I18N", old)
+
+    def conf(self) -> Path:
+        return Path(os.environ["WB_CHAT_CONFIG"])
+
+    def test_with_no_catalog_there_is_no_language_row_and_nothing_to_set(self):
+        self.assertNotIn("lang", [r["key"] for r in settings.rows()])
+        with self.assertRaises(KeyError):
+            settings.apply("lang", "auto")
+
+    def test_the_language_row_offers_auto_english_and_each_catalogs_language_and_a_choice_writes_chat_json(self):
+        from workbench import chat
+        cats = self.conf().parent / "i18n"
+        cats.mkdir()
+        for code in ("uk", "de"):
+            (cats / f"{code}.json").write_text("{}")
+        settings.drop()
+        row = {r["key"]: r for r in settings.rows()}["lang"]
+        self.assertEqual((row["group"], row["kind"], row["label"], row["value"]), ("web", "choice", "Language", "auto"))
+        self.assertEqual([(c["value"], c["label"]) for c in row["choices"]],
+                         [("auto", "Auto (default)"), ("en", "English"), ("de", "Deutsch"), ("uk", "Українська")])
+        self.conf().write_text(json.dumps({"theme": "claude-light"}))
+        got = settings.apply("lang", "uk")                          # the web app's click: its real wb child
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(json.loads(self.conf().read_text()), {"theme": "claude-light", "lang": "uk"})
+        self.assertEqual(chat.lang(), "uk")
+        change = json.loads(chat.changes_path().read_text().splitlines()[-1])
+        self.assertEqual({k: change[k] for k in ("key", "from", "to", "by")},
+                         {"key": "lang", "from": "auto", "to": "uk", "by": "web"})
+        with self.assertRaises(ValueError):
+            settings.apply("lang", "fr")                            # no catalog: not a choice
+        self.assertEqual(chat.lang(), "uk")
+
+
 class RunRows(Rows):
     """The workflows group (#1278's S12): a row per run not closed, with its Stop and its Summary."""
 
@@ -852,6 +902,97 @@ class RunRows(Rows):
         self.assertFalse(chat.changes_path().exists())
         self.assertEqual([c["value"] for c in next(r for r in settings.rows() if r["key"] == "run-night")["choices"]],
                          ["summary"])
+
+
+class LearnedRoles(Rows):
+    """Roles that grow with use (#1733): a change the orchestrator made on its own is said on the
+    role's card in Settings, the source of truth, with its Undo there, not only in `wb route`'s text
+    (the review of #1733: a learned role looked exactly like one the user set, with only Remove)."""
+
+    def learned(self) -> None:
+        doc = json.loads(self.routes.read_text())
+        doc["roles"]["trivial"] = {"via": "api", "api": "deepseek/deepseek-flash", "learned": {
+            "ts": time.time(), "why": "accepted 4/4 vs 1/4 on trivial", "was": {"via": "gpu"}, "added": False}}
+        doc["roles"]["sprite-edit"] = {"via": "gpu", "custom": True, "label": "Sprite edits", "about": "editing sprites",
+                                       "learned": {"ts": time.time(), "why": "3 sprite-edit jobs since 12-01",
+                                                   "was": None, "added": True}}
+        self.routes.write_text(json.dumps(doc))
+
+    def test_a_learned_change_is_said_on_its_roles_card_with_an_undo_and_a_role_the_user_set_has_none(self):
+        self.learned()
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        day = time.strftime("%m-%d")
+        undo = by["undo-trivial"]
+        self.assertEqual((undo["group"], undo["kind"], undo.get("more")), ("trivial", "action", None))  # on the card
+        self.assertEqual(undo["text"], f"Learned {day}: the orchestrator changed this role's model, on this evidence: "
+                                       "accepted 4/4 vs 1/4 on trivial.")
+        self.assertEqual([c["value"] for c in undo["choices"]], ["undo"])
+        self.assertEqual(undo["label"], "Undo Trivial coding's learned change")
+        self.assertIn("the orchestrator added this role", by["undo-sprite-edit"]["text"])
+        self.assertTrue(by["undo-sprite-edit"]["choices"][0]["says"].startswith("Removes the role"))
+        self.assertNotIn("undo-significant", by)                       # the user's own: as it always was
+        self.assertNotIn("undo-writing", by)
+        self.assertEqual(settings._argv(undo, "undo"), ["route", "undo", "trivial"])
+        self.assertEqual(settings.key_for(["route", "undo", "trivial"]), ("undo-trivial", "undo"))
+        self.assertEqual(settings.key_for(["route", "undo", "trivial", "--said", "undo that"]), ("undo-trivial", "undo"))
+        self.assertIsNone(settings.key_for(["route", "undo", "trivial", "--dry-run"]))
+        self.assertEqual(settings.current("undo-trivial"), "learned")
+
+    def test_settings_undo_puts_the_row_back_writes_the_users_line_undone_in_settings_and_logs_it(self):
+        from workbench import studio
+        self.learned()
+        got = settings.apply("undo-trivial", "undo")
+        self.assertTrue(got["ok"], got)
+        row = routes.read()["roles"]["trivial"]
+        self.assertEqual((row["via"], row.get("learned")), ("gpu", None))
+        self.assertIn(f"- role trivial: GPU (the router picks) ({time.strftime('%Y-%m-%d')}: undone in Settings)",
+                      studio.page()[0])
+        self.assertEqual(settings.current("undo-trivial"), "undone")
+        self.assertNotIn("undo-trivial", {r["key"] for r in settings.rows(fresh=True)})
+        from workbench import chat
+        logged = [json.loads(ln) for ln in chat.changes_path().read_text().splitlines()]
+        self.assertEqual([(c["key"], c["from"], c["to"], c["by"]) for c in logged],
+                         [("undo-trivial", "learned", "undone", "web")])
+        # an added role's undo removes it, and How you work says no role for it
+        self.assertTrue(settings.apply("undo-sprite-edit", "undo")["ok"])
+        self.assertNotIn("sprite-edit", routes.read()["roles"])
+        self.assertIn(f"- no role: sprite-edit ({time.strftime('%Y-%m-%d')}: undone in Settings)", studio.page()[0])
+
+
+    def test_a_drivers_settings_set_of_busy_or_an_undo_passes_the_users_words_and_is_refused_without_them(self):
+        # #1733's second review: busy and undo-<role> became wb route busy|undo, which a model's call
+        # runs only on the user's words, and wb settings set had no way to pass them, so the user's
+        # own ask ("don't make me wait for the GPU") exited 3 and busy stayed wait
+        from workbench import studio
+        self.learned()
+        claude = mock.patch.dict(os.environ, {"CLAUDECODE": "1", "CLAUDE_PID": str(os.getpid()),
+                                              "CLAUDE_CODE_SESSION_ID": "s-1"})
+        for key, value in (("busy", "api"), ("undo-trivial", "undo")):
+            err = io.StringIO()
+            with claude, redirect_stderr(err), self.assertRaises(SystemExit) as e:
+                tw.run_wb("settings", "set", key, value)
+            self.assertEqual(e.exception.code, 2, key)
+            self.assertIn(f"wb settings set {key} {value} --said", err.getvalue())
+        self.assertEqual(routes.read().get("busy", "wait"), "wait")              # nothing ran
+        with claude:
+            out = tw.run_wb("settings", "set", "busy", "api", "--said", "don't make me wait for the GPU")
+        self.assertEqual(routes.read()["busy"], "api", out)
+        self.assertIn("- GPU busy: api", studio.page()[0])
+        self.assertIn("don't make me wait for the GPU", studio.page()[0])
+        with claude:
+            tw.run_wb("settings", "set", "undo-trivial", "undo", "--said", "undo that")
+        self.assertIsNone(routes.read()["roles"]["trivial"].get("learned"))
+        self.assertIn("- role trivial: GPU (the router picks)", studio.page()[0])
+        # the words go to the row's own wb route, in the dry run too, and only where it writes the user's line
+        self.assertEqual(settings.with_said(["route", "busy", "api"], "w"), ["route", "busy", "api", "--said", "w"])
+        self.assertEqual(settings.with_said(["route", "busy", "api"], None), ["route", "busy", "api"])
+        for argv in (["route", "cap", "5"], ["route", "all", "gpu"], ["coding", "ask"]):
+            with self.assertRaises(ValueError):
+                settings.with_said(argv, "w")
+        err = io.StringIO()
+        with claude, redirect_stderr(err), self.assertRaises(SystemExit) as e:
+            tw.run_wb("settings", "set", "coding", "ask", "--said", "ask me")
+        self.assertEqual(e.exception.code, 2)
 
 
 class ClaudeSets(Rows):
@@ -1045,7 +1186,7 @@ class OneWriter(Rows):
                         self.assertEqual(settings.key_for(["studio", "ask", "github", mode, "--base", "v"]),
                                          ("studio.ask-github", mode))
                 continue
-            if r["key"] == settings.STUDIO_DROP:  # a note dropped: no setting, never logged (StudioRows)
+            if r["key"] in (settings.STUDIO_DROP, settings.STUDIO_USER_DROP):  # a note dropped: no setting, never logged (StudioRows)
                 continue
             values = ["6"] if r["kind"] == "number" else [c["value"] for c in r["choices"]]
             for v in values:
@@ -1125,6 +1266,8 @@ class StudioRows(Rows):
         from workbench import studio
         self.studio = studio
         studio.studio_dir().mkdir(parents=True, exist_ok=True)
+        # the engine files the found row's `defaults` reads in-process (#1751): the test's own, never the user's
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
 
     def by(self) -> dict:
         # Studio's rows and Asking first's (its own Settings card since the owner-approved review, 2026-12-04)
@@ -1240,6 +1383,95 @@ class StudioRows(Rows):
         with self.assertRaises(ValueError):                              # only a note there is: never a number
             settings.apply(settings.STUDIO_DROP, "1")
         self.assertEqual(len(self.changes()), 1)                         # a Drop is no setting
+
+    def test_the_notes_card_lists_wb_notes_and_each_ones_drop_by_id_runs_wb_notes_drop_unlogged_1751(self):
+        # #1751 (the owner-approved Studio vs Settings review, 2026-12-04): Asking's answers to offers
+        # went to wb notes, which no page showed
+        self.assertNotIn(settings.STUDIO_USER_DROP, self.by())                      # none: no Drop row
+        cli.add_note("Offers: workbench patches: no")
+        cli.add_note("declined: the ArtCraft skills install, 12-02")
+        keep = cli.add_note("Reviews: keep them short")[0]
+        by = self.by()
+        yours = by[settings.STUDIO_NOTES]["user_notes"]
+        self.assertEqual([n["text"] for n in yours], ["Offers: workbench patches: no",
+                                                      "declined: the ArtCraft skills install, 12-02", keep])
+        self.assertEqual([n["id"] for n in yours], [cli.note_id(n["text"]) for n in yours])
+        drop = by[settings.STUDIO_USER_DROP]
+        self.assertEqual((drop["group"], drop["kind"]), ("studio", "action"))
+        self.assertEqual([(c["value"], c["says"]) for c in drop["choices"]], [(n["id"], n["text"]) for n in yours])
+        self.assertTrue(settings.studio_only(settings.STUDIO_USER_DROP))           # answered with Studio's rows alone
+        gone = yours[1]["id"]
+        self.assertEqual(settings._argv(drop, gone), ["notes", "drop", gone])
+        self.assertIsNone(settings.key_for(["notes", "drop", gone]))                # no setting
+        # a note added meanwhile moves the numbers, never the ids: the Drop drops the line it showed
+        cli.add_note("Specs: one page at most")
+        self.assertTrue(settings.apply(settings.STUDIO_USER_DROP, gone)["ok"])
+        self.assertEqual(cli._notes(), ["Offers: workbench patches: no", keep, "Specs: one page at most"])
+        with self.assertRaises(ValueError):                                         # only a note there is: never a number
+            settings.apply(settings.STUDIO_USER_DROP, "1")
+        self.assertEqual(self.changes(), [])                                        # a Drop is no setting
+
+    def test_wb_settings_prints_the_wb_notes_drop_row_once_without_the_notes_the_driver_already_has_1751(self):
+        # #1751's second review (2026-12-04): a `<id>: Drop. <text>` line per wb note on every plain
+        # `wb settings`, up to 20 x 300 characters the driver's user-notes block already holds
+        for i in range(3):
+            cli.add_note(f"Reviews: keep them short, take {i}")
+        rows = [r for r in settings.studio_rows() if r["key"] in (settings.STUDIO_NOTES, settings.STUDIO_USER_DROP)]
+        lines = cli.settings_lines(rows)
+        self.assertIn(f"  {settings.STUDIO_USER_DROP}: Drop one of your standing notes (wb notes drop <id>).", lines)
+        self.assertTrue(any("standing notes: 3 (wb notes)" in ln for ln in lines))
+        self.assertFalse([ln for ln in lines if "Reviews: keep them short" in ln])
+
+    def test_every_studio_row_and_each_field_it_carries_is_named_in_the_chat_api_docs_1751(self):
+        # #1751's review (2026-12-04): `defaults`, `user_notes` and `studio.user-drop` were served but
+        # docs/chat-api.md, the page another client is handed, still listed the rows without them
+        self.studio.learn("The paint app's connection drops layers past 50: flatten first.")
+        cli.add_note("declined: the ArtCraft skills install, 12-02")
+        doc = (tw.ROOT / "docs" / "chat-api.md").read_text()
+        para = doc[doc.index("`GET /api/settings?group=studio`"):doc.index("Asking first's rows are in the full table")]
+        kinds = (tw.ROOT / "docs" / "chat-api.yaml").read_text()
+        kinds = " ".join(kinds[kinds.index("page, found, learned and choose are the Studio view's"):].split()[:160])
+        generic = {"key", "group", "label", "kind", "value", "text", "choices", "brief"}  # every row's: told once above
+        missing = []
+        for r in settings.studio_rows():
+            missing += [] if f"`{r['key']}`" in para else [r["key"]]
+            missing += [f"{r['key']}.{f}" for f in sorted(set(r) - generic) if not re.search(rf"`{re.escape(f)}\b", para)]
+            missing += [f"{r['key']}.{f} (yaml)" for f in sorted(set(r) - generic)
+                        if r["kind"] in ("found", "learned") and not re.search(rf"\b{re.escape(f)}\b", kinds)]
+        self.assertEqual(missing, [], "name these in docs/chat-api.md's GET /api/settings?group=studio (and chat-api.yaml's kind)")
+
+    def test_a_declined_offer_left_in_the_studios_notes_is_moved_to_wb_notes_when_studio_is_read_1751(self):
+        # #1751: declined offers in one store; creative.md once had the driver keep them in studio/notes.json
+        st = self.studio
+        tool, _ = st.learn("The paint app's connection drops layers past 50: flatten first.")
+        store.write_json(st.notes_path(), {"v": 1, "notes": [
+            {"id": "aaaaaa", "ts": 1.0, "text": "declined: the ArtCraft skills install, 12-02"}, tool,
+            {"id": "bbbbbb", "ts": 2.0, "text": "Declined: a PR to the paint app, 12-03"}]})
+        by = self.by()
+        self.assertEqual([n["id"] for n in by[settings.STUDIO_NOTES]["notes"]], [tool["id"]])
+        self.assertEqual([n["text"] for n in by[settings.STUDIO_NOTES]["user_notes"]],
+                         ["declined: the ArtCraft skills install, 12-02", "Declined: a PR to the paint app, 12-03"])
+        self.assertEqual([c["value"] for c in by[settings.STUDIO_DROP]["choices"]], [tool["id"]])
+
+    def test_what_the_driver_can_use_carries_each_kinds_default_engine_as_settings_gpu_row_has_it_1751(self):
+        # #1751: Studio marks the engine Settings › GPU has as the default, read-only, linking to that row
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"], [])          # no engine: nothing marked
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd}))
+        self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"], [])          # one alone is no choice: no row
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd, "default": "paint"}))
+        Path(os.environ["WB_AUDIO"]).write_text(json.dumps({"boom": {**cmd, "kind": "sfx"}, "bang": {**cmd, "kind": "sfx"},
+                                                             "tune": {**cmd, "kind": "music"}}))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": cmd, "still": cmd}))
+        got = self.by()[settings.STUDIO_FOUND]["defaults"]
+        self.assertEqual(got, [{"kind": "image", "label": "Image engine", "name": "paint", "key": "media-image"},
+                               {"kind": "sfx", "label": "Sound effects engine", "name": "boom", "key": "media-sfx"},
+                               {"kind": "video", "label": "Video engine", "name": "motion", "key": "media-video"}])
+        # each the value of the Settings row it links to
+        rows = {r["key"]: r for r in settings.rows(fresh=True)}
+        for d in got:
+            self.assertEqual(rows[d["key"]]["value"], d["name"])
+            self.assertEqual(rows[d["key"]]["group"], "gpu")
 
     def test_the_read_only_rows_and_a_page_value_of_any_other_shape_run_nothing(self):
         by = self.by()

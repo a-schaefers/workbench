@@ -212,6 +212,19 @@ PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "rule.settings", "receipt.b
                          "tour.welcome", "tour.terminal", "tour.chat", "tour.stats", "tour.studio", "tour.settings",
                          "tour.done")
 
+# What the page shows that the server says in the story's words: chat.driver_state's line, next and
+# grant, a notice's line (the service worker's title), Studio's opening line and footer (studio.py).
+# The page translates them as they come, by the catalog's templates (i18n.ts), so scripts/web.py's
+# `i18n strings` lists them beside PAGE's, each `$N` (a paid limit) as `{amount}`.
+SERVED: tuple[str, ...] = ("state.none", "state.idle", "state.working", "state.waiting", "state.off",
+                           "next.none", "next.idle", "next.working", "next.waiting", "next.off", "next.grant",
+                           "wait.permission", "wait.question", "wait.plan", "wait.elicitation", "wait.consent",
+                           "note.waiting", "studio.intro", "studio.precedence")
+
+# The drivers' fields that are words, not names: the page says them in its language (story.ts's
+# storyText, and a server sentence's captured part); `who`, `app` and the commands stay as they are
+PROSE: tuple[str, ...] = ("listen", "prompts", "orchestrator", "orchestrator_intro")
+
 # The doc blocks gen_story.py fills: {repo path: ((key, driver), ...)}, each one's text between
 # `<!-- story:KEY[:driver] -->` and `<!-- /story -->`.
 # The skill's blocks are Claude Code's text; on OpenCode skill.ts puts the host module's in their place.

@@ -627,6 +627,31 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/install:
+    get:
+      operationId: install
+      tags: [user]
+      x-user-only: true
+      summary: "A key for the installed app's start_url (wbi-), which opens a session of its own from a browser."
+      description: >-
+        The user's own token or the page's session only: an agent's or a delegate's (wbu-) token is
+        403 agent_forbidden. The key has no age limit and is ended only by a new user token; the
+        manifest's link names it (/manifest.webmanifest?k=), whose start_url is then /?install=<key>.
+      responses:
+        "200":
+          description: "{key}"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key]
+                properties:
+                  key:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/v1/tokens:
     post:
       operationId: tokens
@@ -845,7 +870,9 @@ paths:
       x-user-only: true
       summary: >-
         Answer one of the state's asks, an OpenCode permission ask or question form (2.6.3, #1708): the
-        first answer wins, the terminal's too; never always
+        first answer wins, the terminal's too; never always. A headless conversation's ask closed. A delegate's token answers as the user,
+        unanswered, or one past its closes, is 409 too_late (#1710)
+        recorded via its name (#1724)
       requestBody:
         required: true
         content:
@@ -893,6 +920,75 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+  /api/v1/a2a:
+    post:
+      operationId: a2a
+      tags: [agent, user]
+      summary: >-
+        A2A's JSON-RPC endpoint (#1724), a second door onto this API; its Agent Card is
+        GET /.well-known/agent-card.json, which needs no token (docs/chat-api.md, A2A)
+      description: >-
+        One JSON-RPC 2.0 request a call. A2A 1.0's SendMessage, SendStreamingMessage, GetTask,
+        CancelTask and SubscribeToTask answer in 1.0's shapes, 0.3's message/send, message/stream,
+        tasks/get, tasks/cancel and tasks/resubscribe in 0.3's. Each method is the route it maps to,
+        with that route's checks for the caller's token (SendMessage POST /send, GetTask GET /wait,
+        CancelTask POST /withdraw: never an agent token's). A task is one request; SendMessage
+        answers at once with it as it stands, and the streaming methods answer text/event-stream,
+        each event a JSON-RPC answer. JSON-RPC's errors come in a 200 (-32001 TaskNotFound, -32002
+        TaskNotCancelable, -32004 UnsupportedOperation, -32005 ContentTypeNotSupported, -32009
+        VersionNotSupported, -32602 a refusal of the route under it, with the API's status and code).
+      parameters:
+        - name: A2A-Version
+          in: header
+          required: false
+          description: 1.0 or 0.3; another is -32009, none goes by the method's name
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [jsonrpc, method]
+              properties:
+                jsonrpc:
+                  type: string
+                  enum: ["2.0"]
+                id:
+                  type: [string, integer, "null"]
+                method:
+                  type: string
+                params:
+                  type: object
+      responses:
+        "200":
+          description: a JSON-RPC answer (result or error), or for a streaming method its events
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jsonrpc]
+                properties:
+                  jsonrpc:
+                    type: string
+                  id:
+                    type: [string, integer, "null"]
+                  result:
+                    type: object
+                  error:
+                    type: object
+            text/event-stream:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "415":
+          $ref: "#/components/responses/JsonOnly"
   /api/v1/thread:
     post:
       operationId: thread
@@ -995,7 +1091,8 @@ paths:
         The user's click, never an agent's (403 agent_forbidden); a delegate's goes as the user's. Off
         until Settings' New chat is on (403 new_chat_off). repo must be one GET /api/thread/new lists
         (400 unknown_project); a driver that can't run here is 409 driver_unavailable. A cid sent before
-        answers with the conversation it opened, opening none.
+        with the same repo, driver and text answers with the conversation it opened, opening none; with
+        another repo, driver or text it is 409 cid_reused, opening none (an edited request takes a new cid).
       requestBody:
         required: true
         content:
@@ -1147,8 +1244,8 @@ components:
         The user's token (chat-token), or an agent's (`wb chat token add <name>`, `wba-…`), which
         works only from this machine and sees only its own conversation, and is 403 agent_forbidden
         on every route that answers for the user (a prompt, a form, a consent, a Settings change).
-        The web app's own page may send its session cookie (wb_session: HttpOnly, SameSite=Strict,
-        set on its first request with the user's token) with its proof (the X-WB-Session header that
+        The web app's own page sends its session cookie (wb_session_<id>: HttpOnly, SameSite=Strict,
+        set on its first request with the user's token, set again while in use) with its proof (the X-WB-Session header that
         answer said) in place of this header, never the cookie alone; a client never needs it.
   parameters:
     IdempotencyKey:
@@ -1296,7 +1393,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
@@ -1469,8 +1566,10 @@ components:
           description: >-
             page, found, learned and choose are the Studio view's (group studio): How you work (value the
             text, version, lines, max, ts, edited, and the view's intro, precedence, pointer and who; set with
-            {text, base} as one JSON string), found.json (found, age), the driver's notes (notes), How it will
-            choose (choose, ts, stale). asking is Asking first's card, in Settings (group asking, since the
+            {text, base} as one JSON string), found.json (found, age; defaults, each media kind's default
+            engine, #1751), the driver's notes (notes) and the user's standing notes (user_notes, wb notes,
+            which workbench-mode sessions read; each dropped by its id with the action studio.user-drop,
+            #1751), How it will choose (choose, ts, stale). asking is Asking first's card, in Settings (group asking, since the
             owner-approved Studio vs Settings review, 2026-12-04): level, custom, drops, levels, topics,
             unknown, version, who, mirror (a topic's row drawn as its control) and under (rows drawn under a
             topic); a topic's line set with {topic, mode, base} as one JSON string, #1720; custom, #1747
@@ -1595,6 +1694,11 @@ components:
           type: string
           enum: [opencode-dark, claude-light, claude-dark]
           description: the web app's theme for every device (Settings' Theme row, wb chat theme); opencode-dark by default
+        lang:
+          type: string
+          description: >-
+            the web app's language for every device (Settings' Language row, wb chat lang): a language code
+            with a catalog; absent at auto, the default (each browser's own when a catalog exists for it, else English)
         expire:
           type: number
           description: seconds a message waits before it is never passed on (21600)
@@ -1614,7 +1718,7 @@ components:
             OpenCode's prompts and Claude Code's permission prompts the web may answer (2.6.3, #1708,
             #1712), only while Settings' Web app row has it on: {id, ask, tool, text, questions?, thread?,
             driver? (claude: a Claude Code permission's), title, where, state, answer?, how?, reply?, ts};
-            never in an agent's or a delegate's state
+            a delegate's state has them (#1724), never an agent's
           items:
             type: object
             additionalProperties: true

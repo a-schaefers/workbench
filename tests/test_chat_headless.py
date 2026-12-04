@@ -1233,6 +1233,7 @@ class OpenCodeService(FakeDrivers):
 
     def test_an_ask_reads_waiting_and_an_aborted_turn_reads_interrupted(self):
         tok = chat.agent_add("hermes", dispatch="opencode")
+        chat.set_answers(True)  # an ask under rules that ask waits (with answers off wb refuses it at once: #1710)
         os.environ.update(FAKE_SERVICE_OUTCOME="ask", FAKE_SERVICE_TURN="8")
         tid, _ = self.opened(tok)
         deadline, state = time.time() + 20, ""

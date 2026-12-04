@@ -28,7 +28,7 @@
   border-radius: 50%; background: var(--bg); color: var(--dim); font: 600 13px/1 var(--sans); cursor: pointer; }
 .view-in .cn-q[aria-expanded="true"] { border-color: var(--accent); color: var(--fg); }
 .view-in .cn-q:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
-.view-in .cn-pop { margin: 0 2px 8px; padding: 8px 12px; max-width: 46em; border-left: 3px solid var(--accent); border-radius: 4px 12px 12px 4px;
+.view-in .cn-pop { margin: 0 2px 8px; padding: 8px 12px; max-width: 46em; border-inline-start: 3px solid var(--accent); border-radius: 12px; border-start-start-radius: 4px; border-end-start-radius: 4px;
   background: var(--panel); font-size: 14px; line-height: 1.45; }
 
 /* the live check */
@@ -66,12 +66,12 @@
 .cn-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
 .cn-scroll:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
 .cn-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.cn-table th, .cn-table td { padding: 6px 8px; text-align: left; vertical-align: top; border-top: 1px solid var(--line); }
+.cn-table th, .cn-table td { padding: 6px 8px; text-align: start; vertical-align: top; border-top: 1px solid var(--line); }
 .cn-table thead th { border-top: 0; color: var(--dim); font-weight: 600; white-space: nowrap; }
 .cn-table td:first-child { white-space: nowrap; }
 .cn-yes { color: var(--ok-text); }
 .cn-no { color: var(--dim); }
-.cn-tools { margin: 0; padding-left: 18px; font-size: 14px; line-height: 1.45; }
+.cn-tools { margin: 0; padding-inline-start: 18px; font-size: 14px; line-height: 1.45; }
 .cn-tools li + li { margin-top: 4px; }
 .cn-tier { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim);
   font: 600 12px/1.6 var(--sans); white-space: nowrap; }
@@ -97,5 +97,5 @@
 .cn-tok-row { padding: 8px 0; border-top: 1px solid var(--line); }
 .cn-tok-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .cn-tok-top b { overflow-wrap: anywhere; }
-.view-in .cn-revoke { margin-left: auto; min-width: 88px; }
+.view-in .cn-revoke { margin-inline-start: auto; min-width: 88px; }
 .view-in .cn-meta, .view-in .cn-last { margin-top: 2px; }

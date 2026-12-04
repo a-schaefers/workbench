@@ -87,7 +87,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
 - `privacy.py`: an API task's standing copy that holds a credential (`copy_holds_credential`, `standing_refusal`),
   `local_only`, OpenRouter's routing, `holds_credential` (which token files an API lane hides) (ARCHITECTURE.md, *Privacy for API roles*).
 - `results.py`: results.jsonl rows (`kind`, `role`, `provider`; an API task's money, `api_usage`); read them through `store.results()`, which leaves out trials.
-- `router.py`: the model per size, slices, budgets. `tuning.py`: learned knobs (a new one goes in
+- `router.py`: the model per size, slices, budgets. `roster.py`: roles grown with use (#1733). `tuning.py`: learned knobs (a new one goes in
   `KNOBS`, read with `tuning.value`). `models.py`: discovery (`discover`, GPU only; API models from
   OpenCode's catalog, `hosted`, `lookup`, `note_api`, `catalog_doc`), residency, `GpuLease`, and
   `lease_for`: an API task's `NoLease` (provider slots, never the GPU). `routes.py`: the
@@ -111,7 +111,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `verify.py`, `optimize.py`, `top.py` (API tasks under RUNNING, never in rack or queue), `images.py`, `audio.py`, `videos.py` (`media.py`, what
   those share): their `wb` commands. `progress.py`, `stats.py`, `lessons.py`: progress checks, the web
   app's Stats, lessons.jsonl. `transcript.py`: `wb watch`, and the runner's session `export`. `completion.py`: `wb completion`, `wb man`, `wb complete` (bin/wb's fast path), from the parser. `watch.py`:
-  inotify and pidfd waits. `chat.py` + `chat_static/` (its scripts built from `src/*.ts` by `scripts/web.py`), `webpush.py`: the web chat (`headless.py`: its headless threads, #1710); `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
+  inotify and pidfd waits. `chat.py` + `chat_static/` (its scripts built from `src/*.ts` by `scripts/web.py`), `webpush.py`: the web chat (`headless.py`: its headless threads, #1710; `permit.py`, their asks); `story.py`, every sentence it and the docs tell of the driver (`scripts/gen_story.py` copies them, #1355); `settings.py`,
   its admin rows and their wb calls (*The admin table (settings.py)*). `try/`:
   `wb try`'s sample. `schedule.py`: `wb schedule` (a backlog on a timer, its driver headless: `claude -p` or `opencode run`; or a flow's run).
   `studio.py`: `wb studio`, what the driver can use for media (found.json, found in its shell only), How you work, the

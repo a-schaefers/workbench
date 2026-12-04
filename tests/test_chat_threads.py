@@ -112,6 +112,18 @@ class Threads(Base):
         self.assertEqual(self.claude("s3", pid=later, events=ev), ("claude:s1", "alias"))
         self.assertEqual({t["thread"]: t["pid"] for t in chat.threads()}, {"claude:s1": later, "claude:s2": first})
 
+    def test_two_headless_claude_conversations_both_take_a_message_as_neither_has_a_terminal(self):
+        # #1794 (2026-12-04): one Claude Code process runs one conversation, so of two threads that
+        # name one process only the newest is live; a headless one names none (no pid), so every
+        # headless one shared the key (None, None) and a second New chat greyed out the first
+        for n in ("h1", "h2"):
+            chat._thread_row("open", f"claude:{n}", {"driver": "claude", "session": n, "machine": store.machine(),
+                                                      "cwd": self.tmp.name, "headless": True, "by": "user", "dispatch": "user"})
+        self.assertEqual([(t["thread"], t["live"]) for t in chat.threads()], [("claude:h1", True), ("claude:h2", True)])
+        ev = self.proc()
+        self.claude("s1", events=ev)                                           # a terminal's, beside them: live too
+        self.assertEqual([t["thread"] for t in chat.live_threads()], ["claude:h1", "claude:h2", "claude:s1"])
+
     def test_an_attach_keeps_none_of_the_last_processs_own_fields(self):
         earlier = subprocess.Popen(["true"])
         earlier.wait()

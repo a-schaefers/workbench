@@ -83,10 +83,17 @@ def record(task: store.Task, outcome: str, last_step: dict | None = None, **extr
     spec, st = task.spec, task.status
     if spec.get("bench"):  # a replay: its row is bench/runs.jsonl's
         return {}
-    # a generator role's task (#1652, 2026-11-28): an engine's files, no model's work, so no row
-    # for the router, the slices, tuning or the skill records to learn from
+    # a generator role's task (#1652, 2026-11-28): an engine's files, no model's work, so nothing
+    # for the router, the slices, tuning or the skill records to learn from. Its row (#1733) is the
+    # role's record alone: a take kept (accepted, --pick) or none (discarded) per engine, which
+    # store.results leaves out unless asked (generators=True: roster.learn)
     if spec.get("via") == "generator":
-        return {}
+        row = {"ts": store.now(), "task": task.name, "outcome": outcome, "role": spec.get("role"),
+               "model": spec.get("generator"), "generator": True, "n": spec.get("n"), "ran": True,
+               **({"trial": True} if spec.get("trial") else {}),
+               **{k: v for k, v in extra.items() if k in ("commit", "merged", "reason")}}
+        store.append_jsonl(store.home() / "results.jsonl", row)
+        return row
     earlier = st.get("step_sizes") or []
     reviews = sum(s.get("reviews") or 0 for s in earlier) + st.get("reviews", 0)  # every step's
     steps = earlier + ([last_step] if last_step else [])

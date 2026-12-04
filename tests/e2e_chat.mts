@@ -36,6 +36,14 @@ const env = { ...process.env, WB_HOME: join(home, 'state'), WB_CHAT_TOKEN: join(
   // user's unloaded for it (WB_FAKE_MODELS: free_gpu does nothing; no config of theirs read)
   WB_GPU_DIR: join(home, 'state'), WB_FAKE_MODELS: '1',
   WB_MODELS: join(home, 'wb-models.json'), WB_STUDIO: join(home, 'studio') }  // not the user's
+// Two catalogs of the user's own beside chat.json (chat.i18n_dirs; docs/translations.md), a few
+// strings each, written only for the one check that serves them (finish()'s): none ships, so every
+// other check sees the page as it ships, in English with no Language row
+const I18N_DE = { 'Send': 'Senden', 'Settings': 'Einstellungen', 'Message {who}': 'Nachricht an {who}',
+  'History': 'Verlauf',
+  'Language': 'Sprache', 'Web app': 'Web-App', 'Something new in the chat.': 'Etwas Neues im Chat.' }
+const I18N_AR = { 'Send': 'إرسال', 'Settings': 'الإعدادات', 'Message {who}': 'رسالة إلى {who}',
+  'History': 'السجل', 'Language': 'اللغة', 'Web app': 'تطبيق الويب' }
 // a system Chromium when there is one (CHROMIUM names another), else Playwright's own
 const CHROMIUM = process.env.CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : '')
 const PORT = Number(process.env.WB_E2E_PORT || 13371)
@@ -143,6 +151,42 @@ async function run(engine: string, device?: string) {
     // #1339: no driver known yet, so the box and the story name both, never "your driver"
     await until(async () => (await page.getAttribute('#input', 'placeholder')) === 'Message Claude or OpenCode'
       && (await page.textContent('#intro p')).includes('Message Claude or OpenCode from anywhere'))
+  })
+  // #1707: the link's token only until its first answer, then the session's cookie and its proof
+  const stored = (p: any) => p.evaluate(() => Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)])))
+  await check('keeps the session\'s proof, never the token, and a reload goes on without the link (#1707)', async () => {
+    await until(async () => ((await stored(page))['wb-chat-proof'] || '').length > 20)
+    const kept = await stored(page)
+    if ('wb-chat-token' in kept || Object.values(kept).some(v => String(v).includes(token))) throw new Error('the token is stored: ' + Object.keys(kept))
+    const sent: Record<string, string>[] = []
+    const seen = (r: any) => { if (r.url().includes('/api/')) sent.push(r.headers()) }
+    page.on('request', seen)
+    try {
+      await page.reload()
+      await until(async () => (await page.textContent('#presence-text')).includes('no session listening'))
+      await until(() => sent.length >= 2)
+    } finally { page.off('request', seen) }
+    const proof = JSON.parse(kept['wb-chat-proof']!)
+    if (sent.some(h => h['authorization'] || h['x-wb-session'] !== proof)) throw new Error('sent: ' + JSON.stringify(sent.map(h => Object.keys(h))))
+  })
+  await check('an older page\'s stored token is taken to a session once and dropped; a session ended asks for the link again, saying so (#1707)', async () => {
+    const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+    await c.addInitScript((t: string) => { try { if (!sessionStorage.getItem('e2e-once')) { localStorage.setItem('wb-chat-token', JSON.stringify(t)); sessionStorage.setItem('e2e-once', '1') } } catch {} }, token)
+    const p = await c.newPage()
+    try {
+      await p.goto(base)
+      await until(async () => { const k = await stored(p); return !('wb-chat-token' in k) && (k['wb-chat-proof'] || '').length > 20 })
+      await until(async () => (await p.textContent('#presence-text')).includes('no session listening'))
+      await c.clearCookies()                                   // the cookie gone, as a new key on the computer ends it
+      await p.reload()
+      await until(() => p.evaluate(() => !!document.querySelector('.keyless')))
+      const said = await p.textContent('.keyless p')
+      if (!said.includes("This page's session ended") || !said.includes('wb chat url')) throw new Error(said)
+      await p.fill('.keyless input', base + '#token=' + token)  // the link again: a new session
+      await p.locator('.keyless input').blur()
+      await until(async () => (await p.textContent('#presence-text')).includes('no session listening'))
+      if ('wb-chat-token' in await stored(p)) throw new Error('the pasted token was stored')
+    } finally { await c.close() }
   })
   await check('shows a listening session at once', async () => {
     listen(false)
@@ -322,19 +366,106 @@ async function run(engine: string, device?: string) {
     const texts = await page.locator('.row .bubble').allTextContents()
     if (new Set(texts).size !== texts.length) throw new Error('duplicates: ' + texts.join(' | '))
   })
-  await check('the app installs only over https: no manifest over localhost, a keyed one over https', async () => {
+  await check('the app installs only over https: no manifest over localhost, a keyed one over https, from a later visit too (#1707)', async () => {
     // a localhost install beside the tailnet's left two apps of one name (2026-11-18)
     if (await page.locator('link[rel=manifest]').count()) throw new Error('a manifest over http://localhost')
-    const sec = await browser.newContext(ctxFor(device))
-    await sec.route('https://chat.test/**', async (r: any) => {  // an https origin, served by the real server
-      const url = r.request().url().replace('https://chat.test/', base)
-      if (url.includes('/api/')) return r.abort()
-      await r.fulfill({ response: await r.fetch({ url }) })
-    })
-    const p = await sec.newPage()
+    // an https origin, served by the real server; each context's own cookie jar kept here, as an
+    // iPhone app's cookies are its own, not Safari's (the user, 2026-11-18: no key to paste in the app)
+    const https = async () => {
+      const c: any = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+      let jar = ''
+      // the app's cookie gone, as 400 days unused end it: route.fetch sends the context's own too
+      c.endSession = async () => { jar = ''; await c.clearCookies() }
+      c.inSession = () => !!jar
+      await c.route('https://chat.test/**', async (r: any) => {
+        const url = r.request().url().replace('https://chat.test/', base)
+        const headers = { ...r.request().headers(), 'sec-fetch-site': 'same-origin' }
+        delete headers.cookie
+        if (jar && url.includes('/api/')) headers.cookie = jar
+        // the stream never ends, so route.fetch times out on it (30 s): a check that runs longer
+        // threw it unhandled and ended the run; it is dropped, and the page dials again
+        try {
+          const a = await r.fetch({ url, headers })
+          const set = a.headers()['set-cookie']
+          if (set) jar = set.split(';')[0]
+          await r.fulfill({ response: a })
+        } catch { await r.abort().catch(() => {}) }
+      })
+      return c
+    }
+    const installKey = async (p: any) => {
+      let href = ''
+      await until(async () => /\?k=wbi-/.test(href = (await p.getAttribute('link[rel=manifest]', 'href')) || ''))
+      if (href.includes(token)) throw new Error('the token in the manifest link: ' + href)
+      const m = await p.evaluate(async (h: string) => (await fetch(h)).json(), href)
+      if (m.start_url !== '/?install=' + decodeURIComponent(href.split('?k=')[1])) throw new Error('start_url ' + m.start_url)
+      return m.start_url as string
+    }
+    const safari = await https()
+    const p = await safari.newPage()
     await p.goto('https://chat.test/#token=' + token)
-    await until(async () => ((await p.getAttribute('link[rel=manifest]', 'href')) || '').endsWith('?k=' + token))
-    await sec.unrouteAll({ behavior: 'ignoreErrors' }); await sec.close()
+    await installKey(p)
+    // #1707's review (2026-12-04): the next day's visit is keyed by its session alone (the token
+    // dropped after the first answer), and its install was keyless, asking for the link in the app
+    await p.goto('https://chat.test/')
+    const start = await installKey(p)
+    if (await p.locator('.keyless').count()) throw new Error('the later visit asked for the key')
+    // the installed app: storage and cookies of its own, opened at its start_url, keyed
+    const home = await https()
+    const app = await home.newPage()
+    await app.goto('https://chat.test' + start)
+    await until(async () => (await app.locator('#presence-text').textContent() || '').includes('listening'), 40000)
+    if (await app.locator('.keyless').count()) throw new Error('the installed app asked for the key')
+    if (app.url().includes('install=')) throw new Error('the key left in the address bar: ' + app.url())
+    // #1707's second review (2026-12-04): its session ended (a holiday away), the app's next
+    // launch sent its stale proof alone and asked for the link inside the app; its start_url's
+    // install key opens a new session
+    await home.endSession()
+    await app.goto('https://chat.test' + start)
+    await until(() => home.inSession() || app.locator('.keyless').count(), 40000)  // a new session, or the link asked for
+    if (!home.inSession() || await app.locator('.keyless').count()) throw new Error('the installed app asked for the key once its session ended')
+    for (const c of [safari, home]) { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
+  })
+  await check('over plain http to a proxy name, the page gets its session from a GET, so a reload before any POST stays keyed (#1707)', async () => {
+    // #1707's second review (2026-12-04): a browser sends no Sec-Fetch-Site to an http origin
+    // that isn't localhost, and no Origin on a same-origin GET, so only a POST set the session;
+    // a tab opened onto Settings, or in the background, never sent one, and a reload asked for
+    // the link. POSTs are refused here, as that tab never sent one; and a reload before any
+    // answer at all (the computer away) keeps the token, in that tab's sessionStorage only. The
+    // stream never ends, which route.fetch can't pass on: refused here, the page's /api/state keys it
+    const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+    let jar = '', navs = 0, states: number[] = []
+    await c.route('http://box.test/**', async (r: any) => {
+      const url = r.request().url()
+      if (r.request().isNavigationRequest()) navs++
+      const away = navs < 2  // the first load's: none answered; the reload's on
+      if (r.request().method() !== 'GET' || url.includes('/api/stream') || away && url.includes('/api/')) return r.abort().catch(() => {})
+      const headers = { ...r.request().headers() }
+      for (const h of ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'origin', 'cookie']) delete headers[h]
+      if (jar) headers.cookie = jar
+      try {
+        const a = await r.fetch({ url: url.replace('http://box.test/', base), headers })
+        const set = a.headers()['set-cookie']
+        if (set) jar = set.split(';')[0]
+        if (url.includes('/api/state')) states.push(a.status())
+        await r.fulfill({ response: a })
+      } catch { await r.abort().catch(() => {}) }
+    })
+    try {
+      const p = await c.newPage()
+      await p.goto('http://box.test/#token=' + token)
+      await p.waitForTimeout(1000)
+      if (Object.values(await stored(p)).some(v => String(v).includes(token))) throw new Error('the token in localStorage')
+      await p.reload()
+      await until(async () => ((await stored(p))['wb-chat-proof'] || '').length > 20, 40000)
+      if (await p.evaluate(() => sessionStorage.getItem('wb-chat-held'))) throw new Error('the token held past its answer')
+      if (!jar) throw new Error('no session cookie from a GET')
+      await p.goto('http://box.test/#settings')
+      states = []
+      await p.reload()
+      await until(() => states.includes(200), 40000)                 // keyed by its session alone
+      if (states.includes(401) || await p.locator('.keyless').count()) throw new Error('the reload asked for the key: ' + states)
+    } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
   })
   // Playwright's WebKit doesn't route a page's requests once a service worker is registered
   if (engine === 'chromium') await check('a reload whose state is slow to come shows the last thread, connecting', async () => {
@@ -615,6 +746,9 @@ async function run(engine: string, device?: string) {
     await goTo('settings')
     await until(() => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())))
     await until(() => page.evaluate(async () => (await (await caches.open('wb-chat')).match('/key')) !== undefined))
+    // the session's proof, never the token (#1707): the worker's fetch sends it beside the cookie
+    const key = await page.evaluate(async () => [await (await (await caches.open('wb-chat')).match('/key'))!.text(), JSON.parse(localStorage.getItem('wb-chat-proof') || '""')])
+    if (key[0] !== key[1] || key[0].includes(token)) throw new Error('the worker\'s key: not the proof')
     if (!(await page.textContent('#app')).includes('installs from the https address')) throw new Error('install offered over http')
     // its command as code, never its backticks as text (#1323), on the port this chat runs on: this
     // test's 13371, where the card said the default port whatever the port (#1562)
@@ -2001,10 +2135,282 @@ async function run(engine: string, device?: string) {
     wb('chat', 'reply', '--text', 'Addressed done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Addressed done.')
   })
+  await check("a file picked in one conversation's tab stays that conversation's: another tab's Send never takes it (#1793)", async () => {
+    // #1793 (2026-12-04): every tab shared one list of the draft's files, synced on each change, so
+    // Beta's tab sent the file just picked in Alpha's, and Alpha's draft lost it
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const beta = await ctx.newPage()
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await beta.goto(base + '#t/claude:e2e-beta')
+      for (const p of [page, beta]) await until(async () => (await p.locator('#th-list .th').count()) === 3 && await p.locator('#composer').isVisible())
+      await beta.fill('#input', 'status, Beta?')
+      await page.setInputFiles('#pick', { name: 'alpha-only.txt', mimeType: 'text/plain', buffer: Buffer.from('alpha') })
+      await until(async () => (await page.locator('#tray .att').count()) === 1)
+      await sleep(300)  // one list's storage event would have reached Beta's tab by now
+      if (await beta.locator('#tray .att').count()) throw new Error("Alpha's file in Beta's tray")
+      await beta.click('#send')
+      await until(() => mine('status, Beta?')?.thread === 'claude:e2e-beta')
+      if (mine('status, Beta?')!.files) throw new Error('Beta sent ' + JSON.stringify(mine('status, Beta?')!.files))
+      if ((await page.locator('#tray .att').count()) !== 1) throw new Error("Alpha's draft lost its file")
+      // Alpha's own Send takes it, to Alpha
+      await page.fill('#input', 'for Alpha')
+      await page.click('#send')
+      await until(() => mine('for Alpha')?.files?.[0]?.name === 'alpha-only.txt' && mine('for Alpha')!.thread === 'claude:e2e-alpha')
+        .catch(() => { throw new Error(JSON.stringify(mine('for Alpha'))) })
+    } finally {
+      await beta.close()
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Trays done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Trays done.')
+  })
+  await check("a tab leaving a conversation another tab shows takes along only the files it picked itself (#1793)", async () => {
+    // the review of #1793 (2026-12-04): two tabs on Alpha share its list; the one that hadn't picked
+    // the file moved to Beta, took the whole list along, emptied Alpha's tray and sent the file
+    // with Beta's message
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const two = await ctx.newPage()
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await two.goto(base + '#t/claude:e2e-alpha')
+      for (const p of [page, two]) await until(async () => (await p.locator('#th-list .th').count()) === 3 && await p.locator('#composer').isVisible())
+      await page.setInputFiles('#pick', { name: 'alpha-shared.txt', mimeType: 'text/plain', buffer: Buffer.from('alpha') })
+      await until(async () => (await two.locator('#tray .att').count()) === 1)  // Alpha's one list, in both of its tabs
+      await two.click('#th-list .th[data-thread="claude:e2e-beta"]')
+      await until(async () => (await two.evaluate(() => location.hash)) === '#t/claude:e2e-beta')
+      if (await two.locator('#tray .att').count()) throw new Error("the file the other tab picked came along to Beta")
+      await sleep(300)  // the old list's removal would have reached Alpha's tab by now
+      if ((await page.locator('#tray .att').count()) !== 1) throw new Error("Alpha's tray lost its file")
+      await two.fill('#input', 'Beta, from the second tab')
+      await two.click('#send')
+      await until(() => mine('Beta, from the second tab')?.thread === 'claude:e2e-beta')
+      if (mine('Beta, from the second tab')!.files) throw new Error('Beta sent ' + JSON.stringify(mine('Beta, from the second tab')!.files))
+      // the tab that picked it takes it along, as its box keeps its words
+      await page.click('#th-list .th[data-thread="claude:e2e-beta"]')
+      await until(async () => (await page.evaluate(() => location.hash)) === '#t/claude:e2e-beta' && (await page.locator('#tray .att').count()) === 1)
+      await page.fill('#input', 'Beta, with the picked file')
+      await page.click('#send')
+      await until(() => mine('Beta, with the picked file')?.files?.[0]?.name === 'alpha-shared.txt' && mine('Beta, with the picked file')!.thread === 'claude:e2e-beta')
+        .catch(() => { throw new Error(JSON.stringify(mine('Beta, with the picked file'))) })
+    } finally {
+      await two.close()
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Shared trays done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Shared trays done.')
+  })
+  await check("a message sent before the conversations load goes to the one the address names, and from All waits for the list, then asks which (#1795)", async () => {
+    // #1795 (2026-12-04): on a slow reload of Alpha's link, Send went before the list came, with no
+    // conversation, for whichever session listens (another project's too). The server's state is
+    // held back 1.5 s here by this tab's own fetch (e2e-hold), so each send below goes before it
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const early = (text: string) => page.evaluate((t: string) => {  // typed and sent at once, before the list
+      if (document.getElementById('threads')?.offsetParent) return 'the list came first'
+      const i = document.getElementById('input') as HTMLTextAreaElement
+      i.value = t; i.dispatchEvent(new Event('input'))
+      ;(document.getElementById('send') as HTMLButtonElement).click()
+      return ''
+    }, text)
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await until(async () => (await page.locator('#th-list .th').count()) === 3)
+      await page.evaluate(() => sessionStorage.setItem('e2e-hold', '1'))
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      const said = await early('early, for Alpha')
+      if (said) throw new Error(said)
+      await until(() => mine('early, for Alpha')).catch(() => { throw new Error('never sent') })
+      if (mine('early, for Alpha')!.thread !== 'claude:e2e-alpha') throw new Error(JSON.stringify(mine('early, for Alpha')))
+      // from All: held in the outbox until the list comes, then "To which conversation?"
+      await page.evaluate(() => { history.replaceState(null, '', '#chat') })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      const fromAll = await early('early, from All')
+      if (fromAll) throw new Error(fromAll)
+      await until(async () => await page.locator('#th-pick').isVisible())
+      if (mine('early, from All')) throw new Error('sent before a conversation was chosen: ' + JSON.stringify(mine('early, from All')))
+      await page.click('#th-pick button[data-thread="claude:e2e-beta"]')
+      await until(() => mine('early, from All')?.thread === 'claude:e2e-beta')
+    } finally {
+      await page.evaluate(() => sessionStorage.removeItem('e2e-hold'))
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Early sends done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Early sends done.')
+  })
+  await check("a message held from All in a slow tab is addressed there, never by another tab's open conversation (#1795)", async () => {
+    // the review of #1795 (2026-12-04): every tab sends every tab's outbox, and a tab showing Beta's
+    // conversation addressed a message held in a reloading tab on All by its own view: words typed
+    // in All went to Beta's project unasked. The second tab's state is held back 1.5 s by its fetch
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const slow = await ctx.newPage()
+    await slow.addInitScript(() => {
+      const real = window.fetch
+      window.fetch = (u, o) => /\/api\/(state|stream)$/.test(String(u)) ? new Promise(r => setTimeout(r, 1500)).then(() => real(u, o)) : real(u, o)
+    })
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-beta' })
+      await until(async () => (await page.locator('#th-list .th').count()) === 3 && await page.locator('#composer').isVisible())
+      await slow.goto(base + '#chat', { waitUntil: 'domcontentloaded' })
+      const said = await slow.evaluate((t: string) => {  // typed and sent at once, before the list
+        if (document.getElementById('threads')?.offsetParent) return 'the list came first'
+        const i = document.getElementById('input') as HTMLTextAreaElement
+        i.value = t; i.dispatchEvent(new Event('input'))
+        ;(document.getElementById('send') as HTMLButtonElement).click()
+        return ''
+      }, 'deploy alpha')
+      if (said) throw new Error(said)
+      await until(async () => await slow.locator('#th-pick').isVisible())
+      if (mine('deploy alpha')) throw new Error('sent before a conversation was chosen: ' + JSON.stringify(mine('deploy alpha')))
+      if (await page.locator('#th-pick').isVisible()) throw new Error("the picker opened in the tab it wasn't typed in")
+      await slow.click('#th-pick button[data-thread="claude:e2e-alpha"]')
+      await until(() => mine('deploy alpha')?.thread === 'claude:e2e-alpha')
+        .catch(() => { throw new Error(JSON.stringify(mine('deploy alpha'))) })
+    } finally {
+      await slow.close()
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Held sends done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Held sends done.')
+  })
+  await check("a file picked in a conversation's view reaches All's tray once that view goes, after a reload and from a tab since closed (#1793)", async () => {
+    // the second review of #1793 (2026-12-04): a tab moving to another view took along only the
+    // files it remembered picking, a memory a reload empties and another tab never had. Beta's
+    // terminal exited, the list went, the tab on Alpha's view moved to All with an empty tray, and
+    // the files sat under Alpha's key with no view to read them: Alpha's message went without them
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const two = await ctx.newPage()
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await two.goto(base + '#t/claude:e2e-alpha')
+      for (const p of [page, two]) await until(async () => (await p.locator('#th-list .th').count()) === 3 && await p.locator('#composer').isVisible())
+      await page.setInputFiles('#pick', { name: 'report-reloaded.txt', mimeType: 'text/plain', buffer: Buffer.from('reloaded') })
+      await until(async () => (await two.locator('#tray .att').count()) === 1)  // synced before the second tab adds its own
+      await two.setInputFiles('#pick', { name: 'report-closed.txt', mimeType: 'text/plain', buffer: Buffer.from('closed') })
+      await until(async () => (await two.locator('#tray .att.done').count()) === 2)  // Alpha's one list, both uploaded
+      await two.close()
+      await page.reload()  // this tab forgets what it picked
+      await until(async () => (await page.locator('#tray .att').count()) === 2)
+      for (const p of procs.splice(2)) p.kill()  // Beta's terminal exits: Alpha alone takes a message, and the list goes
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await until(async () => (await page.evaluate(() => location.hash)) === '#chat' && (await page.locator('#tray .att').count()) === 2)
+        .catch(async () => { throw new Error(`tray: ${await page.locator('#tray .att').count()}, ${await page.evaluate(() => location.hash)}`) })
+      await page.fill('#input', 'the reports, to the one left')
+      await page.click('#send')
+      await until(() => mine('the reports, to the one left')?.files?.length === 2)
+        .catch(() => { throw new Error(JSON.stringify(mine('the reports, to the one left'))) })
+      if (mine('the reports, to the one left')!.thread) throw new Error('addressed with one conversation left: ' + mine('the reports, to the one left')!.thread)
+    } finally {
+      if (!two.isClosed()) await two.close()
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Rehomed trays done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Rehomed trays done.')
+  })
+  await check("a message sent before the list loads, from the view of a conversation that can't take one, goes where the box would send it once the list came (#1795)", async () => {
+    // the review of #1795 (2026-12-04): before the server's first state the address's conversation
+    // was the destination unseen, so an old link or a push's #t/ to a conversation whose terminal
+    // had exited stored the message addressed to it, which the server takes and no host delivers.
+    // Held for that state now: with one conversation left, to its listener; with two, the picker
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const early = (text: string) => page.evaluate((t: string) => {  // typed and sent at once, before the list
+      if (document.getElementById('threads')?.offsetParent) return 'the list came first'
+      const i = document.getElementById('input') as HTMLTextAreaElement
+      i.value = t; i.dispatchEvent(new Event('input'))
+      ;(document.getElementById('send') as HTMLButtonElement).click()
+      return ''
+    }, text)
+    const oldLink = async () => {  // Alpha's link, opened on a slow load
+      await page.evaluate(() => { sessionStorage.setItem('e2e-hold', '1'); history.replaceState(null, '', '#t/claude:e2e-alpha') })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+    }
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      wb('chat', 'reply', '--text', 'Alpha asks.', '--thread', 'claude:e2e-alpha')  // listed while its rows are
+      for (const p of procs.splice(0, 2)) p.kill()  // Alpha's terminal exited: Beta alone takes a message
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await until(async () => !(await page.locator('body.threaded').count()))
+      await oldLink()
+      const said = await early('old link, to whoever listens')
+      if (said) throw new Error(said)
+      await until(() => mine('old link, to whoever listens')).catch(() => { throw new Error('never sent') })
+      if (mine('old link, to whoever listens')!.thread) throw new Error('addressed to ' + mine('old link, to whoever listens')!.thread)
+      // two that can take one, Alpha listed but not one of them: the picker, nothing sent till chosen
+      open('e2e-gamma', 'Gamma work')
+      await page.evaluate(() => { sessionStorage.removeItem('e2e-hold'); location.hash = 'chat' })
+      await until(async () => (await page.locator('#th-list .th').count()) === 4)
+      await oldLink()
+      const two = await early('old link, which one?')
+      if (two) throw new Error(two)
+      await until(async () => await page.locator('#th-pick').isVisible())
+      if (mine('old link, which one?')) throw new Error('sent before a conversation was chosen: ' + JSON.stringify(mine('old link, which one?')))
+      if (await page.locator('#th-pick button[data-thread="claude:e2e-alpha"]').count()) throw new Error('Alpha offered')
+      await page.click('#th-pick button[data-thread="claude:e2e-gamma"]')
+      await until(() => mine('old link, which one?')?.thread === 'claude:e2e-gamma')
+    } finally {
+      await page.evaluate(() => sessionStorage.removeItem('e2e-hold'))
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Stale links done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Stale links done.')
+  })
   await check('New chat, turned on in Settings: a project Workbench knows and a driver, Start, and the headless conversation opens with its first reply (#1713)', async () => {
     // the server again with a fake `claude` first on its PATH (it prints claude -p's JSON result),
     // so a headless turn never runs a real one; the project, a task's of the last 30 days
     const repo = join(home, 'newchat-repo'), t = join(home, 'state/tasks/nc-task'), bin = join(home, 'nc-bin')
+    const repo2 = join(home, 'newchat-two'), t2 = join(home, 'state/tasks/nc-two')
     const threadsFile = join(home, 'state/chat/threads.jsonl')
     mkdirSync(join(repo, '.git'), { recursive: true }); mkdirSync(t, { recursive: true }); mkdirSync(bin, { recursive: true })
     writeFileSync(join(t, 'task.json'), JSON.stringify({ name: 'nc-task', repo, created_at: Date.now() / 1000 }))
@@ -2038,9 +2444,69 @@ async function run(engine: string, device?: string) {
       const id = decodeURIComponent((await page.evaluate(() => location.hash)).slice(3))
       await until(async () => /headless · \$0\.02/.test(await page.textContent(`#th-list .th[data-thread="${id}"] .th-sub`)))
         .catch(async () => { throw new Error(await page.textContent(`#th-list .th[data-thread="${id}"] .th-sub`)) })
+      // #1796 (2026-12-04): a start the server took, its answer lost, then another project and
+      // other words: a new request, its own conversation and words, named where it really opened
+      // (the first one's id again reopened the first conversation, said "Started in" the other)
+      mkdirSync(join(repo2, '.git'), { recursive: true }); mkdirSync(t2, { recursive: true })
+      writeFileSync(join(t2, 'task.json'), JSON.stringify({ name: 'nc-two', repo: repo2, created_at: Date.now() / 1000 }))
+      writeFileSync(join(t2, 'status.json'), JSON.stringify({ phase: 'accepted', updated_at: Date.now() / 1000 }))
+      let posts = 0
+      await page.route('**/api/thread/new', async (route: any) => {
+        if (route.request().method() !== 'POST' || posts++) return route.fallback()
+        await route.fetch(); await route.abort('connectionreset')  // the server has it; the page never hears
+      })
+      await page.click('#newchat')
+      await until(async () => await page.locator('#nc').isVisible())
+      await page.selectOption('#nc-repo', repo)
+      await page.fill('#nc-text', 'Alpha, first.')
+      await page.click('#nc-start')
+      await until(() => messages().some(m => m.text === 'Alpha, first.' && m.repo === repo))
+      await until(async () => (await page.textContent('#toast')).includes("didn't answer") && !(await page.locator('#nc-start').isDisabled()))
+      await page.selectOption('#nc-repo', repo2)
+      await page.fill('#nc-text', 'Beta, instead.')
+      await page.click('#nc-start')
+      await until(() => messages().some(m => m.text === 'Beta, instead.' && m.repo === repo2))
+        .catch(() => { throw new Error(JSON.stringify(messages().slice(-2))) })
+      await until(async () => (await page.textContent('#toast')).startsWith('Started in newchat-two: '))
+        .catch(async () => { throw new Error(await page.textContent('#toast')) })
+      const two = messages().find(m => m.text === 'Beta, instead.')!.thread
+      if (two === messages().find(m => m.text === 'Alpha, first.')!.thread) throw new Error('the first conversation reopened')
+      await until(async () => (await page.evaluate(() => location.hash)) === '#t/' + two)
+      await page.unroute('**/api/thread/new')
+      // its review (2026-12-04): the answer lost for a start in a project not first in the list,
+      // Cancel and New chat again set the Project select back with no `change`, and Start sent the
+      // kept id with the first project: "that cid was another request's". The dialog keeps the
+      // project chosen, and Start again is the retry, answered with the conversation it opened
+      const first = await page.$eval('#nc-repo option', (x: HTMLOptionElement) => x.value)
+      const other = first === repo ? repo2 : repo
+      posts = 0
+      await page.route('**/api/thread/new', async (route: any) => {
+        if (route.request().method() !== 'POST' || posts++) return route.fallback()
+        await route.fetch(); await route.abort('connectionreset')
+      })
+      await page.click('#newchat')
+      await until(async () => await page.locator('#nc').isVisible())
+      await page.selectOption('#nc-repo', other)
+      await page.fill('#nc-text', 'Reopened, then Start.')
+      await page.click('#nc-start')
+      await until(() => messages().some(m => m.text === 'Reopened, then Start.'))
+      await until(async () => (await page.textContent('#toast')).includes("didn't answer") && !(await page.locator('#nc-start').isDisabled()))
+      await page.click('#nc .nc-cancel')
+      await page.click('#newchat')
+      await until(async () => await page.locator('#nc').isVisible())
+      if ((await page.inputValue('#nc-repo')) !== other) throw new Error('reopened on ' + await page.inputValue('#nc-repo'))
+      await page.click('#nc-start')
+      const name = other.split('/').pop()
+      await until(async () => (await page.textContent('#toast')).startsWith(`Started in ${name}: `))
+        .catch(async () => { throw new Error(await page.textContent('#toast')) })
+      const sent = messages().filter(m => m.text === 'Reopened, then Start.')
+      if (sent.length !== 1 || sent[0].repo !== other) throw new Error(JSON.stringify(sent))
+      await until(async () => (await page.evaluate(() => location.hash)) === '#t/' + sent[0].thread)
+      await page.unroute('**/api/thread/new')
     } finally {
+      await page.unroute('**/api/thread/new').catch(() => {})
       await page.evaluate(async () => { await WB.post('/api/settings', { key: 'newchat', value: 'off' }) })
-      for (const d of [t, repo, bin, join(home, 'state/chat/headless')]) rmSync(d, { recursive: true, force: true })
+      for (const d of [t, repo, t2, repo2, bin, join(home, 'state/chat/headless')]) rmSync(d, { recursive: true, force: true })
       rmSync(threadsFile, { force: true })
       await stopServer()
       startServer()
@@ -2073,6 +2539,35 @@ async function run(engine: string, device?: string) {
   await finish()
 
   async function finish() {
+    await check('with a catalog installed, a browser in German is served the page in German and one in Arabic right to left (i18n)', async () => {
+      // last, the run's other checks done: the catalogs change the build, and an open page reloads.
+      // Only what the groundwork itself does (the language served, a few words through t(), the
+      // Language row); never a layout, which page work is free to change (the owner, 2026-12-04)
+      const dir = join(home, 'i18n')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'de.json'), JSON.stringify(I18N_DE))
+      writeFileSync(join(dir, 'ar.json'), JSON.stringify(I18N_AR))
+      try {
+        for (const [locale, cat, rtl] of [['de-DE', I18N_DE, 'ltr'], ['ar-EG', I18N_AR, 'rtl']] as const) {
+          const lc = await browser.newContext({ ...ctxFor(device), locale, serviceWorkers: 'block' })
+          try {
+            const p = await lc.newPage()
+            p.on('pageerror', onError)
+            await p.goto(base + '#token=' + token)
+            const look = () => p.evaluate(() => ({ lang: document.documentElement.lang, dir: getComputedStyle(document.documentElement).direction,
+              text: document.body.textContent || '' }))
+            await until(async () => (await look()).text.includes(cat['Settings']))
+              .catch(async () => { throw new Error(locale + ': ' + JSON.stringify(await look()).slice(0, 300)) })
+            const got = await look()
+            if (got.lang !== locale.split('-')[0] || got.dir !== rtl) throw new Error(locale + ': ' + JSON.stringify({ ...got, text: undefined }))
+            // a server row's label through t(), and each language named in itself (settings' 10 s cache)
+            await p.evaluate(() => { location.hash = 'settings' })
+            await until(async () => { const said = (await look()).text; return said.includes(cat['Language']) && said.includes('Deutsch') })
+              .catch(async () => { throw new Error(locale + ' Settings: ' + (await look()).text.slice(0, 300)) })
+          } finally { await lc.close() }
+        }
+      } finally { rmSync(dir, { recursive: true, force: true }) }
+    })
     await check('no script errors', async () => { if (errors.length) throw new Error(errors.join('; ')) })
     await browser.close()
     await stopServer()
@@ -2306,7 +2801,7 @@ async function run(engine: string, device?: string) {
       await page.evaluate(() => document.getElementById('input')!.blur())
       await until(async () => { const a = await at(); return !a.kb && a.nav !== 'none' })
     })
-    await check('window.WB gives the views the key, the API, the view and its changes, the state, a toast and the chat\'s box', async () => {
+    await check('window.WB gives the views the API, the view and its changes, the state, a toast and the chat\'s box', async () => {
       const got = await page.evaluate(async () => {
         const seen: string[] = []
         window._states = 0
@@ -2321,10 +2816,10 @@ async function run(engine: string, device?: string) {
         WB.toast('Saved.')
         const t = document.getElementById('toast')!
         return { keys, status: r.status, messages: Array.isArray(state.messages), posted: p.status, timed: [q.status, JSON.stringify(await q.json())], cur: WB.current(), seen,
-          token: WB.token().length > 20, toast: t.classList.contains('on') && t.textContent }
+          toast: t.classList.contains('on') && t.textContent }
       })
-      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,driver,holdTheme,on,post,roving,theme,toast,token,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
-        cur: 'settings', seen: ['settings'], token: true, toast: 'Saved.' })) throw new Error(JSON.stringify(got))
+      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,driver,holdTheme,on,post,roving,theme,toast,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
+        cur: 'settings', seen: ['settings'], toast: 'Saved.' })) throw new Error(JSON.stringify(got))
       const was = await page.evaluate(() => window._states)
       wb('chat', 'reply', '--text', 'A state for the views.')
       await until(async () => await page.evaluate(() => window._states) > was)
@@ -2340,11 +2835,18 @@ async function run(engine: string, device?: string) {
   }
 }
 
-// The worker's notification text, run in node against a given state (no browser shows a push)
-async function swSays(state: object) {
-  const ctx: any = { self: { addEventListener() {} }, caches: { open: async () => ({ match: async () => null }) },
-    fetch: async (url: string) => { if (url !== '/api/latest') throw new Error('fetched ' + url); return { ok: true, json: async () => state } }, Date, Math, String }
+// sw.js in node, in ``ctx``: its importScripts('/i18n.js') (its translations) run into the same context
+function swLoad(ctx: any) {
+  ctx.importScripts = (...paths: string[]) => paths.forEach(p => runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static', p), 'utf8'), ctx))
   runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/sw.js'), 'utf8'), ctx)
+}
+// The worker's notification text, run in node against a given state (no browser shows a push);
+// `left`, what the page left in the cache beside the key: its language and catalog (keepKey)
+async function swSays(state: object, left: Record<string, unknown> = {}) {
+  const ctx: any = { self: { addEventListener() {} },
+    caches: { open: async () => ({ match: async (k: string) => k in left ? { text: async () => JSON.stringify(left[k]), json: async () => left[k] } : null }) },
+    fetch: async (url: string) => { if (url !== '/api/latest') throw new Error('fetched ' + url); return { ok: true, json: async () => state } }, Date, Math, String }
+  swLoad(ctx)
   return ctx.what()
 }
 await check('a push for a prompt waiting in the terminal says so, with the command as it is (#959)', async () => {
@@ -2370,13 +2872,49 @@ await check("a push's title names the driver: a reply's own `driver`, else the l
   if (test.body !== "You'll hear from OpenCode here while you're away.") throw new Error(JSON.stringify(test))
 })
 
+await check('in English t() says every listed string exactly as written and tn() its English forms, as the page said them before i18n (the owner, 2026-12-04)', async () => {
+  // no catalog ships: every string the page says (`web.py i18n strings`, the catalogs' keys) must come out of
+  // t() byte for byte, its {name}s filled as the page's template literals were, and a plural's forms
+  // chosen as the page's own `n === 1 ? … : …` were
+  const ctx: any = { String, Object, RegExp, Map, Intl, JSON }
+  runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/i18n.js'), 'utf8'), ctx)
+  const listed = Object.keys(JSON.parse(execFileSync('python3', [join(ROOT, 'scripts/web.py'), 'i18n', 'strings'], { encoding: 'utf8' })).strings)
+  const wrong = listed.filter(s => s.includes('|') ? false : ctx.t(s) !== s)
+  if (ctx.lang() !== 'en' || ctx.dir() !== 'ltr' || wrong.length || listed.length < 300) throw new Error(JSON.stringify({ lang: ctx.lang(), wrong: wrong.slice(0, 5), n: listed.length }))
+  const filled = [ctx.t('Not sent: {why}', { why: 'a {b} c' }), ctx.tn('{count} task|{count} tasks', 1), ctx.tn('{count} task|{count} tasks', 0),
+    ctx.tn('{count} task|{count} tasks', 2), ctx.t('{a} and {b}', { a: 1 })]
+  if (filled.join('\n') !== 'Not sent: a {b} c\n1 task\n0 tasks\n2 tasks\n1 and {b}') throw new Error(JSON.stringify(filled))
+})
+
+await check("a server string matches only the server's templates, and what it names is kept as sent (the 2026-12-04 review)", async () => {
+  // the review: every catalog key with a {name} was a pattern, so wb's "<task>'s runner is still
+  // running" took the page's '{n} running', and a task named "review" came back translated
+  const ctx: any = { String, Object, RegExp, Map, Intl, JSON, Array }
+  runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/i18n.js'), 'utf8'), ctx)
+  ctx.i18nSet('de', { '{n} running': '{n} laufen', 'Changed by {who}': 'Geändert von {who}', 'review': 'Prüfung' }, ['Changed by {who}'])
+  const got = [ctx.t("fix-login's runner is still running"), ctx.t('Changed by review'), ctx.t('{n} running', { n: 2 }), ctx.t('review')]
+  if (JSON.stringify(got) !== JSON.stringify(["fix-login's runner is still running", 'Geändert von review', '2 laufen', 'Prüfung']))
+    throw new Error(JSON.stringify(got))
+  ctx.i18nSet('de', { 'Changed by {who}': 'Geändert von {who}' })  // no server list (an old worker's cache): no pattern
+  if (ctx.t('Changed by you') !== 'Changed by you') throw new Error(ctx.t('Changed by you'))
+})
+
+await check("a notification is said in the page's language, the one the page left beside the key, and in English without one (i18n)", async () => {
+  const state = { now: 300, push: {}, messages: [{ id: 'm1', ts: 260, from: 'user', text: 'hi' }] }
+  const de = await swSays(state, { '/i18n': { lang: 'de', catalog: I18N_DE } })
+  const en = await swSays(state)
+  const broken = await swSays(state, { '/i18n': { lang: 'xx' } })  // no catalog: the English
+  if (de.body !== 'Etwas Neues im Chat.' || en.body !== 'Something new in the chat.' || broken.body !== en.body)
+    throw new Error(JSON.stringify({ de, en, broken }))
+})
+
 await check("a notification's click brings the thread: the open page told to show Chat, else a new one at #chat (#1284)", async () => {
   const on: Record<string, (e: any) => void> = {}, sent: unknown[] = [], opened: string[] = []
   let focused = 0
   const ctx = { self: { addEventListener: (ev: string, fn: (e: any) => void) => { on[ev] = fn }, location: { origin: 'http://x' },
     clients: { matchAll: async () => wins, openWindow: async (u: string) => { opened.push(u) } } }, caches: {}, URL, Date, Math, String }
   let wins = [{ url: 'http://x/#stats', postMessage: (m: unknown) => sent.push(m), focus: async () => { focused++ } }]
-  runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/sw.js'), 'utf8'), ctx)
+  swLoad(ctx)
   const click = async () => { let p; on.notificationclick({ notification: { close() {} }, waitUntil: (x: unknown) => { p = x } }); await p }
   await click()
   if (JSON.stringify(sent) !== '[{"kind":"view","view":"chat"}]' || focused !== 1 || opened.length) throw new Error(JSON.stringify({ sent, focused, opened }))
@@ -2398,7 +2936,7 @@ await check("a push from one of two conversations opens it (#t/<id>) under its o
     caches: { open: async () => ({ match: async () => null }) },
     fetch: async () => ({ ok: true, json: async () => ({ now: 300, push: {}, messages: [{ id: 'r8', ts: 260, from: 'claude', text: 'Hi', thread: 'opencode:ses_b' }] }) }),
     URL, Date, Math, String }
-  runInNewContext(readFileSync(join(ROOT, 'workbench/chat_static/sw.js'), 'utf8'), ctx)
+  swLoad(ctx)
   let p: unknown
   on.push({ waitUntil: (x: unknown) => { p = x } }); await p
   if (shown[0].tag !== 'wb-chat-opencode:ses_b' || shown[0].data.url !== '/#t/opencode:ses_b') throw new Error(JSON.stringify(shown))

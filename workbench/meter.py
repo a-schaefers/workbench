@@ -38,6 +38,8 @@ the cap."""
 
 from __future__ import annotations
 
+import contextlib
+import json
 import math
 import os
 import re
@@ -568,6 +570,106 @@ def for_task(task, m=None):
             m = None
     _METERS[key] = Meter(task, m) if m is not None and getattr(m, "kind", "gpu") == "api" else None
     return _METERS[key]
+
+
+def book_left(task) -> float:
+    """The requests a runner that died left in flight (keyhole.FLYING_DIR's notes), each booked
+    as cut, once, with book_cut's estimate (keyhole._cut_usage: its input as the room counted
+    it, what streamed, the usage so far) at the prices it went out at; the dollars booked. Only
+    the keyhole's close() booked a request in flight, from the runner's finally, which SIGKILL,
+    the OOM killer and a power loss skip: the provider billed it, and the ledger, the day cap's
+    room, a run's --budget-usd and wb spend said $0, so a run resumed the item at once with room
+    it didn't have (#1801, 2026-12-04). From cli.reap, cli._stop_runner (wb stop's SIGKILL, wb
+    discard, takeover, update --stop, a bench's preemption), drive before the next round's meter
+    and the run driver before it resumes an item, each once the runner is dead. A note is claimed
+    first by creating its keyhole.CLAIM file (O_EXCL: one winner, a keyhole or another caller of
+    this, on a shared state directory too), which stays: a runner on another machine that was
+    asleep, not dead, books nothing of it when it wakes and closes. One still in the provider's
+    queue never ran and isn't billed, as book_cut has it."""
+    d = task.dir / keyhole.FLYING_DIR
+    try:
+        notes = sorted(p for p in d.iterdir() if p.suffix == ".json" and not p.name.startswith("."))
+    except OSError:
+        return 0.0
+    booked, any_ = 0.0, False
+    for p in notes:
+        if _never_ran(_note(p)):  # removed, never claimed: a keyhole that wakes books it itself
+            with contextlib.suppress(OSError):
+                p.unlink(missing_ok=True)
+            continue
+        claim = p.with_suffix(keyhole.CLAIM)
+        try:
+            os.close(os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:  # booked by its keyhole or before: a note left over is nobody's
+            with contextlib.suppress(OSError):
+                p.unlink(missing_ok=True)
+            continue
+        except OSError:  # no room to claim it: left for the next caller
+            break
+        rec = _note(p)  # read again once ours: what it says now is what is booked
+        if rec is None and not p.exists():  # its keyhole booked it and unnoted it since the listing
+            with contextlib.suppress(OSError):
+                claim.unlink(missing_ok=True)
+            continue
+        if _never_ran(rec):  # queued after all: as above, its claim let go
+            for q in (p, claim):
+                with contextlib.suppress(OSError):
+                    q.unlink(missing_ok=True)
+            continue
+        if rec is not None:
+            try:
+                booked += _book_note(task, rec)
+            except OSError:  # a full disk: left for the next caller, never lost or a failed reap
+                with contextlib.suppress(OSError):
+                    claim.unlink(missing_ok=True)
+                break
+            any_ = True
+        with contextlib.suppress(OSError):
+            p.unlink(missing_ok=True)
+    if any_:
+        _METERS.pop(str(task.dir), None)  # this process's meter read the ledger before these rows
+    return round(booked, 10)
+
+
+def _note(p) -> dict | None:
+    """One of keyhole.FLYING_DIR's notes, or None (gone, unreadable)."""
+    try:
+        rec = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _never_ran(rec: dict | None) -> bool:
+    """A note of a request still in the provider's queue: never run, never billed (book_cut's)."""
+    return bool(rec and rec.get("queued") and not rec.get("started"))
+
+
+def _book_note(task, rec: dict) -> float:
+    """One note of book_left's booked as the keyhole's cut row, at the note's prices; status
+    `api` goes on from the dead runner's figures."""
+    cost = rec.get("cost")
+    m = models.Model(id=str(rec.get("model") or task.spec.get("model") or ""),
+                     provider=str(rec.get("provider") or ""), name="", base_url="", engine="api",
+                     label="", kind="api", cloud=bool(rec.get("cloud")), free=bool(rec.get("free")),
+                     config={"cost": cost} if cost is not None else {},
+                     extra={"cost": cost} if rec.get("yours") else {})
+    mt = Meter(task, m)
+    api = task.status.get("api")
+    if isinstance(api, dict):
+        if _num(api.get("metered")):
+            mt.metered_total = float(api["metered"])
+        if isinstance(api.get("tok"), dict):
+            mt.tok.update({k: v for k, v in api["tok"].items() if _num(v)})
+    mt.n = _n(rec.get("round"))
+    used = rec.get("used") if isinstance(rec.get("used"), dict) else {}
+    before = mt.total
+    try:
+        mt.on_usage(keyhole._cut_usage(used, _n(rec.get("tokens")), _n(rec.get("out"))))
+    except OSError:
+        if mt.total == before:  # the row never reached the ledger: book_left keeps the note
+            raise
+    return mt.total - before
 
 
 def stop_reason(task, ahead: bool = False, tokens: int = FIRST_TOKENS) -> str | None:

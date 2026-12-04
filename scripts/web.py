@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/web.py: the web app's build from TypeScript (#1323). The sources are
 workbench/chat_static/src/*.ts; the browser loads the plain scripts built from them, committed
-beside index.html (app.js, stats.js, settings.js, studio.js, tour.js, asks.js, sw.js), so users need no Node or compiler.
+beside index.html (app.js, stats.js, settings.js, studio.js, tour.js, asks.js, sw.js, i18n.js and story.js), so users need no Node or compiler.
 
   build             compile src/ (tsconfig.json, the pages; tsconfig.sw.json, the service worker)
                     with the pinned TypeScript and write each script with its "generated" header
@@ -10,6 +10,18 @@ beside index.html (app.js, stats.js, settings.js, studio.js, tour.js, asks.js, s
   tests TYPES       type-check the browser tests (tests/tsconfig.json) against the Node types in
                     TYPES, a node_modules holding @types/node (Playwright stays untyped: the tests
                     load it at run time from $PLAYWRIGHT)
+  i18n strings      every string the page says (docs/translations.md), as JSON on stdout, each with
+                    where it comes from: the catalogs' keys. Each t(), tn() and i18nKey() source in
+                    src/*.ts, index.html's own words, and the strings the server sends the page to
+                    show (settings.py's rows, Asking first's from studio.py, the story's sentences,
+                    chat.py's refusals). Made when asked, never committed nor checked: no page or
+                    server change waits on it (the owner, 2026-12-04); a t() call it can't read is
+                    named on stderr and left out
+  i18n check [DIR]  in every catalog (i18n/<lang>.json, or DIR's: the user's own beside chat.json)
+                    each entry has its source's placeholders and each plural every form its language
+                    needs; then how much of the page's strings each covers (a string not translated
+                    yet shows in English). With no catalog, nothing to check (CI's, through
+                    tests/test_i18n.py)
 
 The compiler is scripts/install-tsc.sh's (TypeScript 7, native, hash-checked, cached per user):
 this runs it first, so the first build downloads it. Strict, and nothing is emitted on an error.
@@ -17,11 +29,13 @@ Standard library only, Python 3.11.
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 import subprocess
 import sys
 import tempfile
+from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -114,6 +128,376 @@ def check_tests(types: Path) -> None:
         raise Refused(f"tsc -p tests/tsconfig.json:\n{(r.stdout + r.stderr).strip()}")
 
 
+# ---- translations (docs/translations.md) ----
+# The catalogs are keyed by the English string itself: what strings() lists is what a translator
+# writes, and what `i18n check` holds a catalog to. English has no catalog: it is the source. None
+# ships, and the list is made only when asked (the owner, 2026-12-04: the groundwork must cost page
+# work nothing; a committed list once failed CI on any reworded Settings row or refusal).
+I18N = STATIC / "i18n"
+# The languages a catalog may be written for (chat.LANGS', English aside) and the plural forms each
+# needs, CLDR's cardinal categories as Intl.PluralRules names them (`other` always)
+PLURALS = {"ar": ("zero", "one", "two", "few", "many", "other"), "de": ("one", "other"), "el": ("one", "other"),
+           "es": ("one", "many", "other"), "fr": ("one", "many", "other"), "hi": ("one", "other"),
+           "it": ("one", "many", "other"), "ja": ("other",), "ko": ("other",), "pt": ("one", "many", "other"),
+           "sw": ("one", "other"), "tr": ("one", "other"), "uk": ("one", "few", "many", "other"),
+           "zh-CN": ("other",)}
+PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+# a call of t() or tn() in the page's TypeScript: its first argument must be one quoted literal
+# t() and tn() say a string; i18nKey() lists one that a t() says later (a name the code also compares)
+CALL = re.compile(r"(?<![\w.$])(tn?|i18nKey)\(\s*")
+LITERAL = re.compile(r"""'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*\"""")
+# index.html: the attributes a person reads or hears, and the elements whose words are no one's
+ATTRS = ("aria-label", "title", "placeholder", "alt")
+SKIP_TAGS = {"script", "style", "svg", "code", "head", "title"}
+LETTER = re.compile(r"[^\W\d_]")
+
+
+def _unquote(lit: str) -> str:
+    """A TypeScript string literal's text (the escapes the page's sources use)."""
+    body = lit[1:-1]
+    if lit[0] == "'":
+        body = body.replace("\\'", "'").replace('"', '\\"')
+    return json.loads('"' + body.replace("\\'", "'") + '"')
+
+
+def ts_strings(path: Path) -> tuple[list[str], list[str]]:
+    """The t()/tn() sources in one script, and what is wrong with a call (`file:line: why`)."""
+    text, found, bad = path.read_text(), [], []
+    for m in CALL.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        rest = text[m.end():]
+        if rest.startswith("`"):
+            bad.append(f"{path.name}:{line}: {m[1]}() takes a quoted string, never a template literal: "
+                       "its parts go in as {name}s")
+            continue
+        lit = LITERAL.match(rest)
+        if not lit:
+            continue  # a string the server sent, or a variable: translated, never listed
+        after = rest[lit.end():].lstrip()
+        if not after.startswith((",", ")")):
+            bad.append(f"{path.name}:{line}: {m[1]}()'s source is one literal, never joined ({after[:20]!r})")
+            continue
+        source = _unquote(lit[0])
+        if m[1] == "tn" and "|" not in source:
+            bad.append(f"{path.name}:{line}: tn()'s source is its English forms, `one|other`: {source!r}")
+            continue
+        if source:
+            found.append(source)
+    return found, bad
+
+
+class _Page(HTMLParser):
+    """index.html's words as i18n.ts's i18nDom finds them: each element whose words are text and
+    <code> alone as one string (its code in backticks), else each of its text nodes; each ATTRS;
+    never inside SKIP_TAGS or an element with `data-story` (the story's) or `translate="no"`."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.found: list[str] = []
+        self.stack: list[dict] = []  # {tag, skip, parts: [(kind, text)], kids}
+
+    VOID = {"meta", "link", "input", "br", "img", "hr", "source"}
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        parent_skip = bool(self.stack) and self.stack[-1]["skip"]
+        skip = parent_skip or tag in SKIP_TAGS - {"code"} or "data-story" in a or a.get("translate") == "no"
+        if not skip:
+            for k in ATTRS:
+                v = " ".join((a.get(k) or "").split())
+                if v and LETTER.search(v):
+                    self.found.append(v)
+        if tag in self.VOID:
+            return
+        if self.stack:
+            self.stack[-1]["parts"].append(("el", tag))
+        self.stack.append({"tag": tag, "skip": skip or (bool(self.stack) and self.stack[-1]["tag"] == "code"),
+                           "parts": [], "code": ""})
+
+    def handle_endtag(self, tag):
+        if tag in self.VOID or not self.stack:
+            return
+        node = self.stack.pop()
+        if node["tag"] == "code" and self.stack:  # its words go up to its element, in backticks
+            parts = self.stack[-1]["parts"]
+            parts[-1] = ("code", node["code"])
+            return
+        if node["skip"]:
+            return
+        parts = node["parts"]
+        texts = [p for p in parts if p[0] == "text" and p[1].strip()]
+        if texts and all(p[0] in ("text", "code") for p in parts):
+            whole = " ".join("".join(p[1] if p[0] == "text" else f"`{p[1]}`" for p in parts).split())
+            if LETTER.search(whole):
+                self.found.append(whole)
+            return
+        for kind, text in parts:
+            if kind == "text":
+                one = " ".join(text.split())
+                if one and LETTER.search(one):
+                    self.found.append(one)
+
+    def handle_data(self, data):
+        if not self.stack:
+            return
+        top = self.stack[-1]
+        if top["tag"] == "code":
+            top["code"] += data
+        elif not top["skip"]:
+            top["parts"].append(("text", data))
+
+
+def html_strings(path: Path) -> list[str]:
+    p = _Page()
+    p.feed(path.read_text())
+    return p.found
+
+
+def _template(node: ast.AST) -> str | None:
+    """A Python string as the page sees it, its varying parts as {name}s: a constant (its `{}`s
+    as {value}), an f-string, or `+` of those; None for anything else."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        n = [0]
+
+        def nth(_m: re.Match) -> str:
+            n[0] += 1
+            return "{value}" if n[0] == 1 else f"{{value{n[0]}}}"
+        return re.sub(r"\{\}", nth, node.value)
+    if isinstance(node, ast.JoinedStr):
+        out, used = [], {}
+        for part in node.values:
+            if isinstance(part, ast.Constant):
+                out.append(str(part.value))
+                continue
+            v = part.value  # a FormattedValue
+            name = (v.id if isinstance(v, ast.Name) else v.attr if isinstance(v, ast.Attribute)
+                    else v.slice.value if isinstance(v, ast.Subscript) and isinstance(v.slice, ast.Constant)
+                    and isinstance(v.slice.value, str)
+                    else v.func.id if isinstance(v, ast.Call) and isinstance(v.func, ast.Name)
+                    else v.func.attr if isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) else "value")
+            name = re.sub(r"\W", "_", str(name)).strip("_") or "value"
+            used[name] = used.get(name, 0) + 1
+            out.append("{" + (name if used[name] == 1 else f"{name}{used[name]}") + "}")
+        return "".join(out)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        a, b = _template(node.left), _template(node.right)
+        return a + b if a is not None and b is not None else None
+    return None
+
+
+def _prose(s: str) -> bool:
+    """Words a person reads: a space and three letters of its own (its {name}s aside), not a path, a
+    pattern, a command or an API's usage line (`{ids: […]}`, `?name=<task>`)."""
+    own = PLACEHOLDER.sub("", s)
+    return (" " in s.strip() and len(LETTER.findall(own)) >= 3 and "\n" not in s.strip()
+            and not s.startswith(("wb ", "-", "/")) and not re.search(r"\\[dswb]|\(\?|\[\^|=<|\{[^}]*[^\w}][^}]*\}", s))
+
+
+# a row's one-word label or choice (settings.py's: Language, GPU, Off), its capital telling it from a key
+WORD = re.compile(r"[A-Z][A-Za-z’'-]+…?")
+
+
+# calls whose string arguments are never shown: patterns, comparisons, files, argv
+QUIET_CALLS = {"compile", "search", "match", "fullmatch", "sub", "split", "startswith", "endswith", "get",
+               "partition", "rpartition", "replace", "join", "strip", "_run", "_call", "_read_json", "print",
+               "die", "debug", "dumps", "loads", "Path", "open", "environ", "format_exc"}
+
+
+def py_strings(path: Path, keys: tuple[str, ...] | None = None, calls: tuple[str, ...] = ()) -> list[str]:
+    """The strings a server module sends the page. ``keys`` None: every prose string but docstrings,
+    dict keys and what QUIET_CALLS take (settings.py: its rows are the page's alone); else only the
+    values of those dict keys and subscript writes, and the message of ``calls`` (chat.py's
+    refusals, which beside them say much the page never shows)."""
+    tree = ast.parse(path.read_text())
+    out: list[str] = []
+    skip: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef)) and node.body \
+                and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant):
+            skip.add(id(node.body[0].value))  # a docstring
+        if isinstance(node, ast.Dict):
+            skip.update(id(k) for k in node.keys if k is not None)
+        if isinstance(node, ast.Compare):
+            skip.update(id(x) for x in ast.walk(node))
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            if name in QUIET_CALLS:
+                skip.update(id(x) for a in node.args for x in ast.walk(a))
+    wanted: list[ast.AST] = []
+    if keys is None:
+        wanted = [n for n in ast.walk(tree) if isinstance(n, (ast.Constant, ast.JoinedStr, ast.BinOp))]
+    else:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                wanted += [v for k, v in zip(node.keys, node.values)
+                           if isinstance(k, ast.Constant) and k.value in keys]
+            elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant)
+                                                      and t.slice.value in keys for t in node.targets):
+                wanted.append(node.value)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in calls:
+                wanted += [a for a in node.args]
+        more = []
+        for w in wanted:  # each branch of a conditional
+            more += [x for x in ast.walk(w) if isinstance(x, ast.IfExp)]
+        wanted += [b for x in more for b in (x.body, x.orelse)]
+    inner: set[int] = set()
+    for node in wanted:  # an f-string's or a `+`'s parts are its own, not strings of their own
+        if isinstance(node, (ast.JoinedStr, ast.BinOp)) and _template(node) is not None:
+            inner.update(id(x) for x in ast.walk(node) if x is not node)
+    for node in wanted:
+        if id(node) in skip or id(node) in inner:
+            continue
+        s = _template(node)
+        if s is not None and (_prose(s) or keys is None and WORD.fullmatch(s)):
+            out.append(s)
+    return out
+
+
+def story_strings() -> list[str]:
+    """The story's sentences the page shows (story.PAGE's, which it fills, and story.SERVED's, which
+    come filled: the paid limit's `$N` as {amount}) and the drivers' words (story.PROSE)."""
+    sys.path.insert(0, str(ROOT))
+    from workbench import story
+    out = [story.TEXTS[k].replace("$N", "{amount}") for k in (*story.PAGE, *story.SERVED)]
+    for d in story.DRIVERS.values():
+        out += [d[k] for k in story.PROSE if d.get(k)]
+    return out
+
+
+def studio_strings() -> list[str]:
+    """Asking first's words that studio.py writes and Settings' card shows (settings.asking_rows,
+    #1720, #1747): each topic's `about`, each level's sentence and the level's reasons a topic's
+    `why` gives. A reason made from the user's own line or a Settings choice is theirs, not listed."""
+    sys.path.insert(0, str(ROOT))
+    from workbench import studio
+    out = [about for about, _, _ in studio.TOPICS.values()] + list(studio.LEVEL_SAYS.values())
+    return out + [studio._level_why(k, lv) for k in studio.TOPICS for lv in studio.LEVELS]
+
+
+def strings(bad: list[str] | None = None) -> dict:
+    """{source: [where]} for every string the page says, where each comes from (the file's name);
+    a t() call that isn't one literal is left out, and named in ``bad`` when given."""
+    found: dict[str, list[str]] = {}
+    bad = [] if bad is None else bad
+
+    def add(where: str, items: list[str]) -> None:
+        for s in items:
+            found.setdefault(s, [])
+            if where not in found[s]:
+                found[s].append(where)
+
+    for f in sorted(SRC.glob("*.ts")):
+        if f.name.endswith(".d.ts") or f.name in ("i18n.ts", "story.ts"):
+            continue
+        got, wrong = ts_strings(f)
+        add(f"src/{f.name}", got)
+        bad += wrong
+    add("index.html", html_strings(STATIC / "index.html"))
+    add("story.py", story_strings())
+    pkg = ROOT / "workbench"
+    add("settings.py", py_strings(pkg / "settings.py"))
+    add("studio.py", studio_strings())
+    m = re.search(r'^CODING_LABEL = "([^"]+)"', (pkg / "cli.py").read_text(), re.M)  # LABELS' one from cli.py
+    if m:
+        add("settings.py", [m[1]])
+    add("chat.py", py_strings(pkg / "chat.py", keys=("error", "happened", "note"), calls=("UploadError",)))
+    return found
+
+
+def strings_json(found: dict) -> str:
+    return json.dumps({"//": "python3 scripts/web.py i18n strings: every string the web app says, "
+                             "each with where it comes from. A catalog (<lang>.json) translates any of these "
+                             "keys (docs/translations.md).",
+                       "strings": {k: found[k] for k in sorted(found)}}, indent=1, ensure_ascii=False) + "\n"
+
+
+def check_catalogs(where: Path = I18N) -> list[str]:
+    """What is wrong with the catalogs in ``where`` (the shipped ones; or the user's own, beside
+    chat.json, before they become a pull request), one line each; empty when each is whole and
+    right, and with none (the sources aren't read: nothing to hold to them)."""
+    cats = sorted(where.glob("*.json"))
+    if not cats:
+        return []
+    found, out = strings(), []
+    for f in cats:
+        code = f.stem
+        if code not in PLURALS:
+            out.append(f"i18n/{f.name}: no such language here (one of {', '.join(PLURALS)})")
+            continue
+        try:
+            cat = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError as e:
+            out.append(f"i18n/{f.name}: not JSON ({e})")
+            continue
+        if not isinstance(cat, dict):
+            out.append(f"i18n/{f.name}: not a JSON object")
+            continue
+        # a string not translated yet shows in English and one the page no longer says is never
+        # read: neither is wrong (a page change never waits on fourteen translators), coverage() counts them
+        for k in sorted(set(found) & set(cat)):
+            out += [f"i18n/{f.name}: {k!r}: {why}" for why in _entry_wrong(code, k, cat[k])]
+    return out
+
+
+def _entry_wrong(code: str, source: str, v) -> list[str]:
+    want = set(PLACEHOLDER.findall(source))
+    plural = "|" in source and source in _plurals()
+    if isinstance(v, str):
+        if not v.strip():
+            return ["empty: leave a string out of a catalog rather than blank (the page shows the English)"]
+        got = set(PLACEHOLDER.findall(v))
+        return [] if got == want else [f"placeholders {sorted(got)}, the source's {sorted(want)}"]
+    if not isinstance(v, dict) or not plural:
+        return ["a plural's forms ({one, other, …}) only for a tn() source; else a string"]
+    out = []
+    forms = PLURALS[code]
+    for need in forms:
+        if not isinstance(v.get(need), str) or not v[need].strip():
+            out.append(f"no {need!r} form ({code} needs {', '.join(forms)})")
+    for name in sorted(set(v) - set(forms)):
+        out.append(f"a {name!r} form {code} never uses")
+    for name, text in v.items():
+        if isinstance(text, str):
+            got = set(PLACEHOLDER.findall(text))
+            if not got <= want or name == "other" and got != want:
+                out.append(f"{name}: placeholders {sorted(got)}, the source's {sorted(want)}")
+    return out
+
+
+def coverage(where: Path = I18N) -> list[str]:
+    """Each catalog's share of the page's strings, and the keys it has that the page no longer says."""
+    found, out = strings(), []
+    for f in sorted(where.glob("*.json")):
+        if f.stem not in PLURALS:
+            continue
+        try:
+            cat = json.loads(f.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if isinstance(cat, dict):
+            have, stale = len(set(found) & set(cat)), len(set(cat) - set(found))
+            out.append(f"{f.stem}: {have} of {len(found)}" + (f", {stale} the page no longer says" if stale else ""))
+    return out
+
+
+_PLURAL_SOURCES: set[str] | None = None
+
+
+def _plurals() -> set[str]:
+    """The tn() sources: a plural object is right only for one of them."""
+    global _PLURAL_SOURCES
+    if _PLURAL_SOURCES is None:
+        _PLURAL_SOURCES = set()
+        for f in SRC.glob("*.ts"):
+            text = f.read_text()
+            for m in CALL.finditer(text):
+                lit = LITERAL.match(text[m.end():])
+                if m[1] == "tn" and lit:
+                    _PLURAL_SOURCES.add(_unquote(lit[0]))
+    return _PLURAL_SOURCES
+
+
 def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else ""
     try:
@@ -126,6 +510,22 @@ def main(argv: list[str]) -> int:
                 print("\n".join(bad), file=sys.stderr)
                 return 1
             print("web: the committed scripts are what src/ builds")
+        elif cmd == "i18n" and argv[1:] == ["strings"]:
+            bad: list[str] = []
+            sys.stdout.write(strings_json(strings(bad)))
+            for line in bad:
+                print(f"web: not listed: {line}", file=sys.stderr)
+        elif cmd == "i18n" and argv[1:2] == ["check"] and len(argv) <= 3:
+            where = Path(argv[2]).expanduser() if len(argv) == 3 else I18N
+            bad = check_catalogs(where)
+            if bad:
+                print("\n".join(bad), file=sys.stderr)
+                return 1
+            n = len(list(where.glob("*.json")))
+            print("web: " + (f"{n} catalog{'' if n == 1 else 's'} match the page's strings" if n
+                             else "no catalog is installed (docs/translations.md)"))
+            for line in coverage(where):
+                print("  " + line)
         elif cmd == "tests" and len(argv) == 2:
             check_tests(Path(argv[1]))
             print("web: the browser tests type-check")

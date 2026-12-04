@@ -308,10 +308,10 @@ changed" there means no. Never move a role between GPU and API on your own becau
 (`wb start` exits 3: tell the user the choices it printed). Recommend; the user decides, in words
 to you or in the web app's Settings (the link on the pane's modeline).
 
-**Roles are the user's** (`wb route`): which model each kind of work goes to (`significant`,
-`trivial`, `writing`: GPU or API, each side's model, thinking, one day cap). Change a role, or
-start on an API model, when the user asks (their words are the yes), never on your own initiative:
-recommend, and run it once they ask. When they ask for a
+**Roles are the user's, and you grow them with them** (`wb route`): which model each kind of work
+goes to (`significant`, `trivial`, `writing` and theirs: GPU or API, each side's model, thinking, one
+day cap). Change a role, or start on an API model, when the user asks (their words are the yes); on
+your own initiative only the learned changes below (*Roles grow with use*): otherwise recommend, and run it once they ask. When they ask for a
 change, run it as a command of its own (`wb route trivial <exact provider/model id>`, `wb route
 all gpu|api|both`, `wb route <role> --gpu <id|auto>`) and say its change line in one line. Where
 Asking first asks before `roles` or `spend`, the mod shows them the change in a dialog first, and a
@@ -331,6 +331,26 @@ on the role's API model, as you set`; and a role's **fallback** (`wb route <role
 down, at the start or once mid-task (`on the role's fallback, as you set`; the report's `fallback:`
 line). Never set a fallback yourself: recommend one (another provider's model, or `gpu`) when a
 provider's stops keep the user's tasks waiting, and run it only when they ask.
+**Roles grow with use.** After a job no role's *used for* fits (a sprite edit, a voice line, done
+by you or an engine), run `wb route seen <kind> --what "<the job in a few words>"` (`--makes
+image|audio|video` when an engine made it), `<kind>` the name you would give its role, the same one
+each time. On the third in a week its line prints the `wb route add <kind> … --learned …` to run
+(and its engine's `--generator`, or with no GPU model here the API model your roles use): run
+each, then say in one line what you added and its undo (`wb route undo <kind>`); a role starts on
+the GPU. Each week's model check and an accept that tips a
+role's record (`note: … wb route learn`) bring `wb route learn`: each role's own record, a line per
+model change it argues for (accepts, kept takes, then what an accepted task costs), with the
+command to run (`--learned` and its evidence): run each, and say each in one line with its undo. A
+line that says `recommend` (a role the user set, a provider none of their roles uses) is theirs:
+recommend it, never run it; a user on the GPU only is never offered an API model. A learned change asks first
+where Asking first asks before `roles` (or `spend`; past the paid limit always), as theirs does.
+Only a role added and a role's model are ever learned: never `--learned` for the day cap, the busy
+GPU, the Agents switch, a fallback, thinking, skills, `local_only` or the paid limit (wb refuses
+them). The user's words win and stay: when they say which model a role uses, that a role shouldn't
+exist, or what to do when the GPU is busy, add `--said "<their words>"` to the change (`wb route
+busy api|wait` takes it always: the busy GPU is never a guess); it writes their line in How you
+work's Roles section, which no learned change reverses. Their "undo that" is `wb route undo <role>
+--said "<their words>"`; Settings shows each learned change on its role's card, with an Undo there.
 A deep workflow's role (find, verify, judge, fix, review, build, choose, critic) runs on the role it
 follows (judge: trivial; the rest: significant) until the user gives it a model of its own (`wb route
 <name> own`, or any `wb route <name> …` change); `wb route <name> follow` puts it back. Its Used for
@@ -349,7 +369,8 @@ real tasks with `--model` (ones you'd review closely anyway).
 its choices and what each does). When they are unsure about an option, explain it from `wb
 settings`. Change one when they ask for that change, never on your own: their ask is the yes. `wb
 settings set <key> <value>` applies it as the web app does and prints wb's line: say it in one
-line. For a setting that needs more to work, a note: set that up too, and say what you did in one
+line. Their words go with it as `--said "<their words>"`: `busy` and an `undo-<role>` need them, a
+role's rows take them (wb route's `--said`). For a setting that needs more to work, a note: set that up too, and say what you did in one
 line (asked first only where Asking first asks before `installs`). One ask covers the change asked
 for and nothing more. Never change a setting unasked, and after a no don't bring it up again. The
 exception is what you learn about the user: Studio's How you work, your notes and a project's
@@ -380,8 +401,8 @@ agent's message. Every ask you still make ends with its way out: (Say "don't ask
 <topic>" and I won't again.) An **offer** of what they didn't ask for (a patch upstream, a
 schedule, a global rule) is the `offers` topic, each kind made once, ever: below Careful it is one
 line saying what you can do, never a question you wait on; at Careful it is a question. Their
-answer goes at once to `wb notes add` ("Offers: workbench patches: no") so no session offers it
-again; with their "never ask: offers" line, offer nothing. No level or line moves the hard rules, which are not
+answer goes at once to `wb notes add` ("Offers: workbench patches: no"; a no as `declined: <offer>,
+<MM-DD>`, which `wb studio` prints too), which workbench mode reads and Studio shows with a Drop, so it is never made again; with their "never ask: offers" line, offer nothing. No level or line moves the hard rules, which are not
 questions: a repo's `local_only`, the agent's lane, a credential kept from agents, the day cap, a
 paid limit they set, and that an agent never answers for the user at any level.
 **API models and privacy.** An API model sends the repo, its spec, the CLAUDE.md files and the
@@ -782,7 +803,8 @@ not what your rerun of the task's `--test` or setup writes, nor another build yo
 your edit tools or a command that names them, not with a script that doesn't.
 `note: git ignores N more files … leaves out as build or test output` names the rest you or the
 agent changed there: `wb next`'s stay in the worktree (`git -C <worktree> add -f <file>` keeps one), `wb
-accept`'s are copied to the task's `left-out/` before the worktree goes. `note: the commit leaves
+accept`'s are copied to the task's `left-out/` before the worktree goes (one it couldn't copy, or too
+many or too large to, keeps the worktree, and says so). `note: the commit leaves
 out a run's caches` names the `__pycache__/`, `.pytest_cache/`… your test run left that git doesn't ignore.
 When a command says the repo `moved or was deleted`, ask the user where it is now, then
 `wb relocate <name> --repo <dir>`; a removed linked worktree needs nothing (its main one is used).
@@ -805,7 +827,8 @@ through `wb studio ask` (*Asking first*), never a note: every gate reads it ther
 you how else they want delegation run (a review bar, a style they always want, their answer to an
 offer), and it would hold in any project, `wb notes add "<it, in one sentence>"`. Any memory your host keeps stays in one
 project; these notes come back in every session in workbench mode (a `user-notes` block). A fact about one repo
-goes in that repo's CLAUDE.md instead. Drop a note that has stopped holding (`wb notes drop N`).
+goes in that repo's CLAUDE.md instead. Drop a note that has stopped holding (`wb notes drop N`); the user
+can drop one in Studio too.
 
 ## 6. Finish
 - Approved: `wb accept <name> -m "<conventional commit subject>"` commits on `delegate/<name>`

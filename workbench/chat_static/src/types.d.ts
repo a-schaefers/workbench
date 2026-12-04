@@ -16,7 +16,7 @@ type Listen = import('../../../mod/types/wire.js').Listen
 type Driver = import('../../../mod/types/wire.js').Driver
 type Msg = import('../../../mod/types/wire.js').ChatMsg
 // a message in the outbox (wb-chat-out-<cid>), until the server has it
-interface Outgoing { cid: string; text: string; ts: number; error?: string; about?: About; files?: WbFile[]; thread?: string }  // thread: the conversation it goes to (#1704)
+interface Outgoing { cid: string; text: string; ts: number; error?: string; about?: About; files?: WbFile[]; thread?: string; wait?: boolean; tab?: string; view?: string }  // thread: the conversation it goes to (#1704); wait: not known yet, held for the server's first state, by the tab it was typed in, in the view it was typed in (`view`: a conversation's, none for All) (#1795)
 type Listener = import('../../../mod/types/wire.js').Listener
 type OpenTask = import('../../../mod/types/wire.js').OpenTask
 type ChatThread = import('../../../mod/types/wire.js').ChatThread
@@ -42,6 +42,8 @@ type SettingChange = import('../../../mod/types/wire.js').SettingChange
 type StudioFound = import('../../../mod/types/wire.js').StudioFound
 type StudioItem = import('../../../mod/types/wire.js').StudioItem
 type StudioNote = import('../../../mod/types/wire.js').StudioNote
+type UserNote = import('../../../mod/types/wire.js').UserNote
+type MediaDefault = import('../../../mod/types/wire.js').MediaDefault
 type AskTopic = import('../../../mod/types/wire.js').AskTopic
 
 // ---- the views' API (app.ts's window.WB, frozen) ----
@@ -51,7 +53,6 @@ interface Posted { ok: boolean; status: number; headers: Headers; json(): Promis
 interface WbInit extends Omit<RequestInit, 'body'> { body?: BodyInit | object | null }
 interface WbView { mount?(at: HTMLElement): void; show?(): void; hide?(): void }
 interface WbApi {
-  token(): string
   api(path: string, init?: WbInit): Promise<Response>
   post(path: string, body: unknown): Promise<Posted>
   view(name: string, mod: WbView): void

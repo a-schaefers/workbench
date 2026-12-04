@@ -199,6 +199,10 @@ LIVE = [("off", "Off (default)", "Claude's headless conversations run as claude 
          "terminal between turns, and anything not allowed is refused."),
         ("on", "On", "Where tmux is found, each runs in a tmux session of wb's: wb attach joins it mid-turn, and "
          "anything not allowed waits for your answer there.")]
+# The web app's language (chat.LANGS, `wb chat lang <value>`, chat.json `lang`): Auto, then English
+# and each language a catalog is written for, each named in itself (never translated, lang_stops)
+LANG_AUTO = ("auto", "Auto (default)", "Each device in its browser's language when there is a translation for it, else English.")
+LANG_SAYS = "The web app in this language, on every device."
 SPLASH = [("on", "Enabled (default)", "The first /workbench of a session opens with a short animation; any "
            "key skips it."),
           ("off", "Off", "The Tasks page opens at once.")]
@@ -340,7 +344,7 @@ BY = ("web", "claude")  # apply()'s writers: the web app's click, Claude's `wb s
 LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver", "coding": cli.CODING_LABEL,
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
-          "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme", "newchat": "New chat",
+          "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme", "lang": "Language", "newchat": "New chat",
           "web-answers": "Answer prompts here",
           "web-mirror": "Show the terminal's answers here",
           "web-boot": "Start at boot", "web-carry-on": "Carry on after a restart",
@@ -372,6 +376,8 @@ def label_of(key: str) -> str:
         return DESCRIBE_LABELS[head].format(routes.label(rest))
     if head == "remove" and rest in routes.all_roles():
         return f"Remove {routes.label(rest)}"
+    if head == "undo":  # a learned change's undo (#1733): its role may be gone once undone
+        return f"Undo {routes.label(rest) if rest in routes.all_roles() else rest}'s learned change"
     if head == "follow" and rest in routes.WORKFLOW_LABELS:  # #1652
         return f"{routes.WORKFLOW_LABELS[rest]}'s model"
     if head == "size":
@@ -710,6 +716,17 @@ def _media_rows(m: dict | None) -> list[dict]:
     return out
 
 
+def media_defaults(media: dict | None = None) -> list[dict]:
+    """Each media kind's default engine as Settings › GPU's row has it (#1751: Studio's What <who>
+    can use marks it, read-only, linking to that row): [{kind, label, name, key}], a kind only while
+    its row is drawn (_media_rows: two engines or more; one alone is no choice). ``media`` is `wb
+    models --json`'s; None reads the engine files here (cli._media_json: small files, in-process)."""
+    media = cli._media_json() if media is None else media
+    rows = {r["key"]: r for r in _media_rows({"media": media})}
+    return [{"kind": kind, "label": label, "name": rows[key]["value"], "key": key}
+            for kind, label, _ in MEDIA if (key := f"media-{kind}") in rows]
+
+
 def _outbox_row(waiting: list[dict]) -> dict:
     """The posts waiting for the user (upstream.py), with Send all and Drop all."""
     n = len(waiting)
@@ -825,6 +842,25 @@ def _follow_rows(r: dict | None) -> list[dict]:
         out.append(_choice(f"follow-{name}", "workflows", label_of(f"follow-{name}"), stops,
                            routes.FOLLOW if follows else routes.OWN, more=bool(follows)))
     return out
+
+
+def _learned_row(name: str, label: str, row: dict) -> dict | None:
+    """A role the orchestrator changed on its own (#1733): routes.json's `learned` record said on its
+    card, not under More, with its Undo (`wb route undo`), which puts back the row before (or removes
+    a role it added) and writes the user's line in How you work, so it is never learned again. None
+    for a role with no record: one the user set looks as it always did."""
+    rec = row.get("learned")
+    if not isinstance(rec, dict) or not isinstance(rec.get("ts"), (int, float)):
+        return None
+    day = time.strftime("%m-%d", time.localtime(rec["ts"]))
+    what = "added this role" if rec.get("added") else "changed this role's model"
+    back = "Removes the role" if rec.get("added") else "Puts back the model it had before"
+    return {"key": f"undo-{name}", "group": name, "label": label_of(f"undo-{name}"), "kind": "action",
+            "text": f"Learned {day}: the orchestrator {what}, on this evidence: {rec.get('why') or '?'}.",
+            "brief": f"learned {day}",
+            "choices": [{"value": "undo", "label": "Undo",
+                         "says": f"{back}, and How you work keeps your choice so it isn't learned again "
+                                 f"(wb route undo {name})."}]}
 
 
 def _remove_row(name: str, label: str) -> dict:
@@ -959,6 +995,8 @@ def _build() -> dict:
                 out.append(c)
                 continue
             out.append(c)
+            if learned := _learned_row(name, label, row):  # #1733: on its card, never only in the terminal
+                out.append(learned)
             if gen := routes.generator_of(name, {"roles": {name: row}}):  # #1652: the engine, not the side
                 c["says"] = f"{label} makes {routes.MAKES[gen[0]]} with {gen[1]} (wb {gen[0]} --role {name})."
             out.extend(_describe_rows(name, label, row))
@@ -1067,6 +1105,8 @@ def _build() -> dict:
     out += asking_rows()
     out += studio_rows()
     out.append(_choice("theme", "web", LABELS["theme"], THEME, chat.theme()))
+    if len(chat.langs()) > 1:  # none installed (the default: docs/translations.md): no row, Settings as it was
+        out.append(_choice("lang", "web", LABELS["lang"], lang_stops(), chat.lang()))
     out.append(_choice("newchat", "web", LABELS["newchat"], NEWCHAT, "on" if chat.new_chat_on() else "off"))
     out += _decide_rows()
     answers = "on" if chat.answers_on() else "off"
@@ -1086,6 +1126,11 @@ def _build() -> dict:
     # a role of the user's own (#1625): its card after the built-ins', before Agents and roles
     out.sort(key=lambda x: order.get(x["group"], len(routes.ROLES) - 0.5))  # stable: each group's rows keep their order
     return {"at": time.monotonic(), "rows": out, "routes": r, "models": m}
+
+
+def lang_stops() -> list:
+    """The Language row's choices: Auto, then English and each language with a catalog (chat.langs)."""
+    return [LANG_AUTO, *((code, chat.LANGS[code], LANG_SAYS) for code in chat.langs())]
 
 
 def _updates_stops(who: str) -> list:
@@ -1152,14 +1197,18 @@ def setup_rows() -> list[dict]:
 # --set-file <tmp> --base <version>`, refused over a newer page, HTTP 409 with the page as it is
 # now), the paid limit (a `number` in dollars a request, through `wb studio limit`), what the driver
 # can use (`found`: found.json as `wb studio` wrote it from the driver's own shell, never probed
-# here), its notes (`learned`; each one's Drop the `studio.drop` action's choice: the click is the
-# yes, `wb studio learn --drop <id>`), How it will choose (`choose`, and whether the page changed
+# here, with `defaults`, each media kind's engine Settings › GPU has as the default, #1751), its
+# notes (`learned`: the driver's tool facts, each one's Drop the `studio.drop` action's choice, the
+# click the yes, `wb studio learn --drop <id>`; and `user_notes`, wb notes, Asking's answers to
+# offers and every declined one, each Drop the `studio.user-drop` action's, `wb notes drop <id>`,
+# #1751), How it will choose (`choose`, and whether the page changed
 # after it was written) and Asking first (`studio.asks`, kind `asking`: the level and every topic's
 # verdict, each topic's toggle writing its line in How you work; the level's row `studio.level`, in
 # Agents and roles: #1720).
 # Read from small files in-process, never a child: GET /api/settings?group=studio is this alone
 STUDIO_FOUND, STUDIO_NOTES, STUDIO_CHOOSE = "studio.found", "studio.learned", "studio.choose"
 STUDIO_DROP, STUDIO_ASKS, STUDIO_POINTER = "studio.drop", "studio.asks", "studio-pointer"
+STUDIO_USER_DROP = "studio.user-drop"  # a wb note's Drop, by its id (#1751)
 # Asking first's stops (#1720, the owner's, 2026-12-04): Never, Normal, Careful, and his words, studio.LEVEL_SAYS;
 # Custom (#1747), every topic's switch unlocked from the level it was on
 ASK_LEVEL_LABELS = {"never": "Never", "normal": "Normal (default)", "careful": "Careful", "custom": "Custom"}
@@ -1245,7 +1294,12 @@ def studio_rows(driver: str | None = None) -> list[dict]:
         except OSError:
             mtime = None
         found = studio.read_found()
+        try:
+            studio.move_declined()  # declined offers in one store, wb notes (#1751)
+        except OSError:
+            pass  # read as they are: the move waits for a write that can be made
         notes = list(reversed(studio.notes()))  # newest first, as the view and `wb studio learned` list them
+        yours = cli.user_notes()  # wb notes' order: the numbers `wb notes drop N` takes
     except OSError as e:
         return [_note("studio-why", "studio", f"Studio can't be read: {e}")]
     driver = driver or _driver_key(found.get("who") if isinstance(found, dict) else None)
@@ -1261,14 +1315,18 @@ def studio_rows(driver: str | None = None) -> list[dict]:
                 "pointer": ASKING_POINTER})
     now = store.now()
     out.append({"key": STUDIO_FOUND, "group": "studio", "label": f"What {who} can use", "kind": "found",
-                "value": None, "found": found,
+                "value": None, "found": found, "defaults": media_defaults(),
                 "age": max(0.0, now - float(found["ts"])) if found and isinstance(found.get("ts"), (int, float)) else None})
     out.append({"key": STUDIO_NOTES, "group": "studio", "label": f"{who}'s notes", "kind": "learned",
-                "value": None, "notes": notes})
+                "value": None, "notes": notes, "user_notes": yours})
     if notes:
         out.append({"key": STUDIO_DROP, "group": "studio", "label": f"Drop one of {who}'s notes", "kind": "action",
                     "text": f"Drop one of {who}'s notes (wb studio learn --drop <id>).",
                     "choices": [{"value": n["id"], "label": "Drop", "says": n["text"]} for n in notes]})
+    if yours:
+        out.append({"key": STUDIO_USER_DROP, "group": "studio", "label": "Drop one of your standing notes", "kind": "action",
+                    "text": "Drop one of your standing notes (wb notes drop <id>).",
+                    "choices": [{"value": n["id"], "label": "Drop", "says": n["text"]} for n in yours]})
     choose_ts = (found or {}).get("choose_ts")
     changed_at = max([t for t in (mtime, (edited or {}).get("ts")) if isinstance(t, (int, float))], default=None)
     out.append({"key": STUDIO_CHOOSE, "group": "studio", "label": f"How {who} will choose", "kind": "choose",
@@ -1457,6 +1515,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["upstream", "mode", value]
     if key == "theme":
         return ["chat", "theme", value]
+    if key == "lang":
+        return ["chat", "lang", value]
     if key == "web-answers":
         return ["chat", "answers", value]
     if key == "web-mirror":
@@ -1479,6 +1539,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["route", "driver", value]
     if key == STUDIO_DROP:  # a note's Drop, by its id: never a number, which a note added meanwhile moves
         return ["studio", "learn", "--drop", value]
+    if key == STUDIO_USER_DROP:  # a wb note's, by its id as well (#1751)
+        return ["notes", "drop", value]
     if head == "run":
         return ["run", "stop" if value == "stop" else "report", rest]
     if head == "mine":  # Customize (#1463 P6): mine-card-<name>, mine-flow-<name>
@@ -1486,6 +1548,8 @@ def _argv(row: dict, value) -> list[str]:
         return [kind, "diff" if value == "diff" else "reset", name]
     if head == "remove":
         return ["route", "remove", rest]
+    if head == "undo":  # #1733: a learned change undone from its card
+        return ["route", "undo", rest]
     if head == "skills":
         return ["route", rest, "--skills", value]
     if head == "gen":
@@ -1599,17 +1663,32 @@ def _uploaded(role: str, text) -> Path:
     return at / "SKILL.md"
 
 
-def apply(key: str, value, by: str = "web", via: str | None = None) -> dict:
+def with_said(argv: list[str], said: str | None) -> list[str]:
+    """``argv`` with the user's words (`wb settings set … --said`, #1733's second review) as its wb
+    route's --said: a role's row, busy, a removal or an Undo. ValueError for a row whose wb call
+    writes no line of the user's (the cap, the Agents switch, the driver, any row not a route's)."""
+    if said is None:
+        return argv
+    if argv[0] != "route" or argv[1] in ("cap", "all", "driver"):
+        if (tmp := _page_file(argv)) is not None:
+            tmp.unlink(missing_ok=True)  # How you work's text, written for a call that won't run
+        raise ValueError("--said goes with a role's row, busy, a removal or an Undo (they write the user's line "
+                         "in How you work)")
+    return [*argv, "--said", said]
+
+
+def apply(key: str, value, by: str = "web", via: str | None = None, said: str | None = None) -> dict:
     """Set ``key`` to ``value`` through its wb command: {"ok", "said", "help"?, "detail"?, "page"?}
     (`page`: a refusal in the page's words, or a note to a change that went through: page_line)
     (`detail`: a run's Summary, its report, cut at RUN_DETAIL_CHARS). KeyError for no
     such row, ValueError for a value it doesn't take (nothing runs for either); `ok` false is wb's
     refusal, `said` its line. `help`, when the value chosen needs Claude's help to work (HELP).
     `by` (BY): "web", the user's click, never gated; "claude", run as its caller (child_env).
-    ``via``: the delegate whose token asked (#1724), named on the logged row."""
+    ``via``: the delegate whose token asked (#1724), named on the logged row. ``said``: the
+    user's words, a driver's (with_said)."""
     if by not in BY:
         raise ValueError(f"by is one of {', '.join(BY)}")
-    argv = _argv(_row(key), value)
+    argv = with_said(_argv(_row(key), value), said)
     with _WRITE:
         try:
             code, out, err = _call(argv, WRITE_TIMEOUT_S, by, via)
@@ -1664,13 +1743,13 @@ def page_line(key: str, said: str, ok: bool = False) -> str:
     return f"{label_of(key)} wasn't changed: {text}." if text else f"{label_of(key)} wasn't changed."
 
 
-def dry_run(key: str, value) -> tuple[int, str, str]:
-    """What apply(key, value, by="claude") would ask the mod's dialog: for a row whose wb call is
-    a `wb route`, that call's `--dry-run --json` (exit code, stdout, stderr), else no gate
-    (`{"change": "", "gate": false}`). The mod shows its `change` and, on the user's Allow,
+def dry_run(key: str, value, said: str | None = None) -> tuple[int, str, str]:
+    """What apply(key, value, by="claude", said=said) would ask the mod's dialog: for a row whose
+    wb call is a `wb route`, that call's `--dry-run --json` (exit code, stdout, stderr), else no
+    gate (`{"change": "", "gate": false}`). The mod shows its `change` and, on the user's Allow,
     writes its `approval` to route-ok.json, which the real call then takes (#1287). KeyError and
     ValueError as apply's."""
-    argv = _argv(_row(key), value)
+    argv = with_said(_argv(_row(key), value), said)
     if argv[0] != "route":
         if (tmp := _page_file(argv)) is not None:
             tmp.unlink(missing_ok=True)  # How you work's text, written for a call that won't run
@@ -1767,7 +1846,12 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
             return (f"{STUDIO_ASK}{pos[0]}", pos[1]) if len(pos) == 2 and not any(x.startswith("-") for x in pos) else None
         return None
     if a[:2] == ["route", "add"] and len(a) > 2 and "--dry-run" not in a and "--json" not in a:
-        return "add-role", a[2]  # Add a role's form (#1625): its flags are its fields
+        return "add-role", a[2]
+    # a learned change undone (#1733): the card's Undo, the terminal's, or a driver's on the user's
+    # words (--said, which the row's value never holds)
+    if a[:2] == ["route", "undo"] and len(a) in (3, 5) and not a[2].startswith("-") \
+            and (len(a) == 3 or a[3] == "--said"):
+        return f"undo-{a[2]}", "undo"  # Add a role's form (#1625): its flags are its fields
     # a role's Used for, Skills and upload (#1652): `wb route <role> --used-for|--skills|--skill-from X`
     if len(a) == 4 and a[0] == "route" and a[1] in routes.all_roles() and a[2] in DESCRIBE_FLAGS:
         head = DESCRIBE_FLAGS[a[2]]
@@ -1798,7 +1882,7 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return "decide-via", rest[1]
     if cmd == "experiment" and len(rest) == 2 and rest[0] == "probe":
         return "probe", rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] in ("theme", "newchat"):
+    if cmd == "chat" and len(rest) == 2 and rest[0] in ("theme", "newchat", "lang"):
         return rest[0], rest[1]
     if cmd == "chat" and len(rest) == 2 and rest[0] == "answers":
         return "web-answers", rest[1]
@@ -1853,6 +1937,8 @@ def current(key: str):
             return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
         if head == "remove":
             return "kept" if rest in routes.all_roles() else "removed"
+        if head == "undo":  # #1733: a role's learned record, until its undo (or any change of the user's)
+            return "learned" if isinstance((routes.read()["roles"].get(rest) or {}).get("learned"), dict) else "undone"
         if head == "follow" and rest in routes.WORKFLOW:  # #1652: a row of its own, or none
             return routes.OWN if rest in routes.all_roles() else routes.FOLLOW
         if head in DESCRIBE_LABELS and rest in routes.all_roles():  # #1652
@@ -1895,6 +1981,8 @@ def current(key: str):
             return "on" if cli.splash_on() else "off"
         if key == "theme":
             return chat.theme()
+        if key == "lang":
+            return chat.lang()
         if key == "web-answers":
             return "on" if chat.answers_on() else "off"
         if key in ("web-boot", "web-carry-on"):

@@ -6,12 +6,12 @@
      is hidden or the reader prefers less motion.
    - Nothing sent twice or lost. A message goes into a local outbox with its own id first and is
      retried until the server has it; the server ignores an id it already holds.
-   - Always reconnecting. A fetch-streamed event stream (it carries the token as a header, which
+   - Always reconnecting. A fetch-streamed event stream (it carries the key as a header, which
      EventSource can't), a heartbeat watchdog, jittered backoff, a pause while hidden and an
      instant resync on return or when the network comes back. */
 (() => {
   'use strict'
-  const K = { token: 'wb-chat-token', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint', grant: 'wb-chat-grant' }
+  const K = { token: 'wb-chat-token', proof: 'wb-chat-proof', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint', grant: 'wb-chat-grant' }
   const BACKOFF = [500, 1000, 2000, 4000, 8000, 15000, 30000]
   let viewing: string | null = null, sweeping = false  // the photo the viewer shows; a sweep of object URLs queued (#746)
   let nearView: IntersectionObserver | null = null  // loads the thread's thumbnails as they near the view (#754)
@@ -26,6 +26,35 @@
   const FLOW_MS = 40
 
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+  // ---- the page's own words in its language (i18n.ts; docs/translations.md): index.html's, found
+  // as scripts/web.py's `build` finds them (its _Page): an element whose words are text and <code>
+  // alone is one string, its code in backticks; else each of its text nodes; and the attributes a
+  // person reads or hears. Never the story's (`data-story`: storyInto says them), nor code, nor
+  // `translate="no"`. Only in another language: in English the page is as written
+  const I18N_ATTRS = ['aria-label', 'title', 'placeholder', 'alt']
+  const I18N_SKIP = new Set(['SCRIPT', 'STYLE', 'svg', 'CODE', 'HEAD', 'TITLE'])
+  const squeeze = (s: string) => s.split(/\s+/).join(' ').trim()
+  function i18nDom(el: Element) {
+    if (I18N_SKIP.has(el.tagName) || el.hasAttribute('data-story') || el.getAttribute('translate') === 'no') return
+    for (const a of I18N_ATTRS) {
+      const v = el.getAttribute(a), was = v ? squeeze(v) : ''
+      if (was && t(was) !== was) el.setAttribute(a, t(was))
+    }
+    const kids = [...el.childNodes].filter(k => k.nodeType === Node.TEXT_NODE || k.nodeType === Node.ELEMENT_NODE)
+    const words = kids.some(k => k.nodeType === Node.TEXT_NODE && (k.textContent || '').trim())
+    if (words && kids.every(k => k.nodeType === Node.TEXT_NODE || (k as Element).tagName === 'CODE')) {
+      const was = squeeze(kids.map(k => k.nodeType === Node.TEXT_NODE ? k.textContent : '`' + k.textContent + '`').join(''))
+      const said = t(was)
+      if (said !== was) el.replaceChildren(...said.split('`').map((part, i) => i % 2 ? Object.assign(document.createElement('code'), { textContent: part }) : document.createTextNode(part)))
+      return
+    }
+    for (const k of kids) {
+      if (k.nodeType === Node.ELEMENT_NODE) { i18nDom(k as Element); continue }
+      const was = squeeze(k.textContent || '')
+      if (was && t(was) !== was) k.textContent = t(was)
+    }
+  }
+  if (lang() !== 'en') i18nDom(document.body)
   const scroller = $('scroll'), thread = $('thread'), net = $('net'), input = $<HTMLTextAreaElement>('input'),
     sendBtn = $<HTMLButtonElement>('send'), jump = $('jump'), presence = $('presence'), presenceText = $('presence-text')
 
@@ -41,31 +70,110 @@
   function drawHint() { $('hint').hidden = hintGone || !$('intro').hidden || !!document.querySelector('.keyless') || !$('driver-state').hidden }
   $('hint-x').onclick = () => { hintGone = true; save(K.hint, true); drawHint() }
 
-  // ---- the key ----
-  let token = ''
+  // ---- the key (#1707) ----
+  // The link's token (its fragment, or an older installed app's start_url `?token=`) or the
+  // installed app's install key (its start_url `?install=`, from the keyed manifest: keyManifest,
+  // taken only while the app has no proof of its own) is held only until its first answer, which
+  // sets the page's session,
+  // an HttpOnly cookie no script reads, and says the session's proof (PROOF), which the page keeps
+  // in this origin's storage and sends from then on in place of the token. The token is never in
+  // localStorage (an older page's stored one is taken to a session once, then dropped), so this
+  // origin's storage holds only a proof, nothing without the browser's own cookie. Scripts, curl and the
+  // agents keep their bearer. A proof refused (a new key on the computer, or 400 days unused)
+  // asks for the link again (refused), but in the installed app, whose start_url's install key
+  // opens a new session (keyedFetch: a holiday away asked for the link, #1707's second review).
+  // Until its first answer the token is held in this tab's sessionStorage too (UNTAKEN), never
+  // localStorage: a tab opened in the background, or a reload before any answer, kept nothing
+  // and asked for the link (over plain http to a proxy name, where only a POST used to answer
+  // with the session, 2026-12-04); it goes once a proof is said.
+  const PROOF = 'X-WB-Session'  // chat.SESSION_HEADER
+  const ASK = 'new'             // chat.SESSION_ASK: said beside the token while there is no proof
+  const UNTAKEN = 'wb-chat-held'   // sessionStorage: {token, installing} not yet taken
+  let token = '', proof: string = load(K.proof, ''), installing = false, appKey = ''
+  const hold = () => { try { token ? sessionStorage.setItem(UNTAKEN, JSON.stringify({ token, installing })) : sessionStorage.removeItem(UNTAKEN) } catch {} }
   {
-    // the link's fragment, or the installed app's start_url (`?token=`, from the keyed manifest)
     const m = location.hash.match(/token=([\w-]+)/) || location.search.match(/[?&]token=([\w-]+)/)
-    if (m) { token = m[1]; save(K.token, token); history.replaceState(null, '', location.pathname) }
-    else token = load(K.token, '')
+    const app = location.search.match(/[?&]install=([\w-]+)/)
+    let untaken: any = null
+    try { untaken = JSON.parse(sessionStorage.getItem(UNTAKEN) || 'null') } catch {}
+    if (m || app) history.replaceState(null, '', location.pathname)
+    if (app) appKey = app[1]
+    if (m) token = m[1]
+    else if (app && !proof) { token = app[1]; installing = true }
+    else if (untaken && typeof untaken.token === 'string') { token = untaken.token; installing = !!untaken.installing }
+    else if (!proof) token = load(K.token, '')
+    hold()
   }
+  const keyed = () => !!(token || proof)
+  // the one request that carries the token, until its answer: two at once would each set a
+  // session, and the proof kept could be the one whose cookie the browser dropped
+  let keying: Promise<void> | null = null
+  function tookKey(said: string | null, ok: boolean, sent: string, sentProof: string) {
+    if (said && said !== proof) { proof = said; save(K.proof, said); keepKey() }
+    // a new session's proof, or the proof sent beside the token taken: the session is live, the token goes
+    if (sent && sent === token && (said || (ok && sentProof))) { token = ''; hold(); try { localStorage.removeItem(K.token) } catch {} }
+  }
+  // fetch with the key: the token while there is no session yet, else the session's proof (its
+  // cookie the browser's); any answer may say a new proof
+  async function keyedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+    while (token && keying) await keying
+    const headers = new Headers(init.headers || {}), sent = token, sentProof = proof
+    if (sent) headers.set('Authorization', 'Bearer ' + sent)
+    if (sentProof || sent) headers.set(PROOF, sentProof || ASK)
+    const r = fetch(path, { ...init, headers })
+    if (sent) {
+      // held at most CONNECT_MS: one that never answers (a computer that takes calls and says
+      // nothing) must not hold every later request; the next then carries the token itself
+      const k: Promise<void> = keying = Promise.race([
+        r.then(a => tookKey(a.headers.get(PROOF), a.ok, sent, sentProof), () => {}),
+        new Promise<void>(done => setTimeout(done, CONNECT_MS))])
+        .finally(() => { if (keying === k) keying = null })
+    }
+    const a = await r
+    if (!sent) tookKey(a.headers.get(PROOF), a.ok, sent, sentProof)
+    if (a.status === 401 && !sent && appKey) {
+      // the installed app's session ended (unused past chat.SESSION_DAYS): its start_url's install
+      // key opens a new one, as at its first launch; a key refused too asks for the link (refused)
+      if (!token && sentProof === proof) { token = appKey; installing = true; hold() }
+      if (token || sentProof !== proof) return keyedFetch(path, init)
+    }
+    return a
+  }
+  // a 401: the token, if one went, was not taken; else the page's session ended, unless another
+  // tab of this page took a new one meanwhile (its proof stored): then that one, and on
+  function refused() {
+    const kept: string = load(K.proof, '')
+    if (!token && kept && kept !== proof) { proof = kept; setTimeout(() => { connect(); flush(true) }, 0); return }
+    keyless(token ? (installing ? t("This app's key has ended (the computer has a new key).")
+      : t('That key was not accepted.'))
+      : t("This page's session ended (the computer has a new key, or the page went 400 days unused)."))
+  }
+  addEventListener('storage', e => { if (e.key === K.proof && !token) { const p = load(K.proof, ''); if (p) proof = p } })
   // The app installs only from https. http://localhost is a secure context too, so Chromium
   // offered the install there as well, and one computer ended up with two apps of the same name,
   // the localhost one useless away from it (the user, 2026-11-18): over http the page has no
   // manifest, so no browser offers it
   const https = location.protocol === 'https:'
   function keyManifest() {
-    // An installed app on iPhone has its own storage, not Safari's: the manifest it's installed
-    // from carries the key, so it opens keyed (the user, 2026-11-18: no key to paste in the app)
+    // An installed app on iPhone has its own storage and cookies, not Safari's: the manifest it's
+    // installed from names an install key (chat.install_key: it opens a session, never the
+    // token), so the app opens keyed (the user, 2026-11-18: no key to paste in the app). Every
+    // keyed load asks for one, the token or the session alike: the page keeps no token past its
+    // first answer, and an install from a later visit opened keyless (#1707's review, 2026-12-04)
     const link = document.querySelector<HTMLLinkElement>('link[rel=manifest]')
-    if (link && !https) link.remove()
-    else if (link) link.href = '/manifest.webmanifest' + (token ? '?k=' + encodeURIComponent(token) : '')
+    if (!link) return
+    if (!https) { link.remove(); return }
+    const point = (k: string) => { link.href = '/manifest.webmanifest' + (k ? '?k=' + encodeURIComponent(k) : '') }
+    point('')
+    if (!keyed()) return
+    keyedFetch('/api/install', { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
+      .then(d => { if (d && typeof d.key === 'string' && keyed()) point(d.key) }, () => {})
   }
   keyManifest()
 
   // ---- state ----
   // Until the first live state, the thread this page last had, so a reload shows it at once
-  let state: ChatState = { messages: token ? load(K.thread, []) : [], push: {}, listener: null }
+  let state: ChatState = { messages: keyed() ? load(K.thread, []) : [], push: {}, listener: null }
   let live = false
   // the computer answering: not while the stream fails past its first tries, or offline. Without
   // it the header said "Claude · listening" in green under "Can't reach the computer" (#1415,
@@ -76,6 +184,14 @@
   // used. A single shared array was each tab's own copy saved over the others': two tabs offline,
   // and only the second tab's message ever reached the server (#199, the 2026-11-19 audit).
   const OUT = 'wb-chat-out-'
+  // this tab, across its reloads (sessionStorage is the tab's own): a message held from All is
+  // addressed by the tab it was typed in when the user must pick (`address`, #1795)
+  const TAB = (() => {
+    let t = ''
+    try { t = sessionStorage.getItem('wb-chat-tab') || '' } catch {}
+    if (!t) { t = crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2); try { sessionStorage.setItem('wb-chat-tab', t) } catch {} }
+    return t
+  })()
   const outItems = () => {
     const out: Outgoing[] = []
     try {
@@ -219,13 +335,13 @@
   const finishAll = () => { for (const id of [...flows.keys()]) finishFlow(id); toEnd() }
 
   // ---- drawing ----
-  const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString(i18nLocales(), { hour: 'numeric', minute: '2-digit' })
   function dayName(ts: number) {
-    const d = new Date(ts * 1000), t = new Date()
-    const y = new Date(t); y.setDate(t.getDate() - 1)
-    if (d.toDateString() === t.toDateString()) return 'Today'
-    if (d.toDateString() === y.toDateString()) return 'Yesterday'
-    return d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })
+    const d = new Date(ts * 1000), today = new Date()
+    const y = new Date(today); y.setDate(today.getDate() - 1)
+    if (d.toDateString() === today.toDateString()) return t('Today')
+    if (d.toDateString() === y.toDateString()) return t('Yesterday')
+    return d.toLocaleDateString(i18nLocales(), { weekday: 'long', month: 'short', day: 'numeric' })
   }
   // navigator.clipboard exists only in a secure context: over plain http through a tunnel's
   // address it is undefined and every copy said "copy failed" (#745). There a selected textarea
@@ -277,8 +393,9 @@
   }
   // a reply's writer: its `driver`; none, Claude Code's before 2.2 (its session or pid), else
   // unnamed (a terminal's `wb chat reply`, another driver's), which read "Claude" (2026-12-02)
-  const writerOf = (m: Msg) => nameOf(m.driver) || (m.claude_pid || m.session ? 'Claude' : 'The driver')
-  const aSession = (n: string) => (/^[AEIOU]/.test(n) ? 'an ' : 'a ') + n + ' session'
+  const writerOf = (m: Msg) => nameOf(m.driver) || (m.claude_pid || m.session ? 'Claude' : t('The driver'))
+  // English's article by the name's sound: one sentence each, so a translation has its own
+  const waitingFor = (n: string) => /^[AEIOU]/.test(n) ? t('Waiting for an {who} session', { who: n }) : t('Waiting for a {who} session', { who: n })
   // who read it: the receipt's `by`, a session id, OpenCode's `ses_…` (its identifier's prefix) or
   // Claude Code's UUID; so yesterday's receipt from Claude Code never reads as today's listener's
   const readBy = (m: Msg) => typeof m.received?.by === 'string' && m.received.by
@@ -294,28 +411,28 @@
     if (m.from === 'claude') {
       const who = writerOf(m)
       if (forUser(m)) meta.append(span('', who + ' · ' + clock(m.ts) + ' · '))
-      else meta.append(span('', who + ' to '), span('agent-name', m.to!.join(', ')), span('', ' · ' + clock(m.ts) + ' · '))
+      else meta.append(span('', t('{who} to', { who }) + ' '), span('agent-name', m.to!.join(', ')), span('', ' · ' + clock(m.ts) + ' · '))
       // named for a screen reader: 'copy copy copy' said nothing of what each copies (#1339)
-      const c = document.createElement('button'); c.textContent = 'copy'; c.setAttribute('aria-label', 'Copy this reply')
+      const c = document.createElement('button'); c.textContent = t('copy'); c.setAttribute('aria-label', t('Copy this reply'))
       c.onclick = async () => {
-        c.textContent = await copyText(m.text) ? 'copied' : 'copy failed'
-        setTimeout(() => { c.textContent = 'copy' }, 1500)
+        c.textContent = await copyText(m.text) ? t('copied') : t('copy failed')
+        setTimeout(() => { c.textContent = t('copy') }, 1500)
       }
       meta.append(c)
       return meta
     }
     if (m.local) {
       if (m.error) {
-        meta.append(span('', 'Not sent: ' + m.error + ' · '))
-        const b = document.createElement('button'); b.textContent = 'retry'
+        meta.append(span('', t('Not sent: {why}', { why: t(m.error) }) + ' · '))
+        const b = document.createElement('button'); b.textContent = t('retry')
         b.onclick = () => { const o = outbox.find(x => x.cid === m.cid); if (o) { delete o.error; keep(o) } flush(true); render() }
-        const d = document.createElement('button'); d.textContent = 'delete'
+        const d = document.createElement('button'); d.textContent = t('delete')
         d.onclick = () => { forgetFiles(outbox.find(x => x.cid === m.cid)); drop(m.cid!); render() }
-        const ed = document.createElement('button'); ed.textContent = 'edit'
+        const ed = document.createElement('button'); ed.textContent = t('edit')
         ed.onclick = () => {
           drop(m.cid!)
           if (m.about) setAbout(m.about)  // what it was about comes back with it (#843)
-          for (const f of m.files || []) if (!draft.some(d => d.id === f.id)) draft.push({ ...f, mod: 0, state: 'up' })
+          for (const f of m.files || []) if (!draft.some(d => d.id === f.id)) { draft.push({ ...f, mod: 0, state: 'up' }); picked.add(f.id) }
           keepDraft(); drawTray(); pump()
           // what the box holds now is kept after the old words, never replaced: typed after the
           // refusal, it was lost, the undo history with it (2026-11-21, the audit of #958)
@@ -325,19 +442,27 @@
           render(); input.focus()
         }
         meta.append(b, span('', ' · '), ed, span('', ' · '), d)
-      } else meta.append(span('', online ? 'Sending…' : 'Waiting for the connection…'))
+      } else {
+        // held from All in another tab, the list here now: where it goes is the user's (#1795)
+        const o = outbox.find(x => x.cid === m.cid)
+        if (o && o.wait && live && !asksHere(o) && heldTo(o) === null) {
+          meta.append(span('', 'Not sent yet: to which conversation? · '))
+          const c = document.createElement('button'); c.textContent = 'choose'
+          c.onclick = () => askTo(t => { settleTo(o, t); render(); flush(true) })
+          meta.append(c)
+        } else meta.append(span('', online ? t('Sending…') : t('Waiting for the connection…')))
+      }
       return meta
     }
-    if (m.withdrawn) { meta.append(span('', 'Withdrawn · ' + clock(m.withdrawn))); return meta }  // taken back (#1704)
+    if (m.withdrawn) { meta.append(span('', t('Withdrawn') + ' · ' + clock(m.withdrawn))); return meta }  // taken back (#1704)
     if (m.thread && !m.received) return addressedMeta(meta, m)
     // one short line, one time: the receipt's once the driver has it (#103)
     const who = driverName()
-    if (m.received) meta.append(tick('✓✓'), span('', (m.received.how === 'queued'
-      ? `Queued for ${readBy(m)} · ` : `Read by ${readBy(m)} · `) + clock(m.received.ts)))
+    if (m.received) meta.append(tick('✓✓'), span('', receipt(m) + ' · ' + clock(m.received.ts)))
     else if (m.expired) {  // unread too long: no session is given it, so never "Delivered" (#536)
       const h = Math.round((state.expire || 21600) / 3600)
-      meta.append(span('', `Not passed to ${who} (over ${h} h old) · ` + clock(m.ts) + ' · '))
-      const b = document.createElement('button'); b.textContent = 'send again'
+      meta.append(span('', t('Not passed to {who} (over {hours} h old)', { who, hours: h }) + ' · ' + clock(m.ts) + ' · '))
+      const b = document.createElement('button'); b.textContent = t('send again')
       b.onclick = () => { b.disabled = true; b.dataset.cid = newId(); resend(m, b.dataset.cid) }
       meta.append(b)
     } else meta.append(tick('✓'), span('', delivered(who) + clock(m.ts)))
@@ -347,42 +472,44 @@
   // while no conversation has it; past MESSAGE_EXPIRE, "Expired, resend?". Each an end state the
   // page shows, so nothing sent with the user's authority waits unseen
   function addressedMeta(meta: HTMLElement, m: Msg) {
-    const to = threadOf(m.thread!) ? threadLabel(m.thread!) : 'its conversation'
+    const to = threadOf(m.thread!) ? threadLabel(m.thread!) : t('its conversation')
     if (m.expired) {
-      meta.append(span('', `Not passed to ${to} · ${clock(m.ts)} · Expired, `))
-      const b = btn('', 'resend?', () => { b.disabled = true; b.dataset.cid = newId(); resend(m, b.dataset.cid) })
-      b.setAttribute('aria-label', 'Send it again')
+      meta.append(span('', t('Not passed to {to}', { to }) + ` · ${clock(m.ts)} · ` + t('Expired') + ', '))
+      const b = btn('', t('resend?'), () => { b.disabled = true; b.dataset.cid = newId(); resend(m, b.dataset.cid) })
+      b.setAttribute('aria-label', t('Send it again'))
       meta.append(b)
       return meta
     }
-    meta.append(tick('✓'), span('', (liveThread(m.thread!) ? `Sent to ${to} · ` : `Waiting for ${to} · `) + clock(m.ts) + ' · '))
-    const w = btn('', 'withdraw', async () => {
+    meta.append(tick('✓'), span('', (liveThread(m.thread!) ? t('Sent to {to}', { to }) : t('Waiting for {to}', { to })) + ' · ' + clock(m.ts) + ' · '))
+    const w = btn('', t('withdraw'), async () => {
       w.disabled = true
       const r = await post('/api/withdraw', { id: m.id }).catch(() => null)
       const j = r ? await r.json().catch(() => ({})) : {}
       if (r && r.ok) { if (j.state) apply(j.state); return }
       w.disabled = false
-      toast(j.error || "Not withdrawn: the computer didn't take it.", { error: true })
+      toast(j.error ? t(j.error) : t("Not withdrawn: the computer didn't take it."), { error: true })
     })
-    w.setAttribute('aria-label', 'Withdraw this message: ' + to + ' never gets it')
+    w.setAttribute('aria-label', t('Withdraw this message: {to} never gets it', { to }))
     meta.append(w)
     return meta
   }
   // the ticks are the words beside them, drawn: a screen reader hears the words alone (#1339)
-  const tick = (mark: string) => { const t = span('tick', mark); t.setAttribute('aria-hidden', 'true'); return t }
+  const tick = (mark: string) => { const s = span('tick', mark); s.setAttribute('aria-hidden', 'true'); return s }
+  // the driver's receipt: queued for it, or read
+  const receipt = (m: Msg) => m.received!.how === 'queued' ? t('Queued for {who}', { who: readBy(m) }) : t('Read by {who}', { who: readBy(m) })
   // whose a row is and when, for a screen reader (#1339): the user's messages were never named theirs
-  const rowName = (m: Msg) => (m.role === 'agent' ? m.from : m.from === 'user' ? 'You' : writerOf(m)) + ', ' + clock(m.ts)
+  const rowName = (m: Msg) => (m.role === 'agent' ? m.from : m.from === 'user' ? t('You') : writerOf(m)) + ', ' + clock(m.ts)
   // an unread message's line: delivered, behind a prompt in the terminal (the driver can't read it
   // until that is answered, #1355), or waiting for a session
-  const delivered = (who: string) => !state.listener ? `Waiting for ${aSession(who)} · `
-    : state.driver && state.driver.state === 'waiting' ? storyText('receipt.blocked', driverKind()) + ' · ' : 'Delivered · '
+  const delivered = (who: string) => !state.listener ? waitingFor(who) + ' · '
+    : state.driver && state.driver.state === 'waiting' ? storyText('receipt.blocked', driverKind()) + ' · ' : t('Delivered') + ' · '
 
   // another agent's message (#1042): its name, then the driver's receipt; never the user's to send again
   function agentMeta(meta: HTMLElement, m: Msg) {
     const who = driverName()
     meta.append(span('agent-name', m.from), span('', ' · ' + (m.received
-      ? (m.received.how === 'queued' ? `Queued for ${readBy(m)} · ` : `Read by ${readBy(m)} · `) + clock(m.received.ts)
-      : m.expired ? `Not passed to ${who} · ` + clock(m.ts)
+      ? receipt(m) + ' · ' + clock(m.received.ts)
+      : m.expired ? t('Not passed to {who}', { who }) + ' · ' + clock(m.ts)
       : delivered(who) + clock(m.ts))))
     return meta
   }
@@ -400,6 +527,10 @@
   // nothing needed Claude (the #1097 review, 2026-11-23)
   const RUNNING = ['running', 'testing'], TASKS_SHOWN = 3
   const rank = (t: OpenTask) => RUNNING.includes(t.phase) ? 0 : t.phase === 'queued' ? 2 : 1
+  // a task's or a run's phase in the page's words (store's phases; another as it comes)
+  const PHASES: Record<string, string> = { queued: t('queued'), starting: t('starting'), running: t('running'), testing: t('testing'),
+    asking: t('asking'), review: t('review'), stuck: t('stuck'), failed: t('failed'), done: t('done'), stopped: t('stopped') }
+  const phaseWord = (p: string) => PHASES[p] || p
   const ranked = (tasks?: OpenTask[]) => Array.isArray(tasks) ? [...tasks].sort((a, b) => rank(a) - rank(b)) : []
   // The model a task runs on, by the one name the web app gives it (#1339, 2026-11-26): the
   // server's `label` (chat.model_label: a GPU model's label, as Stats names it; an API model's
@@ -414,18 +545,18 @@
   const taskNote = (t: OnModel) => taskOn(t) + (t.via === 'api' && t.provider_name ? ` · ${t.provider_name}` : '')
   // with conversations, whose a task is (#1703): its conversation, else its repository; the
   // server names them only then, so with one the strip reads as before
-  const taskFrom = (t: { repo?: string; thread?: string }) => t.thread ? ` · ${threadLabel(t.thread)}` : t.repo ? ` · ${repoName(t.repo)}` : ''
+  const taskFrom = (x: { repo?: string; thread?: string }) => x.thread ? ` · ${threadLabel(x.thread)}` : x.repo ? ` · ${repoName(x.repo)}` : ''
   function tasksLine(tasks?: OpenTask[]) {
     const all = ranked(tasks)
     if (!all.length) return ''
     // every open task on one model: said once, at the end, not after each name
     const one = all.every(t => t.via === all[0]!.via && t.model === all[0]!.model)
-    const named = all.slice(0, TASKS_SHOWN).map(t => `${t.name}${RUNNING.includes(t.phase) ? '' : ` (${t.phase})`}${one ? '' : ` · ${taskOn(t)}`}${taskFrom(t)}`)
-    if (all.length > TASKS_SHOWN) named.push(`+${all.length - TASKS_SHOWN} more`)
-    const n = (r: number) => all.filter(t => rank(t) === r).length
-    const counts = [[n(0), 'running'], [n(1), `waiting on ${driverName()}`], [n(2), 'queued']].filter(([c]) => c)
-    const head = counts.length === 1 && n(0) && all.length <= TASKS_SHOWN ? 'Running'
-      : counts.map(([c, what]) => `${c} ${what}`).join(', ')
+    const named = all.slice(0, TASKS_SHOWN).map(x => `${x.name}${RUNNING.includes(x.phase) ? '' : ` (${phaseWord(x.phase)})`}${one ? '' : ` · ${taskOn(x)}`}${taskFrom(x)}`)
+    if (all.length > TASKS_SHOWN) named.push(t('+{n} more', { n: all.length - TASKS_SHOWN }))
+    const n = (r: number) => all.filter(x => rank(x) === r).length
+    const counts = [n(0) ? t('{n} running', { n: n(0) }) : '', n(1) ? t('{n} waiting on {who}', { n: n(1), who: driverName() }) : '',
+      n(2) ? t('{n} queued', { n: n(2) }) : ''].filter(Boolean)
+    const head = counts.length === 1 && n(0) && all.length <= TASKS_SHOWN ? t('Running') : counts.join(', ')
     return head + ': ' + named.join('; ') + (one ? ` · ${taskOn(all[0]!)}` : '')
   }
   // On a phone, below about 500 px of height and with the keyboard up, one line: the counts and
@@ -436,10 +567,10 @@
   function tasksShort(tasks?: OpenTask[]) {
     const all = ranked(tasks)
     if (!all.length) return ''
-    const n = (r: number) => all.filter(t => rank(t) === r).length
-    const head = [[n(0), 'running'], [n(1), `need ${driverName()}`], [n(2), 'queued']].filter(([c]) => c)
-      .map(([c, what]) => `${c} ${what}`).join(', ')
-    return `${head}: ${all.slice(0, TASKS_SHOWN).map(t => t.name).join(', ')}${all.length > TASKS_SHOWN ? ` +${all.length - TASKS_SHOWN}` : ''}`
+    const n = (r: number) => all.filter(x => rank(x) === r).length
+    const head = [n(0) ? t('{n} running', { n: n(0) }) : '', n(1) ? t('{n} need {who}', { n: n(1), who: driverName() }) : '',
+      n(2) ? t('{n} queued', { n: n(2) }) : ''].filter(Boolean).join(', ')
+    return `${head}: ${all.slice(0, TASKS_SHOWN).map(x => x.name).join(', ')}${all.length > TASKS_SHOWN ? ` +${all.length - TASKS_SHOWN}` : ''}`
   }
   function drawTasks() {
     const el = $('tasks'), short = narrow.matches || kbOpen, text = short ? tasksShort(state.tasks) : tasksLine(state.tasks)
@@ -462,15 +593,15 @@
       const all = counts.reduce((a, b) => a + b, 0)
       return all ? [`${id} ${Number((c || {}).done || 0)}/${all}`] : []
     })
-    const spent = usdWord(Number(r.spent_usd) || 0) + (typeof r.budget_usd === 'number' ? ` of ${usdWord(r.budget_usd)}` : '')
-    return [`${r.run}${r.flow ? ` (${r.flow})` : ''}`, r.phase || 'running', ...stages, spent].join(' · ')
+    const spent = usdWord(Number(r.spent_usd) || 0) + (typeof r.budget_usd === 'number' ? ' ' + t('of {budget}', { budget: usdWord(r.budget_usd) }) : '')
+    return [`${r.run}${r.flow ? ` (${r.flow})` : ''}`, phaseWord(r.phase || 'running'), ...stages, spent].join(' · ')
   }
   function runsLine(runs?: OpenRun[]) {
     const all = Array.isArray(runs) ? runs.filter(r => r && r.run) : []
     if (!all.length) return ''
     const named = all.slice(0, RUNS_SHOWN).map(runLine)
-    if (all.length > RUNS_SHOWN) named.push(`+${all.length - RUNS_SHOWN} more`)
-    return (all.length === 1 ? 'Run: ' : `${all.length} runs: `) + named.join('; ')
+    if (all.length > RUNS_SHOWN) named.push(t('+{n} more', { n: all.length - RUNS_SHOWN }))
+    return tn('Run:|{count} runs:', all.length) + ' ' + named.join('; ')
   }
   function drawRuns() {
     const el = $('runs'), text = runsLine(state.runs)
@@ -547,7 +678,7 @@
     const rows = ranked(state.tasks).map(t => {
       const row = btn('ts-row', null, () => { tsTask = t.name; tsPart = 'summary'; tsDiff = null; drawTaskSheet(); $('ts-back').focus() })
       row.dataset.task = t.name
-      row.append(mk('b', '', t.name), mk('span', 'ts-phase', ' · ' + t.phase), mk('small', '', taskNote(t) + taskWhere(t)))
+      row.append(mk('b', '', t.name), mk('span', 'ts-phase', ' · ' + phaseWord(t.phase)), mk('small', '', taskNote(t) + taskWhere(t)))
       return row
     })
     list.replaceChildren(...rows)
@@ -564,17 +695,17 @@
   // Kept under another task's about (or an images' one), the words name their own task: plain, a
   // `Try it again` tapped on B's sheet under A's reply went as `(about task A) … Try it again`, and
   // the driver retried A (the #1779 review, 2026-12-04)
-  const NEXT: Record<string, string[]> = { failed: ['Why did it fail?', 'Try it again', 'Discard it'],
-    stuck: ['Why did it fail?', 'Try it again', 'Discard it'], review: ['Review it'] }
+  const NEXT: Record<string, string[]> = { failed: [t('Why did it fail?'), t('Try it again'), t('Discard it')],
+    stuck: [t('Why did it fail?'), t('Try it again'), t('Discard it')], review: [t('Review it')] }
   function drawNext() {
-    const box = $('ts-next'), t = (state.tasks || []).find(x => x.name === tsTask), says = (t && NEXT[t.phase]) || []
+    const box = $('ts-next'), open = (state.tasks || []).find(x => x.name === tsTask), says = (open && NEXT[open.phase]) || []
     box.hidden = !says.length
     if (box.dataset.key === tsTask + ':' + says.join()) return
     box.dataset.key = tsTask + ':' + says.join()
     box.replaceChildren(...says.map(text => btn('chip', text, () => {
       const task = tsTask
       if (!about || (!input.value.trim() && about.task !== task)) setAbout({ task })
-      showTaskSheet(false); fill(about!.task === task ? text : `${text} (task ${task})`)
+      showTaskSheet(false); fill(about!.task === task ? text : t('{text} (task {task})', { text, task }))
     })))
   }
   const tsTabs = [...document.querySelectorAll<HTMLElement>('#ts-tabs [data-part]')]
@@ -606,17 +737,17 @@
     $('ts-name').textContent = name
     drawNext()
     for (const b of tsTabs) { b.setAttribute('aria-selected', String(b.dataset.part === tsPart)); b.tabIndex = b.dataset.part === tsPart ? 0 : -1 }
-    if (!quiet || !tsBody.childElementCount) tsBody.replaceChildren(mk('span', 'ts-note', 'Loading…'))
+    if (!quiet || !tsBody.childElementCount) tsBody.replaceChildren(mk('span', 'ts-note', t('Loading…')))
     const extra = tsPart === 'diff' && tsDiff ? '&full=1' + (tsDiff.path ? '&path=' + encodeURIComponent(tsDiff.path) : '') : ''
     let r: Response | null, j!: TaskPart
     try {
-      r = await fetch(`/api/task?name=${encodeURIComponent(name as string)}&part=${tsPart}${extra}`, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      r = await keyedFetch(`/api/task?name=${encodeURIComponent(name as string)}&part=${tsPart}${extra}`, { cache: 'no-store' })
       j = await r.json().catch(() => ({}))
     } catch { r = null }
     if (asked !== tsAsked) return  // another view was asked for meanwhile
-    if (!r) return tsBody.replaceChildren(mk('span', 'ts-note', 'Not loaded: try again'))
-    if (r.status === 404 && !tsDiff) return tsBody.replaceChildren(mk('span', 'ts-note', `${name} is no longer open (accepted, discarded or parked).`))
-    if (!r.ok) return tsBody.replaceChildren(mk('span', 'ts-note', j.error || `Not loaded (HTTP ${r.status}): try again`))
+    if (!r) return tsBody.replaceChildren(mk('span', 'ts-note', t('Not loaded: try again')))
+    if (r.status === 404 && !tsDiff) return tsBody.replaceChildren(mk('span', 'ts-note', t('{name} is no longer open (accepted, discarded or parked).', { name })))
+    if (!r.ok) return tsBody.replaceChildren(mk('span', 'ts-note', j.error ? t(j.error) : t('Not loaded (HTTP {status}): try again', { status: r.status })))
     // the Log opens at its newest row, and a quiet refetch keeps it there unless the reader
     // scrolled up: "now" is at the bottom, six rows of a screen away on a phone (#1339, 2026-11-26).
     // A quiet redraw (the same view) keeps where the reader was in each box, the Log, the diff,
@@ -642,47 +773,49 @@
   // `opencode exited 1 (see <path>/runner.log)`, with Reply below the fold. Never runner.log's
   // tail: OpenCode's raw stderr, which Claude reads when asked "Why did it fail?"
   // the sheet's: its repository and its conversation, both, when the server names them (#1703)
-  const taskWhere = (t: { repo?: string; thread?: string }) => (t.repo ? ` · in ${repoName(t.repo)}` : '') + (t.thread ? ` · from ${threadLabel(t.thread)}` : '')
+  const taskWhere = (x: { repo?: string; thread?: string }) => (x.repo ? ' · ' + t('in {repo}', { repo: repoName(x.repo) }) : '')
+    + (x.thread ? ' · ' + t('from {name}', { name: threadLabel(x.thread) }) : '')
   function drawSummary(j: TaskPart) {
-    const out: HTMLElement[] = [mk('p', '', `${j.phase} · round ${j.round}${j.step! > 1 ? ` · step ${j.step}` : ''} · ${taskNote(j)}`)]
-    if (j.repo || j.thread) out.push(mk('p', 'ts-dim', [j.repo ? 'In ' + j.repo.replace(/^\/home\/[^/]+/, '~') : '', j.thread ? 'from ' + threadLabel(j.thread) : ''].filter(Boolean).join(', ')))
-    const times = [j.created_at && `started ${agoSecs(j.now - j.created_at)} ago`, j.updated_at && `last change ${agoSecs(j.now - j.updated_at)} ago`].filter(Boolean)
+    const out: HTMLElement[] = [mk('p', '', [phaseWord(String(j.phase)), t('round {n}', { n: j.round }), ...(j.step! > 1 ? [t('step {n}', { n: j.step })] : []), taskNote(j)].join(' · '))]
+    if (j.repo || j.thread) out.push(mk('p', 'ts-dim', [j.repo ? t('In {repo}', { repo: j.repo.replace(/^\/home\/[^/]+/, '~') }) : '', j.thread ? t('from {name}', { name: threadLabel(j.thread) }) : ''].filter(Boolean).join(', ')))
+    const times = [j.created_at && t('started {ago} ago', { ago: agoSecs(j.now - j.created_at) }), j.updated_at && t('last change {ago} ago', { ago: agoSecs(j.now - j.updated_at) })].filter(Boolean)
     if (times.length) out.push(mk('p', 'ts-dim', times.join(' · ')))
     // `last` only when it says more than what happened does: `opencode exited 1` under "The agent
     // stopped … (OpenCode exited)." said the cause twice (#1339)
-    if (j.happened) out.push(mk('p', 'ts-happened', j.happened))
+    if (j.happened) out.push(mk('p', 'ts-happened', t(j.happened)))
     if (j.last && !(j.happened && (j.happened.includes(j.last) || /^opencode exited /.test(j.last)))) out.push(mk('p', '', j.last))
     const lead = !!(j.agent_summary || j.changed || j.tests)
-    if (j.agent_summary) out.push(mk('h4', '', "The agent's summary"), mk('p', 'ts-said', j.agent_summary))
-    if (j.changed) out.push(mk('p', '', j.changed.length ? 'Files changed: ' + j.changed.join(', ') : 'No files changed.'))
+    if (j.agent_summary) out.push(mk('h4', '', t("The agent's summary")), mk('p', 'ts-said', j.agent_summary))
+    if (j.changed) out.push(mk('p', '', j.changed.length ? t('Files changed: {files}', { files: j.changed.join(', ') }) : t('No files changed.')))
     if (j.tests) out.push(mk('p', /^tests: FAIL/.test(j.tests) ? 'ts-fail' : '', j.tests))
     // a report with none of those lines (a round still running, an older server's): open
     const full = mk('details', 'ts-full'); full.open = !lead
-    full.append(mk('summary', '', `Full report, round ${j.round}`), mk('pre', '', j.report))
-    if (j.report_cut) full.append(mk('span', 'ts-note', `Cut here: wb report ${j.task} on the computer has it all.`))
-    if (j.verify && j.verify.length) full.append(mk('h4', '', 'Regression check'), mk('pre', '', j.verify.join('\n')))
+    full.append(mk('summary', '', t('Full report, round {n}', { n: j.round })), mk('pre', '', j.report))
+    if (j.report_cut) full.append(mk('span', 'ts-note', t('Cut here: wb report {task} on the computer has it all.', { task: j.task })))
+    if (j.verify && j.verify.length) full.append(mk('h4', '', t('Regression check')), mk('pre', '', j.verify.join('\n')))
     out.push(full)
     return out
   }
   function drawDiff(j: TaskPart) {
-    const out: HTMLElement[] = [], against = j.base === 'HEAD' ? 'this step' : 'base ' + j.base
-    if (j.note) return [mk('span', 'ts-note', j.note)]
-    if (!j.files.length) return [mk('span', 'ts-note', `No changes yet (against ${against}).`)]
+    const out: HTMLElement[] = [], against = j.base === 'HEAD' ? t('this step') : t('base {base}', { base: j.base })
+    if (j.note) return [mk('span', 'ts-note', t(j.note))]
+    if (!j.files.length) return [mk('span', 'ts-note', t('No changes yet (against {against}).', { against }))]
     const files = () => {
       const list = mk('div', 'ts-files')
       for (const f of j.files) {
-        const what = `${f.path}  ${f.added == null ? 'binary' : `+${f.added} −${f.deleted}`}`
+        const what = `${f.path}  ${f.added == null ? t('binary') : `+${f.added} −${f.deleted}`}`
         list.append(f.path.includes(' => ') ? mk('div', 'ts-file', what) : btn('ts-file', what, () => { tsDiff = { path: f.path }; loadPart() }))
       }
       return list
     }
     if (!tsDiff) {
-      out.push(mk('pre', '', j.stat), btn('ts-link', 'Show the whole diff', () => { tsDiff = { path: '' }; loadPart() }))
+      out.push(mk('pre', '', j.stat), btn('ts-link', t('Show the whole diff'), () => { tsDiff = { path: '' }; loadPart() }))
       return out
     }
-    if (tsDiff.path) out.push(btn('ts-link', '‹ All files', () => { tsDiff = null; loadPart() }))
+    if (tsDiff.path) out.push(btn('ts-link', t('‹ All files'), () => { tsDiff = null; loadPart() }))
     if (j.cut) {
-      out.push(mk('span', 'ts-note', `${tsDiff.path || 'The whole diff'} is too long for the page: wb diff ${j.task} on the computer.${tsDiff.path ? '' : ' One file at a time:'}`))
+      out.push(mk('span', 'ts-note', t('{what} is too long for the page: wb diff {task} on the computer.', { what: tsDiff.path || t('The whole diff'), task: j.task })
+        + (tsDiff.path ? '' : ' ' + t('One file at a time:'))))
       if (!tsDiff.path) out.push(files())
       return out
     }
@@ -692,16 +825,17 @@
       pre.append(mk('span', cls, line + '\n'))
     }
     out.push(pre)
-    if (j.lines_cut) out.push(mk('span', 'ts-note', `${j.lines_cut} long line${j.lines_cut > 1 ? 's' : ''} cut short (…).`))
-    if (!tsDiff.path) out.push(btn('ts-link', 'Show the stat', () => { tsDiff = null; loadPart() }))
+    if (j.lines_cut) out.push(mk('span', 'ts-note', tn('{count} long line cut short (…).|{count} long lines cut short (…).', j.lines_cut)))
+    if (!tsDiff.path) out.push(btn('ts-link', t('Show the stat'), () => { tsDiff = null; loadPart() }))
     return out
   }
   function drawLog(j: TaskPart) {
-    if (!j.rows.length) return [mk('span', 'ts-note', 'Nothing logged yet.')]
+    if (!j.rows.length) return [mk('span', 'ts-note', t('Nothing logged yet.'))]
     const pre = mk('pre', 'ts-log')
     for (const r of j.rows) pre.append(mk('span', r.ok === false ? 'del' : '', `${r.ts ? clock(r.ts) : ''} r${r.round ?? '?'} ${r.text}\n`))
     const out: HTMLElement[] = [pre]
-    if (j.more) out.unshift(mk('span', 'ts-note', `The last ${j.rows.length} rows: wb log ${j.task} on the computer has the rest.`))
+    if (j.more) out.unshift(mk('span', 'ts-note', t('The last {n} rows: wb log {task} on the computer has the rest.', { n: j.rows.length, task: j.task })))
+
     return out
   }
 
@@ -733,8 +867,8 @@
     && !m.mirror && rowThread(m) === id && !seen.has(m.id)).length
   // the title's count with conversations: the rows of each unmuted one not seen here
   const threadsUnread = () => threadsOn() ? state.threads!.filter(t => !t.muted).reduce((n, t) => n + unreadIn(t.thread), 0) : 0
-  const TH_STATUS: Record<string, string> = { terminal: 'waiting in the terminal', working: 'working', gpu: 'waiting for the GPU',
-    api: 'waiting for an API slot', you: 'waiting for you', gone: "can't take a message now" }
+  const TH_STATUS: Record<string, string> = { terminal: t('waiting in the terminal'), working: t('working'), gpu: t('waiting for the GPU'),
+    api: t('waiting for an API slot'), you: t('waiting for you'), gone: t("can't take a message now") }
   const repoName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || ''
   const threadLabel = (id: string) => (threadOf(id) || { title: '' }).title || id.split(':').pop()!.replace(/^ses_/, '').slice(0, 6)
   const toThread = (id: string) => go(id ? 't/' + id : 'chat')
@@ -752,32 +886,41 @@
     if (r) return rowThread(r)
     return (a.task && (state.tasks || []).find(k => k.name === a.task)?.thread) || ''
   }
-  // the conversation a send goes to: '' for none (one or none can take a message), null: the user picks
-  function sendTo(pref = ''): string | null {
+  // the conversation a send goes to: '' for none (one or none can take a message), null: the user
+  // picks. Before the server's first state the list isn't known, and a send from the address's
+  // conversation went out with none, for another project's listener to take (#1795, 2026-12-04):
+  // then WAIT, held in the outbox with the view it was typed in (`view`) until that state settles
+  // it by this same rule (`address`, `heldTo`). Addressed to the address's conversation unseen, it
+  // went to one whose terminal had exited (an old link, a push's #t/), which the server takes and
+  // no host delivers, where after the state it went to the one listener (the review of #1795)
+  const WAIT = '\u0000wait'
+  const toFields = (to: string) => to === WAIT ? { wait: true, tab: TAB, ...(thView ? { view: thView } : {}) } : to ? { thread: to } : {}
+  function destFor(view: string, pref: string): string | null {
     if (!threadsOn()) return ''
-    const open = openThread()
+    const open = view && threadOf(view) ? view : ''
     if (open) return liveThread(open) ? open : null
     return liveThread(pref) ? pref : null
   }
+  const sendTo = (pref = ''): string | null => live ? destFor(openThread(), pref) : WAIT
   // "To which conversation?": one button for each that can take a message, over the box
-  function askTo(then: (to: string) => void) {
+  function askTo(then: (to: string) => void, cancel?: () => void) {
     let box = document.getElementById('th-pick')
     if (!box) {
-      box = mk('div', 'th-pick'); box.id = 'th-pick'; box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'To which conversation?')
+      box = mk('div', 'th-pick'); box.id = 'th-pick'; box.setAttribute('role', 'group'); box.setAttribute('aria-label', t('To which conversation?'))
       $('view-chat').insertBefore(box, $('composer'))
     }
     const done = () => { box!.hidden = true; box!.replaceChildren() }
-    const live = (state.threads || []).filter(t => t.live)
-    box.replaceChildren(mk('span', 'th-pick-text', 'To which conversation?'),
-      ...live.map(t => { const b = btn('th-all', t.title, () => { done(); then(t.thread) }); b.dataset.thread = t.thread; return b }),
-      btn('th-all', 'Cancel', () => { done(); input.focus() }))
+    const live = (state.threads || []).filter(th => th.live)
+    box.replaceChildren(mk('span', 'th-pick-text', t('To which conversation?')),
+      ...live.map(th => { const b = btn('th-all', th.title, () => { done(); then(th.thread) }); b.dataset.thread = th.thread; return b }),
+      btn('th-all', t('Cancel'), () => { done(); if (cancel) cancel(); else input.focus() }))
     box.hidden = false
     ;(box.querySelector('button') as HTMLElement | null)?.focus()
   }
   const askGone = () => { const b = document.getElementById('th-pick'); if (b && !threadsOn()) { b.hidden = true; b.replaceChildren() } }
   let thNav: HTMLElement | null = null, thKey = '', roOn = false
   function threadsDom() {  // made the first time two conversations can take a message, never before
-    thNav = mk('nav', 'threads'); thNav.id = 'threads'; thNav.setAttribute('aria-label', 'Conversations')
+    thNav = mk('nav', 'threads'); thNav.id = 'threads'; thNav.setAttribute('aria-label', t('Conversations'))
     const list = mk('div', 'th-list'); list.id = 'th-list'; list.setAttribute('role', 'tablist')
     list.addEventListener('keydown', e => {
       const chips = [...list.querySelectorAll<HTMLElement>('.th')], was = document.activeElement
@@ -785,29 +928,29 @@
       if (document.activeElement !== was && chips.includes(document.activeElement as HTMLElement)) (document.activeElement as HTMLElement).click()
     })
     const head = mk('div', 'th-head'); head.id = 'th-head'
-    const mute = btn('th-mute', 'Mute', () => {
-      const t = threadOf(openThread())
-      if (!t) return
-      const to = !t.muted
-      t.muted = to; thKey = ''; drawThreads()
-      post('/api/thread', { thread: t.thread, muted: to }).then(r => { if (!r.ok) throw new Error() })
-        .catch(() => { const now = threadOf(t.thread); if (now) { now.muted = !to; thKey = ''; drawThreads() } toast("Not changed: the computer didn't take it.", { error: true }) })
+    const mute = btn('th-mute', t('Mute'), () => {
+      const th = threadOf(openThread())
+      if (!th) return
+      const to = !th.muted
+      th.muted = to; thKey = ''; drawThreads()
+      post('/api/thread', { thread: th.thread, muted: to }).then(r => { if (!r.ok) throw new Error() })
+        .catch(() => { const now = threadOf(th.thread); if (now) { now.muted = !to; thKey = ''; drawThreads() } toast(t("Not changed: the computer didn't take it."), { error: true }) })
     })
     mute.id = 'th-mute'
     head.append(mk('span', 'th-head-text'), mute)
     // the way back into it in a terminal (#1711): every conversation's command, copied by a tap
     const back = mk('div', 'th-resume'); back.id = 'th-resume'; back.hidden = true
-    const copy = btn('th-copy', 'Copy', async () => {
+    const copy = btn('th-copy', t('Copy'), async () => {
       const cmd = back.querySelector('code')!.textContent || ''
-      copy.textContent = await copyText(cmd) ? 'Copied' : 'Copy failed'
-      setTimeout(() => { copy.textContent = 'Copy' }, 1500)
+      copy.textContent = await copyText(cmd) ? t('Copied') : t('Copy failed')
+      setTimeout(() => { copy.textContent = t('Copy') }, 1500)
     })
-    copy.setAttribute('aria-label', 'Copy the command that continues this conversation in a terminal')
-    back.append(mk('span', 'th-resume-text', 'In a terminal:'), mk('code', 'th-cmd'), copy)
+    copy.setAttribute('aria-label', t('Copy the command that continues this conversation in a terminal'))
+    back.append(mk('span', 'th-resume-text', t('In a terminal:')), mk('code', 'th-cmd'), copy)
     thNav.append(list, head, back)
     $('view-chat').insertBefore(thNav, $('runs'))
     const ro = mk('div', 'th-ro'); ro.id = 'th-ro'; ro.hidden = true
-    ro.append(mk('span', 'th-ro-text'), btn('th-all', 'Show all', () => toThread('')))
+    ro.append(mk('span', 'th-ro-text'), btn('th-all', t('Show all'), () => toThread('')))
     $('view-chat').insertBefore(ro, $('composer'))
   }
   function drawThreads() {
@@ -816,6 +959,7 @@
     // with it, or a second one live again later filtered the page to it, the box hidden mid-draft
     // (the review, #1703, 2026-12-03). Only on the server's state, never the cached rows' first draw
     if (!on && thView && live) { thView = ''; if (location.hash.startsWith('#t/')) history.replaceState(null, '', '#chat') }
+    if (live) trayTo()  // the draft's files: a conversation's only while it can take a message (#1793)
     if (!on && !thNav) return  // one conversation, or none: nothing of this is made
     if (!thNav) threadsDom()
     const open = openThread(), all = state.threads || []
@@ -836,41 +980,44 @@
       b.append(mk('span', 'th-title', label), ...parts)
       return b
     }
-    const chips = [chip('', 'All', [], 'All conversations')]
-    for (const t of all) {
-      const n = unreadIn(t.thread), driver = DRIVER_NAMES[t.driver] || t.driver
+    const chips = [chip('', t('All'), [], t('All conversations'))]
+    for (const th of all) {
+      const n = unreadIn(th.thread), driver = DRIVER_NAMES[th.driver] || th.driver
       // a headless one (#1710): said so, with what its turns cost (spend, outside the day cap)
-      const spent = t.headless ? ['headless', t.spend_usd ? '$' + t.spend_usd.toFixed(2) : ''] : []
-      const parts = [mk('span', 'th-sub', [TH_STATUS[t.status] || t.status, repoName(t.repo), driver, ...spent, t.muted ? 'muted' : ''].filter(Boolean).join(' · '))]
-      if (n && !t.muted) parts.unshift(mk('span', 'th-n', n > 99 ? '99+' : String(n)))
-      const c = chip(t.thread, t.title, parts, `${t.title}, ${TH_STATUS[t.status] || t.status}, ${driver}${t.repo ? ' in ' + repoName(t.repo) : ''}${n && !t.muted ? `, ${n} unread` : ''}${t.muted ? ', muted' : ''}`)
-      c.classList.add('st-' + t.status)
+      const spent = th.headless ? [t('headless'), th.spend_usd ? '$' + th.spend_usd.toFixed(2) : ''] : []
+      const parts = [mk('span', 'th-sub', [TH_STATUS[th.status] || th.status, repoName(th.repo), driver, ...spent, th.muted ? t('muted') : ''].filter(Boolean).join(' · '))]
+      if (n && !th.muted) parts.unshift(mk('span', 'th-n', n > 99 ? '99+' : String(n)))
+      const c = chip(th.thread, th.title, parts, `${th.title}, ${TH_STATUS[th.status] || th.status}, ${driver}${th.repo ? ' ' + t('in {repo}', { repo: repoName(th.repo) }) : ''}`
+        + `${n && !th.muted ? ', ' + t('{n} unread', { n }) : ''}${th.muted ? ', ' + t('muted') : ''}`)
+      c.classList.add('st-' + th.status)
       chips.push(c)
     }
     list.replaceChildren(...chips)
     if (had != null) chips.find(c => c.dataset.thread === had)?.focus()
-    const head = $('th-head'), t = threadOf(open), back = $('th-resume')
-    head.hidden = !t
-    back.hidden = !t || !t.resume
-    back.querySelector('code')!.textContent = t && t.resume || ''
-    if (t) {
-      head.querySelector('.th-head-text')!.textContent = [t.repo.replace(/^\/home\/[^/]+/, '~'), DRIVER_NAMES[t.driver] || t.driver,
-        TH_STATUS[t.status] || t.status].filter(Boolean).join(' · ')
+    const head = $('th-head'), th = threadOf(open), back = $('th-resume')
+    head.hidden = !th
+    back.hidden = !th || !th.resume
+    back.querySelector('code')!.textContent = th && th.resume || ''
+    if (th) {
+      head.querySelector('.th-head-text')!.textContent = [th.repo.replace(/^\/home\/[^/]+/, '~'), DRIVER_NAMES[th.driver] || th.driver,
+        TH_STATUS[th.status] || th.status].filter(Boolean).join(' · ')
       const m = $('th-mute')
-      m.textContent = t.muted ? 'Unmute' : 'Mute'; m.setAttribute('aria-pressed', String(!!t.muted))
-      m.setAttribute('aria-label', (t.muted ? 'Unmute ' : 'Mute ') + t.title + ': ' + (t.muted ? 'its news is pushed again' : 'no notifications for its news'))
+      m.textContent = th.muted ? t('Unmute') : t('Mute'); m.setAttribute('aria-pressed', String(!!th.muted))
+      m.setAttribute('aria-label', th.muted ? t('Unmute {title}: its news is pushed again', { title: th.title })
+        : t('Mute {title}: no notifications for its news', { title: th.title }))
     }
   }
   // a conversation that can't take a message now shown: the box gives way to a line saying so (what
   // was sent to it waits, and can be withdrawn); one that can takes a message from its own view (#1704)
   function drawReadOnly() {
     askGone()
-    const open = openThread(), t = threadOf(open)
-    const ro = !!t && !t.live, keyed = !document.querySelector('.keyless')
+    const open = openThread(), th = threadOf(open)
+    const ro = !!th && !th.live, keyed = !document.querySelector('.keyless')
     const box = $('th-ro')
     if (box) {
       box.hidden = !ro || !keyed
-      box.querySelector('.th-ro-text')!.textContent = `${t ? t.title : ''} can't take a message now: what you sent it waits, and you can withdraw it. Write from All to another conversation.`
+      box.querySelector('.th-ro-text')!.textContent = t("{title} can't take a message now: what you sent it waits, and you can withdraw it. Write from All to another conversation.",
+        { title: th ? th.title : '' })
     }
     // enforced while it holds: a key given again showed the box (keyless)
     if (keyed && (ro || ro !== roOn)) $('composer').hidden = ro
@@ -887,7 +1034,7 @@
     const on = !!state.new_chat
     if (!on && !ncBtn) return
     if (!ncBtn) {
-      ncBtn = btn('newchat', 'New chat', () => { void openNewChat() }); ncBtn.id = 'newchat'
+      ncBtn = btn('newchat', t('New chat'), () => { void openNewChat() }); ncBtn.id = 'newchat'
       ncBtn.setAttribute('aria-haspopup', 'dialog')
       document.querySelector('header.top')!.append(ncBtn)
     }
@@ -897,16 +1044,16 @@
   function newChatDom() {
     const d = mk('dialog', 'nc'); d.id = 'nc'; d.setAttribute('aria-labelledby', 'nc-h')
     const f = mk('form', 'nc-form')
-    const h = mk('h2', 'nc-h', 'New chat'); h.id = 'nc-h'
+    const h = mk('h2', 'nc-h', t('New chat')); h.id = 'nc-h'
     const field = (label: string, el: HTMLElement) => { const l = mk('label', 'nc-field'); l.append(mk('span', 'nc-label', label), el); return l }
     const repo = mk('select'); repo.id = 'nc-repo'
     const driver = mk('select'); driver.id = 'nc-driver'
-    const text = mk('textarea'); text.id = 'nc-text'; text.rows = 4; text.placeholder = 'Its first message'; text.maxLength = 8000
+    const text = mk('textarea'); text.id = 'nc-text'; text.rows = 4; text.placeholder = t('Its first message'); text.maxLength = 8000
     const why = mk('p', 'nc-why'); why.id = 'nc-why'; why.hidden = true
-    const start = mk('button', 'nc-start', 'Start'); start.type = 'submit'; start.id = 'nc-start'
-    const row = mk('div', 'nc-row'); row.append(btn('nc-cancel', 'Cancel', () => d.close()), start)
-    f.append(h, mk('p', 'nc-lead', "Workbench runs it here with nobody at a terminal, each turn at its driver's cost; " +
-      'its resume command opens it in one.'), field('Project', repo), field('Driver', driver), why, field('Message', text), row)
+    const start = mk('button', 'nc-start', t('Start')); start.type = 'submit'; start.id = 'nc-start'
+    const row = mk('div', 'nc-row'); row.append(btn('nc-cancel', t('Cancel'), () => d.close()), start)
+    f.append(h, mk('p', 'nc-lead', t("Workbench runs it here with nobody at a terminal, each turn at its driver's cost; its resume command opens it in one.")),
+      field(t('Project'), repo), field(t('Driver'), driver), why, field(t('Message'), text), row)
     f.addEventListener('submit', e => { e.preventDefault(); void startNewChat() })
     driver.addEventListener('change', () => ncReady())
     text.addEventListener('input', () => ncReady())
@@ -921,20 +1068,23 @@
   async function openNewChat() {
     ncDlg ||= newChatDom()
     try {
-      const r = await fetch('/api/thread/new', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      const r = await keyedFetch('/api/thread/new', { cache: 'no-store' })
       if (!r.ok) throw new Error(String(r.status))
       ncOpts = await r.json() as NewChatOptions
-    } catch { toast("New chat: the computer didn't answer. Try again.", { error: true }); return }
+    } catch { toast(t("New chat: the computer didn't answer. Try again."), { error: true }); return }
     const o = ncOpts!, repo = $('nc-repo') as HTMLSelectElement, driver = $('nc-driver') as HTMLSelectElement
+    const had = { repo: repo.value, driver: driver.value }  // what the user chose last time, kept while still offered
     repo.replaceChildren(...o.projects.map(p => { const x = mk('option', null, p.name + ' · ' + p.repo.replace(/^\/home\/[^/]+/, '~')); x.value = p.repo; return x }))
     driver.replaceChildren(...o.drivers.map(d => {
-      const x = mk('option', null, (DRIVER_NAMES[d.driver] || d.driver) + (d.ok ? '' : " (can't run here)")); x.value = d.driver; x.disabled = !d.ok; return x
+      const x = mk('option', null, (DRIVER_NAMES[d.driver] || d.driver) + (d.ok ? '' : ' ' + t("(can't run here)"))); x.value = d.driver; x.disabled = !d.ok; return x
     }))
     if (o.driver) driver.value = o.driver
+    if (o.projects.some(p => p.repo === had.repo)) repo.value = had.repo
+    if (o.drivers.some(d => d.driver === had.driver && d.ok)) driver.value = had.driver
     const why = $('nc-why'), said = [
-      ...(o.projects.length ? [] : ['No project yet: Workbench knows one once a conversation or a task ran in it, or commands.json names it.']),
-      ...(o.drivers.length ? o.drivers.filter(d => !d.ok).map(d => `${DRIVER_NAMES[d.driver] || d.driver}: ${d.why}.`)
-        : ['Neither Claude Code nor OpenCode is installed here.'])]
+      ...(o.projects.length ? [] : [t('No project yet: Workbench knows one once a conversation or a task ran in it, or commands.json names it.')]),
+      ...(o.drivers.length ? o.drivers.filter(d => !d.ok).map(d => `${DRIVER_NAMES[d.driver] || d.driver}: ${t(d.why || '')}.`)
+        : [t('Neither Claude Code nor OpenCode is installed here.')])]
     why.textContent = said.join(' '); why.hidden = !said.length
     repo.disabled = !o.projects.length; driver.disabled = !o.drivers.some(d => d.ok)
     ncReady()
@@ -946,17 +1096,29 @@
     const box = $('nc-text') as HTMLTextAreaElement, text = box.value.trim(), start = $('nc-start') as HTMLButtonElement
     if (!text || start.disabled) return
     start.disabled = true
-    // one id for this click: a retry of it answers with the conversation it opened, never a second
-    const cid = (start.dataset.cid ||= newId())
+    // one id for one request: Start again on the same project, driver and words is a retry, answered
+    // with the conversation it opened, never a second. Anything else is a new request with a new id:
+    // the first one's id again, after an answer lost, reopened the first conversation and the page
+    // said it started in the other project (#1796, 2026-12-04). Keyed on the request itself, not on
+    // `change` events: reopening the dialog set the Project select back with none, the kept id met
+    // another project, and the toast said "that cid was another request's" (its review, 2026-12-04)
+    const ask = JSON.stringify([repo, driver, text])
+    if (!start.dataset.cid || start.dataset.ask !== ask) { start.dataset.cid = newId(); start.dataset.ask = ask }
     try {
-      const r = await post('/api/thread/new', { repo, driver, text, cid }), j = await r.json()
-      if (!r.ok) { toast(j.error || 'Not started.', { error: true }); return }
-      delete start.dataset.cid; box.value = ''
+      let r = await post('/api/thread/new', { repo, driver, text, cid: start.dataset.cid }), j = await r.json()
+      if (r.status === 409 && j.code === 'cid_reused') {  // never the user's to act on: a new id, once
+        start.dataset.cid = newId()
+        r = await post('/api/thread/new', { repo, driver, text, cid: start.dataset.cid }); j = await r.json()
+      }
+      if (!r.ok) { if (j.code === 'cid_reused') delete start.dataset.cid; toast(j.error ? t(j.error) : t('Not started.'), { error: true }); return }
+      delete start.dataset.cid; delete start.dataset.ask; box.value = ''
       ncDlg!.close()
       if (j.state) apply(j.state, { reply: true })
       if (j.thread) toThread(j.thread)
-      toast(`Started in ${repoName(repo)}: ${DRIVER_NAMES[driver] || driver} runs it headless.`)
-    } catch { toast("Not started: the computer didn't answer. Try again.", { error: true }) }
+      // the project and driver the server opened it in, as its message and conversation say (#1796)
+      const where = (j.message && j.message.repo) || repo, ran = (j.thread || '').split(':')[0] || driver
+      toast(t('Started in {repo}: {driver} runs it headless.', { repo: repoName(where), driver: DRIVER_NAMES[ran] || ran }))
+    } catch { toast(t("Not started: the computer didn't answer. Try again."), { error: true }) }
     finally { ncReady() }
   }
 
@@ -1009,22 +1171,25 @@
     drawThreads()  // the rows just drawn are seen: each conversation's unread
   }
 
-  // ---- wb shot's pairs (#99): images behind the token, so fetched with it, shown as blobs ----
-  const shotOf = (s: Shots) => `${s.task} · step ${s.step} · round ${s.round}`
+  // ---- wb shot's pairs (#99): images behind the key, so fetched with it, shown as blobs ----
+  const shotOf = (s: Shots) => `${s.task} · ${t('step {n}', { n: s.step })} · ${t('round {n}', { n: s.round })}`
   function shotImage(s: Shots, side: 'base' | 'candidate', fig: HTMLElement) {
     // a capture that exited nonzero failed, whatever it wrote (#268)
     // dropped with its archived task, months on (#821)
-    const expired = 'This screenshot has expired: an archived task keeps its screenshots 90 days.'
+    const expired = t('This screenshot has expired: an archived task keeps its screenshots 90 days.')
     if (s[side].pruned) { fig.prepend(span('missing', expired)); return }
-    if (!s[side].image) { fig.prepend(span('missing', `No image: the capture failed${s[side].exit != null ? ` (exit ${s[side].exit})` : ''}. The code review stands on its own.`)); return }
+    if (!s[side].image) {
+      fig.prepend(span('missing', s[side].exit != null ? t('No image: the capture failed (exit {exit}). The code review stands on its own.', { exit: s[side].exit })
+        : t('No image: the capture failed. The code review stands on its own.'))); return
+    }
     const img = document.createElement('img')
-    img.alt = `${side === 'base' ? 'Base' : 'Candidate'} of ${shotOf(s)}`
+    img.alt = t('{side} of {shot}', { side: side === 'base' ? t('Base') : t('Candidate'), shot: shotOf(s) })
     fig.prepend(img)
-    fetch(`/api/shot?task=${encodeURIComponent(s.task)}&n=${s.n}&side=${side}`,
-          { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+    keyedFetch(`/api/shot?task=${encodeURIComponent(s.task)}&n=${s.n}&side=${side}`,
+          { cache: 'no-store' })
       .then(r => r.ok ? r.blob() : Promise.reject(r.status))
       .then(b => { img.src = URL.createObjectURL(b) })
-      .catch(st => img.replaceWith(span('missing', st === 410 ? expired : 'This image could not be loaded.')))
+      .catch(st => img.replaceWith(span('missing', st === 410 ? expired : t('This image could not be loaded.'))))
   }
   function makeShots(s: Shots) {
     const box = document.createElement('div')
@@ -1032,36 +1197,36 @@
     for (const side of ['base', 'candidate'] as const) {
       const fig = document.createElement('figure')
       const cap = document.createElement('figcaption')
-      cap.append(Object.assign(document.createElement('b'), { textContent: side === 'base' ? 'Base' : 'Candidate' }),
+      cap.append(Object.assign(document.createElement('b'), { textContent: side === 'base' ? t('Base') : t('Candidate') }),
                  span('', ' · ' + String(s[side].rev || '').slice(0, 10)))
       fig.append(cap); shotImage(s, side, fig); grid.append(fig)
     }
     const of = document.createElement('div'); of.className = 'shots-of'
-    const reply = document.createElement('button'); reply.type = 'button'; reply.textContent = 'Reply about these'
+    const reply = document.createElement('button'); reply.type = 'button'; reply.textContent = t('Reply about these')
     reply.onclick = () => { setAbout({ task: s.task, n: s.n, step: s.step }); input.focus() }
     of.append(span('', `${shotOf(s)} · ${s.viewport} · `), reply)
     box.append(grid, of)
     return box
   }
   // ---- Claude's shortlist of wb audio's takes (#397): Claude can't hear, so the user picks by
-  // ear. Each take is fetched with the token and played from a blob; Keep sends the pick at once.
+  // ear. Each take is fetched with the key and played from a blob; Keep sends the pick at once.
   function makeListen(l: Listen) {
     const box = document.createElement('div'); box.className = 'takes'; box.dataset.batch = l.batch
     for (const c of l.clips || []) {
       const take = document.createElement('figure'); take.className = 'take'
       const cap = document.createElement('figcaption')
-      cap.append(Object.assign(document.createElement('b'), { textContent: `Take ${c.n}` }), span('', ' · ' + c.name))
+      cap.append(Object.assign(document.createElement('b'), { textContent: t('Take {n}', { n: c.n }) }), span('', ' · ' + c.name))
       take.append(cap)
       const player = document.createElement('audio'); player.controls = true; player.preload = 'metadata'
-      player.setAttribute('aria-label', `Take ${c.n}, ${c.name}`)
+      player.setAttribute('aria-label', t('Take {n}', { n: c.n }) + ', ' + c.name)
       take.append(player)
-      fetch(`/api/audio?batch=${encodeURIComponent(l.batch)}&n=${c.n}`,
-            { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      keyedFetch(`/api/audio?batch=${encodeURIComponent(l.batch)}&n=${c.n}`,
+            { cache: 'no-store' })
         .then(r => r.ok ? r.blob() : Promise.reject(r.status))
         .then(b => { player.src = URL.createObjectURL(b) })
-        .catch(() => player.replaceWith(span('missing', 'This take is no longer kept.')))
+        .catch(() => player.replaceWith(span('missing', t('This take is no longer kept.'))))
       if (c.line) take.append(span('take-line', c.line))
-      take.append(keepButton('Keep this one', c.n, { audio: l.batch, n: c.n, name: c.name }))
+      take.append(keepButton(t('Keep this one'), c.n, { audio: l.batch, n: c.n, name: c.name }))
       box.append(take)
     }
     return box
@@ -1086,7 +1251,7 @@
       const k = kept.get(box.dataset.batch!)
       for (const b of box.querySelectorAll<HTMLButtonElement>('button.keep')) {
         const mine = k != null && k === Number(b.dataset.n)
-        const text = k == null ? b.dataset.first! : mine ? 'Kept' : 'Keep this instead'
+        const text = k == null ? b.dataset.first! : mine ? t('Kept') : t('Keep this instead')
         if (b.textContent !== text) b.textContent = text
         b.disabled = mine; b.setAttribute('aria-pressed', String(mine))
         b.closest('figure')?.classList.toggle('kept', mine)
@@ -1128,25 +1293,25 @@
       const tile = mk('figure', 'pick')
       const frame = mk('div', 'pick-frame')
       const img = mk('img', 'pick-img')
-      img.alt = `Image ${c.n}, ${c.name}`
+      img.alt = t('Image {n}', { n: c.n }) + ', ' + c.name
       img.onload = () => fitPick(img, frame)
       const badge = mk('span', 'pick-n', String(c.n)); badge.setAttribute('aria-hidden', 'true')
       frame.append(img, badge)
       picksSized?.observe(frame)
-      fetch(`/api/image?batch=${encodeURIComponent(l.batch)}&n=${c.n}`,
-            { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      keyedFetch(`/api/image?batch=${encodeURIComponent(l.batch)}&n=${c.n}`,
+            { cache: 'no-store' })
         .then(r => r.ok ? r.blob() : Promise.reject(r.status))
         .then(b => { img.src = URL.createObjectURL(b) })
-        .catch(() => img.replaceWith(span('missing', 'This image is no longer kept.')))
+        .catch(() => img.replaceWith(span('missing', t('This image is no longer kept.'))))
       const cap = mk('figcaption')
       cap.append(mk('b', '', String(c.n)), span('', ' · ' + c.name))
       tile.append(frame, cap)
       if (c.line) tile.append(span('pick-line', c.line))
-      tile.append(keepButton('Keep', c.n, { images: l.batch, n: c.n, name: c.name }))
+      tile.append(keepButton(t('Keep'), c.n, { images: l.batch, n: c.n, name: c.name }))
       grid.append(tile)
     }
     const of = mk('div', 'shots-of')
-    of.append(btn('', 'Reply about these', () => { setAbout({ images: l.batch, count: clips.length }); input.focus() }))
+    of.append(btn('', t('Reply about these'), () => { setAbout({ images: l.batch, count: clips.length }); input.focus() }))
     box.append(grid, of)
     return box
   }
@@ -1154,10 +1319,10 @@
   // Reply about these
   const aboutBody = (a: About) => a.audio ? { audio: a.audio, n: a.n } : a.images ? (a.n == null ? { images: a.images } : { images: a.images, n: a.n })
     : a.n == null ? { task: a.task } : { task: a.task, n: a.n }
-  const imagesOf = (a: About) => { const k = a.count ?? (a.paths || []).length; return `${k} image${k === 1 ? '' : 's'}` }
-  const aboutTag = (a: About) => a.audio ? `Kept take ${a.n} · ${a.name}`
-    : a.images ? (a.n == null ? `About ${imagesOf(a)}` : `Kept image ${a.n} · ${a.name}`)
-    : a.n == null ? `About ${a.task}` : `About ${a.task}, step ${a.step}`
+  const imagesOf = (a: About) => tn('{count} image|{count} images', a.count ?? (a.paths || []).length)
+  const aboutTag = (a: About) => a.audio ? t('Kept take {n}', { n: a.n }) + ' · ' + a.name
+    : a.images ? (a.n == null ? t('About {what}', { what: imagesOf(a) }) : t('Kept image {n}', { n: a.n }) + ' · ' + a.name)
+    : a.n == null ? t('About {task}', { task: a.task }) : t('About {task}, step {step}', { task: a.task, step: a.step })
   // a Keep: sent as its own message, never through the box (pick)
   const isKeep = (a?: About | null) => !!a && (!!a.audio || (!!a.images && a.n != null))
 
@@ -1166,8 +1331,8 @@
   function setAbout(a: About | null) {
     about = a; save(K.about, a)
     $('about').hidden = !a
-    $('about-text').textContent = !a ? '' : isKeep(a) ? aboutTag(a) : a.images ? `Replying about these ${imagesOf(a)}`
-      : a.n == null ? `Replying about ${a.task}` : `Replying about ${a.task}, step ${a.step}`
+    $('about-text').textContent = !a ? '' : isKeep(a) ? aboutTag(a) : a.images ? t('Replying about these {what}', { what: imagesOf(a) })
+      : a.n == null ? t('Replying about {task}', { task: a.task }) : t('Replying about {task}, step {step}', { task: a.task, step: a.step })
   }
   $('about-x').onclick = () => setAbout(null)
   setAbout(about)
@@ -1179,7 +1344,7 @@
     const d = document.createElement('details'); d.className = 'mirror'
     const first = (m.text.split('\n').find(l => l.trim()) || '').replace(/[*`#>_]/g, '').trim()
     const sum = document.createElement('summary')
-    sum.append(span('mirror-tag', 'In the terminal'),
+    sum.append(span('mirror-tag', t('In the terminal')),
       span('mirror-peek', first.length > MIRROR_PEEK ? first.slice(0, MIRROR_PEEK - 1).trimEnd() + '…' : first))
     d.append(sum, b)
     return d
@@ -1226,11 +1391,11 @@
       working = document.createElement('div'); working.className = 'working'
       const dots = document.createElement('span'); dots.className = 'dots'; dots.append(document.createElement('i'), document.createElement('i'), document.createElement('i'))
       working.append(dots, span('', ''))
-      workTimer = setInterval(() => { if (working) working.lastChild!.textContent = driverName() + ' is on it · ' + since(Number(working.dataset.from)) }, 1000)
-      say(driverName() + ' is on it')  // once, not its count each second (#1408)
+      workTimer = setInterval(() => { if (working) working.lastChild!.textContent = t('{who} is on it', { who: driverName() }) + ' · ' + since(Number(working.dataset.from)) }, 1000)
+      say(t('{who} is on it', { who: driverName() }))  // once, not its count each second (#1408)
     }
     working.dataset.from = String(last.received!.ts)
-    working.lastChild!.textContent = driverName() + ' is on it · ' + since(last.received!.ts)
+    working.lastChild!.textContent = t('{who} is on it', { who: driverName() }) + ' · ' + since(last.received!.ts)
     if (anchor.nextSibling !== working) anchor.after(working)
   }
 
@@ -1239,10 +1404,10 @@
     const where = l ? l.cwd.replace(/^\/home\/[^/]+/, '~') : ''
     const waits = !!l && !!state.driver && state.driver.state === 'waiting'
     presence.className = 'presence ' + (live && !reachable ? 'down' : !l ? 'away' : waits ? 'waiting' : l.busy ? 'working' : 'listening')
-    presenceText.textContent = !token ? 'not connected' : !live ? 'connecting…' : !reachable ? 'computer unreachable · messages wait'
-      : !l ? 'no session listening · messages wait' :
+    presenceText.textContent = !keyed() ? t('not connected') : !live ? t('connecting…') : !reachable ? t('computer unreachable · messages wait')
+      : !l ? t('no session listening · messages wait') :
       // whom you talk to here (#103: a notification opened on "Claude"), the driver's name (#1319)
-      driverName() + ' · ' + (waits ? 'waiting for you in the terminal' : (l.busy ? 'working in ' : 'listening in ') + where)
+      driverName() + ' · ' + (waits ? t('waiting for you in the terminal') : l.busy ? t('working in {where}', { where }) : t('listening in {where}', { where }))
     drawState()
   }
 
@@ -1256,7 +1421,7 @@
   let grantSaid = load(K.grant, false) === true, grantAt = ''
   function drawState() {
     const d = state.driver
-    const show = !!token && live && reachable && !!d && (d.state === 'waiting' || d.state === 'none' || d.state === 'off')
+    const show = keyed() && live && reachable && !!d && (d.state === 'waiting' || d.state === 'none' || d.state === 'off')
     stateLine.hidden = !show
     drawHint()
     if (!show || !d) { stateLine.dataset.key = ''; return }
@@ -1265,9 +1430,10 @@
     stateLine.dataset.key = key
     stateLine.className = 'dstate ' + d.state
     const parts: HTMLElement[] = []
-    if (d.state === 'waiting' || d.state === 'off') parts.push(span('dstate-line', d.line))
+    // the server's sentences, the story's (chat.driver_state), in the page's language as they come
+    if (d.state === 'waiting' || d.state === 'off') parts.push(span('dstate-line', t(d.line)))
     if (d.waiting && d.waiting.what) { const c = document.createElement('code'); c.className = 'dstate-what'; c.textContent = d.waiting.what; parts.push(c) }
-    const next = span('dstate-next', ''); storyInto(next, d.next); parts.push(next)  // off's names `wb chat on`
+    const next = span('dstate-next', ''); storyInto(next, t(d.next)); parts.push(next)  // off's names `wb chat on`
     // the way to run with permissions granted, said on the first permission on this device and
     // then never again (#1720, 2026-12-03: it was on every waiting permission and every push); a
     // storage that throws says it once per page load
@@ -1276,15 +1442,15 @@
       grantAt = key  // a redraw of the same wait keeps it
       save(K.grant, true)
       const g = document.createElement('span'); g.className = 'dstate-grant'
-      storyInto(g, d.grant.line)
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'plain dstate-copy'; b.textContent = 'Copy'
-      b.setAttribute('aria-label', 'Copy ' + d.grant.command)
+      storyInto(g, t(d.grant.line))
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'plain dstate-copy'; b.textContent = t('Copy')
+      b.setAttribute('aria-label', t('Copy {command}', { command: d.grant.command }))
       const cmd = d.grant.command
-      b.onclick = async () => { b.textContent = await copyText(cmd) ? 'Copied' : 'Copy failed'; setTimeout(() => { b.textContent = 'Copy' }, 1500) }
+      b.onclick = async () => { b.textContent = await copyText(cmd) ? t('Copied') : t('Copy failed'); setTimeout(() => { b.textContent = t('Copy') }, 1500) }
       parts.push(g, b)
     }
     stateLine.replaceChildren(...parts)
-    if (d.state === 'waiting' && !firstVisit) say(d.line + (d.waiting && d.waiting.what ? ' ' + d.waiting.what : ''))
+    if (d.state === 'waiting' && !firstVisit) say(t(d.line) + (d.waiting && d.waiting.what ? ' ' + d.waiting.what : ''))
   }
 
   // The story's sentences on the page (#1355, story.ts, generated from workbench/story.py): each
@@ -1305,13 +1471,13 @@
     for (const el of document.querySelectorAll<HTMLElement>('[data-story]')) storyInto(el, storyText(el.dataset.story!, kind))
     // the box names whom it messages in the story's word: `Message Claude or OpenCode` before a
     // driver is known, beside the story's own (#1339, 2026-11-26: "your driver" beside "Message Claude")
-    input.placeholder = 'Message ' + (STORY_DRIVERS[kind] || STORY_DRIVERS['any']!).who
+    input.placeholder = t('Message {who}', { who: (STORY_DRIVERS[kind] || STORY_DRIVERS['any']!).who })
   }
 
   // ---- the connection ----
   let online = navigator.onLine, conn: AbortController | null = null, failures = 0, retryTimer = 0, lastRx = 0, hiddenTimer = 0
   let build = ''  // the page's files when this page loaded (the server's `build`)
-  const HELD = "This browser's storage is full, so your message stays in the box until it's sent: keep this page open."
+  const HELD = t("This browser's storage is full, so your message stays in the box until it's sent: keep this page open.")
   function banner(text: string, bad?: boolean) {
     if (held) { text = text ? text + ' ' + HELD : HELD; bad = true }  // said for as long as it waits
     if (!text) { net.hidden = true; return }
@@ -1331,6 +1497,7 @@
   // 2026-12-03). A direct call (the e2e's contrast probes) changes neither
   const THEMES = ['opencode-dark', 'claude-light', 'claude-dark']
   let kept: string | undefined
+  let langKept: string | undefined  // the language setting of the first state this page took
   let themeHeld = () => false
   function setTheme(name: unknown, taken = false) {
     if (taken && typeof name === 'string') kept = name
@@ -1350,6 +1517,12 @@
     if (s.build && build && s.build !== build && reloadOnce()) return  // updated: the new page
     if (s.build) build = s.build
     if (s.theme && s.theme !== kept && !themeHeld()) setTheme(s.theme, true)
+    const first = !live
+    // the language setting moved (Settings' Language row here or on another device, `wb chat lang`):
+    // the page loads again, served in it; the draft and the outbox are in localStorage already
+    // (absent: auto, the default; every state and patch carries `build`, so one without it is no word on it)
+    const sl = typeof s.lang === 'string' ? s.lang : s.build ? 'auto' : undefined
+    if (sl !== undefined) { if (langKept === undefined) langKept = sl; else if (sl !== langKept) { if (reloadOnce()) return; langKept = sl } }
     live = true; reachable = true
     if (!quiet) save(K.thread, (s.messages || []).slice(-50))  // a patch without messages: no rewrite (#755)
     state = { messages: s.messages || [], push: s.push || {}, listener: s.listener || null, spend: s.spend || null, expire: s.expire || 0, uploads: s.uploads || null, tasks: s.tasks || [], runs: s.runs || [], commands: s.commands || [], dictate: !!s.dictate,
@@ -1366,6 +1539,7 @@
     nearAgain()
     drawBadge()
     emit('state', state)
+    if (first && (held?.wait || outItems().some(o => o.wait))) flush(true)  // held for this state (#1795)
   }
   // A patch (chat.patch, #755): for messages, `put` (rows new or changed, by id: replaced
   // where they are, else added at the end, as the server's lists grow) and `drop` (ids gone); every
@@ -1394,8 +1568,8 @@
     const pet = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort(), POST_MS) }
     pet()
     try {
-      const r = await fetch(path, { method: 'POST', cache: 'no-store', signal: ctrl.signal,
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const r = await keyedFetch(path, { method: 'POST', cache: 'no-store', signal: ctrl.signal,
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       // the body is read under the timer too: cleared at the headers, a reply whose body stalled
       // (a phone changing networks between the two) held flush, and every later send, for as long
       // as TCP took to give up (#935). But re-armed at each chunk, as an upload's STALL_MS is: one
@@ -1428,16 +1602,16 @@
     return ms > 0 ? Math.min(ms, BACKOFF[BACKOFF.length - 1]) : 0
   }
   async function connect() {
-    if (conn || !token || document.hidden) return
+    if (conn || !keyed() || document.hidden) return
     clearTimeout(retryTimer)
     const ctrl = new AbortController(); conn = ctrl
     lastRx = Date.now()  // the watchdog judges this dial from now, not from the last line's silence
     const dialTimer = setTimeout(() => ctrl.abort(), CONNECT_MS)
-    if (failures) banner('Reconnecting…')
+    if (failures) banner(t('Reconnecting…'))
     try {
-      const r = await fetch('/api/stream', { headers: { Authorization: 'Bearer ' + token }, signal: ctrl.signal, cache: 'no-store' })
+      const r = await keyedFetch('/api/stream', { signal: ctrl.signal, cache: 'no-store' })
       clearTimeout(dialTimer)
-      if (r.status === 401) { conn = null; keyless('That key was not accepted.'); return }
+      if (r.status === 401) { conn = null; refused(); return }
       if (!r.ok || !r.body) throw new Error('HTTP ' + r.status)
       const reader = r.body.getReader(), dec = new TextDecoder()
       // aborting the fetch alone can leave WebKit's socket open, and the server's stream slot
@@ -1475,8 +1649,8 @@
     const base = online ? BACKOFF[Math.min(failures, BACKOFF.length - 1)] : BACKOFF[BACKOFF.length - 1]
     failures++
     const wait = Math.round(base * (0.8 + Math.random() * 0.4))
-    if (!online) banner('Offline. Messages will send when the connection is back.', true)
-    else if (failures > 2) banner(`Can't reach the computer. Trying again in ${Math.ceil(wait / 1000)}s…`, true)
+    if (!online) banner(t('Offline. Messages will send when the connection is back.'), true)
+    else if (failures > 2) banner(t("Can't reach the computer. Trying again in {seconds}s…", { seconds: Math.ceil(wait / 1000) }), true)
     if (reachable && (!online || failures > 2)) { reachable = false; drawPresence() }
     retryTimer = setTimeout(connect, wait)
   }
@@ -1499,7 +1673,7 @@
   // another tab queued, sent or dropped a message: show it, and send it if this tab can
   addEventListener('storage', e => { if (e.key === null || e.key.startsWith(OUT)) { outbox = outItems(); render(); flush(true) } })
   addEventListener('online', () => { online = true; banner(''); reconnectNow(); flush(true); render(); reshowView() })
-  addEventListener('offline', () => { online = false; reachable = false; banner('Offline. Messages will send when the connection is back.', true); render() })
+  addEventListener('offline', () => { online = false; reachable = false; banner(t('Offline. Messages will send when the connection is back.'), true); render() })
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       finishAll()
@@ -1516,11 +1690,11 @@
   const letGo = () => { finishAll(); if (conn) { conn.abort(); conn = null } }
   // the worker's push: news this page hasn't shown, so its line is likely dead
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
-    if (e.data && e.data.kind === 'push' && !document.hidden && token) reconnectNow()
+    if (e.data && e.data.kind === 'push' && !document.hidden && keyed()) reconnectNow()
     if (e.data && e.data.kind === 'view') go(e.data.view)   // a notification's click: the thread (#1284)
   })
   const comeBack = () => {
-    if (document.hidden || !token) return
+    if (document.hidden || !keyed()) return
     if (!conn) { failures = 0; connect() } else freshen()
     flush(true)
   }
@@ -1604,8 +1778,8 @@
 
   // ---- attachments (#623): picked, uploaded once by the id each got when picked, sent by id ----
   // The owner (2026-11-20, from the phone): simple, and never a file uploaded twice by a refresh.
-  // The draft's files (wb-chat-files: [{id, name, size, type, mod, state: up|retry|done|refused,
-  // why?}]) outlive a reload, their bytes in IndexedDB until the message carrying them lands; before
+  // The draft's files (wb-chat-files, a conversation's wb-chat-files:<thread>: [{id, name, size, type,
+  // mod, state: up|retry|done|refused, why?}]) outlive a reload, their bytes in IndexedDB until the message carrying them lands; before
   // it sends a byte the page asks whether the computer has the id, and the computer stores an id
   // once whatever is sent again (chat.save_upload)
   const FILES = 'wb-chat-files'
@@ -1633,8 +1807,61 @@
       del: (k: string) => run('readwrite', s => s.delete(k)).catch(() => {}),
     }
   })()
-  let draft: DraftFile[] = (load(FILES, []) || []).filter((d: DraftFile) => d && d.id)
-  const keepDraft = () => save(FILES, draft)
+  // Saved under the conversation the tab shows (#1793, 2026-12-04): one list for every tab, synced
+  // on each change, sent a file picked in Alpha's tab with the message typed in Beta's. Tabs on one
+  // conversation share its list; a tab that moves to another takes along the files it picked itself
+  // (trayTo), as the box keeps its words, and leaves the rest. It took the whole shared list: a
+  // second tab on Alpha, its tray synced from the first's pick, moved to Beta, emptied Alpha's tray
+  // and sent the file with Beta's message (the review of #1793, 2026-12-04). Read at the address's
+  // first view (setView), never before. A conversation's list is kept only while its conversation
+  // can take a message (listed and live, the server's word, `trayThread`); else its files go to
+  // All's (`rehome`), as the one list kept them: `picked` is this tab's memory, so after a reload,
+  // or from a tab since closed, a file picked in Alpha's view sat under Alpha's key once the list
+  // went (Beta's terminal exited), no view read it, and Alpha's next message went without it (the
+  // second review of #1793, 2026-12-04)
+  const trayThread = () => !live ? thView : liveThread(openThread()) ? thView : ''
+  const filesKey = () => { const t = trayThread(); return t ? FILES + ':' + t : FILES }
+  const loadFiles = (k: string): DraftFile[] => (load(k, []) || []).filter((d: DraftFile) => d && d.id)
+  const saveFiles = (k: string, list: DraftFile[]) => { if (list.length) save(k, list); else try { localStorage.removeItem(k) } catch {} }
+  let draftKey = '', draft: DraftFile[] = []
+  const picked = new Set<string>()  // the ids this tab put in a tray (picked, or an unsent message's taken back)
+  const keepDraft = () => { if (draftKey) saveFiles(draftKey, draft) }
+  // every conversation's list whose conversation can't take a message now, into All's: on the
+  // server's state, each time the set that can changes (`homes`)
+  let homes: string | null = null
+  function rehome() {
+    const can = (state.threads || []).filter(t => t.live).map(t => FILES + ':' + t.thread), key = can.join('\n')
+    if (key === homes) return
+    homes = key
+    const gone: string[] = []
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (k && k.startsWith(FILES + ':') && !can.includes(k)) gone.push(k)
+      }
+    } catch { return }
+    if (!gone.length) return
+    const all = loadFiles(FILES)
+    for (const k of gone) {
+      for (const d of loadFiles(k)) if (!all.some(x => x.id === d.id)) all.push(d)
+      saveFiles(k, [])
+    }
+    saveFiles(FILES, all)
+    if (draftKey === FILES) { draft = all; drawTray(); armSend(); pump() }  // this tab's own write: no storage event here
+  }
+  function trayTo() {
+    if (live) rehome()
+    const k = filesKey(), was = draftKey, mine = draft.filter(d => picked.has(d.id))
+    if (k === was) return
+    draftKey = k; draft = loadFiles(k)
+    if (was && mine.length) {  // moved here: this tab's own files come along, after what this conversation's list held
+      const ids = new Set(mine.map(d => d.id))
+      saveFiles(was, loadFiles(was).filter(d => !ids.has(d.id)))
+      for (const d of mine) if (!draft.some(x => x.id === d.id)) draft.push(d)
+      keepDraft()
+    }
+    drawTray(); armSend(); if (draft.length) pump()
+  }
   const sendable = () => draft.filter(d => d.state !== 'refused')
   function armSend() { sendBtn.disabled = !(input.value.trim() || sendable().length) }
 
@@ -1651,39 +1878,43 @@
       // held this promise, so pump and flush with it, and every later message sat at Sending…
       // until a reload (#1390, 2026-11-25, as #935 for /api/send). Only its status is read
       const ctrl = new AbortController(), dog = setTimeout(() => ctrl.abort(), POST_MS)
-      const r = await fetch('/api/upload/' + encodeURIComponent(f.id), { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal: ctrl.signal })
+      const r = await keyedFetch('/api/upload/' + encodeURIComponent(f.id), { cache: 'no-store', signal: ctrl.signal })
         .finally(() => clearTimeout(dog))
       if (r.ok) return                                   // already there: not a byte again
-      if (r.status === 401) { keyless('That key was not accepted.'); throw new Error('key') }
+      if (r.status === 401) { refused(); throw new Error('key') }
       if (r.status !== 404) throw new Error('HTTP ' + r.status)
       const blob = bytes.get(f.id) || await db.get(f.id)
-      if (!blob) throw new Refused('no longer on this device: pick it again')
+      if (!blob) throw new Refused(t('no longer on this device: pick it again'))
       await put(f, blob)
     })().finally(() => inflight.delete(f.id))
     inflight.set(f.id, p)
     return p
   }
-  function put(f: WbFile, blob: Blob) {  // XHR, for its upload progress; fetch has none
+  async function put(f: WbFile, blob: Blob) {  // XHR, for its upload progress; fetch has none
+    while (token && keying) await keying
+    const sent = token, sentProof = proof
     return new Promise((resolve, reject) => {
       const x = new XMLHttpRequest()
       let dog = 0
       const pet = () => { clearTimeout(dog); dog = setTimeout(() => x.abort(), STALL_MS) }
       x.open('PUT', '/api/upload/' + encodeURIComponent(f.id))
-      x.setRequestHeader('Authorization', 'Bearer ' + token)
+      if (sent) x.setRequestHeader('Authorization', 'Bearer ' + sent)
+      if (sentProof || sent) x.setRequestHeader(PROOF, sentProof || ASK)
       x.setRequestHeader('Content-Type', f.type || 'application/octet-stream')
       x.setRequestHeader('X-File-Name', encodeURIComponent(f.name))
       x.upload.onprogress = e => { pet(); if (e.lengthComputable) showProgress(f.id, e.loaded / e.total) }
       x.onload = () => {
         clearTimeout(dog)
+        tookKey(x.getResponseHeader(PROOF), x.status === 200, sent, sentProof)
         let j: any = {}
         try { j = JSON.parse(x.responseText) } catch {}
         if (x.status === 200) { serverFails.delete(f.id); resolve(j.upload) }
-        else if (x.status === 401) { keyless('That key was not accepted.'); reject(new Error('key')) }
-        else if (j.final || (x.status >= 400 && x.status < 500 && !transient(x.status))) reject(new Refused(j.error || 'refused'))
+        else if (x.status === 401) { refused(); reject(new Error('key')) }
+        else if (j.final || (x.status >= 400 && x.status < 500 && !transient(x.status))) reject(new Refused(j.error ? t(j.error) : t('refused')))
         else if (x.status >= 500) {
           const n = (serverFails.get(f.id) || 0) + 1
           serverFails.set(f.id, n)
-          reject(n >= SERVER_TRIES ? new Refused(j.error || 'not saved: HTTP ' + x.status) : new Error('HTTP ' + x.status))
+          reject(n >= SERVER_TRIES ? new Refused(j.error ? t(j.error) : t('not saved: HTTP {status}', { status: x.status })) : new Error('HTTP ' + x.status))
         } else reject(new Error('HTTP ' + x.status))
       }
       x.onerror = x.onabort = () => { clearTimeout(dog); reject(new Error('network')) }
@@ -1699,7 +1930,7 @@
   // the draft's uploads, one at a time; a network failure waits and tries again, a refusal stays
   let pumpTimer = 0, pumpTries = 0, pumping = false
   async function pump() {
-    if (pumping || !token) return
+    if (pumping || !keyed()) return
     pumping = true; clearTimeout(pumpTimer)
     let again = false
     for (const d of draft.filter(d => d.state === 'up' || d.state === 'retry')) {
@@ -1727,12 +1958,12 @@
       if (draft.some(d => d.name === file.name && d.size === file.size && d.mod === file.lastModified)) continue  // the same file again
       const d: DraftFile = { id: newId(), name: file.name || 'pasted', size: file.size, type: file.type || '', mod: file.lastModified || 0, state: 'up' }
       const ok = sendable(), room = lim.message - ok.reduce((n, x) => n + x.size, 0)
-      const why = ok.length >= lim.files ? `one message takes ${lim.files} files: send these first`
-        : file.size > lim.file ? `too big: ${fmtSize(file.size)}, the limit is ${fmtSize(lim.file)}`
-        : file.size > room ? `over the message's ${fmtSize(lim.message)}: send it in the next one` : ''
+      const why = ok.length >= lim.files ? t('one message takes {n} files: send these first', { n: lim.files })
+        : file.size > lim.file ? t('too big: {size}, the limit is {limit}', { size: fmtSize(file.size), limit: fmtSize(lim.file) })
+        : file.size > room ? t("over the message's {limit}: send it in the next one", { limit: fmtSize(lim.message) }) : ''
       if (why) Object.assign(d, { state: 'refused', why })
       else { bytes.set(d.id, file); db.put(d.id, file) }
-      draft.push(d)
+      draft.push(d); picked.add(d.id)
     }
     keepDraft(); drawTray(); armSend(); pump()
   }
@@ -1750,14 +1981,14 @@
     tray.replaceChildren(...draft.map(d => {
       const el = document.createElement('div'); el.className = 'att ' + d.state; el.dataset.id = d.id
       el.append(fileFace(d), fileText(d, d.state === 'refused' ? d.why
-        : d.state === 'retry' ? fmtSize(d.size) + ' · waiting for the connection'
-        : d.state === 'up' ? fmtSize(d.size) + ' · uploading' : fmtSize(d.size)))
+        : d.state === 'retry' ? fmtSize(d.size) + ' · ' + t('waiting for the connection')
+        : d.state === 'up' ? fmtSize(d.size) + ' · ' + t('uploading') : fmtSize(d.size)))
       if (d.state === 'up' || d.state === 'retry') {
         const bar = document.createElement('span'), i = document.createElement('i')
         bar.className = 'bar'; i.style.width = Math.round((progress.get(d.id) || 0) * 100) + '%'; bar.append(i); el.append(bar)
       }
       const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.textContent = '✕'
-      x.setAttribute('aria-label', 'Remove ' + d.name); x.onclick = () => unpick(d.id)
+      x.setAttribute('aria-label', t('Remove {name}', { name: d.name })); x.onclick = () => unpick(d.id)
       el.append(x)
       return el
     }))
@@ -1771,11 +2002,11 @@
     return span('face kind', extOf(f.name))
   }
   function fileText(f: { name: string }, line?: string) {
-    const t = document.createElement('span'); t.className = 'nm'
-    t.append(span('', f.name), span('', line))
-    return t
+    const nm = document.createElement('span'); nm.className = 'nm'
+    nm.append(span('', f.name), span('', line))
+    return nm
   }
-  // a file's bytes as a blob URL: this page's own, else IndexedDB's, else the computer's (behind the token)
+  // a file's bytes as a blob URL: this page's own, else IndexedDB's, else the computer's (behind the key)
   const urls = new Map<string, Promise<string>>()
   // An object URL keeps its blob alive until revoked: four photos picked and removed held four
   // full-size blobs until the page closed (#746). Each render and removal lets go of every URL no
@@ -1805,7 +2036,7 @@
           if (mine) throw LATER
           // the browser's cache may answer: an upload never changes, so the server lets it keep one
           // (every photo in the thread was fetched whole again on every load, #754)
-          const r = await fetch('/api/file/' + encodeURIComponent(id), { headers: { Authorization: 'Bearer ' + token } })
+          const r = await keyedFetch('/api/file/' + encodeURIComponent(id))
           if (!r.ok) throw new Error('HTTP ' + r.status)
           b = await r.blob()
         }
@@ -1846,12 +2077,12 @@
     for (const f of files) {
       const b = document.createElement('button'); b.type = 'button'
       if (isPic(f.type)) {
-        b.className = 'pic'; b.setAttribute('aria-label', 'Show ' + f.name)
+        b.className = 'pic'; b.setAttribute('aria-label', t('Show {name}', { name: f.name }))
         const img = document.createElement('img'); img.alt = f.name; b.append(img)
-        whenNear(b, () => fileURL(f.id, !live).then(u => { img.src = u }).catch(e => { if (e === LATER) { nearLater.add(b); if (live) nearAgain(); return } img.remove(); b.className = 'doc'; b.append(fileFace({ name: f.name }), fileText(f, 'no longer on the computer')) }))
+        whenNear(b, () => fileURL(f.id, !live).then(u => { img.src = u }).catch(e => { if (e === LATER) { nearLater.add(b); if (live) nearAgain(); return } img.remove(); b.className = 'doc'; b.append(fileFace({ name: f.name }), fileText(f, t('no longer on the computer'))) }))
         b.onclick = () => { if (b.className === 'pic') view(f) }
       } else {
-        b.className = 'doc'; b.setAttribute('aria-label', 'Save ' + f.name)
+        b.className = 'doc'; b.setAttribute('aria-label', t('Save {name}', { name: f.name }))
         b.append(fileFace(f), fileText(f, fmtSize(f.size)))
         b.onclick = () => fileURL(f.id).then(u => { const a = document.createElement('a'); a.href = u; a.download = f.name; a.click() }).catch(() => {})
       }
@@ -1881,9 +2112,9 @@
   document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dropping') })
   document.addEventListener('drop', e => {
     document.body.classList.remove('dropping')
-    if (dragsFiles(e)) { e.preventDefault(); if (token && !$('composer').hidden) addFiles([...e.dataTransfer!.files]) }
+    if (dragsFiles(e)) { e.preventDefault(); if (keyed() && !$('composer').hidden) addFiles([...e.dataTransfer!.files]) }
   })
-  addEventListener('storage', e => { if (e.key === FILES) { draft = (load(FILES, []) || []).filter((d: DraftFile) => d && d.id); drawTray(); armSend() } })
+  addEventListener('storage', e => { if (draftKey && e.key === draftKey) { draft = loadFiles(draftKey); drawTray(); armSend() } })
 
   // ---- dictation (#1203): a voice clip in, its words in the box ----
   // The mic shows only while the computer has a listener (the state's `dictate`). In a secure
@@ -1907,11 +2138,11 @@
   const canRecord = () => window.isSecureContext && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && typeof MediaRecorder !== 'undefined'
   function drawMic() {
     const busy = clips.length > 0
-    mic.hidden = !token || !(state.dictate || rec || busy)
+    mic.hidden = !keyed() || !(state.dictate || rec || busy)
     mic.classList.toggle('rec', !!rec)
     mic.classList.toggle('busy', !rec && busy)
-    const label = rec ? 'Stop recording' : !busy ? 'Dictate'
-      : waiting === 'gpu' ? 'Waiting for the GPU…' : waiting ? 'Waiting for the listener…' : 'Transcribing…'
+    const label = rec ? t('Stop recording') : !busy ? t('Dictate')
+      : waiting === 'gpu' ? t('Waiting for the GPU…') : waiting ? t('Waiting for the listener…') : t('Transcribing…')
     mic.setAttribute('aria-label', label); mic.title = label
   }
   function note(text: string) {  // a passing word on the banner, cleared unless something else took it
@@ -1920,8 +2151,8 @@
   }
   function hearClip(blob: Blob, name: string) {
     const lim = limits()
-    if (!blob.size) return note('That clip was empty.')
-    if (blob.size > lim.file) return note(`That clip is too big: ${fmtSize(blob.size)}, the limit is ${fmtSize(lim.file)}.`)
+    if (!blob.size) return note(t('That clip was empty.'))
+    if (blob.size > lim.file) return note(t('That clip is too big: {size}, the limit is {limit}.', { size: fmtSize(blob.size), limit: fmtSize(lim.file) }))
     const d = { id: newId(), name, type: (blob.type || '').split(';')[0] || 'application/octet-stream', size: blob.size }
     bytes.set(d.id, blob); db.put(d.id, blob)
     clips.push(d); save(DICTATE, clips); drawMic(); hearAll(true)
@@ -1930,7 +2161,7 @@
     clips = clips.filter(x => x.id !== d.id); save(DICTATE, clips)
     db.del(d.id); bytes.delete(d.id); drawMic()
     if (text === undefined) return
-    if (!text.trim()) return note('Nothing was heard in that clip.')
+    if (!text.trim()) return note(t('Nothing was heard in that clip.'))
     const box = input.value
     input.value = box.trim() ? box.replace(/\s*$/, ' ') + text.trim() : text.trim()
     save(K.draft, input.value); grow(); armSend()
@@ -1943,12 +2174,12 @@
   function waitFor(why: string) {
     if (why === waiting) return
     waiting = why
-    if (why === 'gpu') note('A task has the GPU: the clip waits, and its words come once it is free.')
-    else if (why) note("The listener isn't answering: the clip waits, and is tried again.")
+    if (why === 'gpu') note(t('A task has the GPU: the clip waits, and its words come once it is free.'))
+    else if (why) note(t("The listener isn't answering: the clip waits, and is tried again."))
   }
   async function hearAll(now?: boolean) {
     // a state's flush comes every few seconds: it asks again only once the backoff is up
-    if (hearing || !token || !clips.length || (!now && Date.now() < hearAt)) return
+    if (hearing || !keyed() || !clips.length || (!now && Date.now() < hearAt)) return
     hearing = true; clearTimeout(hearTimer)
     let again = false, after = 0
     const tried = new Set()
@@ -1957,19 +2188,19 @@
         tried.add(d.id)
         try {
           await upload(d)
-          const r = await fetch('/api/transcribe/' + encodeURIComponent(d.id), { method: 'POST', cache: 'no-store',
-            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: '{}' })
+          const r = await keyedFetch('/api/transcribe/' + encodeURIComponent(d.id), { method: 'POST', cache: 'no-store',
+            headers: { 'Content-Type': 'application/json' }, body: '{}' })
           const j = await r.json().catch(() => ({}))
           if (r.ok && typeof j.text === 'string') { waitFor(''); heard(d, j.text) }
-          else if (r.status === 401) { keyless('That key was not accepted.'); break }
+          else if (r.status === 401) { refused(); break }
           else if (passing(r, j)) {
             again = true; after = Math.max(after, retryAfter(r))
             if (r.status === 409) { waitFor('gpu'); break }  // the next clip needs the same GPU
             if (j.retry) waitFor('listener')
           }
-          else { heard(d); note('Not transcribed: ' + (j.error || 'HTTP ' + r.status) + '.') }
+          else { heard(d); note(t('Not transcribed: {why}.', { why: j.error ? t(j.error) : 'HTTP ' + r.status })) }
         } catch (e) {
-          if (e instanceof Refused) { heard(d); note('Not transcribed: ' + e.message + '.') }
+          if (e instanceof Refused) { heard(d); note(t('Not transcribed: {why}.', { why: e.message })) }
           else if ((e as Error).message === 'key') break
           else again = true
         }
@@ -1990,12 +2221,12 @@
   async function record() {
     let stream: MediaStream
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }) }
-    catch (e) { return note("The microphone isn't allowed here (" + ((e as Error).name || e) + "): the keyboard's dictation works too.") }
+    catch (e) { return note(t("The microphone isn't allowed here ({why}): the keyboard's dictation works too.", { why: (e as Error).name || e })) }
     const kind = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm']
       .find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t))
     let r: MediaRecorder
     try { r = new MediaRecorder(stream, kind ? { mimeType: kind } : undefined) }
-    catch (e) { stream.getTracks().forEach(t => t.stop()); return note("This browser can't record (" + ((e as Error).name || e) + ').') }
+    catch (e) { stream.getTracks().forEach(x => x.stop()); return note(t("This browser can't record ({why}).", { why: (e as Error).name || e })) }
     const chunks: Blob[] = []
     r.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data) }
     r.onstop = () => {
@@ -2023,13 +2254,14 @@
     pump()  // the draft's uploads, on the same occasions
     hearAll(now)  // and the clips waiting for their words (#1203)
     outbox = outItems()  // another tab's too: whichever tab is online sends them all
-    if (flushing || !token || !(outbox.length || held)) return
+    if (flushing || !keyed() || !(outbox.length || held)) return
     flushing = true
     let again = false, wait = 0
     // in a finally: a throw from keep, render or apply left `flushing` set, and the page sent
     // nothing more until a reload (#935)
     try { for (const o of [...outbox, ...(held ? [held] : [])]) {
       if (o !== held && (o.error || !load(OUT + o.cid, null))) continue  // refused, or sent by another tab meanwhile
+      if (o.wait && !address(o)) { again ||= live; continue }  // where it goes not known yet, or the user picks (#1795)
       let file: WbFile | null = null
       try {  // its files first, each once (#623): a refusal says which file and why
         for (const f of o.files || []) { file = f; await upload(f) }
@@ -2038,7 +2270,7 @@
         if ((e as Error).message === 'key') break
         if (!(e instanceof Refused)) { again = true; continue }
         const why = file!.name + ': ' + e.message
-        if (o === held) { held = null; banner('Not sent: ' + why + '. Your message is still in the box.', true); continue }
+        if (o === held) { held = null; banner(t('Not sent: {why}. Your message is still in the box.', { why }), true); continue }
         o.error = why; keep(o); render(); continue
       }
       try {
@@ -2057,10 +2289,10 @@
           if (j.state) apply(j.state, { reply: true }); else render()
           continue
         }
-        if (r.status === 401) { keyless('That key was not accepted.'); break }
+        if (r.status === 401) { refused(); break }
         if (transient(r.status)) { again = true; wait = Math.max(wait, retryAfter(r)); continue }
         if (r.status >= 400 && r.status < 500) {
-          if (o === held) { held = null; banner('Not sent: ' + (j.error || 'refused') + '. Your message is still in the box.', true); continue }
+          if (o === held) { held = null; banner(t('Not sent: {why}. Your message is still in the box.', { why: j.error ? t(j.error) : t('refused') }), true); continue }
           o.error = j.error || 'refused'; keep(o); render(); continue
         }
         again = true
@@ -2073,17 +2305,41 @@
       }
     }
   }
+  // a message held for the server's first state (WAIT, #1795): addressed once it came, as the box
+  // of the view it was typed in (`view`: All's, or a conversation's) would have then, whichever tab
+  // sends it; one that can't take a message, or none named, with two or more conversations,
+  // the user picks in the tab it was typed in (unless the picker is up already), and Cancel leaves
+  // it not sent, a retry asking again. True once it can go. Every tab sends every tab's outbox, and
+  // one showing Beta's conversation addressed another's held message by its own view, sending
+  // words typed in All to Beta unasked; one on All opened the picker for a message typed elsewhere
+  // (the review of #1795, 2026-12-04). Another tab's row offers the choice instead ("choose")
+  const picking = () => { const b = document.getElementById('th-pick'); return !!b && !b.hidden }
+  const heldTo = (o: Outgoing): string | null => destFor(o.view || '', aboutThread(o.about))
+  const settleTo = (o: Outgoing, t: string) => { delete o.wait; delete o.tab; delete o.view; if (t) o.thread = t; if (o !== held) keep(o) }
+  const asksHere = (o: Outgoing) => o === held || o.tab === TAB
+  function address(o: Outgoing): boolean {
+    if (!live) return false
+    const to = heldTo(o)
+    const settle = (t: string) => settleTo(o, t)
+    if (to !== null) { settle(to); return true }
+    if (!asksHere(o)) return false
+    if (!picking()) askTo(t => { settle(t); render(); flush(true) }, () => {
+      if (o === held) { held = null; armSend(); banner('Not sent: no conversation chosen. Your message is still in the box.', true) }
+      else { o.error = 'no conversation chosen'; keep(o); render() }
+    })
+    return false
+  }
   const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2))
   function send(to?: string) {
     const text = input.value.trim()
     const files = sendable().map(({ id, name, size, type }) => ({ id, name, size, type }))
-    if ((!text && !files.length) || !token || held) return
+    if ((!text && !files.length) || !keyed() || held) return
     const dest = to ?? sendTo(aboutThread(about))
     if (dest === null) { askTo(t => send(t)); return }  // from All, with two or more: which one (#1704)
-    const o = { cid: newId(), text, ts: now(), ...(about ? { about } : {}), ...(files.length ? { files } : {}), ...(dest ? { thread: dest } : {}) }
+    const o = { cid: newId(), text, ts: now(), ...(about ? { about } : {}), ...(files.length ? { files } : {}), ...toFields(dest) }
     if (!save(OUT + o.cid, o)) {  // not stored, so not cleared: sent from here, kept till it lands
       held = o; sendBtn.disabled = true
-      banner('Sending…')
+      banner(t('Sending…'))
       flush(true)
       return
     }
@@ -2096,11 +2352,11 @@
   }
   // a take or image kept from the shortlist: sent as its own message, the box left as it was
   function pick(a: About, to?: string) {
-    if (!token || held) return
+    if (!keyed() || held) return
     const dest = to ?? sendTo(aboutThread(a))  // the shortlist's conversation (#1704)
     if (dest === null) { askTo(t => pick(a, t)); return }
-    const o = { cid: newId(), text: a.images ? `Keep ${a.n}: ${a.name}` : `Keep take ${a.n}: ${a.name}`, ts: now(), about: a, ...(dest ? { thread: dest } : {}) }
-    if (!save(OUT + o.cid, o)) { held = o; banner('Sending…'); flush(true); return }
+    const o = { cid: newId(), text: a.images ? `Keep ${a.n}: ${a.name}` : `Keep take ${a.n}: ${a.name}`, ts: now(), about: a, ...toFields(dest) }
+    if (!save(OUT + o.cid, o)) { held = o; banner(t('Sending…')); flush(true); return }
     outbox = outItems()
     render(); toEnd(true); flush(true)
   }
@@ -2108,12 +2364,12 @@
   // already on the computer, so not a byte again (#623); and what it was about, a pair of
   // screenshots or a kept take: without it Claude got the words with no task or take (#843)
   function resend(m: Msg, cid: string = newId(), to?: string) {
-    if (!token) return
+    if (!keyed()) return
     const dest = to ?? sendTo(m.thread || aboutThread(m.about))  // where it went, while that one can take it (#1704)
     if (dest === null) { askTo(t => resend(m, cid, t)); return }
     const files = (m.files || []).map(({ id, name, size, type }) => ({ id, name, size, type }))
-    const o = { cid, text: m.text, ts: now(), ...(m.about ? { about: m.about } : {}), ...(files.length ? { files } : {}), ...(dest ? { thread: dest } : {}) }
-    if (!save(OUT + o.cid, o)) { banner('Not sent: this browser keeps no outbox here. Copy it into the box.', true); return }
+    const o = { cid, text: m.text, ts: now(), ...(m.about ? { about: m.about } : {}), ...(files.length ? { files } : {}), ...toFields(dest) }
+    if (!save(OUT + o.cid, o)) { banner(t('Not sent: this browser keeps no outbox here. Copy it into the box.'), true); return }
     outbox = outItems()
     render(); toEnd(true); flush(true)
   }
@@ -2164,21 +2420,22 @@
 
   // ---- no key: say how to get one, or take it pasted ----
   function keyless(why: string, forget?: boolean) {
-    const kept = forget ? '' : token  // kept until a new key is given: a stray refusal must not cost the link
-    token = ''
+    // kept until a new key is given: a stray refusal must not cost the link (the proof stays stored)
+    const kept = forget ? null : { token, proof }
+    token = ''; proof = ''
     if (conn) { conn.abort(); conn = null }
-    if (kept) setTimeout(() => { if (!token && document.querySelector('.keyless')) { token = kept; document.querySelector('.keyless')?.remove(); $('composer').hidden = false; render(); connect() } }, 30000)
+    if (kept && (kept.token || kept.proof)) setTimeout(() => { if (!keyed() && document.querySelector('.keyless')) { ({ token, proof } = kept); document.querySelector('.keyless')?.remove(); $('composer').hidden = false; render(); connect() } }, 30000)
     banner('')
     const box = document.createElement('div'); box.className = 'keyless'
-    const h = document.createElement('h2'); h.textContent = 'This page needs its key'
+    const h = document.createElement('h2'); h.textContent = t('This page needs its key')
     const p = document.createElement('p')
-    p.append((why ? why + ' ' : '') + 'On the computer, run ')
-    const c = document.createElement('code'); c.textContent = 'wb chat url'
-    p.append(c, ' and open the link it prints here, or paste the link below.')
+    // one sentence, its command in backticks drawn as code
+    const how = t('On the computer, run `wb chat url` and open the link it prints here, or paste the link below.')
+    p.append(...((why ? why + ' ' : '') + how).split('`').map((part, i) => i % 2 ? Object.assign(document.createElement('code'), { textContent: part }) : part))
     const field = document.createElement('input'); field.placeholder = 'https://…/#token=…'
     field.addEventListener('change', () => {
       const m = field.value.match(/token=([\w-]+)/) || field.value.trim().match(/^([\w-]{20,})$/)
-      if (m) { token = m[1]; save(K.token, token); box.remove(); $('composer').hidden = false; render(); connect(); flush(true); keepKey(); keyManifest() }
+      if (m) { token = m[1]; installing = false; hold(); box.remove(); $('composer').hidden = false; render(); connect(); flush(true); keepKey(); keyManifest() }
     })
     box.append(h, p, field)
     for (const el of nodes.values()) el.remove()
@@ -2198,24 +2455,27 @@
   // dollars are History's This week's, said once (#1339)
   const tokens = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e3)}K`
   function drawSpend() {
-    const t = state.spend
-    if (!t || !t.tasks) {
-      $('spend').textContent = 'Nothing spent yet this week.'
+    const w = state.spend
+    if (!w || !w.tasks) {
+      $('spend').textContent = t('Nothing spent yet this week.')
       return
     }
-    const claude = t.claude ? `Claude Code used ${tokens(t.claude)} tokens on the week's tasks.` : ''
-    const gpu = t.wh ? `The GPU used ${t.wh >= 1000 ? `${(t.wh / 1000).toFixed(1)} kWh` : `${Math.round(t.wh)} Wh`}${t.cost != null ? `, cost ${t.cost.toFixed(2)}` : ''}.` : ''  // no currency sign: the price is the user's, in theirs (#845, as #609)
+    const claude = w.claude ? t("Claude Code used {tokens} tokens on the week's tasks.", { tokens: tokens(w.claude) }) : ''
+    const energy = w.wh ? (w.wh >= 1000 ? `${(w.wh / 1000).toFixed(1)} kWh` : `${Math.round(w.wh)} Wh`) : ''
+    const gpu = !w.wh ? '' : w.cost != null ? t('The GPU used {energy}, cost {cost}.', { energy, cost: w.cost.toFixed(2) })
+      : t('The GPU used {energy}.', { energy })  // no currency sign: the price is the user's, in theirs (#845, as #609)
     // only Claude Code's tokens are measured: an OpenCode-driven week says its own aren't, never
     // "No Claude tokens" (chat.week_spend's `opencode`, 2026-12-02)
-    const oc = t.opencode ? `${STORY_DRIVERS['opencode']!.app}'s own tokens aren't measured.` : ''
-    $('spend').textContent = [claude, gpu, oc].filter(Boolean).join(' ') || 'No orchestrator tokens or GPU energy recorded this week.'
+    const oc = w.opencode ? t("{app}'s own tokens aren't measured.", { app: STORY_DRIVERS['opencode']!.app }) : ''
+    $('spend').textContent = [claude, gpu, oc].filter(Boolean).join(' ') || t('No orchestrator tokens or GPU energy recorded this week.')
   }
   function drawSettings() {
     drawApp(); drawNotify()
   }
   $('forget').onclick = async () => {
     if (pushOn) await setPush(false)  // a device without the key can't read what a push is about
-    go('chat'); save(K.token, ''); save(K.thread, []); keyless('', true); keepKey(); keyManifest()
+    appKey = ''  // forgotten: the app's start_url key no longer reopens it in this launch
+    go('chat'); save(K.proof, ''); save(K.token, ''); save(K.thread, []); keyless('', true); hold(); keepKey(); keyManifest()
   }
 
   // ---- the app: installing it, and notifications (sw.js; webpush.py on the computer) ----
@@ -2229,11 +2489,14 @@
   if (window.isSecureContext && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(r => { swReg = r; syncPush() }).catch(() => {})
   }
-  async function keepKey() {  // the worker reads the key from here when a push comes
+  async function keepKey() {  // the worker reads the session's proof from here when a push comes (#1707)
     try {
       const c = await caches.open('wb-chat')
       await c.delete('/key')  // WebKit drops a put over an entry a reloaded page wrote (2026-11-18)
-      if (token) await c.put('/key', new Response(token))
+      if (proof) await c.put('/key', new Response(proof))
+      // and the page's language with its catalog, which the worker's notifications are said in (sw.ts)
+      await c.delete('/i18n')
+      await c.put('/i18n', new Response(JSON.stringify(i18nData())))
     } catch {}
   }
   const b64u = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -2242,7 +2505,7 @@
     // Is this device subscribed? Told to the computer again on each load (it may have dropped it),
     // and moved to the computer's key if that changed
     const key = state.push && state.push.key
-    if (!canPush || !swReg || !token || !key) return
+    if (!canPush || !swReg || !keyed() || !key) return
     try {
       let sub = await swReg.pushManager.getSubscription()
       if (sub && sub.options.applicationServerKey && b64u(sub.options.applicationServerKey) !== key) {
@@ -2260,11 +2523,11 @@
     pushBusy = true; pushNote = ''; drawSettings()
     try {
       if (on) {
-        if (Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') throw new Refused('Notifications were not allowed.')
+        if (Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') throw new Refused(t('Notifications were not allowed.'))
         let sub = await swReg!.pushManager.getSubscription()
         if (!sub) sub = await swReg!.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(state.push.key!) })
         const r = await post('/api/push', { endpoint: sub.endpoint, on: true })
-        if (!r.ok) throw new Refused((await r.json().catch(() => ({}))).error || 'The computer refused it.')
+        if (!r.ok) { const err = (await r.json().catch(() => ({}))).error; throw new Refused(err ? t(err) : t('The computer refused it.')) }
         pushOn = true; pushEndpoint = sub.endpoint
       } else {
         const sub = await swReg!.pushManager.getSubscription()
@@ -2273,7 +2536,7 @@
       }
     // our own words (`Refused`), else one next step: the browser's raw error ("Registration failed -
     // push service error") said nothing a user could act on (the web app's review, 2026-11-26)
-    } catch (e) { pushNote = e instanceof Refused ? e.message : "Notifications couldn't be turned on here: reload the page and try again." }
+    } catch (e) { pushNote = e instanceof Refused ? e.message : t("Notifications couldn't be turned on here: reload the page and try again.") }
     pushBusy = false; drawSettings()
   }
   const para = (box: HTMLElement, text: string, cls?: string) => { const p = document.createElement('p'); if (cls) p.className = cls; p.textContent = text; box.append(p); return p }
@@ -2290,53 +2553,52 @@
   const servePort = () => location.port || '8090'
   // the way to https names no product: any tunnel or proxy the user trusts, pointed at localhost,
   // its name in chat.json's hosts, as the server answers no other (#1616, 2026-11-27)
-  const TUNNEL = () => `point an https tunnel or proxy you trust at \`localhost:${servePort()}\` on the computer ` +
-    "and add its name to chat.json's hosts."
-  const HTTPS = () => "This page is open over plain http, so it can't be installed or send notifications. Over https it can: " + TUNNEL()
+  const TUNNEL = () => t("point an https tunnel or proxy you trust at `localhost:{port}` on the computer and add its name to chat.json's hosts.", { port: servePort() })
+  const HTTPS = () => t("This page is open over plain http, so it can't be installed or send notifications. Over https it can: {how}", { how: TUNNEL() })
   function drawApp() {
     const box = $('app'); box.replaceChildren()
-    $('app-h').textContent = standalone() ? 'The app' : 'Install the app'
-    if (standalone()) return para(box, "Installed ✓ — you're using the chat as an app.")
+    $('app-h').textContent = standalone() ? t('The app') : t('Install the app')
+    if (standalone()) return para(box, t("Installed ✓ — you're using the chat as an app."))
     if (!window.isSecureContext) return paraCode(box, HTTPS(), 'small')
-    if (!https) return paraCode(box, 'The app installs from the https address, so the one app works on every device: ' + TUNNEL(), 'small')
+    if (!https) return paraCode(box, t('The app installs from the https address, so the one app works on every device: {how}', { how: TUNNEL() }), 'small')
     if (installEvt) {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'plain'; b.textContent = 'Install this app'
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'plain'; b.textContent = t('Install this app')
       b.onclick = async () => { installEvt!.prompt(); try { await installEvt!.userChoice } catch {} installEvt = null; drawSettings() }
-      box.append(b); return para(box, 'Adds Workbench to your home screen, with its own window.', 'small')
+      box.append(b); return para(box, t('Adds Workbench to your home screen, with its own window.'), 'small')
     }
-    if (iosSafari) return para(box, "Tap the Share button ⎋ in Safari's toolbar, then Add to Home Screen. Open Workbench from its new icon: on iPhone and iPad, that's what lets it send notifications.")
-    if (ios) return para(box, 'On iPhone and iPad the app installs from Safari: open this page in Safari, then Share ⎋ → Add to Home Screen.')
-    para(box, "Look for Install in your browser's menu or address bar; on a phone, Add to Home Screen.")
+    if (iosSafari) return para(box, t("Tap the Share button ⎋ in Safari's toolbar, then Add to Home Screen. Open Workbench from its new icon: on iPhone and iPad, that's what lets it send notifications."))
+    if (ios) return para(box, t('On iPhone and iPad the app installs from Safari: open this page in Safari, then Share ⎋ → Add to Home Screen.'))
+    para(box, t("Look for Install in your browser's menu or address bar; on a phone, Add to Home Screen."))
   }
   function drawNotify() {
     const box = $('notify'); box.replaceChildren()
     // the https line is Install the app's, below this card: "(see above)" pointed at nothing (2026-11-26)
-    if (!window.isSecureContext) return para(box, 'They need the page over https too: Install the app, below, says how.', 'small')
-    if (ios && !standalone()) return para(box, 'On iPhone and iPad, notifications come only to the installed app: install it above in Safari, open it from its icon, and turn them on here.', 'small')
-    if (!canPush) return para(box, "This browser can't take notifications from a page.", 'small')
-    if (Notification.permission === 'denied') return para(box, "Notifications are blocked for this page: allow them in the browser's site settings, then come back here.", 'small')
+    if (!window.isSecureContext) return para(box, t('They need the page over https too: Install the app, below, says how.'), 'small')
+    if (ios && !standalone()) return para(box, t('On iPhone and iPad, notifications come only to the installed app: install it above in Safari, open it from its icon, and turn them on here.'), 'small')
+    if (!canPush) return para(box, t("This browser can't take notifications from a page."), 'small')
+    if (Notification.permission === 'denied') return para(box, t("Notifications are blocked for this page: allow them in the browser's site settings, then come back here."), 'small')
     const row = document.createElement('label'); row.className = 'switch'
-    const t = document.createElement('span'); t.textContent = `When ${driverName()} answers or needs you`
+    const words = document.createElement('span'); words.textContent = t('When {who} answers or needs you', { who: driverName() })
     const sw = document.createElement('input'); sw.type = 'checkbox'; sw.setAttribute('role', 'switch'); sw.id = 'push'
     sw.checked = pushOn; sw.disabled = pushBusy || !swReg || !(state.push && state.push.key)
     sw.onchange = () => setPush(sw.checked)
-    row.append(t, sw); box.append(row)
-    para(box, pushBusy ? 'Working…' : pushNote || (pushOn ? `On: this device hears from ${driverName()} even with the page closed, unless this page showed it on screen, or you were using the chat on another device then.`
-      : `Off. Nothing you and ${driverName()} write passes through the push service: the phone fetches it from your computer.`), 'small')
+    row.append(words, sw); box.append(row)
+    para(box, pushBusy ? t('Working…') : pushNote || (pushOn ? t('On: this device hears from {who} even with the page closed, unless this page showed it on screen, or you were using the chat on another device then.', { who: driverName() })
+      : t('Off. Nothing you and {who} write passes through the push service: the phone fetches it from your computer.', { who: driverName() })), 'small')
     if (pushOn && !pushBusy) {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'plain'; b.textContent = 'Send a test'
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'plain'; b.textContent = t('Send a test')
       b.onclick = async () => {
         b.disabled = true
         try {
           const j = await (await post('/api/push', { test: true })).json()
           // why it failed, from the computer's side: it all read as the service's refusal (#539)
           const why = (j.reasons || []).length ? ` (${j.reasons[0]})` : ''
-          pushNote = j.ok ? 'Sent: it should arrive in a few seconds.'
-            : j.hint === 'cert' ? "The computer can't check the push service's certificate" + why + ': its Python has no CA certificates. On a Mac, run Install Certificates.command from your Python\'s folder in Applications; elsewhere install ca-certificates, or set SSL_CERT_FILE. Then restart the chat server.'
-            : j.hint === 'clock' ? 'The push service refused it' + why + ": check the computer's clock is right, then turn notifications off and on again."
-            : j.hint === 'unreached' ? "The computer couldn't reach the push service" + why + ': check its network, or a proxy in the way.'
-            : "The push service didn't take it" + why + ': turn notifications off and on again.'
-        } catch { pushNote = 'Not sent: try again.' }
+          pushNote = j.ok ? t('Sent: it should arrive in a few seconds.')
+            : j.hint === 'cert' ? t("The computer can't check the push service's certificate{why}: its Python has no CA certificates. On a Mac, run Install Certificates.command from your Python's folder in Applications; elsewhere install ca-certificates, or set SSL_CERT_FILE. Then restart the chat server.", { why })
+            : j.hint === 'clock' ? t("The push service refused it{why}: check the computer's clock is right, then turn notifications off and on again.", { why })
+            : j.hint === 'unreached' ? t("The computer couldn't reach the push service{why}: check its network, or a proxy in the way.", { why })
+            : t("The push service didn't take it{why}: turn notifications off and on again.", { why })
+        } catch { pushNote = t('Not sent: try again.') }
         drawSettings()
       }
       box.append(b)
@@ -2350,7 +2612,7 @@
   let lastInput = 0
   const reported = new Set()  // `<all|own>:<id>`
   function reportSeen() {
-    if (document.hidden || !token) return
+    if (document.hidden || !keyed()) return
     const using = document.hasFocus() && Date.now() - lastInput < USING_MS
     if (!using && !pushEndpoint) return
     const how = using ? 'all' : 'own'
@@ -2383,7 +2645,7 @@
   // refused into the chat (#1374, 2026-11-25). The server also leaves a localhost page out
   function reportActive(e?: Event) {
     if (curView !== 'chat' || (e && e.target && (e.target as Element).closest && (e.target as Element).closest('#tabbar'))) return
-    if (document.hidden || !document.hasFocus() || !token) return
+    if (document.hidden || !document.hasFocus() || !keyed()) return
     if (Date.now() - activeAt < ACTIVE_MS) return
     activeAt = Date.now()
     post('/api/active', {}).catch(() => { activeAt = 0 })
@@ -2429,12 +2691,13 @@
     }
     tabBadge.hidden = !n
     tabBadge.textContent = n > 99 ? '99+' : String(n)
-    chatTab.setAttribute('aria-label', n ? `Chat, ${n > 99 ? '99+' : n} new` : 'Chat')
+    chatTab.setAttribute('aria-label', n ? t('Chat, {n} new', { n: n > 99 ? '99+' : n }) : t('Chat'))
   }
   // The tab's title names the view, after the unread count (#1339, 2026-11-26): a screen reader
   // user couldn't tell which view they were in; each view has its hidden <h1> too, and the nav's
   // current tab is aria-current="page"
-  const VIEW_TITLES: Record<string, string> = { chat: 'Chat', stats: 'Stats', studio: 'Studio', connect: 'Connect', settings: 'Settings' }
+  const VIEW_TITLES: Record<string, string> = { chat: t('Chat'), stats: t('Stats'), studio: t('Studio'), connect: t('Connect'), settings: t('Settings') }
+
   // with conversations (#1703), the unmuted ones' rows not seen here count too
   function drawTitle() { const n = unread + threadsUnread(); document.title = `${n ? `(${n}) ` : ''}${VIEW_TITLES[curView || 'chat']} · Workbench` }
   let chatTop = 0
@@ -2444,6 +2707,7 @@
     if (th) { try { thView = decodeURIComponent(th[1]!) } catch { thView = th[1]! } name = 'chat' }
     else if (name === 'chat') thView = ''
     if (!VIEWS.includes(name)) name = 'chat'
+    trayTo()  // the draft's files are this conversation's (#1793)
     if (thView !== had && curView === 'chat' && name === 'chat') { follow = true; render(); toEnd(true) }
     if (name === curView) return
     const was = curView
@@ -2510,16 +2774,14 @@
     toastEl.addEventListener(on, () => { toastHeld = held; if (held) clearTimeout(toastTimer); else if (toastEl.classList.contains('on')) toastGo() })
   // The view-module API: stats.js and settings.js build against exactly this (#1284)
   window.WB = Object.freeze({
-    token: () => token,
     api: (path: string, init: WbInit = {}) => {
       const headers = new Headers(init.headers || {})
-      if (token) headers.set('Authorization', 'Bearer ' + token)
       let body: any = init.body  // a plain object goes as JSON, anything else as fetch takes it
       const plain = body != null && typeof body === 'object' && !(body instanceof Blob) && !(body instanceof FormData) &&
         !(body instanceof URLSearchParams) && !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body) && !(body instanceof ReadableStream)
       if (plain) body = JSON.stringify(body)
       if ((plain || typeof body === 'string') && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-      return fetch(path, { ...init, headers, body, cache: 'no-store' })
+      return keyedFetch(path, { ...init, headers, body, cache: 'no-store' })
     },
     // a JSON POST under post()'s deadline: Settings' through WB.api never gave up, so one that
     // hung showed as applied and held every later change (#1391, 2026-11-25)
@@ -2558,11 +2820,12 @@
 
   async function firstState() {  // at once, without waiting for a stream slot to free up
     try {
-      const r = await fetch('/api/state', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      const r = await keyedFetch('/api/state', { cache: 'no-store' })
       if (r.ok && !live) apply(await r.json(), { reply: true })  // the stream's, if it came first, is newer
     } catch {}
   }
 
-  if (!token) keyless('')
+  if (lang() !== 'en') drawStory()  // the story's paragraphs in the page's language before any state (i18n)
+  if (!keyed()) keyless('')
   else { render(); firstState(); connect(); flush(true); keepKey(); reportActive() }
 })()

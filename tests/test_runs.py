@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -638,6 +639,74 @@ class Customized(Base):
             self.assertFalse(runs.run_dir("one1").exists())
             self.assertEqual(store.all_tasks(), [])
 
+    def started_from(self, name, cwd, given):
+        """Run ``name`` started from directory ``cwd`` with --repo ``given`` (its driver not
+        spawned), and a task as its items' wb start records it: from the run's cwd, --repo
+        its package_dir, the package cli._package finds there."""
+        plan = Path(self.tmp.name) / "tests.json"
+        plan.write_text(json.dumps(self.TESTS))
+        here = os.getcwd()
+        os.chdir(cwd)
+        self.addCleanup(os.chdir, here)
+        with mock.patch.object(runs, "spawn", return_value=0):
+            code, _, err = wb("run", "start", name, "--plan", str(plan), "--repo", str(given))
+        os.chdir(here)
+        self.assertEqual(code, 0, err)
+        run = runs.Run(name)
+        run.set_status(phase="running")
+        repo = Path(run.spec["repo"])
+        sub = cli._package(repo, Path(run.spec["package_dir"]).resolve(), run.spec["base"])
+        item = types.SimpleNamespace(spec={"name": f"{name}-write-1", "repo": str(repo),
+                                           "cwd": str(Path(cwd).resolve()), **({"subdir": sub} if sub else {})})
+        return run, item
+
+    def assert_claimed_together(self, run, item, where, claimed):
+        got = (runs._run_near(run.spec, where), bool(cli._scope([item], where)[0]))
+        self.assertEqual(got, (claimed, claimed), f"{where}: (driver, item)")
+
+    def test_a_run_from_the_top_with_repo_a_plain_subdirectory_stops_with_its_items_anywhere_in_the_repo(self):
+        # the second review of #1792 (2026-12-04): the run's spot was its package_dir (src), its
+        # items' the repo (no package, cwd the top), so `wb stop --all --repo <repo>/lib`
+        # stopped every item and left the driver starting the next ones
+        (self.repo / "lib").mkdir()
+        run, item = self.started_from("plain", self.repo, self.repo / "src")
+        self.assertEqual((run.spec["package_dir"], run.spec["subdir"]), (str((self.repo / "src").resolve()), None))
+        for where, claimed in ((self.repo / "lib", True), (self.repo / "src", True), (self.repo, True),
+                               (Path(self.tmp.name), True), (Path(self.tmp.name) / "elsewhere", False)):
+            self.assert_claimed_together(run, item, where, claimed)
+        env = {"CLAUDE_CODE_SESSION_ID": "", "OPENCODE_SESSION_ID": "", "WB_TASK": ""}
+        with mock.patch.dict(os.environ, env):
+            out = run_wb("stop", "--all", "--repo", str(self.repo / "lib"))
+        self.assertIn("wb run plain", out)
+        self.assertEqual(runs.Run("plain").status["phase"], "stopped")
+
+    def test_a_run_from_under_a_monorepos_package_stops_with_its_items_anywhere_in_that_package(self):
+        # the second review of #1792 (2026-12-04): from pkgA/src the run's spot was pkgA/src, its
+        # items' pkgA (their subdir), so `wb stop --all --repo <mono>/pkgA/test` stopped every
+        # item and left the driver going; a sibling package still claims neither
+        for d in ("pkgA/src", "pkgA/test", "pkgB"):
+            (self.repo / d).mkdir(parents=True)
+        (self.repo / "pkgA" / "CLAUDE.md").write_text("# pkgA\nA package.\n")
+        (self.repo / "pkgA" / "src" / "m.py").write_text("m\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm",
+                        "a package"], check=True)
+        run, item = self.started_from("mono", self.repo / "pkgA" / "src", self.repo / "pkgA" / "src")
+        self.assertEqual((run.spec["subdir"], item.spec["subdir"]), ("pkgA", "pkgA"))
+        for where, claimed in ((self.repo / "pkgA" / "test", True), (self.repo / "pkgA", True),
+                               (self.repo / "pkgA" / "src", True), (self.repo / "pkgB", False)):
+            self.assert_claimed_together(run, item, where, claimed)
+        legacy = {k: v for k, v in run.spec.items() if k != "subdir"}  # a run from before the key
+        self.assertTrue(runs._run_near(legacy, self.repo / "pkgA" / "test"))
+        self.assertFalse(runs._run_near(legacy, self.repo / "pkgB"))
+        env = {"CLAUDE_CODE_SESSION_ID": "", "OPENCODE_SESSION_ID": "", "WB_TASK": ""}
+        with mock.patch.dict(os.environ, env):
+            out = run_wb("stop", "--all", "--repo", str(self.repo / "pkgB"))
+            self.assertNotIn("wb run mono", out)
+            out = run_wb("stop", "--all", "--repo", str(self.repo / "pkgA" / "test"))
+        self.assertIn("wb run mono", out)
+        self.assertEqual(runs.Run("mono").status["phase"], "stopped")
+
     def test_a_run_started_in_a_subdirectory_reads_the_repo_from_its_top_and_starts_each_item_in_its_package(self):
         # #1494 (2026-11-26): from repo/src every flow command and deepcode was refused "is no git
         # repository", and with --repo <top> a package's own CLAUDE.md, test and skills were lost
@@ -826,7 +895,7 @@ class ScheduledFlows(Base):
         self.assertIn("each fire: wb run start nightly-YYMMDD --flow night --overnight --budget-usd 2", out)
         s = schedule.read("nightly")
         self.assertEqual((s["flow"], s["budget_usd"], "file" in s, "max_turns" in s), ("night", 2, False, False))
-        self.assertIn("a run of flow night", (Path(os.environ["XDG_CONFIG_HOME"]) / "systemd/user/wb-schedule-nightly.service").read_text())
+        self.assertIn("a run of flow night", (Path(os.environ["XDG_CONFIG_HOME"]) / f"systemd/user/wb-schedule-nightly-{schedule.profile_tag()}.service").read_text())
         with mock.patch.object(schedule.shutil, "which", side_effect=lambda p, path=None: None if p == "claude" else "/x"):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(schedule.fire("nightly"), 0)
@@ -2183,6 +2252,50 @@ class RunsApi(Base):
     def notices(self, name):
         return [r for r in store.notices(runs=True) if r.get("run") == name and "task" not in r]
 
+    def test_a_refix_whose_driver_dies_before_or_after_wb_feedback_is_sent_exactly_once(self):
+        # #1801 (2026-12-04): _take ran wb feedback before it journalled the refix, so a driver
+        # that died between the two (wb run stop's SIGTERM, an update, a kill) left the review with
+        # no refix counted, and once the coder's round reached review it sent the same must_fix
+        # again: a second paid round past refix's max, the first one's never reviewed
+        for name, after in (("rfa", True), ("rfb", False)):
+            seq = Path(self.tmp.name) / f"{name}-seq.json"
+            seq.write_text(json.dumps([
+                {"verdict": "changes", "must_fix": ["name the answer file in the README"], "nits": [], "summary": "close"},
+                {"verdict": "approve", "must_fix": [], "nits": [], "summary": "good"}]))
+            os.environ.update(FAKE_SCENARIO="ok", FAKE_RESULT_SEQ=str(seq))
+            with mock.patch.object(runs, "spawn", return_value=0):
+                code, _, err = wb("run", "start", name, "--flow", "build", "--param", "request=Write answer.txt.",
+                                  "--repo", str(self.repo), "--budget-usd", "20")
+            self.assertEqual(code, 0, err)
+            run = runs.Run(name)
+            runs.tick(run)
+            self.wait_item(f"{name}-code-1", lambda st: st.get("phase") in ("review", "stuck", "failed"))
+            runs.tick(run)
+            self.wait_item(f"{name}-review-1", lambda st: st.get("phase") in ("review", "stuck", "failed"))
+            real = runs._wb
+
+            def dies(argv, *a, **k):                                     # the driver's SIGTERM: sys.exit
+                if argv[0] == "feedback":
+                    if after:
+                        real(argv, *a, **k)
+                    raise SystemExit(0)
+                return real(argv, *a, **k)
+
+            with mock.patch.object(runs, "_wb", side_effect=dies), self.assertRaises(SystemExit):
+                runs.tick(run)
+            if after:                                                    # its round at review first
+                self.wait_item(f"{name}-code-1", lambda st: (st.get("round") or 0) >= 2
+                               and st.get("phase") in ("review", "stuck", "failed"))
+            self.assertEqual(self.until_done(run)["phase"], "review", run.journal()[-6:])
+            self.assertEqual(store.Task(f"{name}-code-1").status["round"], 2)  # one refix, one paid round
+            self.assertEqual([r["count"] for r in runs._refixes(run.journal())[("review", "1")]], [1])
+            self.assertEqual([r["why"] for r in run.journal() if r.get("kind") == "output" and r.get("key") == "1"],
+                             [f"refix 1 sent to {name}-code-1"])
+            said = store.Task(f"{name}-review-2").round_dir(1).joinpath("prompt.md").read_text()
+            self.assertIn(" · round 2 · ", said.split("The coder's report:")[1])  # the refix's round reviewed
+            self.assertFalse(store.Task(f"{name}-review-3").exists)
+            run_wb("discard", f"{name}-code-1")
+
     def test_an_api_stage_with_no_day_cap_is_refused_before_any_file_is_written(self):
         self.roles(SPEND_FLASH, None)
         code, _, err = wb("run", "start", "nocap", "--flow", "audit", "--param", "areas=a", "--param", "focus=x",
@@ -2311,8 +2424,9 @@ class RunsApi(Base):
             runs.tick(run)
             coder, reviewer = store.Task(f"{name}-code-1"), store.Task(f"{name}-review-1")
             self.assertEqual((coder.status["round"], reviewer.status["phase"]), (1, "review"))
-            kinds = [r["kind"] for r in run.journal()]
-            self.assertNotIn("refix", kinds)
+            self.assertEqual([r["kind"] for r in run.journal() if r["kind"].startswith("refix")],
+                             ["refix", "refix_cancelled", "refix_held"])  # #1801: journalled first, taken back
+            self.assertFalse(runs._refixes(run.journal()).get(("review", "1")))
             self.assertFalse([r for r in run.journal() if r.get("kind") == "output" and r.get("stage") == "review"])
             (held,) = [r for r in run.journal() if r.get("kind") == "refix_held"]
             self.assertIn(meter.RESETS, held["why"])
@@ -2333,11 +2447,11 @@ class RunsApi(Base):
             self.roles(SPEND_FLASH, cap + 15)                            # a higher cap: asked again
             if not extra:
                 runs.tick(run)                                           # paused: still held
-                self.assertNotIn("refix", [r["kind"] for r in run.journal()])
+                self.assertFalse(runs._refixes(run.journal()).get(("review", "1")))
                 with mock.patch.object(runs, "spawn", return_value=0):
                     self.assertEqual(wb("run", "resume", name)[0], 0)
             runs.tick(run)
-            self.assertEqual([r["src"] for r in run.journal() if r.get("kind") == "refix"], ["1"])
+            self.assertEqual([r["src"] for r in runs._refixes(run.journal())[("review", "1")]], ["1"])
             self.assertIn(f"refix 1 sent to {name}-code-1",
                           [r.get("why") for r in run.journal() if r.get("kind") == "output"])
             self.wait_item(f"{name}-code-1", lambda st: (st.get("round") or 0) >= 2
@@ -2703,7 +2817,8 @@ class RunsApi(Base):
             runs.tick(run)
         self.assertEqual(run.status["phase"], "running")
         self.assertEqual(self.notices("ovn"), [])                        # no wake: tried each pass
-        self.assertEqual([r["kind"] for r in run.journal() if r.get("task") == task.name], ["item", "held"])
+        self.assertEqual([r["kind"] for r in run.journal() if r.get("task") == task.name],
+                         ["item", "resuming", "held"])                   # #1801: the resume journalled first
         self.assertEqual((task.status["phase"], runs.state(run)["find"][0].state), ("stuck", "running"))
         self.roles(SPEND_FLASH, 50)                                      # past midnight: room again
         runs.tick(run)
@@ -2764,7 +2879,8 @@ class RunsApi(Base):
             self.assertTrue(runs.tick(run))
         self.assertEqual(run.status["phase"], "running")
         self.assertEqual(self.notices("ovc"), [])
-        self.assertEqual([r["kind"] for r in run.journal() if r.get("task") == task.name], ["item", "held"])
+        self.assertEqual([r["kind"] for r in run.journal() if r.get("task") == task.name],
+                         ["item", "resuming", "held"])                   # #1801: the resume journalled first
         self.assertEqual([(i.key, i.state) for i in runs.state(run)["code"]], [("1", "running")])  # no 1#e1
         self.assertFalse([r for r in run.journal() if r.get("kind") in ("null", "escalated")])
         self.roles(SPEND_FLASH, 50)                                      # past midnight: room again
@@ -2877,6 +2993,99 @@ class RunsApi(Base):
         self.assertIn("twice-find-1 was stopped from outside again (provider", st["why"])
         self.assertEqual(task.status["phase"], "stuck")                  # its work kept
         self.assertNotIn("null", [r["kind"] for r in run.journal()])
+
+    def test_a_resume_whose_driver_dies_before_or_after_wb_resume_runs_the_item_once(self):
+        # #1801 (2026-12-04): _resume_held journalled `resumed` only after wb resume, so a driver
+        # that died between the two (wb run stop's SIGTERM, an update, a kill) left the resume it
+        # made uncounted, and a second stop from outside was resumed again, another paid round,
+        # where it is Claude's checkpoint; journalled first, one never sent is sent once
+        for name, after in (("rda", True), ("rdb", False)):
+            run, _ = self.start(name, "--budget-usd", "1")
+            task = self.stopped_mid_round(run, f"{name}-find-1", phase="stuck", last="rate_limited: 429",
+                                          infra="provider", guard="rate_limited")
+            os.environ["FAKE_SLEEP"] = "600"                             # the resumed round at work
+            real = runs._wb
+
+            def dies(argv, *a, **k):                                     # the driver's SIGTERM: sys.exit
+                if argv[0] == "resume":
+                    if after:
+                        real(argv, *a, **k)
+                    raise SystemExit(0)
+                return real(argv, *a, **k)
+
+            with mock.patch.object(runs, "_wb", side_effect=dies), self.assertRaises(SystemExit):
+                runs.tick(run)
+            if not after:
+                runs.tick(run)                                           # the next driver sends it
+            self.wait_item(task.name, lambda st: st.get("phase") == "running" and st.get("agent_pid"))
+            self.assertIn(f"stopped {task.name}", run_wb("stop", task.name))  # from outside again
+            os.environ["FAKE_SLEEP"] = "0"
+            task.set_status(phase="stuck", last="rate_limited: 429", infra="provider", guard="rate_limited")
+            runs.tick(run)
+            self.assertEqual(run.status["phase"], "checkpoint", run.journal()[-4:])
+            self.assertIn(f"{task.name} was stopped from outside again (provider", run.status["why"])
+            self.assertEqual(len([e for e in store.read_jsonl(task.dir / "events.jsonl")[0]
+                                  if e.get("kind") == "resumed"]), 1)    # one resume, one paid round
+            self.assertEqual(task.status["phase"], "stuck")              # its work kept
+
+    def test_a_dead_drivers_resume_still_counts_after_wb_run_stop_and_wb_run_resume_take_the_item_up(self):
+        # the review of #1801 (2026-12-04): _settled kept one pending `resuming` per task, so the
+        # next `resuming` (wb run resume's, after wb run stop) overwrote the dead driver's, never
+        # adopted: its resume dropped out of the history and the next stop from outside was
+        # resumed a third time, a paid round past Claude's checkpoint
+        run, _ = self.start("rdc", "--budget-usd", "1")
+        task = self.stopped_mid_round(run, "rdc-find-1", phase="stuck", last="rate_limited: 429",
+                                      infra="provider", guard="rate_limited")
+        os.environ["FAKE_SLEEP"] = "600"                                 # the resumed round at work
+        real = runs._wb
+
+        def dies(argv, *a, **k):                                         # SIGTERM right after wb resume
+            if argv[0] == "resume":
+                real(argv, *a, **k)
+                raise SystemExit(0)
+            return real(argv, *a, **k)
+
+        with mock.patch.object(runs, "_wb", side_effect=dies), self.assertRaises(SystemExit):
+            runs.tick(run)
+        self.wait_item(task.name, lambda st: st.get("phase") == "running" and st.get("agent_pid"))
+        runs.stop(run, "stopped (wb run stop)")                          # journals `stopped`
+        with mock.patch.object(runs, "spawn", return_value=0):
+            self.assertEqual(wb("run", "resume", "rdc")[0], 0)
+        self.assertEqual(runs._resume_items(run), [task.name])           # as the new driver starts
+        self.wait_item(task.name, lambda st: st.get("phase") == "running" and st.get("agent_pid"))
+        self.assertIn(f"stopped {task.name}", run_wb("stop", task.name))  # from outside again
+        os.environ["FAKE_SLEEP"] = "0"
+        task.set_status(phase="stuck", last="rate_limited: 429", infra="provider", guard="rate_limited")
+        runs.tick(run)
+        self.assertEqual(run.status["phase"], "checkpoint", run.journal()[-4:])
+        self.assertIn(f"{task.name} was stopped from outside again (provider", run.status["why"])
+        self.assertEqual(len([e for e in store.read_jsonl(task.dir / "events.jsonl")[0]
+                              if e.get("kind") == "resumed"]), 2)        # the driver's and wb run resume's
+        self.assertEqual([(r["kind"], r.get("by")) for r in runs._settled(run.journal())
+                          if r.get("task") == task.name and r["kind"] in ("resumed", "stopped")],
+                         [("resumed", "driver"), ("stopped", None), ("resumed", "resume")])
+
+    def test_a_dead_drivers_resume_is_adopted_only_on_a_resumed_event_before_the_next_resuming_row(self):
+        # the review of #1801 (2026-12-04): a pending `resuming` read the task's events with no
+        # upper bound, so one whose driver died before wb resume was adopted on the next resume's
+        # event, a driver's resume that never ran
+        for name, ran in (("rdd", False), ("rde", True)):
+            run, _ = self.start(name, "--budget-usd", "1")
+            task = self.stopped_mid_round(run, f"{name}-find-1", phase="stuck", last="rate_limited: 429",
+                                          infra="provider", guard="rate_limited")
+            for row in ({"kind": "resuming", "by": "driver"}, "ran", {"kind": "stopped"},
+                        {"kind": "resuming", "by": "resume"}, "event", {"kind": "resumed", "by": "resume", "ok": True}):
+                time.sleep(0.01)                                         # ms timestamps, strictly in order
+                if row == "ran":
+                    if ran:
+                        task.event({"ts": store.now(), "round": 1, "kind": "resumed"})
+                elif row == "event":
+                    task.event({"ts": store.now(), "round": 1, "kind": "resumed"})
+                else:
+                    run.log(task=task.name, **row)
+            self.assertEqual([(r["kind"], r.get("by")) for r in runs._settled(run.journal())
+                              if r.get("task") == task.name and r["kind"] != "item"],
+                             ([("resumed", "driver")] if ran else []) + [("stopped", None), ("resumed", "resume")])
 
     def test_an_item_whose_model_or_runner_failed_is_its_null_never_resumed_nor_a_checkpoint(self):
         # the third review of #1278 (2026-11-25): every cli.stopped_outside was held, so a crash or
@@ -3244,6 +3453,41 @@ class Wiring(Base):
         self.assertIn("wb run wr", run_wb("stop", "--all"))
         self.assertEqual(run.status["phase"], "stopped")
         self.assertFalse(runs.driver_alive(run))
+
+    def test_wb_stop_all_with_repo_alone_stops_that_repos_run_and_leaves_another_repos(self):
+        # #1792 (2026-12-04): --repo without a session id scoped no run, so stopping alpha's
+        # agents stopped beta's deep workflow too
+        tmp = Path(self.tmp.name)
+        for name in ("alpha", "beta"):
+            (tmp / name / "sub").mkdir(parents=True)
+            run = self.open_run(name)
+            store.write_json(run.dir / "run.json", run.spec | {"repo": str(tmp / name), "cwd": str(tmp / name / "sub")})
+        env = {"CLAUDE_CODE_SESSION_ID": "", "OPENCODE_SESSION_ID": "", "WB_TASK": ""}
+        with mock.patch.dict(os.environ, env):
+            out = run_wb("stop", "--all", "--repo", str(tmp / "alpha"))
+        self.assertIn("wb run alpha", out)
+        self.assertNotIn("wb run beta", out)
+        self.assertEqual(runs.Run("alpha").status["phase"], "stopped")
+        self.assertEqual(runs.Run("beta").status["phase"], "running")
+
+    def test_wb_stop_all_from_a_monorepos_sibling_package_leaves_another_packages_run(self):
+        # #1792's review (2026-12-04): a directory anywhere inside the run's repo claimed it, so
+        # `--repo /mono/pkgB` (the mod's quit from a session there too) stopped pkgA's driver and
+        # left its items running, as _scope claims a task only from inside its package (#695)
+        mono = Path(self.tmp.name) / "mono"
+        for pkg in ("pkgA", "pkgB"):
+            (mono / pkg).mkdir(parents=True)
+        run = self.open_run("pkga")
+        store.write_json(run.dir / "run.json", run.spec | {
+            "repo": str(mono), "cwd": str(mono / "pkgA"), "package_dir": str(mono / "pkgA")})
+        env = {"CLAUDE_CODE_SESSION_ID": "", "OPENCODE_SESSION_ID": "", "WB_TASK": ""}
+        with mock.patch.dict(os.environ, env):
+            out = run_wb("stop", "--all", "--repo", str(mono / "pkgB"))
+            self.assertNotIn("wb run pkga", out)
+            self.assertEqual(runs.Run("pkga").status["phase"], "running")
+            out = run_wb("stop", "--all", "--repo", str(mono / "pkgA"))
+        self.assertIn("wb run pkga", out)
+        self.assertEqual(runs.Run("pkga").status["phase"], "stopped")
 
     def test_an_opencode_sessions_wb_stop_all_takes_its_own_run_and_leaves_another_sessions(self):
         # 2.2's merge: cli._caller gained the driver kind and _runs_in_scope crashed unpacking it;

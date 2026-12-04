@@ -2103,20 +2103,26 @@ def hand_written(worktree: Path, since: float, left: list[str] | None = None,
     return out
 
 
-def left_out_line(paths: list[str], worktree: Path, kept: Path | None = None, gone: bool = False) -> str:
+def left_out_line(paths: list[str], worktree: Path, kept: Path | None = None, gone: bool = False,
+                  unsaved: list[str] = (), why: str = "") -> str:
     """The note for the ignored files changed in the worktree that the commit leaves out, as
     hand_written took them for a build's or a test run's: a .csv beside Claude's module under
     lib/ was dropped without a word, --include or not (#1179's review, 2026-11-24); the agent's
     shell's since its first round too, so not "since the agent stopped" (#1210). ``kept``: the
-    copy wb accept keeps of them before the worktree goes; ``gone``: too many to copy; else where
-    `git add -f` stages one."""
+    copy wb accept keeps of them before the worktree goes; ``gone``: too many or too large to copy,
+    so the worktree stays with them (they went with it once, #1787's review); else where
+    `git add -f` stages one; ``unsaved``: those of ``kept``'s it couldn't copy (``why``), so the
+    worktree stays with them (#1787, 2026-12-04)."""
     head = (f"note: git ignores {len(paths)} more file{'s' if len(paths) != 1 else ''} changed "
             f"in the worktree, which the commit leaves out as build or test output "
             f"({', '.join(brief(paths))})")
+    if kept is not None and unsaved:
+        return (f"{head}: couldn't copy {', '.join(brief(list(unsaved)))} to {kept} ({why}), so the "
+                f"worktree stays, with them in it: {worktree}")
     if kept is not None:
         return f"{head}: a copy is in {kept}"
     if gone:
-        return f"{head}: too many to keep a copy, they go with the worktree"
+        return f"{head}: too many or too large to copy, so the worktree stays, with them in it: {worktree}"
     return f"{head}: git -C {shlex.quote(str(worktree))} add -f <file> has the next commit keep one"
 
 

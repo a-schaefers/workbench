@@ -114,6 +114,25 @@ class NewChat(Served):
         tok = chat.agent_add("hermes", repos=[self.app])
         self.assertNotEqual(self.send({"text": "status?"}, tok)[1].get("thread"), tid)
 
+    def test_a_cid_sent_again_with_another_project_or_message_is_refused_never_answered_with_the_first_conversation(self):
+        # #1796 (2026-12-04): Start kept its id across an edit (its answer lost, then another project
+        # and other words), and the server took the edited request for a retry: it answered with the
+        # first conversation, the page said "Started in" the other project, and its words were lost
+        chat.set_new_chat(True)
+        self.commands.write_text(json.dumps({"repos": {self.app: {}, self.lib: {}}}))
+        first = {"repo": self.app, "driver": "claude", "text": "Alpha work", "cid": "c-1"}
+        code, got = self.call("POST", "/api/thread/new", first)
+        self.assertEqual(code, 200, got)
+        self.settled(got["thread"])
+        for edit in ({"repo": self.lib}, {"text": "Beta work"}, {"driver": "opencode"}):
+            code, said = self.call("POST", "/api/thread/new", {**first, **edit})
+            self.assertEqual((code, said.get("code")), (409, "cid_reused"), edit)
+            self.assertIn("another request", said["error"])
+        self.assertEqual([t["thread"] for t in chat.threads(live=False)], [got["thread"]])
+        # the same request again (its project named by a subdirectory too) is still a retry
+        code, again = self.call("POST", "/api/thread/new", {**first, "repo": self.app + "/pkg"})
+        self.assertEqual((code, again["thread"], again["message"]["id"]), (200, got["thread"], got["message"]["id"]))
+
     def test_only_a_project_workbench_knows_and_a_driver_that_can_run_here(self):
         chat.set_new_chat(True)
         for repo in (self.lib, "app", "/"):                                     # never a path typed in

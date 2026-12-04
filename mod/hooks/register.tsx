@@ -1330,13 +1330,17 @@ const ROUTES_EDIT = 'workbench: not edited: roles change through wb route (wb ro
 // a route change (a role's `wb settings set` row too, #1287) in an interpreter's code that runs
 // commands (`spawns`): refused, as one can't be shown
 const ROUTE_TEXT = new RegExp(String.raw`(?:\bwb|-m${W}workbench[\w.]*)${W}(?:route\b|settings${W}set\b|start\b[^\n]*[\s'",]--m)`, 'i')
-// Said with the roles. Roles are settings, and Claude never changes one unasked (the owner's locked
-// rule, 2026-11-24): #1322 tried "Run it when it is the right call", and it went back. The user's
+// Said with the roles. Roles are settings, and Claude never changes one unasked (the owner's rule,
+// 2026-11-24): #1322 tried "Run it when it is the right call", and it went back. The user's
 // request is the yes (#1720, 2026-12-03: "recommend only" had Claude ask in chat, then the dialog
-// asked again)
+// asked again). #1733 (2026-12-04) made one exception, wb's own: the --learned changes wb route
+// seen and wb route learn print, each said with its undo; this rule once still said "never on
+// your own initiative" beside the skill's exception, so the driver only recommended them (#1733's
+// second review)
 export const ROUTES_RULE = 'Pick each task\'s role (--role) by what it is used for; a role marked [skills: …] gets ' +
   'the user\'s own skills, so pass it no --skill (#1652). Change a role, or start a task on an API model, when the ' +
-  'user asks (their words are the yes), never on your own initiative, and say wb\'s change line in one line; ' +
+  'user asks (their words are the yes); on your own only the --learned changes `wb route seen` and `wb route learn` ' +
+  'print, each said in one line with its undo; say wb\'s change line in one line; ' +
   '`wb studio asks` lists the topics they want asked first.'
 
 // Each wb route and each wb start with a --model (any abbreviation: --m…) in a command line, as
@@ -2842,7 +2846,9 @@ const NOTICE_AFTER_MS = 30_000
 const DIALOG_KIND: Record<string, string> = { ExitPlanMode: 'plan', AskUserQuestion: 'question' }
 // `card`: a permission's card on the page, its id, once posted (webAnswer, #1712); `web`: the page's
 // answer to it, given to Claude Code, until the call ends and says whether it took
-type TermDialog = { tool: string; agent: string; input: Record<string, unknown>; at: number; due: number; kind: string; text: string; id: string; sending: boolean; done: boolean; card?: string; web?: WebReply }
+// `headless`: a live headless conversation's ask (headlessAnswer, #1710), no line and no person behind it
+// `ended`: how termDialogDone ended it with no card yet, for the card posted after (headlessAnswer, #1710's review)
+type TermDialog = { tool: string; agent: string; input: Record<string, unknown>; at: number; due: number; kind: string; text: string; id: string; sending: boolean; done: boolean; card?: string; web?: WebReply; headless?: boolean; ended?: 'web' | 'terminal' | 'cancelled' }
 
 // Whether the tool.call input `e` is the call the dialog's `input` asked about: every argument both
 // carry is the same, and they share one unless the call has none of its own (the engine adds some
@@ -2916,7 +2922,7 @@ const upHere = () => mem.termDialogs.filter(d => !d.web)
 // prompt tool), never a plan or a question. A web answer is no input at the terminal: it never
 // brings the user back.
 type WebReply = 'once' | 'reject'
-type PermissionDecision = { behavior: 'allow' } | { behavior: 'deny'; message: string }
+type PermissionDecision = { behavior: 'allow'; updatedInput?: Record<string, unknown> } | { behavior: 'deny'; message: string; interrupt?: true }
 const CARD_AFTER_MS = 2_000 // the OpenCode plugin's (#1708), WAITING_AFTER_MS: an auto-accept's never a card
 const ASK_WAIT_S = 10       // `wb chat ask --wait`'s own (chat.ASK_WAIT_S)
 const WEB_REJECTED = 'The user rejected this from the web chat. Ask them there (wb chat reply) what to do instead.'
@@ -2966,6 +2972,71 @@ async function webAnswer($: any, d: TermDialog, signal?: AbortSignal): Promise<P
     }
     if (got !== 'waiting') return undefined // settled elsewhere (gone), or off
   }
+  return undefined
+}
+
+// A headless conversation's Claude Code live in tmux (#1748's `wb chat live on`, WB_HEADLESS on its
+// session, headless.tmux_argv) has nobody at its terminal and no prompt tool (`--permission-prompt-
+// tool` is `-p`'s), so under `unattended: refuse` its dialog waited with no end (#1710). Every ask
+// there, a permission, a question or a plan, the web's answers on or off, is wb's (permit.hook_open,
+// hook_step): a card on the page and a row in its thread, waited on in `wb chat ask --headless
+// --wait=<id>` steps up to permit.ASK_WAIT, the dialog live meanwhile for anyone who attaches (the
+// first answer wins, E1). The hook returns only what wb decided: the user's signed Allow once (a
+// question's answers in `updatedInput`), else a deny, unanswered at the deadline a refusal (with
+// `interrupt` under `unattended: fail`, the turn ending), at once with the web's answers off, as
+// -p's dontAsk. Never an allow of its own, and never a key pressed in Claude Code's dialogs; a wb
+// that can't be asked is a deny too (HEADLESS_REFUSED), so the ask still ends.
+export const HEADLESS_REFUSED = "Workbench couldn't put this on the web app for the user: refused. Carry on without it, and say in your reply what you skipped."
+async function headlessThread($: any): Promise<string> {
+  return String((await $.env.get('WB_HEADLESS').catch(() => '')) || '')
+}
+
+// What wb's line says: the decision Claude Code takes, else a deny (a line that isn't one)
+export function headlessDecision(line: string, input: Record<string, unknown>): PermissionDecision {
+  let v: any
+  try { v = JSON.parse(line) } catch { v = undefined }
+  if (v?.behavior === 'allow')
+    return v.answers && typeof v.answers === 'object' ? { behavior: 'allow', updatedInput: { ...input, answers: v.answers } } : { behavior: 'allow' }
+  if (v?.behavior === 'deny' && typeof v.message === 'string')
+    return v.interrupt === true ? { behavior: 'deny', message: v.message, interrupt: true } : { behavior: 'deny', message: v.message }
+  return { behavior: 'deny', message: HEADLESS_REFUSED }
+}
+
+async function headlessAnswer($: any, tool: string, agent: string, kind: string, raw: unknown, signal?: AbortSignal): Promise<PermissionDecision | undefined> {
+  const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  // no line on the page (its card is the ask) and never the user back at the terminal (termDialogDone)
+  const d: TermDialog = { tool, agent, input, at: await $.clock.now(), due: Infinity, kind, text: askText(input), id: 'none', sending: false, done: false, headless: true }
+  mem.termDialogs.push(d)
+  const session = await $.session.id().catch(() => '')
+  const qs = tool === 'AskUserQuestion' && Array.isArray(input.questions) ? [`--questions=${JSON.stringify(input.questions)}`] : []
+  const posted = await runWb($, ['chat', 'ask', '--headless', `--tool=${tool}`, `--text=${d.text}`, ...qs,
+    '--pid', String(mem.claudePid || 0), ...(session ? ['--session', session] : [])], 30_000)
+  const first = (posted.out.split('\n').pop() || '').trim()
+  // the card first, even when answered here or interrupted while wb posted it: termDialogDone ran
+  // with no card to settle then, and one left open stayed on the page and in its thread as unanswered
+  // until its Claude Code exited (#1710's review: #1712's webAnswer had the check, this hadn't)
+  if (posted.ok && CARD_ID.test(first)) d.card = first
+  if (posted.aborted || d.done || signal?.aborted) return headlessGone($, d)
+  if (!d.card) return headlessDecision(posted.ok ? first : '', input)
+  while (!d.done && !signal?.aborted) {
+    const w = await runWb($, ['chat', 'ask', '--headless', `--wait=${first}`], (ASK_WAIT_S + 20) * 1000)
+    if (w.aborted || d.done || signal?.aborted) return headlessGone($, d)
+    const got = (w.out.split('\n').pop() || '').trim()
+    if (w.ok && got === 'waiting') continue
+    const decision = headlessDecision(w.ok ? got : '', input)
+    if (decision.behavior === 'allow') d.web = 'once'
+    else if (w.ok) d.web = 'reject'
+    return decision
+  }
+  return undefined
+}
+
+// The hook ends with no decision of wb's (answered in the pane, or interrupted): the card is settled
+// all the same, as termDialogDone said if it ran before the card was posted (it settles one it
+// saw itself), else `cancelled` now
+async function headlessGone($: any, d: TermDialog): Promise<undefined> {
+  if (!d.done) await termDialogDone($, d)
+  else if (d.card && d.ended) void settleCard($, d, d.ended)
   return undefined
 }
 
@@ -3021,8 +3092,10 @@ async function termDialogDone($: any, d: TermDialog, denied?: boolean) {
   d.done = true
   mem.termDialogs = mem.termDialogs.filter(x => x !== d)
   const webs = !!d.web && denied !== undefined && denied === (d.web === 'reject')
-  if (d.card) void settleCard($, d, webs ? 'web' : denied === undefined ? 'cancelled' : 'terminal')
-  if (!webs) await back($)
+  const how = webs ? 'web' : denied === undefined ? 'cancelled' : 'terminal'
+  if (d.card) void settleCard($, d, how)
+  else d.ended = how // a card wb was still posting (headlessAnswer) is settled so when it comes
+  if (!webs && !d.headless) await back($) // a headless conversation's pane: nobody came back (#1710)
   if (!d.sending) void noticeDone($, d)
 }
 
@@ -4273,6 +4346,11 @@ export const register: Register = (on, options) => {
     const r = await next(e)
     if (r.decision) return r
     const kind = DIALOG_KIND[e.tool_name] ?? 'permission'
+    // a headless conversation live in tmux: wb's, with an end (#1710); a -p turn's are its prompt tool's
+    if (mem.person && (await headlessThread($))) {
+      const decision = await headlessAnswer($, e.tool_name, (e as any).agent_id ?? '', kind, e.tool_input, next.signal)
+      return decision ? { ...r, decision } : r
+    }
     const d = await dialogUp($, kind, e.tool_name, (e as any).agent_id ?? '', e.tool_input, kind === 'permission' ? askText(e.tool_input) : '')
     const decision = d && kind === 'permission' && (await webAnswers($)) ? await webAnswer($, d, next.signal) : undefined
     return decision ? { ...r, decision } : r

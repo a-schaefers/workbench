@@ -55,6 +55,7 @@ const STORY_TEXTS = {
     "tour.settings": "Choose which models do the work for each role (on your graphics card or by API), when {orchestrator} asks you first, the daily spending cap, and the rest. What you set here is what {orchestrator} follows. Each row says what it does.",
     "tour.done": "That's it. Everything else explains itself as you go. Show this tour again any time from Settings, under This device."
 };
+const STORY_PROSE = ["listen", "prompts", "orchestrator", "orchestrator_intro"];
 function storyFill(t, fields, partial = false) {
     return t.replace(/\{([A-Za-z_]+)\}/g, (all, name) => {
         const low = name.charAt(0).toLowerCase() + name.slice(1);
@@ -68,10 +69,15 @@ function storyFill(t, fields, partial = false) {
     });
 }
 // One of the page's sentences for the driver (`claude-code`, `opencode`, `any`), the fields the
-// caller has beside the driver's own; one it lacks stays as written
+// caller has beside the driver's own; one it lacks stays as written. In the page's language
+// (i18n.ts's t): the sentence, then the driver's words (STORY_PROSE), never its names
 function storyText(key, driver = 'any', fields = {}) {
-    const t = STORY_TEXTS[key];
-    if (t === undefined)
+    const said = STORY_TEXTS[key];
+    if (said === undefined)
         throw new Error('story: no key ' + key);
-    return storyFill(t, { ...(STORY_DRIVERS[driver] || STORY_DRIVERS['any']), ...fields }, true);
+    const own = { ...(STORY_DRIVERS[driver] || STORY_DRIVERS['any']) };
+    for (const k of STORY_PROSE)
+        if (own[k])
+            own[k] = t(own[k]);
+    return storyFill(t(said), { ...own, ...fields }, true);
 }

@@ -43,8 +43,11 @@ add` at once, and from then on you follow it without asking again.
 patch upstream already has as `landed upstream, dropped from local: <subject>`, and moves the
 live branch only when all apply. A pull request `wb patch send` opened is asked of GitHub first:
 once merged, however upstream reworded or squashed it, the patch goes by itself (`your pull
-request #<n> merged: dropped the local patch <subject>`); nothing to do. A patch that no longer
-applies changes nothing: it names the patch and `wb patch check <sha>`; run that first. An
+request #<n> merged: dropped the local patch <subject>`); nothing to do. One amended after the
+merge (`… holds changes it didn't carry (amended since?): kept it`) stays: the rebase merges away
+what upstream already has, and its new part stays a local patch; it stops only on a real
+conflict (the amend changed lines the merge did too). A patch that no longer applies changes
+nothing: it names the patch and `wb patch check <sha>`; run that first. An
 untracked file on a path the rebased patches add refuses too, before any task is stopped: move
 it, then `wb update` again. The previous tip stays at `refs/workbench/before-update` (its
 reflog: the earlier ones).

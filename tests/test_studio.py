@@ -4,6 +4,7 @@ connected servers and how-tos, wb's engines), the user's page and paid limit (Se
 logged), the driver's notes, How it will choose, and the checks a text-only model reads. Each test
 runs in its own WB_HOME and WB_STUDIO, with a made-up XDG data directory, Claude Code and OpenCode
 configs and PNGs written here with zlib."""
+import argparse
 import io
 import itertools
 import json
@@ -598,8 +599,8 @@ class Studio(tw.Base):
         self.assertEqual(studio.scout_lines(), [])
         studio.write_page("I make chiptune music.\n", "")
         # declined offers are a pull request's or an install's: How you work is the driver's to
-        # keep, never offered (the owner, 2026-12-02)
-        studio.learn("declined: the ArtCraft skills install, 12-02")
+        # keep, never offered (the owner, 2026-12-02); kept in wb notes with the other answers (#1751)
+        cli.add_note("declined: the ArtCraft skills install, 12-02")
         lines = studio.scout_lines()
         self.assertEqual(lines[1], "studio (pictures, sound and video: wb studio)")
         self.assertIn("  How you work: 1 line · paid limit: off (no limit: Asking first decides)", lines)
@@ -609,6 +610,29 @@ class Studio(tw.Base):
         scout = (tw.ROOT / "workbench" / "cli.py").read_text()
         self.assertIn("for line in studio.scout_lines():", scout)
 
+    def test_wb_studio_and_its_learned_print_the_declined_offers_wb_notes_keep_for_a_session_in_any_mode(self):
+        # #1751's review (2026-12-04): declined offers were among the driver's notes these print;
+        # moved to wb notes, which only a workbench-mode session is handed, a plain session that
+        # reads the studio lost them and could make a declined offer again
+        cli.add_note("Offers: schedules: no")
+        studio.studio_dir().mkdir(parents=True, exist_ok=True)
+        store.write_json(studio.notes_path(), {"v": 1, "notes": [
+            {"id": "a1b2c3", "ts": 1.0, "text": "declined: a PR to the paint app, 12-03"},
+            {"id": "d4e5f6", "ts": 2.0, "text": "The 3D app needs its window open."}]})
+        said = "Declined offers (never made again; wb notes): declined: a PR to the paint app, 12-03"
+        code, out, _ = self.wb("studio")
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        self.assertIn(said, lines)                                     # moved first, then printed
+        self.assertEqual(lines[lines.index(said) - 1].split(" ", 2)[0], "d4e5f6")  # right under the notes
+        self.assertEqual(json.loads(self.wb("studio", "--json")[1])["declined"],
+                         ["declined: a PR to the paint app, 12-03"])
+        code, out, _ = self.wb("studio", "learned")
+        self.assertEqual((code, out.splitlines()[-1]), (0, said))
+        self.assertNotIn("Offers: schedules", out)                     # an answer that isn't a no stays wb notes'
+        cli._write_notes(["Offers: schedules: no"])
+        self.assertNotIn("Declined offers", self.wb("studio", "learned")[1])
+
     def test_the_weekly_prompt_points_at_scouts_studio_section_in_both_hosts(self):
         for rel in ("mod/hooks/register.tsx", "opencode-plugin/commands.ts"):
             with self.subTest(host=rel):
@@ -616,6 +640,113 @@ class Studio(tw.Base):
                 note = body[body.index("SCOUT_NOTE =") :]
                 self.assertTrue(note.split("'", 2)[1].startswith("[workbench] The weekly model check is due."))
                 self.assertIn("Act on what it flags, its Studio section too when it has one.", note[:2000])
+
+
+class DeclinedOffers(tw.Base):
+    """Declined offers in one store, wb notes (#1751, the owner-approved Studio vs Settings review,
+    2026-12-04): what Asking's `offers` answers were already kept in, which workbench mode reads, now
+    shown in Studio with a Drop by id; the ones the studio's notes held before are moved there."""
+
+    def wb(self, *argv) -> tuple[int, str, str]:
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(list(argv))
+            except SystemExit as e:
+                code = e.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    def old_notes(self, *texts: str) -> list[dict]:
+        rows = [{"id": f"{i:06x}", "ts": float(i), "text": t} for i, t in enumerate(texts, 1)]
+        studio.studio_dir().mkdir(parents=True, exist_ok=True)
+        store.write_json(studio.notes_path(), {"v": 1, "notes": rows})
+        return rows
+
+    def test_declined_lines_in_the_studios_notes_move_to_wb_notes_every_line_kept_past_its_cap(self):
+        mine = [f"Preference {i}" for i in range(cli.NOTES_MAX)]
+        (store.home() / "notes.md").write_text("".join(f"- {n}\n" for n in mine) + "- declined: a schedule, 11-30\n")
+        self.old_notes("declined: a schedule, 11-30", "The 3D app needs its window open.",
+                       "declined: the ArtCraft skills install, 12-02")
+        self.assertEqual(studio.move_declined(), 2)
+        # one already there word for word kept once; the cap no reason to lose a line
+        self.assertEqual(cli._notes(), mine + ["declined: a schedule, 11-30", "declined: the ArtCraft skills install, 12-02"])
+        self.assertEqual([r["text"] for r in studio.notes()], ["The 3D app needs its window open."])
+        before = (store.home() / "notes.md").read_bytes(), studio.notes_path().read_bytes()
+        self.assertEqual(studio.move_declined(), 0)                       # done once: nothing written again
+        self.assertEqual(((store.home() / "notes.md").read_bytes(), studio.notes_path().read_bytes()), before)
+
+    def test_a_move_cut_short_after_wb_notes_was_written_finishes_with_no_line_twice(self):
+        # notes.md is written first: a crash before the studio's notes lost the line leaves it in both
+        self.old_notes("declined: the ArtCraft skills install, 12-02")
+        with mock.patch.object(studio, "_write_notes", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            studio.move_declined()
+        self.assertEqual(cli._notes(), ["declined: the ArtCraft skills install, 12-02"])
+        self.assertEqual(len(studio.notes()), 1)
+        code, out, _ = self.wb("notes")                                   # the next call finishes it
+        self.assertEqual((code, out), (0, "1. declined: the ArtCraft skills install, 12-02\n"))
+        self.assertEqual(studio.notes(), [])
+
+    def test_wb_studio_learn_of_a_declined_offer_keeps_it_in_wb_notes_and_says_so(self):
+        code, out, _ = self.wb("studio", "learn", "declined: a PR to the paint app, 12-03")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "Noted in wb notes, with the other answers to offers: declined: a PR to the paint app, 12-03\n")
+        self.assertEqual(cli._notes(), ["declined: a PR to the paint app, 12-03"])
+        self.assertEqual(studio.notes(), [])
+        code, out, _ = self.wb("studio", "learn", "declined: a PR to the paint app, 12-03")
+        self.assertTrue(out.startswith("Already noted in wb notes"))
+        self.assertEqual(len(cli._notes()), 1)
+        with self.assertRaises(ValueError):                               # the store's own refusal, whoever calls it
+            studio.learn("Declined: an install")
+
+    def test_a_declined_offer_is_kept_with_twenty_preferences_and_never_uses_up_their_slots(self):
+        # #1751's second review (2026-12-04): counted with the preferences, the 21st line was refused
+        # (`20 notes already`), so a newly declined offer could only be kept by dropping one of the
+        # user's own notes, or was lost and offered again; wb studio learn "declined: …" never failed
+        mine = [f"Preference {i}" for i in range(cli.NOTES_MAX)]
+        for t in mine:
+            self.assertEqual(self.wb("notes", "add", t)[0], 0)
+        code, out, err = self.wb("studio", "learn", "declined: a PR to the paint app, 12-03")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("Noted in wb notes"))
+        self.assertEqual(self.wb("notes", "add", "declined: an install, 12-04")[0], 0)
+        self.assertEqual(cli._notes(), mine + ["declined: a PR to the paint app, 12-03", "declined: an install, 12-04"])
+        code, _, err = self.wb("notes", "add", "Reviews: short")          # a 21st preference still refused
+        self.assertEqual(code, 1)
+        self.assertIn(f"{cli.NOTES_MAX} notes already", err)
+        cli._write_notes(mine[:-1] + ["declined: a PR to the paint app, 12-03"])
+        self.assertEqual(self.wb("notes", "add", "Reviews: short")[0], 0)  # declined lines take no preference's slot
+
+    def test_wb_notes_help_says_drop_takes_numbers_or_ids_as_the_code_does(self):
+        # #1751's second review (2026-12-04): the help (wb notes -h, wb completion, wb man) still said
+        # numbers only after drop learned a note's id
+        sub = next(a for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction))
+        args = next(a for a in sub.choices["notes"]._actions if a.dest == "args")
+        self.assertEqual(args.help, "the note (add), or its numbers or ids (drop)")
+
+    def test_the_thirty_first_declined_offer_drops_the_oldest_declined_one_never_a_preference(self):
+        # the cap the studio's notes gave declined offers before #1751 (the 31st drops the oldest)
+        no = [f"declined: offer {i}, 12-01" for i in range(cli.DECLINED_MAX)]
+        cli._write_notes(["Offers: schedules: no"] + no)
+        self.assertEqual(cli.add_note("declined: offer new, 12-04"), ("declined: offer new, 12-04", True))
+        self.assertEqual(cli._notes(), ["Offers: schedules: no"] + no[1:] + ["declined: offer new, 12-04"])
+        cli._write_notes(["Offers: schedules: no"] + no + ["declined: extra, 12-02"])  # a move kept past the cap
+        cli.add_note("declined: offer newer, 12-04")
+        self.assertEqual(cli._notes(), ["Offers: schedules: no"] + no[2:] + ["declined: extra, 12-02",
+                                                                             "declined: offer newer, 12-04"])
+
+    def test_wb_notes_drop_takes_a_notes_id_and_refuses_one_no_note_has_now(self):
+        for t in ("Offers: workbench patches: no", "Reviews: short", "Specs: one page"):
+            self.wb("notes", "add", t)
+        code, out, _ = self.wb("notes", "drop", cli.note_id("Reviews: short"))
+        self.assertEqual((code, out), (0, "1. Offers: workbench patches: no\n2. Specs: one page\n"))
+        code, _, err = self.wb("notes", "drop", cli.note_id("Reviews: short"))
+        self.assertEqual(code, 1)
+        self.assertIn("it was dropped or changed since it was listed", err)
+        self.assertEqual(len(cli._notes()), 2)                            # nothing else dropped
+        code, out, _ = self.wb("notes", "drop", "2")                      # numbers as before
+        self.assertEqual((code, out), (0, "1. Offers: workbench patches: no\n"))
+        code, out, _ = self.wb("notes", "add", "Offers: workbench patches: no")
+        self.assertEqual((code, out), (0, "1. Offers: workbench patches: no\n"))  # not twice
 
 
 class AskingFirst(tw.Base):

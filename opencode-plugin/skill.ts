@@ -147,6 +147,7 @@ export const HOST_LINES: readonly Rule[] = [
   line('change, run it as a command of its own (`wb route trivial', "change, run it through `workbench_route`, a call of its own whose `args` are wb route's words (`wb route trivial"),
   line('the mod shows them the change in a dialog', 'it shows them the change in a form'),
   line('`wb settings set <key> <value>` applies it as the web app does', '`workbench_settings_set` with the `key` and the `value` applies it as the web app does'),
+  line('Their words go with it as `--said "<their words>"`:', 'Their words go with it as its `said`:'),
   line('A role moved to API goes as `wb route` does: a dialog only where', 'A role moved to API goes as `workbench_route` does: a form only where'),
   line('then the one `wb patch send` it printed, as a command of its own, `--title` and `--body-file` written out.',
     'then the `wb patch send` it printed, through `workbench_patch_send` (`slug`, `title`, `body_file`, `draft` if they want one), never the shell.'),

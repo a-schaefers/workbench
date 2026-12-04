@@ -16,9 +16,9 @@
 .st-meter { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) 7.5em; align-items: center; gap: 10px;
   margin: 8px 0; font-size: 13.5px; }
 .st-meter-l { color: var(--dim); }
-.st-meter-n { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.st-meter-n { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: end; }
 .st-track { position: relative; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; }
-.st-fill { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: var(--ok); transition: width .4s ease; }
+.st-fill { position: absolute; inset-block: 0; inset-inline: 0 auto; border-radius: 4px; background: var(--ok); transition: width .4s ease; }
 .st-fill.warn { background: var(--warn); }
 .st-fill.bad { background: var(--bad); }
 .st-spark { display: block; width: 100%; height: 32px; margin: 6px 0 2px; overflow: visible; }
