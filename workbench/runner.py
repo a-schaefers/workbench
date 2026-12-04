@@ -5828,14 +5828,15 @@ def _tests_gpu(task: store.Task, lease):
 
 def provider_remedy(task: store.Task, guard: str, said: str = "") -> str:
     """What to do about a stop that is the provider's (#1020): never a model or route switched
-    by wb or Claude (the 2.0 rules); `wb route` only with a role, and only with the user's yes.
+    by wb or Claude (the 2.0 rules); `wb route` only with a role, on the user's word (#1720: no
+    second yes in a dialog at the default level, and none named here).
     ``said``: the stop's line, whose HTTP 404 may mean the model is gone (#1082). The route change
     is routes.off_api's: `wb route <role> gpu` under Agents API changed nothing (#1218)."""
     p, name = provider_of(task), task.name
     resume = f'wb feedback {name} --text "carry on"'
     role = task.spec.get("role")
     off = routes.off_api(role) if role else None
-    route = f"; or {off[2]} (the user's yes) for the next tasks" if off else ""
+    route = f"; or {off[2]} for the next tasks" if off else ""
     if guard == "refused":  # the provider's reason is in the STOPPED line: no wait or key fixes it
         gone = (f"; if {p} no longer serves {task.spec.get('model')}, workbench never switches a "
                 f"task's model: wb takeover {name} or wb discard {name}") if "HTTP 404" in said else ""
@@ -6156,7 +6157,7 @@ def _spend_end(task: store.Task) -> None:
 
 
 def _spend_lead(task: store.Task, rnd: dict) -> str:
-    """The stuck notice's first line for a spend stop: what to ask the user."""
+    """The stuck notice's first line for a spend stop: what to tell the user, in one line (#1720)."""
     return meter.stop_text(task, rnd.get("worst")) + "\n" if rnd.get("guard") == "spend" else ""
 
 
@@ -6287,7 +6288,7 @@ def _agents_wait(task: store.Task, lease, told: str) -> None:
         # the wait ends: the wake's wb discard of a task queued here was the model's rejected
         # work in results.jsonl, its status as a running task's (#1588, the bar loop, 2026-11-27)
         task.set_status(phase="queued", infra=SPEND,
-                        last=f"waiting: {routes.AGENTS_GPU}; {told}'s stop has asked the "
+                        last=f"waiting: {routes.AGENTS_GPU}; {told}'s stop has told the "
                              "user: it goes on once Agents is Both or API (wb stop gives up)")
         while routes.agents_gpu() and _agents_told(task, told):
             w.wait(models.API_WAIT[1])
@@ -6385,7 +6386,7 @@ def _cap_go(task: store.Task) -> str:
         return f"{who or 'another task'} goes on first"
     if told := _cap_told(task):  # stopped and told between the look and the lock
         os.close(fd)
-        return f"{told}'s stop has asked the user"
+        return f"{told}'s stop has told the user"
     with contextlib.suppress(OSError):
         os.ftruncate(fd, 0)
         os.pwrite(fd, task.name.encode(), 0)
@@ -6432,7 +6433,7 @@ def _cap_wait(task: store.Task, lease) -> bool:
             if not why or not why.startswith((meter.STOP, meter.NEAR)) or routes.agents_gpu():
                 break
             told = _cap_told(task)
-            if not (behind := f"{told}'s stop has asked the user" if told else _cap_go(task)):
+            if not (behind := f"{told}'s stop has told the user" if told else _cap_go(task)):
                 break
             if not waited:
                 lease.__exit__(None, None, None)  # the slot, for a task the cap lets run
@@ -6965,10 +6966,23 @@ BRIEF = "brief.md"  # the spec, which the engine takes as its prompt
 GENERATOR_LOOK = {
     "image": "check each image with wb studio check (open it only if you can see pictures) before choosing",
     "video": "read each clip's measured length and open its frame strip (the .png beside it) only if you "
-             "can see pictures; for motion and timing, ask the user to watch",
-    "audio": "you can't hear them: read each check line (open a spectrogram only if you can see pictures); "
-             "for music or a voice's character, ask the user to listen",
+             "can see pictures",
+    "audio": "you can't hear them: read each check line (open a spectrogram only if you can see pictures)",
 }
+# What the reviewer does with the candidates (#1720, the nagcheck, 2026-12-03: every generation
+# stopped for the user to pick, listen or watch): its own pick, said, unless Asking first asks about
+# `media-picks` (Careful, or the user's "always ask" line), when the user picks
+GENERATOR_ASK = {"image": "then ask the user to pick",
+                 "video": "then ask the user to watch the ones you'd keep (motion and timing)",
+                 "audio": "then ask the user to listen to the ones you'd keep (music, a voice's character)"}
+GENERATOR_PICK = ("then pick the best by those checks and say which, and that the others stay in the task "
+                  "for the user to pick another")
+
+
+def generator_pick(kind: str) -> str:
+    """GENERATOR_ASK's line for ``kind`` when Asking first asks about media-picks, else GENERATOR_PICK."""
+    from . import studio  # it imports more than the runner needs at its import
+    return GENERATOR_ASK.get(kind, GENERATOR_ASK["audio"]) if studio.asks("media-picks")[0] else GENERATOR_PICK
 
 
 def generate(task: store.Task) -> None:
@@ -7013,7 +7027,7 @@ def generate(task: store.Task) -> None:
     lines = [m for m in said if any(m.startswith(str(p)) for p in made)] or [str(p) for p in made]
     how = GENERATOR_LOOK.get(kind, GENERATOR_LOOK["audio"])
     text = (f"task {task.name}: the {role} role's {kind} engine {engine} made {len(made)} candidate(s) "
-            f"from the brief:\n" + "\n".join(lines) + f"\n{how}, then wb accept {task.name} --pick <file> "
+            f"from the brief:\n" + "\n".join(lines) + f"\n{how}; {generator_pick(kind)}: wb accept {task.name} --pick <file> "
             f"[--as <repo path>] -m \"<subject>\" commits the one chosen (default assets/<file>); none "
             f"fits: wb discard {task.name}")
     task.round_dir(1).mkdir(parents=True, exist_ok=True)

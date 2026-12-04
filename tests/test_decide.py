@@ -476,9 +476,10 @@ class Decide(Base):
             self.assertEqual(wb("decide", "via", "gpu")[0], 0)
             [offer] = settings.offers(spend=True)["offers"]
         self.assertEqual(offer["key"], "decide-via")
-        self.assertIn("On their yes, pull it", offer["text"])
+        self.assertIn("then pull it through the server's own pull", offer["text"])
         self.assertNotIn("second question", offer["text"])
-        self.assertTrue(offer["text"].endswith("install or change nothing without their yes."))
+        # the closing line is Asking first's (#1720): set it up and say so at Normal, an offer where installs are asked
+        self.assertTrue(offer["text"].endswith(settings.setup_line()), offer["text"][-200:])
 
     def test_the_jev_path_never_turns_hosted_on_or_names_its_key_from_a_driver_or_an_agent(self):
         for env in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_1"}, {"WB_TASK": "t1"}):

@@ -101,16 +101,21 @@ only once committed, through `wb update` (it copies the clone's HEAD into the pl
    the next `wb update` drops the local patch and removes `pr/<slug>`, its worktree and its body;
    closed unmerged, it keeps the patch and says so once.
 
-**The consent dialog.** In Claude Code the workbench plugin holds every command that would send
-something to this repository (an issue, a comment, a fork, a push, a pull request, `wb patch
-send`) and asks you in a dialog, showing the command and, for `wb patch send`, the title and the
-body's start; the GitHub plugin's tools that write here ask the same. "Send it" lets that one
-command through; nothing is remembered. While you are away on the web chat it is refused, and
-waits for you. Inside Claude Code `wb patch send` itself refuses a send the dialog didn't approve
-(the plugin not loaded, say): then you run it in a terminal of your own. Working in your own clone
-of this repository (its `origin` this repository) isn't gated: that is a developer at work, not a
-user's orchestrator agent. Claude Code's own copy of the plugin (under `~/.claude/plugins/`) is no developer's
-clone, and is gated.
+**Asking before a send.** What your orchestrator agent sends to this repository (an issue, a
+comment, a fork, a push, a pull request, `wb patch send`) goes as Settings' *Posting to GitHub*
+says. Daily, the default, holds each post in an outbox and asks you once a day, at your first typed
+turn: `Send all` or `Not today`. Automatic sends at once; Never keeps the fix a local patch. Tell
+the orchestrator agent "don't ask me about GitHub posts" and it remembers: it writes `never ask:
+github` in How you work, which Settings shows as Automatic. "Ask me before each one" writes
+`always ask: github`: then in Claude Code the workbench plugin holds every such command and asks
+you in a dialog, showing the command and, for `wb patch send`, the title and the body's start (the
+GitHub plugin's tools that write here ask the same), and "Send it" lets that one command through.
+While you are away on the web chat a held send waits for you. Inside Claude Code `wb patch send`
+itself refuses a send that mode asks about and no dialog approved (the plugin not loaded, say):
+then you run it in a terminal of your own. Working in your own clone of this repository (its
+`origin` this repository) isn't gated: that is a developer at work, not a user's orchestrator
+agent. Claude Code's own copy of the plugin (under `~/.claude/plugins/`) is no developer's clone,
+and is gated.
 
 In OpenCode the workbench plugin asks in a form in the session instead: the driver sends with its
 `workbench_patch_send` tool, which shows you where it goes, the title and the body's start, and
@@ -118,13 +123,13 @@ sends only when you pick "Send it" there. OpenCode's auto-accept answers permiss
 this form, so it can't say yes for you. With no OpenCode window open on the session (`opencode
 run`), nothing is asked and nothing is sent: run `wb patch send` in a terminal of your own. A `wb
 patch send` the driver types in its shell is turned to the tool, and wb itself refuses a send
-from inside OpenCode without the form's yes. The route, start and Settings changes that need
-your yes ask in the same form. The form is for those alone: an issue or a comment the driver files
-through gh goes on your yes in words, and while you are away on the web chat the form waits for you.
+from inside OpenCode without the form's yes. A route, start or Settings change asks in the same
+form only when your Asking first level or How you work says to ask about it (at the default, none
+does).
 
-Another orchestrator agent (neither Claude Code nor OpenCode) has no dialog or form to ask in:
-where a send needs your yes, its `wb patch send` sends nothing, and you run it in a terminal of
-your own.
+Another orchestrator agent (neither Claude Code nor OpenCode) has no dialog or form to ask in: in
+Daily its posts wait in the outbox, and where each send is asked, its `wb patch send` sends
+nothing, and you run it in a terminal of your own.
 
 **gh setup.** `wb patch send` sends through [gh](https://cli.github.com), GitHub's CLI. `wb
 doctor`, `wb patch upstream` and a refused send say its state and the next step: the install

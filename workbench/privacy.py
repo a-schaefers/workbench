@@ -382,7 +382,7 @@ def local_only_line(where_: str, why: str, role: str | None, model_id: str, aske
     else:
         what = f"the {role} role is on API ({model_id})"
         off = routes.off_api(role) or routes.off_api(None)  # a start on API: never None
-        fix = f"{off[1]} ({off[2]}, the user's yes)"
+        fix = f"{off[1]} ({off[2]})"
     lift = ("the user drops --local-only for this task" if why == "--local-only"
             else "the user lifts local_only there" if how
             else "the user lifts local_only for this repo")

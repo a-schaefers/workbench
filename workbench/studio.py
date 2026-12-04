@@ -241,7 +241,7 @@ def write_page(text: str, base: str, allow_empty: bool = False) -> tuple[str, st
 
 def limit() -> float | None:
     """The paid limit: ask before a paid request over this many dollars; None (Off, the default)
-    is no limit, Asking first's `spend` deciding (asked at high: #1720, 2026-12-03; it asked before
+    is no limit, Asking first's `spend` deciding (asked at careful: #1720, 2026-12-03; it asked before
     any paid call). A file that can't be read is Off."""
     doc = store.read_json(config_path(), {}) or {}
     v = doc.get("ask_paid_over_usd") if isinstance(doc, dict) else None
@@ -299,8 +299,8 @@ UPDATES_WORDS = {"auto": "automatically", "ask": "tell me first", "off": "off"}
 
 def updates_mode() -> str:
     """studio.json's `tool_updates`: auto, ask or off as chosen; none chosen (missing, unreadable or
-    odd) is Asking first's `updates` verdict, ask at High, else auto (UPDATES_DEFAULT): toolupdates
-    reads this, so High's "asks" is what it does (the core's review, 2026-12-03)."""
+    odd) is Asking first's `updates` verdict, ask at Careful, else auto (UPDATES_DEFAULT): toolupdates
+    reads this, so Careful's "asks" is what it does (the core's review, 2026-12-03)."""
     doc = store.read_json(config_path(), {}) or {}
     v = doc.get("tool_updates") if isinstance(doc, dict) else None
     if v in UPDATES:
@@ -320,25 +320,30 @@ def set_updates_mode(v: str) -> None:
 # --- Asking first (#1720, the owner, 2026-12-03): how often the driver stops to ask before it acts.
 # One level (studio.json's `ask_level`, Settings' "Asking first") and the user's own lines in How
 # you work's `## Asking` section, read by one function, asks(), so every gate, the mods' dialogs and
-# the driver's instructions agree and nothing asks about a topic the user turned off. The defaults
-# are the nagcheck's tuning design (2026-12-03): at medium wb asks only where Claude Code itself
-# would (its auto mode blocks destroying pre-existing files), plus posting to GitHub for the user.
-LEVELS = ("low", "medium", "high")
-LEVEL_DEFAULT = "medium"
+# the driver's instructions agree and nothing asks about a topic the user turned off. The levels are
+# the owner's (#1720, "Revised (2026-12-04)": a level earns its place only by changing a lot at once):
+# never asks nothing, each act said in one line as it happens (unattended work); normal, the default,
+# asks only before posting to GitHub, merging, a real person's likeness and an erase that can't be
+# undone; careful is the old high, unchanged. Low and medium were one level but for two topics
+LEVELS = ("never", "normal", "careful")
+LEVEL_DEFAULT = "normal"
+# the levels before 2026-12-04, read as the new ones (studio.json is never rewritten just for this)
+OLD_LEVELS = {"low": "normal", "medium": "normal", "high": "careful"}
 LEVEL_LABEL = "Asking first"
 LEVEL_SAYS = {
-    "low": "I ask only when I can't go on without you: a choice only you can make, or something you told me "
-           "to always ask about.",
-    "medium": "I ask as little as I can: only where Claude Code itself would ask, and never twice about the same "
-              "thing unless something changed.",
-    "high": "I ask before anything that spends money, touches privacy or security, installs or updates something, "
-            "or changes a setting."}
-# topic -> (what it covers, its default at low, medium, high: True asks, and the level's own words
-# where a bare yes or no would mislead). The keys are an API: the gates, the mod, the OpenCode plugin
-# and the driver's instructions name them (`wb studio asks --json`), so one is never renamed
+    "never": "I never stop to ask; I tell you what I did.",
+    "normal": "I ask only before posting to GitHub, merging, using a real person's likeness, or erasing something "
+              "for good.",
+    "careful": "I also ask before anything that spends, installs, changes a setting or runs long on the GPU."}
+# a topic the level doesn't ask about at never, said: the act happens and is told (the owner's Never)
+NEVER_WHY = "done and said in one line"
+MENTION = "a one-line mention, never a question"
+# topic -> (what it covers, its default at never, normal, careful: True asks, and the level's own
+# words where a bare yes or no would mislead). The keys are an API: the gates, the mod, the OpenCode
+# plugin and the driver's instructions name them (`wb studio asks --json`), so one is never renamed
 TOPICS: dict[str, tuple[str, tuple[bool, bool, bool], dict[str, str]]] = {
     "github": ("Posting to GitHub for you: issues, pull requests, comments, pushes, wb patch send, the outbox, "
-               "publishing media", (True, True, True), {"*": "asked at every level"}),
+               "publishing media", (False, True, True), {}),
     "spend": ("Spending money: an API role or --model, raising the day cap or turning it off, deep workflows on "
               "API, a paid service or media cost", (False, False, True), {}),
     "roles": ("Changing a role, its model, thinking, fallback, Agents, the busy GPU, the driver pin",
@@ -346,19 +351,24 @@ TOPICS: dict[str, tuple[str, tuple[bool, bool, bool], dict[str, str]]] = {
     "installs": ("Installing or downloading: tools, media engines, gh, probe, models", (False, False, True), {}),
     "settings": ("Changing a setting: Settings rows, wb optimize apply, deepmode on or off", (False, False, True), {}),
     "gpu-time": ("Long jobs on your graphics card", (False, False, True), {}),
-    "delete": ("Deleting or overwriting your own files, models or local patches", (False, True, True), {}),
-    "real-person": ("Using a real person's face or voice", (True, True, True),
-                    {"*": "once per person, the answer remembered, at every level"}),
+    # normal asks only before an erase that can't be undone; a gate that can't tell which it is
+    # (each of wb's today: a local patch dropped, routes.json overwritten) asks at normal
+    "delete": ("Deleting or overwriting your own files, models or local patches", (False, True, True),
+               {"normal": "an erase that can't be undone"}),
+    "real-person": ("Using a real person's face or voice", (False, True, True),
+                    {"normal": "once per person, the answer remembered",
+                     "careful": "once per person, the answer remembered"}),
     "offers": ("Offering what you didn't ask for: a patch upstream, a schedule, global instructions",
-               (False, True, True), {"low": "no offers", "medium": "once ever, the answer remembered"}),
-    "merge": ("Merging accepted work into your checkout", (True, True, True),
-              {"*": "left on its branch with the merge command said, at every level"}),
+               (False, False, True), {"never": MENTION, "normal": MENTION}),
+    "merge": ("Merging accepted work into your checkout", (False, True, True),
+              {"never": "merges and says so", "normal": "left on its branch with the merge command said",
+               "careful": "left on its branch with the merge command said"}),
     "media-picks": ("Stopping for you to pick, listen to or watch what was made", (False, False, True),
-                    {"low": "picks itself and says which", "medium": "picks itself and says which"}),
+                    {"never": "picks itself and says which", "normal": "picks itself and says which"}),
     "coding": ("Writing a task's code itself (Orchestrator coding)", (False, False, True),
-               {"low": "decides", "medium": "decides"}),
+               {"never": "decides", "normal": "decides"}),
     "updates": ("Updating the tools it uses", (False, False, True),
-                {"low": "updates and says so", "medium": "updates and says so"}),
+                {"never": "updates and says so", "normal": "updates and says so"}),
 }
 ASKING_HEAD = "## Asking"
 # `## Asking`, or `## Asking first`, the card's own name, typed by hand (the core's review,
@@ -375,26 +385,37 @@ _NOTE = re.compile(r"^(.*?)\s*\((.*)\)$")
 ASK_MODES = ("never", "always", "default")
 SAID_CHARS = 160  # the user's words kept in a line's note: a quote, not a transcript
 # How each topic asks at each level, where a bare yes or no would mislead the gates (the core's
-# review, 2026-12-03: offers' medium and high were both True): `once` asks once and remembers the
-# answer, `branch` leaves accepted work on its branch with the merge command said; every other
-# verdict is `every` (asks each time) or `no`. A line or a Settings choice is `every` or `no`
-HOW: dict[str, tuple[str, str, str]] = {"real-person": ("once", "once", "once"), "offers": ("no", "once", "every"),
-                                        "merge": ("branch", "branch", "branch")}
+# review, 2026-12-03): `once` asks once and remembers the answer, `branch` leaves accepted work on
+# its branch with the merge command said, `mention` (offers below careful) says in one line what
+# could be done and never waits for an answer; every other verdict is `every` (asks each time) or
+# `no`. A line or a Settings choice is `every` or `no` ("never ask: offers" makes none at all)
+HOW: dict[str, tuple[str, str, str]] = {"real-person": ("no", "once", "once"),
+                                        "offers": ("mention", "mention", "every"),
+                                        "merge": ("no", "branch", "branch")}
 # not a stop before an action the driver takes: whether it volunteers, whether it merges itself.
 # They stay out of "asks before:" (#1720's line: "asks before: github, delete, real-person")
 NOT_BEFORE = ("offers", "merge")
 
 
+def level_of(v) -> str | None:
+    """``v`` as one of LEVELS, an old name (OLD_LEVELS) mapped: low and medium are normal, high is
+    careful (#1720, 2026-12-04). None for anything else."""
+    v = OLD_LEVELS.get(v, v) if isinstance(v, str) else None
+    return v if v in LEVELS else None
+
+
 def ask_level() -> str:
-    """studio.json's `ask_level`: low, medium or high; missing, unreadable or odd is medium (#1720)."""
+    """studio.json's `ask_level`: never, normal or careful, an old low or medium read as normal and
+    high as careful (OLD_LEVELS, the file left as it is); missing, unreadable or odd is normal (#1720)."""
     doc = store.read_json(config_path(), {}) or {}
-    v = doc.get("ask_level") if isinstance(doc, dict) else None
-    return v if v in LEVELS else LEVEL_DEFAULT
+    return level_of(doc.get("ask_level") if isinstance(doc, dict) else None) or LEVEL_DEFAULT
 
 
 def set_ask_level(v: str) -> None:
-    if v not in LEVELS:
+    """studio.json's `ask_level` written as ``v``, an old name written as its new one (level_of)."""
+    if (new := level_of(v)) is None:
         raise ValueError(f"{v!r}: {'|'.join(LEVELS)}")
+    v = new
     with _lock():
         doc = store.read_json(config_path(), {}) or {}
         doc = doc if isinstance(doc, dict) else {}
@@ -551,11 +572,10 @@ def settle_line(topic: str, ask: bool) -> str:
 
 
 def _level_why(topic: str, level: str) -> str:
-    """The level's reason: "medium level", "medium level: decides", or a topic's every-level words."""
-    notes = TOPICS[topic][2]
-    if "*" in notes:
-        return notes["*"]
-    return f"{level} level" + (f": {notes[level]}" if level in notes else "")
+    """The level's reason: "normal level", "normal level: decides"; at never a topic with no words
+    of its own is NEVER_WHY ("never level: done and said in one line")."""
+    note = TOPICS[topic][2].get(level) or (NEVER_WHY if level == "never" else "")
+    return f"{level} level" + (f": {note}" if note else "")
 
 
 def verdict(topic: str, usd: float | None = None, *, text: str | None = None,
@@ -571,8 +591,11 @@ def verdict(topic: str, usd: float | None = None, *, text: str | None = None,
         return ask, f"your line in How you work: {hit['mode']} ask{note}", "every" if ask else "no"
     if (got := _settings_override(topic)) is not None:
         return got[0], got[1], "every" if got[0] else "no"
-    level = level or ask_level()
-    i = LEVELS.index(level)
+    lv = ask_level() if level is None else level_of(level)  # an old name mapped, as the file's
+    if lv is None:
+        raise ValueError(f"{level!r}: {'|'.join(LEVELS)}")
+    i = LEVELS.index(lv)
+    level = lv
     ask = TOPICS[topic][1][i]
     why = _level_why(topic, level)
     how = HOW[topic][i] if topic in HOW else "every" if ask else "no"
@@ -590,9 +613,10 @@ def asks(topic: str, usd: float | None = None, *, text: str | None = None, level
     contradicts, so the two agree), then the level's default. `spend` with ``usd``, a request's
     cost: the user's paid limit (`ask_paid_over_usd`) asks when it is crossed. A limit unset no
     longer means "ask before any paid call" (the nagcheck, 2026-12-03: the default asked before
-    every paid call); only a number the user set is a limit. KeyError for an unknown topic. Hard
-    rules sit outside this and never move: an agent can't answer for the user, a repo's
-    local_only, the one-shot approvals' anti-forgery."""
+    every paid call); only a number the user set is a limit, and it asks at every level, never
+    included. KeyError for an unknown topic. Hard rules sit outside this and never move with the
+    level (#1720: never is about questions to the user): an agent can't answer for the user at any
+    level, the lane, a repo's local_only, the day cap, the one-shot approvals' anti-forgery."""
     return verdict(topic, usd, text=text, level=level)[:2]
 
 
@@ -620,7 +644,7 @@ def asks_all(text: str | None = None) -> dict[str, dict]:
 
 
 def asking_line(verdicts: dict[str, dict] | None = None) -> str:
-    """`wb studio`'s line near its top: "Asking first: medium · asks before: github, delete, real-person"."""
+    """`wb studio`'s line near its top: "Asking first: normal · asks before: github, delete, real-person"."""
     verdicts = asks_all() if verdicts is None else verdicts
     on = [k for k, v in verdicts.items() if v["before"]]
     return f"{LEVEL_LABEL}: {ask_level()} · asks before: {', '.join(on) if on else 'nothing'}"
@@ -1555,11 +1579,11 @@ def _cmd_asking(a, sub: str) -> None:
             return
         if store.caller_kind() == "agent":
             die(AGENT_REFUSED)
-        if a.value not in LEVELS:
+        if (value := level_of(a.value)) is None:  # an old name (low, medium, high) taken as its new one
             die(f"wb studio level {'|'.join(LEVELS)}", 2)
         was = ask_level()
-        set_ask_level(a.value)
-        print(f"{LEVEL_LABEL}: {a.value}" + ("" if was == a.value else f", was {was}"))
+        set_ask_level(value)
+        print(f"{LEVEL_LABEL}: {value}" + ("" if was == value else f", was {was}"))
         return
     # sub == "ask"
     if store.caller_kind() == "agent":

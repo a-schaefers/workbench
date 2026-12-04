@@ -8,7 +8,9 @@ them up to date*, at its end). The contributor's rules are in
 CONTRIBUTING.md at the root of workbench's code (two directories above `readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/workbench"`); read it, and that root's CLAUDE.md, before the first patch.
 
 ## Everybody, or just this user?
-Decide before you offer anything, and tell the user which and why in a line.
+Decide before you offer anything, and tell the user which and why in a line. The offer itself is
+one, made once ever (SKILL.md, *Asking first*: the `offers` topic): their answer goes to `wb notes
+add` at once, and from then on you follow it without asking again.
 - **Everybody**: a bug, a crash, a false result (a count, a check or a report that says something
   untrue), a wrong doc, or an improvement any user would want on any hardware, OS and model.
   It hard-codes no model, server, path or machine.
@@ -17,7 +19,7 @@ Decide before you offer anything, and tell the user which and why in a line.
   problem is general, open an issue describing the problem, not the patch.
 
 ## A local patch ("want me to patch it?")
-1. Once, on a marketplace install: `wb patch init` (on the user's yes: it switches Claude Code's
+1. Once, on a marketplace install: `wb patch init` (their yes to the patch covers it: it switches Claude Code's
    marketplace to a full clone it makes, `~/.local/share/workbench/source` or `--dir`/`WB_SOURCE`,
    repoints `wb` and this skill, and refreshes the plugin). It refuses while tasks run. Changes
    the old copy had (or `wb update` rescued under `$WB_HOME/rescued/`) become the first patches;
@@ -52,7 +54,8 @@ On `your pull request #<n> was closed without merging`, or a patch that no longe
 `wb patch check <sha>`: it applies only the patch's tests to plain upstream, in a scratch tree,
 and runs only the tests it added. It drops nothing.
 - `upstream already passes this patch's tests (…)`: upstream likely fixed the same thing. Tell the
-  user, and only on their yes run the `wb patch drop <sha>` it printed, then `wb update`.
+  user, and run the `wb patch drop <sha>` it printed (it deletes their patch: asked first while
+  Asking first asks before `delete`, the default), then `wb update`.
 - `upstream fails this patch's tests (…): keep it`: upstream still lacks it. Offer to resolve the
   conflict by hand (below) or, after a closed pull request, ask the user what they want.
 - `… tests didn't all run here (…), so wb patch check can't tell …`: a test was skipped here (no
@@ -71,24 +74,25 @@ Resolving a conflict by hand, never in the live tree (mid-conflict every `wb` ca
 `git -C <root> worktree add --detach <scratch> local`, rebase there onto `local@{u}` and resolve,
 `git -C <root> reset --keep <its HEAD>`, then remove the worktree.
 
-## Upstream ("want me to PR it upstream for everybody?")
-Only for a patch that is for everybody, and only on the user's yes. The mod holds every send to
-workbench upstream (an issue, a comment, a fork, a push, a pull request) until the user approves
-that one command in a dialog; a yes is never remembered. A pull request goes only through `wb
-patch send`, which refuses under Claude Code what the dialog didn't approve, so never send one
-with gh, git or a GitHub MCP tool yourself (those ask the same dialog). Show them what goes public
-first, so the dialog only confirms what they have read. A "Don't send" is a no: tell them it
-wasn't sent and leave it, unless they bring it up. If they are away on the web chat, tell them there
-what it would send: the dialog waits in the terminal for their answer.
-Asking at each send is only upstream.json's `ask`. When a send goes is the user's Posting to GitHub
-(Settings; `wb upstream` shows it): `daily`, the default, holds nothing on a dialog mid-work (a
-post waits in the outbox, and the user is asked once, at their first turn of the day); `auto` sends
-at once; `never` keeps the fix a local patch and a post a draft. A refusal that says `queued` or
-`Never` is the answer: tell the user in a line and keep working. Only the user changes the mode.
+## Upstream ("I can send the fix upstream for everybody")
+Only for a patch that is for everybody, and only as the user answered the offer. When a send goes
+is the user's Posting to GitHub (Settings; `wb upstream` shows it): `daily`, the default, holds
+nothing on a dialog mid-work (a post waits in the outbox, and the user is asked once, at their
+first turn of the day); `ask` holds each send until the user approves that one command in the
+mod's dialog, which shows the title and the body's start; `auto` (their `never ask: github` line
+sets it) sends at once; `never` keeps the fix a local patch and a post a draft. A refusal that
+says `queued` or `Never` is the answer: tell the user in a line and keep working. A pull request
+goes only through `wb patch send`, which refuses under Claude Code a send nobody approved, so never
+send one with gh, git or a GitHub MCP tool yourself (those ask the same dialog). A "Don't send"
+is a no: tell them it wasn't sent and leave it, unless they bring it up. If they are away on the
+web chat while the dialog waits, tell them there what it would send: it waits in the terminal for
+their answer. Their "don't ask me before posting" or "ask me each time" is `wb studio ask github
+never|always --said "<their words>"`, said in one line; never change it on your own.
 1. Search the issues (`gh issue list --repo <origin's owner/repo> --state all --search "<the error's
    words>"`); on a match, comment there instead. Otherwise draft the issue from the matching form
    (`.github/ISSUE_TEMPLATE/`): real output pasted, the commit, `wb doctor`, `wb patch list`.
-   Show it to the user before filing it, and tick "filed by an agent" only once they have read it.
+   Tick "filed by an agent": the user reads it where they approve the post (the outbox's ask, or
+   the dialog), or chose not to with Posting to GitHub's Automatic.
    Without a browser: `wb upstream post issue --title "…" --body-file <f>` (on a match,
    `wb upstream post comment <number> --body-file <f>`), the form's fields in its order under its
    labels as `### ` headings: it goes when Posting to GitHub says (above), never through gh itself.
@@ -109,8 +113,9 @@ at once; `never` keeps the fix a local patch and a post a draft. A refusal that 
    the kernel's), on Python 3.11 too, each skip named (a skip is not a pass). Fill every section
    of the body file honestly (what you ran, what you didn't), keeping wb's lines. Keep it outside
    the worktree, where it is: a file left there is a change `wb patch send` refuses.
-4. Show the user the title and the whole body, word for word, and offer to redact what they may
-   not want public: local paths, hostnames, project names, usernames. Then run the printed
+4. Leave out of the title and the body what they may not want public, without asking: their home
+   path written as `~`, this machine's hostname and their username left out, and say so in the
+   send's one line ("sent upstream: <title>; home paths and the hostname left out"). Then run the printed
    `wb patch send <slug> --title "…" --body-file <f>` (`--draft` if they want one); the mod's dialog
    shows the title and the body's start, and the user approves it there. Run it as a command of
    its own, the flags spelled out (`--title`, `--body-file`, never shortened, never a `$VAR`): the
@@ -126,11 +131,12 @@ at once; `never` keeps the fix a local patch and a post a draft. A refusal that 
    instead, `wb update` says so once and keeps the patch: then *Has upstream fixed it another
    way?* above.
 
-## Without GitHub ("want a .zip of the patch to email upstream yourself?")
+## Without GitHub (a .zip of the patch to email upstream)
 Many users have no GitHub account and don't want one. Whenever a patch is for everybody and the
 user says no to GitHub (no gh, no account, a "don't want to", or they decline the install or the
-login), offer the zip instead: "want a .zip of the patch to email upstream yourself?". `wb patch
-send` refusing over a missing gh or login says so too. On a yes: `wb patch zip` (every patch on
+login), say in that same line that `wb patch zip` makes a .zip of the patch for them to email
+upstream; no second question. `wb patch send` refusing over a missing gh or login says so too.
+On their ask: `wb patch zip` (every patch on
 `local` upstream lacks) or `wb patch zip <commit>…` (just those), `--name <slug>` for the file's
 name. It is local: no fetch, no gh, nothing sent, so no dialog asks; it needs no `wb patch upstream`
 first. Tell the user the path it printed (`~/Downloads`, else `$WB_HOME/patches/out/`) and the
@@ -144,8 +150,10 @@ an `<app>-lite` command, an MCP server. `wb patch` stays workbench's own; these 
 `wb upstream`. Only you notice and offer: agents never get the user's skills, and one that trips
 on a tool says so in a question. Two triggers, two levels of asking:
 - **A bug or an improvement you found** (wrong, a crash, a false check): say so in a line, say
-  which scope and why, ask "want me to fix it locally?"; on a yes, steps 1–4. Only for everybody,
-  then "want me to PR it upstream?" (step 5). A no isn't asked again this session.
+  which scope and why, and make one offer, "I can fix it locally: say so and I will" (for
+  everybody, "… and PR it upstream"; at Careful, a question); on a yes, steps 1–4, and for everybody step 5. Offered
+  once, ever: the answer goes to `wb notes add` ("Tool bugs: fix locally, no PRs"), kept across
+  sessions; their "just send them" is `wb studio ask github never --said "<their words>"`.
 - **Upstream drift.** A derived skill (the lite set is one) names the revision each part was made
   from, `upstream: <owner>/<repo>@<sha> <path>`, under `metadata:` in its SKILL.md's frontmatter
   and in a header line of its scripts and references (`# upstream: …`, `<!-- upstream: … -->`);
@@ -166,7 +174,7 @@ on a tool says so in a question. Two triggers, two levels of asking:
   and tell the user what's still pending. Commit on `local` (steps 1–3), tell the
   user in one line what changed upstream and what you changed, then offer the PR (step 5) to the
   skill's own repo (github.com/a-schaefers/artcraft-skills-lite for the lite set), never the repo
-  it follows. A change that doesn't touch the job: leave the file as it is. An `app:` line older
+  it follows, or send it, as their once-ever answer above says. A change that doesn't touch the job: leave the file as it is. An `app:` line older
   than the installed app (`flatpak info <id>`, the app's own `--version`) is a reason to check a
   recipe that misbehaves, not a fix by itself.
 
@@ -181,7 +189,7 @@ Below, `<remote>` is the clone's `upstream` remote when it has one, else `origin
    |---|---|---|
    | Linked into a checkout (the lite skills in `~/.claude/skills`) | that clone | live from the next session |
    | A copy whose marker names its clone (the lite's OpenCode copy) | the clone the marker names | that repo's `./install.sh` again (it replaces only copies it made) |
-   | A copy with no record of where it came from (midasmatterhorn's `install.sh` copy) | once the user confirms the repo, a full clone (never `--depth 1`) at `~/.local/share/workbench/repos/<owner>-<name>`, never under `$WB_HOME/imports/` (`wb gc` removes it); first `diff -r` the installed copy against it, and commit any edits of the user's as the first commit | its `install.sh --force` again, or a symlink to the clone (upstream's README allows it): either only on the user's yes, since `--force` deletes first |
+   | A copy with no record of where it came from (midasmatterhorn's `install.sh` copy) | once the user confirms the repo, a full clone (never `--depth 1`) at `~/.local/share/workbench/repos/<owner>-<name>`, never under `$WB_HOME/imports/` (`wb gc` removes it); first `diff -r` the installed copy against it, and commit any edits of the user's as the first commit | its `install.sh --force` again, or a symlink to the clone (upstream's README allows it): either as Asking first's `delete` says (asked at the default), since `--force` deletes first |
    | An MCP server run from a checkout | that checkout | rebuilt if it builds (`npm run build`), then restarted |
    | A skill in the agents' library (`wb skill import`) | `wb skill patch` for this user; for upstream, the same fix in a full clone of the repo its library commit's `Source:` line names | as a copy |
 
@@ -195,13 +203,13 @@ Below, `<remote>` is the clone's `upstream` remote when it has one, else `origin
    `Scope: everybody` trailer. Then `wb upstream track <clone>` once: it records the clone, writes
    nothing in it, and refuses one off GitHub (step 6 instead).
 3. **Put it in use** as the table says, and tell the user in a line. Anything that replaces a
-   directory of theirs waits for their yes.
+   directory of theirs is Asking first's `delete` (asked at the default).
 4. **Kept across updates.** Their usual `git -C <clone> pull` rebases `local` (that config); a
    copy needs its installer again after. `wb upstream` shows each tracked clone, from local refs
    only: the commits `local` holds, how many upstream already has (`landed`: the next pull drops
    them), how far behind it is, the pull requests sent. If upstream reworded a fix and the rebase
    conflicts on it, `git rebase --skip` once upstream's text holds the fix.
-5. **The pull request** (for everybody, on the user's yes): `git -C <clone> fetch <remote>`, then
+5. **The pull request** (for everybody, as the user answered the offer): `git -C <clone> fetch <remote>`, then
    `git -C <clone> worktree add -b pr/<slug> <scratch> <remote>/<default>` and cherry-pick the
    commit there; reword its message in that repo's style, without the `Scope:` trailer; the body
    from the repo's own template (`.github/pull_request_template.md`) and its CONTRIBUTING.md and
@@ -296,13 +304,14 @@ version) and say so in the same line. "Undo" from the user: `wb upstream revert`
 ## gh, GitHub's CLI
 `wb patch upstream`, `wb patch send` and `wb doctor` say gh's state (`gh: ready as <login> over
 <protocol>`, else the state and what to do).
-- **Missing**: wb prints the one install line for this machine. Ask before installing it; a line
-  wb marks `the user runs` (sudo, root, pamac) is theirs to run, as your Bash can't answer a
-  password prompt.
+- **Missing**: wb prints the one install line for this machine. Run it, said in a line (asked
+  first only where Asking first asks before `installs`); a line wb marks `the user runs` (sudo,
+  root, pamac) is theirs to run, as your Bash can't answer a password prompt.
 - **Logged out or expired**: the login is the user's own: `! gh auth login --hostname github.com
   --git-protocol <ssh|https>` as wb prints it (a browser or a one-time code). Never ask for, read
   or print a token. Over https, `! gh auth setup-git` too, which edits their global git config:
-  ask first.
+  ask first, once (their `never ask: github` line covers it), with the way out: (Say "don't ask me
+  about GitHub" and I won't again.)
 - **A change under `.github/workflows/` over https** needs the token's workflow scope: `! gh auth
   refresh -h github.com -s workflow`.
 - **The GitHub plugin for Claude Code is optional**, never needed for a pull request. If the user

@@ -25,13 +25,16 @@ const KEEP_ON_COMPACT =
   'delegated (names, repos, branches, what each is for), which are open and what each needs ' +
   'next, and what was accepted, merged or discarded. Drop the diffs, reports and transcripts of ' +
   'finished tasks; `wb status` and `wb report <name>` bring back any detail.'
-// The weekly model check: once a week, in a quiet moment of a session the person is using, one
-// toast says it is due; /workbench-models asks Claude to look at this machine, what is installed
-// and how it has done, and what is newest, and to recommend what to add or retire. It was
-// submitted as a turn of its own, about 650 tokens, raised again daily until done (#1322).
+// The weekly model check: once a week, in a quiet moment of a session the person is using, the
+// next prompt's context says in one line that it is due (SCOUT_DUE); /workbench-models asks Claude
+// to look at this machine, what is installed and how it has done, and what is newest, and to
+// recommend what to add or retire. It was submitted as a turn of its own, about 650 tokens,
+// raised again daily until done (#1322), then a toast a week (#1720, 2026-12-03: a nag Claude Code
+// has none of; the line is Claude's to mention once, when the work is quiet).
 const SCOUT_EVERY_MS = 7 * 24 * 3600 * 1000
 const MODELS = 'workbench-models'
-const SCOUT_DUE = `workbench: the weekly model check is due: /${MODELS}`
+export const SCOUT_DUE = `The weekly model check is due (/${MODELS} runs it). Mention it in one line when the ` +
+  'user\'s work reaches a quiet point; run it only when they ask.'
 // what `wb scout` flags (the skill library, the media engines' licences) it says how to act on itself
 const SCOUT_NOTE =
   '[workbench] The weekly model check is due. As the driver, keep the agents on the best ' +
@@ -50,8 +53,9 @@ const SCOUT_NOTE =
   '3. Recommend in a few lines: keep, add (the model and quantization, why it should beat what ' +
   'is installed, its size and how it fits), retire (what it replaces, the disk it frees). ' +
   'Aim for the best results first, then efficiency. For each watch-list item, say whether ' +
-  'its conditions are met yet; `wb scout --unwatch N` once one is settled. Ask before ' +
-  'downloading or deleting (the skill\'s models reference says how).\n' +
+  'its conditions are met yet; `wb scout --unwatch N` once one is settled. A download that fits the disk ' +
+  'goes ahead, said in one line, unless `wb studio asks` says installs are asked; removing a model asks ' +
+  'as `delete` says (the skill\'s models reference says how).\n' +
   '4. `wb scout --done --notes "<what you recommended or changed>"`.\n' +
   'Keep it short; if nothing is worth changing, say so in one line.'
 // Workbench mode: /workbench turns it on for the rest of the session and opens the pane, its sign.
@@ -824,8 +828,8 @@ async function setUp($: any, { ok, out, aborted }: WbRun) {
 // The consent dialog's answer, '' when $.ui.ask rejected: dismissed, a `-p` run, or a surface that
 // couldn't draw it, each a no (the gates fail closed). Off the terminal the person may never have
 // seen it (#1200), so a toast says where it does show; on the terminal alone a rejection is the
-// person's own Esc, and nothing more is said. Away on the web chat, consent says there in one line
-// that the dialog waits in the terminal (CONSENT_WAITING).
+// person's own Esc, and nothing more is said. Away on the web chat no dialog opens at all
+// (consentAnswer's AWAY, #1720).
 async function askOrNo($: any, question: string, options: string[], outcome: string): Promise<string> {
   try {
     return await $.ui.ask(question, options)
@@ -837,9 +841,16 @@ async function askOrNo($: any, question: string, options: string[], outcome: str
   }
 }
 
-// The dialog, or its refusal: '' lets the call through on exactly 'Send it'
+// The dialog, or its refusal: '' lets the call through on exactly 'Send it' (or SEND_ALWAYS, which
+// also writes the user's "never ask: github", Posting to GitHub's Automatic, #1720). Away, a post
+// goes to the outbox: never a dialog nobody watches (#1720)
+const SEND_ALWAYS = "Send it, and don't ask again"
 async function askToSend($: any, question: string): Promise<string> {
-  return (await consent($, question, SEND_ASK, "Don't send", 'nothing was sent')) ? '' : NOT_SENT
+  const a = await consentAnswer($, question, [SEND_ASK, "Don't send", SEND_ALWAYS], 'nothing was sent',
+    question.split('\n')[0])
+  if (a === AWAY) return UPSTREAM_AWAY
+  if (a === SEND_ALWAYS) await neverAsk($, ['github'], SEND_ALWAYS, question.split('\n')[0]!)
+  return a === SEND_ASK || a === SEND_ALWAYS ? '' : NOT_SENT
 }
 
 // A consent dialog (a send upstream, a role change, an edit of a task's code): the user's own
@@ -851,20 +862,36 @@ async function askToSend($: any, question: string): Promise<string> {
 // it ("they approve it in the dialog once back") was a round trip for nothing. A dismissed dialog
 // (an interrupt) rejects: no, and askOrNo says where it does show (#1200). ``outcome``: what a
 // no leaves, as its toast says it.
+// Asking first (#1720, the owner, 2026-12-03: a dialog nobody watches stalled the work) changed
+// the away half: a topic still asked while the user is away (or with nobody at the session, a
+// `claude -p` run) opens no dialog at all. The chat gets one line, the story's CONSENT_WAITING
+// with the change (`what`), the gate refuses with WAITING_YES, and Claude goes on with the rest;
+// no yes is ever assumed. consentAnswer's AWAY says so, and each gate words its own refusal.
 const CONSENT_WAITING: string = SAY['refusal.consent']  // the story's (#1355)
-async function consent($: any, question: string, yes: string, no: string, outcome: string): Promise<boolean> {
-  if (await away($, await read($, chat))) await runWb($, ['chat', 'reply', `--text=${CONSENT_WAITING}`, '--to=user', ...threadArgs()], 15_000)
-  // the page's state line says this one waits too (#1355); it is never a notice row (due never:
-  // the reply above says it while away), and its answer, whatever it is, ends it
+export const AWAY = '\0away'
+export const WAITING_YES = (what: string) => `workbench: not done: the user is away, and they asked to be ` +
+  `asked first about this (Asking first), so nothing waits on it: "${what}". The web chat has the line already; ` +
+  'go on with the rest of the work, and ask again once they are back at the terminal.'
+async function consentAnswer($: any, question: string, options: string[], outcome: string, what = ''): Promise<string> {
+  if (!mem.person) return AWAY
+  if (await away($, await read($, chat))) {
+    await runWb($, ['chat', 'reply', `--text=${CONSENT_WAITING} ${what || question.split('\n')[0]}`, '--to=user', ...threadArgs()], 15_000)
+    return AWAY
+  }
+  // the page's state line says this one waits too (#1355); it is never a notice row (due never),
+  // and its answer, whatever it is, ends it
   const d: TermDialog = { tool: 'workbench', agent: '', input: {}, at: await $.clock.now(), due: Infinity, kind: 'consent',
     text: '', id: '', sending: false, done: false }
   mem.termDialogs.push(d)
   try {
-    return (await askOrNo($, question, [yes, no], outcome)) === yes
+    return await askOrNo($, question, options, outcome)
   } finally {
     d.done = true
     mem.termDialogs = mem.termDialogs.filter(x => x !== d)
   }
+}
+async function consent($: any, question: string, yes: string, no: string, outcome: string): Promise<boolean> {
+  return (await consentAnswer($, question, [yes, no], outcome)) === yes
 }
 
 const realPath = async ($: any, p: string): Promise<string> =>
@@ -1063,18 +1090,26 @@ async function mcpTrackedRefusal($: any, tool: string, input: Row, g: Gate): Pro
 const UPSTREAM_OK = 'upstream-ok.json' // the daily dialog's yes to one Send all (upstream.may_send)
 const upstreamPath = async ($: any) => `${(await routesPath($)).replace(/\/[^/]*$/, '')}/upstream.json`
 async function upstreamMode($: any): Promise<string> {
+  let m = 'daily'
   try {
-    const m = JSON.parse(await $.fs.read(await upstreamPath($)))?.mode
-    return ['auto', 'daily', 'never', 'ask'].includes(m) ? m : 'daily'
-  } catch {
-    return 'daily'
-  }
+    const got = JSON.parse(await $.fs.read(await upstreamPath($)))?.mode
+    if (['auto', 'daily', 'never', 'ask'].includes(got)) m = got
+  } catch { /* daily */ }
+  // as wb reads it (upstream.effective_mode, #1720): daily, the default, is `auto` where Asking first
+  // doesn't ask about github (the level Never, 2026-12-04: "not even before GitHub posts", each said
+  // in a line); a user's line or row writes the file through itself. wb unable to say: the file's
+  if (m !== 'daily') return m
+  const github = (await askVerdicts($))?.github
+  return github && github.ask === false ? 'auto' : m
 }
 export const UPSTREAM_QUEUE = 'workbench: not sent: Posting to GitHub is once a day (the user\'s Settings), so ' +
   'nothing waits on them mid-work. Put it in the outbox and keep working: wb upstream post issue --title "…" ' +
   '--body-file <file>, or wb upstream post comment <number> --body-file <file> (a pull request: wb patch send ' +
   'queues itself; a pull request to another repo: wb upstream post pr --dir <clone> --branch <branch> --title "…" ' +
   '--body-file <file>). The user is asked once, at their first turn of the day.'
+export const UPSTREAM_AWAY = 'workbench: not sent: the user is away, and Posting to GitHub asks them before each ' +
+  'send, so nothing waits on it (#1720). Put it in the outbox and keep working: wb upstream post issue --title "…" ' +
+  '--body-file <file> (or post comment, post pr); they send it from there when back (wb upstream send).'
 export const UPSTREAM_NEVER = 'workbench: not sent: Posting to GitHub is Never (the user\'s Settings): nothing ' +
   'goes to GitHub for them. Keep the fix a local patch (wb patch) and tell the user; a draft can wait in the ' +
   'outbox (wb upstream post …).'
@@ -1115,6 +1150,7 @@ async function upstreamWriteRefusal($: any, e: Row): Promise<string> {
 // mode, the outbox's pull requests to other repos instead, one dialog each (askOutbox)
 export const UPSTREAM_SEND_ALL = 'Send all'
 export const UPSTREAM_NOT_TODAY = 'Not today'
+export const UPSTREAM_ALWAYS = "Send all, and don't ask again"
 async function dailyUpstream($: any): Promise<void> {
   if (mem.askingUpstream) return
   mem.askingUpstream = true
@@ -1125,6 +1161,9 @@ async function dailyUpstream($: any): Promise<void> {
     if (mode !== 'daily' && mode !== 'ask') return
     const waiting = (await $.fs.list(`${mem.root}/outbox`).catch(() => [])) ?? []
     if (!waiting.some((x: Row) => String(x.name ?? '').endsWith('.json'))) return
+    // never a dialog nobody watches (#1720): away, it waits for a turn typed at the terminal, and
+    // wb's day stays unasked (`wb upstream ask` marks it)
+    if (!mem.person || await away($, await read($, chat))) return
     if (mode === 'ask') return await askOutbox($, waiting)
     const r = await $.process.run([mem.wb, 'upstream', 'ask', '--json'], { timeoutMs: 30_000 })
     if (r.exitCode !== 0) return
@@ -1134,7 +1173,11 @@ async function dailyUpstream($: any): Promise<void> {
     const n = rows.length
     const q = `Workbench has ${n} post${n === 1 ? '' : 's'} for GitHub waiting (Settings › Posting to GitHub ` +
       `is once a day):\n${rows.map(x => `• ${String(x.line ?? x.id)}`).join('\n')}\nSend ${n === 1 ? 'it' : 'them'} now?`
-    if (!(await consent($, q, UPSTREAM_SEND_ALL, UPSTREAM_NOT_TODAY, 'nothing was sent; they wait in the outbox'))) return
+    // the way to stop the daily ask (#1720): the user's "never ask: github", Posting to GitHub's
+    // Automatic, written through by `wb studio ask`
+    const a = await consentAnswer($, q, [UPSTREAM_SEND_ALL, UPSTREAM_NOT_TODAY, UPSTREAM_ALWAYS], 'nothing was sent; they wait in the outbox')
+    if (a !== UPSTREAM_SEND_ALL && a !== UPSTREAM_ALWAYS) return
+    if (a === UPSTREAM_ALWAYS) await neverAsk($, ['github'], UPSTREAM_ALWAYS, `${n} post${n === 1 ? '' : 's'} for GitHub`)
     const ids = rows.map(x => String(x.id))
     await $.fs.write(`${mem.root}/${UPSTREAM_OK}`, JSON.stringify({ ids, at: (await $.clock.now()) / 1000 }))
     const sent = await runWb($, ['upstream', 'send', ...ids], 600_000)
@@ -1169,7 +1212,9 @@ async function askOutbox($: any, waiting: Row[]): Promise<void> {
     const q = `Claude wants to open a pull request on GitHub (${r.repo}), publicly (Posting to GitHub asks per ` +
       `send):\n• ${OUTBOX_LINE(r)}\n\nFrom branch ${String(r.branch)} of ${r.dir}\n\nTitle: ${String(r.title ?? '')}\n\n` +
       `Body:\n${body}\n\nSend it?`
-    if (!(await consent($, q, SEND_ASK, "Don't send", 'nothing was sent; it waits in the outbox'))) continue
+    const a = await consentAnswer($, q, [SEND_ASK, "Don't send", SEND_ALWAYS], 'nothing was sent; it waits in the outbox')
+    if (a !== SEND_ASK && a !== SEND_ALWAYS) continue
+    if (a === SEND_ALWAYS) await neverAsk($, ['github'], SEND_ALWAYS, OUTBOX_LINE(r))
     await $.fs.write(`${mem.root}/${UPSTREAM_OK}`, JSON.stringify({ ids: [id], at: (await $.clock.now()) / 1000 }))
     const sent = await runWb($, ['upstream', 'send', id], 600_000)
     $.ui.toast(`workbench: ${brief(sent.out)}`)
@@ -1186,16 +1231,23 @@ async function sendRefusal($: any, e: Row): Promise<string> {
 }
 
 // The roles' consent gate (#1014): which model a kind of work goes to is the user's choice, and
-// Claude never changes the API side of it (a role's selector, its API model, thinking on API,
-// the day cap) without the user's yes in this dialog, nor starts a task on an API model it
-// picked (`wb start --model <API id>`). The dialog's text is what `wb route --dry-run --json`
-// prints for that very command, so the user sees the change wb will make, word for word; on
-// Allow the mod writes $WB_HOME/route-ok.json, the approval wb checks under Claude Code
-// (routes.approved: one-shot, fresh for 120 s, bound to the canonical command and the line). A GPU
+// Claude changes it (a role's selector, its API model, thinking on API, the day cap) or starts a
+// task on an API model (`wb start --model <API id>`) when the user asks, never on its own. Asking
+// first (#1720, the owner, 2026-12-03: never more annoying than a default Claude Code session)
+// decides whether the user is asked as well (askedFor): at the default level a role change and a
+// start on an API model aren't (Claude Code asks no one before running what the user named), and
+// the change line shows as a toast; at careful, or with an "always ask" line in How you work, this
+// dialog asks. Its text is what `wb route --dry-run --json` prints for that very command, so the
+// user sees the change wb will make, word for word; on Allow the mod writes $WB_HOME/route-ok.json,
+// the approval wb checks under Claude Code (routes.approved: one-shot, fresh for 120 s, bound to
+// the canonical command and the line), and ALLOW_ALWAYS writes the user's line as well. A GPU
 // model pin needs no dialog (wb's dry run says so); every change reaches the conversation as a
 // [workbench] row (unsaid). As #1005's gate, read as bash reads it, `bash -c` and `eval` inside.
 const ROUTE_OK = 'route-ok.json'
 const ROUTE_ALLOW = 'Allow'
+// Every remaining ask offers the way to stop it (#1720): the click writes the user's line in How
+// you work (`wb studio ask <topic> never`), which every later gate reads
+const ALLOW_ALWAYS = "Allow, and don't ask again"
 const ROLES = ['significant', 'trivial', 'writing'] as const
 // the deep workflows' roles (routes.WORKFLOW_LABELS, #1652), in its order: a row once one has a
 // model of its own (a following one has none), never `custom` (a user's role of the name stays theirs)
@@ -1204,20 +1256,22 @@ const WORKFLOW: Record<string, string> = { find: 'Finder', verify: 'Verifier', j
 const isFlow = (r: string) => Object.keys(WORKFLOW).includes(r)
 const NOT_CHANGED = 'workbench: not changed: the user did not approve it in the dialog. Tell them it was not ' +
   'changed; ask again only if they ask for it.'
-const ROUTE_OWN = 'workbench: not changed: run wb route (or wb start --model) as a command of its own, one ' +
-  'to a call, so the dialog shows exactly what changes.'
+const ROUTE_OWN = 'workbench: not changed: the user asks to see this change first (Asking first); run wb route ' +
+  '(or wb start --model) as a command of its own, one to a call, so the dialog shows exactly what changes.'
 const ROUTE_OK_OWN = `workbench: not run: ${ROUTE_OK} is the mod's dialog's to write, on the user's yes; ` +
   'no command writes it.'
-const ROUTES_EDIT = 'workbench: not edited: the roles change only through wb route, on the user\'s yes in the ' +
-  'mod\'s dialog (wb route shows them).'
+const ROUTES_EDIT = 'workbench: not edited: roles change through wb route (wb route shows them).'
 // a route change (a role's `wb settings set` row too, #1287) in an interpreter's code that runs
 // commands (`spawns`): refused, as one can't be shown
 const ROUTE_TEXT = new RegExp(String.raw`(?:\bwb|-m${W}workbench[\w.]*)${W}(?:route\b|settings${W}set\b|start\b[^\n]*[\s'",]--m)`, 'i')
 // Said with the roles. Roles are settings, and Claude never changes one unasked (the owner's locked
-// rule, 2026-11-24): #1322 tried "Run it when it is the right call", and it went back
-const ROUTES_RULE = 'Pick each task\'s role (--role) by what it is used for; a role marked [skills: …] gets the ' +
-  'user\'s own skills, so pass it no --skill (#1652). Never pass --model for an API model or change a role without ' +
-  'the user\'s yes (the mod asks them in a dialog); recommend only.'
+// rule, 2026-11-24): #1322 tried "Run it when it is the right call", and it went back. The user's
+// request is the yes (#1720, 2026-12-03: "recommend only" had Claude ask in chat, then the dialog
+// asked again)
+export const ROUTES_RULE = 'Pick each task\'s role (--role) by what it is used for; a role marked [skills: …] gets ' +
+  'the user\'s own skills, so pass it no --skill (#1652). Change a role, or start a task on an API model, when the ' +
+  'user asks (their words are the yes), never on your own initiative, and say wb\'s change line in one line; ' +
+  '`wb studio asks` lists the topics they want asked first.'
 
 // Each wb route and each wb start with a --model (any abbreviation: --m…) in a command line, as
 // the arguments `wb route --dry-run --json` takes for it: a route's own, or `--start` and the
@@ -1497,8 +1551,65 @@ async function routeDry($: any, args: string[], cwd: string): Promise<Row | null
   }
 }
 
+// Asking first (#1720, the owner, 2026-12-03): `wb studio asks --json`, each topic's {ask, why},
+// the one verdict every gate reads (studio.asks), read again only when a file a verdict reads
+// changed (studio.ask_inputs: studio.json, How you work, upstream.json, coding.json; their sizes
+// and times). null when wb can't say (an older wb, a broken install): the gates then ask as they
+// did, never let a change through unasked.
+type Verdict = { ask: boolean; why: string }
+async function askInputs($: any): Promise<string[]> {
+  const home = await routesHome($)
+  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
+  const given = await $.env.get('WB_STUDIO').catch(() => '')
+  const studio = given ? absolutePath(given, home, cwd) : `${home}/.config/workbench/studio`
+  return [`${studio}/studio.json`, `${studio}/how-you-work.md`, await upstreamPath($), `${mem.root}/coding.json`]
+}
+async function askVerdicts($: any): Promise<Record<string, Verdict> | null> {
+  const stats = await Promise.all((await askInputs($)).map(f => $.fs.stat(f).catch(() => undefined)))
+  const key = stats.map((s: any) => s ? `${s.size}@${s.mtimeMs}` : '-').join('|')
+  if (mem.asks && mem.asks.key === key) return mem.asks.got
+  try {
+    const r = await $.process.run([mem.wb, 'studio', 'asks', '--json'], { timeoutMs: 30_000 })
+    const doc = r.exitCode === 0 ? JSON.parse(String(r.stdout ?? '')) : null
+    if (!doc || typeof doc !== 'object' || !Object.values(doc).every((v: any) => typeof v?.ask === 'boolean')) return null
+    mem.asks = { key, got: doc }
+    return doc
+  } catch {
+    return null
+  }
+}
+// Whether the user is asked before ``topics`` (any of them asks), and why: the first that asks,
+// else the first's reason. Unknown (wb can't say) asks, with no reason: no "don't ask again" then
+async function topicsAsked($: any, topics: string[]): Promise<Verdict & { topics: string[]; known: boolean }> {
+  const all = await askVerdicts($)
+  if (!all) return { ask: true, why: '', topics, known: false }
+  const got = topics.map(t => all[t]).filter(Boolean) as Verdict[]
+  if (!got.length) return { ask: true, why: '', topics, known: false }
+  const hit = got.find(v => v.ask)
+  return { ask: !!hit, why: (hit ?? got[0]!).why, topics: topics.filter(t => all[t]?.ask), known: true }
+}
+// A gated dry run's topics: wb's own when it names them (`topics`), else a start's is spending
+// (an API model), a route's and a role's Settings row roles; wb's `ask`, when it gives one, is its
+// verdict with the change's cost in it (the paid limit), and wins. Asked by wb's alone, no topic's
+// verdict asking (over the user's paid limit), no "don't ask again": it would write no line, and a
+// `never ask: spend` would waive the limit they set (the hosts' review, 2026-12-03)
+async function askedFor($: any, args: string[], q: Row): Promise<Verdict & { topics: string[]; known: boolean }> {
+  const topics = Array.isArray(q.topics) && q.topics.length ? q.topics.map(String) : args[0] === '--start' ? ['spend'] : ['roles']
+  const v = await topicsAsked($, topics)
+  if (typeof q.ask !== 'boolean') return v
+  return { ...v, ask: q.ask, why: String(q.why ?? v.why), known: v.known && (!q.ask || v.topics.length > 0) }
+}
+// The user's "don't ask me about this again", from a dialog's ALLOW_ALWAYS: their line in How you
+// work for each topic that asked (`wb studio ask <topic> never`), their click quoted as --said
+async function neverAsk($: any, topics: string[], label: string, about: string) {
+  for (const t of topics) {
+    const { ok, out } = await runWb($, ['studio', 'ask', t, 'never', `--said=${label}, in the workbench dialog: ${about}`], 30_000)
+    $.ui.toast(ok ? `workbench: ${out.split('\n')[0]}` : `workbench: not remembered: ${brief(out)}`)
+  }
+}
+
 // The deny for a Bash or Monitor command that changes a role, or starts a task on an API model,
-// without the user's yes in the dialog now, else ''
+// when the user asks to see it first (Asking first) and said no to it in the dialog, else ''
 async function routeRefusal($: any, e: Row): Promise<string> {
   const tool = String(e.tool ?? '')
   if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
@@ -1507,7 +1618,9 @@ async function routeRefusal($: any, e: Row): Promise<string> {
   const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
   if (command.includes(ROUTE_OK) && writesTo(command, `${mem.root}/${ROUTE_OK}`, cwd, await routesHome($), mem.root)) return ROUTE_OK_OWN
   const { calls, hidden, at } = routeCalls(command, cwd, await routesHome($))
-  if (hidden) return ROUTE_OWN
+  // one that can't be shown: refused only while a dialog would ask; else wb decides (a change it
+  // gates without the user's yes it refuses itself, so letting it through loosens nothing)
+  if (hidden) return (await topicsAsked($, ['roles', 'spend'])).ask ? ROUTE_OWN : ''
   // a show (`wb route`, `--json`) and a dry run change nothing
   const live = calls.flatMap((c, i) => !c.includes('--dry-run') && (c[0] === '--start' || c.some(a => a !== '--json'))
     ? [{ args: c, cwd: at[i] }] : [])
@@ -1515,16 +1628,26 @@ async function routeRefusal($: any, e: Row): Promise<string> {
   // each call's dry run: only a gated change needs a call of its own. Two Settings rows nothing
   // gates (`coding ask` and `splash off` in one line) were refused unasked, though only what
   // wb route gates waits for the dialog (the review of #1287, 2026-11-24)
-  const gated: Row[] = []
+  const gated: { q: Row; v: Awaited<ReturnType<typeof askedFor>> }[] = []
   for (const { args, cwd } of live) {
     const q = await routeDry($, args, cwd)
-    if (q) gated.push(q)
+    if (q) gated.push({ q, v: await askedFor($, args, q) })
   }
   if (!gated.length) return '' // a GPU model pin, nothing, or wb refuses it itself
-  if (live.length > 1) return ROUTE_OWN // a gated change beside another call: the dialog shows one
-  const q = gated[0]!
-  if (!(await consent($, q.change, ROUTE_ALLOW, "Don't", 'nothing changed'))) return NOT_CHANGED
+  // Asking first says the user isn't asked (#1720): the change runs, its line said as a toast
+  // (wb prints it to Claude too), and a start bundled with other calls is no longer refused
+  if (!gated.some(g => g.v.ask)) {
+    for (const { q } of gated) $.ui.toast(`workbench: ${String(q.change)}`)
+    return ''
+  }
+  if (live.length > 1) return ROUTE_OWN // an asked change beside another call: the dialog shows one
+  const { q, v } = gated[0]!
+  const answer = await consentAnswer($, String(q.change), [ROUTE_ALLOW, "Don't", ...(v.known ? [ALLOW_ALWAYS] : [])],
+    'nothing changed')
+  if (answer === AWAY) return WAITING_YES(String(q.change))
+  if (answer !== ROUTE_ALLOW && answer !== ALLOW_ALWAYS) return NOT_CHANGED
   await $.fs.write(`${mem.root}/${ROUTE_OK}`, JSON.stringify({ ...q.approval, at: (await $.clock.now()) / 1000 })).catch(() => {})
+  if (answer === ALLOW_ALWAYS) await neverAsk($, v.topics, ALLOW_ALWAYS, String(q.change))
   return ''
 }
 
@@ -1532,13 +1655,14 @@ async function routeRefusal($: any, e: Row): Promise<string> {
 // editTools, Claude Code's rows)
 const EDIT_FIELDS = editFields('claude-code')
 
+// coding.json's `mode` as chosen; none chosen is Asking first's `coding` verdict, as cli.coding_mode
+// reads it (#1720): "Ask me first" at careful, or with "always ask: coding" in How you work, else decide
 async function codingMode($: any): Promise<string> {
   try {
     const mode = JSON.parse(await $.fs.read(`${mem.root}/coding.json`)).mode
-    return mode in CODING_RULES ? mode : 'decide'
-  } catch {
-    return 'decide'
-  }
+    if (mode === 'ask' || mode === 'only' || mode === 'decide') return mode
+  } catch {}
+  return (await askVerdicts($))?.coding?.ask ? 'ask' : 'decide'
 }
 
 // Each repo commands.json gives a `local_only`, with its value (#1021), or null when the text isn't JSON
@@ -1568,7 +1692,7 @@ function editedText(e: Row, now: string): string {
 const marksOf = (text: string, value: string) => (text.match(new RegExp(`"local_only"\\s*:\\s*${value}\\b`, 'g')) ?? []).length
 
 // Why Claude's edit of commands.json is refused, or '': only the user lifts a repo's local_only
-// (#1021). Refused: an edit that drops a `"local_only": true`, and one that writes a `false` the
+// (#1021), in the dialog this asks (#1720). Refused: an edit that drops a `"local_only": true`, and one that writes a `false` the
 // text didn't have: a package's `false` under a local-only root lifted it while the nearest entry
 // decided (#1021's review); since #1255 any entry's `true` holds for its whole repo, and the
 // guard stays, so Claude never writes the user's local_only either way. A text that isn't JSON
@@ -1594,9 +1718,19 @@ async function localOnlyRefusal($: any, e: Row, path: string): Promise<string> {
   const why = [...(dropped.length ? [`drops "local_only": true for ${dropped.join(', ')}`] : []),
     ...(lifted.length ? [`sets "local_only" to something other than true for ${lifted.join(', ')}`] : [])]
   if (!why.length) return ''
-  return `workbench: not changed: this edit ${why.join(' and ')} in commands.json. ` +
-    'Only the user lifts a repo\'s local_only (it keeps API models off that repo); tell them, and leave it as it is.'
+  // the user's click lifts it (#1720, the owner, 2026-12-03: a refusal to hand-edit the file was a
+  // round trip for a request they had made): one dialog, never a How you work line (a privacy
+  // setting the user made, never waived by a level), and never while nobody can answer it
+  const repos = [...new Set([...dropped, ...lifted])].join(', ')
+  const a = await consentAnswer($, `Let API models see ${repos}? Its code then goes to the API providers your roles ` +
+    `name (commands.json's local_only, which keeps them off it, is lifted).`, [LOCAL_ALLOW, "Don't"], 'nothing changed')
+  if (a === LOCAL_ALLOW) return ''
+  return `workbench: not changed: this edit ${why.join(' and ')} in commands.json, and ` +
+    (a === AWAY ? 'the user is away, so nobody was asked. ' : 'the user said no in the dialog. ') +
+    'Only the user lifts a repo\'s local_only (it keeps API models off that repo); tell them, and leave it as it is' +
+    (a === AWAY ? ' until they are back at the terminal.' : '.')
 }
+const LOCAL_ALLOW = 'Let API models see it'
 
 // The task whose worktree holds the file, else '': tasks/<t>/worktree, or tasks/<t>/tree/…/worktree
 // for a sibling further up (#261)
@@ -1705,8 +1839,13 @@ async function codingRefusal($: any, path: string): Promise<string> {
   }
   if (verdict === 'pass' || verdict === 'start') return ''
   if (verdict === 'ask') {
-    if (!(await consent($, `Let Claude edit ${task}'s code now?`, CODING_ALLOW, "Don't", 'nothing was edited'))) return NOT_EDITED(task)
-    await runWb($, ['coding', 'allow', task, `--said=${CODING_SAID}`], 15_000)
+    const q = `Let Claude edit ${task}'s code now?`
+    const a = await consentAnswer($, q, [CODING_ALLOW, "Don't", ALLOW_ALWAYS], 'nothing was edited')
+    if (a === AWAY) return WAITING_YES(q)
+    if (a !== CODING_ALLOW && a !== ALLOW_ALWAYS) return NOT_EDITED(task)
+    // "don't ask again" (#1720): the user's "never ask: coding", written through as Let it decide
+    if (a === ALLOW_ALWAYS) await neverAsk($, ['coding'], ALLOW_ALWAYS, q)
+    else await runWb($, ['coding', 'allow', task, `--said=${CODING_SAID}`], 15_000)
     return ''
   }
   return `workbench: not edited: ${task} is the agent's. ${CODING_RULES[mode]}`
@@ -1851,6 +1990,8 @@ const mem = {
   follow: true, // the pane sticks to the newest lines until the person scrolls up
   sawTurn: false, // the person has used this session: a weekly check may follow
   scoutAsked: false, // the weekly model check was raised in this load
+  scoutDue: false, // and its one line is still to say, in the next prompt's context (#1720: no toast)
+  asks: null as null | { key: string; got: Record<string, { ask: boolean; why: string }> }, // Asking first's verdicts (askVerdicts)
   updateAsked: false, // `wb update --check --if-due` ran in this load (wb keeps it weekly)
   optimizeAsked: false, // `wb optimize start --if-due` ran in this load (wb says when it's due)
   boundary: false, // one closed since: a moment to make room in Claude's context
@@ -2217,7 +2358,7 @@ export function allowedLine(rows: unknown): string {
   return x.when ? `Claude may, once, if ${x.when}: ${x.edit}` : `Claude may: ${x.edit}`
 }
 
-// At most one toast while the check is due: raised since it fell due (by any session, or by
+// At most one line while the check is due: raised since it fell due (by any session, or by
 // /workbench-models), not again until it is done and due once more
 async function scoutIfDue($: any, now: number): Promise<void> {
   const path = `${mem.root}/scout.json`
@@ -2226,7 +2367,7 @@ async function scoutIfDue($: any, now: number): Promise<void> {
   const offered = Number(st.offered_at ?? 0) * 1000
   if (now - done < SCOUT_EVERY_MS || offered >= done + SCOUT_EVERY_MS) return
   await scoutOffered($, now)
-  $.ui.toast(SCOUT_DUE)
+  mem.scoutDue = true
 }
 
 // The model check is raised: not again in this load, nor by any session for a day. Also when
@@ -2657,9 +2798,17 @@ async function termDialogDone($: any, d: TermDialog) {
 // were toasted, so the warning reached nobody (#1005, 2026-11-22)
 const LOCAL_CHANGES = 'local changes in the marketplace clone'
 
+// Said once per news (#1720, 2026-12-03: the same "update available" came back at every load
+// while behind): update-told.json holds the line last toasted, by either host (the OpenCode
+// plugin's jobs.ts reads and writes it too); a new count, a new upstream version, is said again
+export const UPDATE_TOLD = 'update-told.json'
 async function checkUpdate($: any) {
   const { ok, out } = await runWb($, ['update', '--check', '--if-due'])
-  if (ok && (out.startsWith('update available') || out.includes(LOCAL_CHANGES))) $.ui.toast(`workbench: ${out}`)
+  if (!ok || !(out.startsWith('update available') || out.includes(LOCAL_CHANGES))) return
+  const told = `${mem.root}/${UPDATE_TOLD}`
+  if ((await readJson<{ said: string }>($, told)).said === out) return
+  $.ui.toast(`workbench: ${out}`)
+  await $.fs.write(told, JSON.stringify({ said: out, at: (await $.clock.now()) / 1000 })).catch(() => {})
 }
 
 // A turn a command asked for. One the engine drops (a settings hook's block, a Stop, a host's
@@ -2823,8 +2972,18 @@ export function settingSaid(r: Row): string {
   return `The user changed ${one(r.label, 80) || one(r.key, 80)} from ${valueWord(r.from)} to ${valueWord(r.to)} ` +
     `on the web app.${said ? ` wb said: ${said}` : ''}`
 }
-export const SETTING_HELP = (r: Row) => `[workbench] ${settingSaid(r)}\n${String(r.help).trim().slice(0, 4000)}\n` +
-  'Offer to help with it, and install or change nothing without their yes.'
+// settings.SETUP_DO and SETUP_ASK (Couplings): wb writes one into the row's help as Asking first
+// stood then (settings.setup_line). #1720 (2026-12-03, the nagcheck's settings-offer-wait-yes):
+// the user turning it on was the ask, so the turn has Claude set it up and say so, and offers only
+// where the help says to (Asking first asks about installs); a help with neither, an older wb's, sets it up
+const SETUP_DO = 'They turned it on: set it up now, and say what you did in one line.'
+const SETUP_ASK = 'Offer to set it up, and install nothing without their yes.'
+const helpOf = (r: Row) => String(r.help ?? '').trim().slice(0, 4000)
+export const settingOffers = (r: Row) => helpOf(r).includes(SETUP_ASK)
+export const SETTING_HELP = (r: Row) => {
+  const help = helpOf(r)
+  return `[workbench] ${settingSaid(r)}\n${help}` + (help.includes(SETUP_DO) || help.includes(SETUP_ASK) ? '' : `\n${SETUP_DO}`)
+}
 // Whether a setting still needs the help an old web row asked for (#1557's review, 2026-11-26: a
 // row days old was offered after probe was set up outside the offer, an untrue offer that started a paid turn): `wb settings help <key> --json`'s note, as it stands now.
 // undefined when wb couldn't say (an older wb, a failure).
@@ -2867,7 +3026,7 @@ async function settingsTurns($: any, now: number) {
     newest = Math.max(newest, ts)
     if (help && !still) continue // done or moot since (set up outside the offer): retired, said never
     if (help) {
-      $.ui.toast(`workbench: ${one(r.label, 80) || one(r.key, 80)} changed on the web app: Claude will offer to set it up`)
+      $.ui.toast(`workbench: ${one(r.label, 80) || one(r.key, 80)} changed on the web app: Claude will ${settingOffers(r) ? 'offer to set it up' : 'set it up'}`)
       mem.queued.push(await awayToo($, SETTING_HELP(r)))
     } else if (!SAID_ELSEWHERE.test(String(r.key ?? ''))) notes.push(settingSaid(r))
   }
@@ -4024,6 +4183,10 @@ export const register: Register = (on, options) => {
         const routes = await readRoutes($) // once any role has an API model (#1014), or one to pick by its Used for (#1652)
         if (routes.api || routes.picks) blocks.push({ name: 'workbench-routes', text: ROUTES_NOTE(routes) })
       }
+    }
+    if (mem.scoutDue) { // said once (#1720): the toast it replaces showed while Claude's work went on
+      mem.scoutDue = false
+      blocks.push({ name: 'workbench-models-due', text: SCOUT_DUE })
     }
     const { ok, out: status, aborted } = await runWb($, ['status', ...(await scope($))])
     if (!ok && !aborted) warnOnce($, 'status', `wb status failed: ${brief(status)}; wb doctor`)

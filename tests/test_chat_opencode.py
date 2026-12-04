@@ -261,7 +261,7 @@ class OpenCodeChat(Base):
         with self.as_session("ses_a"):
             nid = run_wb("chat", "notice", "--tool", "shell", "--kind", "permission", "--text", "rm -rf build").strip()
         row = next(r for r in chat.thread() if r["id"] == nid)
-        self.assertEqual(row["text"], "OpenCode is waiting for you in the terminal." + chat.WAITING_GRANT)
+        self.assertEqual(row["text"], "OpenCode is waiting for you in the terminal.")  # no grant on every row (#1720)
         self.assertEqual(row["driver"], {"tool": "opencode"})  # a reply's shape (#1366)
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1", "OPENCODE_SESSION_ID": "ses_a"}):
             nid = run_wb("chat", "notice", "--tool", "AskUserQuestion", "--kind", "question").strip()

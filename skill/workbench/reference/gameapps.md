@@ -111,15 +111,17 @@ user keeps open. Only Ardour ships its own.
 
 - **New chiptune from text**: Furnace, OpenMPT and MilkyTracker files are binary, so composing is
   the user's in those apps. To write one yourself: an LMMS `.mmp` with its chip instruments, or
-  music21 to MIDI, then FluidSynth with a chip SoundFont. Ask which chip sound (NES, Game Boy, C64),
-  tempo, length and whether it loops. Into Godot: Ogg, loop on in the import, BPM and beat count set.
+  music21 to MIDI, then FluidSynth with a chip SoundFont. Pick the chip sound (NES, Game Boy, C64),
+  tempo, length and loop from How you work or the recipe, else your own sane choice, say them in
+  one line, and let the user correct them. Into Godot: Ogg, loop on in the import, BPM and beat count set.
 - **Loudness** targets are for the whole game during play, not each asset: console -24 LUFS ±2,
   mobile -18 (Sony) or -16 (GANG 2015): say which; true peak -1 dBTP; measured over 30 minutes of
   play. Short effects: check peak and true peak, not integrated LUFS. Godot: WAV for short effects,
   Ogg for music and speech; set BPM, beat count and bar beats on music used with
   AudioStreamInteractive. A looping Ogg never emits `finished`.
 - **SoundFonts** decide timbre and licence: FluidR3_GM and MuseScore_General are safe to ship;
-  GeneralUser GS is fine for rendered music, ask before bundling the `.sf2`. sfizz is archived.
+  GeneralUser GS is fine for rendered music; bundling the `.sf2` follows its licence text: read it,
+  and ask only when it leaves the user's (commercial) use unclear. sfizz is archived.
 - **Ardour**: its Mackie Control files (`libardour_mcp.so`, `share/ardour9/mcp/*.device`) are not
   Model Context Protocol; the real one is `libardour_mcp_http.so`. No token: snapshot before
   destructive edits, keep "listen on all interfaces" off.
@@ -155,8 +157,9 @@ user keeps open. Only Ardour ships its own.
 ## Capture: trailers, devlogs, bug clips
 
 A trailer is a recording plus a cut: record here, then cut, size and title it with ffmpeg
-(`reference/video.md` has the platform sizes). Ask the platform and aspect ratio, the length, which
-scenes, and the music.
+(`reference/video.md` has the platform sizes). Pick the platform and aspect ratio, the length, the
+scenes and the music from what they said, How you work or the recipe, else your own choice; say
+them in one line and let the user correct them.
 
 | App | For | How to drive it | Open | Install & update |
 |---|---|---|---|---|

@@ -24,8 +24,9 @@ show, and let the user's eyes judge motion and timing.
 3. Drop candidates that are "cut short", the wrong size, or whose frames are wrong for the brief
    (a subject that melts between frames, a cut, text you didn't ask for). Keep a seed you liked
    with `--seed` and a changed brief. Stop after three rounds.
-4. **Ask the user to watch** the ones you'd keep: give the paths and say which you'd keep and why.
-   Motion and timing are theirs to judge.
+4. **Go on with the one you'd keep**, and say which and why with the paths of the rest: motion
+   and timing are theirs to judge, so they may swap it. Wait for them to watch first only where
+   Asking first asks before `media-picks`.
 5. Convert the keeper to what the project uses with ffmpeg (container, size, trim, a loop
    point), commit it, and say which engine, brief and seed made it (its `.json` sidecar has them).
    Credit the model when its licence requires it.
@@ -38,13 +39,15 @@ asks. A role whose model is a video engine (`generator: video …` in `wb route`
 `wb video --role <role>`. A GPU engine needs the GPU to itself: while a task holds it, `wb video`
 refuses and names the holder, and `--wait` (Bash `run_in_background: true`) queues behind it.
 
-**No ready engine? Offer to set one up; never set it up unasked.** This step is optional, as
+**No ready engine? Set one up when a job needs it,** saying what and how big in one line as it
+starts; asked first only where Asking first asks before `installs`, and a `declined:` note of
+theirs means not again. This step is optional, as
 ARCHITECTURE.md's Video section says (in the workbench code, two directories above
 `readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/workbench"`). Read `wb scout` for the OS,
-GPU and VRAM, then propose in one message a runtime with a command line that writes one clip to a
+GPU and VRAM, then choose a runtime with a command line that writes one clip to a
 path (built from its upstream source or its release), and a video model you've just checked: it
 must fit the VRAM without spilling, and its licence text (not its tag) must allow the user's use
-and country. Give the download size. Wait for a yes. Then install, write
+and country. Say the download size in your line. Then install, write
 `~/.config/workbench/videos.json` (`{"<name>": {"command": "… {prompt} … {out} …", "notes": "<the
 licence>"}}`, with `{seconds}` `{width}` `{height}` `{seed}` where the command takes them, and
 `"format": "webm"` if it writes WebM), make one test clip, and check its line (and its frames

@@ -438,7 +438,7 @@ def api_choice(role: str) -> str:
         keys = {}
     if not any(models.key_runs(pid, k["key"]) for pid, k in keys.items()):  # an env key too (#1189)
         return ""
-    return (f"; or put {role} on an API model you connected (the user's yes): wb route {role} <id>, "
+    return (f"; or put {role} on an API model you connected: wb route {role} <id>, "
             "wb models --api <text> lists them")
 
 

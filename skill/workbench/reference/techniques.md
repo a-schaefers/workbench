@@ -35,7 +35,7 @@ else the user's on a shortlist.
 | "music for the menu" / "a loop" | music generation, then a loop point on a beat with a short crossfade | a local music engine (`wb audio --kind music`), ffmpeg for the cut | the length; no click at the seam (peak there); taste is the user's ears |
 | "a jump sound" / "an explosion" | sound effects, generated or synthesized (a retro synth for 8-bit) | a local sfx engine (`wb audio --kind sfx`) or a synth app | the lead trimmed, no clipping, a tail that decays (`wb audio`'s check) |
 | "captions" / "subtitles" | captions from speech, timed (speech to text) | a listener engine (`"kind": "listen"`), ffmpeg to burn in or attach | the text matches the script; every cue inside the clip |
-| "her voice reading this" (a real person) | a cloned voice | only from a recording of the user, or of someone who said yes | their yes first (it always asks) |
+| "her voice reading this" (a real person) | a cloned voice | only from a recording of the user, or of someone who said yes | their yes, once per person, remembered (creative.md, the consult) |
 
 ## Video
 
@@ -46,7 +46,7 @@ else the user's on a shortlist.
 | "the same clip, but…" | a generated edit of a clip (video to video) | a local or online video generator | same length and rate; a frames strip (eyes); motion is the user's |
 | "copy my moves onto the character" | motion from a driving video onto a character (motion transfer) | a video generator that takes a driving clip | the length matches the driving clip; motion is the user's to judge |
 | "make the mouth match the words" | lip sync | a local or online lip-sync tool | the length matches the audio; the user watches |
-| "the same face in every shot" | a character reference held across shots (character consistency) | a generator with a reference, or a service's character feature | a strip per shot (eyes); a real person: their yes first |
+| "the same face in every shot" | a character reference held across shots (character consistency) | a generator with a reference, or a service's character feature | a strip per shot (eyes); a real person: their yes, once per person |
 
 ## 3D and games
 

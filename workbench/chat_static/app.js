@@ -13,7 +13,7 @@
      instant resync on return or when the network comes back. */
 (() => {
     'use strict';
-    const K = { token: 'wb-chat-token', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint' };
+    const K = { token: 'wb-chat-token', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint', grant: 'wb-chat-grant' };
     const BACKOFF = [500, 1000, 2000, 4000, 8000, 15000, 30000];
     let viewing = null, sweeping = false; // the photo the viewer shows; a sweep of object URLs queued (#746)
     let nearView = null; // loads the thread's thumbnails as they near the view (#754)
@@ -1563,6 +1563,7 @@
     // to turn it on: starting a driver can't make it listen then, #1526). Only the terminal answers a
     // prompt (#1350): Copy is its one button. It took the waiting line's place in the thread.
     const stateLine = $('driver-state');
+    let grantSaid = load(K.grant, false) === true, grantAt = '';
     function drawState() {
         const d = state.driver;
         const show = !!token && live && reachable && !!d && (d.state === 'waiting' || d.state === 'none' || d.state === 'off');
@@ -1589,7 +1590,13 @@
         const next = span('dstate-next', '');
         storyInto(next, d.next);
         parts.push(next); // off's names `wb chat on`
-        if (d.grant) {
+        // the way to run with permissions granted, said on the first permission on this device and
+        // then never again (#1720, 2026-12-03: it was on every waiting permission and every push); a
+        // storage that throws says it once per page load
+        if (d.grant && (!grantSaid || grantAt === key)) {
+            grantSaid = true;
+            grantAt = key; // a redraw of the same wait keeps it
+            save(K.grant, true);
             const g = document.createElement('span');
             g.className = 'dstate-grant';
             storyInto(g, d.grant.line);

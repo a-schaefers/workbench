@@ -32,12 +32,14 @@ Never say a sound "sounds" good. Say what the checks show, and let the user's ea
    call per few sentences and join the takes afterwards with ffmpeg: long generations drift.
 4. **Sfx and music:** drop candidates that are "cut short", SILENT, clipped, or have gaps you
    didn't ask for, and ones whose spectrogram is wrong for the brief (all one band, a hard cut,
-   a tail that never decays on a loop). Tell the user which you'd keep and why, and ask them to
-   listen (give the paths). Stop after three rounds and show the best.
-   **Asking them to listen:** with the web chat on (`wb chat listen` says when it is off), send the shortlist
-   there: `wb chat listen <clip.wav>… --text "<which you'd keep and why>"` (up to 8 takes). They
-   play each on their phone beside its check line and tap the keeper, which comes back as
-   `[web chat] (keeps take <n> of the shortlist: <path>) Keep take <n>: …`: use that file. In
+   a tail that never decays on a loop). Go on with the take you'd keep, and tell the user which
+   and why, with the paths of the rest to listen to. Stop after three rounds and go on with the
+   best. Wait for them to listen first only where Asking first asks before `media-picks`.
+   **Their ears on it:** with the web chat on (`wb chat listen` says when it is off), send the shortlist
+   there: `wb chat listen <clip.wav>… --text "<which you picked and why; tap Keep to change it>"`
+   (up to 8 takes). They play each on their phone beside its check line and may tap another, which
+   comes back as `[web chat] (keeps take <n> of the shortlist: <path>) Keep take <n>: …`: use that
+   file from then on. In
    the terminal, give the paths instead.
 5. Convert it to what the project uses with ffmpeg (format, trim, `loudnorm` to the project's
    level, a loop point). A sound effect's hit often comes a second or more in, so trim the lead
@@ -51,21 +53,24 @@ pick in the web app's Settings), else its first; `wb audio --default NAME` chang
 they have the rights to, and never a real person's voice taken from a recording found online. A
 GPU engine needs the GPU to itself: while a task holds it, `wb audio` refuses and names the
 holder, and `--wait` (Bash `run_in_background: true`) queues behind it. A url engine without an
-`unload` URL keeps its GPU memory while it runs: ask the user to stop it before big coding tasks.
+`unload` URL keeps its GPU memory while it runs, which the router doesn't count: when a big
+coding task starts, say so in one line (a model may spill and run slowly; stopping it, or an
+`unload` URL in its entry, frees it), and start the task.
 
-**No ready engine? Offer to set one up; never set it up unasked.** This step is optional, as
+**No ready engine? Set one up when a job needs it,** saying what and how big in one line as it
+starts; asked first only where Asking first asks before `installs`, and a `declined:` note of
+theirs means not again. This step is optional, as
 ARCHITECTURE.md's Audio section says (in the workbench code, two directories above
-`readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/workbench"`). Read `wb scout` for the OS, GPU and RAM, then propose in one
-message:
+`readlink -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/workbench"`). Read `wb scout` for the OS, GPU and RAM, then choose:
 - the runtime that section recommends, on the right backend (Vulkan for AMD or Intel, CUDA for
   NVIDIA, Metal on macOS, the CPU without a GPU), built from its upstream source or its release
   binary;
 - the smallest set of models this project needs (often one speech model and a listener), each
   checked today against its licence text, not its tag. Some are non-commercial, some are free
   only below a revenue line, and one changed its licence mid-2026;
-- the download size, and what runs on the CPU.
+- the download size, and what runs on the CPU, said in your line.
 
-Wait for a yes. Then install, write `~/.config/workbench/audio.json` (the licence goes in
+Then install, write `~/.config/workbench/audio.json` (the licence goes in
 `notes`, `"gpu": false` for CPU engines, the listener as `"kind": "listen"`), make one test
 clip, and check its line (a speech test with WER 0%) before saying it works. A listener also
 turns on the web chat's mic: the user dictates from the phone, and you get only the words they

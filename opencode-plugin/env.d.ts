@@ -51,7 +51,7 @@ declare module 'node:url' {
 }
 
 declare module 'node:fs' {
-  export function statSync(path: string, options: { throwIfNoEntry: false }): { isFile(): boolean; isDirectory(): boolean; mode: number; size: number } | undefined
+  export function statSync(path: string, options: { throwIfNoEntry: false }): { isFile(): boolean; isDirectory(): boolean; mode: number; size: number; mtimeMs: number } | undefined
   export function readFileSync(path: string, encoding: 'utf8'): string
   export function readdirSync(path: string): string[]
 }

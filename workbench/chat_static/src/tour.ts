@@ -5,13 +5,27 @@
 // here"), a ring around it and the card beside it, and never switches the view. The words are the
 // story's `tour.*` (workbench/story.py), naming the orchestrator as the page's state does.
 // What it keeps is this device's (localStorage, inside try/catch): `wb-tour-seen` once it was ended
-// (Done, Skip or Esc), `wb-tour-always` from Settings' This device. A storage that throws shows it
-// once per load and never breaks the page.
+// (Done, Skip or Esc), `wb-tour-always` from Settings' This device. A localStorage that throws or
+// won't keep it falls back to sessionStorage (#1720, 2026-12-03: such a browser showed the tour at
+// every load), so it shows once per tab at most; one that throws too shows it once per load, and
+// never breaks the page.
 (() => {
   'use strict'
   const SEEN = 'wb-tour-seen', ALWAYS = 'wb-tour-always'
-  const load = (k: string) => { try { return localStorage.getItem(k) === 'true' } catch { return false } }
-  const save = (k: string, on: boolean) => { try { if (on) localStorage.setItem(k, 'true'); else localStorage.removeItem(k) } catch {} }
+  const stores = (): Storage[] => {
+    const out: Storage[] = []
+    for (const get of [() => localStorage, () => sessionStorage]) { try { out.push(get()) } catch {} }
+    return out
+  }
+  const load = (k: string) => stores().some(s => { try { return s.getItem(k) === 'true' } catch { return false } })
+  const save = (k: string, on: boolean) => {
+    for (const s of stores()) {
+      try {
+        if (on) s.setItem(k, 'true'); else s.removeItem(k)
+        if (on && s.getItem(k) === 'true') return  // kept: the first that keeps it is enough
+      } catch {}
+    }
+  }
 
   // A slide: its title, its story key and what it points at. The tabs by their data-view (index.html's
   // #tabbar: the rail on a desktop, the bar on a phone), the terminal's by the header's status

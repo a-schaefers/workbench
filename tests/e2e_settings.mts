@@ -558,8 +558,9 @@ export async function check(page: any, ctx: E2eCtx) {
       if (await filter.inputValue() !== '' || (await listed()).split(',').length !== 17) throw new Error('the filter stayed after the pick: ' + await listed())
     })
 
-    await ctx.check('a number row sends on Enter, and Off sends off; a choice needing the driver\'s help says it will offer to set it up', async () => {
+    await ctx.check('a number row sends on Enter, and Off sends off; a choice needing the driver\'s help says it will offer to set it up where installs are asked, else that it will set it up (#1720)', async () => {
       const sent: any[] = []
+      let setup = 'Offer to set it up, and install nothing without their yes.'   // settings.SETUP_ASK
       unmock()
       const help: SettingRow[] = [...MOCK_ROWS, { key: 'probe', group: 'experimental', label: 'Agent code navigation', kind: 'choice', value: 'off', other: false,
         says: 'Whole files.', choices: [{ value: 'off', label: 'Off (default)', says: 'Whole files.' }, { value: 'on', label: 'On (large files only)', says: 'probe.' }] }]
@@ -568,7 +569,7 @@ export async function check(page: any, ctx: E2eCtx) {
         sent.push(b)
         const rows = help.map(x => x.key === b.key ? { ...x, value: b.value === null ? null : b.key === 'cap' ? Number(b.value) : b.value } : x)
         return answer(200, { ok: true, rows, said: b.key === 'probe' ? "probe: on, not set up: probe isn't installed" : `day cap: ${b.value ?? 'off'}`,
-          ...(b.key === 'probe' ? { help: 'Offer to set it up.' } : {}) })
+          ...(b.key === 'probe' && b.value === 'on' ? { help: `It can't work yet. ${setup}` } : {}) })
       })
       await reshow()
       await until(async () => (await row('cap').count()) === 1)
@@ -586,6 +587,14 @@ export async function check(page: any, ctx: E2eCtx) {
       // named as the state names the driver (#1355): "Claude or OpenCode" with none known (#1339)
       await until(async () => /^Agent code navigation: On \(large files only\)\. (Claude|OpenCode|Claude or OpenCode) will offer to set it up\.$/.test(await toast()))
       if (JSON.stringify(sent) !== JSON.stringify([{ key: 'cap', value: '7.5' }, { key: 'cap', value: null }, { key: 'probe', value: 'on' }])) throw new Error(JSON.stringify(sent))
+      // installs not asked (Asking first's normal, #1720): wb wrote settings.SETUP_DO, and the toast
+      // says it will be set up, never offered
+      setup = 'They turned it on: set it up now, and say what you did in one line.'
+      await row('probe').locator('[data-value="off"]').click()
+      await until(() => sent.length === 4)
+      await row('probe').locator('[data-value="on"]').click()
+      await until(() => sent.length === 5)
+      await until(async () => /^Agent code navigation: On \(large files only\)\. (Claude|OpenCode|Claude or OpenCode) will set it up\.$/.test(await toast()))
     })
 
     await ctx.check('with no API provider one line stands for the API controls: a role reads its sentence alone, a hidden row is not drawn; its Ask link keeps what the box holds (#1563)', async () => {

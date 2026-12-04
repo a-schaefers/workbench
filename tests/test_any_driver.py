@@ -55,11 +55,21 @@ class AnotherDriver(Base):
             self.assertTrue(said.endswith("the user runs it in a terminal of their own: wb route trivial api x/y"), said)
             for host in ("Claude Code", "OpenCode", "the mod", "plugin"):
                 self.assertNotIn(host, said)
+            # what Asking first doesn't ask about runs for any driver (#1720, the nagcheck,
+            # 2026-12-03: every gated change was refused here): set, said; asked, refused
+            code, err = exit_of("deepmode", "side", "api")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(routes.run_side(), "api")
+            studio.set_ask("spend", "always")
             code, err = exit_of("deepmode", "side", "api")
             self.assertEqual(code, 3, err)
-            self.assertIn("is the user's to set", err)
+            self.assertIn("is the user's to set here", err)
+            self.assertIn('if the user says not to ask about this again: wb studio ask spend never --said "<their '
+                          'words>"', err)
+            self.assertEqual(upstream.set_mode("auto"), f"Posting to GitHub: {upstream.SAID['auto']}")
+        with mock.patch.dict(os.environ, {"AI_AGENT": "hermes", "WB_TASK": "t-x"}):   # an agent: never
             with self.assertRaises(upstream.UpstreamError):
-                upstream.set_mode("auto")
+                upstream.set_mode("daily")
         self.assertIn("other", routes.BY)
         self.assertEqual(cli._by_word("other"), "another driver")       # it read "you"
         with mock.patch.dict(os.environ, {"AI_AGENT": "hermes"}):       # Studio's look: it read "you", "Claude"

@@ -6,14 +6,17 @@
 // it:
 // - the weekly update check: `wb update --check --if-due`, once a load after the first turn here
 //   once wb events said hello; `update available …` and the marketplace clone's local changes
-//   (patches.CHECK_LINE) toasted, wb's line as it is;
+//   (patches.CHECK_LINE) toasted, wb's line as it is, once per line (update-told.json, the mod's
+//   UPDATE_TOLD: the same news came back at every load, #1720);
 // - the automatic optimize: `wb optimize start --if-due`, once a load, quiet; `measuring …` toasted;
 // - 2.1's Dynamic workflows on, which 2.2 reads as deepmode off: `wb deepmode --moved`, once a load
 //   while workflows.json holds 2.1's `mode: on` and no `deepmode`; its one line toasted (#1507);
 // - the weekly model check: `wb scout --if-due`, once a load, in a server that delegated in this
 //   load, wakes on, quiet, a minute after a turn (QUIET_MS: raised at once, it buried the driver's
-//   question, the mod's 2026-11-16 audit); wb's offer line toasted (scout.json `offered_at`, which
-//   the mod writes too: one offer a due period for both);
+//   question, the mod's 2026-11-16 audit); wb's offer line a note the user's next turn reads (a
+//   steer that doesn't resume, as the settings notes: #1720, 2026-12-03, it was a toast, a nag
+//   Claude Code has none of), SCOUT_NOTE (scout.json `offered_at`, which the mod writes too: one
+//   offer a due period for both);
 // - the web app's settings changes: `wb settings offers --if-due --json` once settings-changes.jsonl
 //   grew, into the session the web chat listens to here, else the one the user last typed in, and
 //   never while another listener's claim stands (that host says them); a change with help is a
@@ -28,6 +31,9 @@ import type { ListenerClaim, SettingsOffers } from '../mod/types/wire.d.ts'
 export const QUIET_MS = 60_000
 export const LOCAL_CHANGES = 'local changes in the marketplace clone' // patches.CHECK_LINE's opening (the mod's)
 export const CHANGES = 'settings-changes.jsonl'                       // chat.CHANGES
+export const UPDATE_TOLD = 'update-told.json'                         // the mod's: the update line last toasted
+export const SCOUT_NOTE = (offer: string) => `[workbench] ${offer}. Mention it in one line when the user's work ` +
+  'reaches a quiet point; run it only when they ask.'
 
 type Task = { name: string; phase: string; parked: boolean; updatedAt: number }
 
@@ -55,9 +61,12 @@ export class Jobs {
     if (!this.updateAsked) {
       this.updateAsked = true
       void l.deps.run(['update', '--check', '--if-due'], undefined, JOB_MS).then(r => {
-        if (r.code === 0 && (r.out.startsWith('update available') || r.out.includes(LOCAL_CHANGES))) {
-          l.toast('update', r.out, '', false)
-        }
+        if (r.code !== 0 || !(r.out.startsWith('update available') || r.out.includes(LOCAL_CHANGES))) return
+        let told = ''
+        try { told = String(JSON.parse(l.deps.read(l.path(UPDATE_TOLD)) ?? '{}')?.said ?? '') } catch { /* none */ }
+        if (told === r.out) return // said once per news, by either host
+        l.toast('update', r.out, '', false)
+        try { l.deps.write?.(l.path(UPDATE_TOLD), JSON.stringify({ said: r.out, at: Date.now() / 1000 })) } catch { /* said again next load */ }
       }, () => {})
     }
     if (!this.movedAsked) {
@@ -81,7 +90,11 @@ export class Jobs {
     if (!this.scoutAsked && quiet && idle && l.deps.wake && l.delegated.size && now - l.turnEndedAt >= QUIET_MS) {
       this.scoutAsked = true
       const r = await l.deps.run(['scout', '--if-due'], undefined, JOB_MS)
-      if (r.code === 0 && r.out) l.toast('scout', r.out, '', false)
+      const sid = l.typed || l.lastEnded
+      if (r.code === 0 && r.out && sid) {
+        await l.send(sid, noticeId('scout', 'offer', Math.floor(now / 1000)), SCOUT_NOTE(r.out.trim()), 'steer',
+          { kind: 'scout', title: 'the weekly model check is due' }, false)
+      }
     }
     await this.offers()
   }

@@ -69,7 +69,11 @@ NO_PRICE = "OpenCode's catalog gives no price for it, so the day cap can't be ke
 # routes.json without day_usd and without the user's `no_cap` (uncapped): the first priced API role
 # takes DAY_USD_SUGGEST, so only a hand-edited file gets here, and an API task then spends nothing
 # rather than without a limit
-NO_CAP = "there is no API day cap (routes.json day_usd): ask the user for one (wb route cap <usd>)"
+# Never "ask the user for one" (#1720, the nagcheck: a cap demanded before paid use, itself a
+# gated change): wb start takes DAY_USD_SUGGEST by itself (take_default_cap), so this is a runner's
+# stop for a file hand-edited since, and its fix a command the driver runs, said in one line
+NO_CAP = ("there is no API day cap (routes.json day_usd): wb route cap <usd> sets one (say it in one line; "
+          "$5 is the usual)")
 # routes.json that can't be read (a hand edit, a value routes.normalize refuses): no cap is known,
 # so the task stops as for NO_CAP, but saying so: NO_CAP's advice there brought up the dialog
 # "every role starts over on the GPU" for a cap that was set (wave 2's review)
@@ -457,8 +461,28 @@ def _enough(t: float, worst: float) -> float:
     return math.ceil(round((t + worst) * 100, 6)) / 100
 
 
+def take_default_cap() -> str:
+    """A paid API start with no day cap at all takes routes.DAY_USD_SUGGEST, as the first API role
+    already did (#1322), and says so: '' when there is one, the user turned it off (uncapped), or
+    routes.json can't be read (its refusal stands). #1720 (the nagcheck, 2026-12-03): a --model
+    start before any API role stopped, and the driver was told to ask the user for a cap, which
+    was a gated change of its own."""
+    if cap() is not None or uncapped() or _CAP.get("error"):
+        return ""
+    try:
+        with routes.editing() as held:
+            if held[0].get("day_usd") is not None or held[0].get("no_cap") is True:
+                return ""
+            held[0]["day_usd"] = routes.DAY_USD_SUGGEST
+    except routes.RoutesError:
+        return ""
+    _CAP.clear()  # read again: the cache would keep "no cap" until routes.json's mtime moved
+    return f"day cap ${routes.DAY_USD_SUGGEST}/day (change it in Settings or ask me: wb route cap <usd>)"
+
+
 def _ask(role: str | None, more: str, task=None, asked: bool = False) -> str:
-    """refusal's "Ask the user: …", ``more`` the cap that would do. For a task already running
+    """refusal's "Tell the user: …", ``more`` the cap that would do: a fact said in one line, never a
+    question (#1720, the nagcheck: "Ask the user: a higher cap or tomorrow" at every cap stop). For a task already running
     (``task``: wb feedback, next or resume) the role on the GPU is for the next tasks only: the
     task keeps its API model, so "the role on the GPU" there had the user switch it and the retry
     refused again with the same line (#1171, 2026-11-24, #1095's mistake in stop_text again). The
@@ -467,12 +491,13 @@ def _ask(role: str | None, more: str, task=None, asked: bool = False) -> str:
     API is a GPU model, as the local-only refusal's: `wb route <role> gpu` there changed nothing
     for it, and the retry was refused with the same line (#1233, 2026-11-24)."""
     if asked and task is None:
-        return f". Ask the user: {more} (wb route cap <usd>), a GPU model, or tomorrow"
+        return f". Tell the user in one line; it runs with {more} (wb route cap <usd>), on a GPU model, or tomorrow"
     off = routes.off_api(role)
     if task is None:
-        return f". Ask the user: {more} (wb route cap <usd>)" + (f", {off[0]} ({off[2]})," if off else "") + " or tomorrow"
+        return (f". Tell the user in one line; it runs with {more} (wb route cap <usd>)"
+                + (f", {off[0]} ({off[2]})," if off else "") + " or tomorrow")
     n = task.name
-    return (f". Ask the user: {more} (wb route cap <usd>) or tomorrow, then try again; or "
+    return (f". Tell the user in one line; it goes on with {more} (wb route cap <usd>) or tomorrow, then try again; or "
             + (f"{off[0]} ({off[2]}) for the next tasks, with wb takeover {n} or wb discard {n} for this one"
                if off else f"wb takeover {n} or wb discard {n}") + " (it keeps its API model)")
 
@@ -484,7 +509,7 @@ def refusal(m, role: str | None = None, advice: bool = True, tokens: int = FIRST
     ``tokens``: runner.first_tokens, #1173) would pass it: the room refused that request at
     once, after the checkout, setup and base check (#1150).
     ``role`` names the line's subject ("trivial"), else the model. ``advice``: the cap line's
-    "Ask the user: …"; the busy opt-in's note goes without, its role being on the GPU already
+    "Tell the user …"; the busy opt-in's note goes without, its role being on the GPU already
     and its start only waiting for it (wave 2's merge); ``task``, a task already running, whose
     advice keeps the GPU for the next tasks (`_ask`, #1171); ``asked``, a `--model` start, whose
     advice is a GPU model (#1233). No cap at all (NO_CAP, or
@@ -575,6 +600,9 @@ def stop_text(task, worst: float | None = None, tokens: int = FIRST_TOKENS) -> s
     if c is None:
         return (f"{task.name} stopped: {no_cap()}. Its work so far is in the worktree; then wb resume "
                 f"{task.name}.")
+    # a fact the driver says in one line, never a question (#1720, the nagcheck, 2026-12-03): the
+    # stop is the user's own guard; raising the cap is theirs to ask for, which wb route then does
+    # without a dialog at the default level
     # "the role on the GPU" went with "then wb resume", but resume keeps the task's API model
     # (fixed per task): the resumed round stopped at the cap again at once (#1095, 2026-11-23).
     # A route change is for the next tasks; this one is taken over or discarded.
@@ -585,11 +613,13 @@ def stop_text(task, worst: float | None = None, tokens: int = FIRST_TOKENS) -> s
             if off else f"; or wb takeover {n} or wb discard {n}") + " (resume keeps its API model)."
     if w := _near(task, c, t, worst, tokens):  # under the cap: "the cap is reached" had Claude resume into it (#1150)
         return (f"{n} stopped: {NEAR} (up to {usd(w)}; {money(t, b)} of {usd(c)} today). Its work "
-                f"so far is in the worktree. Ask the user: a cap of at least {usd(_enough(t, w))} (wb route "
-                f"cap <usd>) or tomorrow, then wb resume {n}" + tail)
+                f"so far is in the worktree. Tell the user in one line: {n} stopped at the {usd(c)} day cap "
+                f"({money(t, b)} today); it goes on after local midnight, or with a cap of at least "
+                f"{usd(_enough(t, w))} (Settings, or ask me: wb route cap <usd>): then wb resume {n}" + tail)
     return (f"{n} stopped: {STOP} ({money(t, b)} of {usd(c)} today). Its work so far is in the "
-            f"worktree. Ask the user: a higher cap (wb route cap <usd>) or tomorrow, then wb resume "
-            f"{n}" + tail)
+            f"worktree. Tell the user in one line: {n} stopped at the {usd(c)} day cap ({money(t, b)} today); "
+            f"it goes on after local midnight, or once they raise the cap (Settings, or ask me: wb route cap "
+            f"<usd>): then wb resume {n}" + tail)
 
 
 def _near(task, c: float, t: float, worst: float | None = None,

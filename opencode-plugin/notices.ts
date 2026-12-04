@@ -17,7 +17,7 @@
 // TUI part over the `workbench-notices` RPC's `toast` event (notices-tui.ts), which shows them
 // and a desktop notification.
 import { spawn } from 'node:child_process'
-import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { Registration, RpcDefinition, RpcHandlers, ServerContext } from './host.d.ts'
 import { findWb, wbEnv, wbHome, type Options } from './wb.ts'
@@ -180,6 +180,8 @@ export interface LaneDeps {
   readonly read: (path: string, tail?: number) => string | undefined
   readonly size: (path: string) => number
   readonly list: (dir: string) => string[]
+  // a small file of this host's own written whole (jobs.ts's update-told.json); none in a test's lane
+  readonly write?: (path: string, text: string) => void
   readonly now: () => number
   readonly pid: number
   readonly home: string
@@ -239,6 +241,7 @@ export class NoticeLane {
   sawTurn = false     // a turn ended here in this load
   turnEndedAt = -Infinity
   typed = ''          // the root session the user last typed in here
+  lastEnded = ''      // the session whose turn ended last here (the model check's line goes there, #1720)
   scanning = false
   again = false
 
@@ -602,6 +605,7 @@ export class NoticeLane {
     if (!sid) return
     this.busy.set(sid, false)
     this.sawTurn = true
+    this.lastEnded = sid
     this.turnEndedAt = this.deps.now()
     await this.scan()
   }
@@ -611,6 +615,7 @@ export class NoticeLane {
     if (!sid) return
     this.busy.set(sid, false)
     this.sawTurn = true
+    this.lastEnded = sid
     this.turnEndedAt = this.deps.now()
     void this.scan().catch(() => {})
   }
@@ -770,6 +775,11 @@ export async function notices(ctx: ServerContext): Promise<(() => Promise<void>)
     read: readText,
     size: path => statSync(path, { throwIfNoEntry: false })?.size ?? -1,
     list: dir => readdirSync(dir),
+    write: (path, text) => {
+      const tmp = `${path}.${Math.random().toString(36).slice(2)}.tmp`
+      writeFileSync(tmp, text)
+      renameSync(tmp, path)
+    },
     wake: options?.wake !== 'off',
     alive: pid => { try { return (process as unknown as { kill(p: number, s: number): boolean }).kill(pid, 0) } catch { return false } },
     real: realpathSync, userHome: process.env.HOME ?? '', fold: process.platform === 'darwin',

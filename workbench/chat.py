@@ -1834,14 +1834,19 @@ def mark_seen(ids, by: str, endpoint: str | None = None) -> None:
 
 def news(now: float | None = None) -> list[str]:
     """Ids of Claude's messages and open notices old enough to push and recent enough to matter,
-    not yet shown or pushed."""
+    not yet shown or pushed. A notice only while the user is away (away.json's `at` set: they last
+    used the chat and haven't typed or answered in the terminal since): at the terminal its page
+    line is enough, and the phone buzzed for every dialog left half a minute (#1720, 2026-12-03)."""
     now = now or store.now()
     done = _seen()
     # a row carries `thread` only while the page lists conversations (thread's stamps), and only
     # then can one be muted (#1703): with one, every push goes as before
     rows = thread()
     quiet = muted_threads() if any("thread" in m for m in rows) else set()
-    items = [(m["id"], m["ts"]) for m in rows if m.get("from") in NEWS and _for_user(m) and m.get("thread") not in quiet]
+    gone = bool(away_at()) and is_on()
+    items = [(m["id"], m["ts"]) for m in rows
+             if m.get("from") in NEWS and _for_user(m) and m.get("thread") not in quiet
+             and (gone or m.get("from") != "notice")]
     return [i for i, ts in items if now - PUSH_WINDOW < ts <= now - PUSH_DELAY and i not in done]
 
 
@@ -1938,12 +1943,12 @@ ASK_TEXT = 2000
 # PAGE_RECENT, or push on.
 PAGE_RECENT = 86400
 # The waiting line (#1350, from #1340's decision): no dialog is answered on the phone, only said
-# to wait, on either driver (OpenCode's on their cards while Settings' Web app row is on: #1708, below). A permission names the way out: the driver run with permissions
-# granted (its own mode and rules), so most work goes on from the chat (the owner, #1350). The
-# words are the story's (`note.waiting`, `note.grant`, #1355), the driver's name filled in: a
-# notice row from OpenCode's session says `driver: {tool: "opencode"}` (#1319, store.caller_kind).
+# to wait, on either driver (OpenCode's on their cards while Settings' Web app row is on: #1708, below). The words are the story's (`note.waiting`, #1355), the driver's name
+# filled in: a notice row from OpenCode's session says `driver: {tool: "opencode"}` (#1319,
+# store.caller_kind). A permission's row named the way out too, the driver run with permissions
+# granted, on every prompt and every push (#1720, 2026-12-03: said once per device now, by the
+# page's hint and the state's `grant`, which the page shows once)
 WAITING = story.text("note.waiting", "claude-code")
-WAITING_GRANT = " " + story.text("note.grant")
 DRIVER_NAMES = {"opencode": "OpenCode"}
 
 
@@ -1979,7 +1984,7 @@ def notice(tool: str, what: str, kind: str = "permission", driver: str = "", thr
     if not webpush.subscriptions() and store.now() - page_used() > PAGE_RECENT:
         return None
     line = story.text("note.waiting", story.driver_of(driver)) if driver in DRIVER_NAMES else WAITING
-    return send(line + (WAITING_GRANT if kind == "permission" else ""), "notice",
+    return send(line, "notice",
                 tool=tool[:200], kind=kind, what=what[:ASK_TEXT], thread=thread,
                 **({"driver": {"tool": driver}} if driver in DRIVER_NAMES else {}))
 

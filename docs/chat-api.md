@@ -158,9 +158,12 @@ runs the new scripts.
     file and never holds the token.
 - **Agents never carry the user's authority.** An agent's message is stored with `role:
   "agent"` and `from: "<name>"`. The driver gets it as `[agent <name>] …`, not as the user's
-  `[web chat] …`, and treats it as a teammate's request. Anything that needs the user's yes
-  (spending, pushing, opening a pull request, deleting) waits for the user; the driver says so in
-  its reply.
+  `[web chat] …`, and treats it as a teammate's request. Work on the user's own roles runs,
+  paid or not (#1720); what the user's Asking first level and How you work's lines say to ask
+  first (`wb studio asks`: at the default, Normal, posting to GitHub, merging, erasing their
+  files for good and using a real person's face or voice; at Never nothing) waits for the user, and what only the user decides (a role, a
+  setting, the day cap) changes only on their own word; the driver says so in its reply. An
+  agent's message never gives that yes.
 - **Agent access** is on while the chat's server runs and at least one agent token exists. There
   is no other switch. With the chat off (`wb chat off`) no session listens: `/api/health` says
   `listening: false`, and a message sent waits, unread, until a session listens with the chat on,
@@ -738,9 +741,9 @@ closed (its `text` the run's flow, phase, stage counts and spend; its choices `s
 found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds); `studio.learned` (`kind:
 learned`: `notes: [{id, ts, text}]`, newest first) and, with any, `studio.drop` (an action, a `Drop` choice per
 note, its value the note's id); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
-`ts`; `stale`: the page changed after them); `studio.level` (`choice`, group `shared`: Asking first, `low`,
-`medium` or `high`); `studio.asks` (`kind: asking`, Asking first's card: `text`, `level`, `levels` its three
-choices, `topics: [{topic, ask, why, how, before, line, about}]` (`how`: `every`, `once`, `branch` or `no`; `before`:
+`ts`; `stale`: the page changed after them); `studio.level` (`choice`, group `shared`: Asking first, `never`,
+`normal` (the default) or `careful`; a stored old `low` or `medium` reads as `normal`, `high` as `careful`); `studio.asks` (`kind: asking`, Asking first's card: `text`, `level`, `levels` its three
+choices, `topics: [{topic, ask, why, how, before, line, about}]` (`how`: `every`, `once`, `branch`, `mention` (an offer said in one line, never waited on) or `no`; `before`:
 named in "asks before"; `line`: `never`, `always` or `default`, the user's line in How you work), `unknown` (the
 Asking section's lines naming no topic, as written), `version` (the page's), `intro`, `precedence`,
 `who`: the driver they name, the state's `driver` when one is known).
@@ -755,8 +758,9 @@ page changed since `base`.
 - 200 `{"ok": true, "said": <wb's line>, "rows": [...], "changes": [...], "help"?: <note>, "detail"?: <text>, "page"?: <a note in
   the page's words, such as "Set Agents to Both for this to apply.">}`. `help` comes when the
   value just chosen needs the driver's help to work (Agent code navigation on with probe not set
-  up). The server returns it and records it (below), and the driver in the terminal offers to set it up
-  (installing nothing without the user's yes); showing it is the Settings view's job. `detail` comes
+  up). The server returns it and records it (below), and the driver in the terminal sets it up, saying
+  what it did in one line (asking first only where Asking first says to ask before installs: `wb studio asks
+  installs`); showing it is the Settings view's job. `detail` comes
   with a run's `summary`: `wb run report <run>` (cut past 16,000 characters), its agents' results among it
   (show it as text, never markup); `said` is its first line.
 - 400 `{"error": "no such setting"}` for an unknown `key`; 400 `{"error": <why>}` for a value the row doesn't
@@ -776,7 +780,8 @@ A change that went through is recorded (`settings-changes.jsonl` in the state di
 key, label, from, to, said, help?, by: "web"}`), so the driver in the terminal hears of it; a
 choice or a number set to the value it had is no change, and isn't; nor is a run's `stop` or `summary`
 (a `run-` row changes no setting: a stop from here is said to the run's session as its own notice). The driver changes a row
-through the same writer with `wb settings set`, on the user's yes in the conversation; its rows
+through the same writer with `wb settings set` when the user asks for the change in the conversation (never on its
+own), saying it in one line; its rows
 say who ran it (`by`: `claude` under Claude Code, `opencode` from an OpenCode session, `agent`,
 or `terminal`), and so does a row's own `wb` command typed anywhere (`wb coding ask` at a
 terminal is `by: "terminal"`). Each recorded change moves the state's `settings`, so an open page draws it.

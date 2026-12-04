@@ -93,6 +93,19 @@ def run_wb(*argv) -> str:
     return buf.getvalue()
 
 
+# routes.cant_run's tail once no GPU model can take the task either (#1720)
+NOGPU = "No GPU model can take it either: tell the user in one line; it runs once that is fixed, or "
+
+
+def ask_first(*topics) -> None:
+    """Asking first's "always ask" lines for ``topics`` in the test's own How you work (#1720): a
+    class that tests the host's dialog and its one-shot yes runs where it still asks, as every
+    API-side change did before; at the default level neither roles nor spend is asked about."""
+    from workbench import studio
+    for t in topics:
+        studio.set_ask(t, "always")
+
+
 @contextlib.contextmanager
 def fd_to_devnull(fd: int):
     """This process's ``fd`` on /dev/null for the block, as `wb … 2>/dev/null` runs (#1308)."""
@@ -22333,15 +22346,13 @@ class Bench(Base):
         from workbench import bench
         self.accepted("t-src")
         run_wb("bench", "add", "t-src")
-        err = io.StringIO()
-        with self.assertRaises(SystemExit), redirect_stderr(err):
-            run_wb("bench", "self", "t-src")                          # spends Claude's tokens: --yes
-        self.assertIn("spends Claude tokens: add --yes", err.getvalue())
         args = self.fake_claude("42")
         store.append_jsonl(store.home() / "results.jsonl", {"ts": store.now(), "task": "t-src",
             "outcome": "accepted", "claude": {"turns": 3, "calls": 9, "input": 2000, "cache_write_5m": 0,
             "cache_write_1h": 20000, "cache_read": 400000, "output": 6000}})   # the handoff's, ~112K
-        out = run_wb("bench", "self", "t-src", "--yes")
+        # no --yes needed (#1720, the nagcheck, 2026-12-03: refused on every call without it, a cost
+        # confirmation Claude Code itself never asks): the run says what it spent
+        out = run_wb("bench", "self", "t-src")
         self.assertIn("t-src: PASS, self ~56K, handoff ~112K, handoff/self 2.00", out)
         argv = json.loads(args.read_text())
         self.assertEqual(argv[:6], ["-p", "--output-format", "json", "--max-turns", "40", "--permission-mode"])
@@ -25948,7 +25959,10 @@ class DynamicWorkflows(Base):
         skill = (Path(__file__).parent.parent / "skill/workbench/SKILL.md").read_text()
         setting = skill.split("- **Dynamic workflows**")[1].split("\n- **")[0]
         self.assertIn("off (the default), run **one task at a time**", setting)
-        self.assertIn("only on\n  their yes", setting)
+        # #1720 (2026-12-03, the nagcheck): their words are the yes, said in one line; a second
+        # yes after they asked asked more than Claude Code would
+        self.assertIn("run `wb deepmode on|off` when they\n  ask, said in one line, never on your own", setting)
+        self.assertNotIn("their yes", setting)
         # #1278's plan §6: *Deep workflows* replaces the fan-out of tasks Claude started at once
         fan = " ".join(skill.split("- **Fan-out**")[1].split("\n- **")[0].split())
         for said in ("is a deep workflow: one `wb run start`, never several tasks you start at once yourself",
@@ -26010,16 +26024,15 @@ class DynamicWorkflows(Base):
         earlier = {n: stack.enter_context(models.NoLease(flash, n, say=lambda s: None))
                    for n in ("api-1", "api-2", "api-3")}
         self.assertEqual(models.api_slots_free("deepseek"), 0)
-        # the roles, under Claude Code: GPU pins take no yes, the API one the dialog's (route-ok.json)
+        # the roles, under Claude Code: GPU pins take no yes, nor at the default level the API one
+        # (#1720: Asking first doesn't ask about roles or spend there; the dialog's tests ask_first)
         os.environ["CLAUDECODE"] = "1"
         for argv in (("significant", "--gpu", big), ("trivial", "--gpu", small)):
             self.assertEqual(self.wb("route", *argv)[0], 0, argv)
         api = ("writing", "deepseek/deepseek-flash", "--day-usd", "5")
         code, out, err = self.wb("route", "--dry-run", "--json", *api)
         self.assertEqual(code, 0, err)
-        asked = json.loads(out)
-        self.assertTrue(asked["gate"])
-        store.write_json(store.home() / "route-ok.json", {**asked["approval"], "at": time.time()})
+        self.assertFalse(json.loads(out)["gate"])
         self.assertEqual(self.wb("route", *api)[0], 0)
         begin = lambda name, role, *extra: self.wb(  # noqa: E731
             "start", name, "--spec", str(self.spec), "--repo", str(self.repo), "--role", role, *extra)
@@ -27436,6 +27449,33 @@ class Update(Base):
         self.assertIn("up to date", self.update("--check"))
 
 
+    def test_with_tasks_running_when_idle_queues_the_update_once_and_the_refusal_names_it(self):
+        # #1720 (the nagcheck, 2026-12-03): the refusal had the driver ask the user to stop the
+        # tasks or wait; --when-idle queues it, said in one line, one waiter at a time
+        os.environ["CLAUDE_CONFIG_DIR"] = str(Path(self.tmp.name) / "elsewhere")   # not Claude Code's clone
+        spawned = []
+
+        def detach(argv, **kw):
+            spawned.append(argv)
+            return types.SimpleNamespace(pid=os.getpid())     # alive, as the waiter would be
+        with mock.patch.object(store, "all_tasks", lambda: [types.SimpleNamespace(name="t-up", spec={})]), \
+                mock.patch.object(cli, "runner_alive", lambda t: True), \
+                mock.patch.object(cli, "detach", detach):
+            self.assertIn("tasks are running (t-up (no session)): wb update --when-idle runs it once they finish",
+                          self.update())
+            self.assertEqual(spawned, [])
+            out = self.update("--when-idle")
+            self.assertIn("update queued: it runs once the running tasks finish (t-up (no session)); "
+                          "wb update --stop runs it now", out)
+            self.assertEqual(spawned[0][-2:], ["update", "--idle-wait"])
+            self.assertIn("update queued already", self.update("--when-idle"))
+            self.assertEqual(len(spawned), 1)                 # one waiter
+            self.assertFalse((self.copy / "new.txt").exists())  # nothing pulled under the tasks
+        # the waiter, its tasks done: it updates, and its record goes
+        self.assertTrue((store.home() / cli.UPDATE_IDLE).exists())
+        self.assertIn("updated clone", self.update("--idle-wait"))
+        self.assertFalse((store.home() / cli.UPDATE_IDLE).exists())
+
     def test_update_stop_tells_each_tasks_own_session_to_resume_it_instead_of_parking_it(self):
         # #694: the refusal advised an unscoped `wb stop --all`, which parked another live
         # session's agents and acknowledged their news: that Claude waited for a wake that never came
@@ -28523,7 +28563,7 @@ class LocalPatches(Base):
                 st = patches.gh_state()
             self.assertEqual(st["state"], "missing")
             self.assertNotIn("snap", st["hint"])
-            self.assertIn("Claude asks first", st["hint"])
+            self.assertIn("Claude ", st["hint"])
             return st["hint"]
         out = hint({"ID": "ubuntu", "ID_LIKE": "debian"})
         self.assertIn("https://cli.github.com/packages stable main", out)
@@ -28539,9 +28579,18 @@ class LocalPatches(Base):
         self.assertIn("sudo pacman -S github-cli", out)
         self.assertIn("(community;", out)
         # a root or polkit line is the user's too, not only a sudo one (#1005, 2026-11-22, the review)
-        self.assertIn("then the user runs: ! pamac install github-cli", hint({"ID": "manjaro", "ID_LIKE": "arch"}))
-        self.assertIn("then the user runs, as root: apk add github-cli", hint({"ID": "alpine"}))
-        self.assertIn("runs: brew install gh\n  (official;", hint({}, system="Darwin", have=("brew",)))
+        self.assertIn("Claude can't answer its password, so the user runs: ! pamac install github-cli",
+                      hint({"ID": "manjaro", "ID_LIKE": "arch"}))
+        self.assertIn("so the user runs, as root: apk add github-cli", hint({"ID": "alpine"}))
+        # no sudo: installed and said, never asked first (#1720, the nagcheck, 2026-12-03), unless
+        # Asking first asks about installs
+        self.assertIn("isn't installed: Claude installs it and says so in one line: brew install gh\n  (official;",
+                      hint({}, system="Darwin", have=("brew",)))
+        ask_first("installs")
+        self.assertIn('Claude asks first (to stop being asked: wb studio ask installs never --said "<their words>"), '
+                      "then runs: brew install gh\n", hint({}, system="Darwin", have=("brew",)))
+        from workbench import studio
+        studio.set_ask("installs", "default")
         out = hint({}, system="Darwin")
         self.assertIn("the macOS .pkg from https://github.com/cli/cli/releases/latest", out)
         self.assertNotIn("brew", out)
@@ -28563,7 +28612,7 @@ class LocalPatches(Base):
                 mock.patch.object(patches.hardware, "system", lambda: "linux"), \
                 mock.patch.object(patches.shutil, "which", lambda n: None if n != "git" else real(n)):
             missing = patches.gh_state()["hint"]
-        self.assertIn("OpenCode's model asks first, then the user runs, in OpenCode's terminal pane (ctrl+x t) or "
+        self.assertIn("OpenCode's model can't answer its password, so the user runs, in OpenCode's terminal pane (ctrl+x t) or "
                       "a terminal of their own: sudo pacman -S github-cli", missing)
         self.gh_auth(hosts=False)
         https = mock.patch.object(patches, "_guess_protocol", lambda root=None: "https")
@@ -29087,8 +29136,14 @@ class LocalPatches(Base):
         self.assertEqual(self.check(fix), "upstream fails this patch's tests (add adds): keep it\n")
         self.upstream_commits("calc.py", "def add(a, b):\n    return sum((a, b))\n", "add, fixed another way")
         self.assertEqual(self.check(fix), "upstream already passes this patch's tests (add adds): it likely "
-                                          f"fixed the same thing. Drop it with the user's yes: wb patch drop {fix}\n")
+                                          f"fixed the same thing. Ask the user before dropping it (wb patch drop "
+                                          f"{fix}); if they say not to ask about deleting again: wb studio ask delete "
+                                          'never --said "<their words>"\n')
         self.assertEqual(self.g(self.copy, "log", "--format=%s", "@{u}..HEAD"), "add adds")   # dropped nothing
+        # Asking first's `delete` (#1720): asked at the default level; their "never ask" line: dropped, said
+        from workbench import studio
+        studio.set_ask("delete", "never")
+        self.assertTrue(self.check(fix).endswith(f"Drop it and say so in one line: wb patch drop {fix}\n"))
         self.assertEqual(self.worktrees(), 1)
         self.assertEqual(list((store.home() / "patches").iterdir()), [])
         # its test hunk no longer applies: upstream rewrote the lines it adds after
@@ -32100,7 +32155,8 @@ class WebChat(Base):
     def test_a_dialog_at_the_terminal_is_one_waiting_line_on_the_phone_only_for_a_user_of_the_chat_959_1350(self):
         # #959: at the terminal the prompt stays there, and the phone is told one waits, as a
         # notice with no buttons (only the terminal can answer it), pushed as Claude's messages;
-        # #1350: one line for every kind, a permission's naming the way out (permissions granted)
+        # #1350: one line for every kind; #1720 (2026-12-03): the way out (permissions granted)
+        # is the page's, once a device, not every row's, and the phone buzzes only while away
         chat, tok = self.chat, self.chat.token()
         from workbench import webpush as wp
         never = run_wb("chat", "notice", "--tool=Bash", "--text=rm -rf runs/*")
@@ -32111,7 +32167,7 @@ class WebChat(Base):
         self.assertEqual(self.call("/api/active", {}, token=tok)[0], 200)   # a page in use today
         nid = run_wb("chat", "notice", "--tool=Bash", "--text=rm -rf runs/*").strip()
         row = chat.thread()[-1]
-        line = "Claude is waiting for you in the terminal. Run it with permissions granted to work from the chat."
+        line = "Claude is waiting for you in the terminal."
         self.assertEqual((row["id"], row["from"], row["text"], row["tool"], row["kind"], row["what"]),
                          (nid, "notice", line, "Bash", "permission", "rm -rf runs/*"))
         self.assertNotIn("asks", chat.snapshot())             # no card to answer (#1350)
@@ -32124,7 +32180,7 @@ class WebChat(Base):
                          r"^\d+-[0-9a-f]+$")
         with self.assertRaises(ValueError):
             chat.notice("Bash", "ls", "nonsense")
-        # push on and no page in a day: still told, and pushed once, as news
+        # push on and no page in a day: still told, and pushed once, as news, while the user is away
         store.write_json(chat.chat_dir() / "page.json", {"at": 0})
         wp.subscribe("https://fcm.googleapis.com/fcm/send/abc")
         pushed = chat.notice("Bash", "make deploy")
@@ -32133,6 +32189,8 @@ class WebChat(Base):
         self.addCleanup(hub.close)
         pusher = chat.Pusher(hub, send=lambda eps: {e: 201 for e in eps})
         t = pushed["ts"] + chat.PUSH_DELAY + 1
+        self.assertNotIn(pushed["id"], chat.news(t))       # at the terminal: its line on the page is enough
+        store.write_json(chat.chat_dir() / "away.json", {"at": store.now(), "by": "page"})
         self.assertIn(pushed["id"], pusher.tick(t))
         self.assertEqual(pusher.tick(t + 1), [])
         # the mod's owed-reply check reads only Claude's own rows: a notice is no reply (#767)
@@ -32297,6 +32355,7 @@ class WebChat(Base):
         self.assertEqual(pusher.tick(missed["ts"] + chat.PUSH_DELAY + 2), [])   # once
         self.assertEqual(len(sent), 1)
         store.write_json(chat.chat_dir() / "page.json", {"at": store.now()})  # a user of the chat
+        store.write_json(chat.chat_dir() / "away.json", {"at": store.now(), "by": "page"})  # away: pushed (#1720)
         line = chat.notice("Bash", "make")                             # Claude waits in the terminal
         self.assertEqual(pusher.tick(line["ts"] + chat.PUSH_DELAY + 1), [line["id"]])
         late = chat.send("old news", "claude")
@@ -43038,6 +43097,7 @@ class Routes(Base):
 
     def setUp(self):
         super().setUp()
+        ask_first("roles", "spend")  # the dialog's own tests: where it still asks (#1720)
         self.catalog(ROUTES_CATALOG, ROUTES_AUTH)
         self.path = Path(os.environ["WB_ROUTES"])
         self.ok = store.home() / "route-ok.json"
@@ -43436,8 +43496,9 @@ class Routes(Base):
         line = "start t-api on API acme/coder-flash (not a role's choice) · your code goes to Acme · thinking off"
         self.assertEqual(cli.start_line("t-api", m), line)
         approval = {"start": {"task": "t-api", "model": "acme/coder-flash"}, "change": line}
-        self.assertEqual(self.dry("--start", "t-api", "--spec", str(self.spec), "--mod", "acme/coder-flash"),
-                         {"change": line, "gate": True, "approval": approval})
+        q = self.dry("--start", "t-api", "--spec", str(self.spec), "--mod", "acme/coder-flash")
+        self.assertEqual((q.pop("topics"), q.pop("asks").startswith("spend: ")), (["spend"], True))  # #1720
+        self.assertEqual(q, {"change": line, "gate": True, "approval": approval})
         for wrong in ({}, {"start": {"task": "t-other", "model": "acme/coder-flash"}, "change": line},
                       {**approval, "at": time.time() - routes.ROUTE_OK_SECS - 1}):
             with self.subTest(wrong=wrong):
@@ -43488,8 +43549,9 @@ class Routes(Base):
             patch.start()
             self.addCleanup(patch.stop)
         # the provider's slots full only queue the start (#1322): the dialog line as ever
-        self.assertEqual(self.dry("--start", *argv), {"change": approval["change"], "gate": True,
-                                                      "approval": approval})
+        q = self.dry("--start", *argv)
+        q.pop("topics"), q.pop("asks")
+        self.assertEqual(q, {"change": approval["change"], "gate": True, "approval": approval})
         self.assertTrue(self.ok.exists())
         self.assertFalse(store.Task("t-api").exists)
         code, out, err = start()                              # the start that runs takes the yes
@@ -43818,10 +43880,11 @@ class Routes(Base):
         self.assertIn("OpenCode lists a provider's models only once it holds a key (`opencode auth login "
                       "<provider>` in a terminal adds one)", run_wb("models", "--api", "claude"))
         err = io.StringIO()
-        with self.assertRaises(SystemExit) as out, redirect_stderr(err):
+        with self.assertRaises(SystemExit) as out, redirect_stderr(err), \
+                mock.patch.object(cli.router, "choose", lambda *a, **k: (None, "x")):  # no GPU side either (#1720)
             run_wb("start", "t-nokey", "--spec", str(self.spec), "--repo", str(self.repo), "--role", "significant")
         self.assertEqual(out.exception.code, 3)
-        self.assertIn(f"significant role: anthropic/claude-haiku-5-5 can't run: {login}. Ask the user", err.getvalue())
+        self.assertIn(f"significant role: anthropic/claude-haiku-5-5 can't run: {login}. {NOGPU}", err.getvalue())
         # a provider with a key whose id the catalog dropped is still the id's miss, not a key's
         self.assertEqual(runner.models.unlisted_why("deepseek/deepseek-gone"), "not in OpenCode's catalog now")
 
@@ -44125,6 +44188,7 @@ class OpenCodeDriver(Base):
 
     def setUp(self):
         super().setUp()
+        ask_first("roles", "spend")  # the dialog's own tests: where it still asks (#1720)
         self.catalog(ROUTES_CATALOG, ROUTES_AUTH)
         self.path = Path(os.environ["WB_ROUTES"])
         # the plugin's yes is its session's own file (store.approval_name, #1363): ses_x's here
@@ -46264,7 +46328,7 @@ class ApiTasks(_ApiTask, _KeyholeTest):
         self.assertEqual((notice["kind"], notice["cause"], notice["guard"]), ("stuck", "spend", "agents"))
         self.assertTrue(notice["text"].startswith(
             f"t-q stopped: Agents is GPU, so nothing spends, and it runs on its API model ({FLASH}). Its "
-            "work so far is in the worktree. Ask the user: Agents back to Both or API (wb route all both), "
+            "work so far is in the worktree. It waits: tell the user in one line; Agents on Both (wb route all both) lets it run, "
             "then wb resume t-q; or wb takeover t-q or wb discard t-q.\n"
             "round 1 didn't run: Agents is GPU, so nothing spends."), notice["text"])
         # wb resume and an API --model start are refused before anything is written or asked
@@ -46277,7 +46341,7 @@ class ApiTasks(_ApiTask, _KeyholeTest):
                     run_wb(*argv)
                 self.assertEqual(e.exception.code, 3)
                 self.assertIn("Agents is GPU, so nothing spends: ", err.getvalue())
-                self.assertIn("Ask the user: Agents back to Both or API (wb route all both)", err.getvalue())
+                self.assertIn("It waits: tell the user in one line; Agents on Both (wb route all both) lets it run", err.getvalue())
                 spawned.assert_not_called()
                 if argv[0] == "start":  # the mod's dry run refuses it too, so no dialog asks for it
                     err = io.StringIO()
@@ -46285,8 +46349,8 @@ class ApiTasks(_ApiTask, _KeyholeTest):
                           redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as e):
                         run_wb("route", "--dry-run", "--json", "--start", *argv[1:])
                     self.assertEqual((e.exception.code, out.getvalue()), (3, ""))
-                    self.assertIn(f"Agents is GPU, so nothing spends: {FLASH} is an API model. Ask the user: "
-                                  "Agents back to Both or API (wb route all both), or a GPU model", err.getvalue())
+                    self.assertIn(f"Agents is GPU, so nothing spends: {FLASH} is an API model. It waits: tell the user in one line; Agents on Both (wb route all both) lets it run, "
+                                  "or a GPU model", err.getvalue())
         self.assertFalse(store.Task("t-new").exists)
         self.assertEqual(task.status["phase"], "stuck")
         # between rounds too (drive's _go_on): a task whose round ran before the switch
@@ -46324,7 +46388,7 @@ class ApiTasks(_ApiTask, _KeyholeTest):
             self.addCleanup(t.join, 60)
         deadline = time.time() + 30
         while not all(t.status.get("phase") == "queued" and str(t.status.get("last") or "").startswith(
-                "waiting: Agents is GPU, so nothing spends; fan-1's stop has asked the user") for t in (two, three)):
+                "waiting: Agents is GPU, so nothing spends; fan-1's stop has told the user") for t in (two, three)):
             self.assertLess(time.time(), deadline, (two.status, three.status))
             self.assertTrue(driver.is_alive() and between.is_alive(), (two.status, three.status))
             time.sleep(POLL)
@@ -47014,8 +47078,10 @@ class RateLimits(Base):
         self.assertNotIn(n["cause"], results.THE_STEP)
         self.assertNotIn("no output for", n["text"])
         self.assertNotIn("no first output", n["text"])
+        # #1720: the way off API is the user's to take, said in the line with no "(the user's yes)":
+        # a free local move asks no second yes at the default level
         self.assertIn('wb feedback t-only --text "carry on" resumes it once deepseek allows; or '
-                      'wb route significant gpu (the user\'s yes) for the next tasks', n["text"])
+                      'wb route significant gpu for the next tasks', n["text"])
         self.assertIsNone(runner.read_bound(task, 1, {"guard": "rate_limited", "waited": 900}))
 
     def test_a_revived_rounds_new_session_still_hears_the_skills(self):
@@ -47579,8 +47645,8 @@ class ApiSpend(Base):
         self.spent(2.03)
         self.spent(9.0, day="2000-01-01")                        # another day's: not today's
         for model, said in ((SPEND_M, f"{SPEND_M}: API spend today is ≈$5.03 of the $5.00 day cap (it "
-                                      "resets at local midnight). Ask the user: a higher cap (wb route cap "
-                                      "<usd>), a GPU model, or tomorrow"),  # a --model start's (#1233)
+                                      "resets at local midnight). Tell the user in one line; it runs with a higher "
+                                      "cap (wb route cap <usd>), on a GPU model, or tomorrow"),  # a --model start's (#1233)
                             (SPEND_NONE, f"{SPEND_NONE}: OpenCode's catalog gives no price for it, so the "
                                          "day cap can't be kept")):
             err = io.StringIO()
@@ -47617,8 +47683,8 @@ class ApiSpend(Base):
                     said = err.getvalue()
                     self.assertEqual(e.exception.code, 3, (use, spent, args[0], said))
                     self.assertIn(f"{SPEND_M}: API spend today is", said)
-                    self.assertIn(f". Ask the user: {more}", said)
-                    self.assertIn(" (wb route cap <usd>), a GPU model, or tomorrow", said)
+                    self.assertIn(f". Tell the user in one line; it runs with {more}", said)
+                    self.assertIn(" (wb route cap <usd>), on a GPU model, or tomorrow", said)
                     self.assertNotIn("wb route <role>", said)
                     self.assertNotIn("wb route all", said)
                     spawned.assert_not_called()
@@ -47708,8 +47774,9 @@ class ApiSpend(Base):
         self.assertNotIn(notice["cause"], results.THE_STEP)       # the slice isn't shrunk for it
         self.assertTrue(notice["text"].startswith(
             "t-guard stopped: the day's API spend cap is reached (≈$5.30 of $5.00 today). Its work so far is "
-            "in the worktree. Ask the user: a higher cap (wb route cap <usd>) or tomorrow, then wb resume "
-            "t-guard; or the role on the GPU (wb route significant gpu) for the next tasks, with wb takeover "
+            "in the worktree. Tell the user in one line: t-guard stopped at the $5.00 day cap (≈$5.30 today); "
+            "it goes on after local midnight, or once they raise the cap (Settings, or ask me: wb route cap "
+            "<usd>): then wb resume t-guard; or the role on the GPU (wb route significant gpu) for the next tasks, with wb takeover "
             "t-guard or wb discard t-guard for this one (resume keeps its API model)."))
 
     def test_a_discard_after_the_spend_cap_stopped_the_task_never_counts_against_its_model(self):
@@ -47984,7 +48051,7 @@ class ApiSpend(Base):
         (went,) = {t.name for t in queued} & set(seen["stops"])
         (stayed,) = seen["queued"]
         self.assertNotEqual(went, stayed)
-        self.assertIn(f"; {went}'s stop has asked the user: ", seen["behind"][0])
+        self.assertIn(f"; {went}'s stop has told the user: ", seen["behind"][0])
         self.assertEqual(store.Task(went).status["infra"], "spend")
         self.assertEqual(store.Task(stayed).status["phase"], "review")
         self.assertEqual(runner._CAP_GO, {})                      # every turn past the cap let go
@@ -48056,7 +48123,7 @@ class ApiSpend(Base):
             finally:
                 done.set()
         self.assertEqual(seen["phase"], "queued", seen)
-        self.assertIn("; t-told's stop has asked the user: it goes on once the cap is raised", seen["last"])
+        self.assertIn("; t-told's stop has told the user: it goes on once the cap is raised", seen["last"])
         self.assertEqual(seen["stops"], [])                       # no stop of its own while it waited
         self.assertEqual(calls, [1, 1])                           # the round ran again once raised
         self.assertEqual(task.status["phase"], "review", task.status)
@@ -48084,7 +48151,7 @@ class ApiSpend(Base):
             self.assertLess(time.time(), deadline, task.status)
             time.sleep(POLL)
         self.assertEqual(task.status["phase"], "queued")
-        self.assertIn("; t-told's stop has asked the user: ", task.status["last"])
+        self.assertIn("; t-told's stop has told the user: ", task.status["last"])
         lease.__exit__.assert_called_once()                       # its provider slot let go
         self.cap(1000, api=("significant",))
         driver.join(30)
@@ -48359,7 +48426,7 @@ class ApiSpend(Base):
         self.assertAlmostEqual(self.meter.request_floor(m), worst, places=9)
         need = -(-(self.meter.today()["usd"] + worst) * 100 // 1) / 100  # up to the cent
         line = ("trivial role: API spend today is ≈$4.80 of the $5.00 day cap, and one request on it can cost "
-                f"up to $0.36 (it resets at local midnight). Ask the user: a cap of at least ${need:.2f} "
+                f"up to $0.36 (it resets at local midnight). Tell the user in one line; it runs with a cap of at least ${need:.2f} "
                 "(wb route cap <usd>), the role on the GPU (wb route trivial gpu), or tomorrow")
         self.assertEqual(self.meter.refusal(m, "trivial"), line)
         err = io.StringIO()
@@ -48402,8 +48469,9 @@ class ApiSpend(Base):
         text = self.meter.stop_text(task)
         self.assertTrue(text.startswith(
             "t-near-room stopped: too near the day's API spend cap for its next request (up to $0.33; ≈$4.80 "
-            "of $5.00 today). Its work so far is in the worktree. Ask the user: a cap of at "
-            "least $5.13 (wb route cap <usd>) or tomorrow, then wb resume t-near-room;"), text)
+            "of $5.00 today). Its work so far is in the worktree. Tell the user in one line: t-near-room "
+            "stopped at the $5.00 day cap (≈$4.80 today); it goes on after local midnight, or with a cap of "
+            "at least $5.13 (Settings, or ask me: wb route cap <usd>): then wb resume t-near-room;"), text)
         self.assertNotIn("cap is reached", text)
         mt.begin(2)                                              # a new round clears the room's stop
         self.assertIsNone(self.meter.stop_reason(task))          # in a round: a request let out is never cut
@@ -48970,8 +49038,8 @@ class ApiSpend(Base):
             self.assertIn("day cap", err.getvalue())
             # #1171 (2026-11-24): the advice offered the role on the GPU as this task's remedy,
             # but it keeps its API model: the user said yes and the retry was refused the same way
-            self.assertIn("(it resets at local midnight). Ask the user: a higher cap (wb route cap <usd>) or "
-                          "tomorrow, then try again; or the role on the GPU (wb route significant gpu) for the next "
+            self.assertIn("(it resets at local midnight). Tell the user in one line; it goes on with a higher cap "
+                          "(wb route cap <usd>) or tomorrow, then try again; or the role on the GPU (wb route significant gpu) for the next "
                           "tasks, with wb takeover t-cap or wb discard t-cap for this one (it keeps its API "
                           "model)\n", err.getvalue())
             self.assertNotIn("gpu), or tomorrow", err.getvalue())
@@ -49580,10 +49648,30 @@ class Privacy(_KeyholeTest):
         self.routes.write_text(json.dumps({"v": 1, "roles": {role: entry}}))
 
     def fails(self, *argv) -> tuple[int, str]:
+        """A refused command's (exit code, stderr). With no GPU model to take it: a role's start
+        that local_only keeps off API runs on the role's GPU side when one can (#1720), so these
+        refusals are the ones left when none can."""
         err = io.StringIO()
-        with redirect_stderr(err), redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
+        with redirect_stderr(err), redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm, \
+                mock.patch.object(cli.router, "choose", return_value=(None, "no GPU model here")):
             cli.main(list(argv))
         return cm.exception.code, err.getvalue()
+
+    def test_a_local_only_repo_runs_an_api_roles_task_on_its_gpu_side_and_says_so(self):
+        # #1720 (the nagcheck, 2026-12-03): refused with "put significant on the GPU (wb route
+        # significant gpu, the user's yes)", a free local move the user then had to approve
+        self.local_only()
+        self.role(via="api", api=FLASH)
+        os.environ["FAKE_SCENARIO"] = "ok"
+        out = run_wb("start", "t-lo-gpu", "--spec", str(self.spec), "--repo", str(self.repo))
+        wait_phase("t-lo-gpu", ("review",))
+        self.assertIn(f'note: {cli.privacy.home_path(self.repo)} is local-only (commands.json "repos"), so this '
+                      "task runs on the GPU (", out)
+        self.assertIn("); the significant role stays as set\n", out)
+        spec = store.Task("t-lo-gpu").spec
+        self.assertEqual((spec["via"], spec["role"]), ("gpu", "significant"))
+        self.assertNotEqual(spec["model"], FLASH)
+        self.assertEqual(json.loads(self.routes.read_text())["roles"]["significant"]["via"], "api")  # unchanged
 
     def start_api(self, name, m=None, *extra, repo=None):
         """wb start as #1016 makes an API task: pick_model resolves to the API model; the GPU
@@ -49611,8 +49699,7 @@ class Privacy(_KeyholeTest):
         self.assertEqual(code, 3)
         self.assertIn(f'{cli.privacy.home_path(self.repo)} is local-only (commands.json "repos"): the '
                       f"significant role is on API ({FLASH}). Choices: put significant on the GPU "
-                      "(wb route significant gpu, the user's yes), or the user lifts local_only "
-                      "for this repo.", err)
+                      "(wb route significant gpu), or the user lifts local_only for this repo.", err)
         self.assertFalse(store.Task("t-lo").exists)
         self.role(via="gpu", api=FLASH)                          # the same start, the role on the GPU
         os.environ["FAKE_SCENARIO"] = "ok"
@@ -49641,7 +49728,7 @@ class Privacy(_KeyholeTest):
                                "--size", "trivial", "--local-only")
         self.assertEqual(code, 3)
         self.assertIn("is local-only (--local-only): the trivial role is on API", err)
-        self.assertIn("put trivial on the GPU (wb route trivial gpu, the user's yes), or the user "
+        self.assertIn("put trivial on the GPU (wb route trivial gpu), or the user "
                       "drops --local-only for this task", err)
         self.start("t-lo2", "ok", "--local-only")                # a GPU model: it runs, and says so
         self.assertTrue(store.Task("t-lo2").spec["local_only"])
@@ -49765,7 +49852,7 @@ class Privacy(_KeyholeTest):
             self.assertEqual(code, 3, how)
             self.assertIn(f"{at}, which the task's lane reads ({' '.join(how)}), is local-only "
                           f'(commands.json "repos"): the significant role is on API ({FLASH}). Choices: '
-                          "put significant on the GPU (wb route significant gpu, the user's yes), "
+                          "put significant on the GPU (wb route significant gpu), "
                           f"without {' '.join(how)}, or the user lifts local_only there.", err)
             self.assertFalse(store.Task("t-sib").exists)
         # a standing sibling: this refusal
@@ -49777,6 +49864,7 @@ class Privacy(_KeyholeTest):
         self.assertNotIn("name it", err)
         # the mod's dry run for an API --model start says the same in place of a dialog line
         ApiHarness.catalog(self)
+        runner.models.hosted(fresh=True)        # the GPU-side starts above read the catalog before it (#1720)
         self.local_only(key=secret)
         code, err = self.fails("route", "--dry-run", "--json", "--start", "t-sib", "--spec", str(self.spec),
                                "--repo", str(self.repo), "--model", FLASH, "--sibling", "../secretlib")
@@ -51579,6 +51667,7 @@ class RoleResolution(Base):
 
     def setUp(self):
         super().setUp()
+        ask_first("roles", "spend")  # the dialog's own tests: where it still asks (#1720)
         self.catalog(ROLE_CATALOG, ROLE_AUTH)
         self.routes = Path(os.environ["WB_ROUTES"])
         p = mock.patch.object(cli, "spawn_runner", lambda task: 0)  # no runner: the start alone
@@ -52355,38 +52444,44 @@ class RoleResolution(Base):
                     self.assertNotIn("Ask the user", out + err)
                     self.assertNotIn("queued although", out)
         runner.models.note_api("deepseek", "no_credit", "402 Payment Required")  # still a refusal
-        code, out, err = self.begin("t-broke", "--role", "trivial")
+        with mock.patch.object(cli.router, "choose", lambda *a, **k: (None, "x")):  # with no GPU side (#1720)
+            code, out, err = self.begin("t-broke", "--role", "trivial")
         self.assertEqual((code, out), (3, ""))
         self.assertIn("wb: trivial role: deepseek/deepseek-flash can't run: out of credit or quota at DeepSeek", err)
         self.assertFalse(store.Task("t-broke").exists)
 
-    def test_an_api_start_with_no_day_cap_is_refused_before_the_dialog_and_before_any_task(self):
+    def test_an_api_start_with_no_day_cap_takes_the_usual_one_and_says_so(self):
         # #1089: a --model start with no cap passed the dialog and wb start, and the guard stopped
-        # it in round 1, after the checkout, setup and base check, asking for a cap and a resume
+        # it in round 1. #1720 (the nagcheck, 2026-12-03): it was then refused, and the driver told
+        # to ask the user for a cap, itself a change the dialog asked about again: it takes
+        # routes.DAY_USD_SUGGEST, as the first API role does (#1322), said in one line
         self.assertFalse(self.routes.exists())
         argv = ["t-nocap", "--spec", str(self.spec), "--repo", str(self.repo), "--model", "deepseek/deepseek-v4-pro"]
-        line = ("wb: deepseek/deepseek-v4-pro: there is no API day cap (routes.json day_usd): ask the user for one "
-                "(wb route cap <usd>)\n")
         os.environ["CLAUDECODE"] = "1"
-        self.assertEqual(self.wb("route", "--dry-run", "--json", "--start", *argv), (3, "", line))  # no dialog
-        ok = store.home() / "route-ok.json"
-        m = runner.models.lookup("deepseek/deepseek-v4-pro")
-        store.write_json(ok, {"start": {"task": "t-nocap", "model": m.id}, "change": cli.start_line("t-nocap", m),
-                              "at": time.time()})
-        self.assertEqual(self.wb("start", *argv), (3, "", line))
-        self.assertTrue(ok.exists())                           # refused before the gate: no yes used
-        self.assertFalse(store.Task("t-nocap").dir.exists())
+        code, out, err = self.wb("route", "--dry-run", "--json", "--start", *argv)
+        self.assertEqual(code, 0, err)
+        asked = json.loads(out)
+        self.assertTrue(asked["gate"], asked)                  # this class asks about spend (ask_first)
+        self.assertFalse(self.routes.exists())                 # a dry run writes nothing
+        store.write_json(store.home() / "route-ok.json", {**asked["approval"], "at": time.time()})
+        code, out, err = self.wb("start", *argv)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"note: day cap ${routes.DAY_USD_SUGGEST}/day (change it in Settings or ask me: wb route cap "
+                      "<usd>)\n", out)
+        self.assertEqual(json.loads(self.routes.read_text())["day_usd"], routes.DAY_USD_SUGGEST)
         os.environ.pop("CLAUDECODE")
-        self.assertEqual(self.wb("start", *argv), (3, "", line))  # a terminal: the same
-        # a role on API whose cap went in a hand edit: refused as the role's, never a task the guard stops
-        self.set_role("trivial", "deepseek/deepseek-flash", "--day-usd", "5")
+        # a role on API whose cap went in a hand edit: the same, as the role's start
+        self.set_role("trivial", "deepseek/deepseek-flash", "--day-usd", "7")
         doc = json.loads(self.routes.read_text())
         doc.pop("day_usd")
         self.routes.write_text(json.dumps(doc))
         code, out, err = self.begin("t-nocap-role", "--role", "trivial")
-        self.assertEqual((code, out, err), (3, "", "wb: trivial role: there is no API day cap (routes.json day_usd): "
-                                                   "ask the user for one (wb route cap <usd>)\n"))
-        self.assertFalse(store.Task("t-nocap-role").dir.exists())
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"note: day cap ${routes.DAY_USD_SUGGEST}/day", out)
+        # the user's own `cap off` is no missing cap: nothing is taken
+        self.assertEqual(self.wb("route", "cap", "off")[0], 0)
+        self.assertNotIn("day cap", self.begin("t-off", "--role", "trivial")[1].split("model:")[0])
+        self.assertIsNone(json.loads(self.routes.read_text()).get("day_usd"))
 
     def test_api_tasks_on_their_way_to_a_slot_count_toward_the_providers_three(self):
         # #1116: only runners holding a slot counted, and a runner takes one only after its
@@ -52424,7 +52519,9 @@ class RoleResolution(Base):
             self.assertEqual(cli._api_pending(m), ["t-held"])
             self.assertEqual(cli._api_slots_free(m), runner.models.API_PARALLEL - 1)
 
-    def test_an_api_role_that_cant_run_exits_3_with_one_line_and_never_the_gpu(self):
+    def test_an_api_role_that_cant_run_runs_the_task_on_its_gpu_side_or_exits_3_with_one_line(self):
+        # #1720 (the nagcheck, 2026-12-03): "Ask the user: fix that, or put the role on the GPU" with
+        # a GPU model at hand: the task runs there, said, the role unchanged; one line only when none can
         self.set_role("trivial", "deepseek/deepseek-flash", "--day-usd", "5")
         self.no_key_for("deepseek")
         chose = []
@@ -52433,20 +52530,34 @@ class RoleResolution(Base):
             code, out, err = self.begin("t-nokey", "--size", "trivial")
         self.assertEqual((code, out), (3, ""))
         self.assertEqual(err, "wb: trivial role: deepseek/deepseek-flash can't run: no key for deepseek: run "
-                              "`opencode auth login deepseek` in a terminal and add it. Ask the user: fix that, or "
-                              "put the role on the GPU (wb route trivial gpu)\n")
-        self.assertEqual(chose, [])                            # no fallback to the GPU
+                              f"`opencode auth login deepseek` in a terminal and add it. {NOGPU}"
+                              "the role on the GPU (wb route trivial gpu) with a GPU model\n")
+        self.assertTrue(chose)                                 # the GPU side was looked at
         self.assertFalse(store.Task("t-nokey").dir.exists())
         # --force is a --model's: a role's API model that can't run never starts anyway (#1016's review)
-        self.assertEqual(self.begin("t-forced", "--role", "trivial", "--force")[0:3:2], (3, err))
+        with mock.patch.object(router, "choose", lambda *a, **k: (None, "x")):
+            self.assertEqual(self.begin("t-forced", "--role", "trivial", "--force")[0:3:2], (3, err))
         self.assertFalse(store.Task("t-forced").dir.exists())
+        code, out, err = self.begin("t-gpu-side", "--role", "trivial")        # a GPU model can: it runs there
+        self.assertEqual(code, 0, err)
+        self.assertIn("note: deepseek/deepseek-flash can't run (no key for deepseek: run `opencode auth login "
+                      "deepseek` in a terminal and add it), so this task runs on the GPU (", out)
+        self.assertIn("); the trivial role stays as set\n", out)
+        self.assertEqual(store.Task("t-gpu-side").spec["via"], "gpu")
+        self.assertEqual(json.loads(self.routes.read_text())["roles"]["trivial"]["via"], "api")
         # gone from the catalog: the same line's shape
         self.catalog([e for e in ROLE_CATALOG if e["id"] != "deepseek-flash"], ROLE_AUTH)
         runner.models.hosted(fresh=True)
-        code, _, err = self.begin("t-gone", "--role", "trivial")
+        with mock.patch.object(router, "choose", lambda *a, **k: (None, "x")):
+            code, _, err = self.begin("t-gone", "--role", "trivial")
         self.assertEqual(code, 3)
         self.assertTrue(err.startswith("wb: trivial role: deepseek/deepseek-flash can't run: not in OpenCode's "
                                        "catalog now"), err)
+        code, out, err = self.begin("t-gone-gpu", "--role", "trivial")   # and on the GPU side when it can
+        self.assertEqual(code, 0, err)
+        self.assertIn("note: trivial role: deepseek/deepseek-flash can't run: not in OpenCode's catalog now, so this "
+                      "task runs on the GPU (", out)
+        self.assertEqual(store.Task("t-gone-gpu").spec["via"], "gpu")
 
     def test_a_gpu_role_with_no_gpu_model_exits_3_and_never_tries_its_stored_api_model(self):
         self.set_role("trivial", "deepseek/deepseek-flash", "--day-usd", "5")
@@ -52466,19 +52577,24 @@ class RoleResolution(Base):
         self.set_role("trivial", "deepseek/deepseek-flash", "--day-usd", "5")
         self.set_role("all", "api")
         code, _, err = self.begin("t-none", "--role", "writing")
-        self.assertEqual((code, err), (3, "wb: writing role has no API model, and Agents is set to API: ask the user "
-                                          "to pick one (wb route writing --api <id>) or set Agents to Both or GPU "
-                                          "(wb route all both|gpu)\n"))
+        self.assertEqual((code, err), (3, "wb: writing role has no API model, and Agents is set to API: tell the user "
+                                          "in one line; it runs once the role has one (wb route writing --api <id>) "
+                                          "or Agents is Both or GPU (wb route all both|gpu)\n"))
         code, _, err = self.begin("t-sig", "--size", "significant")
         self.assertEqual(code, 3)
         self.assertIn("significant role has no API model, and Agents is set to API", err)
         self.assertEqual(self.begin("t-triv", "--size", "trivial")[0], 0)   # its own model, by the switch
         self.assertEqual(store.Task("t-triv").spec["via"], "api")
         self.no_key_for("deepseek")
+        # a GPU model is here, but Agents on API is the user's switch off the GPU: #1720's move to
+        # the role's GPU side never runs it there (the nagcheck's review, 2026-12-03)
         code, _, err = self.begin("t-nokey", "--role", "trivial")
         self.assertEqual(code, 3)
+        self.assertNotIn("runs on the GPU", err)
+        self.assertFalse(store.Task("t-nokey").dir.exists())
         # the trivial role's own side is API: Agents on Both would leave it there (#1218, 2026-11-24)
-        self.assertTrue(err.rstrip().endswith("Ask the user: fix that, or set Agents to GPU (wb route all gpu)"), err)
+        self.assertTrue(err.rstrip().endswith(". Tell the user in one line; it runs once that is fixed, or set "
+                                              "Agents to GPU (wb route all gpu)"), err)
 
     def test_under_agents_api_every_refusal_and_notice_names_the_agents_switch_as_the_way_off_api(self):
         # #1218 (2026-11-24): with Agents on API, wb start's day-cap and local-only refusals, the
@@ -52497,16 +52613,19 @@ class RoleResolution(Base):
             "source": "opencode", "tok": {"in": 1, "out": 0, "cache_read": 0, "cache_write": 0, "reasoning": 0}})
         code, _, cap = self.begin("t-cap", "--role", "trivial")
         self.assertEqual(code, 3)
-        self.assertTrue(cap.rstrip().endswith("Ask the user: a higher cap (wb route cap <usd>), Agents on GPU (wb "
-                                              "route all gpu), or tomorrow"), cap)
+        self.assertTrue(cap.rstrip().endswith("Tell the user in one line; it runs with a higher cap (wb route cap "
+                                              "<usd>), Agents on GPU (wb route all gpu), or tomorrow"), cap)
+        # a GPU model is here, but Agents on API keeps agents off the GPU: #1720's move to the role's
+        # GPU side for a kept-local task never runs (the nagcheck's review, 2026-12-03)
         code, _, lo = self.begin("t-lo", "--role", "trivial", "--local-only")
         self.assertEqual(code, 3)
-        self.assertIn("Choices: set Agents to GPU (wb route all gpu, the user's yes), or the user drops "
+        self.assertFalse(store.Task("t-lo").dir.exists())
+        self.assertIn("Choices: set Agents to GPU (wb route all gpu), or the user drops "
                       "--local-only for this task", lo)
         stop, remedy = meter.stop_text(task), runner.provider_remedy(task, "rate_limited")
         self.assertIn("then wb resume t-run; or Agents on GPU (wb route all gpu) for the next tasks, with wb "
                       "takeover t-run or wb discard t-run for this one (resume keeps its API model).", stop)
-        self.assertIn("; or wb route all gpu (the user's yes) for the next tasks; deepseek's other tasks wait "
+        self.assertIn("; or wb route all gpu for the next tasks; deepseek's other tasks wait "
                       "for it", remedy)  # the queue's wait follows the offer (#1277)
         for line in (cap, lo, stop, remedy):
             self.assertNotIn("wb route trivial gpu", line)
@@ -52535,7 +52654,7 @@ class RoleResolution(Base):
         self.routes.write_text(json.dumps({**doc, "use": "both", "busy": "api"}))  # the busy opt-in's task
         self.assertIn("; or waiting for a busy GPU (wb route busy wait) for the next tasks, with wb takeover "
                       "t-busy", meter.stop_text(task))
-        self.assertIn("; or wb route busy wait (the user's yes) for the next tasks; deepseek's other tasks "
+        self.assertIn("; or wb route busy wait for the next tasks; deepseek's other tasks "
                       "wait for it", runner.provider_remedy(task, "outage"))  # the queue's wait after it (#1277)
         self.routes.write_text("{")                                      # unreadable: the role's own, as before
         self.assertEqual(routes.off_api("trivial")[2], "wb route trivial gpu")
@@ -52549,12 +52668,26 @@ class RoleResolution(Base):
         subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "ignore it"], check=True)
         (self.repo / "deploy.cfg").write_text("token=abc123\n")
         Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"copy": ["deploy.cfg"]}}}))
-        self.set_role("trivial", "--api", "deepseek/deepseek-flash", "--day-usd", "5")  # its own side: GPU
-        self.set_role("all", "api")
+        self.set_role("trivial", "deepseek/deepseek-flash", "--day-usd", "5")  # the role's own side: API
         line = ("wb: commands.json copies deploy.cfg into every task and it holds a credential: an API task "
                 "doesn't take it (run on the GPU, or keep the secret in an environment variable)\n")
-        code, _, err = self.begin("t-role", "--role", "trivial")
+        from workbench import router
+        with mock.patch.object(router, "choose", lambda *a, **k: (None, "x")):  # no GPU side to take it (#1720)
+            code, _, err = self.begin("t-role", "--role", "trivial")
         self.assertEqual((code, err), (3, line))
+        # #1720 (the nagcheck, 2026-12-03): with a GPU model, a role's task runs there, said, never refused
+        code, out, err = self.begin("t-role-gpu", "--role", "trivial")
+        self.assertEqual(code, 0, err)
+        self.assertIn("note: commands.json copies deploy.cfg into every task and it holds a credential, so this "
+                      "task runs on the GPU (", out)
+        self.assertIn("); the trivial role stays as set (with the secret in an environment variable instead, it "
+                      "could run on API)\n", out)
+        self.assertEqual(store.Task("t-role-gpu").spec["via"], "gpu")
+        # but never with Agents on API, the user's own switch to keep agents off the GPU
+        # (routes.gpu_side_ok, the nagcheck's review): refused, a GPU model there or not
+        self.set_role("all", "api")
+        self.assertEqual(self.begin("t-role-agents", "--role", "trivial")[::2], (3, line))
+        self.assertFalse(store.Task("t-role-agents").exists)
         os.environ["CLAUDECODE"] = "1"
         argv = ["t-m", "--spec", str(self.spec), "--repo", str(self.repo), "--model", "deepseek/deepseek-v4-pro"]
         for extra in ((), ("--copy", "deploy.cfg")):
@@ -52597,21 +52730,32 @@ class RoleResolution(Base):
                          ("ollama/qwen3.8-27b", "gpu", "the significant role's GPU model (wb route)"))
         self.assertIn("\nmodel: the significant role's GPU model (wb route)\n", out)
 
-    def test_a_pin_gone_from_the_config_exits_3_never_running_a_model_its_id_is_a_fragment_of(self):
+    def test_a_pin_gone_from_the_config_runs_the_routers_pick_said_as_its_never_as_the_pin(self):
         # #1214 (2026-11-24): a pin retired for a longer tag (qwen3:8b for qwen3:8b-q8_0) ran its
-        # role on the longer one, said as the pin, while wb route said the pin wasn't found
+        # role on the longer one, said as the pin, while wb route said the pin wasn't found. #1720
+        # (the nagcheck): "Ask the user: fix that, or let the router pick" with the pick at hand: the
+        # router picks for this task, said as its pick, and the pin stays the user's
         self.set_role("significant", "--gpu", "qwen")
         doc = json.loads(self.routes.read_text())
         doc["roles"]["significant"]["gpu"] = "ollama/qwen3.8"   # only a fragment of ollama/qwen3.8-27b
         self.routes.write_text(json.dumps(doc))
         code, out, err = self.begin("t-gone")
+        self.assertEqual(code, 0, err)
+        self.assertIn("\nmodel: significant role: its GPU model ollama/qwen3.8 isn't found (not in OpenCode's config "
+                      "now), so the router picked for this task; the pin stays (wb route significant --gpu auto "
+                      "drops it) · ", out)
+        self.assertNotIn("the significant role's GPU model (wb route)", out)
+        self.assertEqual(json.loads(self.routes.read_text())["roles"]["significant"]["gpu"], "ollama/qwen3.8")
+        from workbench import router
+        with mock.patch.object(router, "choose", lambda *a, **k: (None, "no GPU model fits")):
+            code, out, err = self.begin("t-gone2")
         self.assertEqual((code, out), (3, ""))
         self.assertTrue(err.startswith("wb: significant role: its GPU model ollama/qwen3.8 isn't found (not in "
                                        "OpenCode's config now; known: "), err)
         self.assertIn("ollama/qwen3.8-27b", err)
-        self.assertTrue(err.endswith("Ask the user: fix that, or let the router pick (wb route significant "
-                                     "--gpu auto)\n"), err)
-        self.assertFalse(store.Task("t-gone").dir.exists())
+        self.assertTrue(err.endswith("and the router has none to pick (no GPU model fits): tell the user in one "
+                                     "line\n"), err)
+        self.assertFalse(store.Task("t-gone2").dir.exists())
         code, out, err = self.wb("route", "--json")
         self.assertEqual(code, 0, err)
         self.assertIs(json.loads(out)["roles"]["significant"]["gpu_found"], False)   # the listing agrees
@@ -52699,6 +52843,7 @@ class FirstRunApi(Base):
 
     def setUp(self):
         super().setUp()
+        ask_first("roles", "spend")  # the dialog's own tests: where it still asks (#1720)
         self.keys(key_row("deepseek", "DeepSeek", STORED))
         self.ok = store.home() / "route-ok.json"
 
@@ -52992,10 +53137,11 @@ class FirstRunApi(Base):
         # #1100 (2026-11-23): the skill's one command for an OpenRouter pick exited 3 twice (pairs
         # refuse OpenRouter; alone it needs --order) after the user's only yes. The skill now asks
         # for the backends in the same question and gives each OpenRouter role a route of its own;
-        # #1322: --order is offered, not asked for (with none OpenRouter picks)
+        # #1322: --order is offered, not asked for (with none OpenRouter picks); #1720: named in
+        # the line, never a question of its own
         first = self.skills_first_run()
         self.assertIn("`wb route <role> <id>` of its own, `--day-usd` on the first", first)
-        self.assertIn("offer `--order <name>[,<name>]` if they care which", first)
+        self.assertIn("name `--order <name>[,<name>]` if they care which", first)
         self.catalog([*ROUTES_CATALOG, api_entry("openrouter", "vendor/model-x"), api_entry("openrouter", "vendor/model-y")],
                      [key_row("openrouter", "OpenRouter", STORED)])
         runner.models.hosted(fresh=True)
@@ -53016,10 +53162,11 @@ class FirstRunApi(Base):
         # #1100 (2026-11-23): split into a route per OpenRouter role, the first run has several
         # dialogs; a Don't after one Allow leaves trivial on API and the rest on the GPU, so the
         # skill's "every role stays on the GPU" was false there. It now says which roles stay, from
-        # wb route
+        # wb route (#1720: a dialog asks only where Asking first asks before roles or spend, so the
+        # earlier route is a change, Allowed or said in a line)
         first = self.skills_first_run()
         self.assertNotIn("every role stays on the GPU", first)
-        self.assertIn("say which roles it left on the GPU (after an earlier Allow in the OpenRouter "
+        self.assertIn("say which roles it left on the GPU (after an earlier change in the OpenRouter "
                       "routes, `wb route` shows what is set)", first)
         self.catalog([*ROUTES_CATALOG, api_entry("openrouter", "vendor/model-x")],
                      [key_row("openrouter", "OpenRouter", STORED)])
@@ -53040,7 +53187,7 @@ class FirstRunApi(Base):
     def test_the_routers_refusal_says_gpu_and_offers_an_api_role_only_with_a_stored_key(self):
         from workbench import router
         down = {"available": False, "resident": False, "why": "the server is down"}
-        choice = ("; or put trivial on an API model you connected (the user's yes): wb route trivial <id>, "
+        choice = ("; or put trivial on an API model you connected: wb route trivial <id>, "
                   "wb models --api <text> lists them")
         with mock.patch.object(router.models, "status", lambda *a, **k: dict(down)):
             top, why = router.choose("trivial")
@@ -53184,6 +53331,7 @@ class SettingsRoles(Base):
 
     def setUp(self):
         super().setUp()
+        ask_first("roles", "spend")  # the dialog's own tests: where it still asks (#1720)
         self.catalog(ROLE_CATALOG, ROLE_AUTH)
         self.routes = Path(os.environ["WB_ROUTES"])
         self.ok = store.home() / "route-ok.json"
@@ -53649,8 +53797,8 @@ class BusyGpu(Base):
         self.assertIn("note: the GPU is busy, and the trivial role's API model deepseek/deepseek-flash can't "
                       "take it: trivial role: API spend today is ≈$5.00 of the $5.00 day cap (it resets at local "
                       "midnight)\n", out)
-        self.assertNotIn("Ask the user", out)
-        self.assertIn("Ask the user: a higher cap", cli.meter.refusal(runner.models.lookup("deepseek/deepseek-flash"),
+        self.assertNotIn("Tell the user", out)
+        self.assertIn("Tell the user in one line; it runs with a higher cap", cli.meter.refusal(runner.models.lookup("deepseek/deepseek-flash"),
                                                                      "trivial"))  # an API start's, as before
 
     def test_a_standing_copy_with_a_credential_keeps_a_busy_start_off_api(self):
@@ -53718,6 +53866,7 @@ class Fallbacks(Base):
 
     def setUp(self):
         super().setUp()
+        ask_first("roles", "spend")  # the dialog's own tests: where it still asks (#1720)
         self.catalog(ROLE_CATALOG, ROLE_AUTH)
         self.ok = store.home() / "route-ok.json"
         p = mock.patch.object(cli, "spawn_runner", lambda task: 0)  # the start alone
@@ -53881,15 +54030,24 @@ class Fallbacks(Base):
         self.assertNotIn("the round waits for it", out)
         self.assertEqual(sp["auto_fix"], cli.AUTO_FIX["gpu"])
 
-    def test_with_no_fallback_or_one_that_cant_take_it_the_start_is_as_before(self):
+    def test_with_no_fallback_or_one_that_cant_take_it_the_task_runs_on_the_gpu_side_or_exits_3(self):
+        # #1720 (the nagcheck, 2026-12-03): exit 3 and "ask the user" with a free GPU model at hand;
+        # the task runs on the role's GPU side, said, and exits 3 only when no GPU model can take it
         self.set_role("trivial", "deepseek/deepseek-flash", "--day-usd", "5")
         runner.models.note_api("deepseek", "no_credit", "HTTP 402: Insufficient balance")
-        code, _, err = self.begin("t-none", "--role", "trivial")
-        self.assertEqual(code, 3)                                         # no fallback: exit 3, as before
+        none = mock.patch.object(cli.router, "choose", lambda *a, **k: (None, "x"))
+        with none:
+            code, _, err = self.begin("t-none", "--role", "trivial")
+        self.assertEqual(code, 3)                                         # no fallback, no GPU model
         self.assertIn("trivial role: deepseek/deepseek-flash can't run: ", err)
+        code, out, err = self.begin("t-gpu", "--role", "trivial")
+        self.assertEqual(code, 0, err)
+        self.assertIn("so this task runs on the GPU (", out)
+        self.assertEqual(store.Task("t-gpu").spec["via"], "gpu")
         self.set_role("trivial", "fallback", HAIKU)
         runner.models.note_api("anthropic", "no_credit", "HTTP 402: Insufficient balance")
-        code, out, err = self.begin("t-both", "--role", "trivial")
+        with none:
+            code, out, err = self.begin("t-both", "--role", "trivial")
         self.assertEqual(code, 3)
         self.assertIn(f"note: the trivial role's fallback {HAIKU} can't run: out of credit", out)
         runner.models.note_api("anthropic", "ok")
@@ -53961,7 +54119,8 @@ class Fallbacks(Base):
                                    runner.models.lookup("deepseek/deepseek-flash"))
         self.assertEqual(got, gone)                                       # the runner's path too
         runner.models.note_api("deepseek", "no_credit", "HTTP 402: Insufficient balance")
-        code, out, err = self.begin("t-x", "--role", "trivial")
+        with mock.patch.object(cli.router, "choose", lambda *a, **k: (None, "x")):  # no GPU side (#1720)
+            code, out, err = self.begin("t-x", "--role", "trivial")
         self.assertEqual(code, 3)                                         # as with no fallback
         self.assertIn(f"note: {gone}", out + err)
         self.assertFalse(store.Task("t-x").dir.exists())
@@ -54969,6 +55128,182 @@ class Rewind(Base):
         self.assertEqual(list(st["review_trees"]), [str(st["round"])])       # step 2's alone
         self.assertIn("a rewind never goes back past wb next's commit",
                       self.refused("rewind", "t-rwn", "1"))
+
+
+class NeverNaggier(Base):
+    """#1720 (the owner, 2026-12-03): Workbench is never more annoying than a default Claude Code
+    session. At Asking first's default level the driver does what Claude Code does unasked and says
+    it in one line; what still asks offers "don't ask me again"; an agent's call never answers for
+    the user at any level."""
+
+    def setUp(self):
+        super().setUp()
+        path = Path(self.tmp.name) / "catalog.json"                 # RoleResolution's catalog and keys
+        path.write_text(json.dumps({"data": ROLE_CATALOG, "auth": ROLE_AUTH}))
+        os.environ["WB_FAKE_CATALOG"] = str(path)
+        runner.models.hosted(fresh=True)
+        self.routes = Path(os.environ["WB_ROUTES"])
+        self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {
+            "trivial": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}))
+
+    def wb(self, *argv):
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(list(argv))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_claude_moves_a_role_to_api_at_the_default_level_said_with_no_dialog(self):
+        # the nagcheck: every API-side change waited for the mod's dialog, after the user had
+        # already said it in the conversation
+        os.environ["CLAUDECODE"] = "1"
+        code, out, err = self.wb("route", "--dry-run", "--json", "trivial", "api")
+        self.assertEqual(code, 0, err)
+        q = json.loads(out)
+        self.assertEqual((q["gate"], q["topics"]), (False, ["roles", "spend"]), q)
+        self.assertNotIn("approval", q)
+        code, out, err = self.wb("route", "trivial", "api")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("changed: trivial: GPU → API deepseek/deepseek-flash"), out)
+        self.assertEqual(json.loads(self.routes.read_text())["roles"]["trivial"]["via"], "api")
+        # where the user said to ask, it asks, and the refusal offers the way to stop being asked
+        ask_first("roles")
+        self.assertTrue(json.loads(self.wb("route", "--dry-run", "--json", "trivial", "gpu")[1])["gate"])
+        code, _, err = self.wb("route", "trivial", "gpu")
+        self.assertEqual(code, 3)
+        self.assertIn('if the user says not to ask about this again: wb studio ask roles never --said "<their '
+                      'words>"', err)
+        self.assertNotIn("wb studio ask spend", err)          # spend isn't asked about: not offered
+
+    def test_a_change_over_an_unreadable_routes_json_still_asks_as_it_overwrites_the_users_file(self):
+        # #1720's review (2026-12-03): the start over took `roles`, which the default level doesn't
+        # ask about, so a hand-edited file that failed to parse was written over with no dialog
+        self.routes.write_text('{"roles": {"trivial": {"via": "api"')
+        os.environ["CLAUDECODE"] = "1"
+        q = json.loads(self.wb("route", "--dry-run", "--json", "cap", "3")[1])
+        self.assertTrue(q["gate"], q)
+        self.assertIn("delete", q["topics"])
+        code, _, err = self.wb("route", "cap", "3")
+        self.assertEqual(code, 3, err)
+        self.assertIn("wb studio ask delete never", err)
+        self.assertEqual(self.routes.read_text(), '{"roles": {"trivial": {"via": "api"')
+
+    def test_gh_setup_git_is_the_users_asked_by_default_and_the_drivers_once_github_isnt_asked(self):
+        # #1720's review (2026-12-03): with `github` not asked, the hint told the user to run it
+        # (`! gh auth setup-git`) and the driver to "run it and say so", both at once
+        from workbench import patches
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            asked = patches._login_hint("https")[-1]
+            self.assertTrue(asked.startswith("then: ! gh auth setup-git, so git pushes"), asked)
+            self.assertIn("ask first", asked)
+            from workbench import studio
+            studio.set_ask("github", "never", said="stop asking me about GitHub")
+            said = patches._login_hint("https")[-1]
+        self.assertEqual(said, "then Claude runs gh auth setup-git itself, so git pushes over https with that "
+                               "login (it edits the user's global git config: say so in one line)")
+
+    def test_an_agents_call_never_changes_a_role_at_any_level(self):
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-agent"}):
+            code, _, err = self.wb("route", "trivial", "api")
+        self.assertEqual(code, 3, err)
+        self.assertNotIn("wb studio ask", err)                # an agent writes no line for the user
+        self.assertEqual(json.loads(self.routes.read_text())["roles"]["trivial"]["via"], "gpu")
+        # lowering the cap asks no one, but an agent's call changes no cap either (#1720's review)
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-agent"}):
+            code, _, err = self.wb("route", "cap", "3")
+        self.assertEqual(code, 3, err)
+        self.assertEqual(json.loads(self.routes.read_text())["day_usd"], 5)
+        self.assertEqual(routes.asked(["spend"])[0], False)
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-agent"}):
+            self.assertTrue(routes.asked(["spend"])[0])
+        self.assertEqual(routes.asked([]), (False, ""))
+
+    def test_lowering_the_day_cap_is_never_asked_and_raising_it_only_where_spend_is(self):
+        ask_first("roles", "spend")
+        os.environ["CLAUDECODE"] = "1"
+        for cap, gate in (("3", False), ("8", True)):
+            with self.subTest(cap=cap):
+                q = json.loads(self.wb("route", "--dry-run", "--json", "cap", cap)[1])
+                self.assertEqual(q["gate"], gate, q)
+        self.assertEqual(self.wb("route", "cap", "3")[0], 0)  # less spend: never a question
+        self.assertEqual(json.loads(self.routes.read_text())["day_usd"], 3)
+        self.assertEqual(self.wb("route", "cap", "8")[0], 3)
+
+    def test_an_api_model_start_needs_no_dialog_at_the_default_level(self):
+        m = runner.models.Model(id="deepseek/deepseek-flash", provider="deepseek", name="deepseek-flash",
+                                base_url="https://api.example/v1", engine="api", label="DeepSeek (API)",
+                                kind="api", key="stored")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertFalse(cli.start_gate("t-a", m))           # no dialog, no exit
+            ask_first("spend")
+            with self.assertRaises(SystemExit) as e, redirect_stderr(io.StringIO()) as err:
+                cli.start_gate("t-a", m)
+        self.assertEqual(e.exception.code, 3)
+        self.assertIn("wb studio ask spend never", err.getvalue())
+
+    def test_media_candidates_are_delivered_as_the_drivers_best_unless_media_picks_is_asked(self):
+        line = cli.media_pick("image", "the task")
+        self.assertEqual(line, "then deliver your best by those checks and say which; the others stay in the task")
+        self.assertEqual(runner.generator_pick("audio"), runner.GENERATOR_PICK)
+        self.assertEqual(cli._media_n("image", "api.example"), cli.ONLINE_N)  # each may be billed: one, silently
+        self.assertEqual(cli._media_n("image", ""), cli.CANDIDATES["image"])
+        ask_first("media-picks", "spend")
+        self.assertEqual(cli.media_pick("audio", "x"), "then ask the user to listen to the ones you'd keep")
+        self.assertEqual(runner.generator_pick("video"), runner.GENERATOR_ASK["video"])
+        self.assertEqual(cli._media_n("image", "api.example"), cli.ONLINE_N)      # spend asked: still one
+        self.assertEqual(cli._media_n("image", ""), cli.CANDIDATES["image"])       # local is free
+
+    def test_a_setting_turned_on_that_needs_setting_up_is_set_up_and_said_unless_installs_is_asked(self):
+        from workbench import settings
+        self.assertEqual(settings.setup_line(), settings.SETUP_DO)
+        ask_first("installs")
+        self.assertEqual(settings.setup_line(), settings.SETUP_ASK)
+
+    def test_the_refusals_way_to_stop_being_asked_names_only_what_is_asked(self):
+        self.assertEqual(cli.ask_off_hint(["roles", "spend"]), "")
+        ask_first("spend")
+        self.assertEqual(cli.ask_off_hint(["roles", "spend", "nosuch"]),
+                         '; if the user says not to ask about this again: wb studio ask spend never --said '
+                         '"<their words>"')
+        with mock.patch.dict(os.environ, {"WB_TASK": "t-a"}):
+            self.assertEqual(cli.ask_off_hint(["spend"]), "")
+
+    def test_the_first_accept_offers_merging_every_one_once_and_the_users_line_merges(self):
+        # the nagcheck's ask-once-then-remember: the user merged or said "merge" for every task
+        self.start("t-one", "ok")
+        self.start("t-two", "ok", "--queue")                 # behind t-one on the one GPU
+        self.start("t-three", "ok", "--queue")
+        for name in ("t-one", "t-two", "t-three"):
+            wait_phase(name, {"review"})
+        from workbench import studio
+        studio.set_ask_level("never")                        # never merges and says so: nothing to offer (#1720)
+        self.assertEqual(cli._merge_offer(), "")
+        studio.set_ask("offers", "never")                    # the user's "never ask: offers": no offers at all
+        studio.set_ask_level("normal")
+        self.assertEqual(cli._merge_offer(), "")
+        self.assertFalse((store.home() / cli.MERGE_OFFERED).exists())
+        studio.set_ask("offers", "default")                  # normal: the offer is a one-line mention, made
+        out = run_wb("accept", "t-one", "-m", "feat: one")
+        self.assertIn('tell the user once, in one line: say "always merge" and every accept merges from now on '
+                      '(on their word: wb studio ask merge never --said "<their words>")', out)
+        self.assertNotIn("merged into", out)
+        self.assertTrue((store.home() / cli.MERGE_OFFERED).exists())
+        studio.set_ask("merge", "never", said="always merge")
+        out = run_wb("accept", "t-two", "-m", "feat: two")
+        self.assertIn("merged into main", out)
+        self.assertNotIn("always merge", out)
+        # a scheduled fire never merges, the user's line or not: they merge what ran while away
+        with mock.patch.dict(os.environ, {"WB_SCHEDULE": "night"}):
+            out = run_wb("accept", "t-three", "-m", "feat: three")
+        self.assertNotIn("merged into", out)
+        # commands.json's merge_on_accept: the same for one repo
+        studio.set_ask("merge", "default")
+        self.assertEqual(cli._merge_offer(), "")              # offered once ever, the line or not
+        self.assertFalse(cli.merge_on_accept(store.Task("t-three")))
+        Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"merge_on_accept": True}}}))
+        self.assertTrue(cli.merge_on_accept(store.Task("t-three")))
 
 
 if __name__ == "__main__":

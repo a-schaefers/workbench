@@ -197,7 +197,9 @@ and makes the token each program uses.
 Each program gets a token of its own, made on the page or with `wb chat token add <name>`, and you
 can revoke it there at any time. A token is one of two kinds:
 - **A program's token:** the program can send requests and read the orchestrator agent's replies,
-  but its requests never count as your yes. Spending, pushing or deleting still waits for you.
+  but its requests never count as your yes: work on the roles you set up runs, but what Workbench
+  asks you first (by default, posting to GitHub, merging, erasing your files for good and using a
+  real person's face or voice) waits for you.
 - **A token that speaks as you** (`--as-user`, or "speaks as you" on the page): its messages count
   as yours, and it can change Settings. Only you can make one, never the orchestrator agent.
 

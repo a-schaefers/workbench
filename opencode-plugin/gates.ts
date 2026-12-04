@@ -5,8 +5,8 @@
 // localOnlyRefusal), OpenCode-native:
 // - a shell command that changes a role on the API side, starts a task on an API model or sets a
 //   role's Settings row (the kernel's gate `route`, `start`, `settings`, whose dry run says it is
-//   gated), or sends a patch upstream (`send`), is denied with the tool that asks the user in a
-//   form instead (consent.ts): OpenCode splits the line, the kernel classifies each simple
+//   gated, and whose topic Asking first asks about: #1720, else it runs), or sends a patch upstream
+//   (`send`), is denied with the tool that asks the user in a form instead (consent.ts): OpenCode splits the line, the kernel classifies each simple
 //   command (`gateOf`), never what a text mentions (#1364). A line OpenCode can't scan (a heredoc,
 //   `$(…)`, `bash -c`) passes here, and wb's own refusal (store.under_model) is the guarantee;
 // - an edit of routes.json or of an approval file (`route-ok*.json`, `send-ok*.json` in $WB_HOME),
@@ -129,6 +129,13 @@ export const UPSTREAM_QUEUE = 'workbench: not sent: Posting to GitHub is once a 
 export const UPSTREAM_NEVER = 'workbench: not sent: Posting to GitHub is Never (the user\'s Settings): nothing ' +
   'goes to GitHub for them. Keep the fix a local patch (wb patch) and tell the user; a draft can wait in the ' +
   'outbox (wb upstream post …).'
+// while the user is away a per-send ask opens no form, and nothing waits on it (#1720): the
+// outbox's way, which the user sends once back (upstream.ts's sends and consent.ts's patch send)
+export const UPSTREAM_AWAY = 'workbench: not sent: the user is away, and Posting to GitHub asks them before each ' +
+  'send, so nothing waits on it (#1720). Put it in the outbox and keep working: wb upstream post issue --title "…" ' +
+  '--body-file <file> (or post comment, post pr); they send it from there when back (wb upstream send).'
+// a per-send ask's way to stop it (#1720): "never ask: github", Posting to GitHub's Automatic
+export const SEND_ALWAYS = "Send it, and don't ask again"
 export const UPSTREAM_OWN = 'workbench: not run: upstream.json, the daily yes (upstream-ok*.json) and ' +
   "upstream-repos.json are the user's (Settings › Posting to GitHub, wb upstream mode in their own terminal, the " +
   "daily form; the tracked clones: wb upstream track DIR adds one, only the user's own terminal untracks one); no " +
@@ -174,15 +181,16 @@ export function taskOfPath(path: string, root: string): string {
 export const TOOL = {
   route: 'workbench_route', start: 'workbench_start', settings: 'workbench_settings_set', send: 'workbench_patch_send',
 } as const
+// only while the change's topic is asked (Asking first, #1720): otherwise the shell's call runs
 export const VIA_TOOL = (tool: string) =>
-  `workbench: not run: this change needs the user's yes, which the ${tool} tool asks for in a form; ` +
-  `nothing changed. Call ${tool} with the same arguments instead.`
+  `workbench: not run: the user asks to see this change first (Asking first), and the ${tool} tool asks ` +
+  `them in a form; nothing changed. Call ${tool} with the same arguments instead.`
 export const SEND_VIA_TOOL = `workbench: not sent: wb patch send goes through the ${TOOL.send} tool, which shows ` +
   'the user what it sends and asks; nothing was sent.'
 export const APPROVAL_OWN = (file: string) => `workbench: not run: ${file} is the workbench plugin's form's to ` +
   "write, on the user's yes; no command and no edit writes it."
-export const ROUTES_EDIT = "workbench: not edited: the roles change only through wb route, on the user's yes " +
-  `(the ${TOOL.route} tool asks them; wb route shows the roles).`
+export const ROUTES_EDIT = `workbench: not edited: roles change through wb route (the ${TOOL.route} tool; wb route ` +
+  'shows them).'
 // a form's no, and no form at all (consent.ts's forms and upstream.ts's)
 export const NOT_SENT = 'workbench: not sent: the user did not approve it in the form. Tell them it was not ' +
   'sent; try again only if they ask for it.'
@@ -207,7 +215,8 @@ export interface Gate {
   readonly writes: ReadonlyArray<{ readonly to: string }>
 }
 export type Classify = (words: ReadonlyArray<string>, writes: ReadonlyArray<string>) => Gate
-// a dry run's verdict: whether this call is a gated change (wb route's `--dry-run --json`)
+// a dry run's verdict: whether this call is a gated change (wb route's `--dry-run --json`) the user
+// asks to see first (Asking first, #1720)
 export type Dry = (args: ReadonlyArray<string>, cwd: string) => Promise<boolean>
 
 export interface Command {
@@ -313,14 +322,14 @@ export type CodingVerdict = 'pass' | 'start' | 'ask' | 'refuse'
 export type Coding = (facts: { mode: string; allowed: ReadonlyArray<{ used: boolean; when: boolean; started: boolean }> }) =>
   { readonly verdict: CodingVerdict | string; readonly open: number }
 
-// The user's coding mode (coding.json `mode`, cli.coding_mode): `ask`, `only`, else `decide`
-export function codingMode(text: string | undefined): string {
+// The user's coding mode (coding.json `mode`, cli.coding_mode): `ask`, `only`, else `decide`; with
+// ``chosen``, '' for none chosen (Asking first's verdict decides then, #1720)
+export function codingMode(text: string | undefined, chosen = false): string {
   try {
     const mode = JSON.parse(text ?? '').mode
-    return mode === 'ask' || mode === 'only' ? mode : 'decide'
-  } catch {
-    return 'decide'
-  }
+    if (mode === 'ask' || mode === 'only' || mode === 'decide') return mode
+  } catch { /* none */ }
+  return chosen ? '' : 'decide'
 }
 
 // A task's allowances (tasks/<t>/coding.json `allowed`), the rows as they are

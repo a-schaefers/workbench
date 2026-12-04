@@ -128,7 +128,8 @@ class Story(unittest.TestCase):
 
     def test_the_waiting_rows_keep_the_bytes_the_mod_the_pushes_and_the_tests_know(self):
         self.assertEqual(chat.WAITING, "Claude is waiting for you in the terminal.")
-        self.assertEqual(chat.WAITING_GRANT, " Run it with permissions granted to work from the chat.")
+        # #1720: the way out (permissions granted) is the page's hint, once a device, never every row's
+        self.assertFalse(hasattr(chat, "WAITING_GRANT"))
         self.assertEqual(story.text("note.waiting", "opencode"), "OpenCode is waiting for you in the terminal.")
 
     def test_the_hosts_module_says_the_refusals_each_host_said_before_it_byte_for_byte(self):
@@ -139,8 +140,10 @@ class Story(unittest.TestCase):
                          "The user is away: ask in the web chat (`wb chat reply`) and end your turn.")
         self.assertEqual(story.text("refusal.plan", "claude-code"),
                          "Post the plan in the web chat and end your turn; approval is at the terminal.")
+        # #1720: away, an ask waits on nothing: no dialog, this line in the chat, the work goes on
         self.assertEqual(story.text("refusal.consent", "claude-code"),
-                         "Claude is waiting on a workbench dialog in the terminal: answer it there.")
+                         "Waiting on your yes (Settings › Asking first); Claude goes on with the rest, and asks "
+                         "again once you're back at the terminal:")
         self.assertEqual(story.text("refusal.question", "opencode"),
                          "The user is away: ask in the web chat (the workbench_chat_reply tool) and end your turn.")
         with self.assertRaises(ValueError):  # OpenCode has no plan dialog: Plan is an agent

@@ -31,15 +31,16 @@
 // directory alone: then the shell gate is wb's own refusal, and an edit in a task's worktree under
 // "Ask me first" or "Only when I say" is refused, never let through unasked.
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ServerContext } from './host.d.ts'
 import {
-  APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ASK, allowances, codingMode, editedText, guarded, lineCommands,
+  APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ALWAYS, SEND_ASK, UPSTREAM_AWAY, allowances, codingMode, editedText, guarded, lineCommands,
   localOnlyPatchRefusal, localOnlyRefusal, patchFiles, patchLines, places, shellRefusal, taskOfPath, UPSTREAM_OWN, upstreamFile, upstreamMode, wordPath,
   AGENTS_FILE, TOKENS_DIR, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
 } from './gates.ts'
 import { findWb, NAMESPACE_DESCRIPTION, wbEnv } from './wb.ts'
+import { OPENCODE as SAY } from '../mod/hooks/story.ts'
 import { dirOfSession, sessionRoots, START_INPUT, startCall } from './tools.ts'
 import { simpleWords } from './words.ts'
 // the words the forms' answers leave, beside the refusals' (gates.ts): still exported from here
@@ -72,7 +73,7 @@ export const Consent = {
     ask: {
       schema: {
         type: 'object',
-        properties: { sessionID: STR, formID: STR, title: STR, question: STR, yes: STR, no: STR },
+        properties: { sessionID: STR, formID: STR, title: STR, question: STR, yes: STR, no: STR, always: STR },
         required: ['sessionID', 'formID', 'title', 'question', 'yes', 'no'],
         additionalProperties: false,
       },
@@ -94,15 +95,17 @@ export interface Ask {
   readonly question: string
   readonly yes: string
   readonly no: string
+  readonly always?: string  // the third answer, "…, and don't ask again" (#1720): absent, two answers
 }
 
 // The form's one field: the question (its description, as OpenCode's question tool puts one), and
-// the two answers as options, no free text
+// the answers as options, no free text: yes, no, and with `always` the way to stop the ask (#1720)
 export const ANSWER = 'answer'
-export function formFields(a: Pick<Ask, 'question' | 'yes' | 'no'>) {
+export function formFields(a: Pick<Ask, 'question' | 'yes' | 'no' | 'always'>) {
   return [{
     key: ANSWER, type: 'string' as const, description: a.question, required: true, custom: false,
-    options: [{ value: 'yes', label: a.yes }, { value: 'no', label: a.no }],
+    options: [{ value: 'yes', label: a.yes }, { value: 'no', label: a.no },
+      ...(a.always ? [{ value: 'always', label: a.always }] : [])],
   }]
 }
 
@@ -151,7 +154,7 @@ interface ShellCall { readonly session: string; readonly command: string; readon
 export const CALLS_KEPT = 64
 
 // --- asking: one form per gated call
-export type Answer = 'yes' | 'no' | 'none'
+export type Answer = 'yes' | 'no' | 'none' | 'always'
 type Waiter = { shown: (ok: boolean) => void; answer: (a: Answer) => void; sessionID: string }
 
 // The forms waiting, one map per server process (globalThis, as chat.ts's and notices.ts's lanes):
@@ -184,13 +187,13 @@ export class Asker {
     if (!w || String(ev.data?.sessionID ?? '') !== w.sessionID) return
     if (ev.type === 'form.replied') {
       const answer = (ev.data?.answer as Row | undefined)?.[ANSWER]
-      w.answer(answer === 'yes' ? 'yes' : 'no')
+      w.answer(answer === 'yes' ? 'yes' : answer === 'always' ? 'always' : 'no')
     } else if (ev.type === 'form.cancelled') w.answer('no')
   }
 
   // The user's answer in a form of the session: `none` when no TUI showed it in time (nothing
   // asked them: the caller fails closed), `no` on their no, a dismissal or the call stopped
-  async ask(sessionID: string, q: { title: string; question: string; yes: string; no: string },
+  async ask(sessionID: string, q: { title: string; question: string; yes: string; no: string; always?: string },
             signal?: AbortSignal): Promise<Answer> {
     const formID = `frm_workbench${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`
     let shown!: (ok: boolean) => void, answer!: (a: Answer) => void
@@ -279,19 +282,68 @@ function answer(r: Ran): { content: string } {
   return { content: said(r) }
 }
 
-// a dry run's gated change, or null (a GPU pin, nothing gated, or wb refuses it: the real call says why)
-export function gatedChange(r: Ran): { change: string; approval: Row } | null {
+// a dry run's gated change, or null (a GPU pin, nothing gated, or wb refuses it: the real call says
+// why); with wb's own Asking first verdict (`ask`, its `why`) and `topics` when it gives them
+export interface Gated { change: string; approval: Row; ask?: boolean; why?: string; topics?: string[] }
+export function gatedChange(r: Ran): Gated | null {
   if (r.code) return null
   try {
     const q = JSON.parse(r.out)
-    return q?.gate && typeof q.change === 'string' && q.change && q.approval && typeof q.approval === 'object'
-      ? { change: q.change, approval: q.approval } : null
+    if (!(q?.gate && typeof q.change === 'string' && q.change && q.approval && typeof q.approval === 'object')) return null
+    return { change: q.change, approval: q.approval, ...(typeof q.ask === 'boolean' ? { ask: q.ask } : {}),
+      ...(typeof q.why === 'string' ? { why: q.why } : {}),
+      ...(Array.isArray(q.topics) && q.topics.length ? { topics: q.topics.map(String) } : {}) }
   } catch {
     return null
   }
 }
 
 export const ROUTE_ASK = { yes: 'Allow', no: "Don't" }
+// every remaining ask offers the way to stop it (#1720): the user's line in How you work
+export const ALLOW_ALWAYS = "Allow, and don't ask again"
+
+// --- Asking first (#1720, the owner, 2026-12-03: never more annoying than a default Claude Code
+// session): `wb studio asks --json`, every topic's {ask, why}, the one verdict every gate reads
+// (studio.asks). null when wb can't say (an older wb): the gates then ask as before
+export type Verdicts = Record<string, { ask: boolean; why: string }>
+export function parseVerdicts(out: string): Verdicts | null {
+  try {
+    const doc = JSON.parse(out)
+    return doc && typeof doc === 'object' && Object.values(doc).every((v: any) => typeof v?.ask === 'boolean') ? doc : null
+  } catch {
+    return null
+  }
+}
+// Whether the user is asked before ``topics`` (any of them), the ones that ask, and whether wb said
+// (`known`: no "don't ask again" otherwise). wb's own `ask` on the dry run, when it gives one, wins
+// (its verdict holds the change's cost, the paid limit). Asked by wb's alone, no topic's verdict
+// asking (a request over the user's paid limit), nothing is known to stop: "don't ask again" would
+// write no line, and a `never ask: spend` would waive the limit they set (the hosts' review, 2026-12-03)
+export function askedFor(all: Verdicts | null, topics: string[], q?: Pick<Gated, 'ask'>): { ask: boolean; topics: string[]; known: boolean } {
+  const got = all ? topics.filter(t => all[t]) : []
+  const ask = typeof q?.ask === 'boolean' ? q.ask : !got.length || got.some(t => all![t]!.ask)
+  const asking = got.filter(t => all![t]!.ask)
+  return { ask, topics: asking, known: got.length > 0 && (!ask || asking.length > 0) }
+}
+// A dry run's topics: wb's own, else a start's spending (an API model), a route's and a role's
+// Settings row roles
+export const topicsOf = (dry: ReadonlyArray<string>, q: Pick<Gated, 'topics'>) =>
+  q.topics ?? (dry.includes('--start') ? ['spend'] : ['roles'])
+// While the user is away, nothing asked waits on them (#1720): one line in the web chat, and the
+// driver goes on with the rest
+export const WAITING_YES = (what: string) => `workbench: not done: the user is away, and they asked to be asked ` +
+  `first about this (Asking first), so nothing waits on it: "${what}". The web chat has the line already; go on ` +
+  'with the rest of the work, and ask again once they are back at the terminal.'
+export const CONSENT_WAITING: string = SAY['refusal.consent']  // the story's (#1355), the mod's words
+// "don't ask me about this again": `wb studio ask <topic> never`, the click quoted
+export async function neverAsk(d: Pick<Deps, 'run'>, owner: string, topics: string[], label: string, about: string): Promise<string> {
+  const said: string[] = []
+  for (const t of topics) {
+    const r = await d.run(['studio', 'ask', t, 'never', `--said=${label}, in the workbench form: ${about}`], { session: owner, timeout: RUN_MS })
+    said.push(r.code ? `not remembered: ${(r.out + r.err).trim()}` : r.out.trim().split('\n')[0] ?? '')
+  }
+  return said.filter(Boolean).join('\n')
+}
 
 export interface Deps {
   readonly run: Run
@@ -306,21 +358,38 @@ export interface Deps {
   readonly read: (path: string) => string | undefined
   readonly now?: () => number
   readonly mode?: () => string // Posting to GitHub's (gates.ts upstreamMode)
+  // Asking first's verdicts (`wb studio asks --json` as the session), null when wb can't say
+  readonly asks?: (session: string) => Promise<Verdicts | null>
+  // whether the user is away (wb's chat.away for the session), and the web chat's one line then
+  readonly away?: (session: string) => Promise<boolean>
+  readonly chat?: (session: string, text: string) => Promise<void>
 }
 
-// One gated wb call: its dry run, the form on a gated change, the approval, the call
+// One gated wb call: its dry run, and on a gated change Asking first's verdict (#1720): not asked,
+// it runs at once and wb's change line is the answer; asked, the form (or, the user away, one line
+// in the web chat and a refusal that waits on nothing), the approval, the call
 async function gated(d: Deps, session: string, signal: AbortSignal | undefined, dry: string[] | null,
                      real: string[], what: string, timeout = RUN_MS, input?: string): Promise<{ content: string }> {
   const cwd = await d.dir(session)
   const owner = d.root ? await d.root(session) : session
   const q = dry && gatedChange(await d.run(dry, { session: owner, cwd, timeout: DRY_MS }))
+  let remember = ''
   if (q) {
-    const a = await d.asker.ask(session, { title: 'Workbench', question: q.change, ...ROUTE_ASK }, signal)
+    const v = askedFor(d.asks ? await d.asks(owner) : null, topicsOf(dry!, q), q)
+    if (!v.ask) return answer(await d.run(real, { session: owner, cwd, timeout, input }))
+    if (d.away && await d.away(owner)) {
+      await d.chat?.(owner, `${CONSENT_WAITING} ${q.change}`)
+      throw new Error(WAITING_YES(q.change))
+    }
+    const a = await d.asker.ask(session, { title: 'Workbench', question: q.change, ...ROUTE_ASK,
+      ...(v.known ? { always: ALLOW_ALWAYS } : {}) }, signal)
     if (a === 'none') throw new Error(NO_FORM(what, `wb ${line(real)}`))
     if (a === 'no') throw new Error(NOT_CHANGED)
     writeApproval(d.home(), 'route-ok.json', owner, q.approval, d.now?.())
+    if (a === 'always') remember = await neverAsk(d, owner, v.topics, ALLOW_ALWAYS, q.change)
   }
-  return answer(await d.run(real, { session: owner, cwd, timeout, input }))
+  const done = answer(await d.run(real, { session: owner, cwd, timeout, input }))
+  return remember ? { content: `${done.content}\n${remember}` } : done
 }
 
 const argsOf = (input: unknown): string[] => {
@@ -340,8 +409,9 @@ export function tools(d: Deps) {
     {
       name: 'route',
       description: 'Show or change the roles (wb route): which model each kind of work goes to, the day cap, ' +
-        'the Agents switch. A change to the API side asks the user in a form first, and applies only on ' +
-        'their yes; a GPU pin or a show runs at once. Change a role only when the user asks.',
+        'the Agents switch. Change a role only when the user asks; their words are the yes. A change applies at ' +
+        'once and wb says it in one line, unless the user asked to be asked first (`wb studio asks`): then a ' +
+        'form asks them, and it applies only on their yes.',
       input: ARGS('wb route\'s arguments, as on its command line (none: show the roles)'),
       options: opts,
       execute: async (input: unknown, ctx: { sessionID: string; signal?: AbortSignal }) => {
@@ -353,9 +423,9 @@ export function tools(d: Deps) {
     {
       name: 'start',
       description: 'Start a delegated task (wb start): the spec, the repo, the role and the acceptance test ' +
-        'by name, any other flag in `args`. It returns at once; a detached runner does the work. With a ' +
-        'model that is an API model it asks the user in a form first and starts only on their yes; ' +
-        'otherwise it starts at once.',
+        'by name, any other flag in `args`. It returns at once; a detached runner does the work. On an API ' +
+        'model it asks the user in a form first only when they asked to be asked about spending (`wb studio ' +
+        'asks`); otherwise it starts at once.',
       input: START_INPUT,
       options: opts,
       execute: async (input: unknown, ctx: { sessionID: string; signal?: AbortSignal }) => {
@@ -368,8 +438,9 @@ export function tools(d: Deps) {
     },
     {
       name: 'settings_set',
-      description: 'Set one Settings row (wb settings set <key> <value>). A row that changes a role\'s API side ' +
-        'asks the user in a form first; the others apply at once.',
+      description: 'Set one Settings row (wb settings set <key> <value>), when the user asks. A row that changes ' +
+        'a role asks the user in a form first only when they asked to be asked (`wb studio asks`); the others ' +
+        'apply at once.',
       input: {
         type: 'object',
         properties: { key: { type: 'string' }, value: { type: 'string' } },
@@ -423,13 +494,18 @@ async function send(d: Deps, session: string, input: Row, signal?: AbortSignal):
   const mine = /^[a-z0-9][a-z0-9-]*$/.test(slug) && await personal(d, join(d.home(), 'upstream', slug))
   const question = `The driver wants to send this to GitHub (${upstream}), publicly: wb ${line(real)}\n\n` +
     `${mine ? 'A personal patch: a commit\'s Scope trailer is me.\n\n' : ''}Title: ${title}\n\nBody:\n${shown}\n\nSend it?`
-  const a = await d.asker.ask(session, { title: 'Workbench', question, ...SEND_ASK }, signal)
+  // away, no form nobody watches (#1720): the outbox's way, as the mod's askToSend
+  if (d.away && await d.away(owner0)) throw new Error(UPSTREAM_AWAY)
+  const a = await d.asker.ask(session, { title: 'Workbench', question, ...SEND_ASK, always: SEND_ALWAYS }, signal)
   if (a === 'none') throw new Error(NO_FORM('not sent', `wb ${line(real)}`))
   if (a === 'no') throw new Error(NOT_SENT)
   const owner = d.root ? await d.root(session) : session
   writeApproval(d.home(), 'send-ok.json', owner,
     { slug, title, body_file: file, body, draft, anyway }, d.now?.())
-  return answer(await d.run(real, { session: owner, cwd, timeout: SEND_MS }))
+  // "don't ask again": the user's "never ask: github" (Posting to GitHub's Automatic), after the yes
+  const remember = a === 'always' ? await neverAsk(d, owner, ['github'], SEND_ALWAYS, `wb patch send ${slug}: ${title}`) : ''
+  const done = answer(await d.run(real, { session: owner, cwd, timeout: SEND_MS }))
+  return remember ? { content: `${done.content}\n${remember}` } : done
 }
 
 // patches.json's upstream (wb patch's), else this repository's home
@@ -465,9 +541,17 @@ export interface GateDeps {
   readonly asker: Pick<Asker, 'ask'>
   readonly allow: (task: string, session: string) => Promise<boolean>
   readonly now?: () => number
+  readonly asks?: (session: string) => Promise<Verdicts | null>  // Asking first's (Deps.asks)
+  readonly away?: (session: string) => Promise<boolean>
+  readonly chat?: (session: string, text: string) => Promise<void>
+  readonly never?: (session: string, topics: string[], label: string, about: string) => Promise<string>
 }
 
-export const CODING_ASK = { yes: 'Allow', no: "Don't" }
+export const CODING_ASK = { yes: 'Allow', no: "Don't", always: ALLOW_ALWAYS }
+export const LOCAL_ASK = { yes: 'Let API models see it', no: "Don't" }
+export const LOCAL_QUESTION = 'Let API models see this repo? Its code then goes to the API providers your roles name ' +
+  "(commands.json's local_only, which keeps them off it, is lifted)."
+
 export const CODING_SAID = 'Allow, in the workbench form'
 export const NO_KERNEL = (task: string) => `workbench: not edited: ${task}'s coding gate can't be read here (the ` +
   'plugin was installed without mod/hooks/core.ts beside it), and the user\'s coding choice keeps it closed. ' +
@@ -570,7 +654,10 @@ export class Gates {
   async coding(abs: string, p: Places, session: string): Promise<string> {
     const task = taskOfPath(abs, p.home) || taskOfPath(this.d.real(abs), this.d.real(p.home))
     if (!task || !existsTask(this.d.read, p.home, task)) return ''
-    const mode = codingMode(this.d.read(join(p.home, 'coding.json')))
+    // none chosen is Asking first's `coding` verdict, as cli.coding_mode reads it (#1720): "Ask me
+    // first" at careful, or with "always ask: coding" in How you work
+    const chosen = codingMode(this.d.read(join(p.home, 'coding.json')), true)
+    const mode = chosen || ((this.d.asks ? await this.d.asks(session) : null)?.coding?.ask ? 'ask' : 'decide')
     if (mode === 'decide') return ''
     if (!this.d.coding) return NO_KERNEL(task)
     const file = join(p.home, 'tasks', task, 'coding.json')
@@ -598,10 +685,32 @@ export class Gates {
   }
 
   private async askCoding(task: string, session: string): Promise<string> {
-    const a = await this.d.asker.ask(session, { title: 'Workbench', question: `Let the driver edit ${task}'s code now?`, ...CODING_ASK })
+    const question = `Let the driver edit ${task}'s code now?`
+    if (this.d.away && await this.d.away(session)) { // nothing waits on a user who is away (#1720)
+      await this.d.chat?.(session, `${CONSENT_WAITING} ${question}`)
+      return WAITING_YES(question)
+    }
+    const a = await this.d.asker.ask(session, { title: 'Workbench', question, ...CODING_ASK })
     if (a === 'none') return NO_FORM('not edited', `wb coding allow ${task}`)
     if (a === 'no') return NOT_EDITED(task)
+    // "don't ask again": the user's "never ask: coding", written through as Let it decide
+    if (a === 'always' && this.d.never) {
+      await this.d.never(session, ['coding'], ALLOW_ALWAYS, question)
+      return ''
+    }
     return (await this.d.allow(task, session)) ? '' : NOT_EDITED(task)
+  }
+
+  // A local_only lift (#1720, the owner, 2026-12-03: refused, the user had to hand-edit the file
+  // they had just asked about): one form, the user's click the yes; never a How you work line (a
+  // privacy setting the user made, never waived by a level), and never while they are away
+  private async lift(why: string, session: string): Promise<string> {
+    if (this.d.away && await this.d.away(session)) { // the web chat's one line, as the mod's consentAnswer
+      await this.d.chat?.(session, `${CONSENT_WAITING} ${LOCAL_QUESTION}`)
+      return `${why} The user is away, so nobody was asked.`
+    }
+    const a = await this.d.asker.ask(session, { title: 'Workbench', question: LOCAL_QUESTION, ...LOCAL_ASK })
+    return a === 'yes' ? '' : a === 'none' ? `${why} No OpenCode window is open to ask the user in.` : why
   }
 
   // execute.before: a shell call's line and workdir kept for the permission hook that follows it
@@ -651,6 +760,7 @@ export class Gates {
       const next = editedText(e.tool, input, now)
       if (next !== undefined) why = localOnlyRefusal(now, next)
     }
+    if (why) why = await this.lift(why, e.sessionID)
     if (why) throw new Error(why)
   }
 }
@@ -726,19 +836,50 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
     child.stdin?.end()
   })
   const root = sessionRoots({ session: sessions })
+  // Asking first's verdicts (#1720), read again only when a file a verdict reads changed
+  // (studio.ask_inputs: studio.json, How you work, upstream.json, coding.json)
+  let verdicts: { key: string; got: Verdicts } | undefined
+  const askFiles = () => {
+    const e = env(), p = place()
+    const studio = e.WB_STUDIO ? expandPath(e.WB_STUDIO, e, process.cwd()) : join(p.user, '.config', 'workbench', 'studio')
+    return [join(studio, 'studio.json'), join(studio, 'how-you-work.md'), upstreamFile(p), join(p.home, 'coding.json')]
+  }
+  const asks = async (session: string): Promise<Verdicts | null> => {
+    const key = askFiles().map(f => { const st = statSync(f, { throwIfNoEntry: false }); return st ? `${st.size}@${st.mtimeMs}` : '-' }).join('|')
+    if (verdicts?.key === key) return verdicts.got
+    const got = parseVerdicts((await run(['studio', 'asks', '--json'], { session, timeout: DRY_MS })).out)
+    if (got) verdicts = { key, got }
+    return got
+  }
+  // wb's chat.away for the session, only when chat/away.json has a time at all (upkeep.ts's away)
+  const away = async (session: string): Promise<boolean> => {
+    let at = 0
+    try { at = Number(JSON.parse(readText(join(place().home, 'chat', 'away.json')) ?? '{}')?.at) || 0 } catch { /* none */ }
+    if (!(at > 0)) return false
+    const r = await run(['chat', 'away'], { session, timeout: DRY_MS })
+    return r.code === 0 && r.out.trim() === 'away'
+  }
+  const chat = async (session: string, text: string) => {
+    await run(['chat', 'reply', `--text=${text}`, '--to=user'], { session, timeout: DRY_MS })
+  }
   const d: Deps = { run, git, asker, home: () => place().home, dir, root, read: readText,
-    mode: () => upstreamMode(readText(upstreamFile(place()))) }
+    mode: () => upstreamMode(readText(upstreamFile(place()))),
+    asks: async s => asks(await root(s)), away: async s => away(await root(s)), chat: async (s, t) => chat(await root(s), t) }
   await c.tool.transform(editor => {
     editor.namespace({ name: NAMESPACE, description: NAMESPACE_DESCRIPTION })
     for (const t of tools(d)) editor.add(t)
   })
   const gates = new Gates({
     places: place, dir, read: readText, write: writeText, real: realOf, classify: k.classify, coding: k.coding,
-    asker,
+    asker, asks: d.asks, away: d.away, chat: d.chat,
+    never: async (session, topics, label, about) => neverAsk(d, await root(session), topics, label, about),
+    // a gated change whose topic Asking first asks about (#1720): only that one goes through the tool
     dry: async (args, cwd, session) => {
       const argv = args[0] === '--settings' ? ['settings', 'set', ...args.slice(1), '--dry-run', '--json']
         : ['route', '--dry-run', '--json', ...args]
-      return gatedChange(await run(argv, { session: await root(session), cwd: existsSync(cwd) ? cwd : undefined, timeout: DRY_MS })) !== null
+      const owner = await root(session)
+      const q = gatedChange(await run(argv, { session: owner, cwd: existsSync(cwd) ? cwd : undefined, timeout: DRY_MS }))
+      return q !== null && askedFor(await asks(owner), topicsOf(argv, q), q).ask
     },
     allow: async (task, session) =>
       (await run(['coding', 'allow', task, `--said=${CODING_SAID}`], { session: await root(session), timeout: RUN_MS })).code === 0,
@@ -764,7 +905,8 @@ export async function consent(ctx: ServerContext): Promise<(() => Promise<void>)
     const approve = async (session: string, ids: string[]) => { writeApproval(place().home, 'upstream-ok.json', await root(session), { ids }) }
     const list = (d: string) => { try { return readdirSync(d) } catch { return [] } } // ask mode's outbox form
     const remotes = (cwd: string) => git(['remote', '-v'], cwd)
-    const upstream = new up.Upstream({ env, dir, read: readText, real: realOf, origin, remotes, asker, canPush, wb, approve, list })
+    const upstream = new up.Upstream({ env, dir, read: readText, real: realOf, origin, remotes, asker, canPush, wb, approve, list,
+      away: d.away, github: async s => { const v = (await d.asks!(s))?.github; return v ? v.ask : null } })
     await c.tool.hook('execute.before', e => upstream.before(e))
     // Posting to GitHub's daily form (ask mode's per-row one), at the user's typed prompt in the TUI
     // (never the web chat's, a subagent's or wb's own notices: deep.ts's usersWords)

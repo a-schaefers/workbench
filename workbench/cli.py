@@ -212,8 +212,8 @@ def coding_said(mode: str, who: str | None = None) -> tuple[str, str]:
 
 
 def coding_mode() -> str:
-    """coding.json's `mode` as chosen; none chosen is Asking first's `coding` verdict: ask at High,
-    else decide (#1720's review, 2026-12-03: High said "asks" while this said decide)."""
+    """coding.json's `mode` as chosen; none chosen is Asking first's `coding` verdict: ask at Careful,
+    else decide (#1720's review, 2026-12-03: the old High said "asks" while this said decide)."""
     mode = (store.read_json(store.home() / "coding.json", {}) or {}).get("mode")
     if mode in CODING:
         return mode
@@ -789,21 +789,59 @@ def ago(ts) -> str:
 
 
 def pick_model(role: str, size: str, wanted: str | None, stack=(), name: str | None = None,
-               tokens: int | None = None, side: str = "roles") -> tuple[models.Model, dict, str, dict]:
+               tokens: int | None = None, side: str = "roles", instead: str = "") -> tuple[models.Model, dict, str, dict]:
     """The task's model, its state, why, and how it was routed (task.json's `via`, `role` and an
     API model's keys): routes.resolve (#1016), the one asked for (an API one needs the user's yes in
     the mod's dialog, #1014, which cmd_start takes last: cli.start_gate), else the role's side: the router's choice on the evidence for the
     GPU (the record on this kind of work first: router.score; ``name``: the task's, which decides
     whether it explores, router.explores), or the role's API model. Exit 3 with one line for a
     role that can't run, never another model. ``tokens``: round 1's first request's input, for
-    the day cap's look ahead (runner.first_tokens, #1173)."""
+    the day cap's look ahead (runner.first_tokens, #1173). A role's API model that can't run at all
+    here (no key, not in the catalog: Refused.gpu_ok) runs this one task on the role's GPU side
+    when a GPU model can take it, said in one line, the role unchanged (#1720, the nagcheck,
+    2026-12-03: the driver was told to ask the user with that free local fix at hand). ``instead``:
+    the line to die with if the side asked for (the GPU, for a task wb start moved there) can't
+    run it either."""
     def gate(m):  # the dialog's yes is cmd_start's, after every refusal (#1104)
         if not API_RUNS:
             die(f"{m.id} {API_NOT_YET}", 3)
     try:
         return routes.resolve(role, size, wanted, stack, name, gate=gate, tokens=tokens, side=side)
     except routes.Refused as e:
-        die(str(e), e.code)
+        if instead:
+            die(instead, 3)
+        if not (e.gpu_ok and not wanted and side == "roles"):
+            die(str(e), e.code)
+        got = pick_model(role, size, None, stack, name, tokens, "gpu", instead=str(e))
+        print(gpu_side_note(role, str(e).split(". No GPU model", 1)[0], got[0]))
+        return got
+
+
+def gpu_side_note(role: str, reason: str, m: models.Model) -> str:
+    """The one line wb start says when a role's task runs on the role's GPU side because its API
+    side can't take it (#1720): the reason, the model, and that the role itself is unchanged."""
+    return f"note: {reason}, so this task runs on the GPU ({m.id}); the {role} role stays as set"
+
+
+def _default_cap(a, role: str) -> str:
+    """meter.take_default_cap's line for a start on a priced API model (--model, or the role's
+    API side) with no day cap at all, else '': it stopped before its first request and the driver
+    was told to ask the user for a cap (#1720, the nagcheck, 2026-12-03); the first API role takes
+    the same cap in wb route (#1322)."""
+    try:
+        if a.model:
+            m = models.resolve(a.model)
+        else:
+            doc = routes.read()
+            mid = (doc["roles"].get(role) or {}).get("api")
+            if not mid or routes.effective_via(doc, role) != "api":
+                return ""
+            m = models.lookup(mid)
+    except (KeyError, routes.RoutesError):
+        return ""
+    if m is None or m.kind != "api" or meter.is_plan(m) or meter.is_free(m) or meter.price(m) is None:
+        return ""
+    return meter.take_default_cap()
 
 
 def _role_cant_run(m: models.Model, state: dict, routed: dict) -> str | None:
@@ -1386,12 +1424,16 @@ def _role(a) -> str:
     return routes.role_and_size(getattr(a, "role", None), a.size)[0]
 
 
-def _local_only_check(a, repo: Path, role: str, sub: str | None) -> None:
-    """Refuse an API model for a local-only spot before any model is picked (#1021): exit 3 with
-    the choices (local_only_refusal); never the GPU instead."""
-    if why := local_only_refusal(repo, sub, role, a.model, a.local_only, lane_places(repo, sub, a),
-                                 a.base, side=routes.run_side() if getattr(a, "run", None) else "roles"):
+def _local_only_check(a, repo: Path, role: str, sub: str | None, side: str = "roles") -> str:
+    """An API model for a local-only spot before any model is picked (#1021): a --model, or a
+    deep workflow's item held to API, refused, exit 3 with the choices (local_only_refusal); a
+    role's start gets the line back, and wb start runs the task on the role's GPU side, said in one
+    line (#1720, the nagcheck, 2026-12-03: refused with a free GPU move the user had to approve),
+    dying with the line only if no GPU model can take it. '' when nothing is kept local."""
+    why = local_only_refusal(repo, sub, role, a.model, a.local_only, lane_places(repo, sub, a), a.base, side=side)
+    if why and (a.model or side == "api" or not routes.gpu_side_ok()):  # Agents API: never the GPU
         die(why, 3)
+    return why
 
 
 def lane_places(repo: Path, sub: str | None, a) -> list[tuple[str, str]]:
@@ -2003,13 +2045,21 @@ def cmd_start(a):
         if gone := [n for n in sk[1] if n not in lib]:
             print(f"note: {role}'s skills {', '.join(gone)}: not in the library (wb skill list), left out")
         handed = [n for n in sk[1] if n in lib]
-    _local_only_check(a, repo, role, _package(repo, Path(a.repo).resolve(), a.base))  # #1021
+    sub0 = _package(repo, Path(a.repo).resolve(), a.base)
+    side = routes.run_side() if getattr(a, "run", None) else "roles"
+    kept = _local_only_check(a, repo, role, sub0, side)  # #1021; the GPU side takes it (#1720)
     # round 1's first request, input and all, for the day cap's look ahead: without its input a
     # start within that of the cap passed, then the room refused that request at once (#1173)
     first = runner.first_tokens(prompt=spec_text, images=len(shown))  # each image too (#1199's review)
+    # a paid API start with no day cap at all takes the usual one by itself, said (#1720); never
+    # for a task the GPU side takes (a kept-local repo's), which spends nothing
+    if not kept and (capped := _default_cap(a, role)):
+        print(f"note: {capped}")
     # a deep workflow's item: the side Settings' Dynamic workflows card holds them to (#1627)
     m, state, why, routed = pick_model(role, size, a.model, stack, a.name, tokens=first,
-                                       side=routes.run_side() if getattr(a, "run", None) else "roles")
+                                       side="gpu" if kept else side, instead=kept)
+    if kept:
+        print(gpu_side_note(role, kept.split(": ", 1)[0], m))
     # a rate limit or outage a task met on this provider (api-health.json) is no refusal: the
     # keyhole waits it out inside the round, which stops as rate_limited or outage if it holds.
     # One 503 any task saw blocked every start of the role for 60 s, --queue and --force too, and
@@ -2028,7 +2078,23 @@ def cmd_start(a):
     # an API role's model: no fallback but the user's (above), and --force (a --model's) never starts it anyway: the task
     # went on to fail in the runner, the user never asked (#1016's review)
     if not state["available"] and not held_up and (line := _role_cant_run(m, state, routed)):
-        die(line, 3)
+        # its GPU side, when a GPU model can run it, for this task alone (#1720, the nagcheck:
+        # "Ask the user: fix that, or put the role on the GPU" with that free fix at hand)
+        if side == "api" or not routes.gpu_side_ok():  # Agents API: the user's switch keeps it off the GPU
+            die(line, 3)
+        reason = f"{m.id} can't run ({state['why']})"
+        m, state, why, routed = pick_model(role, size, None, stack, a.name, tokens=first, side="gpu", instead=line)
+        if not state["available"]:
+            die(line, 3)
+        print(gpu_side_note(role, reason, m))
+    # commands.json copies a credential into every task, which an API task never takes: its GPU
+    # side runs it, said (#1720, the nagcheck: refused, the user asked); with none, the refusal
+    if m.kind == "api" and not a.model and side != "api" and not routed.get("busy") and routes.gpu_side_ok() \
+            and (gap := _standing_gap(context.repo_conf(repo, sub0), repo, sub0, advice=False)):
+        m, state, why, routed = pick_model(role, size, None, stack, a.name, tokens=first, side="gpu",
+                                           instead=_standing_gap(context.repo_conf(repo, sub0), repo, sub0))
+        print(gpu_side_note(role, gap.split(": an API task", 1)[0], m)
+              + " (with the secret in an environment variable instead, it could run on API)")
     if not state["available"] and not held_up and not a.force:
         die(_cant_run(m, state), 3)
     # tracked files only: an untracked scratch file said so on every start (#1322)
@@ -2400,7 +2466,7 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
     from . import privacy
     e = {"image": images, "audio": audio, "video": videos}[kind].engines().get(engine)
     host = _online(kind, engine, e, privacy.local_only(repo) if e and media.online(e) else None, False)
-    n = c if c is not None else ONLINE_N if host else CANDIDATES[kind]
+    n = c if c is not None else _media_n(kind, host)
     if nobase := _no_base(repo, a.base):
         die(nobase)
     if not _identity(repo):
@@ -2452,7 +2518,7 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
           f"path>] -m \"<subject>\" commits the one chosen (default assets/<file>)")
     if host:
         print(f"online: {host} makes them, and wb spend doesn't count what it costs: say what the "
-              "service reported, and ask the user before more (--candidates)")
+              "service reported" + (", and ask the user before more (--candidates)" if studio.asks("spend")[0] else ""))
     if at := getattr(a, "after", None):
         print(f"note: held until {runner.clock(at)} (--after)")
     if store.caller_kind() in ("terminal", "other"):  # no host wakes either (_start's, 2026-12-02)
@@ -4290,12 +4356,12 @@ def cmd_splash(a):
 
 
 # wb settings (#1287): the web app's Settings rows (settings.py, the source of truth), for Claude
-# to explain the options and, on the user's clear ask and yes in the conversation, change one
+# to explain the options and, when the user asks for it in the conversation, change one
 # through the same writer the web app uses (the owner, 2026-11-24: "claude is an interactive
 # assistant to the web panel, in case a user gets confused about the options"; "We trust Claude")
 SETTINGS_GROUPS = {**routes.LABELS, "shared": "Shared", "web": "Web app", "gpu": "GPU", "api": "API", "terminal": "Terminal",
                    "experimental": "Experimental", "studio": "Studio"}
-SETTINGS_SET = "wb settings set <key> <value> changes one, on the user's clear ask and yes"
+SETTINGS_SET = "wb settings set <key> <value> changes one, when the user asks for that change"
 
 
 def settings_lines(rows: list[dict]) -> list[str]:
@@ -4440,16 +4506,19 @@ HEALTH = ("out of credit", *TRANSIENT)  # passing states: a role may name it
 API_RUNS = True
 
 
-def gate_refusal(what: str, command: str, tool: str = "workbench_route") -> str:
+def gate_refusal(what: str, command: str, tool: str = "workbench_route", topics=("roles", "spend")) -> str:
     """The refusal under Claude Code when the mod's dialog approved none of this (#1014), as
     patches' for a send (#1005): nothing Claude can type is the user's yes. Under an OpenCode
     driver (#1309) the same, naming the workbench plugin's ``tool``, whose form asks the user
     (#1314): nothing the driver types is either. In an agent's shell (WB_TASK, #1310) no dialog is
     the agent's: its reviewer or the user decides. Another driver's shell (`other`, 2026-12-02) has
-    no dialog wb knows of: the user runs it in a terminal of their own."""
+    no dialog wb knows of: the user runs it in a terminal of their own. Reached only when Asking
+    first asks about one of ``topics`` (routes.asked, #1720), so a driver's refusal names the line
+    that stops the asking, which the user's own words write."""
+    again = ask_off_hint(topics)
     if store.caller_kind() == "other":
         return (f"from a model's shell {what} only on the user's yes, and no dialog asks for it here, "
-                f"so nothing changed: the user runs it in a terminal of their own: {command}")
+                f"so nothing changed: the user runs it in a terminal of their own: {command}{again}")
     if store.caller_kind() == "agent":
         return (f"in an agent's shell {what} only on the user's yes in the driver's dialog, and the "
                 f"user approved none for this change, so nothing changed. Ask the reviewer "
@@ -4457,10 +4526,21 @@ def gate_refusal(what: str, command: str, tool: str = "workbench_route") -> str:
     if store.caller_kind() == "opencode":
         return (f"in OpenCode {what} only through the workbench plugin's form, and the user "
                 f"approved none for this change, so nothing changed (the plugin's {tool} tool asks "
-                f"them; is the plugin loaded?). Or the user runs it {patches.PANE_OR_TERMINAL}: {command}")
+                f"them; is the plugin loaded?). Or the user runs it {patches.PANE_OR_TERMINAL}: {command}{again}")
     return (f"in Claude Code {what} only through the workbench mod's dialog, and the user approved "
             f"none for this change, so nothing changed (is the mod loaded? wb doctor says). Or the "
-            f"user runs it in a terminal of their own: {command}")
+            f"user runs it in a terminal of their own: {command}{again}")
+
+
+def ask_off_hint(topics) -> str:
+    """A refusal's way to stop being asked (#1720: every ask that remains offers "don't ask me
+    about this again"): the topics asked about now, each the line the user's words write. "" for
+    none asked (or an agent's call, which never writes one)."""
+    on = [t for t in topics if t in studio.TOPICS and studio.asks(t)[0]]
+    if not on or store.caller_kind() == "agent":
+        return ""
+    return ("; if the user says not to ask about this again: "
+            + " and ".join(f'wb studio ask {t} never --said "<their words>"' for t in on))
 
 
 def _skipped() -> list[tuple[str, str]]:
@@ -4615,14 +4695,17 @@ def start_line(name: str, m: models.Model) -> str:
            f"{models.provider_name(m)} · {routes.thinking_of(m, 'off')}"
 
 
-def start_gate(name: str, m: models.Model) -> None:
+def start_gate(name: str, m: models.Model) -> bool:
     """Under Claude Code, an OpenCode driver or an agent's shell (store.under_model: #1309,
-    #1310), an API --model starts only on the host's dialog's yes (#1014); exit 3 otherwise. GPU
-    models pass as before."""
-    if m.kind != "api" or not store.under_model():
-        return
+    #1310), an API --model starts on the host's dialog's yes (#1014) when Asking first asks about
+    `spend` (routes.asked, #1720: not at the default level; always from an agent's shell); exit 3
+    without it. True when the dialog was asked and said yes. GPU models pass as before."""
+    if m.kind != "api" or not store.under_model() or not routes.asked(["spend"])[0]:
+        return False
     if not routes.approved({"start": {"task": name, "model": m.id}, "change": start_line(name, m)}):
-        die(gate_refusal("an API model starts", f"wb start {name} … --model {m.id}", "workbench_start"), 3)
+        die(gate_refusal("an API model starts", f"wb start {name} … --model {m.id}", "workbench_start",
+                         topics=["spend"]), 3)
+    return True
 
 
 def _route_start(a) -> None:
@@ -4667,7 +4750,8 @@ def _route_start(a) -> None:
         _images_fit(m, m.id)
         _images_room(shown)
     # no price, no cap, or today at the cap (#1019, #1089): wb start's too, its images counted
-    if why := meter.refusal(m, tokens=runner.first_tokens(prompt=spec_text, images=len(shown)), asked=True):
+    if (why := meter.refusal(m, tokens=runner.first_tokens(prompt=spec_text, images=len(shown)), asked=True)) \
+            and not why.endswith(meter.NO_CAP):  # wb start takes the usual cap itself (#1720)
         die(why, 3)
     # wb start's cheap refusals too, in place of a dialog for a start that then exits 1 or 3
     # (#1104, 2026-11-23): the model can't run, a --base naming no commit
@@ -4685,8 +4769,9 @@ def _route_start(a) -> None:
     if (why := _standing_gap(context.repo_conf(repo, sub), repo, sub)):
         die(why, 3)
     line = start_line(ns.name, m)
-    print(json.dumps({"change": line, "gate": True,
-                      "approval": {"start": {"task": ns.name, "model": m.id}, "change": line}})
+    ask, why = routes.asked(["spend"])  # the dialog only when Asking first asks (#1720)
+    print(json.dumps({"change": line, "gate": ask, "topics": ["spend"], "asks": why,
+                      **({"approval": {"start": {"task": ns.name, "model": m.id}, "change": line}} if ask else {})})
           if a.json else line)
 
 
@@ -4894,9 +4979,11 @@ def _agents_line(doc: dict) -> str:
 
 
 def cmd_route(a):
-    """Show or change the roles: which model each kind of work goes to (#1014). Under Claude
-    Code a change to the API side (a role's selector, API model, thinking on API, the cap) takes
-    the user's yes in the mod's dialog (route-ok.json); a GPU model pin needs none."""
+    """Show or change the roles: which model each kind of work goes to (#1014). Under a model a
+    change to the API side (a role's selector, API model, thinking on API, raising the cap) takes
+    the user's yes in the host's dialog (route-ok.json) only when Asking first asks about its
+    topics (routes.asked, #1720), from an agent's shell always; a GPU model pin, or lowering the
+    cap, never."""
     if a.start is not None:
         if not a.dry_run:
             die("--start goes with --dry-run (the mod's dialog for wb start --model)")
@@ -5283,12 +5370,18 @@ class _Unchanged(Exception):
 
 def _route_apply(a, argv: list[str], changed) -> None:
     """A change of wb route's, ``changed`` (doc -> routes.Change) computed on routes.json as it is:
-    --dry-run prints it (the mod's dialog), else it is written under the lock, under Claude Code
-    only on the dialog's approval of exactly ``argv`` and its line. One role or several (#1024)."""
+    --dry-run prints it (the mod's dialog when `gate`), else it is written under the lock. A
+    model's call waits for the dialog's approval of exactly ``argv`` and its line only when Asking
+    first asks about the change's topics (routes.asked, #1720: at the default level it is made on
+    the driver's call and its `changed:` line is what the driver tells the user), or always from an
+    agent's shell. One role or several (#1024)."""
     def noted(ch: routes.Change, broken: str) -> routes.Change:
         if broken and ch.line:  # never a silent start over: the line (the dialog) says it
             ch.line = f"routes.json couldn't be read ({broken}), so every role starts over on the GPU: {ch.line}"
             ch.gated = True
+            # it overwrites the user's file: Asking first's `delete`, asked at the default level
+            # (#1720's review, 2026-12-03: as `roles` it was written over with no dialog at all)
+            ch.topics = [*ch.topics, *(["delete"] if "delete" not in ch.topics else [])]
         return ch
 
     if a.dry_run:
@@ -5299,8 +5392,13 @@ def _route_apply(a, argv: list[str], changed) -> None:
             doc, broken = routes.normalize({}), str(e)
         ch = noted(changed(doc), broken)
         if a.json:
-            print(json.dumps({"change": ch.line, "gate": ch.gated,
-                              **({"approval": {"argv": argv, "change": ch.line}} if ch.gated else {})}))
+            # `gate`: whether the host's dialog asks now (Asking first, #1720), so a change it
+            # doesn't ask about runs with no dialog and the host shows its line instead
+            ask, why = routes.asked(ch.topics) if ch.gated else (False, "")
+            print(json.dumps({"change": ch.line, "gate": ask,
+                              # what Asking first decided it by: the host's toast says the line
+                              **({"topics": ch.topics, "asks": why} if ch.gated else {}),
+                              **({"approval": {"argv": argv, "change": ch.line}} if ask else {})}))
         else:
             print(ch.line or "unchanged")
         return
@@ -5317,10 +5415,14 @@ def _route_apply(a, argv: list[str], changed) -> None:
             if not ch.line:
                 print(f"unchanged: {routes.summary(held[0])}")
                 raise _Unchanged
-            if ch.gated and store.under_model():  # a model's call, never the web's click
+            # a model's call, never the web's click, and only on a topic Asking first asks about.
+            # Lowering the cap, or a first one, has no topic, but an agent's call changes no cap at
+            # all (#1720's review, 2026-12-03: it was let through once no dialog guarded it)
+            capped = routes._cap_was(ch.doc) != routes._cap_was(held[0]) and store.caller_kind() == "agent"
+            if (ch.gated or capped) and store.under_model() and routes.asked(ch.topics or ["spend"])[0]:
                 ok = routes.approved({"argv": argv, "change": ch.line})
                 if not ok:
-                    die(gate_refusal("a role changes", "wb " + shlex.join(argv)), 3)
+                    die(gate_refusal("a role changes", "wb " + shlex.join(argv), topics=ch.topics), 3)
                 by = "pane" if ok.get("by") == "pane" else "dialog"
             # each role's `thinks` read again: what the mod says of its thinking (#1263)
             new = routes.with_thinks(routes.stamp(ch, by))
@@ -5503,11 +5605,13 @@ def cmd_workflows(a):
         if a.side is None:
             print(f"{RUN_SIDE_LABEL}: {RUN_SIDES_SAID[routes.run_side()]}")
             return
-        # API only sends a GPU role's items to its API model: the user's own choice, made in the web
-        # app's Settings or a terminal, never by a model (no dialog asks for it)
-        if a.side == "api" and store.under_model():
-            die(f"{RUN_SIDE_LABEL} API only is the user's to set: in the web app's Settings "
-                "(Dynamic workflows) or a terminal (wb deepmode side api)", 3)
+        # API only sends a GPU role's items to its API model: Asking first's `spend` (#1720, the
+        # nagcheck: it was refused to every model, the user sent to Settings). A driver sets it on
+        # the user's words and says so; asked (Careful, or their "always ask" line), it stays theirs
+        # to set, as an agent's call always is
+        if a.side == "api" and store.under_model() and routes.asked(["spend"])[0]:
+            die(f"{RUN_SIDE_LABEL} API only is the user's to set here: in the web app's Settings "
+                "(Dynamic workflows) or a terminal (wb deepmode side api)" + ask_off_hint(["spend"]), 3)
         with store.locked(store.home() / "locks" / "workflows.lock"):
             doc = store.read_json(path, {})
             doc = doc if isinstance(doc, dict) else {}
@@ -5845,6 +5949,10 @@ def cmd_accept(a):
         die(f"a headless conversation ({os.environ['WB_HEADLESS']}) never merges: accept without --merge, "
             "and the user merges the branch")
     task = need(a.name)
+    # the user's standing word (#1720, Asking first's `merge`: "never ask: merge" in How you work, or
+    # commands.json repos.<path>.merge_on_accept): every accept merges; a scheduled fire's never,
+    # as its --merge (the user merges what ran while they were away)
+    a.merge = a.merge or (not os.environ.get("WB_SCHEDULE") and merge_on_accept(task))
     # a repo kept to linear history says so once, in commands.json `repos` (#352)
     a.merge_as = a.merge_as or (a.merge and context.repo_conf(
         gitops.repo_of(task.spec), task.spec.get("subdir")).get("merge")) or None  # its package's (#778)
@@ -6068,6 +6176,8 @@ def cmd_accept(a):
     print(f"accepted {a.name}: commit {commit} on {spec['branch']}" +
           (f", merged into {close['merge_into']} as {merged}{paid}" if merged else
            f"{paid}\n" + _merge_line(repo, spec, close, a)))
+    if not merged and not refused and (offer := _merge_offer()):
+        print(offer)
     _say(checked)
     _say(lessons.nudge(task, "accepted"))
     if refused:  # accepted, not merged: a script or Claude reading 0 went on as if main had it
@@ -6171,6 +6281,40 @@ def _gained_work(task: store.Task, repo: Path, commit: str) -> bool:
 
 
 NOT_MERGED = 5  # wb accept --merge's exit status when the accept stands and the merge was refused
+
+
+MERGE_OFFERED = "merge-offered.json"  # $WB_HOME: the first accept's offer to merge every one, said (#1720)
+
+
+def merge_on_accept(task: store.Task) -> bool:
+    """Whether wb accept merges ``task`` unasked: Asking first's `merge` not asked (the level never,
+    or the user's "never ask: merge" line in How you work; normal and careful leave the branch, its
+    merge command said), or commands.json's
+    repos.<path>.merge_on_accept for its repo (#1720, the nagcheck's ask-once-then-remember: the
+    user merged or said "merge" for every task). A merge it refuses leaves the accept standing,
+    as --merge's (NOT_MERGED)."""
+    if not studio.asks("merge")[0]:
+        return True
+    return context.repo_conf(gitops.repo_of(task.spec), task.spec.get("subdir")).get("merge_on_accept") is True
+
+
+MERGE_OFFER = ('tell the user once, in one line: say "always merge" and every accept merges from now on '
+               '(on their word: wb studio ask merge never --said "<their words>")')
+
+
+def _merge_offer() -> str:
+    """The first accept's offer, once ever ($WB_HOME/merge-offered.json), unless the user's line
+    already answered it either way, the merge isn't asked about (Never merges and says so), or
+    the user's "never ask: offers" line makes no offers (the nagcheck's review, 2026-12-03): below
+    careful an offer is a one-line mention, never a question (#1720, 2026-12-04), which this is:
+    MERGE_OFFER, a line the driver says to the user, where the text before it was an instruction
+    for a word they had never been told to say."""
+    path = store.home() / MERGE_OFFERED
+    if (studio.line_mode("merge") != "default" or not studio.asks("merge")[0]
+            or studio.verdict("offers")[2] == "no" or path.exists()):
+        return ""
+    store.write_json(path, {"at": store.now()})
+    return MERGE_OFFER
 
 
 def _merge_line(repo: Path, spec: dict, close: dict, a) -> str:
@@ -7122,9 +7266,9 @@ def cmd_bench(a):
         _, lines = bench.start(a.model or [], a.case or [], _skill_names(a.skill), a.label or "",
                                a.repeat)
         print("\n".join(lines))
-    elif a.bench_cmd == "self":  # spends Claude's tokens: the user's yes, every time (#118)
-        if not a.yes:
-            die("wb bench self runs Claude Code on the case and spends Claude tokens: add --yes")
+    elif a.bench_cmd == "self":  # spends Claude's tokens: run when the user asked, its spend said (#118)
+        # --yes is kept and ignored: it was demanded on every call, a cost confirmation Claude
+        # Code itself never asks (#1720, the nagcheck, 2026-12-03)
         try:
             with _ends_cleanly():  # claude -p and the checkout go with it, and a row says so (#589)
                 row = bench.self_run(a.case, a.turns)
@@ -7657,8 +7801,8 @@ def _sweep_desc(md: Path) -> str:
 def skill_sweep(repo: Path | None = None) -> list[dict]:
     """`wb skill import --sweep` (#1463 P4): the user's own skills, agents and commands from the
     other tools' places, each {kind, name, path, description, twin?}, for Claude to bring the ones
-    worth keeping into the library, the role cards or the flows, once and with the user's yes to
-    each. `twin`: what already has its name here (a library skill, a card, a flow). Nothing is
+    worth keeping into the library, the role cards or the flows, once, on the user's ask for the
+    import (no yes per item, #1720), each listed after. `twin`: what already has its name here (a library skill, a card, a flow). Nothing is
     read past the frontmatter, copied or changed. ``repo``: the project whose .claude/agents count."""
     home, ch = Path.home(), context.claude_home()
     oc = context.opencode_dirs()
@@ -7707,8 +7851,11 @@ def _skill_sweep(a) -> None:
         for x in items:
             print(f"  {x['name']}  {context.home_short(x['path'])}: {x['description'] or '(no description)'}"
                   + (f" · has a twin here: {x['twin']}" if x.get("twin") else ""))
-    print("read each one worth keeping, rewrite it in our format, and ask the user before adding each; "
-          "a global OpenCode skill reaches every agent until turned off: wb skill opencode <name> off")
+    # the user asked for the import: every item worth keeping goes in, listed after in one line,
+    # never a question per item (#1720, the nagcheck, 2026-12-03)
+    print("read each one, rewrite the ones worth keeping in our format and add them; then list what you "
+          "added in one line with how to undo it (wb skill retire <name>; a card's or flow's file "
+          "removed); a global OpenCode skill reaches every agent until turned off: wb skill opencode <name> off")
 
 
 def _skill_opencode(a) -> None:
@@ -7906,7 +8053,24 @@ def image_server_lines() -> list[str]:
     return out
 
 
-ONLINE_N = 1  # an online engine's candidates unless asked for more: each may be billed (cli._online)
+# an online engine's candidates unless asked for more: each may be billed (the owner, 2026-12-02). A
+# silent spend limit, as #1720 lets stay: only "ask the user before more" follows Asking first's `spend`
+ONLINE_N = 1
+
+
+def _media_n(kind: str, host: str) -> int:
+    """How many candidates wb image|audio|video and a generator role make unless told (--n,
+    --candidates): ONLINE_N for an online engine (each may be billed), else CANDIDATES[kind]."""
+    return ONLINE_N if host else CANDIDATES[kind]
+
+
+def media_pick(kind: str, where) -> str:
+    """What the driver does with the candidates (#1720): ask the user to pick, listen or watch when
+    Asking first asks about media-picks, else deliver its best by the checks, said."""
+    if studio.asks("media-picks")[0]:
+        return {"image": "then ask the user to pick", "audio": "then ask the user to listen to the ones you'd keep",
+                "video": "then ask the user to watch the ones you'd keep"}[kind]
+    return f"then deliver your best by those checks and say which; the others stay in {where}"
 
 
 def _online(kind: str, name: str | None, e: dict | None, kept: str | None, refs: bool) -> str:
@@ -7924,7 +8088,7 @@ def _online(kind: str, name: str | None, e: dict | None, kept: str | None, refs:
 def _online_said(host: str) -> None:
     if host:
         print(f"online: {host} made these, and wb spend doesn't count what it cost: say what the "
-              "service reported, and ask the user before making more")
+              "service reported" + (", and ask the user before making more" if studio.asks("spend")[0] else ""))
 
 
 # What wb image|audio|video tells the driver to do with what it made: (to one that sees pictures,
@@ -8231,7 +8395,7 @@ def cmd_image(a):
     a.engine = _role_engine(a, "image")
     name, e = _media_entry(images, a.engine)
     host = _online("image", name, e, _kept_here(a.ref) if e and media.online(e) else None, bool(a.ref))
-    a.n = a.n or (ONLINE_N if host else CANDIDATES["image"])
+    a.n = a.n or _media_n("image", host)
     out = Path(a.out) if a.out else store.home() / "images" / time.strftime("%Y%m%d-%H%M%S")
     try:
         # a kill at Claude's Bash limit ends it as an error would: the engine's group killed, the
@@ -8241,8 +8405,8 @@ def cmd_image(a):
                                    refs=a.ref or [], say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         die(str(e).strip("'\""))
-    print(f"{len(made)} image(s) in {out}: {look_hint('image')}; the .json beside each holds its "
-          "prompt and seed")
+    print(f"{len(made)} image(s) in {out}: {look_hint('image')}, {media_pick('image', out)}; the .json "
+          "beside each holds its prompt and seed")
     _decide_on_batch(made, a.prompt, out)
     _online_said(host)
 
@@ -8269,8 +8433,8 @@ def _decide_on_batch(made: list, prompt: str, out: Path) -> None:
 
 
 def cmd_audio(a):
-    """Local audio: Claude writes the brief, reads each candidate's checks (it can't hear them),
-    keeps one or asks the user to listen."""
+    """Local audio: Claude writes the brief, reads each candidate's checks (it can't hear them) and
+    keeps one, said (media_pick: the user listens only when Asking first asks about media-picks)."""
     if a.default is not None:
         return _media_default(audio, a.default, a.text)
     if a.list or not a.text or a.text.strip().lower() in ("list", "ls"):
@@ -8285,7 +8449,7 @@ def cmd_audio(a):
     a.engine = _role_engine(a, "audio")
     name, e = _media_entry(audio, a.engine, a.kind)
     host = _online("audio", name, e, _kept_here(a.ref) if e and media.online(e) else None, bool(a.ref))
-    a.n = a.n or (ONLINE_N if host else CANDIDATES["audio"])
+    a.n = a.n or _media_n("audio", host)
     out = Path(a.out) if a.out else store.home() / "audio" / time.strftime("%Y%m%d-%H%M%S")
     try:
         with _ends_cleanly():  # as wb image: the engine, the lease, the unload, the temp (#589)
@@ -8294,14 +8458,13 @@ def cmd_audio(a):
                                   check=not a.no_check, say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         die(str(e).strip("'\""))
-    print(f"{len(made)} clip(s) in {out}: {look_hint('audio')}; for music or a voice's character, "
-          "ask the user to listen")
+    print(f"{len(made)} clip(s) in {out}: {look_hint('audio')}, {media_pick('audio', out)}")
     _online_said(host)
 
 
 def cmd_video(a):
     """Local video (#1652, one more generator kind): Claude writes the brief, looks at each
-    candidate's strip of frames and reads its checks, shortlists, and asks the user to watch."""
+    candidate's strip of frames and reads its checks, and keeps one, said (media_pick, #1720)."""
     if a.default is not None:
         return _media_default(videos, a.default, a.prompt)
     if a.list or not a.prompt or a.prompt.strip().lower() in ("list", "ls"):
@@ -8317,7 +8480,7 @@ def cmd_video(a):
     a.engine = _role_engine(a, "video")
     name, e = _media_entry(videos, a.engine)
     host = _online("video", name, e, _kept_here(()) if e and media.online(e) else None, False)
-    a.n = a.n or (ONLINE_N if host else CANDIDATES["video"])
+    a.n = a.n or _media_n("video", host)
     out = Path(a.out) if a.out else store.home() / "videos" / time.strftime("%Y%m%d-%H%M%S")
     try:
         with _ends_cleanly():  # as wb image: the engine's group, the lease, the temp (#589)
@@ -8325,8 +8488,8 @@ def cmd_video(a):
                                    name=a.engine, say=lambda m: print(m, flush=True), wait=a.wait)
     except (KeyError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
         die(str(e).strip("'\""))
-    print(f"{len(made)} clip(s) in {out}: {look_hint('video')}, then ask the user to watch the ones "
-          "you'd keep; the .json beside each holds its prompt and seed")
+    print(f"{len(made)} clip(s) in {out}: {look_hint('video')}, {media_pick('video', out)}; the .json "
+          "beside each holds its prompt and seed")
     _online_said(host)
 
 
@@ -10264,11 +10427,41 @@ def _running(live, a) -> str:
     return ", ".join(t.name + (" (this session's)" if t.name in mine else f" ({_whose(t)})") for t in live)
 
 
+UPDATE_IDLE = "update-when-idle.json"  # $WB_HOME: the queued update's waiter, {pid, start, at} (#1720)
+
+
+def _queue_update(live, a) -> str:
+    """`wb update --when-idle` with tasks running: a detached waiter (wb update --idle-wait, its
+    output in update-when-idle.log) that updates once no runner is alive, one at a time; its line
+    (#1720, the nagcheck, 2026-12-03: the refusal had the driver ask the user to stop or wait)."""
+    path = store.home() / UPDATE_IDLE
+    got = store.read_json(path, {}) or {}
+    pid = got.get("pid") if isinstance(got, dict) else None
+    if isinstance(pid, int) and got.get("start") is not None and models._started(pid) == got.get("start"):
+        return f"update queued already: it runs once the running tasks finish ({_running(live, a)})"
+    with open(store.home() / "update-when-idle.log", "a") as log:
+        proc = detach([sys.executable, "-X", "utf8", str(PKG_ROOT / "bin" / "wb"), "update", "--idle-wait"],
+                      cwd=PKG_ROOT, stdout=log, stderr=log)
+    store.write_json(path, {"pid": proc.pid, "start": models._started(proc.pid), "at": store.now()})
+    return (f"update queued: it runs once the running tasks finish ({_running(live, a)}); "
+            "wb update --stop runs it now")
+
+
+def _idle_wait() -> None:
+    """The queued update's waiter: until no task's runner is alive (looked at every 30 s)."""
+    while any(runner_alive(t) for t in store.all_tasks()):
+        time.sleep(30)
+    (store.home() / UPDATE_IDLE).unlink(missing_ok=True)
+
+
 def cmd_update(a):
     """Bring this copy up to date with its origin: the marketplace's clone through Claude Code
     (which also refreshes the mod's cached copy), a developer's clone with a fast-forward pull,
     and a clone's patches on branch `local` rebased onto the news (#1005).
-    --check only says whether there is news; --if-due asks the network at most weekly."""
+    --check only says whether there is news; --if-due asks the network at most weekly.
+    --when-idle, with tasks running, queues it for when they finish (_queue_update, #1720)."""
+    if getattr(a, "idle_wait", False):
+        _idle_wait()
     kind = _install_kind()
     if kind == "opencode":  # nothing of wb's to pull or rebase: never a git error (#1311's third review)
         print(f"OpenCode's install at {PKG_ROOT}: {ocplugin.updated_by()}" if a.check else
@@ -10385,12 +10578,18 @@ def cmd_update(a):
         elif behind:  # nothing to pull: no task needs stopping, the plugin steps still run
             steps.insert(0, ["git", "-C", str(PKG_ROOT), "pull", "-q", "--ff-only"])
     live = [t for t in store.all_tasks() if runner_alive(t)] if behind != 0 or rebased else []
+    if live and not a.stop and getattr(a, "when_idle", False):  # #1720: queued, said in one line
+        say_later()
+        print(_queue_update(live, a))
+        return
     if live and not a.stop:  # a pull would change the git shim, the lane and the ask server under them
         # whose each is: the advice was an unscoped `wb stop --all`, which parked other live
-        # sessions' agents and acknowledged their news, so no wake ever came there (#694)
+        # sessions' agents and acknowledged their news, so no wake ever came there (#694). No
+        # question to relay either (#1720): --when-idle queues it, said in one line
         say_later()
-        die(f"tasks are running ({_running(live, a)}): update when they finish, or wb update --stop "
-            "(stops them; each one's session is told to wb resume it)")
+        die(f"tasks are running ({_running(live, a)}): wb update --when-idle runs it once they finish "
+            "(say so in one line), or wb update --stop stops them now (each one's session is told to wb "
+            "resume it)")
     stopped = ""
     if live:
         print(_stop_for_update(live))
@@ -10575,12 +10774,22 @@ def cmd_upstream(a):
             else:
                 row = upstream.add(kind, a.repo or upstream.default_repo(), a.body_file, title=a.title,
                                    number=int(a.args[1]) if kind == "comment" else None)
-            if store.under_model() and upstream.mode() != "auto":  # the outbox: never a dialog mid-work
+            # the outbox: never a dialog mid-work; one the user asked for goes on with send --now
+            if store.under_model() and upstream.effective_mode() != "auto":
                 print(upstream.queued_line(row))
             else:
                 print("\n".join(upstream.send([row["id"]], _send_queued_pr)))
         elif a.action == "send":
-            print("\n".join(upstream.send(a.args, _send_queued_pr)))
+            # --now (#1720): a post the user asked for this turn, which their host asks about at once
+            # (its dialog, as the daily one's, writes upstream-ok.json); a "Not now" leaves it queued
+            try:
+                print("\n".join(upstream.send(a.args, _send_queued_pr)))
+            except upstream.UpstreamError as e:
+                if not (a.now and store.under_model() and store.caller_kind() != "agent"
+                        and str(e).startswith("not sent: the posts wait")):
+                    raise
+                print(f"kept in the outbox, not posted: the user didn't approve it now (wb upstream lists it; "
+                      f"the daily ask comes at their first turn tomorrow)")
         elif a.action == "drop":
             gone = upstream.drop(a.args)
             print(f"dropped {', '.join(gone)}" if gone else "nothing to drop")
@@ -11485,8 +11694,9 @@ def parser() -> argparse.ArgumentParser:
                       "auto (default: updates them and says so), ask (one question first), off (reports only)")
     x.add_argument("value", nargs="?", metavar="auto|ask|off")
     # Asking first (#1720): the level, a topic's line in How you work, and every topic's verdict
-    x = ss.add_parser("level", help="print or set Asking first: low, medium (default) or high")
-    x.add_argument("value", nargs="?", metavar="low|medium|high")
+    x = ss.add_parser("level", help="print or set Asking first: never, normal (default) or careful "
+                      "(the old low and medium are normal, high is careful)")
+    x.add_argument("value", nargs="?", metavar="never|normal|careful")
     x = ss.add_parser("ask", help="write a topic's line in How you work's Asking section: never or always "
                       "ask, or default (the line removed: the level decides); github, coding and updates write "
                       "their Settings row through")
@@ -11885,7 +12095,7 @@ def parser() -> argparse.ArgumentParser:
                    help="on or off; probe's on means large files only (wb experiment says what it does)")
     s.set_defaults(f=cmd_experiment)
     s = sub.add_parser("settings", help="the web app's Settings: list every row and its choices, or "
-                       "`set` one on the user's clear ask and yes")
+                       "`set` one when the user asks for that change")
     s.add_argument("--json", action="store_true", help="the rows as JSON (the web app's)")
     s.set_defaults(f=cmd_settings, action=None, dry_run=False)
     sp = s.add_subparsers(dest="action", metavar="set|offers|help")
@@ -11898,7 +12108,7 @@ def parser() -> argparse.ArgumentParser:
                       "but not set up), or nothing (the mod's check of an old offer)")
     x.add_argument("key", metavar="KEY", help="a row's key, as wb settings lists it")
     x.add_argument("--json", action="store_true", help='{"key": KEY, "help": the note or null}')
-    x = sp.add_parser("set", help="change one row, on the user's clear ask and yes")
+    x = sp.add_parser("set", help="change one row, when the user asks for that change")
     x.add_argument("key", metavar="KEY", help="a row's key, as wb settings lists it")
     x.add_argument("value", metavar="VALUE", help="one of its choices; a number or off for a number "
                    "row; any exact API model id where the row says so")
@@ -12163,7 +12373,7 @@ def parser() -> argparse.ArgumentParser:
     x = bs.add_parser("self", help="the case written by Claude (claude -p), graded alike: what "
                       "writing it cost Claude, against the handoff")
     x.add_argument("case")
-    x.add_argument("--yes", action="store_true", help="spend Claude tokens on it (required)")
+    x.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)  # once required; a no-op (#1720)
     x.add_argument("--turns", type=int, default=bench.SELF_TURNS, help="claude -p's turn cap (40)")
     bs.add_parser("stop", help="stop the run, closing its replay")
     x = bs.add_parser("report", help="pass rates by model and label, and each case")
@@ -12249,6 +12459,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--if-due", action="store_true", help="check (as --check), asking origin at most weekly")
     s.add_argument("--stop", action="store_true", help="stop the running tasks first; each one's "
                    "session is told to wb resume it")
+    s.add_argument("--when-idle", action="store_true", help="with tasks running, update once they finish "
+                   "(a waiter in the background)")
+    s.add_argument("--idle-wait", action="store_true", help=argparse.SUPPRESS)  # the waiter itself
     s.set_defaults(f=cmd_update)
     s = sub.add_parser("patch", help="your own fixes to workbench, kept across wb update: init, list, "
                        "drop, upstream, send, check, zip")
@@ -12301,6 +12514,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--dir", help="post pr: the clone the branch is in (tracked first if it isn't)")
     s.add_argument("--branch", help="post pr: the branch to send, its tip as it is now")
     s.add_argument("--draft", action="store_true", help="post pr: open it as a draft")
+    s.add_argument("--now", action="store_true", help="send: a post the user asked for this turn; their host "
+                   "asks them at once instead of at tomorrow's first turn")
     s.add_argument("--json", action="store_true", help="ask, outdated: as JSON")
     s.add_argument("--fresh", action="store_true", help="outdated: ask every index again, past the day's cache")
     s.add_argument("--from", dest="from_", metavar="VERSION", help="record: the version or commit before; pin: the "

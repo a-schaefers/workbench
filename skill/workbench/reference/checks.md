@@ -22,7 +22,8 @@ typecheck, or compiler commands"). The owner's decision, 2026-11-22: no LSP, no 
 Every one must pass on the base: the runner's base check runs `--test` once before round 1 and the
 first report says what it saw. A check that fails on the base is noise the agent didn't cause:
 drop it, or narrow it to the files the task touches. Never install a checker, add its config or
-its dependency yourself: that is the user's (ask, and say what it would catch).
+its dependency to their project unasked: name it in one line of your report, with what it would
+catch, and install it when they ask.
 
 ## Writing the command
 - **It must fail by exit status.** Some exit 0 on what you want caught: Guile's `guild compile`
