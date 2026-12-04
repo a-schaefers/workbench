@@ -600,11 +600,25 @@ class TearDown(Base):
     def test_wb_routes_catalog_read_is_a_writer_left_until_it_has_written_its_cache(self):
         # #1225's review (2026-11-24): `wb route --json` with no catalog cache starts a detached
         # read (cli._read_catalog_later), neither a runner nor a thread; it wrote state/hosted.json
-        # ~50 ms after the directory went, making it again, so remove_tmp waits for it too
+        # ~50 ms after the directory went, making it again, so remove_tmp waits for it too.
+        # The read is held on a FIFO until the test has looked: unheld, it could end before the
+        # look on a loaded runner, and the test failed though writers_left was right (nightly run
+        # 47361350863, WSL, 2026-12-04). The test's end is O_RDWR, open at once, never inherited.
+        hold = Path(self.tmp.name) / "serve.hold"
+        os.mkfifo(hold)
+        held = [os.open(hold, os.O_RDWR)]
+
+        def let_go():  # once: a closed fd's number may be another's by the cleanups
+            while held:
+                os.close(held.pop())
+        self.addCleanup(let_go)  # a failed look still lets the read end before remove_tmp waits
+        os.environ["FAKE_SERVE_HOLD"] = str(hold)
         hosted = runner.models.hosted_path()
         self.assertFalse(hosted.exists())
         json.loads(run_wb("route", "--json"))
         self.assertTrue(any("hosted_doc" in argv for _, argv in writers_left(self.tmp.name)))
+        self.assertFalse(hosted.exists())  # still reading: it writes only once let go
+        let_go()  # EOF for the fake's server: the read goes on and writes its cache
         self.assertEqual(wait_writers(self.tmp.name, 20), [])
         self.assertTrue(hosted.exists())  # it had written when the wait said it was done
 
@@ -14794,16 +14808,22 @@ class Lane(Base):
         self.start("t-lp", "hang")
         deadline = time.time() + 20
         while store.Task("t-lp").status.get("phase") != "running" and time.time() < deadline:
-            time.sleep(0.2)
+            time.sleep(POLL)
         task = store.Task("t-lp")
         want = Path(self.tmp.name) / "assets" / "shared"
         got = {}
         t = threading.Thread(target=lambda: got.update(a=ask_mcp.ask(
             task, "the spec says to write the atlas there", path=str(want))))
         t.start()
-        while not task.status.get("asking") and t.is_alive():
-            time.sleep(0.1)
-        note = store.read_jsonl(store.home() / "notify.jsonl")[0][-1]["text"]
+        # the notice, not status.asking: relay sets the phase before it raises the notice (so a
+        # reader of the notice sees the task asking), and nightly 47361350863 (2026-12-04) read
+        # notify.jsonl between the two and found it empty
+        questions = lambda: [r for r in store.read_jsonl(store.home() / "notify.jsonl")[0]  # noqa: E731
+                             if r["task"] == "t-lp" and r["kind"] == "question"]
+        while not questions() and t.is_alive():
+            time.sleep(POLL)
+        self.assertTrue(questions(), f"no question notice: {got}")
+        note = questions()[-1]["text"]
         self.assertIn(f"wb allow t-lp --path {want}", note)
         run_wb("allow", "t-lp", "--path", str(want))
         t.join(10)

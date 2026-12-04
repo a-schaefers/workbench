@@ -169,7 +169,8 @@ prints `{"url": ...}`, a server on 127.0.0.1 asking Basic `opencode:<OPENCODE_PA
 otherwise), until its stdin closes: GET /api/plugin `{location, data: [plugins]}`, GET /api/model
 the same `{location, data}`. FAKE_COLD (a number) plays OpenCode 2.4's cold server (2026-11-24): its
 first FAKE_COLD plugin.list reads list no plugin, and model.list until then lists only the
-catalog's first entry; FAKE_SERVE_PID, a file: the server writes its pid there. `models` prints `<provider>/<id>` lines and, like
+catalog's first entry; FAKE_SERVE_PID, a file: the server writes its pid there; FAKE_SERVE_HOLD, a FIFO: the server
+reads it to EOF before it prints its URL, so the catalog read lives until the test closes its end. `models` prints `<provider>/<id>` lines and, like
 2.3.2, takes no provider argument; `auth list --format json` prints `[{id, name, connections:
 [{type: "credential", id, label, method: "key"}]}]` per provider. FAKE_CALLS, a file: each `api`,
 `models`, `serve` and `auth` call appends its argv (how often wb read the catalog); FAKE_CATALOG_FAIL:
@@ -541,6 +542,13 @@ if args[:2] == ["serve", "--stdio"]:
     if os.environ.get("FAKE_SERVE_PID"):
         with open(os.environ["FAKE_SERVE_PID"], "w") as fh:
             fh.write(str(os.getpid()))
+    if os.environ.get("FAKE_SERVE_HOLD"):  # a FIFO: held until the test closes its end (EOF)
+        # opened without waiting for a writer (one already gone is EOF at once), then read blocking
+        hold = os.open(os.environ["FAKE_SERVE_HOLD"], os.O_RDONLY | os.O_NONBLOCK)
+        os.set_blocking(hold, True)
+        while os.read(hold, 4096):
+            pass
+        os.close(hold)
     server = Listens(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(json.dumps({"url": f"http://127.0.0.1:{server.server_address[1]}"}), flush=True)

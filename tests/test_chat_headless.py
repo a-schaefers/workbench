@@ -79,6 +79,19 @@ FAKE_CLAUDE = textwrap.dedent(f"""\
     """)
 
 
+# Windows' powershell.exe as keep_awake sees it on WSL (hardware.powershell: PATH first): holds
+# cli.WINDOWS_AWAKE until its stdin closes, at once; anything else (a GPU read) answers nothing
+FAKE_POWERSHELL = """#!/bin/sh
+case "$*" in *SetThreadExecutionState*) exec cat >/dev/null ;; esac
+"""
+
+
+def fake_powershell(d: Path) -> None:
+    """FAKE_POWERSHELL as ``d``/powershell.exe (``d`` on PATH before Windows' own)."""
+    (d / "powershell.exe").write_text(FAKE_POWERSHELL)
+    (d / "powershell.exe").chmod(0o755)
+
+
 # a tmux that never runs one (#1748's PR 5): each call logged; `new-session` starts its command
 # (the fake claude above) detached with the session's -c and -e, the pane's text is
 # FAKE_TMUX_DIR/<name>.pane (else FAKE_TMUX_SCREEN, else an idle Claude Code), attached terminals
@@ -172,6 +185,11 @@ class FakeDrivers(Served):
         self.bin.mkdir()
         (self.bin / "claude").write_text(FAKE_CLAUDE)
         (self.bin / "claude").chmod(0o755)
+        # keep_awake's Windows side on WSL (#777): a turn starts one, and the real powershell.exe
+        # reads the pipe that ends with the turn only after its start-up and Add-Type, cold up to
+        # past tearDown's 15 s (the nightly's wsl job, run 47361350863, 2026-12-04: a process's
+        # first two tests here failed naming it); this one ends with the turn, as a warm one does
+        fake_powershell(self.bin)
         self.log = tmp / "claude-calls.jsonl"
         os.environ.update(PATH=f"{self.bin}{os.pathsep}{without_real_drivers(os.environ['PATH'], tmp / 'no-drivers')}",
                           FAKE_CLAUDE_LOG=str(self.log),
@@ -1906,6 +1924,11 @@ class HeadlessGates(Base):
         path.write_text(json.dumps({"data": ROLE_CATALOG, "auth": ROLE_AUTH}))
         os.environ["WB_FAKE_CATALOG"] = str(path)
         models.hosted(fresh=True)
+        # its runners' keep_awake on WSL: the fake that ends with the runner, as FakeDrivers' turns
+        bin = Path(self.tmp.name) / "ps-bin"
+        bin.mkdir()
+        fake_powershell(bin)
+        os.environ["PATH"] = f"{bin}{os.pathsep}{os.environ['PATH']}"
         self.routes = Path(os.environ["WB_ROUTES"])
         self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {
             "trivial": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}))
