@@ -140,7 +140,8 @@ to a subagent goes to a role, and each role has its own model, on your GPU or fr
 with its own fallback. Workbench tracks results per role, so it learns which model does each kind
 of work well.
 
-Three roles are built in:
+Three roles come built in, and you can add as many of your own as you need:
+
 - **Complex coding:** features, fixes across files, refactors, anything with tests to get right.
 - **Trivial coding:** small mechanical changes, such as a rename, a one-line fix or a comment.
 - **English writing:** documentation, README sections, release notes and messages.
@@ -148,19 +149,28 @@ Three roles are built in:
 The orchestrator agent picks a role by its **Used for** description, which you can rewrite for any
 role. You can also limit a role to skills you choose.
 
-To add a role, use **Add a role** in Settings, or ask the orchestrator agent. A new role needs a
-name and a Used for description; it starts on your GPU, and you can then give it any model. A role
-can also make media instead of code: give it one of your image, audio or video engines, and work
-such as sprite edits or sound effects goes there.
+To add a role, use **Add a role** in Settings, or ask the orchestrator agent. Give it a name and a
+Used for description, then choose its model as for any role: a model on your GPU, or any API
+provider's model, with its own fallback.
+
+A role can also make media instead of code: give it one of your image, audio or video engines,
+local or a paid service, and that kind of work goes there. For example:
+
+- **Sound effects** on MOSS, on your own GPU, for a game's hits, footsteps and menu clicks.
+- **Voice-over** on ElevenLabs, for narration and character lines.
+- **Video clips** on Veo through VidLab, for trailers and short product shots.
 
 Deep workflows have roles of their own (Finder, Verifier, Judge, Fixer, Reviewer, Builder, Chooser
 and Critic). Each uses a built-in role's model until you give it one.
 
-The roles also grow with use. When the orchestrator agent keeps getting work that no role fits, it
-adds a role for it. When a role's results show that another model gets more of its work accepted,
-it moves the role to that model. These changes go through Asking first like any role change you
-make, each one is announced with a way to undo it, and none is ever made to a role you set
-yourself. Undoing one records your choice, so it isn't made again.
+Setting up roles by hand is optional: the orchestrator agent also shapes them as you work. When it
+keeps getting a kind of work that no role fits, it adds a role for it, media roles included. When a
+role's results show that another model gets more of its work accepted, or does as well for less, it
+moves the role to that model. When you tell it how you want a role set up, it keeps that in How you
+work and follows it from then on. It never changes a role you set yourself, never moves a
+GPU-only setup onto a paid API or onto a provider you don't already use, and goes through Asking
+first like any change you make. Each change is announced with a way to undo it, and undoing one
+records your choice, so it isn't made again.
 
 ### Setups
 
