@@ -243,6 +243,53 @@ test('#1780: a wb patch send in a line lets no other send upstream in it through
   } finally { t.done() }
 })
 
+test('#1781: wb upstream send --now asks in the form at once, and its yes is wb\'s for exactly those posts; a no, no TUI or away refuses it saying so', async () => {
+  // #1737's scan, 2026-12-04: wb promised "their host asks them at once", no form came, and wb told
+  // the driver the user hadn't approved what nobody had asked them
+  const t = setup('yes')
+  try {
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    const box = join(t.root, 'outbox')
+    mkdirSync(box, { recursive: true })
+    writeFileSync(join(box, 'aaaa0001.json'), JSON.stringify({ id: 'aaaa0001', kind: 'issue', repo: 'x/y', title: 'The push fails', at: 1 }))
+    writeFileSync(join(box, 'aaaa0001.md'), 'what went wrong')
+    let answer: Answer = 'yes', away = false
+    const asked: { question: string; no: string }[] = [], approved: string[][] = []
+    const read = (path: string) => { try { return readFileSync(path, 'utf8') } catch { return undefined } }
+    const up = new Upstream({
+      env: () => ({ HOME: t.home, WB_HOME: t.root }), dir: async () => t.work, read, real: x => x, origin: async () => '',
+      asker: { ask: async (_s, q) => { asked.push({ question: q.question, no: q.no }); return answer } },
+      approve: async (_s, ids) => { approved.push(ids) }, list: d => { try { return readdirSync(d) } catch { return [] } },
+      away: async () => away,
+    })
+    const now = (command: string) => up.refusal(t.shell(command))
+    expect(await now('wb upstream send aaaa0001 --now')).toBe('')
+    has(asked[0]?.question, '• aaaa0001  issue on x/y: The push fails')
+    has(asked[0]?.question, 'Body:\nwhat went wrong')
+    expect(asked[0]?.no).toBe('Not now')
+    expect(await now('wb upstream send --now')).toBe('')                      // every waiting post
+    expect(approved).toEqual([['aaaa0001'], ['aaaa0001']])
+    answer = 'no'
+    has(await now('wb upstream send aaaa0001 --now'), 'the user said not now')
+    answer = 'none'
+    expect(await now('wb upstream send aaaa0001 --now')).toBe(NO_FORM_SENT)
+    away = true
+    has(await now('wb upstream send aaaa0001 --now'), "the user isn't at the terminal")
+    away = false
+    expect(approved.length).toBe(2)
+    // auto and never are wb's; a post not in the outbox is wb's to name; text is no call
+    const n = asked.length
+    for (const mode of ['auto', 'never']) {
+      writeFileSync(t.mode, JSON.stringify({ mode }))
+      expect([mode, await now('wb upstream send aaaa0001 --now')]).toEqual([mode, ''])
+    }
+    writeFileSync(t.mode, JSON.stringify({ mode: 'daily' }))
+    for (const line of ['wb upstream send bbbb0002 --now', 'echo "wb upstream send aaaa0001 --now"', 'wb upstream send aaaa0001'])
+      expect([line, await now(line)]).toEqual([line, ''])
+    expect([asked.length, approved.length]).toEqual([n, 2])
+  } finally { t.done() }
+})
+
 test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily stays where github is asked or wb can\'t say (#1720)', async () => {
   // the owner, 2026-12-04: Never "asks nothing, not even before GitHub posts", each said in a line;
   // a hand-chosen never is the user's row and stands

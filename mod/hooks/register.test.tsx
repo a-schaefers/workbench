@@ -4740,6 +4740,47 @@ test('#1780: for upstream\'s maintainer the other send in the line is theirs, an
   await clock.advance(1000)
 })
 
+test('#1781: wb upstream send --now asks the user at once, and its yes is wb\'s for exactly those posts; a no refuses it saying so', async ($, on) => {
+  // #1737's scan, 2026-12-04: wb promised "their host asks them at once", no dialog came, and wb
+  // told Claude the user hadn't approved what nobody had asked them
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  const outbox = ['aaaa0001.json', 'aaaa0001.md']
+  fakeTasks(on, files, outbox)
+  const w = upstreamWorld(on, files)
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  files['/wb/outbox/aaaa0001.json'] = JSON.stringify({ id: 'aaaa0001', kind: 'issue', repo: 'x/y', title: 'The push fails', at: 1 })
+  files['/wb/outbox/aaaa0001.md'] = 'what went wrong'
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const bash = async (command: string) => ((await $.tool.call({ tool: 'Bash', command } as any)) as any).deny as string | undefined
+  w.answer = 'Send it'
+  expect(await bash('wb upstream send aaaa0001 --now')).toBeUndefined()
+  expect(w.asked.length).toBe(1)
+  expect(w.asked[0]).toContain('• aaaa0001  issue on x/y: The push fails')
+  expect(w.asked[0]).toContain('Body:\nwhat went wrong')
+  expect(w.options[0]).toEqual(['Send it', 'Not now', "Send it, and don't ask again"])
+  expect(JSON.parse(files['/wb/upstream-ok.json']!)).toEqual({ ids: ['aaaa0001'], at: 1_800_000_001 })
+  delete files['/wb/upstream-ok.json']
+  expect(await bash('wb upstream send --now')).toBeUndefined()             // every waiting post: asked by name
+  expect(JSON.parse(files['/wb/upstream-ok.json']!).ids).toEqual(['aaaa0001'])
+  delete files['/wb/upstream-ok.json']
+  w.answer = 'Not now'
+  expect(await bash('wb upstream send aaaa0001 --now')).toContain('the user said not now')
+  expect('/wb/upstream-ok.json' in files).toBe(false)
+  // auto and never are wb's; a post not in the outbox is wb's to name; text is no call
+  const n = w.asked.length
+  for (const mode of ['auto', 'never']) {
+    files[UPSTREAM_JSON] = JSON.stringify({ mode })
+    expect([mode, await bash('wb upstream send aaaa0001 --now')]).toEqual([mode, undefined])
+  }
+  files[UPSTREAM_JSON] = JSON.stringify({ mode: 'daily' })
+  for (const line of ['wb upstream send bbbb0002 --now', 'echo "wb upstream send aaaa0001 --now"', 'wb upstream send aaaa0001'])
+    expect([line, await bash(line)]).toEqual([line, undefined])
+  expect([w.asked.length, '/wb/upstream-ok.json' in files]).toEqual([n, false])
+  await clock.advance(1000)
+})
+
 test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily stays where github is asked or wb can\'t say (#1720)', async ($, on) => {
   // the owner, 2026-12-04: Never "asks nothing, not even before GitHub posts", each said in a line;
   // the file's daily held them in the outbox and asked once a day, as the mod read upstream.json alone

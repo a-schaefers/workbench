@@ -92,8 +92,9 @@ import type { Gate as CommandGate } from './core'
 import type { Part as RowPart } from './tasks'
 // the command line as bash reads it and the consent gate's reading of it, shared with the OpenCode
 // plugin's upstream gate (#1296); still exported from here
-import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, originIs, outwardPlaces, removedBy,
-  runs, shownCommand, shownInput, spawns, TRACKED, trackedAims, trackedWhere, upstreamAim, W } from './shell'
+import { absolutePath, delegates, gatedWhere, GITHUB_MCP, inside, mcpAimsUpstream, mentions, NOW_AWAY, NOW_NOT_SENT, nowQuestion,
+  originIs, outwardPlaces, removedBy, runs, sendsNow, shownCommand, shownInput, spawns, TRACKED, trackedAims, trackedWhere, upstreamAim,
+  W } from './shell'
 import type { Aim, Target as TrackedTarget } from './shell'
 export { absolutePath, delegates, mcpAimsUpstream, mentions, originIs, shownCommand, trackedAims, trackedWhere, upstreamAim }
 export type { Aim }
@@ -1244,6 +1245,42 @@ async function askOutbox($: any, waiting: Row[]): Promise<void> {
     const sent = await runWb($, ['upstream', 'send', id], 600_000)
     $.ui.toast(`workbench: ${brief(sent.out)}`)
   }
+}
+
+// `wb upstream send <ids> --now` (#1781): a post the user asked for this turn, asked about at once
+// (#1720's nagcheck: never left for tomorrow's ask). wb said "their host asks them at once", and no
+// host did: nothing wrote upstream-ok.json, and wb told Claude the user had said no (#1737's scan,
+// 2026-12-04). Daily or ask (as wb reads the mode): the dialog for exactly those posts, its yes
+// written for wb (upstream-ok.json, as the daily dialog's) before the call runs; a no, a dismissal or
+// nobody to ask refuses the call, saying which, the posts left in the outbox. Auto and never: wb
+// decides (it sends, or keeps the draft). Posts not all in the outbox: wb says which.
+async function nowRefusal($: any, e: Row): Promise<string> {
+  const tool = String(e.tool ?? '')
+  if ((tool !== 'Bash' && tool !== 'Monitor') || typeof e.command !== 'string') return ''
+  const ids = sendsNow(e.command)
+  if (!ids) return ''
+  const mode = await upstreamMode($)
+  if (mode !== 'daily' && mode !== 'ask') return ''
+  const box = `${mem.root}/outbox`
+  const names = ids.length ? ids : ((await $.fs.list(box).catch(() => [])) ?? [])
+    .map((x: Row) => String(x.name ?? '')).filter((n: string) => /^[0-9a-f]{8}\.json$/.test(n)).map((n: string) => n.slice(0, -5)).sort()
+  const posts: { row: Row; body: string }[] = []
+  for (const id of names) {
+    if (!/^[0-9a-f]{8}$/.test(id)) return ''
+    let row: Row
+    try { row = JSON.parse(await $.fs.read(`${box}/${id}.json`)) } catch { return '' }
+    if (String(row?.id ?? '') !== id) return ''
+    posts.push({ row, body: await $.fs.read(`${box}/${id}.md`).catch(() => '') })
+  }
+  if (!posts.length) return ''
+  const q = nowQuestion('Claude', posts)
+  const a = await consentAnswer($, q, [SEND_ASK, 'Not now', SEND_ALWAYS], 'nothing was sent; it waits in the outbox', q.split('\n')[1])
+  if (a === AWAY) return NOW_AWAY
+  if (a !== SEND_ASK && a !== SEND_ALWAYS) return NOW_NOT_SENT
+  if (a === SEND_ALWAYS) await neverAsk($, ['github'], SEND_ALWAYS, q.split('\n')[1] ?? '')
+  await $.fs.write(`${mem.root}/${UPSTREAM_OK}`, JSON.stringify({ ids: posts.map(p => String(p.row.id)), at: (await $.clock.now()) / 1000 }))
+    .catch(() => {}) // unwritten: wb finds no yes and says nobody was asked
+  return ''
 }
 
 // Any tool call: Bash's and Monitor's command (Monitor runs its script in the same shell), a GitHub MCP tool's input
@@ -4188,7 +4225,7 @@ export const register: Register = (on, options) => {
     // Nothing goes to workbench upstream without the user's yes to that very command (#1005,
     // sendRefusal): Claude's, a subagent's or another plugin's call alike; Bash, Monitor and the
     // GitHub MCP tools
-    const sending = (await upstreamWriteRefusal($, e as Row)) || (await sendRefusal($, e as Row))
+    const sending = (await upstreamWriteRefusal($, e as Row)) || (await sendRefusal($, e as Row)) || (await nowRefusal($, e as Row))
     if (sending) return { deny: sending }
     // No role's API side changes, and no task starts on an API model, without the user's yes in
     // the dialog (#1014, routeRefusal): anyone's call alike

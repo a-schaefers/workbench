@@ -432,6 +432,51 @@ export function upstreamAim(command: string, cwd: string, home: string, slug: st
   return send ? { ...send, outAt } : { why: '', at: '', words: [], named, outAt }
 }
 
+// `wb upstream send [<id> …] --now` (#1781): the posts a model's call asks its host to ask the user
+// about at once (they asked for them this turn), the first such command's ids as written ([]: every
+// waiting post); null when the line holds none. One fed to a shell or an interpreter is no call of
+// the line's own: no host asks for it, and wb says so. The hosts' dialog writes upstream-ok.json for
+// exactly these posts (upstream.may_send); none promised it before, and wb told the model the user
+// had said no (#1737's scan, 2026-12-04).
+export function sendsNow(command: string): string[] | null {
+  if (!/\bupstream\b/.test(command) || !/--now\b/.test(command)) return null // most calls: no parse
+  for (const run of runs(command)) {
+    const { words, gate: g } = run
+    if (run.fed || run.code !== undefined || (g.word !== 'wb' && g.word !== 'workbench')) continue
+    const args = words.slice(g.at + 1)
+    if (args[0] === 'upstream' && args[1] === 'send' && args.includes('--now')) return args.slice(2).filter(a => !a.startsWith('-'))
+  }
+  return null
+}
+
+// An outbox post as wb lists it (upstream.line), for the hosts' questions
+export function postLine(r: Record<string, unknown>): string {
+  const what = r.kind === 'issue' ? 'issue' : r.kind === 'comment' ? `comment on #${String(r.number)}`
+    : r.dir ? `pull request ${String(r.branch)}` : `pull request pr/${String(r.slug)}`
+  return `${String(r.id)}  ${what} on ${String(r.repo)}${r.title ? `: ${String(r.title)}` : ''}`
+}
+
+export const NOW_BODY_LINES = 20
+// The question for a `send --now`: what goes public, the body's start when it is one post. `who`:
+// Claude, or the driver
+export function nowQuestion(who: string, posts: ReadonlyArray<{ row: Record<string, unknown>; body: string }>): string {
+  const n = posts.length
+  const lines = posts.map(p => `• ${postLine(p.row)}`).join('\n')
+  let body = ''
+  if (n === 1) {
+    const text = posts[0]!.body.split('\n')
+    body = `\n\nBody:\n${text.slice(0, NOW_BODY_LINES).join('\n')}${text.length > NOW_BODY_LINES ? '\n…' : ''}`
+  }
+  return `${who} says you asked for ${n === 1 ? 'this post' : 'these posts'} to GitHub now (they go public; Posting ` +
+    `to GitHub otherwise asks once a day):\n${lines}${body}\n\nSend ${n === 1 ? 'it' : 'them'} now?`
+}
+export const NOW_NOT_SENT = 'workbench: not sent: the user said not now in the dialog; the post waits in the outbox ' +
+  '(wb upstream lists it). Tell them it was not sent; they send it when they like (Settings › Posting to GitHub, ' +
+  'or wb upstream send in their own terminal), or at the daily ask.'
+export const NOW_AWAY = 'workbench: not sent: the user isn\'t at the terminal to be asked (away on the web chat, ' +
+  'or nobody at this session), so nothing was asked; the post waits in the outbox. Tell them; they send it from ' +
+  'Settings › Posting to GitHub or wb upstream send in their own terminal, or at the daily ask.'
+
 export const SHOW_CHARS = 600
 
 export const MCP_CHARS = 4000

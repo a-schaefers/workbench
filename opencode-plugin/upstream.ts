@@ -30,8 +30,8 @@
 //   its repo's maintainer never asked, the most specific clone deciding, the mode the rest.
 // Nothing runs at import.
 import {
-  absolutePath, gatedWhere, githubAimsUpstream, inside, originIs, outwardPlaces, shownCommand, shownInput, TRACKED, trackedAims,
-  trackedWhere, upstreamAim, type Aim, type Target, type Where,
+  absolutePath, gatedWhere, githubAimsUpstream, inside, NOW_AWAY, NOW_NOT_SENT, nowQuestion, originIs, outwardPlaces, sendsNow,
+  shownCommand, shownInput, TRACKED, trackedAims, trackedWhere, upstreamAim, type Aim, type Target, type Where,
 } from '../mod/hooks/shell.ts'
 import type { Asker, Before } from './consent.ts'
 import { NOT_SENT, SEND_ALWAYS, SEND_ASK, SEND_VIA_TOOL, UPSTREAM_AWAY, UPSTREAM_NEVER, UPSTREAM_QUEUE, places, postingMode, upstreamFile, upstreamMode,
@@ -247,7 +247,40 @@ export class Upstream {
     const home = env.HOME ?? ''
     const cwd = workdir ? absolutePath(workdir, home, base) : base
     const g = this.where(env, cwd)
-    return (await this.workbench(session, command, cwd, g)) || this.tracked(session, command, cwd, g)
+    return (await this.workbench(session, command, cwd, g)) || (await this.tracked(session, command, cwd, g)) || this.askNow(session, command, g)
+  }
+
+  // `wb upstream send <ids> --now` (#1781; the mod's nowRefusal): a post the user asked for this
+  // turn, asked about at once in the form, never left for tomorrow's; its yes written for exactly
+  // those posts (upstream-ok.<session>.json: upstream.may_send) before the call runs. No form, a no,
+  // or the user away refuses the call, saying which; auto and never are wb's (it sends, or keeps the
+  // draft). wb said "their host asks them at once", no host did, and it told the driver the user had
+  // said no (#1737's scan, 2026-12-04)
+  private async askNow(session: string, command: string, g: { root: string }): Promise<string> {
+    const ids = sendsNow(command)
+    if (!ids || !this.d.approve) return ''
+    const mode = await this.mode(this.d.env(), session)
+    if (mode !== 'daily' && mode !== 'ask') return ''
+    const box = `${g.root}/outbox`
+    const names = ids.length ? ids
+      : (this.d.list?.(box) ?? []).filter(n => /^[0-9a-f]{8}\.json$/.test(n)).map(n => n.slice(0, -5)).sort()
+    const posts: { row: Row; body: string }[] = []
+    for (const id of names) {
+      if (!/^[0-9a-f]{8}$/.test(id)) return ''
+      let row: Row
+      try { row = JSON.parse(this.d.read(`${box}/${id}.json`) ?? '') } catch { return '' }
+      if (String(row?.id ?? '') !== id) return ''  // not in the outbox: wb says which
+      posts.push({ row, body: this.d.read(`${box}/${id}.md`) ?? '' })
+    }
+    if (!posts.length) return ''
+    if (await this.d.away?.(session)) return NOW_AWAY
+    const question = nowQuestion('The driver', posts)
+    const a = await this.d.asker.ask(session, { title: 'Workbench', question, ...SEND_ASK_ALWAYS, no: 'Not now' })
+    if (a === 'none') return NO_FORM_SENT
+    if (a !== 'yes' && a !== 'always') return NOW_NOT_SENT
+    if (a === 'always') await this.never(session, SEND_ALWAYS, question.split('\n')[1] ?? '')
+    await this.d.approve(session, posts.map(p => String(p.row.id)))
+    return ''
   }
 
   private async workbench(session: string, command: string, cwd: string, g: Where & { home: string; root: string }): Promise<string> {
