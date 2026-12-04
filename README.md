@@ -140,7 +140,8 @@ model. The three most common setups:
   - **A fast API model takes the large steps,** such as DeepSeek V4.1 Flash or better, and the GPU
     keeps the small steps and writing.
 
-  Either way, the API model can take the GPU's steps while it's busy.
+  Either way, if you allow it (Settings, *When the GPU is busy*; off by default), the API model takes
+  the GPU's steps while it's busy instead of making them wait.
 
 On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
 from your results which local model suits each kind of work. Once a week it checks for better ones.
