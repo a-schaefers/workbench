@@ -3811,6 +3811,27 @@ class Lifecycle(Base):
         self.assertEqual(t.status["phase"], "accepted")
         self.assertFalse((kept / "lib").exists())
 
+    def test_left_out_files_too_large_to_copy_keep_the_worktree_and_are_named(self):
+        # #1787's review (2026-12-04): past LEFT_KEPT_MAX (or NEW_FILES_MAX files) nothing was
+        # copied, the line said "they go with the worktree", and accept removed it in the same
+        # command: a 70 MB measurements file Claude wrote was the only copy
+        self.ignore_lib()
+        self.start("t-big", "ok", "--test", TEST_CMD)
+        wait_phase("t-big", {"review"})
+        t = store.Task("t-big")
+        run_wb("takeover", "t-big")
+        (t.worktree / "lib").mkdir()
+        (t.worktree / "lib" / "measurements.csv").write_text("42,43,44\n")
+        (t.worktree / "main.py").write_text("print(42)\n")
+        with mock.patch.object(cli, "LEFT_KEPT_MAX", 4):
+            out = run_wb("accept", "t-big", "-m", "feat: one", "--merge")
+        self.assertIn("accepted t-big", out)
+        self.assertIn(f"(lib/measurements.csv): too many or too large to copy, so the worktree stays, with "
+                      f"them in it: {t.worktree}", out)
+        self.assertEqual((t.worktree / "lib" / "measurements.csv").read_text(), "42,43,44\n")
+        self.assertEqual(t.status["phase"], "accepted")
+        self.assertFalse((t.dir / "left-out").exists())
+
     def test_a_test_runs_bytecode_and_an_installs_files_are_not_named_at_accept(self):
         # #1179's review (2026-11-24): hand_left had no filter: after Claude imported the repo's
         # module at review (bytecode on), every accept named __pycache__/mod.cpython-311.pyc and
@@ -28053,6 +28074,70 @@ class LocalPatches(Base):
         self.assertEqual((kept / "measurements.csv").read_text(), "the user's data\n")
         self.assertEqual((kept / "data").read_text(), "the user's notes\n")
         self.assertIn(f"(data, measurements.csv): a copy of each is in {kept}", out)
+
+    def test_an_untracked_file_in_the_fast_forwards_way_refuses_before_any_task_stops_and_nothing_is_said_written_over(self):
+        # the #1789 fix's review (2026-12-04): upstream's news adds new.txt over an untracked new.txt;
+        # "writes over files of yours" was queued before the pull, said beside the pull's own
+        # refusal, which came only after --stop had stopped the tasks
+        self.as_clone("mine")                                   # no patches: the fast-forward path
+        before = self.g(self.copy, "rev-parse", "HEAD")
+        (self.copy / "new.txt").write_text("the user's own\n")
+        with mock.patch.object(store, "all_tasks", lambda: [types.SimpleNamespace(name="t-up", spec={})]), \
+                mock.patch.object(cli, "runner_alive", lambda t: True), \
+                mock.patch.object(cli, "_stop_for_update", side_effect=AssertionError("stopped")):
+            out = self.wb("update", "--stop")
+        self.assertIn(f"moving mine of {self.copy} to upstream's news would overwrite files in its tree, "
+                      "so nothing changed", out)
+        self.assertIn("new.txt", out)
+        self.assertNotIn("wrote over", out)
+        self.assertNotIn("writes over", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), before)
+        self.assertEqual((self.copy / "new.txt").read_text(), "the user's own\n")
+        self.assertFalse((store.home() / "rescued").exists())
+        self.assertFalse(self.calls.exists())
+
+    def test_a_directory_upstream_makes_a_file_is_the_users_only_for_what_in_it_git_doesnt_track(self):
+        # the #1789 fix's review (2026-12-04): upstream deletes tracked d/x.txt and adds a file d;
+        # ls-files lists a directory's files, never the directory, so d was said to be the user's
+        # and git's own d/x.txt was copied to rescued/
+        self.as_clone("mine")
+        (self.origin / "d").mkdir()
+        self.commit(self.origin, "d/x.txt", "x\n", "a directory")
+        self.g(self.copy, "pull", "-q", "--ff-only")
+        self.g(self.origin, "rm", "-q", "d/x.txt")
+        self.commit(self.origin, "d", "a file now\n", "d is a file")
+        self.g(self.copy, "fetch", "-q")
+        self.assertEqual(patches.in_the_way(self.copy, "@{u}"), [])
+        (self.copy / ".git/info/exclude").write_text("data.csv\n")
+        (self.copy / "d/data.csv").write_text("the user's data\n")
+        self.assertEqual(patches.in_the_way(self.copy, "@{u}"), ["d/data.csv"])
+        out = self.wb("update")
+        self.assertIn("updated clone", out)
+        self.assertEqual((self.copy / "d").read_text(), "a file now\n")
+        [kept] = (store.home() / "rescued").iterdir()
+        self.assertEqual(sorted(str(p.relative_to(kept)) for p in kept.rglob("*") if p.is_file()), ["d/data.csv"])
+        self.assertEqual((kept / "d/data.csv").read_text(), "the user's data\n")
+        self.assertIn(f"(d/data.csv): a copy of each is in {kept}", out)
+
+    def test_the_fast_forward_takes_the_commit_checked_not_a_push_that_lands_while_tasks_stop(self):
+        # the #1789 fix's review (2026-12-04): `git pull` fetched again after the files in its way
+        # were saved and the tasks stopped, so a push meanwhile that adds a path the clone ignores
+        # was pulled unchecked and written over without a word
+        self.as_clone("mine")
+        checked = self.g(self.origin, "rev-parse", "HEAD")
+        (self.copy / ".git/info/exclude").write_text("late.csv\n")
+        (self.copy / "late.csv").write_text("the user's data\n")
+        save = patches.save_in_the_way
+
+        def push_meanwhile(root, to):
+            out = save(root, to)
+            self.commit(self.origin, "late.csv", "a template\n", "pushed while the tasks stopped")
+            return out
+        with mock.patch.object(patches, "save_in_the_way", side_effect=push_meanwhile):
+            out = self.wb("update")
+        self.assertIn("updated clone", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), checked)
+        self.assertEqual((self.copy / "late.csv").read_text(), "the user's data\n")
 
     def test_an_untracked_file_in_the_rebased_patches_way_refuses_before_any_task_is_stopped(self):
         # #1005 (2026-11-22): upstream's news added new.txt, the tree had an untracked new.txt:

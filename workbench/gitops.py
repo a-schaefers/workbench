@@ -2109,7 +2109,8 @@ def left_out_line(paths: list[str], worktree: Path, kept: Path | None = None, go
     hand_written took them for a build's or a test run's: a .csv beside Claude's module under
     lib/ was dropped without a word, --include or not (#1179's review, 2026-11-24); the agent's
     shell's since its first round too, so not "since the agent stopped" (#1210). ``kept``: the
-    copy wb accept keeps of them before the worktree goes; ``gone``: too many to copy; else where
+    copy wb accept keeps of them before the worktree goes; ``gone``: too many or too large to copy,
+    so the worktree stays with them (they went with it once, #1787's review); else where
     `git add -f` stages one; ``unsaved``: those of ``kept``'s it couldn't copy (``why``), so the
     worktree stays with them (#1787, 2026-12-04)."""
     head = (f"note: git ignores {len(paths)} more file{'s' if len(paths) != 1 else ''} changed "
@@ -2121,7 +2122,7 @@ def left_out_line(paths: list[str], worktree: Path, kept: Path | None = None, go
     if kept is not None:
         return f"{head}: a copy is in {kept}"
     if gone:
-        return f"{head}: too many to keep a copy, they go with the worktree"
+        return f"{head}: too many or too large to copy, so the worktree stays, with them in it: {worktree}"
     return f"{head}: git -C {shlex.quote(str(worktree))} add -f <file> has the next commit keep one"
 
 

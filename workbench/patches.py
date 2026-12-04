@@ -276,11 +276,19 @@ def in_the_way(root, to) -> list[str]:
             if i == len(parts) or not stat.S_ISDIR(st.st_mode):
                 found.add(rel)
                 break
-    if found:  # a file HEAD tracks that `to` makes a directory is git's, not the user's
-        tracked = _git(root, "--literal-pathspecs", "ls-files", "-z", "--", *found).stdout.decode(
-            "utf-8", "surrogateescape").split("\0")
-        found -= set(tracked)
-    return sorted(found)
+    dirs = {p for p in found if stat.S_ISDIR(os.lstat(Path(root) / p).st_mode)}
+    out = set()
+    if found - dirs:  # a file HEAD tracks that `to` makes a directory is git's, not the user's
+        out = (found - dirs) - set(_git(root, "--literal-pathspecs", "ls-files", "-z", "--",
+                                        *(found - dirs)).stdout.decode("utf-8", "surrogateescape").split("\0"))
+    if dirs:  # a directory `to` makes a file: only what in it git doesn't track, never a directory
+        # whole. ls-files names a tracked directory's files, never the directory, so `d` was said
+        # to be the user's and its tracked d/x.txt copied (the #1789 fix's review, 2026-12-04).
+        # --others without --exclude-standard lists the ignored too; a repo inside ends in "/"
+        out |= {o.rstrip("/") for o in _git(root, "--literal-pathspecs", "ls-files", "-z", "--others",
+                                            "--", *dirs).stdout.decode("utf-8", "surrogateescape").split("\0")
+                if o}
+    return sorted(out)
 
 
 def save_in_the_way(root, to) -> tuple[Path | None, list[str]]:
@@ -546,15 +554,16 @@ def landed_lines(rb: Rebased) -> list[str]:
             + [f"{rb.kept} local patch(es) on top of upstream ({PATCH_BRANCH})"])
 
 
-def check_move(root, tip) -> None:
+def check_move(root, tip, onto="the rebased patches") -> None:
     """Refuse, changing nothing, when moving the live tree to ``tip`` would overwrite a file in
     it: an untracked file on a path ``tip`` adds made `reset --keep` fail only after wb update
     had stopped the tasks, saying "the pull is done" of a branch that never moved (#1005,
-    2026-11-22). The dry run is the same two-tree merge `reset --keep` does."""
+    2026-11-22). The dry run is the same two-tree merge `reset --keep` and a fast-forward do;
+    like them it passes over an ignored file (save_in_the_way's). ``onto``: what ``tip`` is."""
     r = _git(root, "read-tree", "-m", "-u", "-n", "HEAD", tip, check=False)
     if r.returncode:
         err = " ".join((r.stderr or r.stdout).decode("utf-8", "replace").split())
-        raise PatchError(f"moving {branch(root) or 'HEAD'} of {root} to the rebased patches would overwrite "
+        raise PatchError(f"moving {branch(root) or 'HEAD'} of {root} to {onto} would overwrite "
                          f"files in its tree, so nothing changed: {err[:400]} (move or remove them, then again)")
 
 

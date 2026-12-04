@@ -4131,15 +4131,17 @@ def _left_out(task: store.Task, wrote: list[str], include: bool) -> list[str]:
         return []
 
 
-LEFT_KEPT_MAX = 64 << 20  # bytes of left-out files wb accept copies before the worktree goes
+LEFT_KEPT_MAX = 64 << 20  # bytes of left-out files wb accept copies; past it the worktree stays
 
 
 def _keep_left(task: store.Task, left: list[str]) -> tuple[str, bool]:
     """wb accept's note for the files the commit leaves out (_left_out), a copy of them kept in
-    the task's `left-out/` first, as the worktree goes next; an install's worth (past
-    NEW_FILES_MAX files or LEFT_KEPT_MAX bytes) isn't copied, and the note says so. With it,
-    whether the worktree must stay: a copy that failed (a read-only left-out/, a full disk) was
-    passed over, "a copy is in" said, and the worktree removed with the only one (#1787, 2026-12-04)."""
+    the task's `left-out/` first, as the worktree goes next. With it, whether the worktree must
+    stay: a copy that failed (a read-only left-out/, a full disk) was passed over, "a copy is in"
+    said, and the worktree removed with the only one (#1787, 2026-12-04); past NEW_FILES_MAX files
+    or LEFT_KEPT_MAX bytes nothing is copied and the worktree stays too: "they go with the
+    worktree" removed a 70 MB measurements file in the same command (the fix's review). An
+    install's or a test run's files never reach here (runner.hand_left filters them)."""
     root, dest = Path(task.worktree), task.dir / "left-out"
     sizes = {}
     for p in left:
@@ -4149,7 +4151,7 @@ def _keep_left(task: store.Task, left: list[str]) -> tuple[str, bool]:
     if not sizes:
         return gitops.left_out_line(left, task.worktree), False
     if len(sizes) > gitops.NEW_FILES_MAX or sum(sizes.values()) > LEFT_KEPT_MAX:
-        return gitops.left_out_line(left, task.worktree, gone=True), False
+        return gitops.left_out_line(left, task.worktree, gone=True), True
     unsaved, why = [], ""
     for p in sizes:
         try:
@@ -6544,7 +6546,7 @@ def cmd_accept(a):
             into = gitops.current_branch(repo)
         close = {"commit": commit, "step": measured, "merge": bool(a.merge), "merge_into": into,
                  "merge_as": a.merge_as or "merge", "sign": _signed(spec, a)}
-        if keep_tree:  # a left-out file it couldn't copy: the worktree is its only copy (#1787)
+        if keep_tree:  # a left-out file it didn't copy: the worktree is its only copy (#1787)
             close["keep_worktree"] = True
         if reused:  # no commit of accept's: its message for a squash, and said unused otherwise (#1393)
             close["message"] = msg
@@ -11795,6 +11797,10 @@ def cmd_update(a):
         try:
             _fetch_origin()
             behind = int(gitops.git(PKG_ROOT, "rev-list", "--count", "HEAD..@{u}"))
+            # the commit checked is the one merged: `git pull` fetched again after the files in
+            # its way were saved and the tasks stopped, so a push meanwhile went in unchecked (the
+            # #1789 fix's review, 2026-12-04)
+            tip = gitops.git(PKG_ROOT, "rev-parse", "--verify", "@{u}^{commit}").strip()
         except (gitops.GitError, ValueError) as e:
             die(f"couldn't check for an update: {e}")
         # only a clone behind and diverged: one only ahead (a local patch) has nothing to pull,
@@ -11830,7 +11836,14 @@ def cmd_update(a):
             die(f"{PKG_ROOT} has commits its upstream hasn't: a fast-forward pull can't update it "
                 "(push or rebase them, then wb update)")
         elif behind:  # nothing to pull: no task needs stopping, the plugin steps still run
-            steps.insert(0, ["git", "-C", str(PKG_ROOT), "pull", "-q", "--ff-only"])
+            try:  # an untracked file in the way: refused now, as the rebased patches' is. The
+                # merge refused it only after --stop, and "writes over files of yours" was said
+                # of a pull that wrote nothing (the #1789 fix's review, 2026-12-04)
+                patches.check_move(PKG_ROOT, tip, "upstream's news")
+            except patches.PatchError:
+                say_later()
+                raise
+            steps.insert(0, ["git", "-C", str(PKG_ROOT), "merge", "-q", "--ff-only", tip])
     live = [t for t in store.all_tasks() if runner_alive(t)] if behind != 0 or rebased else []
     if live and not a.stop and getattr(a, "when_idle", False):  # #1720: queued, said in one line
         say_later()
@@ -11844,18 +11857,19 @@ def cmd_update(a):
         die(f"tasks are running ({_running(live, a)}): wb update --when-idle runs it once they finish "
             "(say so in one line), or wb update --stop stops them now (each one's session is told to wb "
             "resume it)")
+    wrote_over = None  # said once HEAD has moved: a refused merge wrote over nothing (the fix's review)
     if kind == "clone" and (rebased or behind):
         # git writes upstream's new file over one it ignores here, the pull and the patches' move
         # alike: a user's data became the template, said "updated" (#1789, 2026-12-04). Copied
         # first, before any task stops: a copy that fails (a full disk) refuses with nothing moved
         try:
-            kept, saved = patches.save_in_the_way(PKG_ROOT, rebased.tip if rebased else "@{u}")
+            kept, saved = patches.save_in_the_way(PKG_ROOT, rebased.tip if rebased else tip)
         except (gitops.GitError, OSError) as e:
             say_later()
             die(f"couldn't save the files the update would write over, so nothing changed: {e}")
         if saved:
-            later.insert(0, f"upstream's update writes over files of yours git doesn't track "
-                            f"({', '.join(gitops.brief(saved))}): a copy of each is in {kept}")
+            wrote_over = (f"upstream's update wrote over files of yours git doesn't track "
+                          f"({', '.join(gitops.brief(saved))}): a copy of each is in {kept}")
     stopped = ""
     if live:
         print(_stop_for_update(live))
@@ -11875,6 +11889,8 @@ def cmd_update(a):
             die(f"{e}{stopped}")
         store.write_json(path, {"checked_at": time.time(), "behind": 0, "kind": kind})
         pulled = done
+        if wrote_over:
+            later.insert(0, wrote_over)
     for step in steps:
         try:
             r = subprocess.run(step, capture_output=True, text=True, timeout=300)
@@ -11889,6 +11905,8 @@ def cmd_update(a):
         if step[0] == "git":  # landed: the count is 0 whatever the claude steps do next
             store.write_json(path, {"checked_at": time.time(), "behind": 0, "kind": kind})
             pulled = done
+            if wrote_over:
+                later.insert(0, wrote_over)
     after = gitops.git(PKG_ROOT, "rev-parse", "HEAD").strip()
     store.write_json(path, {"checked_at": time.time(), "behind": 0, "kind": kind})
     if before == after:
