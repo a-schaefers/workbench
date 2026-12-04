@@ -166,6 +166,8 @@ export type ChatState = {
   /** chat.flow_commands (#1463 P5): the flows' slash commands, for the composer's /word */
   commands?: FlowCommandRow[]
   driver?: DriverState | null; settings?: SettingsRev | null
+  /** chat.theme (#1719): the web app's theme, opencode-dark (default), claude-light or claude-dark */
+  theme?: string
   /** chat.API_VERSION */
   api?: number
 }

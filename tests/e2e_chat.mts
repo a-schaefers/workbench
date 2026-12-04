@@ -1858,7 +1858,17 @@ async function run(engine: string, device?: string) {
       })
       if (got.p !== got.card || got.margins !== `${got.p} ${got.p}` || got.code !== got.p || got.introCode !== got.intro) throw new Error(JSON.stringify(got))
     })
-    await check('text drawn green, amber, in the accent or as secondary stands 4.5:1 or more on what is under it, light and dark (#1556, #1560)', async () => {
+    await check('the page opens in OpenCode dark: <html data-theme>, its background and the one theme-color meta, as served (#1719)', async () => {
+      // #1719 (the owner, 2026-12-03): OpenCode dark by default for every device, written into the
+      // served page so the first paint is the theme's; Claude light and Claude dark in Settings
+      const got = await page.evaluate(() => ({ theme: document.documentElement.dataset.theme,
+        bg: getComputedStyle(document.body).backgroundColor, scheme: getComputedStyle(document.documentElement).colorScheme,
+        colors: [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')].map(m => m.content) }))
+      const served = await (await fetch(base)).text()
+      if (got.theme !== 'opencode-dark' || got.bg !== 'rgb(8, 8, 8)' || got.scheme !== 'dark' || got.colors.join() !== '#080808'
+        || !served.includes('<html lang="en" data-theme="opencode-dark">')) throw new Error(JSON.stringify(got))
+    })
+    await check('text drawn green, amber, in the accent or as secondary stands 4.5:1 or more on what is under it, in every theme (#1556, #1560, #1719)', async () => {
       // #1556, #1560 (2026-11-26): in light the task sheet's links (the accent, 2.81:1), the diff's
       // added lines (--ok, 3.72:1) and Stats' state words were drawn in the fills' colours, and the
       // day divider, the about tag, captions and "Changed by" in --faint (2.35:1; 3.29:1 dark).
@@ -1878,7 +1888,9 @@ async function run(engine: string, device?: string) {
           + '<div class="shots"><figure><div class="missing" data-e2e-text="shots missing">Expired</div></figure></div>'
           + '<div class="shots-of" data-e2e-text="shots-of">Two screenshots</div>'
           + '<div class="takes"><figure class="take"><span class="take-line" data-e2e-text="take-line">-14 LUFS</span>'
-          + '<span class="missing" data-e2e-text="take missing">Gone</span></figure></div>')
+          + '<span class="missing" data-e2e-text="take missing">Gone</span></figure></div>'
+          // the waiting line's second sentence on its amber fill: 4.18:1 in Claude light (#1719 review)
+          + '<div class="dstate waiting"><span class="dstate-next" data-e2e-text="dstate-next">Answer it in the terminal.</span></div>')
         put('#view-stats .view-in', '<div class="card"><span class="ok" data-e2e-text="stats ok">resident</span>'
           + '<span class="warn" data-e2e-text="stats warn">split</span><span class="claude" data-e2e-text="stats claude">fix-nav</span>'
           + '<p class="st-note" data-e2e-text="st-note">Not updated</p>'
@@ -1888,10 +1900,11 @@ async function run(engine: string, device?: string) {
       try {
         const names: [string, string][] = [['#ts-back', 'chat'], ['#ts-refresh', 'chat'], ...await page.$$eval('[data-e2e-text]',
           (x: HTMLElement[]) => x.map(e => [`[data-e2e-text="${e.dataset.e2eText}"]`, e.closest<HTMLElement>('[data-e2e-probe]')!.dataset.e2eProbe]))]
-        if (names.length !== 18) throw new Error('probes: ' + JSON.stringify(names))
+        if (names.length !== 19) throw new Error('probes: ' + JSON.stringify(names))
         const low: string[] = []
-        for (const scheme of ['light', 'dark']) {
-          await page.emulateMedia({ colorScheme: scheme })
+        // the three themes (#1719), worn as Settings' Theme row wears one: the page's own switch
+        for (const scheme of ['opencode-dark', 'claude-light', 'claude-dark']) {
+          await page.evaluate((t: string) => WB.theme(t), scheme)
           for (const view of ['chat', 'stats', 'settings']) {
             await goTo(view)
             for (const [sel] of names.filter(([, v]) => v === view)) {
@@ -1902,7 +1915,7 @@ async function run(engine: string, device?: string) {
         }
         if (low.length) throw new Error(low.join('; '))
       } finally {
-        await page.emulateMedia({ colorScheme: 'light' })  // Playwright's default, as the checks after expect
+        await page.evaluate(() => WB.theme('opencode-dark'))  // the server's, as the checks after expect
         await page.evaluate(() => document.querySelectorAll('[data-e2e-probe]').forEach(e => e.remove()))
         await goTo('chat')
       }
@@ -2015,7 +2028,7 @@ async function run(engine: string, device?: string) {
         return { keys, status: r.status, messages: Array.isArray(state.messages), posted: p.status, timed: [q.status, JSON.stringify(await q.json())], cur: WB.current(), seen,
           token: WB.token().length > 20, toast: t.classList.contains('on') && t.textContent }
       })
-      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,driver,on,post,roving,toast,token,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
+      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,driver,holdTheme,on,post,roving,theme,toast,token,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
         cur: 'settings', seen: ['settings'], token: true, toast: 'Saved.' })) throw new Error(JSON.stringify(got))
       const was = await page.evaluate(() => window._states)
       wb('chat', 'reply', '--text', 'A state for the views.')

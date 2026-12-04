@@ -280,3 +280,61 @@ class RunsOnThePage(Base):
             code, r = chat.admin_set("run-night", "summary")
         self.assertEqual((code, r["said"], r["detail"]), (200, done["said"], done["detail"]))
         self.assertFalse(chat.changes_path().exists())
+
+
+class ServedTheme(Base):
+    """The web app's theme in the page as served (#1719, the owner, 2026-12-03): `<html data-theme>`,
+    one theme-color meta, the color-scheme meta and the manifest's colours follow chat.json `theme`,
+    so the first paint is the theme's; app.css's blocks are where each theme's colours live."""
+
+    def setUp(self):
+        super().setUp()
+        servers, _ = chat.make_servers(0)
+        self.srv = servers[0]
+        self.addCleanup(self.srv.server_close)
+        self.addCleanup(self.srv.shutdown)
+        self.addCleanup(self.srv.RequestHandlerClass.hub.close)  # its streams end with the test (#134)
+        import threading
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def get(self, path: str, token: str | None = None) -> str:
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.server_address[1], timeout=5)
+        c.request("GET", path, headers={"Host": "localhost", **({"Authorization": "Bearer " + token} if token else {})})
+        r = c.getresponse()
+        body = r.read().decode()
+        c.close()
+        self.assertEqual(r.status, 200, path)
+        return body
+
+    def look(self) -> dict:
+        page, tok = self.get("/"), chat.token()
+        manifest = json.loads(self.get("/manifest.webmanifest"))
+        return {"theme": re.findall(r'<html\b[^>]*\sdata-theme="([^"]*)"', page),
+                "color": re.findall(r'<meta name="theme-color"[^>]*>', page),
+                "scheme": re.findall(r'<meta name="color-scheme" content="([^"]*)">', page),
+                "manifest": (manifest["theme_color"], manifest["background_color"]),
+                "state": json.loads(self.get("/api/state", tok))["theme"]}
+
+    def test_the_served_page_its_manifest_and_state_carry_the_theme_opencode_dark_by_default_1719(self):
+        self.assertEqual(self.look(), {"theme": ["opencode-dark"], "color": ['<meta name="theme-color" content="#080808">'],
+                                       "scheme": ["dark"], "manifest": ("#080808", "#080808"), "state": "opencode-dark"})
+        chat.set_theme("claude-light")
+        self.assertEqual(self.look(), {"theme": ["claude-light"], "color": ['<meta name="theme-color" content="#f5f3ec">'],
+                                       "scheme": ["light"], "manifest": ("#f5f3ec", "#f5f3ec"), "state": "claude-light"})
+        chat.set_theme("claude-dark")
+        self.assertEqual(self.look()["color"], ['<meta name="theme-color" content="#1c1b19">'])
+        Path(os.environ["WB_CHAT_CONFIG"]).write_text(json.dumps({"theme": "solarized"}))  # unknown: the default
+        self.assertEqual(self.look()["theme"], ["opencode-dark"])
+
+    def test_each_themes_background_and_scheme_are_app_css_own_and_nothing_follows_the_system_1719(self):
+        # chat.THEMES ↔ app.css's blocks (Couplings): the served meta named another colour than
+        # the page painted, and the bars of a phone's browser showed it
+        css = (ROOT / "workbench" / "chat_static" / "app.css").read_text()
+        self.assertNotIn("prefers-color-scheme", css)
+        for name, want in chat.THEMES.items():
+            with self.subTest(theme=name):
+                block = re.search(r':root\[data-theme="' + name + r'"\]\s*\{(.*?)\}', css, re.S)
+                self.assertIsNotNone(block, name)
+                self.assertEqual(re.search(r"--bg:\s*(#[0-9a-f]{6})", block[1])[1], want["bg"])
+                self.assertEqual(re.search(r"color-scheme:\s*(\w+)", block[1])[1], want["scheme"])
+        self.assertIn(':root, :root[data-theme="' + chat.THEME_DEFAULT + '"] {', css)  # no data-theme: the default

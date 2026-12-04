@@ -8030,7 +8030,11 @@ client; the server needs no browser.
 **Settings.** The token: `$WB_CHAT_TOKEN`, else `~/.config/workbench/chat-token` (`O_EXCL`, 600,
 `token_urlsafe(32)`; under 16 characters refused), read once at start. `$WB_CHAT_CONFIG`, else
 `~/.config/workbench/chat.json`: `upload_mb`, `upload_message_mb` (read per request straight from
-the file, `chat.upload_limits`, so a broken `hosts` can't fail requests); `hosts`, extra names to
+the file, `chat.upload_limits`, so a broken `hosts` can't fail requests); `theme`, the web app's
+theme for every device (`opencode-dark`, the default, `claude-light` or `claude-dark`; missing or
+another value is the default, read raw per request, `chat.theme`; written by `wb chat theme`,
+`chat.set_theme`, the file's other keys kept and a file that doesn't parse or isn't an object never
+written over (`chat.ConfigError`: a trailing comma read as `{}` lost the `hosts`, the #1719 review), #1719); `hosts`, extra names to
 answer to (`*`: any), a list of strings (a string is one item; anything else is
 `chat.ConfigError`, exit 78, #534). An old `bind` is ignored, never migrated (#1616). It listens on
 `127.0.0.1` alone (`chat.BIND`; the owner, 2026-11-27, #1616: a tunnel or proxy, `ssh -L`, or
@@ -8060,7 +8064,8 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   inline styles only, images also and media only from `blob:`, no framing, no forms).
 - `GET /`, `/<name>` with a known suffix (`TYPES`: html, js, css, svg, png, webmanifest) from
   `chat_static/` itself, never a subdirectory (so never `src/`, the TypeScript), else 404; `/manifest.webmanifest?k=<token>` (constant time) gives `start_url:
-  "/?token=<it>"`, any other `k` the plain `/`.
+  "/?token=<it>"`, any other `k` the plain `/`; its `theme_color` and `background_color`, and `index.html`'s
+  `data-theme`, theme-color and color-scheme metas, are chat.json `theme`'s (`chat.themed`, #1719: *The web app*).
 - The API wants `Authorization: Bearer <token>` (constant time), the user's or an agent's
   (*Other agents*), else 401 "bad or missing token: open the link from `wb chat url`".
 - `GET /api/health` → `{api, listening}`; `GET /api/wait` (*Other agents*).
@@ -8304,17 +8309,43 @@ given to a hidden box going nowhere, with its box filled with `text` and focused
 call: Settings' and Studio's Ask links), `on('state' | 'view', fn)` (each snapshot applied; each switch, its name),
 `driver()` (the story's driver now, `claude-code`, `opencode` or `any`, null before the server's first state: the
 tour, loaded after a first state may have come, names it at once and else waits for one),
-`current()`. Beside it, a window event: `wb:open-task` with `detail: {task}` (#1339; `types.d.ts`'s
+`current()`, `theme(name, taken?)` (the web app's theme worn now, #1719: `<html data-theme>` and the theme-color and
+color-scheme metas from the theme's own `--bg` and `color-scheme`; an unknown name is `opencode-dark`; Settings' Theme row's
+click, before wb answers, and its answer's row with `taken`: the theme the server holds), `holdTheme(fn)` (Settings'
+`() => !!pending('theme')`: a state's theme waits while a Theme write is queued or in flight). Beside it, a window event: `wb:open-task` with `detail: {task}` (#1339; `types.d.ts`'s
 `WindowEventMap`) shows the Chat view with the task sheet open on that task (`openTask`, as a tap on the
 strip and its row; focus on `#ts-back`), which Stats' Running rows dispatch. Each view's files are its own,
 so the two are built apart.
-The colours are `app.css`'s tokens on `:root`, light and dark (`prefers-color-scheme`). Text in the
+The colours are `app.css`'s tokens, one block per theme on `<html data-theme>` (#1719, the owner,
+2026-12-03): `opencode-dark`, the default (also `:root` with no `data-theme`), and `claude-light` and
+`claude-dark`, the two palettes the page followed the system with before (their values unchanged);
+nothing follows `prefers-color-scheme` now. One choice for every device: chat.json `theme`, set by
+Settings' Theme row (`wb chat theme`). The server writes it into the page it serves (`chat.themed`:
+`data-theme`, the one `theme-color` meta, the theme's `--bg`, and the `color-scheme` meta) and into
+the manifest (`theme_color`, `background_color`), so the first paint is the theme's; the state
+carries it (`theme`), and `app.ts` wears a state's theme when it differs from the one the server was
+last known to hold (the last state's, or a Theme answer's row) and no Theme write waits (another
+device, the terminal; a state during a queued click put another theme over it, and one equal to an
+older state's was dropped after a click, the #1719 review), the Theme row's choice at once on the
+click (`WB.theme`, which sets `data-theme` and the metas from the theme's computed `--bg` and
+`color-scheme`), and after a refusal the one kept.
+OpenCode dark is OpenCode 2.4.1's own default theme, `opencode` (its dark mode), read from the
+installed binary's embedded theme, never from memory: background `#080808`, cards and Claude's
+bubbles `#141414` (raised), lines `#484848`, `--faint` `#606060` (its scrollbar), text `#eeeeee`
+(its markdown text), `--dim` `#8f8f8f` (its line-number grey: its muted `#808080` read 3.96:1 on the
+waiting line's amber fill), the accent its blue `#7699fe` with `#080808` on it (7.40:1),
+`--accent-soft` `#23344b`, green `#9ee77a`, amber `#f5a742`, red `#ef6c6c` with `#080808` on it;
+the page's fonts stay (a reply is prose read on a phone; OpenCode's monospace is the terminal's).
+The header's spark is `--mark-fg` (`#fff` on Claude's coral; the accent's text colour on OpenCode's
+blue, where white read 2.71:1), the working dot's pulse the theme's accent and the waiting dot's its
+amber (`--pulse`). The waiting line's second sentence is `--dim` with a fifth of `--fg` in it (on its
+amber fill `--dim` read 4.18:1 in Claude light; 5.19:1 now). Text in the
 green, amber or accent takes `--ok-text`, `--warn-text`, `--accent-text`, 4.5:1 or more on the page
-(in dark, the fills themselves): the task sheet's links, the diff's added lines, a message's tick and
+(in both darks, the fills themselves): the task sheet's links, the diff's added lines, a message's tick and
 Stats' state words were drawn in the fills, 2.8 to 4:1 in light (#1556); fills, meters, marks and
 icons keep `--ok`, `--warn`, `--accent`. Secondary text is `--dim`; `--faint` is a border or
-decoration only, never text (2.35:1 in light, 3.29:1 in dark: the day divider, the about tag,
-captions, "Changed by", #1560).
+decoration only, never text (2.35:1 in Claude light, 3.29:1 in Claude dark, 3.18:1 in OpenCode dark:
+the day divider, the about tag, captions, "Changed by", #1560).
 
 **The Stats view** (#1285; `stats.ts`, `stats.css`; it took over the pane's Stats tab, *Seeing
 what the agent does*). `WB.view('stats', …)`: `mount` puts two sections in `#stats-body`, Now
@@ -8356,7 +8387,7 @@ task sheet's note, `taskNote`, says it, the catalog name the strip's too, else t
 work absorbed, questions, Claude's tokens a task, 30 days' bars, bests or milestone: #1322 took
 them from the feed and the pane. The charts are inline SVG built in `stats.ts` (no library, so the CSP holds),
 coloured by the page's tokens (`--accent`, `--accent-soft`, `--line`, `--ok`, `--warn`, `--bad`) in
-light and dark; its words in a state's colour take the text shades (`--ok-text`, `--warn-text`, `--accent-text`, #1556). Spend this week (`#spend-card`) stays below, drawn by `app.ts`.
+each theme; its words in a state's colour take the text shades (`--ok-text`, `--warn-text`, `--accent-text`, #1556). Spend this week (`#spend-card`) stays below, drawn by `app.ts`.
 
 
 **The task sheet** (#1201, `app.ts`'s `showTaskSheet`): away, the strip's one line was all the
@@ -8485,7 +8516,7 @@ still helps with one when the user asks (the owner, 2026-11-24). Every row the p
 entry in `workbench/settings.py`, under the pane's old key and making its old `wb` call, so a new
 setting touches only Python. The chat server draws from it (#1280); nothing in it serves HTTP.
 
-- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `terminal`, `experimental`: display order; `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`).
+- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `web`, `terminal`, `experimental`: display order (`web`, the web app's own look, titled Web app, #1719); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`).
 - `studio_rows(driver=None)`: the `studio` group alone, read in-process from its small files, never a child and never cached (`GET /api/settings?group=studio` is this; *The Studio view*); `annotate(rows)` puts each key's `changed` on them, as `rows()` does.
 - `rows(fresh=False) -> list[dict]`: every row, kept `ROWS_CACHE_S` 10 s (`fresh` reads again);
   `reads(fresh=False)`, the same cache's `{routes, models}` (`wb route --json`, `wb models --json`,
@@ -8674,6 +8705,8 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `detail`, and `reset` (`MINE_RESET`) → `wb card|flow reset <name>`; one of the user's own an info row; each
   `ask`s Claude to change it (its path in the draft: an edit is the driver's, no editor in the page). Like a run's,
   neither is recorded as a change (`NOT_RECORDED`).
+- *web*: `theme` (`THEME`, #1719), Theme: **OpenCode dark (default)**, **Claude light** or **Claude dark** → `wb chat theme
+  opencode-dark|claude-light|claude-dark` (chat.json `theme`, `chat.theme`; the page wears the choice at once, *The web app*).
 - *terminal*: `splash` → `wb splash on|off`. *experimental*: `probe` → `wb experiment probe on|off`.
 
 Dropped: the pane's web chat switch (the web app is always on) and Wake Claude (a plugin option, set
@@ -11476,7 +11509,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb image "<prompt>"` | `--n` (4; an online engine's 1), `--size WxH` (1024x1024), `--seed`, `--ref <img>…`, `--out DIR`, `--engine`, `--role ROLE` (a role's image generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Images*; refuses while the GPU is held (`--wait` queues), an engine off this GPU (`"gpu": false`, another host) runs beside tasks; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets images.json's `"default"` (*The default engines*). |
 | `wb audio "<text>"` | `--kind speech\|sfx\|music`, `--n` (3; an online engine's 1), `--seconds S` (the entry's `seconds`, else `audio.DEFAULT_SECONDS`: 5 sfx, 30 music, 10 otherwise), `--voice NAME` (the entry's first of `voices`), `--ref <clip>…`, `--lyrics FILE\|-`, `--seed`, `--engine`, `--role ROLE` (a role's audio generator, #1652), `--out DIR`, `--no-check`, `--list`, `--default NAME`, `--wait` | *Audio*; `--n` below 1 refused before any lease (exit 2, #592); a clip that isn't audio fails it; GPU as `wb image`; an option the engine lacks is refused. `--default NAME` (no text) sets audio.json's `"default_<its kind>"`; never the listener (*The default engines*). |
 | `wb video "<prompt>"` | `--n` (2; an online engine's 1), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
-| `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back]` | `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once), `token list`, `token revoke <name>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
+| `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back\|theme]` | `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once), `token list`, `token revoke <name>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `theme [opencode-dark\|claude-light\|claude-dark]` (the web app's theme for every device, chat.json `theme`, #1719: `web app theme: OpenCode dark (default)`, `Claude light` or `Claude dark`; another name, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Theme row's command); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
 | `wb try` | `--model <id>` (a GPU model's fragment will do; an API id never matches one), `--queue` (accepted, a no-op: the sample queues behind the GPU's holders as any start does, #1251, #1322), `--force` (passed to wb start: the sample waits for a model whose server isn't up yet, else exit 3 with wb start's can't-run refusal, whose `--force` advice wb try once rejected as an unknown argument, #1297) | A sample trial (#112): `workbench/try/project/` copied to `~/.local/share/workbench/try/<n>` (not the state dir, hidden from the lane, #164), started as `try-<n>` on `workbench/try/spec.md`, `--size trivial --trial` (so the trivial role's model, an API one when the user put it there, #1016) and `--no-sign`, set up by `wb init --no-sign` (a locked key failed it or hung it on a prompt, #1226), its test `sys.executable` (#530); Claude's hidden check `workbench/try/check.py <worktree>`; a refusal removes the copy (#161). An API `--model`: exit 3, `<id> is an API model: wb try runs on GPU models only`, before the copy (#1014). A sample on the trivial role's API model (task.json `via`/`role`, #1016) says so in wb start's model line (#1322: its own line went). |
 | `wb chat reply --turn-answer` | `--text`, `--to <id>` (again for more), `--if-owed` (the OpenCode plugin's: only the `--to` messages its session still owes, `chat.owed`; none: `not owed: the session replied`, exit 0; a post says `sent to the web chat: <ids>`; without `--turn-answer` and `--to`, exit 1) | The mod's: a turn's own answer for a web message it didn't reply to (*The web chat listener*, #1352): an `auto` row, cut to `chat.TURN_ANSWER_MAX` 4,000 characters (`chat.turn_answer`). The OpenCode plugin's the same, with `--if-owed` (*The web chat on OpenCode*). |
 | `wb init <dir>` | `--no-sign` (its commits unsigned, whatever `commit.gpgsign` says; else signed as accept's, `UNLOCK` at once for a locked key, #1226) | git, a first commit, AGENTS.md → CLAUDE.md (#931; nothing while `gitops.under_way`), no hooks run (#1254). Refuses home or above, inside another repo (but a home repo nests, #684), a repo git refuses (`gitops.NotARepo`), no git identity, likely secrets or uncovered installed directories. |
@@ -11757,7 +11790,7 @@ $WB_HOME (~/.local/state/workbench)
                                  runs none; a non-empty string or refused, #1295),
                                  "skills": [library skill names] (handed to every task there, after --skill; one not in the library a
                                  note at wb start, left out; names [a-z0-9-] or refused, #1295)}}
-  chat.json ($WB_CHAT_CONFIG)    {"hosts": [...], "upload_mb": 25, "upload_message_mb": 50}; an old `bind` is ignored (#1616)
+  chat.json ($WB_CHAT_CONFIG)    {"hosts": [...], "upload_mb": 25, "upload_message_mb": 50, "theme": "opencode-dark"}; an old `bind` is ignored (#1616); `theme` the web app's (opencode-dark, claude-light, claude-dark; else the first: #1719, `wb chat theme`)
   chat-token ($WB_CHAT_TOKEN)    mode 600
   chat-agents.json               beside chat-token, mode 600: {"agents": {"<name>": {"sha256", "ts"}}, "revoked"?: {"<sha256>": ts}}
                                  (wb chat token; *Other agents*, #1042; revoked: the newest 200, so a revoked token is told so, #1138)
@@ -12624,7 +12657,10 @@ round-tripping a `coding` change and its settings-changes.jsonl row, probe turne
 415 without the JSON type, /api/stats' feed, an agent token 403 on the four and on every path and method outside
 `AGENT_MAY`, /api/top's `top` event and its child gone within `TOP_LINGER_S`+5 s of the viewer hanging up; a refusal's
 409 with `settings.apply` stood in for, and a change's `help` passed to the page with no row of the POST's own: its
-child logs it, #1355; `?group=studio`'s rows alone and How you work's clash, 409 with the page as it is now);
+child logs it, #1355; `?group=studio`'s rows alone and How you work's clash, 409 with the page as it is now; `ServedTheme`,
+#1719: the page, its manifest and the state carry chat.json's theme, OpenCode dark by default and for an unknown
+one, one theme-color meta at the theme's background, and each theme's `bg` and `scheme` app.css's own, nothing
+following `prefers-color-scheme`);
 `test_story.py` (*The story*: `gen_story.py --check` clean, a one-byte edit to either `story.ts` or a
 skill block failing it, the hosts' refusals byte for byte as each said them and imported from `mod/hooks/story.ts`, the
 skill blocks Claude Code's with OpenCode's in the module,
@@ -12686,7 +12722,10 @@ a click under `CLAUDECODE` still written ungated while Claude's own `WB_ACTOR=we
 unknown key and `ValueError` for a value off the choices, an API row taking a free id and leaving it to `wb route`,
 an API row listing every catalog model, in use first then a group per provider, and `wb settings` only the ones in use (#1617),
 wb's refusal passed back, turning probe on without `probe` returning the note that asks Claude's help, the `setup`
-group read-only (#1295); `StudioRows`, the studio rows: their fields and `wb settings` lines (never the page's text),
+group read-only (#1295); `Theme`, the `web` group's Theme row (#1719): OpenCode dark by default, a choice written
+to chat.json through its real `wb chat theme` child with the file's other keys kept and logged `by: "web"`, an
+unknown or missing theme read as OpenCode dark, `wb chat theme` refusing another name and a chat.json that isn't an
+object; `StudioRows`, the studio rows: their fields and `wb settings` lines (never the page's text),
 a page Save through `wb studio page` logged by the web with its line counts and its temp file gone, a Save over a newer
 page refused with the page as it is now and nothing logged, then written from the new base, the limit and a note's Drop
 by their `wb studio` calls (the Drop unlogged), the read-only rows and a malformed page value running nothing, a
@@ -12963,7 +13002,7 @@ outages, reloads and a SIGSTOP past the 40 s watchdog; settings (no away setting
 `/api/active` only while in use and on the Chat view (none from a click in Settings or Stats, #1374), the header's
 `computer unreachable` while the server is down, `listening` once it is back (#1415), the thread
 in no live region (a presence change re-adds no row's line, and a focused `copy` keeps the focus; a reply said once,
-whole, in `#say`, #1408, #1409; *send again* pressable again once its copy landed), the message box's focus ring at 3:1 on the page (#1411), text in the green, amber and accent, and secondary text, at 4.5:1 or more on what is under it in light and dark (`textContrast`, #1556, #1560), a lead-in line and its bullets as a paragraph and a list
+whole, in `#say`, #1408, #1409; *send again* pressable again once its copy landed), the message box's focus ring at 3:1 on the page (#1411), text in the green, amber and accent, and secondary text, at 4.5:1 or more on what is under it in each theme, OpenCode dark, Claude light and Claude dark (`textContrast`, #1556, #1560, #1719), the page opening in OpenCode dark (its `data-theme`, background and one theme-color meta, as served) and Settings' Theme row worn at once on the click, before wb answers, chat.json written and the next page served in it (#1719), a lead-in line and its bullets as a paragraph and a list
 (#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist (a take kept reads `Kept` after a reload too), the image shortlist (numbered tiles, 2 across on a phone, pixel art at a whole-number scale, a 200 px sprite a whole row at 1x, Keep, Reply about these), the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
 shown with its name and its reply through `/api/wait`, that reply named `Claude to <agent>` and
 never counted unread (#1128), its state without the user's, a 25-task backlog's strip at most three lines on a phone, the queued counted apart
@@ -13646,7 +13685,11 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   `gitops.drop_reviews` there, or each review round's `refs/workbench/review/<task>/<n>` outlives it (#1198).
 - **A new tuned knob** → `tuning.KNOBS`, `tuning.value(task, name)`, a ceiling in `drive`; an evidence flag (`fills`,
   `passed`) → `tuning.acted` and its row field (`peak_share`, `self_review_due`).
-- **`chat.py` or `chat_static/`** → the browser test. **A new module whose output the page draws** → chat.yml's `paths`,
+- **`chat.py` or `chat_static/`** → the browser test. **A theme's colours** (`app.css`'s `:root[data-theme=…]`
+  blocks, #1719) → `chat.THEMES`' `bg` and `scheme` (the served page's theme-color and color-scheme metas, the
+  manifest), `app.ts`'s `THEMES`, settings.py's `THEME`, `index.html`'s and `manifest.webmanifest`'s defaults, and the
+  contrast probes of `e2e_chat.mts` (`tests/test_chat_admin.py`'s `ServedTheme` holds `bg` and `scheme` to the CSS);
+  a new theme → all of those and `wb chat theme`'s choices. **A new module whose output the page draws** → chat.yml's `paths`,
   under `push` and `pull_request` (#1528). **`window.WB`** (`app.ts`) → `stats.ts`, `settings.ts`, `studio.ts`,
   `tour.ts`, *The views' API*, `src/types.d.ts`'s `WbApi`, and `e2e_chat.mts`'s check of its keys. **`chat_static/src/*.ts`** → its `chat_static/<name>.js`, rebuilt
   (`python3 scripts/web.py build`) in the same commit (CI's `kernel` job fails otherwise); a new script → its own

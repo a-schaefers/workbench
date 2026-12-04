@@ -8718,10 +8718,28 @@ def _chat_writer() -> dict:
     return {k: v for k, v in out.items() if v}
 
 
+def chat_theme(name: str | None) -> None:
+    """`wb chat theme [opencode-dark|claude-light|claude-dark]`: say the web app's theme, or set it
+    for every device (chat.json `theme`, #1719); an open page takes it with no reload."""
+    if name is not None:
+        if name not in chat.THEMES:
+            die(f"wb chat theme {name}: one of {', '.join(chat.THEMES)}")
+        try:
+            chat.set_theme(name)
+        except chat.ConfigError as e:
+            die(str(e))
+    now = chat.theme()
+    print(f"web app theme: {chat.THEMES[now]['label']}" + (" (default)" if now == chat.THEME_DEFAULT else ""))
+
+
 def cmd_chat(a):
     """The web chat: the user's side door to Claude while away from the terminal."""
     if a.more and a.action not in ("listen", "ended"):
         die(f"wb chat {a.action}: too many arguments")
+    if a.action == "theme":  # the web app's theme (#1719): Settings' Theme row runs this
+        if a.verdict is not None:
+            die("wb chat theme: one theme at most")
+        return chat_theme(a.id)
     asked = a.port
     if a.action == "on" and a.id is not None:  # wb chat on <port>: the user's from now on (#1616)
         try:
@@ -11461,14 +11479,14 @@ def parser() -> argparse.ArgumentParser:
                        "the thread (log), receipts (ack, claim), what waits (pending), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|list|revoke), a turn's end (ended: the mod's), and the "
-                       "OpenCode plugin's claim on it (listener), and away and back")
+                       "OpenCode plugin's claim on it (listener), away and back, and its theme (theme)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
-                                      "away", "back"], nargs="?",
+                                      "away", "back", "theme"], nargs="?",
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
-                   "list or revoke; ended: the messages the "
+                   "list or revoke; theme: opencode-dark (default), claude-light or claude-dark; ended: the messages the "
                    f"turn took; on: the port to keep (default {chat.PORT})")
     s.add_argument("verdict", nargs="?", help="token: the agent's name")
     s.add_argument("more", nargs="*", help=argparse.SUPPRESS)  # listen's further clips

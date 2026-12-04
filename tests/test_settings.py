@@ -27,7 +27,8 @@ def expected(key: str, value) -> list[str]:
              "cap": ["route", "cap", value], "driver": ["route", "driver", value],
              "upstream": ["upstream", "mode", value], "outbox": ["upstream", value],  # Posting to GitHub
              "studio.limit": ["studio", "limit", value],  # Studio's paid limit
-             "tool-updates": ["studio", "updates", value]}  # Keep tools up to date (studio.json)
+             "tool-updates": ["studio", "updates", value],  # Keep tools up to date (studio.json)
+             "theme": ["chat", "theme", value]}  # the web app's theme (#1719)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if key in fixed:
@@ -666,6 +667,66 @@ class ApiMenu(unittest.TestCase):
         self.assertEqual(lead, [("session", None), ("gpu/a", "GPU"), ("anthropic/c-v", settings.IN_USE),
                                 ("deepinfra/ds", settings.IN_USE), ("xai/grok-3", settings.IN_USE)])
         self.assertIn("    * anthropic/c-v: Claude v · Anthropic (160K)", cli.settings_lines([row]))
+
+
+class Theme(Rows):
+    """The web app's theme (#1719, the owner, 2026-12-03): OpenCode dark by default, Claude light
+    and Claude dark in Settings, one choice for every device in chat.json `theme`."""
+
+    def conf(self) -> Path:
+        return Path(os.environ["WB_CHAT_CONFIG"])
+
+    def test_the_theme_row_is_opencode_dark_by_default_and_a_choice_writes_chat_json_by_web_1719(self):
+        row = {r["key"]: r for r in settings.rows()}["theme"]
+        self.assertEqual((row["group"], row["kind"], row["label"], row["value"]), ("web", "choice", "Theme", "opencode-dark"))
+        self.assertEqual([c["value"] for c in row["choices"]], ["opencode-dark", "claude-light", "claude-dark"])
+        self.assertEqual(row["choices"][0]["label"], "OpenCode dark (default)")
+        self.conf().write_text(json.dumps({"hosts": ["box.example.org"], "upload_mb": 10}))
+        got = settings.apply("theme", "claude-light")              # the web app's click: its real wb child
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(json.loads(self.conf().read_text()),       # the file's other keys kept
+                         {"hosts": ["box.example.org"], "upload_mb": 10, "theme": "claude-light"})
+        self.assertEqual(next(r for r in settings.rows(fresh=True) if r["key"] == "theme")["value"], "claude-light")
+        from workbench import chat
+        change = json.loads(chat.changes_path().read_text().splitlines()[-1])
+        self.assertEqual({k: change[k] for k in ("key", "from", "to", "by")},
+                         {"key": "theme", "from": "opencode-dark", "to": "claude-light", "by": "web"})
+        self.assertEqual(chat.settings_rev()["key"], "theme")      # an open page hears of it
+        with self.assertRaises(ValueError):
+            settings.apply("theme", "solarized")                    # nothing runs for a value it doesn't take
+        self.assertEqual(json.loads(self.conf().read_text())["theme"], "claude-light")
+
+    def test_an_unknown_or_missing_theme_reads_as_opencode_dark_and_wb_chat_theme_refuses_one_1719(self):
+        from workbench import chat
+        self.assertEqual((chat.theme(), tw.run_wb("chat", "theme").strip()),
+                         ("opencode-dark", "web app theme: OpenCode dark (default)"))
+        for raw in ({"theme": "solarized"}, {"theme": 3}, ["claude-dark"]):
+            with self.subTest(raw=raw):
+                self.conf().write_text(json.dumps(raw))
+                self.assertEqual(chat.theme(), "opencode-dark")
+                settings.drop()
+                self.assertEqual(next(r for r in settings.rows() if r["key"] == "theme")["value"], "opencode-dark")
+        self.conf().write_text("{}")
+        self.assertEqual(tw.run_wb("chat", "theme", "claude-dark").strip(), "web app theme: Claude dark")
+        self.assertEqual(json.loads(self.conf().read_text()), {"theme": "claude-dark"})
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as e:
+            tw.run_wb("chat", "theme", "solarized")
+        self.assertNotEqual(e.exception.code, 0)
+        self.assertIn("opencode-dark, claude-light, claude-dark", err.getvalue())
+        self.assertEqual(chat.theme(), "claude-dark")               # kept as it was
+        self.conf().write_text("[1]")                               # not an object: never written over
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            tw.run_wb("chat", "theme", "claude-light")
+        self.assertEqual(self.conf().read_text(), "[1]")
+        # a hand-edit that doesn't parse: never written over, its hosts kept (#1719 review, 2026-12-03)
+        broken = '{"hosts": ["box.example.org"], "upload_mb": 10,}'
+        self.conf().write_text(broken)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            tw.run_wb("chat", "theme", "claude-light")
+        self.assertEqual(self.conf().read_text(), broken)
+        self.assertFalse(settings.apply("theme", "claude-light")["ok"])  # the web app's click too
+        self.assertEqual(self.conf().read_text(), broken)
 
 
 class RunRows(Rows):

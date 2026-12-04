@@ -60,7 +60,8 @@ from . import chat, cli, context, driver, ocplugin, progress, routes, runs, savi
 # `studio`: the Studio view's rows (studio.py; the UX panel's spec, 2026-12-02), which the web
 # app's Settings skips and its own view draws: a group here so they share the one write path, the
 # rev and settings-changes.jsonl
-GROUPS = (*routes.ROLES, "shared", "gpu", "api", "setup", "studio", "workflows", "terminal", "experimental")
+# `web`: the web app's own look, one choice for every device (#1719)
+GROUPS = (*routes.ROLES, "shared", "gpu", "api", "setup", "studio", "workflows", "web", "terminal", "experimental")
 # form: Add a role's fields, #1625; page, found, learned, choose: the studio's (studio_rows)
 KINDS = ("choice", "number", "info", "action", "note", "form", "page", "found", "learned", "choose")
 ACTOR = "WB_ACTOR"  # env var; "web" stamps a role change by="web" (cli._route_apply)
@@ -141,6 +142,11 @@ REVIEW = [("off", "Off (default)", "An API task skips its own review round: {who
 SIZES = [("all", "Any size (default)", "For roles on Auto, the router may give it any task."),
          ("trivial", "Trivial only", "For roles on Auto, the router gives it trivial coding tasks only."),
          ("significant", "Complex only", "For roles on Auto, the router gives it complex coding tasks only.")]
+# The web app's theme (#1719, the owner, 2026-12-03): chat.THEMES, `wb chat theme <value>`, kept
+# in chat.json for every device; the page switches at once, other open pages on their next state
+THEME = [("opencode-dark", "OpenCode dark (default)", "The web app in OpenCode's own dark theme, on every device."),
+         ("claude-light", "Claude light", "The web app in Claude's light colours, on every device."),
+         ("claude-dark", "Claude dark", "The web app in Claude's dark colours, on every device.")]
 SPLASH = [("on", "Enabled (default)", "The first /workbench of a session opens with a short animation; any "
            "key skips it."),
           ("off", "Off", "The Tasks page opens at once.")]
@@ -195,7 +201,7 @@ BY = ("web", "claude")  # apply()'s writers: the web app's click, Claude's `wb s
 LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver", "coding": cli.CODING_LABEL,
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
-          "splash": "Opening animation", "probe": "Agent code navigation",
+          "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date",
           # the studio's two settings (studio.py): the user's page and the paid limit
@@ -870,6 +876,7 @@ def _build() -> dict:
     # roles points there, the page's link (`view`) opening it (the UX panel's spec, 2026-12-02)
     out.append({**_info(STUDIO_POINTER, "shared", "Studio", STUDIO_POINTER_TEXT), "view": "studio"})
     out += studio_rows()
+    out.append(_choice("theme", "web", LABELS["theme"], THEME, chat.theme()))
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
@@ -1164,6 +1171,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["optimize", "start"]
     if key == "upstream":
         return ["upstream", "mode", value]
+    if key == "theme":
+        return ["chat", "theme", value]
     if key == "tool-updates":
         return ["studio", "updates", value]
     if key == "outbox":
@@ -1445,6 +1454,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return cmd, rest[0]
     if cmd == "experiment" and len(rest) == 2 and rest[0] == "probe":
         return "probe", rest[1]
+    if cmd == "chat" and len(rest) == 2 and rest[0] == "theme":
+        return "theme", rest[1]
     if a == ["optimize", "start"]:
         return "optimize", "start"
     if cmd == "upstream" and len(rest) == 2 and rest[0] == "mode":
@@ -1523,6 +1534,8 @@ def current(key: str):
             return "on" if progress.settings().get("on") is True else "off"
         if key == "splash":
             return "on" if cli.splash_on() else "off"
+        if key == "theme":
+            return chat.theme()
         if key == "probe":
             return context.experiments().get("probe", "off")
         if head == "size":
