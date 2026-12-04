@@ -1143,15 +1143,24 @@ class Runs(Base):
         run_wb("run", "start", "bo5", "--flow", "best-of", "--param", "request=Write the answer to answer.txt.",
                "--repo", str(self.repo))
         code = ["bo5-code-1", "bo5-code-2"]  # the third may queue behind the reviewer, which holds the GPU
-        # and the third's runner spawned (wb start's `pid`): the driver may start it only at code-2's
-        # review notice, the moment the reviewer gets the GPU, and the takeover stopped the driver
-        # before that start, so the hand-back never named it (CI run 47248703970, main 3b15de72,
-        # 2026-12-04). Once code-2 is at review its notice wakes the driver, which always starts it
+        # and the third started: the driver may start it only at code-2's review notice, the
+        # moment the reviewer gets the GPU, and the takeover stopped the driver before that start,
+        # so the hand-back never named it (CI run 47248703970, main 3b15de72, 2026-12-04). Once
+        # code-2 is at review its notice wakes the driver, which always starts it. Started is its
+        # runner spawned (wb start's `pid`) or already past its round: the GPU queue is first come
+        # first served, so when the driver starts code-3 before review-1, code-3 can reach review
+        # and its runner clear `pid` before review-1 has a session (a 0.5 s delay in runs.tick:
+        # the wait on `pid` alone never held, 75 s, 2026-12-04)
         third = store.Task("bo5-code-3")
+
+        def third_started():
+            st = third.status if third.exists else {}
+            return bool(st.get("pid")) or st.get("phase") not in (None, "queued")
+
         deadline = time.time() + 60
         while not (all(store.Task(n).exists and store.Task(n).status.get("phase") == "review" for n in code)
                    and store.Task("bo5-review-1").exists and store.Task("bo5-review-1").status.get("session")
-                   and third.exists and third.status.get("pid")):
+                   and third_started()):
             self.assertLess(time.time(), deadline, f"never two at review with the reviewer going: {runs.Run('bo5').journal()}")
             time.sleep(0.2)
         out = run_wb("takeover", "--all", "--user", "--repo", str(self.repo))
