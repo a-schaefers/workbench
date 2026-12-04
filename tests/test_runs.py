@@ -3028,6 +3028,65 @@ class RunsApi(Base):
                                   if e.get("kind") == "resumed"]), 1)    # one resume, one paid round
             self.assertEqual(task.status["phase"], "stuck")              # its work kept
 
+    def test_a_dead_drivers_resume_still_counts_after_wb_run_stop_and_wb_run_resume_take_the_item_up(self):
+        # the review of #1801 (2026-12-04): _settled kept one pending `resuming` per task, so the
+        # next `resuming` (wb run resume's, after wb run stop) overwrote the dead driver's, never
+        # adopted: its resume dropped out of the history and the next stop from outside was
+        # resumed a third time, a paid round past Claude's checkpoint
+        run, _ = self.start("rdc", "--budget-usd", "1")
+        task = self.stopped_mid_round(run, "rdc-find-1", phase="stuck", last="rate_limited: 429",
+                                      infra="provider", guard="rate_limited")
+        os.environ["FAKE_SLEEP"] = "600"                                 # the resumed round at work
+        real = runs._wb
+
+        def dies(argv, *a, **k):                                         # SIGTERM right after wb resume
+            if argv[0] == "resume":
+                real(argv, *a, **k)
+                raise SystemExit(0)
+            return real(argv, *a, **k)
+
+        with mock.patch.object(runs, "_wb", side_effect=dies), self.assertRaises(SystemExit):
+            runs.tick(run)
+        self.wait_item(task.name, lambda st: st.get("phase") == "running" and st.get("agent_pid"))
+        runs.stop(run, "stopped (wb run stop)")                          # journals `stopped`
+        with mock.patch.object(runs, "spawn", return_value=0):
+            self.assertEqual(wb("run", "resume", "rdc")[0], 0)
+        self.assertEqual(runs._resume_items(run), [task.name])           # as the new driver starts
+        self.wait_item(task.name, lambda st: st.get("phase") == "running" and st.get("agent_pid"))
+        self.assertIn(f"stopped {task.name}", run_wb("stop", task.name))  # from outside again
+        os.environ["FAKE_SLEEP"] = "0"
+        task.set_status(phase="stuck", last="rate_limited: 429", infra="provider", guard="rate_limited")
+        runs.tick(run)
+        self.assertEqual(run.status["phase"], "checkpoint", run.journal()[-4:])
+        self.assertIn(f"{task.name} was stopped from outside again (provider", run.status["why"])
+        self.assertEqual(len([e for e in store.read_jsonl(task.dir / "events.jsonl")[0]
+                              if e.get("kind") == "resumed"]), 2)        # the driver's and wb run resume's
+        self.assertEqual([(r["kind"], r.get("by")) for r in runs._settled(run.journal())
+                          if r.get("task") == task.name and r["kind"] in ("resumed", "stopped")],
+                         [("resumed", "driver"), ("stopped", None), ("resumed", "resume")])
+
+    def test_a_dead_drivers_resume_is_adopted_only_on_a_resumed_event_before_the_next_resuming_row(self):
+        # the review of #1801 (2026-12-04): a pending `resuming` read the task's events with no
+        # upper bound, so one whose driver died before wb resume was adopted on the next resume's
+        # event, a driver's resume that never ran
+        for name, ran in (("rdd", False), ("rde", True)):
+            run, _ = self.start(name, "--budget-usd", "1")
+            task = self.stopped_mid_round(run, f"{name}-find-1", phase="stuck", last="rate_limited: 429",
+                                          infra="provider", guard="rate_limited")
+            for row in ({"kind": "resuming", "by": "driver"}, "ran", {"kind": "stopped"},
+                        {"kind": "resuming", "by": "resume"}, "event", {"kind": "resumed", "by": "resume", "ok": True}):
+                time.sleep(0.01)                                         # ms timestamps, strictly in order
+                if row == "ran":
+                    if ran:
+                        task.event({"ts": store.now(), "round": 1, "kind": "resumed"})
+                elif row == "event":
+                    task.event({"ts": store.now(), "round": 1, "kind": "resumed"})
+                else:
+                    run.log(task=task.name, **row)
+            self.assertEqual([(r["kind"], r.get("by")) for r in runs._settled(run.journal())
+                              if r.get("task") == task.name and r["kind"] != "item"],
+                             ([("resumed", "driver")] if ran else []) + [("stopped", None), ("resumed", "resume")])
+
     def test_an_item_whose_model_or_runner_failed_is_its_null_never_resumed_nor_a_checkpoint(self):
         # the third review of #1278 (2026-11-25): every cli.stopped_outside was held, so a crash or
         # a failed load was resumed once, then each item woke Claude; #1278 has a failed item null

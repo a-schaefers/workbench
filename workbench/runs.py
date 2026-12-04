@@ -1199,13 +1199,15 @@ def _refix_fed(row: dict) -> bool:
     return (store.Task(str(row.get("task"))).status.get("round") or 0) > (row.get("round") or 0)
 
 
-def _resume_reached(name: str, since: float) -> bool:
-    """Whether a wb resume of task ``name`` ran at or after ``since``: its `resumed` event
-    (cli._resume writes one each time, before it spawns the runner)."""
+def _resume_reached(name: str, since: float, until: float | None = None) -> bool:
+    """Whether a wb resume of task ``name`` ran at or after ``since`` (and before ``until``, the
+    next `resuming` row's, whose own resume is that row's): its `resumed` event (cli._resume
+    writes one each time, before it spawns the runner)."""
     t = store.Task(name)
     if not t.exists:
         return False
     return any(isinstance(e, dict) and e.get("kind") == "resumed" and (e.get("ts") or 0) >= since
+               and (until is None or (e.get("ts") or 0) < until)
                for e in store.read_jsonl(t.dir / "events.jsonl")[0])
 
 
@@ -1216,19 +1218,28 @@ def _settled(rows: list) -> list:
     resume, a resume made by a driver that then died was never counted, so a second stop from
     outside resumed it again, a paid round, where it is Claude's checkpoint (#1801, 2026-12-04);
     counted unseen, one that never ran would end wb run stop's hold, and the next tick took the
-    report item as null (#1612). Only a dead driver's row reads the task's events."""
+    report item as null (#1612). Only a dead driver's row reads the task's events. A dead
+    driver's row is settled by the next `resuming` of its task too, on the events before that
+    row: overwritten, it was dropped once wb run resume took the task up again, and the driver's
+    resume, uncounted, came back as a third (the review of #1801, 2026-12-04)."""
     out: list = []
     pending: dict = {}  # task -> index in out of its `resuming` row
+
+    def adopt(i: int, until: float | None) -> None:
+        r = out[i]
+        out[i] = {**r, "kind": "resumed", "ok": True, "why": "adopted"} \
+            if _resume_reached(str(r.get("task")), r.get("ts") or 0, until) else None
+
     for r in rows:
+        if r.get("kind") == "resuming" and r.get("task") in pending:
+            adopt(pending.pop(r.get("task")), r.get("ts") or 0)
         if r.get("kind") == "resuming":
             pending[r.get("task")] = len(out)
         elif r.get("kind") in ("resumed", "held") and r.get("task") in pending:
             out[pending.pop(r.get("task"))] = None
         out.append(r)
     for i in pending.values():
-        r = out[i]
-        out[i] = {**r, "kind": "resumed", "ok": True, "why": "adopted"} \
-            if _resume_reached(str(r.get("task")), r.get("ts") or 0) else None
+        adopt(i, None)
     return [r for r in out if r is not None]
 
 

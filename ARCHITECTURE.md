@@ -13600,7 +13600,8 @@ as `wb resume --all` leaves them (`cli.INTERRUPTED`). No refused resume, the dri
 (`by`, `code`, `why`), until a resume that runs it (journal `resumed`, `ok` true, the only row that ends `wb run
 stop`'s hold). Each resume is journalled first, `resuming` (`by`), before its `wb resume`, and the `resumed` or
 `held` after it settles it (`runs._settled`); one with neither, its driver dead around the call, counts as `resumed`
-only if the task's events hold a `resumed` event since (`_resume_reached`): journalled after, a resume a driver
+only if the task's events hold a `resumed` event since, and before the task's next `resuming`, which settles it
+too (`_resume_reached`; kept pending, the next one overwrote it, a third resume: the review of #1801): journalled after, a resume a driver
 made and then died left it uncounted, and a second stop from outside was resumed again, a paid round, where it is
 Claude's checkpoint (#1801, 2026-12-04). Refused with exit 3 (the cap, local-only, Agents on the GPU) the run pauses, or under
 `--overnight` with the cap's `meter.RESETS` the item is tried again past midnight or a raised cap, so it goes on (the
