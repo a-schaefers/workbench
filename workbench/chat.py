@@ -532,8 +532,12 @@ def delegate_for(secret: str) -> str | None:
 # forwarded one beside this one: a cookie has no port) never overwrite each other's session.
 SESSION_COOKIE = "wb_session"  # its name's prefix: session_cookie
 SESSION_HEADER = "X-WB-Session"
-SESSION_DAYS = 30  # a session unused this long is refused: the link again makes a new one
+# A page or installed app left unused over a holiday must not ask for the link (#1707's second
+# review, 2026-12-04: 30 days asked again after a month away, where the stored token never had):
+# Chrome caps a cookie's Max-Age at 400 days, so that is the idle cap; a new token ends it anyway
+SESSION_DAYS = 400  # a session unused this long is refused: the link again makes a new one
 SESSION_RENEW = 86400  # a session in use older than this is set again, from now
+SESSION_ASK = "new"  # what the page's SESSION_HEADER says beside a token while it has no proof (_browser)
 
 
 def session_cookie(secret: str) -> str:
@@ -591,10 +595,11 @@ def session_pair(secret: str, cookie: str, proof: str, now: float | None = None)
 # manifest's link: the manifest gives `start_url: "/?install=<it>"`, and the app's first request
 # sends it as its bearer, from a browser only, which opens the app's own session, as the link's
 # token does. Never the token: `wbi-<issued>-<HMAC of "install <issued>" keyed by the token>`, no
-# store, good for INSTALL_DAYS from its making and ended by a new token; it opens a session and is
-# nothing to a script or curl.
+# store, of any age (an app installed and first opened a month later asked for the link: #1707's
+# second review, 2026-12-04) and ended only by a new token, as the ?token= start_url it replaces;
+# it opens a session and is nothing to a script or curl. The app sends it again whenever its own
+# session ends, so an app unused past SESSION_DAYS opens keyed too.
 INSTALL_PREFIX = "wbi-"
-INSTALL_DAYS = SESSION_DAYS  # the app unused this long asks for the link once, as the page does
 
 
 def install_key(secret: str, now: float | None = None) -> str:
@@ -604,13 +609,13 @@ def install_key(secret: str, now: float | None = None) -> str:
 
 
 def install_valid(secret: str, key: str, now: float | None = None) -> bool:
-    """Whether ``key`` is an install key this token made, under INSTALL_DAYS old (constant time)."""
+    """Whether ``key`` is an install key this token made, of any age, none from the future (constant time)."""
     issued, _, mac = (key or "").removeprefix(INSTALL_PREFIX).partition("-")
     if not (secret and (key or "").startswith(INSTALL_PREFIX) and issued.isascii() and issued.isdigit() and mac):
         return False
     want = hmac.new(secret.encode(), f"install {issued}".encode(), "sha256").hexdigest()
     age = (time.time() if now is None else now) - int(issued)
-    return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= age <= INSTALL_DAYS * 86400
+    return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= age
 
 
 def cookie_of(header: str, name: str) -> str:
@@ -5991,9 +5996,14 @@ class Handler(BaseHTTPRequestHandler):
         return (peer == "::1" or peer.startswith("127.")) and not self._forwarded()
 
     def _browser(self) -> bool:
-        """Whether a browser sent the request: it names Sec-Fetch-Site (every current one does)
-        or an Origin. A script, curl and the agents' clients send neither."""
-        return bool(self.headers.get("Sec-Fetch-Site") or self.headers.get("Origin"))
+        """Whether a browser sent the request: it names Sec-Fetch-Site (every current one does, to
+        a trustworthy origin) or an Origin, or the page's SESSION_HEADER (its proof, or SESSION_ASK
+        beside its token). Over plain http to the user's own proxy name (chat.json `hosts`) a
+        browser sends neither on a GET, so only a POST set the session, and a page reloaded before
+        one asked for the link (#1707's second review, 2026-12-04). A script, curl and the agents'
+        clients send none of them."""
+        return bool(self.headers.get("Sec-Fetch-Site") or self.headers.get("Origin")
+                    or self.headers.get(SESSION_HEADER))
 
     def _authed(self) -> str | None:
         """Who calls: "user" for the user's token, or with none for the page's session cookie and
@@ -6259,7 +6269,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/connect":  # the Connect page (#1724): the ways in, from ROUTES and the MCP tools
             return self._json(200, connect_data(self.server.server_address[1]))
         if path == "/api/install":  # the installed app's key, for the manifest's link (#1707's review)
-            return self._json(200, {"key": install_key(self.secret), "days": INSTALL_DAYS})
+            return self._json(200, {"key": install_key(self.secret)})
         name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
         f = STATIC / name
         if "/" in name or f.suffix not in TYPES or not f.is_file():

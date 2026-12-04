@@ -8885,7 +8885,7 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   (*Other agents*), or with no `Authorization` header the page's session cookie with its `X-WB-Session` proof
   (*CSRF and origin*, #1764), else 401 "bad or missing token: open the link from `wb chat url`".
 - `GET /api/health` → `{api, listening}`; `GET /api/wait` (*Other agents*).
-- `GET /api/install` (`chat.OWNER_ONLY`) → `{key, days}`: an install key for the manifest's link (*The page's session*).
+- `GET /api/install` (`chat.OWNER_ONLY`) → `{key}`: an install key for the manifest's link (*The page's session*).
 - `GET /api/latest` (`chat.latest`): for a push: Claude's last message or an open notice (from
   the last `LATEST_BYTES` 1 MiB; a settled notice skipped; with the page's list of threads, the
   newest no page showed, #1703), `listener` (`chat.listener_view`: its
@@ -9010,16 +9010,19 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
 
 **The page** (`chat_static/`; no inline script, for the CSP). The token comes from the fragment (or
 an older install's `?token=`; the installed app's install key from `?install=`, taken only while that app has no proof
-of its own), leaves the address bar before anything else reads the hash, and is held in memory only until
-its first answer (#1707's cookie-only page, 2026-12-04): that answer sets the page's session (*CSRF and
+of its own; the install key is kept in memory for the launch too), leaves the address bar before anything else reads the hash, and is held only until
+its first answer (#1707's cookie-only page, 2026-12-04), sent with `X-WB-Session: new` (`chat.SESSION_ASK`): that answer sets the page's session (*CSRF and
 origin*) and says its proof, which the page keeps in `localStorage` `wb-chat-proof` and sends as
 `X-WB-Session` from then on, never the token again (`keyedFetch`, the uploads' XHR too; `keying`: one
 request carries the token at a time, for `CONNECT_MS` at most, since two would each set a session and the proof kept could be
 the dropped cookie's; the token goes once an answer says a proof, or takes the stored one sent beside
-it). The token is never stored: an older page's `wb-chat-token` is taken to a session once, then
-removed. A 401 asks for the link again (`refused`): "That key was not accepted." when the token went
-("This app's key has ended (the computer has a new key, or the app was installed over 30 days ago)." for an install key),
-else "This page's session ended (the computer has a new key, or the page went 30 days unused).", unless
+it). Until then it is in that tab's `sessionStorage` `wb-chat-held` (`{token, installing}`, `hold`), dropped once a proof is said: a
+tab opened in the background, or reloaded before any answer, kept nothing and asked for the link (#1707's
+second review, 2026-12-04); never in `localStorage`: an older page's `wb-chat-token` is taken to a session once, then
+removed. In the installed app a 401 to its proof alone sends the launch's install key and retries
+(`keyedFetch`), so an app whose session ended (unused past `SESSION_DAYS`) opens keyed, as at its first launch. Else a 401 asks for the link again (`refused`): "That key was not accepted." when the token went
+("This app's key has ended (the computer has a new key)." for an install key),
+else "This page's session ended (the computer has a new key, or the page went 400 days unused).", unless
 another tab stored a newer proof meanwhile (taken, as a `storage` event takes it at once); Forget
 the key drops the proof (other keys: `wb-chat-thread`, the
   last 50 for a reload; `wb-chat-seen`, 500 ids not replayed; `wb-chat-draft`, `wb-chat-about`, `wb-chat-hint`, `wb-chat-dictate`;
@@ -10654,10 +10657,13 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
     HMAC keyed by the token (`chat.identity`), which gives none of it away.
 - **The page's session** (#1707, 2026-12-03). The page's first request with the user's token
   (the link's, which its scripts send as the bearer until then) from a browser (`Sec-Fetch-Site` or `Origin`
-  said, `Handler._browser`) without a live session and its proof (`chat.session_pair`: a cookie still
+  said, or `X-WB-Session`, which the page sends beside its token as `new`, `chat.SESSION_ASK`, while it has no proof:
+  over plain http to a name in chat.json `hosts` a browser sends neither header on a GET, so only a
+  POST set the session, #1707's second review, 2026-12-04; `Handler._browser`) without a live session and its proof (`chat.session_pair`: a cookie still
   live whose proof wasn't sent is set again with its own nonce, so the proof is the one the browser's
   other tabs hold, never a new cookie under them, and the page can drop the token) is answered with `Set-Cookie: wb_session_<id>=<v>; Path=/; HttpOnly; SameSite=Strict; Max-Age=`
-  `SESSION_DAYS` 30 days (`chat.session_cookie`: `SESSION_COOKIE` and the first 12 of `chat.identity`,
+  `SESSION_DAYS` 400 days, Chrome's cap on `Max-Age` (30 asked for the link after a month away: #1707's
+  second review) (`chat.session_cookie`: `SESSION_COOKIE` and the first 12 of `chat.identity`,
   so two chats on one host, a forwarded one beside this one, never overwrite each other's: a cookie
   has no port), `Handler.new_session`, sent once by `_security_headers`). `<v>` is a session secret, never the
   token: `<issued>.<nonce>.<HMAC-SHA256 of "session <issued> <nonce>" keyed by the token>`
@@ -10681,25 +10687,30 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   2026-12-04: *The page*): after its first answer it sends the cookie and the proof alone, the service
   worker's push fetch too, so a session in use older than `SESSION_RENEW` (a day) is set again from now
   with its nonce, and so its proof, unchanged (`session_value(…, nonce=)`, `chat.session_age`): a page
-  used within 30 days never needs the link again, and one unused that long asks for it. The installed
+  used within 400 days never needs the link again, and one unused that long asks for it. The installed
   app (an iPhone app has its own cookies and storage) opens keyed by an install key, never the token (#1707's
   review, 2026-12-04: a later visit, keyed by its session alone, made a keyless install, and the app asked
   for the link): GET `/api/install` (`chat.OWNER_ONLY`: the user's own token or the page's session) gives
-  `{key, days}`, `chat.install_key`: `wbi-<issued>-<HMAC-SHA256 of "install <issued>" keyed by the token>`
-  (`chat.INSTALL_PREFIX`), no store, live `chat.INSTALL_DAYS` (30) from its making and ended by a new token
+  `{key}`, `chat.install_key`: `wbi-<issued>-<HMAC-SHA256 of "install <issued>" keyed by the token>`
+  (`chat.INSTALL_PREFIX`), no store, of any age (one capped at 30 days left an app installed and first
+  opened later, or one whose session ended, asking for the link: #1707's second review) and ended only by a new token
   (`chat.install_valid`, constant time). The manifest gives it as `start_url: "/?install=<it>"`, and the
   app's first request sends it as its bearer, which `Handler._authed` takes as the user only from a
   browser (`_browser`) and answers as the token's first answer is (a session and its proof); a script or
-  curl gets 401. A launch whose app has its own proof keeps that and sends no key; one unused past both
-  asks for the link once. An app installed with the token in its `start_url` (before) still takes it. `ChatSession` tests the cookie set (HttpOnly,
+  curl gets 401. A launch whose app has its own proof keeps that and sends no key, unless that proof is
+  refused: then the key again (*The page*). An app installed with the token in its `start_url` (before) still takes it. `ChatSession` tests the cookie set (HttpOnly,
   Strict, never the token) with its proof (never in the cookie), taken without the bearer only with
   the proof, the cookie replayed alone (or with a wrong proof, or the cookie as the proof) refused
   on every route and nothing minted, refused cross-origin on every route, forged or stale refused,
   ended by a new token, renewed in use with the same proof (another session's never pairs), the
   live cookie's own proof for the token without it (a new one with no cookie live, nothing with
   it), two chats' cookies named apart, and the install key (from the session alone, its manifest's
-  `start_url`, a session of the app's own from a browser, 401 to a script, forged, expired or another
-  token's, 403 to an agent's or a delegate's token).
+  `start_url`, a session of the app's own from a browser, 401 to a script, forged, from the future or another
+  token's, 403 to an agent's or a delegate's token; a year-old one still opens the app), a session unused
+  200 days still the page's (renewed for 400), and the token beside `X-WB-Session: new` from a browser that
+  sends neither header (plain http) answered with a session. The browser test's installed app opens keyed
+  again once its cookie is gone, and a page over plain http to a proxy name gets its session from a GET
+  (POSTs refused) and keeps its token across a reload before any answer.
 
 ### The Settings view (settings.ts)
 

@@ -635,21 +635,19 @@ paths:
       summary: "A key for the installed app's start_url (wbi-), which opens a session of its own from a browser."
       description: >-
         The user's own token or the page's session only: an agent's or a delegate's (wbu-) token is
-        403 agent_forbidden. The key is good for `days` from now and ended by a new user token; the
+        403 agent_forbidden. The key has no age limit and is ended only by a new user token; the
         manifest's link names it (/manifest.webmanifest?k=), whose start_url is then /?install=<key>.
       responses:
         "200":
-          description: "{key, days}"
+          description: "{key}"
           content:
             application/json:
               schema:
                 type: object
-                required: [key, days]
+                required: [key]
                 properties:
                   key:
                     type: string
-                  days:
-                    type: integer
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":

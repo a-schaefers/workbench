@@ -93,14 +93,15 @@ runs the new scripts.
   "bad_token"}`; a revoked agent token is `401` with `"code": "token_revoked"`.
 - **The page's session:** the web app's own page, on its first request with the user's token
   (the link's) from a browser, is answered with a cookie, `wb_session_<id>` (`HttpOnly`,
-  `SameSite=Strict`, `Path=/`, 30 days, set again while in use), and its proof in the `X-WB-Session`
+  `SameSite=Strict`, `Path=/`, 400 days, set again while in use), and its proof in the `X-WB-Session`
   header of the same answer; it sends the two together in place of the bearer from then on, keeping
   no token, never the cookie alone (a browser
   sends a cookie to every port of `localhost`, so another server there may hold it). It holds a
   session secret, never the token. A request with an `Authorization` header is judged by that
   header alone. A new user token (`chat-token` deleted and the server started again) ends every
   session. A client never needs it: it is not sent to a request without a browser's
-  `Sec-Fetch-Site` or `Origin` header. The installed app (an iPhone app has cookies of its own)
+  `Sec-Fetch-Site` or `Origin` header, or the page's `X-WB-Session` (`new` beside the token while it
+  has none). The installed app (an iPhone app has cookies of its own)
   opens with an install key (`wbi-…`, from `GET /api/install`) in its `start_url`, which its first
   request sends as the bearer: from a browser it opens the app's own session as the token does, and
   is nothing else (401 to a script).
@@ -946,8 +947,7 @@ the mod and the OpenCode plugin are installed). 403 `agent_forbidden` to an agen
 token.
 
 ### `GET /api/install` (the user's own)
-`{key, days}`: a key for the installed app (`wbi-…`), good for `days` (30) from now and ended by a
-new user token. The page names it in its manifest's link, `/manifest.webmanifest?k=<key>`, whose
+`{key}`: a key for the installed app (`wbi-…`), of any age, ended only by a new user token. The page names it in its manifest's link, `/manifest.webmanifest?k=<key>`, whose
 `start_url` is then `/?install=<key>` (any other `k`, the token too, gives `/`); the app's first
 request sends it as its bearer, and from a browser it opens the app's own session. 403
 `agent_forbidden` to an agent's or a delegate's token: it opens a session of the user's own.

@@ -34947,17 +34947,63 @@ class ChatSession(Base):
         own = {"Cookie": f"{self._cookie()}={mine}", self.chat.SESSION_HEADER: r.getheader(self.chat.SESSION_HEADER),
                **app}
         self.assertEqual(self._ask("GET", "/api/state", headers=own)[0], 200)   # and keyed from then on
-        # nothing to a script or curl (no browser's header), nor forged, expired or another token's
-        old = self.chat.install_key(self.chat.token(), now=time.time() - self.chat.INSTALL_DAYS * 86400 - 60)
-        for k, h in ((key, {}), (forged, app), (old, app), (self.chat.install_key("another-token"), app)):
+        # nothing to a script or curl (no browser's header), nor forged, from the future or another token's
+        ahead = self.chat.install_key(self.chat.token(), now=time.time() + 3600)
+        for k, h in ((key, {}), (forged, app), (ahead, app), (self.chat.install_key("another-token"), app)):
             code, r, _ = self._ask("GET", "/api/state", k, headers=h)
             self.assertEqual((code, r["code"]), (401, "bad_token"), k)
-        self.assertEqual(manifest(old), "/")
+        self.assertEqual(manifest(ahead), "/")
         # it opens the user's own session, so the user's own token or page alone asks for one
         for tok in (self.chat.agent_add("hermes", as_user=True), self.chat.agent_add("ci-bot")):
             code, r, _ = self._ask("GET", "/api/install", tok)
             self.assertEqual((code, r["code"]), (403, "agent_forbidden"), tok[:4])
         self.assertEqual(self._ask("GET", "/api/install", self.chat.token())[0], 200)
+
+    def test_an_app_installed_or_left_unused_for_a_year_still_opens_keyed_by_its_install_key_1707(self):
+        # #1707's second review (2026-12-04): the install key lived 30 days from its making, so an
+        # app installed and first opened after a month, or one whose session ended after a holiday
+        # (the app sends its key again then), asked for the link inside the app: the user's
+        # complaint of 2026-11-18. Like the ?token= start_url it replaced, only a new token ends it
+        tok = self.chat.token()
+        old = self.chat.install_key(tok, now=time.time() - 365 * 86400)
+        self.assertTrue(self.chat.install_valid(tok, old))
+        start = json.loads(self._ask("GET", "/manifest.webmanifest?k=" + old)[1])["start_url"]
+        self.assertEqual(start, "/?install=" + old)
+        code, _, r = self._ask("GET", "/api/state", old, headers={"Sec-Fetch-Site": "same-origin"})
+        self.assertEqual(code, 200)
+        self.assertTrue((r.getheader("Set-Cookie") or "").startswith(f"{self._cookie()}="))
+        self.assertFalse(self.chat.install_valid("a-new-token", old))            # a new token ends it
+
+    def test_a_page_left_unused_for_months_is_still_keyed_by_its_session_for_up_to_400_days_1707(self):
+        # #1707's second review (2026-12-04): a session unused 30 days was refused, so a page or an
+        # installed app (notifications off) left over a holiday asked for the link, where the
+        # stored token never had. The cookie now lives Chrome's cap on Max-Age, 400 days
+        tok = self.chat.token()
+        old = self.chat.session_value(tok, now=time.time() - 200 * 86400)
+        page = {"Sec-Fetch-Site": "same-origin", self.chat.SESSION_HEADER: self.chat.session_proof(tok, old),
+                "Cookie": f"{self._cookie()}={old}"}
+        code, _, r = self._ask("GET", "/api/state", headers=page)
+        self.assertEqual(code, 200)
+        self.assertIn(f"Max-Age={400 * 86400}", r.getheader("Set-Cookie") or "")  # renewed, for 400 days
+        gone = self.chat.session_value(tok, now=time.time() - 401 * 86400)
+        self.assertFalse(self.chat.session_valid(tok, gone))
+
+    def test_the_pages_token_over_plain_http_to_a_proxy_name_gets_its_session_on_its_first_get_1707(self):
+        # #1707's second review (2026-12-04): over http to the user's own name (chat.json `hosts`) a
+        # browser sends no Sec-Fetch-Site and, on a same-origin GET, no Origin, so only a POST set
+        # the session; a tab opened in the background, or onto Settings, never sent one, and its
+        # reload asked for the link. The page says SESSION_ASK in X-WB-Session beside its token
+        ask = {self.chat.SESSION_HEADER: self.chat.SESSION_ASK}
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers=ask)
+        self.assertEqual(code, 200)
+        said = r.getheader("Set-Cookie") or ""
+        self.assertTrue(said.startswith(f"{self._cookie()}="), said)
+        value, proof = said.split(";")[0].split("=", 1)[1], r.getheader(self.chat.SESSION_HEADER)
+        self.assertTrue(self.chat.session_pair(self.chat.token(), value, proof))
+        jar = {"Cookie": f"{self._cookie()}={value}", self.chat.SESSION_HEADER: proof}
+        self.assertEqual(self._ask("GET", "/api/state", headers=jar)[0], 200)   # the reload: keyed, no token
+        # a script with the token, which asks for none, still gets no cookie
+        self.assertIsNone(self._ask("GET", "/api/state", self.chat.token())[2].getheader("Set-Cookie"))
 
     def test_the_session_cookie_replayed_alone_from_another_localhost_port_is_refused_on_every_route(self):
         # #1764 (#1737's scan, 2026-12-04): a browser sends the cookie to every localhost port (no

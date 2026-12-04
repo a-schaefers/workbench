@@ -73,23 +73,36 @@
   // ---- the key (#1707) ----
   // The link's token (its fragment, or an older installed app's start_url `?token=`) or the
   // installed app's install key (its start_url `?install=`, from the keyed manifest: keyManifest,
-  // taken only while the app has no proof of its own) is held in memory only until its first
-  // answer: that answer sets the page's session,
+  // taken only while the app has no proof of its own) is held only until its first answer, which
+  // sets the page's session,
   // an HttpOnly cookie no script reads, and says the session's proof (PROOF), which the page keeps
-  // in this origin's storage and sends from then on in place of the token. The token is never
-  // stored (an older page's stored one is taken to a session once, then dropped), so this origin's
-  // storage holds only a proof, nothing without the browser's own cookie. Scripts, curl and the
-  // agents keep their bearer. A proof refused (a new key on the computer, or 30 days unused)
-  // asks for the link again (refused).
+  // in this origin's storage and sends from then on in place of the token. The token is never in
+  // localStorage (an older page's stored one is taken to a session once, then dropped), so this
+  // origin's storage holds only a proof, nothing without the browser's own cookie. Scripts, curl and the
+  // agents keep their bearer. A proof refused (a new key on the computer, or 400 days unused)
+  // asks for the link again (refused), but in the installed app, whose start_url's install key
+  // opens a new session (keyedFetch: a holiday away asked for the link, #1707's second review).
+  // Until its first answer the token is held in this tab's sessionStorage too (UNTAKEN), never
+  // localStorage: a tab opened in the background, or a reload before any answer, kept nothing
+  // and asked for the link (over plain http to a proxy name, where only a POST used to answer
+  // with the session, 2026-12-04); it goes once a proof is said.
   const PROOF = 'X-WB-Session'  // chat.SESSION_HEADER
-  let token = '', proof: string = load(K.proof, ''), installing = false
+  const ASK = 'new'             // chat.SESSION_ASK: said beside the token while there is no proof
+  const UNTAKEN = 'wb-chat-held'   // sessionStorage: {token, installing} not yet taken
+  let token = '', proof: string = load(K.proof, ''), installing = false, appKey = ''
+  const hold = () => { try { token ? sessionStorage.setItem(UNTAKEN, JSON.stringify({ token, installing })) : sessionStorage.removeItem(UNTAKEN) } catch {} }
   {
     const m = location.hash.match(/token=([\w-]+)/) || location.search.match(/[?&]token=([\w-]+)/)
     const app = location.search.match(/[?&]install=([\w-]+)/)
+    let untaken: any = null
+    try { untaken = JSON.parse(sessionStorage.getItem(UNTAKEN) || 'null') } catch {}
     if (m || app) history.replaceState(null, '', location.pathname)
+    if (app) appKey = app[1]
     if (m) token = m[1]
     else if (app && !proof) { token = app[1]; installing = true }
+    else if (untaken && typeof untaken.token === 'string') { token = untaken.token; installing = !!untaken.installing }
     else if (!proof) token = load(K.token, '')
+    hold()
   }
   const keyed = () => !!(token || proof)
   // the one request that carries the token, until its answer: two at once would each set a
@@ -98,7 +111,7 @@
   function tookKey(said: string | null, ok: boolean, sent: string, sentProof: string) {
     if (said && said !== proof) { proof = said; save(K.proof, said); keepKey() }
     // a new session's proof, or the proof sent beside the token taken: the session is live, the token goes
-    if (sent && sent === token && (said || (ok && sentProof))) { token = ''; try { localStorage.removeItem(K.token) } catch {} }
+    if (sent && sent === token && (said || (ok && sentProof))) { token = ''; hold(); try { localStorage.removeItem(K.token) } catch {} }
   }
   // fetch with the key: the token while there is no session yet, else the session's proof (its
   // cookie the browser's); any answer may say a new proof
@@ -106,7 +119,7 @@
     while (token && keying) await keying
     const headers = new Headers(init.headers || {}), sent = token, sentProof = proof
     if (sent) headers.set('Authorization', 'Bearer ' + sent)
-    if (sentProof) headers.set(PROOF, sentProof)
+    if (sentProof || sent) headers.set(PROOF, sentProof || ASK)
     const r = fetch(path, { ...init, headers })
     if (sent) {
       // held at most CONNECT_MS: one that never answers (a computer that takes calls and says
@@ -118,6 +131,12 @@
     }
     const a = await r
     if (!sent) tookKey(a.headers.get(PROOF), a.ok, sent, sentProof)
+    if (a.status === 401 && !sent && appKey) {
+      // the installed app's session ended (unused past chat.SESSION_DAYS): its start_url's install
+      // key opens a new one, as at its first launch; a key refused too asks for the link (refused)
+      if (!token && sentProof === proof) { token = appKey; installing = true; hold() }
+      if (token || sentProof !== proof) return keyedFetch(path, init)
+    }
     return a
   }
   // a 401: the token, if one went, was not taken; else the page's session ended, unless another
@@ -125,9 +144,9 @@
   function refused() {
     const kept: string = load(K.proof, '')
     if (!token && kept && kept !== proof) { proof = kept; setTimeout(() => { connect(); flush(true) }, 0); return }
-    keyless(token ? (installing ? t("This app's key has ended (the computer has a new key, or the app was installed over 30 days ago).")
+    keyless(token ? (installing ? t("This app's key has ended (the computer has a new key).")
       : t('That key was not accepted.'))
-      : t("This page's session ended (the computer has a new key, or the page went 30 days unused)."))
+      : t("This page's session ended (the computer has a new key, or the page went 400 days unused)."))
   }
   addEventListener('storage', e => { if (e.key === K.proof && !token) { const p = load(K.proof, ''); if (p) proof = p } })
   // The app installs only from https. http://localhost is a secure context too, so Chromium
@@ -1880,7 +1899,7 @@
       const pet = () => { clearTimeout(dog); dog = setTimeout(() => x.abort(), STALL_MS) }
       x.open('PUT', '/api/upload/' + encodeURIComponent(f.id))
       if (sent) x.setRequestHeader('Authorization', 'Bearer ' + sent)
-      if (sentProof) x.setRequestHeader(PROOF, sentProof)
+      if (sentProof || sent) x.setRequestHeader(PROOF, sentProof || ASK)
       x.setRequestHeader('Content-Type', f.type || 'application/octet-stream')
       x.setRequestHeader('X-File-Name', encodeURIComponent(f.name))
       x.upload.onprogress = e => { pet(); if (e.lengthComputable) showProgress(f.id, e.loaded / e.total) }
@@ -2416,7 +2435,7 @@
     const field = document.createElement('input'); field.placeholder = 'https://…/#token=…'
     field.addEventListener('change', () => {
       const m = field.value.match(/token=([\w-]+)/) || field.value.trim().match(/^([\w-]{20,})$/)
-      if (m) { token = m[1]; box.remove(); $('composer').hidden = false; render(); connect(); flush(true); keepKey(); keyManifest() }
+      if (m) { token = m[1]; installing = false; hold(); box.remove(); $('composer').hidden = false; render(); connect(); flush(true); keepKey(); keyManifest() }
     })
     box.append(h, p, field)
     for (const el of nodes.values()) el.remove()
@@ -2455,7 +2474,8 @@
   }
   $('forget').onclick = async () => {
     if (pushOn) await setPush(false)  // a device without the key can't read what a push is about
-    go('chat'); save(K.proof, ''); save(K.token, ''); save(K.thread, []); keyless('', true); keepKey(); keyManifest()
+    appKey = ''  // forgotten: the app's start_url key no longer reopens it in this launch
+    go('chat'); save(K.proof, ''); save(K.token, ''); save(K.thread, []); keyless('', true); hold(); keepKey(); keyManifest()
   }
 
   // ---- the app: installing it, and notifications (sw.js; webpush.py on the computer) ----

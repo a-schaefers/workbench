@@ -372,17 +372,24 @@ async function run(engine: string, device?: string) {
     // an https origin, served by the real server; each context's own cookie jar kept here, as an
     // iPhone app's cookies are its own, not Safari's (the user, 2026-11-18: no key to paste in the app)
     const https = async () => {
-      const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+      const c: any = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
       let jar = ''
+      // the app's cookie gone, as 400 days unused end it: route.fetch sends the context's own too
+      c.endSession = async () => { jar = ''; await c.clearCookies() }
+      c.inSession = () => !!jar
       await c.route('https://chat.test/**', async (r: any) => {
         const url = r.request().url().replace('https://chat.test/', base)
         const headers = { ...r.request().headers(), 'sec-fetch-site': 'same-origin' }
         delete headers.cookie
         if (jar && url.includes('/api/')) headers.cookie = jar
-        const a = await r.fetch({ url, headers })
-        const set = a.headers()['set-cookie']
-        if (set) jar = set.split(';')[0]
-        await r.fulfill({ response: a })
+        // the stream never ends, so route.fetch times out on it (30 s): a check that runs longer
+        // threw it unhandled and ended the run; it is dropped, and the page dials again
+        try {
+          const a = await r.fetch({ url, headers })
+          const set = a.headers()['set-cookie']
+          if (set) jar = set.split(';')[0]
+          await r.fulfill({ response: a })
+        } catch { await r.abort().catch(() => {}) }
       })
       return c
     }
@@ -410,7 +417,55 @@ async function run(engine: string, device?: string) {
     await until(async () => (await app.locator('#presence-text').textContent() || '').includes('listening'), 40000)
     if (await app.locator('.keyless').count()) throw new Error('the installed app asked for the key')
     if (app.url().includes('install=')) throw new Error('the key left in the address bar: ' + app.url())
+    // #1707's second review (2026-12-04): its session ended (a holiday away), the app's next
+    // launch sent its stale proof alone and asked for the link inside the app; its start_url's
+    // install key opens a new session
+    await home.endSession()
+    await app.goto('https://chat.test' + start)
+    await until(() => home.inSession() || app.locator('.keyless').count(), 40000)  // a new session, or the link asked for
+    if (!home.inSession() || await app.locator('.keyless').count()) throw new Error('the installed app asked for the key once its session ended')
     for (const c of [safari, home]) { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
+  })
+  await check('over plain http to a proxy name, the page gets its session from a GET, so a reload before any POST stays keyed (#1707)', async () => {
+    // #1707's second review (2026-12-04): a browser sends no Sec-Fetch-Site to an http origin
+    // that isn't localhost, and no Origin on a same-origin GET, so only a POST set the session;
+    // a tab opened onto Settings, or in the background, never sent one, and a reload asked for
+    // the link. POSTs are refused here, as that tab never sent one; and a reload before any
+    // answer at all (the computer away) keeps the token, in that tab's sessionStorage only. The
+    // stream never ends, which route.fetch can't pass on: refused here, the page's /api/state keys it
+    const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+    let jar = '', navs = 0, states: number[] = []
+    await c.route('http://box.test/**', async (r: any) => {
+      const url = r.request().url()
+      if (r.request().isNavigationRequest()) navs++
+      const away = navs < 2  // the first load's: none answered; the reload's on
+      if (r.request().method() !== 'GET' || url.includes('/api/stream') || away && url.includes('/api/')) return r.abort().catch(() => {})
+      const headers = { ...r.request().headers() }
+      for (const h of ['sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'origin', 'cookie']) delete headers[h]
+      if (jar) headers.cookie = jar
+      try {
+        const a = await r.fetch({ url: url.replace('http://box.test/', base), headers })
+        const set = a.headers()['set-cookie']
+        if (set) jar = set.split(';')[0]
+        if (url.includes('/api/state')) states.push(a.status())
+        await r.fulfill({ response: a })
+      } catch { await r.abort().catch(() => {}) }
+    })
+    try {
+      const p = await c.newPage()
+      await p.goto('http://box.test/#token=' + token)
+      await p.waitForTimeout(1000)
+      if (Object.values(await stored(p)).some(v => String(v).includes(token))) throw new Error('the token in localStorage')
+      await p.reload()
+      await until(async () => ((await stored(p))['wb-chat-proof'] || '').length > 20, 40000)
+      if (await p.evaluate(() => sessionStorage.getItem('wb-chat-held'))) throw new Error('the token held past its answer')
+      if (!jar) throw new Error('no session cookie from a GET')
+      await p.goto('http://box.test/#settings')
+      states = []
+      await p.reload()
+      await until(() => states.includes(200), 40000)                 // keyed by its session alone
+      if (states.includes(401) || await p.locator('.keyless').count()) throw new Error('the reload asked for the key: ' + states)
+    } finally { await c.unrouteAll({ behavior: 'ignoreErrors' }); await c.close() }
   })
   // Playwright's WebKit doesn't route a page's requests once a service worker is registered
   if (engine === 'chromium') await check('a reload whose state is slow to come shows the last thread, connecting', async () => {
