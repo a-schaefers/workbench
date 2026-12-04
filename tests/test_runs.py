@@ -1000,7 +1000,7 @@ class Runs(Base):
             "claim-three": verdict("confirmed")})
         out = run_wb("run", "start", "aud", "--plan", self.plan(AUDIT), "--param", "areas=alpha,beta",
                      "--repo", str(self.repo))
-        self.assertIn("run aud: flow aud · find significant (GPU), verify significant (GPU)", out)
+        self.assertIn("run aud: flow aud (user) · find significant (GPU), verify significant (GPU)", out)
         self.assertIn("stop: wb run stop aud", out)
         self.wait_run("aud", ("review", "failed", "paused", "checkpoint", "stopped"))
         rep = runs.report_of("aud")
