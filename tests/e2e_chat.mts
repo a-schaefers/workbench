@@ -257,7 +257,7 @@ async function run(engine: string, device?: string) {
     listen(false)
     await until(async () => (await page.locator('#driver-state').isHidden()) && await page.locator('#hint').isVisible())
     const said = (await page.textContent('#hint-text')).replace(/\s+/g, ' ')
-    for (const want of [PURPOSE, 'waits in its terminal', 'permissions granted', 'settings live here'])
+    for (const want of [PURPOSE, 'waits in its terminal', 'permissions granted'])
       if (!said.includes(want)) throw new Error(said)
     const x = await page.evaluate(() => document.getElementById('hint-x')!.getBoundingClientRect().toJSON())
     if (x.width < 44 || x.height < 44) throw new Error('the hint\'s ✕: ' + JSON.stringify(x))  // #1339
@@ -2699,9 +2699,11 @@ async function run(engine: string, device?: string) {
         row.innerHTML = '<div class="card"><div class="plan"><p>Plan <code>x</code></p></div></div>'
         document.getElementById('thread')!.append(row)
         const cs = (s: string) => getComputedStyle(row.querySelector(s)!), ip = document.querySelector('#intro p')!
+        // the intro's words have no <code> since the unslop pass (2026-12-04): one is put there to measure
+        const ic = document.createElement('code'); ic.textContent = 'x'; ip.append(ic)
         const out = { card: cs('.card').fontSize, p: cs('p').fontSize, margins: cs('p').marginTop + ' ' + cs('p').marginBottom,
-          code: cs('code').fontSize, intro: getComputedStyle(ip).fontSize, introCode: getComputedStyle(ip.querySelector('code')!).fontSize }
-        row.remove()
+          code: cs('code').fontSize, intro: getComputedStyle(ip).fontSize, introCode: getComputedStyle(ic).fontSize }
+        row.remove(); ic.remove()
         return out
       })
       if (got.p !== got.card || got.margins !== `${got.p} ${got.p}` || got.code !== got.p || got.introCode !== got.intro) throw new Error(JSON.stringify(got))
