@@ -785,33 +785,41 @@ def _service_wait(tid: str, sid: str, since: int, asks: "_ServiceAsks | None" = 
     deadline, quiet, asked, down = time.monotonic() + TURN_HOURS * 3600, None, -1, None
     while True:
         time.sleep(POLL_S)
+        why = ""
+        # one look, its messages' read too: a restart (E6) is seconds, so the turn ends only once the
+        # service stays down. A restart between session.active and session.message.list once ended
+        # the turn on that read's refusal, while the restart's own start was still under way: the
+        # service it then started outlived the test that restarted it (#1824's CI, run 47383170017)
         try:
             active = sid in (_svc("session.active").get("data") or {})
-        except ServiceError:  # a restart (E6) is seconds: the turn ends only once it stays down
+            pending = _pending_asks(sid) if active else []
+            waits = len(pending)
+            if waits != asked:
+                _mark(tid, asking=waits)
+                asked = waits
+            if active and asks is not None:
+                why = asks.poll(pending)
+            # typed in a TUI (#1773): wb's turn ends with its own prompt's answer, never waits on
+            # (or, past TURN_HOURS, interrupts) the user's
+            got = None if why else service_outcome(sid, since)
+        except ServiceError:
             down = down or time.monotonic()
             if time.monotonic() - down > RESTART_S:
                 raise
             continue
         down = None
-        pending = _pending_asks(sid) if active else []
-        waits = len(pending)
-        if waits != asked:
-            _mark(tid, asking=waits)
-            asked = waits
-        if active and asks is not None and (why := asks.poll(pending)):
+        if why:
             _svc("session.interrupt", sessionID=sid)  # unattended: fail
             return {"why": why}
         if not active:
-            if (got := service_outcome(sid, since)) is not None:
+            if got is not None:
                 return got
             quiet = quiet or time.monotonic()
             if time.monotonic() - quiet > QUIET_S:
                 return {"why": "OpenCode's service ran no turn for the prompt"}
         else:
             quiet = None
-            # typed in a TUI (#1773): wb's turn ends with its own prompt's answer, never waits on
-            # (or, past TURN_HOURS, interrupts) the user's
-            if (got := service_outcome(sid, since)) is not None and got.get("taken_over"):
+            if got is not None and got.get("taken_over"):
                 return got
         if time.monotonic() > deadline:
             _svc("session.interrupt", sessionID=sid)
