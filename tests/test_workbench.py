@@ -36308,8 +36308,14 @@ class ChatDelegates(Base):
         listed = {(r["method"], "/api/" + r["path"][len("/api/v1/"):].removesuffix("{id}")) for r in d["routes"]}
         self.assertEqual(listed, served)
         self.assertTrue(all(r["says"] for r in d["routes"]))
+        # the unslop pass (owner, 2026-12-04): the page's lines carry no issue numbers ("(#1708)")
+        self.assertEqual([r["says"] for r in d["routes"] if "#" in r["says"]], [])
         mcp = self.chat.mcp_server()
         self.assertEqual([t["name"] for t in d["tools"]], [t["name"] for t in mcp.TOOLS])
+        # each tool's line is the page's own (a tool's description is a model's): none for a tool gone
+        self.assertLessEqual(set(self.chat.TOOL_SAYS), {t["name"] for t in mcp.TOOLS})
+        self.assertEqual({t["name"]: t["says"] for t in d["tools"]},
+                         {t["name"]: self.chat.TOOL_SAYS[t["name"]] for t in mcp.TOOLS})
         self.assertLessEqual(len(mcp.TOOLS), mcp.MAX_TOOLS)
         for t in mcp.TOOLS:                                  # each tool's routes served, and its tier may call them
             for m, r, *only in mcp.TOOL_ROUTES[t["name"]]:  # a route marked "user": a user-tier token's call alone

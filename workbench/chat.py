@@ -5150,38 +5150,48 @@ def message(msg_id: str) -> dict | None:
 # reads it (OWNER_ONLY): it lists the tokens.
 REPO_DIR = Path(__file__).resolve().parent.parent  # the clone (or OpenCode's Git install) wb runs from
 ASK_DIR = REPO_DIR / "skill" / "agents" / "ask-workbench"
-ROUTE_SAYS = {
-    "GET /api/health": "whether a driver listens, which one, and who calls",
-    "GET /api/state": "the thread, the listener and the clock (an agent: its own conversation)",
+ROUTE_SAYS = {  # the Connect page's words for each route: plain, no issue numbers (the unslop pass, 2026-12-04)
+    "GET /api/health": "whether the orchestrator agent is listening, which one, and who is calling",
+    "GET /api/state": "the conversation, the listener and the clock (a program token: its own conversations)",
     "GET /api/stream": "the state, then each change, as server-sent events",
-    "GET /api/wait": "the driver's replies after a message, held until the turn ends",
-    "GET /api/thread/state": "where a conversation Workbench runs for an agent stands, and the sentence to relay",
+    "GET /api/wait": "the orchestrator agent's replies to a message, held until its turn ends",
+    "GET /api/thread/state": "where a conversation a program started stands: its state, tasks and spend, and how to join it at this computer",
     "GET /api/upload/": "a file uploaded for a message",
     "GET /api/file/": "a file a message carries",
-    "GET /api/latest": "the newest notification's words",
-    "GET /api/shot": "one side of a task's screenshot pair",
-    "GET /api/audio": "one take of a shortlist",
-    "GET /api/image": "one image of a shortlist",
+    "GET /api/latest": "the newest notification's text",
+    "GET /api/shot": "one side of a task's before-and-after screenshots",
+    "GET /api/audio": "one take from a shortlist",
+    "GET /api/image": "one image from a shortlist",
     "GET /api/task": "an open task's summary, diff or log",
     "GET /api/settings": "the Settings rows",
-    "GET /api/stats": "the Stats view's feed",
+    "GET /api/stats": "the numbers behind Stats",
     "GET /api/top": "the live view of GPUs, tasks and models",
     "GET /api/connect": "this page's data: the ways in and the tokens",
-    "GET /api/install": "a key for the installed app's start_url, which opens its own session",
-    "PUT /api/upload/": "upload a file before the message that carries it",
-    "POST /api/send": "send the driver a message",
+    "GET /api/install": "a key for the installed app, which opens its own session",
+    "PUT /api/upload/": "upload a file before sending the message that carries it",
+    "POST /api/send": "send the orchestrator agent a message",
     "POST /api/seen": "mark messages seen on this device",
     "POST /api/push": "turn this device's notifications on or off",
-    "POST /api/active": "the user is on this device now",
-    "POST /api/settings": "change one setting, as a click in Settings",
-    "POST /api/transcribe/": "a voice clip's words",
-    "POST /api/thread": "mute or unmute a conversation (#1703)",
-    "POST /api/withdraw": "take back a message no conversation has yet (#1704)",
-    "POST /api/ask": "answer an OpenCode prompt's card: Allow once, Reject, a question (#1708)",
-    "GET /api/thread/new": "what New chat offers: the projects and the drivers (#1713)",
-    "POST /api/thread/new": "start a headless conversation in a project, with its first message (#1713)",
+    "POST /api/active": "mark you as present on this device",
+    "POST /api/settings": "change one setting, as a click in Settings would",
+    "POST /api/transcribe/": "the text of a voice clip",
+    "POST /api/thread": "mute or unmute a conversation",
+    "POST /api/withdraw": "take back a message no conversation has picked up yet",
+    "POST /api/ask": "answer an OpenCode prompt: allow once, reject, or answer a question",
+    "GET /api/thread/new": "what New chat offers: the projects and the orchestrator agents",
+    "POST /api/thread/new": "start a conversation with no terminal in a project, with its first message",
     "POST /api/tokens": "make a token, or revoke one",
-    "POST /api/a2a": "A2A's JSON-RPC: SendMessage, SendStreamingMessage, GetTask, CancelTask, each as its route (#1724)",
+    "POST /api/a2a": "A2A's JSON-RPC: SendMessage, SendStreamingMessage, GetTask and CancelTask, each as the route it maps to",
+}
+# the Connect page's line for each MCP tool: the tool's own description is written for a model
+# (its first sentence once read "Hand ONE request to the user's lead…" on the page); a tool missing
+# here shows that first sentence (chat.mcp_tools)
+TOOL_SAYS = {
+    "ask_workbench": "Send the orchestrator agent a request and get its id back at once.",
+    "get_reply": "Get a request's replies, and whether it is done, still in progress or waiting on you.",
+    "list_requests": "List this program's recent requests, with how far each got and their replies.",
+    "workbench_settings": "Read Workbench's settings, or change one as a click in Settings would.",
+    "answer": "List the prompts waiting on you in the orchestrator agent's terminal, or answer one.",
 }
 TOKEN_ACTIVITY_CLIP = 80  # characters of a token's newest message the page shows
 
@@ -5213,7 +5223,7 @@ def mcp_tools() -> list[dict]:
     mod = mcp_server()
     if mod is None:
         return []
-    return [{"name": t["name"], "says": t["description"].split(". ")[0].rstrip(".") + ".",
+    return [{"name": t["name"], "says": TOOL_SAYS.get(t["name"]) or t["description"].split(". ")[0].rstrip(".") + ".",
              "tier": mod.TIER.get(t["name"], "agent"),
              # a route marked "user" is called only for a user-tier token (ask_workbench's `new`)
              "routes": [f"{r[0]} {API_V1}{r[1][len('/api/'):]}" + (" (speaks as you)" if r[2:] == ("user",) else "")
