@@ -26,7 +26,7 @@ const tickOf = (busy: number) => ({ ts: 1, every: 2,
     tok_s: 61.4, tok_s_from: 'live', context_pct: 34 },
   { task: 'fix-api', model: 'deepinfra/acme/Fast-Coder-1', via: 'api', phase: 'running', round: 1, round_s: 12, spend: 0.12, prices: 'catalog' }],
   rack: [{ model: 'ollama/fake-coder:30b', label: 'fake-coder 30B', state: 'resident', gpu_bytes: 19 * GiB, write_tok_s: 61, tasks: ['fix-nav'] },
-    ...['a', 'b', 'c'].map(x => ({ model: `ollama/idle-${x}:7b`, label: `idle-${x} 7B`, state: 'idle' }))],
+    ...['a', 'b', 'c'].map(x => ({ model: `ollama/idle-${x}:7b`, label: `idle-${x} 7B`, state: x === 'c' ? "can't run" : 'idle' }))],
   queue: [{ task: 'fix-later', waited_s: 75 }] })
 
 export async function check(page: any, { desktop, home, wb, until, check, sleep, goTo }: E2eCtx) {
@@ -81,7 +81,7 @@ export async function check(page: any, { desktop, home, wb, until, check, sleep,
   try {
     const now = Date.now() / 1000
     writeFileSync(results, [0, 1, 2].map(i => JSON.stringify({ ts: now - 3600 * i, task: `e2e-${i}`, model: 'ollama/fake-coder:7b',
-      kind: 'gpu', outcome: i < 2 ? 'accepted' : 'discarded', ran: true, size: i ? 'trivial' : 'significant', rounds: 1, minutes: 3,
+      kind: 'gpu', outcome: i < 2 ? 'accepted' : 'discarded', ran: true, size: i ? 'trivial' : 'significant', ...(i ? {} : { role: 'writing' }), rounds: 1, minutes: 3,
       ...(i === 2 ? { guards: { spend: 1 } } : {}) }) + '\n').join(''))
 
     await check('Stats: with tasks in results.jsonl, This week says how many, and the history keeps the pane\'s labels and order', async () => {
@@ -95,8 +95,9 @@ export async function check(page: any, { desktop, home, wb, until, check, sleep,
       const of = (label: string) => (got.find((r: any) => r.label === label) || {}).text
       if (!/^3 tasks, 2 landed \(67%\)/.test(of('This week'))) throw new Error(say())
       // one name per role, Settings' (routes.LABELS), not the pane's `complex` (#1339), a role a line
-      // (dd's text runs the lines together)
-      if (of('By role') !== 'Complex coding: 1 task, 100% landedTrivial coding: 2 tasks, 50% landed') throw new Error(say())
+      // (dd's text runs the lines together); a writing task by its role, never as Complex coding,
+      // the size it slices as (the unslop pass's reader judge, 2026-12-04)
+      if (of('By role') !== 'English writing: 1 task, 100% landedTrivial coding: 2 tasks, 50% landed') throw new Error(say())
       if (of('What stopped subagents') !== 'the API day cap: once') throw new Error(say())
       for (let i = 1; i < got.length; i++) if (rank(got[i].label) < rank(got[i - 1].label)) throw new Error('out of order: ' + say())
       // #1322: no score, saving, streak or 30 days (the feed has none of them)
@@ -168,7 +169,9 @@ export async function check(page: any, { desktop, home, wb, until, check, sleep,
       if (!s.running[0].includes('fix-nav' + 'fake-coder 30B · round 2, 3m10s in · 61\u00a0tok/s · 34% of the context used')) throw new Error(say())
       // an API model as the task sheet's note says it (taskNote, #1339)
       if (!/fix-api ?API · Fast-Coder-1 · (deepinfra|DeepInfra) · round 1, 12s in · ≈\$0\.12 so far/.test(s.running[1])) throw new Error(say())
-      if (s.rack.length !== 2 || !s.rack[0].includes('running fix-nav') || !s.rack[1].includes('3 more models, not loaded')) throw new Error(say())
+      // the fold says each state it holds: `3 more models, not loaded` named a can't-run one too (the
+      // unslop pass's reader judge, 2026-12-04)
+      if (s.rack.length !== 2 || !s.rack[0].includes('running fix-nav') || !s.rack[1].includes("3 more models: 2 not loaded, 1 can't run")) throw new Error(say())
       if (s.queue.join() !== '◌fix-later waiting for the GPU, 1m15s so far') throw new Error(say())
     })
 

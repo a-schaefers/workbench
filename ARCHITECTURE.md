@@ -3973,7 +3973,8 @@ it). Keys: `periods` (`week`, `month`, `all`, `savings.PERIODS`: tasks, landed, 
 has now, `wb optimize` variants under their source via `variant_of`, renamed ids under the current
 one via `renamed_from` or the Ollama digest, #818; at most `stats.STATS_MODEL_LINES` 3, the rest in
 `more`, idle past `stats.OLD_DAYS` 90 or unconfigured in `older`, each only when nonzero; the most
-recently used first; `models` keeps every id split), `sizes`, `stacks` `{tasks, accepted_pct}`,
+recently used first; `models` keeps every id split), `roles` (each row's role, else its size: a row from
+before roles; by size, a writing or workflow role's task counted as the size it slices as, #1652), `stacks` `{tasks, accepted_pct}`,
 `guards`, `helps` (`progress.helped_by_model`), `bench` (each model's newest finished run `{run,
 day, passed, of}`, a newer one beside it, never in its place, as `partial` `{…, planned, running}`,
 #570; a run is finished once every replay in its plan.json, times `repeat`, is graded or failed to
@@ -3992,9 +3993,9 @@ then as an API one (an Ollama `:cloud` id, #1013) gives two lines; each has `kin
 `paid`, its mean dollars a task over the known costs (none known: no `paid`; a task that sent
 nothing is none, `results.task_cost`, #1106). The trial-free rows
 (`tuning.judged`) give those lines. The web app's Stats view (the pane's Stats tab until #1283): each
-period adds `API ≈$1.27 (DeepSeek ≈$0.84 · Anthropic ≈$0.43)` (`apiPeriod`, each provider by its
-name, `providerWord`; `API plan usage` or `API no known cost` with no known dollars, `apiMoney`; `+ N
-with no known cost` beside known ones), and an API model's line (`API DeepSeek deepseek-flash: …`)
+period adds `API spend ≈$1.27 (DeepSeek ≈$0.84, Anthropic ≈$0.43)` (`apiPeriod`, each provider by its
+name, `providerWord`; `API on plan usage` or `API spend unknown` with no known dollars, `apiMoney` ''; `, N
+tasks with no known cost` beside known ones or plan usage), and an API model's line (`API DeepSeek deepseek-flash: …`)
 says `paid ~$0.12/task` in place of its write speed.
 
 **Taking over.** `wb takeover <task>` stops the agent and sets `review` ("Claude took over", the caller's
@@ -9408,28 +9409,30 @@ when the page is hidden) aborts both fetches and cancels the stream's reader, so
 the old tick (#552). With `live` off (`wb stats set live off`; no Settings row since #1322) Now isn't shown and no stream opens. **Now** opens,
 once a role is on API (`routes.effective_via`'s rule) or any is spent, with one line of today's spend against the cap
 (`apiToday`, `.st-today`: `API spend today: ≈$0.60 of the $5 day cap`, or `API spend today: ≈$0.60, no day cap`; `routes`' `spend_today` and `day_usd`, #1339), then is `liveLines`
-as cards (`nowCards`; a row's cards the same height, `.st-now`'s `align-items: stretch`): a card per GPU and for RAM (`GPU 0 <card's name>`, `cardName`; a memory bar
-and a busy bar, toned at 80 and 95 % as the pane's, a `Power` row with the watts, `meterRow`, `GPU may wire`) with an
-SVG sparkline of the last `BUSY_KEEP` 60 busy samples under the busy bar, kept here per GPU (`busyKey`: the RAM row
-keeps none); Running (`▶ <task>`, then `<model> · phase · round N, <secs> in · tok/s · N% of the context used · $spend so far`
+as cards (`nowCards`; each card its own height, `.cards`' `align-items: start`: stretched, an empty Running was a tall
+box round one line): a card per GPU and for RAM (`GPU 0 <card's name>`, `cardName`; a memory bar
+and a busy bar, toned at 80 and 95 % as the pane's, a `Power` row with the watts, `meterRow`, and a unified-memory GPU's
+`limit` as `The GPU can use up to N GiB of it`) with an
+SVG sparkline of the last `BUSY_KEEP` 60 busy samples under the busy bar once they differ (a flat one read as a
+stray rule), kept here per GPU (`busyKey`: the RAM row keeps none); Running (`▶ <task>`, then `<model> · phase · round N, <secs> in · tok/s · N% of the context used · $spend so far`
 on a line of its own, `.st-sub`, the phase left out while `running`; an API
 task's model by `modelWord`, `apiParts`: `$spend so far`, or `plan usage` on a plan, #1522; with none,
 `A task shows here while a subagent works on it.`;
 each row a button, `openTask`, its look the row's, that dispatches `wb:open-task` (a `CustomEvent` on `window`,
 `detail: {task}`) for the shell to open the task sheet on it, #1339); Models, the rack (a model's
-name and state, `RACK_WORDS`: `loaded` with where it sits, `not loaded`, `can't run`, `on another
+name and state, `RACK_WORDS`, each kept on one line: `loaded` with where it sits, `not loaded`, `can't run`, `on another
 machine`, then `running <task>`; its speeds and load time on a line of their own), the idle, can't-run
-and remote ones folded past `RACK_FOLD_MIN` 2 into `N more models, not loaded` (#1322; no `another machine:
-no telemetry`); Queue (`waiting for the GPU, <secs> so far`). **The history** is `statsLines` in its order,
+and remote ones folded past `RACK_FOLD_MIN` 2 into `N more models, not loaded` when all share a state, else
+`N more models: 2 not loaded, 1 can't run` (#1322; no `another machine: no telemetry`); Queue (`waiting for the GPU, <secs> so far`). **The history** is `statsLines` in its order,
 in plain words (`statsRows`; the unslop pass, 2026-12-04, took its `wb` commands and terse forms): This week and All time
 (`50 tasks, 46 landed (92%)`, `none landed` for none, the API dollars: `apiPeriod`, `API spend ≈$5.32 (Anthropic ≈$3.11, Deep Infra ≈$2.21)`,
-`API spend no known cost` or `API spend plan usage` with none known, no `(catalog prices)` note, the `≈` alone says it, the
+`API spend unknown` or `API on plan usage` with none known, no `(catalog prices)` note, the `≈` alone says it, the
 per-provider split only with two or more, #1339), the model lines capped at `STATS_SHOWN` 3 (`11 tasks, 91% landed · a task
 averages 3 rounds, 27.4 min · writes ~37 tok/s`, a mean of one `1 round`; each one's write trend an SVG sparkline), Other models
 (`3 older models, 28 tasks in all`), By role (a role a line, each by `wb route --json`'s `label`, `routes.LABELS`, Settings' names;
 `ROLE_LABELS`, a copy, while unread, #1339: `Complex coding: 28 tasks, 89% landed`), What stopped subagents (`GUARD_WORDS`, `<what>: N times`;
-`spend` is `the API day cap`), What helps a stuck subagent, Bench (`<model>: 1 of 1 cases passed on <day>; a newer run stopped
-after 1 of 6 cases, 1 passed`), Optimized (`<model>: 32K context, all on the GPU`, or `7% of the model on the CPU`); these
+`spend` is `the API day cap`), What helps a stuck subagent, Bench (`<model>: 1 of 1 case passed on <day>; a newer run stopped
+with 1 of 6 cases graded, 1 passed`: `of` counts graded cases, an errored one is settled but not graded), Optimized (`<model>: 32K context, all on the GPU`, or `7% of the model on the CPU`); these
 three a model a line (`lines`, `.st-line`), the rest `N more models`; with no section, `Results show here once a subagent
 finishes its first task.` Money is `usd`'s: `$0.42`, `under $0.01` under a cent (never `≈` before it), a free model's `$0`. The names follow the pane's
 `Names` (`modelWord`, `providerWord`, `usd`, `apiPeriod`; an API model `API · <catalog name> · <provider>`, as the

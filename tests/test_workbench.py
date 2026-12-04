@@ -26518,7 +26518,7 @@ class Stats(Base):
         self.assertEqual(stats.summary(f), [])
         self.assertIn("no finished tasks yet", run_wb("stats"))
 
-    def test_the_feed_counts_landings_guards_sizes_and_models_and_no_score_streak_bests_or_savings(self):
+    def test_the_feed_counts_landings_guards_roles_and_models_and_no_score_streak_bests_or_savings(self):
         from workbench import stats
         day, now = 86400, time.mktime((2026, 11, 20, 12, 0, 0, 0, 0, -1))
         self.rows(
@@ -26530,23 +26530,29 @@ class Stats(Base):
             {"ts": now - 1 * day, "outcome": "accepted", "rounds": 1, "minutes": 20, "size": "large",
              "guards": {"repeat": 1, "silence": 1}},
             {"ts": now, "outcome": "discarded", "rounds": 2, "size": "large"},
+            {"ts": now, "outcome": "accepted", "role": "writing", "size": "significant"},
             {"ts": now, "outcome": "accepted", "trial": True},  # a trial: never counted
             {"ts": now, "outcome": "discarded", "spec_gaps": ["unclear"]})  # Claude's miss: left out
         f = stats.feed(now)
-        self.assertEqual(f["tasks"], 4)
-        self.assertEqual((f["periods"]["week"]["tasks"], f["periods"]["week"]["landed"]), (4, 3))
-        self.assertEqual(f["periods"]["week"]["accepted_pct"], 75)
+        self.assertEqual(f["tasks"], 5)
+        self.assertEqual((f["periods"]["week"]["tasks"], f["periods"]["week"]["landed"]), (5, 4))
+        self.assertEqual(f["periods"]["week"]["accepted_pct"], 80)
         self.assertEqual(f["guards"], {"repeat": 2, "silence": 1})
-        self.assertEqual(f["sizes"]["large"], {"tasks": 2, "accepted_pct": 50})
+        # by role, a row from before roles by its size: a writing task slices as significant
+        # (#1652) and the Stats view's By role counted it as Complex coding (the unslop pass's
+        # reader judge, 2026-12-04)
+        self.assertEqual(f["roles"], {"small": {"tasks": 2, "accepted_pct": 100}, "large": {"tasks": 2, "accepted_pct": 50},
+                                      "writing": {"tasks": 1, "accepted_pct": 100}})
+        self.assertNotIn("sizes", f)
         self.assertEqual(f["stacks"], {"python": {"tasks": 1, "accepted_pct": 100}})
-        self.assertEqual(f["models"]["m"]["tasks"], 4)
+        self.assertEqual(f["models"]["m"]["tasks"], 5)
         self.assertEqual(f["models"]["m"]["write_trend"], [[now - 2 * day, 30]])
         # #1322: precision nobody acted on is gone from the feed and from wb stats
         for gone in ("streak", "bests", "milestones", "absorbed", "questions", "days"):
             self.assertNotIn(gone, f)
         for gone in ("score", "savings", "spec_gaps", "energy"):
             self.assertNotIn(gone, f["periods"]["week"])
-        self.assertEqual(stats.summary(f)[0], "this week: 4 task(s), 3 landed (75%)")
+        self.assertEqual(stats.summary(f)[0], "this week: 5 task(s), 4 landed (80%)")
 
     def test_the_feed_reads_results_jsonl_once_however_many_models_and_periods(self):
         # #565: each period's savings and each model's helps read the whole file again: 16 reads

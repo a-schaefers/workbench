@@ -54,10 +54,11 @@
   // (#1322); `under $0.01` is approximate already, never `≈under`
   const isEst = (prices?: string) => prices !== 'yours' && prices !== 'provider'
   const estUsd = (x: number, prices?: string) => (Math.abs(x) >= 0.01 && isEst(prices) ? '≈' : '') + usd(x)
+  // a period's API dollars, or '' with none known (apiPeriod says those in words of their own)
   function apiMoney(a: Json) {
     if (!a || !a.tasks) return ''
     const known = a.tasks - (a.unknown ?? 0) - (a.plan ?? 0)
-    return known > 0 ? estUsd(a.cost ?? 0, a.prices) : a.plan ? t('plan usage') : t('no known cost')
+    return known > 0 ? estUsd(a.cost ?? 0, a.prices) : ''
   }
   // The words one model or provider goes by (the pane's Names): a GPU model by its label, an API
   // model as the task sheet's note says it (app.ts's taskNote): `API · <catalog name, else the id's
@@ -72,14 +73,19 @@
     const name = n.apis[id] || id.split('/').pop()
     return cut > 0 ? `API · ${name} · ${providerWord(id.slice(0, cut), n)}` : `API · ${name}`
   }
+  // `API spend ≈$5.32`; with no dollars known, `API on plan usage` (a plan's quota) or `API spend
+  // unknown`: the money's slot filled with a phrase read `API spend no known cost` (the unslop
+  // pass's reader judge, 2026-12-04)
   function apiPeriod(a: Json, n: Names) {
+    if (!a || !a.tasks) return ''
     const money = apiMoney(a)
-    if (!money) return ''
+    if (!money) return (a.plan ? t('API on plan usage') : t('API spend unknown'))
+      + (a.plan && a.unknown ? ', ' + tn('{count} task with no known cost|{count} tasks with no known cost', a.unknown) : '')
     const provs = Object.entries<Json>(a.by_provider ?? {}).filter(([, v]) => v.tasks > (v.unknown ?? 0) + (v.plan ?? 0))
       .sort((x, y) => y[1].cost - x[1].cost).map(([p, v]) => `${providerWord(p, n)} ${estUsd(v.cost, v.prices)}`)
     const inside = provs.length > 1 ? provs.join(', ') : ''  // one provider's split said the total twice (#1339)
     return t('API spend {money}', { money }) + (inside ? ` (${inside})` : '')
-      + (a.unknown && money !== t('no known cost') ? ', ' + tn('{count} task with no known cost|{count} tasks with no known cost', a.unknown) : '')
+      + (a.unknown ? ', ' + tn('{count} task with no known cost|{count} tasks with no known cost', a.unknown) : '')
   }
   // Today's API spend against the day cap, the ledger's (`wb route --json`'s spend_today and
   // day_usd): `API spend today: ≈$0.60 of the $5 day cap`, Settings' name for it. It decides
@@ -165,8 +171,11 @@
     // the reader to a terminal (the unslop pass, 2026-12-04)
     const listed = (label: string, kept: string[], rest: number) => out.push({ label, text: '',
       lines: [...kept, ...(rest ? [kept.length ? tn('{count} more model|{count} more models', rest) : tn('{count} model|{count} models', rest)] : [])] })
-    const sized = Object.entries<Json>(f.sizes ?? {})
-    if (sized.length) out.push({ label: t('By role'), text: '', lines: sized.map(([k, v]) => t('{role}: {tasks}, {pct}% landed',
+    // the feed's `roles`, each row's role (#1652's writing, workflow and own roles count as their
+    // own, not as the size they slice as): `sizes` under By role counted them as Complex coding
+    // (the unslop pass's reader judge, 2026-12-04)
+    const byRole = Object.entries<Json>(f.roles ?? {})
+    if (byRole.length) out.push({ label: t('By role'), text: '', lines: byRole.map(([k, v]) => t('{role}: {tasks}, {pct}% landed',
       { role: roles[k] ?? k, tasks: tasksWord(v.tasks), pct: v.accepted_pct })) })
     const guards = Object.entries<number>(f.guards ?? {})
     if (guards.length) out.push({ label: t('What stopped subagents'), text: guards.sort((a, b) => b[1] - a[1])
@@ -178,11 +187,13 @@
       .filter(([, said]) => said.length)
     if (helped.length || helpsRest) listed(t('What helps a stuck subagent'), helped.map(([model, said]) => `${word(model)}: ${said.join(', ')}`), helpsRest)
     const [bench, benchRest] = pick(Object.entries(f.bench ?? {}))
-    // `1/1 (2026-11-21), newer run 1 of 6 before it stopped, 1 passed` (the unslop pass, 2026-12-04)
-    const sofar = (p: Json) => (p.running ? t('a newer run has {n} of {of} cases done, {passed} passed', { n: p.of, of: p.planned, passed: p.passed })
-      : t('a newer run stopped after {n} of {of} cases, {passed} passed', { n: p.of, of: p.planned, passed: p.passed }))
+    // `1/1 (2026-11-21), newer run 1 of 6 before it stopped, 1 passed` (the unslop pass, 2026-12-04);
+    // `of` counts graded cases only (stats._bench: an errored one is settled, not graded), so a
+    // newer run says `graded`, never `stopped after`, which undercounted the cases it reached
+    const sofar = (p: Json) => (p.running ? t('a newer run has {n} of {of} cases graded, {passed} passed', { n: p.of, of: p.planned, passed: p.passed })
+      : t('a newer run stopped with {n} of {of} cases graded, {passed} passed', { n: p.of, of: p.planned, passed: p.passed }))
     if (bench.length || benchRest) listed(t('Bench'), bench.map(([m, b]) => `${word(m)}: ` +
-      [b.run !== undefined ? t('{passed} of {of} cases passed on {day}', { passed: b.passed, of: b.of, day: b.day }) : '', b.partial ? sofar(b.partial) : '']
+      [b.run !== undefined ? tn('{passed} of {count} case passed on {day}|{passed} of {count} cases passed on {day}', b.of, { passed: b.passed, day: b.day }) : '', b.partial ? sofar(b.partial) : '']
         .filter(Boolean).join('; ')), benchRest)
     const [opt, optRest] = pick(Object.entries(f.optimized ?? {}))
     if (opt.length || optRest) listed(t('Optimized'), opt.map(([m, o]) => `${word(m)}: ` + t('{n}K context', { n: Math.round(o.window / 1024) }) + ', ' +
@@ -258,9 +269,14 @@
       } else if (g.total) body.push(el('p', 'small', g.unified ? t('{n} GiB unified', { n: gib(g.total) }) : `${gib(g.total)} GiB`))
       if (typeof g.busy === 'number') body.push(meter(t('Busy'), g.busy / 100, `${g.busy}%`, g.busy > 80 ? 'warn' : 'ok'))
       const samples = typeof g.busy === 'number' ? top.busy[busyKey(g)] ?? [] : []
-      if (samples.length > 1) body.push(meterRow('', sparkline(samples, 100, t('Busy over the last {n} readings', { n: samples.length })), ''))
+      // a flat history drew one rule under the bar, read as a stray underline (the unslop pass's
+      // reader judge, 2026-12-04): the line once busy has moved
+      if (samples.length > 1 && Math.max(...samples) !== Math.min(...samples)) body.push(meterRow('', sparkline(samples, 100, t('Busy over the last {n} readings', { n: samples.length })), ''))
       if (typeof g.watts === 'number') body.push(meterRow(t('Power'), null, `${Math.round(g.watts)} W`))
-      if (typeof g.limit === 'number' && g.limit) body.push(el('p', 'small st-facts', t('GPU may wire {n} GiB', { n: gib(g.limit) })))
+      // the most of the unified memory the GPU may take (macOS's wired limit, top.py's `limit`):
+      // `GPU may wire 24.0 GiB` was the kernel's word, alone under the meters (the unslop pass's
+      // reader judge, 2026-12-04)
+      if (typeof g.limit === 'number' && g.limit) body.push(el('p', 'small st-facts st-dim', t('The GPU can use up to {n} GiB of it', { n: gib(g.limit) })))
       out.push(el('div', 'card st-gpu', ...body))
     }
     const running = top.running ?? []
@@ -290,12 +306,19 @@
         m.load_s ? t('loads in ~{time}', { time: secs(m.load_s) }) : '', m.why ? t(String(m.why)) : ''].filter(Boolean)
       const tone = RACK_TONE[m.state] || 'dim'
       return el('li', 'st-model', el('span', `st-mark ${tone}`, RACK_MARK[m.state] ?? '•'), el('span', '', `${m.label || m.model} `),
-        el('span', tone, `${RACK_WORDS[m.state] ?? m.state}${where}`),
+        el('span', tone, `${(RACK_WORDS[m.state] ?? m.state).replace(/ /g, NB)}${where}`),  // `not` and `loaded` split a phone's line
         (m.tasks ?? []).length ? el('span', 'claude', ' · ' + t('running {tasks}', { tasks: m.tasks.join(', ') })) : null,
         facts.length ? el('span', 'st-sub st-dim', facts.join(' · ')) : null)
     })
-    // the rest counted, not sent to `wb top` (the unslop pass, 2026-12-04)
-    if (fold) rows.push(el('li', 'st-model st-fold st-dim', tn('{count} more model, not loaded|{count} more models, not loaded', fold)))
+    // the rest counted, not sent to `wb top` (the unslop pass, 2026-12-04), each by its state: the
+    // fold takes can't-run and remote models too, and `not loaded` named them all (its reader judge)
+    if (fold) {
+      const states = new Map<string, number>()
+      for (const m of folds) { const w = RACK_WORDS[m.state] ?? m.state; states.set(w, (states.get(w) ?? 0) + 1) }
+      const said = states.size === 1 ? tn('{count} more model, {state}|{count} more models, {state}', fold, { state: [...states.keys()][0] })
+        : tn('{count} more model|{count} more models', fold) + ': ' + [...states].map(([w, k]) => `${k} ${w}`).join(', ')
+      rows.push(el('li', 'st-model st-fold st-dim', said))
+    }
     if (rows.length) out.push(card('st-rack', t('Models'), el('ul', 'st-list', ...rows)))
     const queue = top.queue ?? []
     if (queue.length) out.push(card('st-queue', t('Queue'), el('ul', 'st-list', ...queue.map((q: Json) => el('li', 'st-wait',

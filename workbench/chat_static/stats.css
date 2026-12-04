@@ -17,9 +17,8 @@
 .view-in .bad { color: var(--bad); }
 .view-in .claude { color: var(--accent-text); }
 
-/* Now: a card per GPU (and RAM), Running, Models, Queue; the cards of a row the same height, so
-   Running isn't a stub beside the GPU's */
-.st-now { align-items: stretch; }
+/* Now: a card per GPU (and RAM), Running, Models, Queue, each its own height (.cards'): stretched to
+   the GPU's, an empty Running was a tall box round one line (the unslop pass's reader judge, 2026-12-04) */
 .st-gpu-h { overflow-wrap: anywhere; }
 .st-meter { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) 7.5em; align-items: center; gap: 10px;
   margin: 8px 0; font-size: 13.5px; }
@@ -30,7 +29,7 @@
 .st-fill.warn { background: var(--warn); }
 .st-fill.bad { background: var(--bad); }
 .st-spark { display: block; width: 100%; height: 32px; margin: 6px 0 2px; overflow: visible; }
-/* the busy line under the busy bar, in its column; Power's row has no bar */
+/* the busy line under the busy bar, in its column, once busy has moved; Power's row has no bar */
 .st-meter-spark { margin: -6px 0 4px; }
 .st-meter-spark .st-spark { height: 20px; margin: 0; }
 .st-spark-line { fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round;
