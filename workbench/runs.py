@@ -25,6 +25,7 @@ inbox/ (Claude's feeds for a `claude` stage), outputs/ (each item's object), spe
 spec), schemas/ (each batch's schema), notify.jsonl (the items' notices, the driver's alone), result.json (the end's report),
 acked (the run's notices taken), driver.log.
 """
+import contextlib
 import hashlib
 import json
 import math
@@ -1548,14 +1549,47 @@ def paid_model(stage: dict, it: "Item | None" = None):
     driver sends for an item (_start's, _held's and _resume_items' resumes, _take's refix) is
     checked against the run's budget with this: a resume had no check, so under --overnight
     each midnight sent paid rounds past --budget-usd, and a refix priced by the role read the
-    GPU once the role moved there and ran on the task's API model unchecked (#1600, 2026-11-27)."""
+    GPU once the role moved there and ran on the task's API model unchecked (#1600, 2026-11-27).
+    Either one priced by the model it will run on (_fallback_priced): the role's paid fallback
+    when its own model's provider is marked (#1798)."""
     t = store.Task(it.task) if it is not None and it.task else None
     if t is None or not t.exists:
-        return stage_model(stage, it)
+        return _fallback_priced(stage_model(stage, it), item_role(stage, it))
     if t.spec.get("via") != "api":
         return None
     m = models.lookup(str(t.spec.get("model") or ""), cached=True)
-    return m if m is not None and m.kind == "api" else None
+    if m is None or m.kind != "api":
+        return None
+    # a task moved once never moves again (runner._fallback_move), nor does a --model or busy one
+    return m if t.spec.get("fallback") or t.spec.get("busy") else _fallback_priced(m, t.spec.get("role"))
+
+
+def _paid(m) -> float | None:
+    """What one request on ``m`` can cost at its worst, or None for a plan or free model ($0)."""
+    return None if meter.is_plan(m) or meter.is_free(m) else (meter.request_floor(m) or 0.0)
+
+
+def _fallback_priced(m, role):
+    """The model a start or a round on ``m``, role ``role``'s API model, is priced by: the role's
+    API fallback (#1196) when ``m``'s provider is marked in api-health.json (out of credit,
+    rate-limited or unreachable: wb start's _fallback_start and the runner's _credit_move and
+    _fallback_move move it there) and one request there can cost more, else ``m``. Priced on the
+    role's own model, a plan or free one whose quota ran out counted $0 (_budget_stop), and every
+    item started on the paid fallback: a run with --budget-usd 0.60 spent $2.00 and never
+    paused (#1798, 2026-12-04)."""
+    if m is None or getattr(m, "kind", None) != "api":
+        return m
+    try:
+        if models.api_health(models.api_provider(m)) is None:
+            return m
+        doc = routes.read()
+        fb = routes.fallback_of(doc, role) if role in (doc.get("roles") or {}) else None
+    except (routes.RoutesError, OSError, ValueError, KeyError):
+        return m
+    f = models.lookup(fb, cached=True) if fb and fb != routes.FALLBACK_GPU else None
+    if f is None or f.kind != "api" or (worst := _paid(f)) is None:
+        return m
+    return f if (own := _paid(m)) is None or worst > own else m
 
 
 def escalate_models(stage: dict) -> list:
@@ -1976,8 +2010,9 @@ def _base_of(run: Run, stage: dict, it: Item) -> str:
 
 
 def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
-    """Start item ``it`` as task <run>-<stage>-<n>: ("running"|"not_run"|"null"|"paused", why).
-    ``m``: the item's model now (stage_model), named in a day cap's retry row for _cap_held."""
+    """Start item ``it`` as task <run>-<stage>-<n>: ("running"|"not_run"|"null"|"paused"|"budget", why).
+    ``m``: the item's model now (stage_model), named in a day cap's retry row for _cap_held;
+    "budget": wb start refused its role's paid fallback past the run's budget (#1798)."""
     spec = run.spec
     name = run.task_name(stage["id"], n)
     specs = run.dir / "specs"
@@ -2019,14 +2054,21 @@ def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
         if stage.get("tools"):
             argv += ["--tools", stage["tools"]]
     run.log(kind="item", stage=stage["id"], key=it.key, n=n, task=name)  # before: a crash adopts it
-    r = _wb(argv, run)
+    with _term_held():  # a stop's SIGTERM waits for the start, never cuts it in two (#1799)
+        r = _wb(argv, run)
     if r.returncode == 0:
         return "running", ""
     why = _last_line(r)
+    said = (r.stderr or "") + (r.stdout or "")
+    if r.returncode == 3 and BUDGET_SAID in said and not store.Task(name).exists:
+        # the role's paid fallback past the run's budget (cli._fallback_start, #1798): the run
+        # pauses there and the item stays pending, never not_run
+        return "budget", said[said.index(BUDGET_SAID):].splitlines()[0]
     if r.returncode == 124 and store.Task(name).exists:
         # timed out after writing the task: it may run, its notices this driver's, so it is the
-        # item's (cli.reap fails one whose runner never came, a stop from outside: _held); a
-        # null here left a live task nobody took (the review of #1278, 2026-11-25)
+        # item's (cli.reap fails one whose runner never came, a stop from outside: _held; tick's
+        # _half_started one with no status yet); a null here left a live task nobody took (the
+        # review of #1278, 2026-11-25)
         return "running", ""
     # the day cap's own refusal, the one that clears at midnight (meter.RESETS, anywhere in what
     # wb start said): no cap, no price or an unreadable routes.json say "day cap" too, and never clear
@@ -2038,6 +2080,23 @@ def _start(run: Run, stage: dict, it: Item, n: int, m=None) -> tuple[str, str]:
     if r.returncode == 3:
         return "not_run", why
     return "null", why
+
+
+# An item's task its wb start never gave a status: killed between task.json and its first status
+# write (_wb's timeout kills the child; a stop's SIGTERM did too, _term_held). Read as running,
+# with no runner, nothing reaped or stopped it (cli.reap needs a live phase) and its run never
+# ended (#1799, 2026-12-04): failed once cli.REAP_GRACE has passed, its stage's on_failure.
+HALF_STARTED = "its wb start was cut off before the task's first status: nothing ran"
+
+
+def _half_started(t: store.Task) -> None:
+    from . import cli
+    try:
+        age = time.time() - (t.dir / "task.json").stat().st_mtime
+    except OSError:
+        return
+    if age >= cli.REAP_GRACE and not (t.dir / cli.STARTING).exists():
+        t.set_status_if(lambda st: not st.get("phase"), phase="failed", last=HALF_STARTED, pid=None)
 
 
 def _take(run: Run, stage: dict, it: Item) -> None:
@@ -2341,16 +2400,26 @@ def _resume_items(run: Run) -> list[str]:
         t = store.Task(n)
         if not t.exists:
             continue
-        if t.status.get("phase") in cli.LIVE:
-            cli.reap(t, quiet=True)  # one notice at most: this resume is the news
-        st = t.status
-        if _resumable(run, n, st) and not cli.runner_alive(t):
-            row = next(r for r in run.journal() if r.get("kind") == "item" and r.get("task") == n)
-            stage = stage_by(run.flow, str(row.get("stage"))) or {}
-            if _resume_held(run, stage, Item(stage=str(row.get("stage")), key=str(row.get("key")), task=n),
-                            "resume"):
-                out.append(n)
+        with store.locked(store.task_lock(n, HELD_LOCK)):  # the driver's _held at once: one resumes it
+            if t.status.get("phase") in cli.LIVE:
+                cli.reap(t, quiet=True)  # one notice at most: this resume is the news
+            st = t.status
+            if _resumable(run, n, st) and not cli.runner_alive(t):
+                row = next(r for r in run.journal() if r.get("kind") == "item" and r.get("task") == n)
+                stage = stage_by(run.flow, str(row.get("stage"))) or {}
+                if _resume_held(run, stage, Item(stage=str(row.get("stage")), key=str(row.get("key")), task=n),
+                                "resume"):
+                    out.append(n)
     return out
+
+
+# A held item's resume, one caller at a time (store.task_lock's kind): wb run resume under a live
+# driver resumed it in its own process (_resume_items) while the status write it made woke the
+# driver, whose tick resumed the same item (_held). The loser's wb resume was refused ("is
+# queued"), journalled `held` and raised an item checkpoint offering wb discard of a task at work,
+# and the run sat there after the item finished (#1799, 2026-12-04). Each decides under it, on
+# the task's status read there.
+HELD_LOCK = "held"
 
 
 def _resume_held(run: Run, stage: dict, it: Item, by: str) -> bool:
@@ -2391,6 +2460,11 @@ def _resume_held(run: Run, stage: dict, it: Item, by: str) -> bool:
         if r.returncode == 0 or (r.returncode == 124 and _resume_reached(it.task, since)):
             run.log(kind="resumed", task=it.task, by=by, ok=True, why="")
             return True
+        if t.status.get("phase") in (*cli.LIVE, "review"):
+            # refused because it already runs again (a wb resume of the orchestrator's own): no
+            # refusal to raise, and no `held` row to hold it once it ends (#1799)
+            run.log(kind="resumed", task=it.task, by=by, ok=True, why="resumed already")
+            return True
         code, why = r.returncode, _last_line(r)
         resets = code == 3 and meter.RESETS in (r.stderr or "") + (r.stdout or "")
         # _held reads its code; the cap's its day, cap and model too
@@ -2406,6 +2480,14 @@ def _resume_held(run: Run, stage: dict, it: Item, by: str) -> bool:
     return False
 
 
+def _going_on(t: store.Task) -> bool:
+    """Whether a held item's task runs again (queued or at work, or at review since: resumed by
+    another caller, whose wb resume refuses this one's), or its runner is still exiting (a
+    signal's stop batches its notice for up to runner.SIGNAL_SETTLE): no resume from here now."""
+    from . import cli
+    return t.status.get("phase") in (*cli.LIVE, "review") or cli.runner_alive(t)
+
+
 def _held(run: Run, stage: dict, it: Item) -> bool:
     """Whether item ``it``, stopped from outside its step (_outside) or by wb run stop (_held_stop,
     #1612), goes on rather than being taken as null: `wb resume`d here while the run runs; held
@@ -2417,12 +2499,23 @@ def _held(run: Run, stage: dict, it: Item) -> bool:
     one a night, each past midnight). False for any other item. Every refusal holds it (_resume_held,
     #1623); past the run's budget the run pauses there: --overnight waits past the day cap only,
     never past the run's own budget (#1600)."""
-    from . import cli, runner
     st = store.Task(it.task).status
     if not _held_stop(st, _run_stopped(run, it.task)):  # wb run stop's too (#1612)
         return False
     if not _going(run.status):
         return True
+    with store.locked(store.task_lock(it.task, HELD_LOCK)):  # wb run resume's _resume_items too (#1799)
+        t = store.Task(it.task)
+        if _going_on(t):
+            return True  # resumed meanwhile by wb run resume, or still exiting: the next pass sees
+        if not _held_stop(st := t.status, _run_stopped(run, it.task)):
+            return False
+        return _held_locked(run, stage, it, st)
+
+
+def _held_locked(run: Run, stage: dict, it: Item, st: dict) -> bool:
+    """_held's decision for a held item, under its HELD_LOCK, on its status ``st`` read there."""
+    from . import cli, runner
     mine = [r for r in _settled(run.journal()) if r.get("task") == it.task]
     if mine and mine[-1].get("kind") == "held" and mine[-1].get("code", 3) != 3:
         return True  # refused otherwise: at Claude's item checkpoint, which goes on, wb run resume's to retry
@@ -2513,6 +2606,9 @@ def _room(run: Run, stage: dict, st: dict, m) -> str | None:
     return None
 
 
+BUDGET_SAID = "the run's budget: "  # _budget_stop's dollar line, which wb start's refusal carries (#1798)
+
+
 def _budget_stop(run: Run, stage: dict, m) -> str | None:
     """Why the next start would pass the run's budget, or None."""
     spec = run.spec
@@ -2521,7 +2617,7 @@ def _budget_stop(run: Run, stage: dict, m) -> str | None:
         b = spec.get("budget_usd")
         floor = meter.request_floor(m) or 0.0
         if isinstance(b, (int, float)) and used["usd"] + floor > b:
-            return (f"the run's budget: {meter.usd(used['usd'])} spent of {meter.usd(b)}, and the next "
+            return (f"{BUDGET_SAID}{meter.usd(used['usd'])} spent of {meter.usd(b)}, and the next "
                     f"request can cost up to {meter.usd(floor)}")
     if m is None and isinstance(bm := spec.get("budget_min"), (int, float)) and used["gpu_min"] >= bm:
         return f"the run's GPU budget: {used['gpu_min']:g} of {bm:g} minutes used"
@@ -2537,6 +2633,40 @@ def _pause_at_budget(run: Run, why: str) -> None:
         run.notify("run_paused", f"paused at {why}. Done work is kept: wb run report "
                                  f"{run.name}; wb run amend {run.name} {flag} N, then "
                                  f"wb run resume {run.name}")
+
+
+def budget_hold(name: str | None, m, pause: bool = True, held: bool = False) -> str:
+    """Why a paid round of run ``name``'s item on API model ``m`` waits now, else "": its run
+    paused at its dollar budget (until wb run resume: an amend alone never resumes it), or open
+    and past it, which pauses it here (``pause``) with _pause_at_budget's one notice. The runner
+    asks it before the first round it sends (a task that waited for a provider slot) and before a
+    move to the role's paid fallback (runner._budget_wait), and wb start before a run item's
+    start on that fallback (cli._fallback_start): only the driver's starts were checked, so a
+    refix queued for a slot ran its paid round once one freed while the run read paused at its
+    budget, and a plan's item moved to the paid fallback unchecked (#1798, 2026-12-04). A run
+    stopped or failed (wb run stop, close, wb stop --all: phase stopped first, its items' wb stop
+    after; reap, wb run resume's first step; the driver's crash) holds too, past its budget or
+    (``held``: the runner already waiting) at all, never paused here: only open was held, so its
+    waiting items went on to their paid rounds the moment wb run stop wrote stopped (the review
+    of #1798, 2026-12-04). A plan or free model, the GPU, a run gone, done or closed: ""."""
+    if not name or m is None or getattr(m, "kind", None) != "api" or _paid(m) is None:
+        return ""
+    run = Run(name)
+    st = run.status if run.exists else {}
+    phase = st.get("phase")
+    if phase not in (*OPEN, *HELD_PHASES):
+        return ""
+    if phase == "paused" and str(st.get("why") or "").startswith(BUDGET_SAID):
+        return str(st["why"])
+    over = _budget_stop(run, {}, m) or ""
+    if phase in HELD_PHASES:
+        return over or (f"run {name} is {phase}" if held else "")
+    if over and pause:
+        _pause_at_budget(run, over)
+    return over
+
+
+HELD_PHASES = ("stopped", "failed")  # a run wb run resume goes on from: its held items wait for it (#1798)
 
 
 def tick(run: Run) -> bool:
@@ -2561,6 +2691,8 @@ def tick(run: Run) -> bool:
                 continue
             if it.state == "running" and t.status.get("phase") in cli.LIVE:
                 cli.reap(t, quiet=True)
+            elif it.state == "running" and t.status.get("phase") is None:
+                _half_started(t)
             if it.state == "running" and t.status.get("phase") == "asking" and (qid := t.status.get("asking")) \
                     and ask_mcp.is_open(t, qid):
                 # nobody is told of an item's ask in a run (its notices are the driver's): a finder
@@ -2614,6 +2746,9 @@ def tick(run: Run) -> bool:
                     prev = escalation_key(it.key, k - 1) if k > 1 else re.sub(r"#e\d+\Z", "", it.key)
                     run.log(kind="escalated", stage=s["id"], key=it.key, after=prev, role=item_role(s, it))
                 got, why = ("paused", capped) if (capped := _cap_held(run, s, it, m)) else _start(run, s, it, n, m)
+                if got == "budget":
+                    _pause_at_budget(run, why)
+                    break
                 if got in ("not_run", "null"):
                     run.log(kind=got, stage=s["id"], key=it.key, why=why)
                     it.state = got
@@ -2681,6 +2816,33 @@ def _finish(run: Run) -> bool:
     return False
 
 
+# The driver's SIGTERM (wb run stop, wb stop --all, wb update --stop, the web app's Stop) while it
+# is inside an item's wb start: held until the start returns, then the driver exits. Exiting at
+# once, subprocess.run SIGKILLed the wb start, and one killed between its task.json and its first
+# status left a task with no phase, read as running for good: no runner, never reaped nor stopped,
+# its stage and run never done (#1799, 2026-12-04). wb run stop waits 10 s for the driver, and a
+# start returns at once (the runner does the slow part), so its items' stop still finds the item.
+_TERM = {"held": 0, "pending": False}
+
+
+def _on_term(*_) -> None:
+    if _TERM["held"]:
+        _TERM["pending"] = True
+        return
+    sys.exit(0)
+
+
+@contextlib.contextmanager
+def _term_held():
+    _TERM["held"] += 1
+    try:
+        yield
+    finally:
+        _TERM["held"] -= 1
+        if not _TERM["held"] and _TERM["pending"]:
+            sys.exit(0)
+
+
 def drive(name: str) -> None:
     """The detached driver: one per run (its `drive` lock), until the run leaves OPEN."""
     run = Run(name)
@@ -2689,7 +2851,7 @@ def drive(name: str) -> None:
         with store.locked(store.task_lock(name, "drive"), blocking=False):
             # its own pid, not spawn's: cli.detach's keep-awake wrapper (systemd-inhibit) is that one
             run.set_status(pid=os.getpid(), start=models._started(os.getpid()), machine=store.machine())
-            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+            signal.signal(signal.SIGTERM, _on_term)
             store.tasks_dir().mkdir(parents=True, exist_ok=True)  # watched: an item's status moves there
             if run.status.get("phase") == "running":
                 _resume_items(run)  # alive now: their notices are this driver's, before a tick takes one
@@ -3512,11 +3674,15 @@ def _runs_in_scope(a) -> list[Run]:
     stopped beta's run too (#1792, 2026-12-04)."""
     from . import cli
     where, sessions, _ = cli._caller(a)
+    ht = cli._headless_scope() if where or sessions else ""
     out = []
     for n in all_runs():
         run = Run(n)
         sp = run.spec
-        if sessions and sp.get("session"):
+        if ht:  # a conversation wb runs for an agent: its own thread's runs alone (#1815)
+            if sp.get("headless_thread") != ht and sp.get("session") not in (sessions or ()):
+                continue
+        elif sessions and sp.get("session"):
             if sp["session"] not in sessions:
                 continue
         elif where and not _run_near(sp, where):
@@ -3674,7 +3840,9 @@ def stop(run: Run, why: str, items: bool = True) -> list[str] | None:
         t = store.Task(n)
         if t.exists and t.status.get("phase") in store.ACTIVE:
             r = _wb(["stop", n], run)
-            if r.returncode == 0:
+            # only a stop that took (wb stop's `last`): an item that ended its round as the stop
+            # came keeps its review, and journalled `stopped` wb run resume ran it again (#1799)
+            if r.returncode == 0 and t.status.get("last") == STOPPED_BY_CLAUDE:
                 run.log(kind="stopped", task=n)  # wb run resume's to take up (_resumable)
                 out.append(n)
     run.set_status(pid=None)

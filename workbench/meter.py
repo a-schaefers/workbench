@@ -441,6 +441,9 @@ FIRST_TOKENS = 16_384
 # there a cut response's input was its body's bytes / 4, an image's base64 included.
 IMAGE_TOKENS, MEDIA_KEYS = keyhole.IMAGE_TOKENS, keyhole.MEDIA_KEYS
 images_in, body_tokens = keyhole.images_in, keyhole.body_tokens
+# input fetched by reference at the model's whole window (#1809): the keyhole's, whose cut estimate
+# books it the same (#1809's review)
+REF_WINDOW, ref_window, input_worst = keyhole.REF_WINDOW, keyhole.ref_window, keyhole.input_worst
 
 
 def request_floor(m, tokens: int = FIRST_TOKENS) -> float | None:
@@ -895,10 +898,11 @@ class Meter:
         self._book("reconcile", extra, "opencode")
 
     def _dearest(self, body, size: int) -> float:
-        """A request at its worst: its input (body_tokens) and max output at the dearest tier."""
+        """A request at its worst: its input (input_worst) and max output at the dearest tier."""
         top = self.prices[-1]
         out = max_output(body, self.m)
-        return (body_tokens(body, size) * top["input"] + out * max(top["output"], top["reasoning"])) / 1e6
+        return (input_worst(body, size, self.m) * top["input"]
+                + out * max(top["output"], top["reasoning"])) / 1e6
 
     def worst(self, body, size: int) -> float:
         """The keyhole's hold on the room while a request is in flight (#1778): its worst case as

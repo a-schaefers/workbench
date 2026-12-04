@@ -10,6 +10,8 @@
 // for the answer while the terminal's dialog stays live (probe E1), and its Reject rejects only it.
 // A headless turn's ask (`headless`, #1710) has no terminal behind it: it waits here until `closes`,
 // then is refused (`unanswered`), and an answer after that is refused as too late.
+// A permission too long to show in full (`cut`, #1813) offers no Allow once: the card says so, and
+// Reject or the terminal answers it (cut unmarked at 2000, Allow once approved a tail never shown).
 // A thread's view (#t/<id>) shows its own cards; All shows every one. Without `asks` nothing here is made.
 (() => {
   'use strict'
@@ -92,9 +94,16 @@
       allow.onclick = () => send(c, { reply: 'once' }, node)
       reject.onclick = () => send(c, { reply: 'reject' }, node)
       allow.disabled = reject.disabled = busy
-      row.append(allow, reject)
-      node.append(row, el('p', 'ask-note', (c.driver === 'claude' ? '' : t("Reject also rejects this session's other waiting asks.") + ' ') +
-        t('Always is only in the terminal: it saves a rule for the project.')))
+      // what the card shows is all a yes from here may cover: a cut one is never allowed from here
+      if (c.cut) node.append(el('p', 'ask-cut', c.headless
+        ? t("Too long to show here in full, so it can't be allowed from here: Reject it, or nobody answering refuses it.")
+        : t("Too long to show here in full, so it can't be allowed from here: answer it in the terminal, or Reject it.")))
+      else row.append(allow)
+      row.append(reject)
+      const note = [c.driver === 'claude' ? '' : t("Reject also rejects this session's other waiting asks."),
+        c.cut ? '' : t('Always is only in the terminal: it saves a rule for the project.')].filter(Boolean).join(' ')
+      node.append(row)
+      if (note) node.append(el('p', 'ask-note', note))
     }
     if (busy) node.append(el('p', 'ask-ended', c.answer?.via
       ? t("Sending {via}'s answer to {who}…", { via: c.answer.via, who: who(c) })

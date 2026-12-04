@@ -120,6 +120,25 @@ class ScheduleError(RuntimeError):
     pass
 
 
+class ScheduleRefused(ScheduleError):
+    """What only the user decides, asked where nobody at the computer answers for them: exit 3."""
+
+
+# A lasting timer is the user's own (#1817, 2026-12-04): a headless conversation another agent
+# opened, or a scheduled fire (store.unattended), ran `wb schedule add` unasked, and a systemd timer
+# ran claude -p for up to 300 turns every night after the conversation ended; `wb schedule rm` there
+# deleted one the user had set. #1762 made roles, the cap and settings fail closed there; a timer is
+# the same kind of decision, refused at any Asking first level with nothing written or installed.
+UNATTENDED_REFUSAL = ("{who}: nobody at the computer can say yes for the user here, so a schedule is "
+                      "{what} only by the user, and nothing changed: they run `{command}` themselves")
+
+
+def refuse_unattended(what: str, command: str) -> None:
+    """ScheduleRefused under store.unattended(): a schedule ``what`` (added, removed) is the user's."""
+    if who := store.unattended():
+        raise ScheduleRefused(UNATTENDED_REFUSAL.format(who=who, what=what, command=command))
+
+
 def _macos() -> bool:
     return sys.platform == "darwin"
 
@@ -567,6 +586,7 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
     """`wb schedule add`: schedule.json and the unit. Returns the lines to print. ``unattended``
     (#1710): what an ask nobody answers on the page does in its fires, refuse (default) or fail."""
     from . import gitops
+    refuse_unattended("added", f"wb schedule add {name} …")
     if not NAME_RE.match(name):
         raise ScheduleError("a schedule name is lowercase letters, digits and hyphens, at most 34 "
                             "(its batch, <name>-YYYY-MM-DD[-N], is a backlog name)")
@@ -662,6 +682,7 @@ def needs(s: dict) -> tuple[str, ...]:
 
 
 def remove(name: str) -> str:
+    refuse_unattended("removed", f"wb schedule rm {name}")
     if (s := read(name)) is None:
         raise ScheduleError(f"no schedule {name!r} (wb schedule list)")
     if (r := running(name)) is not None:
@@ -1241,5 +1262,5 @@ def cmd(a) -> None:
         elif a.action == "fire" and (code := fire(a.name)):
             sys.exit(code)
     except ScheduleError as e:
-        die(str(e))
+        die(str(e), 3 if isinstance(e, ScheduleRefused) else 1)
 

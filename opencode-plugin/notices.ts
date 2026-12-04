@@ -24,7 +24,7 @@ import { findWb, wbEnv, wbHome, type Options } from './wb.ts'
 import { ACTIVE, NEEDS, NO_ANSWER, WAKE_OPENING, noticePlan, noticesDue, owns, rewakePlan, runNoticePlan, runNoticesDue } from '../mod/hooks/core.ts'
 import type { NoticeRow, StatusFile, TaskFile } from '../mod/types/wire.d.ts'
 import { Jobs } from './jobs.ts'
-import { shownHere, whenShownHere } from './chat.ts'
+import { showingHere, shownHere, whenShownHere } from './chat.ts'
 import { beforeWake } from './upkeep.ts'
 
 export const SCAN_MS = 15_000          // the timer's look: held notices, the rewake net, the jobs
@@ -326,17 +326,23 @@ export class NoticeLane {
   // keeps it to one session among several near it. One with no cwd or repo goes to none. A
   // session that only ran, no TUI showing it (a script's or git hook's `opencode run`), is never
   // one: it took a run's one wake and started an unwatched turn on it (#1542, 2026-11-26); the
-  // notice stays unseen for the first shown session near it (`typed` passed whenShownHere).
+  // notice stays unseen for the first shown session near it (`typed` passed whenShownHere). A
+  // conversation wb runs for an agent (chat/headless/index.json, #1748) is never one, though a TUI
+  // shows it, unless the user typed in it here and a TUI shows it now (taken over, the user's): it
+  // took the user's own tasks near its project, as Claude Code's tmux host did (#1815, 2026-12-04).
   async nearest(spec: TaskFile): Promise<string> {
     const cwd = String(spec.cwd ?? ''), repo = String(spec.repo ?? ''), subdir = String(spec.subdir ?? '')
     if ((!cwd && !repo) || !this.sessions) return ''
     const ran = [...this.lately].sort((a, b) => b[1] - a[1]).map(([sid]) => sid)
     const tried = new Set<string>()
+    let agents: Record<string, unknown> | undefined
     for (const sid of [this.typed, ...ran].slice(0, 20)) {
       const root = sid ? await this.root(sid) : ''
       if (!root || tried.has(root)) continue
       tried.add(root)
       if (root !== this.typed && !shownHere(root)) continue
+      agents ??= this.headlessIndex()
+      if (agents[root] && !(root === this.typed && showingHere().includes(root))) continue
       const dir = (await this.sessions.get({ sessionID: root }).catch(() => undefined))?.location?.directory
       if (!dir) continue
       let here = dir
@@ -345,6 +351,14 @@ export class NoticeLane {
         home: this.deps.userHome ?? '', fold: !!this.deps.fold }).mine) return root
     }
     return ''
+  }
+
+  // chat/headless/index.json: every session wb runs for an agent (#1748), {} when unread
+  headlessIndex(): Record<string, unknown> {
+    try {
+      const got = JSON.parse(this.deps.read(this.path('chat', 'headless', 'index.json')) ?? '{}')
+      return got && typeof got === 'object' ? got as Record<string, unknown> : {}
+    } catch { return {} }
   }
 
   // `wb ack <task> <ts>`: true taken, false another took it (exit 3), null wb couldn't say

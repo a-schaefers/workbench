@@ -221,6 +221,7 @@ too (an unsupported method, a malformed request line):
 | 400 | `unknown_project` | `POST /api/thread/new` naming a project Workbench doesn't know (*GET /api/thread/new*) |
 | 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local) |
 | 409 | `too_late` | `POST /api/ask` answering a headless conversation's ask after it closed unanswered: it was refused, nothing allowed |
+| 409 | `too_long` | `POST /api/ask` with `reply: "once"` on a card marked `cut`: too long to show in full, so only Reject from here (the terminal allows it) |
 | 409 | `cid_reused` | `POST /api/thread/new` with a `cid` sent before for another project, driver or message: an edited request takes a new `cid` |
 | 410 | `expired` | a message never passed to the driver (unread past 6 hours: send it again), or a screenshot pruned with its task |
 | 411 | `length_required` | an upload without its `Content-Length` |
@@ -550,9 +551,10 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
 - `asks?` (workbench 2.6.3): OpenCode's permission asks and question forms, and a Claude Code
   session's permission prompts (`driver: "claude"`), the web may answer, only
   while Settings' Web app row, *Answer prompts here* (`wb chat answers on`), has it on
-  (absent while off): `[{id, ask: "permission"|"question", tool, text, questions?, thread?, driver?,
+  (absent while off): `[{id, ask: "permission"|"question", tool, text, cut?, questions?, thread?, driver?,
   headless?, closes?, title, where, state: "open"|"answering"|"settled", answer?, how?, reply?, ts}]`, each open one and each
-  settled in the last 5 minutes, oldest first. `questions`: `[{header, question, multiple, custom,
+  settled in the last 5 minutes, oldest first. `cut: true` (#1813): its text ran past 2,000
+  characters and is cut there, ending `…`; Allow once is the terminal's (`409 too_long` here). `questions`: `[{header, question, multiple, custom,
   options: [{label, description?}]}]`; `how`, once settled: `web` (answered here), `terminal`,
   `cancelled` (dismissed, or its turn ended), `refused` (OpenCode didn't take the answer from here)
   or `gone` (OpenCode stopped or restarted), and `unanswered` (a headless conversation's ask nobody
@@ -807,7 +809,9 @@ OpenCode plugin hands it to OpenCode (a Claude Code card's, the workbench mod's 
 Code), and the card's `how` says how it ended. The first answer
 wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone (a headless
 conversation's ask past its `closes`, settled or not yet: `409 too_late`, `Too late: nobody answered by HH:MM, so it was
-refused. Nothing was allowed.`), and `409` while
+refused. Nothing was allowed.`), `409 too_long` for `reply: "once"` on a card marked `cut` (its
+text ran past 2,000 characters, cut there ending `…`: a yes from here covers only what the card
+showed, #1813; Reject still goes through), and `409` while
 the Web app row has answering off; `400` for `reply: "always"` (it saves a rule for the project:
 only the terminal offers it) or another shape; `404` for no such card. A Reject also rejects that
 session's other waiting asks (OpenCode's own; a Claude Code card's Reject is that prompt's alone). An agent's token: `403
