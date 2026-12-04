@@ -719,7 +719,9 @@ def _usage(node) -> str:
     u = u[len("usage: "):] if u.startswith("usage: ") else u
     head = " ".join(("wb",) + node["path"])
     rest = u[len(head):] if u.startswith(head) else u
-    return f"\\fB{_roff(head, True)}\\fR{_roff(rest, True)}"
+    # a choice list ({serve,url,…}) is one word to troff: past the page width it "cannot adjust line"
+    # (wb chat's, once #1705 added owed, 2026-12-04), so each comma is a place it may break (\\:)
+    return f"\\fB{_roff(head, True)}\\fR{_roff(rest, True).replace(',', ',\\:')}"
 
 
 def man_page() -> str:
