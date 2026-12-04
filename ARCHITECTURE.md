@@ -8748,8 +8748,8 @@ client; the server needs no browser.
   `{error, code, …}` (`Handler._json` adds `code` from `ERROR_CODES` by status unless the answer
   names its own: `token_revoked`, `not_local`, `unknown_host`, `agent_forbidden`,
   `bad_idempotency_key`, `foreign_origin` (*CSRF and origin*), and `not_audio` for `/api/transcribe/`'s 415 (the upload's type, not the
-  request's); `ERRORS_SAID` lists them all, the routing's, A2A's, New chat's and the asks' too, each in
-  its section); `error` stays the text, as `app.ts` and `ask_workbench.py`
+  request's); `ERRORS_SAID` lists them all, the routing's, a new project's (*Always on*), New chat's and
+  the asks' too, each in its section); `error` stays the text, as `app.ts` and `ask_workbench.py`
   show it as is. `Handler.send_error` answers http.server's own refusals (501 for another method,
   a malformed request line) in that shape: they were HTML. A revoked agent token's sha256 moves to
   `chat-agents.json`'s `revoked` (the newest `REVOKED_KEPT` 200; `chat.token_revoked`), so its
