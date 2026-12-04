@@ -5191,9 +5191,10 @@ def _a2a_time(ts) -> str:
 
 
 def _a2a_msg(row: dict, ctx: str, task: str, role: str) -> dict:
-    """One of the thread's rows as an A2A 1.0 Message (the request's messageId the sender's own,
-    its cid, where it sent one)."""
-    mid = row.get("cid") if role == "ROLE_USER" and isinstance(row.get("cid"), str) and row.get("cid") else row.get("id")
+    """One of the thread's rows as an A2A 1.0 Message (the request's messageId the sender's own:
+    an A2A send's `mid`, else the cid /api/send was given, where it sent one)."""
+    own = next((row[k] for k in ("mid", "cid") if isinstance(row.get(k), str) and row[k]), None)
+    mid = own if role == "ROLE_USER" and own else row.get("id")
     return {"messageId": str(mid), "contextId": ctx, "taskId": task, "role": role,
             "parts": [{"text": str(row.get("text") or "")}],
             **({"metadata": {"driver": row["driver"]}} if isinstance(row.get("driver"), dict) else {})}
@@ -5568,6 +5569,7 @@ class Handler(BaseHTTPRequestHandler):
     agent_token = ""  # that token, so a held wait or stream ends once it is revoked (_revoked)
     new_session = ""  # a session cookie this answer sets (_authed: the page's first request with the token)
     capture: list | None = None  # an A2A call's inner route: its answers kept here, not written (_a2a)
+    a2a_mid: str | None = None  # an A2A send's messageId, kept on its row (a2a_task's ROLE_USER message)
 
     def log_message(self, *args):  # the journal needn't hold every poll
         pass
@@ -6424,6 +6426,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             msg = send(text, self.agent or "user", cid, about=about, files=files, role="agent" if self.agent else None,
                        via=self.delegate,  # a delegate's: the user's row, saying which client (#1724)
+                       mid=self.a2a_mid,  # an A2A send's messageId, its own: the cid is scoped by caller
                        thread=to["thread"], repo=to["repo"], held=held)
         except ValueError as e:
             return self._json(409, {"error": str(e)})
@@ -6530,18 +6533,30 @@ class Handler(BaseHTTPRequestHandler):
             # found it by repo; with no project, route()'s own refusal (403 not_yours), as /api/send's
             body["repo" if _where(t) else "thread"] = _where(t) or ctx
         key = mid if IDEM_KEY.fullmatch(mid or "") else ""
-        body["cid"] = cid = (key if len(key) <= 64 else hashlib.sha256(key.encode()).hexdigest()[:32]) if key else None
-        if cid is None:
-            del body["cid"]
-        self.capture = []
+        # the cid is the messageId scoped by its caller, as idem_key scopes the Idempotency-Key: a
+        # messageId is unique per sender, and every user-tier caller (the user's token, the page,
+        # each delegate) sends as "user", so two delegates' messageId "1" read as one retry and the
+        # second request was dropped unseen, handed the first one's task (the #1724 review)
+        caller = self.agent or (f"via:{self.delegate}" if self.delegate else "user")
+        cid = hashlib.sha256(f"{caller}\n{key}".encode()).hexdigest()[:32] if key else None
+        if cid:
+            body["cid"] = cid
+        self.capture, self.a2a_mid = [], key or None
         try:
             if key:
                 with store.locked(chat_dir() / "idempotency.lock"):
-                    self._send_once(body, text, cid, key)
+                    if (had := _by_cid(cid)) and (had.get("text") != text or store.now() - float(had.get("ts") or 0) >= IDEM_FOR):
+                        # a messageId this caller used for another message, or past IDEM_FOR (a
+                        # counter that restarted at "1"): the old task back was a false result,
+                        # often COMPLETED with yesterday's answer (the #1724 review)
+                        self._json(422, {"error": "that messageId went with another message, or more than "
+                                                  "24 hours ago: use a new messageId for a new message"})
+                    else:
+                        self._send_once(body, text, cid, key)
             else:
                 self._send_message(body, text, cid)
         finally:
-            got, self.capture = self.capture, None
+            got, self.capture, self.a2a_mid = self.capture, None, None
         code, out = (got[0][0], json.loads(got[0][1])) if got else (500, {"error": "no answer"})
         if code != 200:
             raise A2AError("params" if code < 500 else "internal", str(out.get("error") or f"HTTP {code}"),

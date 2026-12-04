@@ -421,7 +421,10 @@ agent token's allow-list), and an A2A caller is an agent unless its token is a d
   (`workbench`: none, the queue).
   - `SendMessage` (`message/send`) is `POST /api/send`: the message's text parts are the text
     (another part is `-32005`: a file goes through `PUT /api/v1/upload/<id>`), its `messageId`
-    the `cid` and the `Idempotency-Key` (the same id again lands once), its `contextId` the
+    the `cid` and the `Idempotency-Key`, unique per token: the same id again from the same token
+    lands once, another token's never collides with it, and one this token sent with another
+    text, or more than 24 hours ago, is refused (`-32602`, `data.status` 422: a new message
+    needs a new id); its `contextId` the
     conversation when this token may name it (*Where a send goes*), else `metadata.thread` or
     `metadata.repo`, else that conversation's project as `repo` (a conversation it may not name:
     its project's live one, never the queue). It answers at once with the task as it stands (`{task}` in 1.0, the task in

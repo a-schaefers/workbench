@@ -8405,7 +8405,12 @@ client; the server needs no browser.
   `/api/send`, GetTask and SubscribeToTask GET `/api/wait`, CancelTask POST `/api/withdraw`, so an
   agent's token cancels nothing: -32002). SendMessage runs `_send_once`/`_send_message` itself
   with `Handler.capture` set (`_send` keeps the answer instead of writing it): the text parts the
-  text (another part -32005, `a2a_inbound`), `messageId` the cid and the Idempotency-Key, the
+  text (another part -32005, `a2a_inbound`), `messageId` the Idempotency-Key and, scoped by its
+  caller as `idem_key` is (the sha256 of caller and id), the cid, so the id is unique per token:
+  every user-tier caller sends as `user`, and two delegates' id `1` once read as one retry, the
+  second request dropped unseen. The client's id stays on the row as `mid` (the task's
+  `ROLE_USER` messageId), and one this caller sent with another text or past `IDEM_FOR` is 422
+  (the old task back was a false result); the
   `contextId` the `thread` when the token may name it (`chat.may_name`, route()'s checks without
   its refusal), else `metadata.thread` or `metadata.repo`, else, for a conversation the roster
   knows that this token may not name, its project as `repo` (a stock client continues with the
@@ -8604,7 +8609,8 @@ client; the server needs no browser.
   audio?, about?, files?, role?: "agent", re?: [ids], to?: ["user"|<agent name>], auto?: true (the
   turn's own answer, which the mod posted: `wb chat reply --turn-answer`, #1352), mirror?: true, turn?
   (a turn's final answer a host mirrored, `wb chat mirror`, #1706: *The mirror* below), session?, claude_pid?,
-  claude_start?, claude_machine?, turn_by?, driver?: {tool: "claude"|"opencode", model?}, thread?}` (`thread`: on
+  claude_start?, claude_machine?, turn_by?, driver?: {tool: "claude"|"opencode", model?}, thread?, mid?}` (`mid`: an A2A
+  send's own `messageId`, its cid then the id scoped by caller, #1724; `thread`: on
   Claude's rows and notices, the conversation that wrote it, *Threads* below; on a message to the
   driver, the conversation it was sent to, its address, *Addressed delivery* below, #1704; `driver`:
   the row's writer, `chat.writer_driver`, #1366; `claude_pid`: on every `from: claude` row, the Claude Code its

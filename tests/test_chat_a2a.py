@@ -136,6 +136,37 @@ class Methods(Door):
         self.assertEqual(gone["status"]["state"], "TASK_STATE_CANCELED")
         self.assertEqual(self.rpc("CancelTask", {"id": mine["id"]}, wbu)["error"]["code"], -32002)
 
+    def test_a_message_id_is_unique_per_token_so_two_user_tier_callers_never_share_one(self):
+        # two delegates (and the user's own token) all send as "user": the messageId as the global
+        # cid read the second "1" as a retry, and tureen got hermes's task, its request dropped
+        # unseen (the #1724 review)
+        hermes, tureen = chat.agent_add("hermes", as_user=True), chat.agent_add("tureen", as_user=True)
+        tasks = [self.rpc("SendMessage", self.msg(text, "1"), tok)["result"]["task"]
+                 for text, tok in (("first from hermes", hermes), ("second from tureen", tureen), ("third, mine", None))]
+        self.assertEqual(len({t["id"] for t in tasks}), 3)                                 # three requests, three tasks
+        self.assertEqual([t["history"][0]["parts"][0]["text"] for t in tasks],
+                         ["first from hermes", "second from tureen", "third, mine"])
+        self.assertEqual([t["history"][0]["messageId"] for t in tasks], ["1", "1", "1"])  # each sender's own id
+        self.assertEqual([m["text"] for m in chat.thread() if m.get("from") == "user"],
+                         ["first from hermes", "second from tureen", "third, mine"])     # all reach the driver
+        again = self.rpc("SendMessage", self.msg("second from tureen", "1"), tureen)["result"]["task"]
+        self.assertEqual(again["id"], tasks[1]["id"])                                    # its own retry still lands once
+
+    def test_a_message_id_this_token_used_for_another_text_or_a_day_ago_is_refused_not_answered_with_the_old_task(self):
+        tok = chat.agent_add("script", as_user=True)
+        first = self.rpc("SendMessage", self.msg("status?", "1"), tok)["result"]["task"]
+        chat.idem_path().unlink()                                       # the key's record gone: only the cid knows it
+        same = self.rpc("SendMessage", self.msg("status?", "1"), tok)["result"]["task"]
+        self.assertEqual(same["id"], first["id"])                       # a retry cut off before its record: once
+        err = self.rpc("SendMessage", self.msg("deploy now", "1"), tok)["error"]
+        self.assertEqual((err["code"], err["data"]["status"]), (-32602, 422))
+        later = store.now() + chat.IDEM_FOR + 60
+        with mock.patch.object(store, "now", return_value=later):       # its counter restarted at "1" a day on
+            err = self.rpc("SendMessage", self.msg("status?", "1"), tok)["error"]
+        self.assertEqual((err["code"], err["data"]["status"]), (-32602, 422))
+        self.assertIn("new messageId", err["message"])
+        self.assertEqual([m["text"] for m in chat.thread() if m.get("from") == "user"], ["status?"])
+
     def test_a_task_outside_the_tokens_view_is_not_found(self):
         a, b = chat.agent_add("hermes"), chat.agent_add("other")
         rid = self.rpc("SendMessage", self.msg("mine", "a-1"), a)["result"]["task"]["id"]
