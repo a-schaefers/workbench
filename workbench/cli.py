@@ -9865,26 +9865,31 @@ def _attach_take_over(t: dict, wait: float | None, who: str, then: str, stop: bo
     from . import headless
     if not _wb_side(t):
         return False
-    tid = t["thread"]
-    headless.stop(tid, 0)
-    if headless.running(tid):
-        if stop:
-            headless.kill(tid)
-            print(f"{tid}: its turn is stopped; what it was asked waits here")
-        else:
-            try:
-                if follow:
-                    headless.follow(tid, wait)
-                else:
-                    deadline = None if wait is None else time.monotonic() + max(0.0, wait)
-                    while headless.running(tid) and (deadline is None or time.monotonic() < deadline):
-                        time.sleep(0.1)
-            except KeyboardInterrupt:
-                die(f"{who}: its turn runs on; wb attach --stop ends it now")
-    if (began := headless.turn_began(tid)) is not None:
-        by = time.strftime("%H:%M", time.localtime(began + headless.TURN_HOURS * 3600))
-        die(f"{who}: wb starts no more turns in {tid}, but its turn has run {_ago(time.time() - began)} "
-            f"(stopped by {by} at the latest): {then}")
+    tid, me = t["thread"], os.getpid()
+    # this process holds the stand-by while it waits, however long the turn runs (#1770); once the
+    # wait is over, by any way, the terminal has STANDBY_GRACE from then (headless.release)
+    headless.stop(tid, 0, holder=me)
+    try:
+        if headless.running(tid):
+            if stop:
+                headless.kill(tid)
+                print(f"{tid}: its turn is stopped; what it was asked waits here")
+            else:
+                try:
+                    if follow:
+                        headless.follow(tid, wait)
+                    else:
+                        deadline = None if wait is None else time.monotonic() + max(0.0, wait)
+                        while headless.running(tid) and (deadline is None or time.monotonic() < deadline):
+                            time.sleep(0.1)
+                except KeyboardInterrupt:
+                    die(f"{who}: its turn runs on; wb attach --stop ends it now")
+        if (began := headless.turn_began(tid)) is not None:
+            by = time.strftime("%H:%M", time.localtime(began + headless.TURN_HOURS * 3600))
+            die(f"{who}: wb starts no more turns in {tid}, but its turn has run {_ago(time.time() - began)} "
+                f"(stopped by {by} at the latest): {then}")
+    finally:
+        headless.release(tid, me)
     print(f"{tid}: wb runs no more turns in it; a message to it now waits for this terminal")
     return True
 

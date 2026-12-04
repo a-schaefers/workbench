@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr
@@ -961,6 +962,39 @@ class WbAttach(FakeDrivers):
         self.assertNotIn("--resume", out)                                       # no command while wb writes
         Path(os.environ.pop("FAKE_CLAUDE_GATE")).write_text("")
         self.settled(tid)
+
+    def test_the_stand_by_holds_while_attach_follows_a_turn_past_the_grace_and_what_came_meanwhile_waits_for_the_terminal(self):
+        # #1770: the stand-by lapsed at STANDBY_GRACE while wb attach still followed the turn, so the
+        # agent's send was held for wb again and ran in a second -p turn the user never asked for
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok, gate=True)
+        gate = Path(os.environ.pop("FAKE_CLAUDE_GATE"))
+        got: dict = {}
+
+        def attach():
+            got["out"], got["err"], got["code"] = self.attach(tid, "--print", "--wait", "60")
+        th = threading.Thread(target=attach)
+        with mock.patch.object(chat, "STANDBY_GRACE", 0):                      # its 120 s have passed
+            th.start()
+            try:
+                deadline = time.time() + 10
+                while (chat.thread_record(tid) or {}).get("state") != "standby" and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(chat.dispatched(chat.thread_record(tid)))    # held while it follows
+                code, two = self.send({"text": "two", "thread": tid}, tok)
+                self.assertEqual((code, two["routed"]), (200, "thread"))       # the terminal's, never rehosted
+                self.assertIn(two["message"]["id"], chat.open_work()["messages"])
+            finally:
+                gate.touch()
+                th.join(60)
+            self.settled(tid)
+            self.assertEqual(got["code"], 0, got["err"])
+            self.assertTrue(got["out"].rstrip().endswith(f"--resume {tid.partition(':')[2]}"), got["out"])
+            self.assertEqual(len(headless.turns(tid)), 1)                      # no second turn of wb's
+            self.assertEqual(len(self.calls()), 1)
+            self.assertIn(two["message"]["id"], chat.open_work()["messages"])  # for the terminal's mod
+            self.assertNotIn("attaching", chat.thread_record(tid))
+            self.assertTrue(chat.dispatched(chat.thread_record(tid)))         # held only while it waited
 
     def test_it_never_execs_in_a_models_shell_and_on_a_terminal_registers_itself_as_the_host_first(self):
         tok = chat.agent_add("hermes", dispatch="claude")

@@ -3146,6 +3146,9 @@ HOST_FIELDS = ("pid", "start", "events", "events_start")
 # A thread `wb chat thread attach` stood by (no pid: no terminal has registered yet) is held for
 # the terminal this long; after it, with no host, wb runs it again (#1748: the resume still launching)
 STANDBY_GRACE = 120
+# ... and for as long as the `wb attach` that stood it by still waits for wb's turn to end, its row's
+# `attaching` {pid, start}: a turn followed past STANDBY_GRACE let the stand-by lapse under it, and the
+# messages sent meanwhile ran in wb's next turn instead of the terminal's (#1770, 2026-12-04)
 
 
 def _repo(cwd: str) -> str:
@@ -3187,6 +3190,10 @@ def threads(live: bool = True) -> list[dict]:
             for k in (*PROCESS_FIELDS, *(HOST_FIELDS if r["kind"] == "dispatch" else ())):
                 t.pop(k, None)
         t.update({k: r[k] for k in THREAD_FIELDS if k in r})
+        if r["kind"] == "standby" and isinstance(r.get("attaching"), dict):  # its own row's alone (#1770)
+            t["attaching"] = r["attaching"]
+        else:
+            t.pop("attaching", None)
         t["state"] = {"standby": "standby", "close": "closed"}.get(r["kind"], "on")
         t["ts"] = r.get("ts")
     out = list(recs.values())
@@ -3687,10 +3694,18 @@ def thread_record(tid) -> dict | None:
     return next((x for x in threads(live=False) if x["thread"] == tid), None) if isinstance(tid, str) and tid else None
 
 
+def attaching(t: dict | None) -> bool:
+    """Whether the `wb attach` (or `wb chat thread attach`) that stood thread ``t`` by still runs,
+    waiting for wb's turn to end (its stand-by row's `attaching`, #1770)."""
+    a = t.get("attaching") if isinstance(t, dict) and t.get("state") == "standby" else None
+    return isinstance(a, dict) and _alive(a.get("pid"), a.get("start"))
+
+
 def live_host(t: dict | None) -> bool:
     """Whether a process other than wb's turns hosts thread ``t`` (#1748): its registered process
     runs (a Claude Code, an OpenCode server; another machine's can't be judged, so it does), or `wb
-    chat thread attach` stood it by within STANDBY_GRACE and no terminal has registered yet."""
+    chat thread attach` stood it by within STANDBY_GRACE, or while the `wb attach` that did still
+    waits (attaching, #1770), and no terminal has registered yet."""
     if not isinstance(t, dict):
         return False
     if t.get("pid"):
@@ -3705,7 +3720,7 @@ def live_host(t: dict | None) -> bool:
                 # the user holds this one while a TUI shows it, as the shown-now window says
                 return _opencode_shown(t, listener())
         return True
-    return t.get("state") == "standby" and time.time() - float(t.get("ts") or 0) < STANDBY_GRACE
+    return t.get("state") == "standby" and (time.time() - float(t.get("ts") or 0) < STANDBY_GRACE or attaching(t))
 
 
 def dispatched(t: dict | None) -> bool:

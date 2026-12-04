@@ -961,23 +961,46 @@ def turn_began(tid: str) -> float | None:
     return max([float(cur.get("ts") or 0), *ends])
 
 
-def stop(tid: str, wait: float = ATTACH_WAIT) -> float | None:
+def _standby(t: dict, holder: int | None = None) -> None:
+    chat._thread_row("standby", t["thread"], {k: t.get(k) for k in chat.THREAD_FIELDS if k != "follows"}
+                     | {"driver": t["driver"]}
+                     | ({"attaching": {"pid": holder, "start": chat._started(holder)}} if holder else {}))
+
+
+def _stood_by(t: dict | None) -> bool:
+    """Whether thread ``t`` is one wb runs, stood by for a terminal none has registered from yet."""
+    return isinstance(t, dict) and t.get("state") == "standby" and not t.get("pid") \
+        and bool(t.get("dispatch") or t.get("headless"))
+
+
+def stop(tid: str, wait: float = ATTACH_WAIT, holder: int | None = None) -> float | None:
     """Stop wb's turns in thread ``tid`` for a terminal to take it over (#1711): no turn starts
     after this, what waits goes to the hosts, and a running turn is waited for up to ``wait``
-    seconds. None once no turn runs, else when the one still running began."""
+    seconds. ``holder``: the process that waits (`wb attach`'s own), which holds the stand-by for
+    as long as it runs, past STANDBY_GRACE (#1770; release ends it). None once no turn runs, else
+    when the one still running began."""
     d = thread_dir(tid)
     d.mkdir(parents=True, exist_ok=True)
     with store.locked(d / "turn.lock"):  # the driver reads the thread under it before each turn
         t = chat.thread_record(tid)
-        if chat.dispatched(t):
-            chat._thread_row("standby", tid, {k: t.get(k) for k in chat.THREAD_FIELDS if k != "follows"}
-                             | {"driver": t["driver"]})
+        if chat.dispatched(t) or (holder and _stood_by(t) and not chat.attaching(t)):
+            _standby(t, holder)
         if not running(tid):  # one held and never taken (its start failed): the driver hands off the rest
             _hand_off(waiting(tid))
     deadline = time.monotonic() + max(0.0, wait)
     while running(tid) and time.monotonic() < deadline:
         time.sleep(0.1)
     return turn_began(tid)
+
+
+def release(tid: str, holder: int) -> None:
+    """The wait of ``holder`` (stop's) is over (#1770): a fresh stand-by row without it, so the
+    terminal still gets STANDBY_GRACE from now to register; nothing once another row came since."""
+    d = thread_dir(tid)
+    with store.locked(d / "turn.lock"):
+        t = chat.thread_record(tid)
+        if _stood_by(t) and (t.get("attaching") or {}).get("pid") == holder:
+            _standby(t)
 
 
 STOP_REPLY = "(wb) Stopped: you took this conversation over in a terminal."
