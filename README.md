@@ -54,27 +54,24 @@ Workbench well beyond code.
 | Other projects | Prepares fixes for bugs it finds in those tools, to send upstream |
 
 **The Studio goes far beyond ffmpeg and ImageMagick.** It has deep support for the ArtCraft suite:
-PhotoCraft, VectorCraft, FilmCraft, LightCraft, TextureCraft, MaterialCraft, and SoundCraft. Blender
-with its MCP server. Aseprite for 2D game sprites. Generative work through ComfyUI. Local speech with
-Kokoro and Qwen, sound effects with MOSS, music with ACE-Step, and a lot more. It knows the general
-landscape of tools, can help set them up, keep your stack up to date, and make recommendations for
-your flow.
+PhotoCraft, VectorCraft, FilmCraft, LightCraft, TextureCraft, MaterialCraft, and SoundCraft. It
+also works with Blender through its MCP server, Aseprite for 2D game sprites, ComfyUI for generative
+work, Kokoro and Qwen for local speech, MOSS for sound effects and ACE-Step for music, among others.
+It knows the wider landscape of tools, helps set them up and recommends what fits the way you work.
 
-It is also fully in tune with generative multimedia API providers such as VidLab and Higgsfield, and
-others. These give you **more than 130 models from over twenty makers**, including Seedance, Kling,
-Veo, and Wan for video, Nano Banana Pro and GPT Image for stills, and ElevenLabs for voice.
+On the API side, it works with generative media providers such as VidLab and Higgsfield. These give
+you **more than 130 models from over twenty makers**, including Seedance, Kling, Veo, and Wan for
+video, Nano Banana Pro and GPT Image for stills, and ElevenLabs for voice.
 
-All of this Studio support begged a question, and we developed a solution. **Should we use local
-tools, API tools, or both? How does it know what you want?** Once a machine has a real creative
-stack, almost any request can be done by several tools. They overlap, work differently, and cost
-differently. A list in the code can't know what's installed on your machine or which tool you'd reach
-for. An orchestrator agent left to guess would choose differently from one session to the next, and
-could spend money you didn't mean to spend.
+On a machine with a real creative stack, almost any request can be done by several tools, local or
+API, which overlap and work differently. A list in the code can't know what's installed on your
+machine or which tool you'd reach for, and an orchestrator agent left to guess would choose
+differently from one session to the next.
 
-Workbench **checks what this machine actually has, then decides in a fixed order**: what you say in
-the chat, the project's recipe, your *How you work* page, what it has learned about you, and finally a
-default ladder. It shows how it will choose on the Studio page. As it learns your habits it updates
-*How you work* and tells you each change, so nothing it does is hidden.
+Workbench **checks what this machine has, then decides in a fixed order**: what you say in the chat,
+the project's recipe, your *How you work* page, what it has learned about you, and finally a default
+ladder. The Studio page shows how it will choose. As it learns your habits it updates *How you work*
+and tells you each change.
 
 ## What you need
 
@@ -86,8 +83,8 @@ default ladder. It shows how it will choose on the Studio page. As it learns you
   orchestrator agent suggests a model for your GPU and can install Ollama and pull it for you.
 - To use it in [Claude Code](https://claude.com/claude-code), a Claude subscription or an API key.
 - Optional: [tmux](https://github.com/tmux/tmux). With it, you can join a Claude Code conversation
-  that Workbench runs in the background while it is still working (`wb chat live on`), not only after
-  it stops.
+  that Workbench runs in the background while it is still working (Settings, *Live Claude
+  conversations*), not only after it stops.
 
 ## Install
 
@@ -129,7 +126,7 @@ terminal open; you can open that conversation in a terminal later.
 The orchestrator agent runs on the strongest model you have, in Claude Code or OpenCode. The
 subagents run on any model OpenCode can reach: API models from any provider, local models on your
 GPUs, or an OpenAI-compatible server elsewhere on your network. Workbench mixes them freely and
-runs many subagents in parallel, each in its own copy of the project.
+runs many subagents in parallel.
 
 ### Roles
 
@@ -185,9 +182,8 @@ records your choice, so it isn't made again.
 
 On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
 from your results which local model suits each kind of work. Once a week it checks for better ones.
-Ollama has the fullest support, and any OpenAI-compatible server [works
-too](ARCHITECTURE.md#running-your-own-server), on this machine or another. A GitHub Copilot sign-in
-works for the subagents too.
+Ollama has the fullest support, and [other servers](ARCHITECTURE.md#running-your-own-server) work
+too. The subagents can also run on a GitHub Copilot sign-in.
 
 The web app's Stats show what each week's tasks used: GPU energy, API spend and, under Claude Code,
 the orchestrator agent's tokens. You can set a daily [limit on API
@@ -260,9 +256,9 @@ such a conversation, run `wb attach` in the project. You see what the orchestrat
 and once its current step finishes, the conversation opens in your terminal. Dispatch is off
 unless you turn it on, and it never runs when the orchestrator agent uses your GPU.
 
-When you turn on dispatch for a token, you can also let its requests start new projects in a
-folder you choose. The web app then starts with the machine, and a conversation cut off by a
-restart continues at the program's next request.
+Turning on dispatch for a token also makes the web app start with the machine, and a conversation
+cut off by a restart continues at the program's next request. You can also let that token's
+requests start new projects in a folder you choose.
 
 The ways in:
 - **AI tools such as Hermes Agent:** the [ask-workbench skill](skill/agents/ask-workbench/SKILL.md)
@@ -270,11 +266,10 @@ The ways in:
 - **Any MCP client** (Claude Desktop, Cursor, Gemini CLI and others): the same skill's MCP server,
   `mcp_server.py`, offers the same requests as tools.
 - **Scripts:** the [chat API](docs/chat-api.md) is plain HTTP with the token in a header, so `curl`
-  works. Its [OpenAPI file](docs/chat-api.yaml) describes every route. For work on a timer, use
-  [`wb schedule`](ARCHITECTURE.md#scheduled-runs) instead.
+  works. Its [OpenAPI file](docs/chat-api.yaml) describes every route.
 - **Your phone:** the web app's [chat](ARCHITECTURE.md#the-web-chat) sends push notifications when
-  a report or question arrives. To open
-  it away from this machine, point a tunnel or proxy you trust at it, or ask the orchestrator agent.
+  a report or question arrives. To open it away from this machine, point a tunnel or proxy you
+  trust at it, or ask the orchestrator agent.
 
 ## Contributing
 
