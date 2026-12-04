@@ -251,8 +251,8 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
   before you start them again.
 - Run live (the user's `wb chat live on`, with tmux): you are an interactive session in wb's own
   tmux, each message delivered as the web chat's, and the user can join mid-turn (`wb attach`). The
-  same rules hold; a tool outside them raises a dialog that waits for someone at the computer, so
-  don't reach for one. A restart's cut shows in your own history, not quoted.
+  same rules hold; a tool outside them asks the user on the web app, and is refused when nobody
+  answers in time, so don't reach for one. A restart's cut shows in your own history, not quoted.
 
 In a session of your own, `wb status` (and /workbench) may say `A conversation from <agent> runs
 here`: wb runs that one for the agent, and its tasks are its own (`wb adopt` refuses them). Leave

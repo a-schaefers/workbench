@@ -2336,6 +2336,12 @@ def _sig_ok(ask_id: str, row: dict) -> bool:
     return _signed({**row, "id": ask_id}, token())  # one check for both (#1710, #1776)
 
 
+def ask_card(ask_id: str) -> dict | None:
+    """Card ``ask_id`` as its rows fold (_asks: the `open` row, with `answer` and `settled` once
+    there), else None."""
+    return _asks(store.read_jsonl_tail(asks_path(), ASK_TAIL)).get(ask_id)
+
+
 def ask_signed(ask_id: str) -> dict | None:
     """The web's answer to card ``ask_id`` when the server signed it: `{reply, answers?}`; None for
     none, or one without its mark."""

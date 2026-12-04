@@ -233,9 +233,9 @@ class Asks(FakeDrivers):
         self.assertEqual((rec["unattended"], "new_under" in rec), ("refuse", False))
         self.assertIn("makes no new projects", out)
 
-    def test_a_claude_conversation_under_fail_never_runs_live_in_tmux_where_a_dialog_has_no_end(self):
-        # #1710's review: an interactive Claude Code has no --permission-prompt-tool (-p's alone), so
-        # its dialog waits in the pane with no deadline and `fail` would never end its turn
+    def test_a_claude_conversation_under_fail_never_runs_live_in_tmux_where_its_turns_end_is_not_the_drivers(self):
+        # #1710's review: an interactive Claude Code has no --permission-prompt-tool (-p's alone); the
+        # mod's hook ends its asks now, but failed.json, FAIL_REPLY and the turn's row are -p's
         t, strict = self.thread(), None
         chat.agent_add("strict", dispatch="claude", unattended="fail")
         strict = headless.open_thread(self.app, "strict", chat.agent_tokens()["strict"])
@@ -244,6 +244,83 @@ class Asks(FakeDrivers):
                 mock.patch.object(headless, "trusted", lambda repo: True):
             self.assertEqual(headless.claude_host(t), "tmux")                  # refuse: live, as #1748 has it
             self.assertEqual(headless.claude_host(strict), "print")            # fail: -p, where the ask ends
+
+    def live(self, t, *argv) -> str:
+        """`wb chat ask --headless …` as the mod's hook runs it in thread ``t``'s Claude Code live in
+        tmux (WB_HEADLESS on its session, headless.tmux_argv), this process standing for it."""
+        with mock.patch.dict(os.environ, {headless.ENV: t["thread"]}):
+            return run_wb("chat", "ask", "--headless", *argv).strip()
+
+    def wait_live(self, t, card) -> dict:
+        """The hook's steps on ``card`` until wb decides (each up to chat.ASK_WAIT_S, cut here)."""
+        with mock.patch.object(chat, "ASK_WAIT_S", 0.2):
+            for _ in range(200):
+                if (got := self.live(t, f"--wait={card}")) != "waiting":
+                    return json.loads(got)
+        self.fail("never decided")
+
+    def test_a_live_tmux_conversations_ask_through_the_mods_hook_ends_at_ask_wait_as_a_refusal(self):
+        # #1710: --permission-prompt-tool is -p's alone, so a Claude Code live in tmux (#1748's `wb
+        # chat live on`) under `unattended: refuse` had a dialog with no end; the mod's hook asks wb
+        t = self.thread()
+        began = time.time()
+        with mock.patch.object(permit, "ASK_WAIT", 1.0):
+            card = self.live(t, "--tool=Bash", "--text=rm -rf build", "--pid", str(os.getpid()),
+                             "--session", t["session"])
+        self.assertRegex(card, r"^\d+-[0-9a-f]+$")
+        got = self.wait_live(t, card)
+        self.assertGreaterEqual(time.time() - began, 1.0)                      # it waited for the user
+        self.assertEqual(got["behavior"], "deny")                               # never an approval
+        self.assertNotIn("interrupt", got)
+        self.assertIn("Nobody answered this on the web app", got["message"])
+        c = chat.ask_card(card)
+        self.assertEqual((c["headless"], c["driver"], c["thread"], c["settled"]["how"], c["pid"]),
+                         (True, "claude", t["thread"], "unanswered", os.getpid()))
+        opened, closed = self.rows(t)                                            # the thread says which, as -p's
+        self.assertRegex(opened, r"^Asks you on its card here: Bash rm -rf build\. Unanswered by \d\d:\d\d, it is refused\.$")
+        self.assertRegex(closed, r"^Asked at \d\d:\d\d: Bash rm -rf build\. Nobody answered, refused\.$")
+        self.assertEqual(permit.asked_since(headless.thread_dir(t["thread"]), began)[-1]["how"], "unanswered")
+        code, body = chat.ask_answer({"id": card, "reply": "once"})             # a late answer
+        self.assertEqual((code, body["code"]), (409, "too_late"))
+
+    def test_a_live_tmux_ask_under_fail_interrupts_and_the_users_answers_are_the_only_allow(self):
+        t = self.thread(unattended="fail")
+        with mock.patch.object(permit, "ASK_WAIT", 0.5):
+            card = self.live(t, "--tool=Bash", "--text=make deploy", "--pid", str(os.getpid()))
+        got = self.wait_live(t, card)
+        self.assertEqual((got["behavior"], got["interrupt"]), ("deny", True))  # the turn ends
+        self.assertTrue(self.rows(t)[-1].endswith("Nobody answered, refused, and its turn ends (unattended: fail)."))
+        self.assertIn("unattended: fail", store.read_json(headless.thread_dir(t["thread"]) / permit.FAILED, {})["why"])
+        self.assertIn("carries on", run_wb("chat", "token", "set", "hermes", "--unattended", "refuse"))
+        card = self.live(t, "--tool=Bash", "--text=make", "--pid", str(os.getpid()))
+        self.assertEqual(chat.ask_answer({"id": card, "reply": "once"})[0], 200)
+        self.assertEqual(self.wait_live(t, card), {"behavior": "allow"})
+        qs = json.dumps(QUESTION["input"]["questions"])
+        card = self.live(t, "--tool=AskUserQuestion", "--text=", f"--questions={qs}", "--pid", str(os.getpid()))
+        self.assertEqual(chat.ask_card(card)["ask"], "question")
+        self.assertEqual(chat.ask_answer({"id": card, "answers": [["Blue"]]})[0], 200)
+        self.assertEqual(self.wait_live(t, card), {"behavior": "allow", "answers": {"Which colour?": "Blue"}})
+        card = self.live(t, "--tool=Bash", "--text=rm x", "--pid", str(os.getpid()))
+        store.append_jsonl(chat.asks_path(), {"kind": "answer", "id": card, "reply": "once", "by": "web",
+                                              "sig": "0" * 64, "ts": store.now()})  # a model's shell, by hand
+        got = self.wait_live(t, card)
+        self.assertEqual(got["behavior"], "deny")
+        self.assertIn("didn't sign", got["message"])
+
+    def test_a_live_tmux_ask_with_answers_off_is_refused_at_once_and_only_its_own_threads_card_waits(self):
+        t = self.thread()
+        chat.agent_add("hermes2", dispatch="claude")
+        other = headless.open_thread(self.app, "hermes2", chat.agent_tokens()["hermes2"])
+        card = self.live(t, "--tool=Bash", "--text=ls", "--pid", str(os.getpid()))
+        with mock.patch.dict(os.environ, {headless.ENV: other["thread"]}):
+            self.assertIn("no ask", fails("chat", "ask", "--headless", f"--wait={card}"))
+        self.assertIn("a headless conversation's own", fails("chat", "ask", "--headless", "--tool=Bash", "--pid",
+                                                             str(os.getpid())))
+        chat.set_answers(False)                                                  # as -p's dontAsk: at once
+        got = json.loads(self.live(t, "--tool=Bash", "--text=ls", "--pid", str(os.getpid())))
+        self.assertEqual(got["behavior"], "deny")
+        self.assertIn("doesn't answer prompts", got["message"])
+        self.assertEqual(permit.asked_since(headless.thread_dir(t["thread"]), 0)[-1]["how"], "off")
 
     def test_an_answer_after_the_close_is_too_late_before_anything_settles_the_card(self):
         # #1710's review: ask_answer took an answer past `closes` until the driver's next look

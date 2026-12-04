@@ -27,8 +27,12 @@ at the page. Now, while the web app answers prompts (Settings' Web app row, chat
   the deny-first rules refuse at once, as before (a service session still under the ask rules a
   turn began with has each ask rejected at once, DENY `off`). A late answer, past the card's
   `closes`, is refused even before the card settles (chat.ask_answer); at the close the card
-  settles only if no answer came first (chat.ask_expire). An interactive Claude Code (live in tmux,
-  #1748) has no prompt tool: a conversation under `fail` never runs there.
+  settles only if no answer came first (chat.ask_expire).
+- **Claude Code live in tmux** (#1748's `wb chat live on`): an interactive Claude Code has no prompt
+  tool (`--permission-prompt-tool` is -p's), so its asks are the mod's PermissionRequest hook's
+  (WB_HEADLESS in its environment, headless.tmux_argv): the same card, rows and deadline through
+  `wb chat ask --headless` (hook_open, then hook_step until it decides), a deny with no card while
+  the web's answers are off, and `interrupt` under `fail`. wb never presses a key in its dialogs.
 """
 from __future__ import annotations
 
@@ -187,6 +191,18 @@ class Ask:
         self.at = store.now()
         self.card = ""
 
+    @classmethod
+    def of_card(cls, c: dict, d: Path, mode: str) -> "Ask":
+        """The ask card ``c`` (an asks.jsonl `open` row, `headless`) stands for, as posted: its
+        deadline (`closes`) and line kept, for the mod's hook, which asks again each step (hook_step)."""
+        closes = float(c.get("closes") or 0)
+        wait = float(round(closes - float(c.get("ts") or closes))) or ASK_WAIT
+        a = cls(d, mode, wait, str(c.get("thread") or ""), str(c.get("tool") or "tool"), str(c.get("text") or ""),
+                "question" if c.get("ask") == "question" else "permission", c.get("questions"),
+                session=str(c.get("session") or ""), pid=c.get("pid"), driver=str(c.get("driver") or "claude"))
+        a.at, a.card = closes - wait, str(c["id"])
+        return a
+
     @property
     def line(self) -> str:
         return f"{self.tool} {self.what}".strip()[:300] if self.kind == "permission" else (
@@ -257,31 +273,93 @@ def decide(args: dict, d: Path, mode: str, wait: float, thread: str, progress=No
             got = chat.ask_wait(ask.card, max(0.0, min(ask.left(), PROGRESS_S)))
         except KeyError:
             got = "settled"
-        if got == "waiting":
-            if ask.left() <= 0 and ask.expire():  # else an answer came just before the close: taken
-                text = ask.unanswered()
-                return {"behavior": "deny", "message": text, **({"interrupt": True} if mode == "fail" else {})}
+        v = verdict(ask, got)
+        if v is None:
             if progress and ask.left() > 0:
                 progress(wait - ask.left(), wait)
             continue
-        if got == "once":
-            close(ask.card, "web", "once")
-            ask.ended("web", "once")
-            return {"behavior": "allow", "updatedInput": inp}
-        if got == "answer" and question and (a := chat.ask_signed(ask.card)) and isinstance(a.get("answers"), list):
-            close(ask.card, "web", "answer")
-            ask.ended("web", "answer")
-            picked = {q["question"]: ", ".join(x for x in (a["answers"][i] if i < len(a["answers"]) else []))
-                      for i, q in enumerate(qs or [])}
-            return {"behavior": "allow", "updatedInput": {**inp, "answers": picked}}
-        if got == "reject":
-            close(ask.card, "web", "reject")
-            ask.ended("web", "reject")
-            return {"behavior": "deny", "message": DENY["reject"]}
-        how = "unsigned" if got in ("unsigned", "answer") else "off" if got == "off" else "settled"
-        close(ask.card, "refused")
-        ask.ended(how)
-        return {"behavior": "deny", "message": DENY["unsigned" if how == "unsigned" else "off"]}
+        if v["behavior"] == "allow":  # the input as asked; a question's with the user's answers
+            answers = {"answers": v["answers"]} if "answers" in v else {}
+            return {"behavior": "allow", "updatedInput": {**inp, **answers}}
+        return v
+
+
+def verdict(ask: Ask, got: str) -> dict | None:
+    """What ``got`` (chat.ask_wait's word for ``ask``'s card) decides: None while it still waits
+    before its deadline; `{behavior: allow}` for the user's Allow once, with `answers` for a
+    question's ({question: labels}); else a deny (at the deadline unanswered, `interrupt` under
+    `fail`). Never an allow but the user's signed answer."""
+    if got == "waiting":
+        if ask.left() <= 0 and ask.expire():  # else an answer came just before the close: taken
+            text = ask.unanswered()
+            return {"behavior": "deny", "message": text, **({"interrupt": True} if ask.mode == "fail" else {})}
+        return None
+    if got == "once":
+        close(ask.card, "web", "once")
+        ask.ended("web", "once")
+        return {"behavior": "allow"}
+    if got == "answer" and ask.kind == "question" and (a := chat.ask_signed(ask.card)) \
+            and isinstance(a.get("answers"), list):
+        close(ask.card, "web", "answer")
+        ask.ended("web", "answer")
+        return {"behavior": "allow", "answers": {
+            q["question"]: ", ".join(x for x in (a["answers"][i] if i < len(a["answers"]) else []))
+            for i, q in enumerate(ask.questions or [])}}
+    if got == "reject":
+        close(ask.card, "web", "reject")
+        ask.ended("web", "reject")
+        return {"behavior": "deny", "message": DENY["reject"]}
+    how = "unsigned" if got in ("unsigned", "answer") else "off" if got == "off" else "settled"
+    close(ask.card, "refused")
+    ask.ended(how)
+    return {"behavior": "deny", "message": DENY["unsigned" if how == "unsigned" else "off"]}
+
+
+# The mod's PermissionRequest hook in a Claude Code live in tmux (#1710, #1748's `wb chat live on`):
+# --permission-prompt-tool is -p's alone, so the pane's dialog had no end under `unattended:
+# refuse`. The hook (WB_HEADLESS in its environment) cards each ask as the prompt tool does and
+# waits on it in steps (`wb chat ask --headless`): the same card, rows, ASK_WAIT and refusal, the
+# dialog live meanwhile for anyone who attaches; the hook only ever returns what these decide.
+def hook_open(t: dict, tool: str, text: str, questions: str | None, pid: int, session: str = "") -> str:
+    """An ask of thread ``t``'s live Claude Code (`wb chat ask --headless`): its card's id, or with
+    the web's answers off the deny (JSON) the hook returns at once, as -p's dontAsk refuses.
+    ``questions``: AskUserQuestion's, JSON as Claude Code gives them."""
+    from .headless import thread_dir
+    tid = t["thread"]
+    qs = None
+    if tool == QUESTION_TOOL and questions:
+        try:
+            raw = json.loads(questions)
+        except ValueError:
+            raw = None
+        qs = questions_of({"questions": raw}) if isinstance(raw, list) else None
+    ask = Ask(thread_dir(tid), thread_mode(t), ASK_WAIT, tid, tool[:200], "" if qs else text[:chat.ASK_TEXT],
+              "question" if qs else "permission", qs, session=session or t.get("session") or "", pid=pid,
+              driver="claude")
+    try:
+        posted = ask.post()
+    except (OSError, ValueError):
+        posted = False
+    if not posted:
+        ask.ended("off")
+        return json.dumps({"behavior": "deny", "message": DENY["off"]})
+    return ask.card
+
+
+def hook_step(card_id: str, t: dict, wait: float | None = None) -> dict | None:
+    """One step of the hook's wait on card ``card_id`` of thread ``t``: up to ``wait`` seconds
+    (chat.ASK_WAIT_S), never past its deadline; None while it still waits, else the decision
+    (verdict's). KeyError: no such headless card of this thread."""
+    from .headless import thread_dir
+    c = chat.ask_card(card_id)
+    if c is None or not c.get("headless") or c.get("thread") != t["thread"]:
+        raise KeyError(card_id)
+    ask = Ask.of_card(c, thread_dir(t["thread"]), thread_mode(t))
+    try:
+        got = chat.ask_wait(card_id, max(0.0, min(ask.left(), chat.ASK_WAIT_S if wait is None else wait)))
+    except KeyError:
+        got = "settled"
+    return verdict(ask, got)
 
 
 def _stop_turn(grace: float) -> None:

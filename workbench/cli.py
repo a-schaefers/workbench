@@ -9441,7 +9441,8 @@ def chat_ask(a) -> None:
     once, reject, settled, off or waiting, chat.ask_wait); `--answer-of=<id>` looks once (the
     OpenCode plugin's, #1776: the signed answer as JSON, `none` or `settled`, chat.ask_answered);
     `--done <id> --ended web|terminal|cancelled|refused [--reply once|reject|answer]` settles one. `wb chat ask list`:
-    the cards not settled, one JSON line each. Never an agent's."""
+    the cards not settled, one JSON line each. Never an agent's. `--headless`: the mod's hook in a
+    Claude Code live in tmux (WB_HEADLESS, #1710; chat_ask_headless)."""
     if a.id == "list":
         for c in chat.asks_open():
             print(json.dumps(c))
@@ -9450,6 +9451,8 @@ def chat_ask(a) -> None:
         die("wb chat ask: list, or flags only")
     if store.caller_kind() == "agent":
         die("wb chat ask: a driver's, never an agent's")
+    if a.headless:
+        return chat_ask_headless(a)
     oc = store.opencode_session()
     driver = "opencode" if oc and not a.session else "claude"  # the mod names its session (#1712)
     if a.wait:
@@ -9485,6 +9488,31 @@ def chat_ask(a) -> None:
     except ValueError as e:
         die(f"wb chat ask: {e}")
     print(row["id"] if row else "off")
+
+
+def chat_ask_headless(a) -> None:
+    """`wb chat ask --headless`, the mod's PermissionRequest hook in a headless conversation's
+    Claude Code live in tmux (#1710; WB_HEADLESS, headless.caller_thread): `--tool <t> --text <what>
+    [--questions <json>] --pid <Claude Code> --session <id>` posts the ask's card and its thread's
+    row (permit.hook_open) and prints its id, or with the web's answers off the deny, JSON;
+    `--wait=<id>` waits a step (chat.ASK_WAIT_S, never past its permit.ASK_WAIT deadline) and prints
+    `waiting` or the decision, JSON (permit.hook_step: unanswered at the deadline, a deny)."""
+    from . import permit
+    t = _headless_caller()
+    if not t or not t.get("thread"):
+        die("wb chat ask --headless: a headless conversation's own (WB_HEADLESS)")
+    if a.wait:
+        try:
+            got = permit.hook_step(a.wait, t)
+        except KeyError:
+            die(f"wb chat ask --headless --wait: no ask {a.wait[:64]} of {t['thread']}")
+        print("waiting" if got is None else json.dumps(got))
+        return
+    if not a.tool:
+        die("wb chat ask --headless needs --tool")
+    if not a.pid or a.pid not in store._lineage():
+        die(f"wb chat ask: --pid {a.pid or '?'} isn't a process this wb runs under")
+    print(permit.hook_open(t, a.tool, a.text or "", a.questions, a.pid, a.session or ""))
 
 
 # The web app's New chat (#1713): a conversation started from the page runs headless at the
@@ -13079,7 +13107,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory
     s.add_argument("--follows", help=argparse.SUPPRESS)  # thread: the session an OpenCode /new left
     s.add_argument("--title", help=argparse.SUPPRESS)  # thread: its title
-    s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)  # thread: no person at it
+    # thread: no person at it; ask: the mod's hook in a Claude Code live in tmux (#1710)
+    s.add_argument("--headless", action="store_true", help=argparse.SUPPRESS)
     s.add_argument("--standby", action="store_true", help=argparse.SUPPRESS)  # thread: workbench mode off
     s.add_argument("--close", action="store_true", help=argparse.SUPPRESS)  # thread: the conversation ended
     # the OpenCode plugin's cards (#1708): a prompt the web may answer, and how it ended

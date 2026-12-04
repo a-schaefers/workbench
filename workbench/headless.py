@@ -1452,7 +1452,8 @@ def follow(tid: str, seconds: float | None, say=print) -> bool:
 # session, mid-turn. Never required: without tmux, or off, everything runs as before.
 # - Safety: `--permission-mode default` always (the owner's own default is `auto`), the -p turn's
 #   tool set, never dontAsk, auto or bypass; wb never types into it (no send-keys): what isn't
-#   allowed is a dialog that waits for the user, in the pane (or, with #1712, the web). A folder
+#   allowed is a dialog in the pane, and the mod's hook makes it the web's card with permit.ASK_WAIT's
+#   end (#1710: permit.hook_open, hook_step), refused unanswered, at once with the web's answers off. A folder
 #   Claude Code doesn't trust yet (`~/.claude.json`, read only, E17) runs as -p, and so does one
 #   whose pane shows the trust dialog anyway (the session killed, host.json `trust: needed`).
 # - Delivery is the mod's, never a prompt argument or keys: the session id is in index.json, so the
@@ -1479,7 +1480,8 @@ WORKING_SCREEN = ("esc to interrupt",)
 LIVE_FIRST = """\
 A workbench conversation in {repo} that {who} opened through the web chat's API. It runs \
 interactively in a tmux session wb started, and nobody may be at it: anything you aren't allowed \
-asks the user in a dialog that waits until they answer, so keep to wb commands and reading files. \
+asks the user on the web app, and is refused if nobody answers within minutes, so keep to wb commands \
+and reading files. \
 {first} In it, follow the section *Headless: a conversation an agent opened*.
 """
 
@@ -1582,7 +1584,9 @@ def claude_host(t: dict) -> str:
     """Where a Claude turn of thread ``t`` runs: "tmux" when live_on, tmux is found, Claude Code
     trusts its project, and its tmux host didn't fail to register within TMUX_RETRY; else "print".
     Never tmux under `unattended: fail` (#1710's review): an interactive Claude Code has no prompt
-    tool (`--permission-prompt-tool` is -p's), so its dialog would wait in the pane with no end."""
+    tool (`--permission-prompt-tool` is -p's); the mod's hook ends its asks (permit.hook_step, with
+    `interrupt` should a run tighten it to fail mid-conversation), but a turn's failed.json, FAIL_REPLY
+    and `unattended: fail` row are the -p driver's (turn)."""
     if t.get("driver") != "claude" or not live_on() or not tmux_bin() or not trusted(chat._where(t)):
         return "print"
     if permit.thread_mode(t) == "fail":
