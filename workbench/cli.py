@@ -2012,6 +2012,25 @@ def _headless_caller() -> dict | None:
     return headless.caller_thread()
 
 
+def _headless_scope() -> str:
+    """The thread of the headless conversation wb runs that the caller is a turn or host of
+    (headless.caller_thread), else "": such a caller's tasks and runs are its own thread's alone
+    (task.json and run.json `headless_thread`) or its own ids', never any by directory nor a gone
+    owner's (#1815, 2026-12-04: its tmux host adopted, and was woken for, the user's own tasks
+    near its project, and an agent's turn acted on them)."""
+    t = _headless_caller()
+    return str(t.get("thread") or "") if t else ""
+
+
+def _headless_refusal(name: str, spec: dict) -> str:
+    """Why a headless conversation's caller may not adopt task ``name`` (its task.json ``spec``),
+    else "": only its own thread's tasks are its (_headless_scope, #1815)."""
+    ht = _headless_scope()
+    if not ht or spec.get("headless_thread") == ht:
+        return ""
+    return f"{name} isn't this conversation's: a conversation wb runs for an agent ({ht}) takes none of the user's tasks"
+
+
 def _fenced(name: str, spec: dict, sessions=()) -> str:
     """Why task ``name`` (its task.json ``spec``) is no other session's to take, else "": a
     headless conversation wb runs started it (task.json `headless_thread`, #1748) and still runs it
@@ -3211,7 +3230,7 @@ def cmd_adopt(a):
             return
         if not spec.get("session"):
             die(f"{a.name} records no session: it goes by directory")
-        if why := _fenced(a.name, spec, a.session):
+        if why := _fenced(a.name, spec, a.session) or _headless_refusal(a.name, spec):
             die(why)
         if store.driver_of(spec) == "opencode":  # an OpenCode session's: by its heartbeat (#1309)
             if not _owner_gone(spec):
@@ -3247,7 +3266,7 @@ def _adopt_opencode(a):
             return
         if not spec.get("session"):
             die(f"{a.name} records no session: it goes by directory")
-        if why := _fenced(a.name, spec, [sid]):
+        if why := _fenced(a.name, spec, [sid]) or _headless_refusal(a.name, spec):
             die(why)
         if not _owner_gone(spec):
             if store.driver_of(spec) == "opencode":
@@ -3507,6 +3526,10 @@ def _scope(tasks, where, sessions=None, kind=None):
     other's tasks, the gone ones included (`wb adopt` hands one across). Returns (mine, others)."""
     if not where and not sessions:
         return list(tasks), []
+    if ht := _headless_scope():  # a conversation wb runs for an agent: its own alone (#1815)
+        tasks = list(tasks)
+        own = [t.spec.get("headless_thread") == ht or t.spec.get("session") in (sessions or ()) for t in tasks]
+        return [t for t, ok in zip(tasks, own) if ok], [t for t, ok in zip(tasks, own) if not ok]
     # real paths on both sides, in lower case where the file system ignores case (macOS): a
     # symlinked project, /tmp against /private/tmp, or ~/Repos typed for ~/repos once missed
     # (the 2026-11-19 audit)

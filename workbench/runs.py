@@ -3512,11 +3512,15 @@ def _runs_in_scope(a) -> list[Run]:
     stopped beta's run too (#1792, 2026-12-04)."""
     from . import cli
     where, sessions, _ = cli._caller(a)
+    ht = cli._headless_scope() if where or sessions else ""
     out = []
     for n in all_runs():
         run = Run(n)
         sp = run.spec
-        if sessions and sp.get("session"):
+        if ht:  # a conversation wb runs for an agent: its own thread's runs alone (#1815)
+            if sp.get("headless_thread") != ht and sp.get("session") not in (sessions or ()):
+                continue
+        elif sessions and sp.get("session"):
             if sp["session"] not in sessions:
                 continue
         elif where and not _run_near(sp, where):

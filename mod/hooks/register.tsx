@@ -2107,6 +2107,7 @@ const mem = {
   thread: '', // this process's conversation as the web chat's thread (`wb chat thread`, #1702): '' none yet, or an older wb
   threadKey: '', // what it last registered ("<session id>|<events pid>"), '' while not in workbench mode
   threadRetry: 0, // a registration that failed (not an older wb's refusal) is tried again from this time
+  headless: '', // WB_HEADLESS: the thread of the conversation wb runs for an agent that this process hosts in tmux ('' the user's own); its tasks and runs only (#1815)
   forkTid: '', // a conversation wb's headless turn still wrote when this terminal took it (#1748): typing refused until it ends
   waitSaid: null as Waiting | null, // the wait the claim last said (listen): a change wakes the poll (#1355)
   tick: 0, // the apprentice's frame count
@@ -2129,18 +2130,26 @@ const mem = {
 // components (/x/ab is not inside /x/a), in lower case where the file system ignores it
 // (`mem.fold`, macOS: ~/Repos typed for ~/repos once missed, the 2026-11-19 audit). wb records
 // task paths real (getcwd, git's toplevel). The facts are gathered here; the kernel compares them.
-type OwnerKeys = { session?: string; repo?: string; cwd?: string; subdir?: string; claude_pid?: number; claude_start?: string; driver?: unknown }
+// A process hosting a conversation wb runs for an agent (WB_HEADLESS, the tmux host, #1748) owns
+// only its own thread's: a task or run that records one of its ids or its thread (task.json
+// `headless_thread`), never one by directory nor a gone owner's to claim. It adopted, and was woken
+// for, the user's own tasks near its project, and acted on them in a turn an agent started (#1815,
+// 2026-12-04): the fence kept others off its work, nothing kept it off theirs.
+type OwnerKeys = { session?: string; repo?: string; cwd?: string; subdir?: string; claude_pid?: number; claude_start?: string; driver?: unknown;
+  headless_thread?: unknown }
 // a task's driver as store.driver_of names it: task.json `driver.tool` opencode, else claude with
 // a session, else none (WbTask carries it as scan read it)
 const driverOf = (t: { session?: string; driver?: unknown }): string =>
   typeof t.driver === 'string' ? t.driver
     : (t.driver as { tool?: unknown } | null)?.tool === 'opencode' ? 'opencode' : t.session ? 'claude' : ''
-const ownerOf = (t: OwnerKeys) => owns({
+const ownerOf = (t: OwnerKeys) => mem.headless ? headlessOwner(t) : owns({
   session: String(t.session ?? ''), ids: [...mem.ids], driver: driverOf(t), host: 'claude',
   gone: mem.deadPids.has(pidKey(t)), cwd: String(t.cwd ?? ''), repo: String(t.repo ?? ''),
   subdir: String(t.subdir ?? ''), here: mem.cwd, home: mem.home, fold: mem.fold,
 })
 const mine = (t: OwnerKeys) => ownerOf(t).mine
+const headlessOwner = (t: OwnerKeys) => ({
+  mine: (!!t.session && mem.ids.has(String(t.session))) || t.headless_thread === mem.headless, claims: false })
 
 // Whether another session's task's Claude Code process is gone (mem.deadPids, for `mine`): `kill
 // -0` and its start (task.json `claude_start`: a recycled pid is another process, #532), a live
@@ -2160,6 +2169,7 @@ async function noteClaude($: any, t: { session?: string; claude_pid?: number; cl
   const pid = Number(t.claude_pid ?? 0)
   const key = pidKey(t)
   if (!pid || !t.session || mem.deadPids.has(key) || elsewhere(t.claude_machine)) return
+  if (mem.headless) return // a conversation wb runs claims none by a gone pid (#1815): no need to ask
   // a task a headless conversation wb runs started (#1748): its `claude -p` ends with each turn,
   // and the conversation's next turn needs its tasks, so no session near it claims them by their
   // dead pid (wb adopt refuses it too); the conversation's own id, resumed here, owns them by id
@@ -3820,7 +3830,8 @@ async function deliver($: any, now: number) {
 const RUN_NAME = /^[a-z0-9][a-z0-9-]{0,23}$/ // runs.RUN_RE
 const RUN_HEADLINE: Record<string, string> = { run_checkpoint: 'is at a checkpoint', run_done: 'is done',
   run_paused: 'is paused', run_stopped: 'was stopped', run_failed: 'has failed' }
-type RunFile = { session?: string; session_kind?: string; cwd?: string; repo?: string; claude_pid?: number; claude_start?: string }
+type RunFile = { session?: string; session_kind?: string; cwd?: string; repo?: string; claude_pid?: number; claude_start?: string;
+  headless_thread?: unknown }
 async function deliverRuns($: any, now: number, rows: NoticeRow[]): Promise<boolean> {
   const mine0 = rows.filter(r => typeof r.run === 'string' && !('task' in r))
   if (!mine0.length) return false
@@ -3835,7 +3846,11 @@ async function deliverRuns($: any, now: number, rows: NoticeRow[]): Promise<bool
     if (picks.every(r => r.ts <= acked)) continue
     const spec = await readJson<RunFile>($, `${dir}/run.json`)
     const keys = { session: spec.session, cwd: spec.cwd, repo: spec.repo, claude_pid: spec.claude_pid,
-      claude_start: spec.claude_start, driver: spec.session_kind === 'opencode' ? 'opencode' : spec.session ? 'claude' : '' }
+      claude_start: spec.claude_start, driver: spec.session_kind === 'opencode' ? 'opencode' : spec.session ? 'claude' : '',
+      // a run a conversation wb runs started (runs.py's run.json `headless_thread`): noteClaude's
+      // fence keeps its `claude -p` turn's pid from being read as gone, so no session near it is
+      // woken for the run (#1814, 2026-12-04: it was, with the agent's checkpoint and its next step)
+      headless_thread: spec.headless_thread }
     await noteClaude($, keys, now)
     const own = mine(keys)
     const status = await readJson<{ phase?: string }>($, `${dir}/status.json`)
@@ -4241,6 +4256,7 @@ export const register: Register = (on, options) => {
       if (twin !== comps[i]) mem.fold = !!(await $.fs.stat([...comps.slice(0, i), twin].join('/')).catch(() => undefined))
     }
     mem.home = home ? await real(home) : ''
+    mem.headless = await headlessThread($) // before the first look at whose tasks are whose (#1815)
     mem.ids = new Set(await read($, sessions))
     mem.said = mem.said ?? await read($, saidState) // a reload: what this conversation was told stands (#697)
     await noteSession($)

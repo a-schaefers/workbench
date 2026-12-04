@@ -616,6 +616,40 @@ class Lineage(FakeDrivers):
         chat.thread_mark("close", "claude", sid)                                # once closed, it is anyone's
         self.assertTrue(cli._owner_gone({**spec, "claude_pid": gone.pid}))
 
+    def test_the_conversations_own_host_adopts_none_of_the_users_tasks_and_sees_its_own_threads_work_alone(self):
+        # #1815 (2026-12-04): the fence above kept other sessions off a conversation's tasks, and
+        # nothing kept the conversation off theirs: its tmux host adopted the user's ended session's
+        # task near its project, and its turns' `wb status` listed the user's tasks and runs as its own
+        import argparse
+        from workbench import runs
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok)
+        sid = tid.partition(":")[2]
+        gone = subprocess.Popen(["true"]); gone.wait()                          # every recorded process ended
+        for name, extra in (("t-user", {"session": "s-user", "claude_pid": gone.pid}), ("t-hand", {}),
+                            ("t-own", {"session": "s-turn", "claude_pid": gone.pid, "headless_thread": tid})):
+            t = store.Task(name)
+            t.dir.mkdir(parents=True)
+            store.write_json(t.dir / "task.json", {"name": name, "created_at": store.now(), "repo": self.app,
+                                                   "cwd": self.app, **extra})
+            t.set_status(phase="review", round=1)
+        for name, extra in (("r-user", {}), ("r-own", {"session": "s-turn", "headless_thread": tid})):
+            runs.run_dir(name).mkdir(parents=True)
+            store.write_json(runs.run_dir(name) / "run.json", {"name": name, "repo": self.app, "cwd": self.app, **extra})
+        claimer = subprocess.Popen(["sleep", "60"]); self.addCleanup(claimer.kill)
+        names = lambda xs: sorted(x.name for x in xs)                          # noqa: E731
+        with mock.patch.dict(os.environ, {"WB_HEADLESS": tid, "CLAUDE_CODE_SESSION_ID": sid}):
+            said = fails("adopt", "t-user", "--session", sid, "--pid", str(claimer.pid))
+            self.assertIn(f"t-user isn't this conversation's: a conversation wb runs for an agent ({tid}) "
+                          "takes none of the user's tasks", said)
+            mine, others = cli._scope([store.Task(n) for n in ("t-user", "t-hand", "t-own")], self.app, [sid])
+            self.assertEqual((names(mine), names(others)), (["t-own"], ["t-hand", "t-user"]))
+            scoped = runs._runs_in_scope(argparse.Namespace(repo=self.app, session=[sid], all_sessions=False))
+            self.assertEqual(names(scoped), ["r-own"])
+            self.assertIn("adopted t-own", run_wb("adopt", "t-own", "--session", sid, "--pid", str(claimer.pid)))
+        self.assertIn("adopted t-user", run_wb("adopt", "t-user", "--session", "s-near", "--pid", str(claimer.pid)))
+        self.assertEqual(names(cli._scope([store.Task("t-hand")], self.app, ["s-near"])[0]), ["t-hand"])
+
 
 class NewProject(FakeDrivers):
     """A new project from a dispatch (#1748): a token the user lets make projects under a directory
