@@ -29,6 +29,8 @@
   border-radius: 50%; background: var(--bg); color: var(--dim); font: 600 13px/1 var(--sans); cursor: pointer; }
 .view-in .cn-q[aria-expanded="true"] { border-color: var(--accent); color: var(--fg); }
 .view-in .cn-q:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+/* one in a line of text keeps its 28 px but not the line's height: it once set its line 2 px lower */
+.view-in p > .cn-q { margin-block: -4px; }
 .view-in .cn-pop { margin: 0; padding: 8px 12px; max-width: 46em; border-inline-start: 3px solid var(--accent); border-radius: 12px; border-start-start-radius: 4px; border-end-start-radius: 4px;
   background: var(--panel); font-size: 14px; line-height: 1.45; }
 
@@ -68,8 +70,11 @@
 .cn-scroll:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
 .cn-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .cn-table th, .cn-table td { padding: 8px; text-align: start; vertical-align: top; border-top: 1px solid var(--line); }
-.cn-table thead th { border-top: 0; color: var(--dim); font-weight: 600; white-space: nowrap; }
-.cn-table td:first-child { white-space: nowrap; }
+.cn-table thead th { border-top: 0; color: var(--dim); font-weight: 600; }
+/* the route on one line where there is room; a phone breaks it after a slash (its <wbr>s) */
+@media (min-width: 600px) { .cn-table td:first-child { white-space: nowrap; } }
+/* a long name in a line (A2A's SendStreamingMessage) breaks rather than push Speaks as you off a phone */
+.cn-table td:nth-child(2) { overflow-wrap: anywhere; }
 .cn-yes { color: var(--ok-text); }
 .cn-no { color: var(--dim); }
 .cn-tools { margin: 0; padding-inline-start: 18px; font-size: 14px; line-height: 1.45; }

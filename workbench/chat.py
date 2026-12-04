@@ -5155,7 +5155,7 @@ ROUTE_SAYS = {  # the Connect page's words for each route: plain, no issue numbe
     "GET /api/state": "the conversation, the listener and the clock (a program token: its own conversations)",
     "GET /api/stream": "the state, then each change, as server-sent events",
     "GET /api/wait": "the orchestrator agent's replies to a message, held until its turn ends",
-    "GET /api/thread/state": "how far a conversation started for a program has got, and a sentence to pass on",
+    "GET /api/thread/state": "where a conversation a program started stands: its state, tasks and spend, and how to join it at this computer",
     "GET /api/upload/": "a file uploaded for a message",
     "GET /api/file/": "a file a message carries",
     "GET /api/latest": "the newest notification's text",
@@ -5188,10 +5188,10 @@ ROUTE_SAYS = {  # the Connect page's words for each route: plain, no issue numbe
 # here shows that first sentence (chat.mcp_tools)
 TOOL_SAYS = {
     "ask_workbench": "Send the orchestrator agent a request and get its id back at once.",
-    "get_reply": "The replies to a request, and whether it is done, still in progress or waiting on you.",
-    "list_requests": "This program's recent requests, with how far each got and their replies.",
+    "get_reply": "Get a request's replies, and whether it is done, still in progress or waiting on you.",
+    "list_requests": "List this program's recent requests, with how far each got and their replies.",
     "workbench_settings": "Read Workbench's settings, or change one as a click in Settings would.",
-    "answer": "The prompts waiting on you in the orchestrator agent's terminal, or an answer to one.",
+    "answer": "List the prompts waiting on you in the orchestrator agent's terminal, or answer one.",
 }
 TOKEN_ACTIVITY_CLIP = 80  # characters of a token's newest message the page shows
 

@@ -131,7 +131,10 @@
       const r = await fetch('/api/v1/health', { headers: { Authorization: 'Bearer ' + checkTok }, credentials: 'omit', cache: 'no-store', signal: ctl.signal })
       const j = await r.json().catch(() => ({}))
       if (r.ok) {
-        const who = j.caller?.name ? t('Works: {name}, {kind} token.', { name: j.caller.name, kind: tierWord(j.caller.tier) }) : t('Works: your own key.')
+        // a sentence per kind: "speaks as you" slotted into "{kind} token" read wrong (the reader judge, 2026-12-04)
+        const who = !j.caller?.name ? t('Works: your own key.')
+          : j.caller.tier === 'user' ? t('Works: {name}, a token that speaks as you.', { name: j.caller.name })
+          : t('Works: {name}, a program token.', { name: j.caller.name })
         out.textContent = who + ' ' + (j.listening ? t('The orchestrator agent is listening.') : t('The orchestrator agent isn\'t listening: requests wait until it is.'))
         out.classList.add('cn-ok')
       } else {
@@ -173,7 +176,10 @@
     table.tHead!.append(head)
     for (const r of routes) {
       const row = el('tr')
-      const c = el('td'); c.append(el('code', '', `${r.method} ${r.path}`))
+      // the path may break after a slash on a phone, so the table fits without scrolling sideways
+      const code = el('code', '', `${r.method} `)
+      r.path.split('/').forEach((part, i) => { if (i) code.append('/', document.createElement('wbr')); code.append(part) })
+      const c = el('td'); c.append(code)
       row.append(c, el('td', '', t(r.says)), el('td', r.agent ? 'cn-yes' : 'cn-no', r.agent ? t('yes') : t('no')),
         el('td', r.delegate ? 'cn-yes' : 'cn-no', r.delegate ? t('yes') : t('your own key only')))
       table.tBodies[0].append(row)
