@@ -265,7 +265,9 @@
     services: () => ({ id: 'services', title: t('Online services'),
       blurb: t('Services on the internet {who} can make pictures, sound and video with. They charge for what they make.', { who: who() }) }),
   }
-  const youSec = S.section({ ...SECTIONS.you(), blurb: '' }, cardsOf(pageCard.box, notesCard.box))
+  // what wins when they disagree (`foot`) is about these, so it ends this section: last on the page it sat
+  // under Online services and read as theirs (the UX review, 2026-12-04)
+  const youSec = S.section({ ...SECTIONS.you(), blurb: '' }, cardsOf(pageCard.box, notesCard.box), foot)
   const toolsSec = S.section({ ...SECTIONS.tools(), blurb: '' }, cardsOf(chooseCard.box, foundCard.box))
   const servicesSec = S.section({ ...SECTIONS.services(), blurb: '' }, cardsOf(servicesBox))
   // a card's body drawn again only when what it shows changed: a background read never swaps a button
@@ -583,7 +585,8 @@
       const c = f.counts
       const counts = [[c.apps, tn('{count} app|{count} apps', c.apps)], [c.connected, t('{n} connected', { n: c.connected })],
         [c.commands, tn('{count} command|{count} commands', c.commands)], [c.generators, tn('{count} generator|{count} generators', c.generators)],
-        [c.howtos, tn('{count} how-to|{count} how-tos', c.howtos)], [c.services ?? 0, tn('{count} service|{count} services', c.services ?? 0)]].filter(([n]) => n).map(([, said]) => said)
+        // no count of the services: they are Online services' card, not this one's (the UX review, 2026-12-04)
+        [c.howtos, tn('{count} how-to|{count} how-tos', c.howtos)]].filter(([n]) => n).map(([, said]) => said)
       if (counts.length) body.append(el('p', 'small sd-counts', counts.join(' · ')))
       const legend = el('details', 'sd-legend')
       legend.append(el('summary', 'small', t('What the tags mean')))
@@ -751,7 +754,7 @@
       return
     }
     if (!root.contains(youSec)) {
-      root.replaceChildren(head, S.bar, youSec, toolsSec, servicesSec, foot)
+      root.replaceChildren(head, S.bar, youSec, toolsSec, servicesSec)
       for (const [k, c] of CARDS) c.box.open = isOpen(k)
     }
     fillHead(); fillChoose(); fillPage(); fillFound(); fillServices(); fillNotes()

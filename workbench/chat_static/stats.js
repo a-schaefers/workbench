@@ -605,7 +605,9 @@
             // the week's spend: index.html's card (app.ts's drawSpend fills #spend by its id), under its heading
             const spend = document.getElementById('spend-card')?.parentElement;
             const spendSec = S.section(SECTIONS.spend, ...(spend ? [spend] : []));
-            at.replaceChildren(S.bar, nowSec, histSec, spendSec);
+            // its opening line under index.html's title, as Studio and Connect open (the UX review, 2026-12-04)
+            const intro = el('p', 'st-intro', t('What this computer and its subagents are doing now, how their tasks went, and what they used.'));
+            at.replaceChildren(intro, S.bar, nowSec, histSec, spendSec);
             draw();
         },
         show() { shown = true; draw(); loadStats(); },

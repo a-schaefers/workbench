@@ -157,8 +157,19 @@ class Services(tw.Base):
                                                               "seconds": 5, "voice": "v1", "lyrics": ""})
         self.assertEqual(argv[-5:], ["tune", "o.wav", "a jig", "", "v1"])
         self.assertEqual(images.choices()["engines"],
-                         [{"name": "pixelforge/flux-x", "gpu": False, "service": "pixelforge",
+                         [{"name": "pixelforge/flux-x", "gpu": False, "service": "pixelforge", "service_label": "PixelForge",
                            "label": "Flux X · PixelForge", "online": True, "paid": True, "price": "$0.04"}])
+
+    def test_a_models_label_says_its_service_once(self):
+        # the UX review (2026-12-04): a model whose own label names its service read "Grok (PixelForge) ·
+        # PixelForge" wherever it was listed
+        e = {"command": "pf {model} {out}", "label": "PixelForge"}
+        self.assertEqual(services.entry("pixelforge", e, {"id": "g", "kind": "image", "label": "Grok (PixelForge)"})["label"],
+                         "Grok (PixelForge)")
+        self.assertEqual(services.entry("pixelforge", e, {"id": "g", "kind": "image", "label": "Grok"})["label"],
+                         "Grok · PixelForge")
+        self.assertEqual(services.entry("pf", {"command": "pf {model} {out}"}, {"id": "g", "kind": "image"})["label"],
+                         "g · pf")
 
     def test_wb_image_list_shows_them_and_engine_and_a_generator_role_take_one(self):
         services.refresh()

@@ -7158,8 +7158,9 @@ services*), and wb runs it as it runs a command engine.
   `{prompt}`/`{text}` the kind's brief (`services.bind`: one command serves every kind; a placeholder the
   kind lacks is ""; token by token, never a shell, and an id holds no brace, so nothing is filled twice),
   `online` and `paid` true, `gpu` false (no lease, no unload, beside the tasks), `service`,
-  `service_model`, `service_key` (the variable's name, never its value), `label` `<model label> · <service
-  label>`, `price`, `notes` (its price), audio's `kind`. A generation runs the adapter with the key in its
+  `service_model`, `service_key` (the variable's name, never its value), `service_label` (its label, else its
+  name), `label` `<model label> · <service label>` (the service's label left out when the model's already holds it,
+  the UX review, 2026-12-04), `price`, `notes` (its price), audio's `kind`. A generation runs the adapter with the key in its
   environment, so after every run `services.scrub` replaces every key's value in its `engine.log` with
   `[key]` (`_redact`, the same as the cache's) before the log's last lines become a failure's error, a
   generator task's `last` and its notice (the review, 2026-12-04: an adapter echoing its request printed
@@ -7173,7 +7174,7 @@ services*), and wb runs it as it runs a command engine.
   set in this shell`, never `ready` beside a missing key; `services.lines`), a role's generator (`cli._generator_why`, `cli._online_gen`,
   `cli._start_generator`; `routes.GENERATOR_RE` takes the slash), the generator task's run, and `wb
   models --json`'s `media` (`images.choices`, `audio.choices`, `videos.choices`: each engine's
-  `media.choice`, a service's with `service`, `label`, `online`, `paid`, `price`), which Settings' pickers
+  `media.choice`, a service's with `service`, `service_label`, `label`, `online`, `paid`, `price`), which Settings' pickers
   read. Never in a loop over every engine (`images.engines`, `audio.engines`, `videos.engines` read the
   user's files only): `wb scout`'s listings and licence check (it says one line instead,
   `cli.services_scout_line`), the image servers' ports (`cli.image_server_lines`), the listener and
@@ -9548,8 +9549,9 @@ the scrolled view (`.view`, under the page's header), wrapping on a desktop, one
 and narrower (no new colours: a thread pill's look, `.th`); a click scrolls its heading to just under the bar
 (`scrollTo`, the bar's height taken off), and the section in view is `aria-current` (`mark`, on the view's scroll, a
 frame at a time, and after each draw; a jump's section stays lit while the view stays where it left it, as a short
-last section can't reach the top; on a phone the lit one is scrolled into the bar's row; a hidden section's heading
-is passed over). Its CSS is `app.css`'s. `tests/e2e_sections.mts` holds Stats', Studio's and Connect's bars to it
+last section can't reach the top, and the last is lit at the view's bottom only once it has scrolled: a view too short
+to scroll is at its bottom from the start, and Stats with no results lit Spend, the UX review, 2026-12-04; on a phone
+the lit one is scrolled into the bar's row; a hidden section's heading is passed over). Its CSS is `app.css`'s. `tests/e2e_sections.mts` holds Stats', Studio's and Connect's bars to it
 (*The tests*).
 
 **The page's language** (the owner, 2026-12-03, an idea from a friend's app, our own code;
@@ -9622,7 +9624,9 @@ never uses (`web.PLURALS`, CLDR's); a string not translated yet or no longer sai
 (`coverage`), never failed, so a page change never waits on a translator.
 
 **The Stats view** (#1285; `stats.ts`, `stats.css`; it took over the pane's Stats tab, *Seeing
-what the agent does*). `WB.view('stats', …)`: `mount` puts its section bar and three sections in `#stats-body`
+what the agent does*). Its `h1` "Stats" (`.st-title`, index.html's, as Studio's) and, from `mount`, an opening line
+(`.st-intro`, the UX review, 2026-12-04: the one tab that didn't say what it is) open the view. `WB.view('stats', …)`:
+`mount` puts that line, its section bar and three sections in `#stats-body`
 (`sections.ts`, *The section bar*; ids `stats-<id>`): Now (`now`, `.st-now-box`, hidden with Live view off and then
 not in the bar), Results (`results`, `.st-hist-box`, the history) and Spend (`spend`, index.html's `#spend-card`
 moved under it at mount; `app.ts`'s `drawSpend` fills it by id), each a heading and its line; Now and the history
@@ -10796,8 +10800,11 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   makes none; its `rule` what a value its pattern refuses is told); `does`, What it does (a `choice` field, while an
   engine is set up: Writes or Makes images, audio or video); for Writes `via`, Runs on GPU | API | Both (optional, the
   GPU), `gpu`, its GPU model (optional, Auto), `api`, its API model (needed on API or Both; without an API provider no
-  Runs on and no API model); for a kind, `engine-<kind>`, its engine (needed, its default first; the same list as a
-  role's Engine, an online service's models with their `group` and `service`). A field's `when`
+  Runs on and no API model); for a kind, `engine-<kind>`, its engine (needed, starting on `_default_engine`'s, empty
+  when that is none, so a service's model is picked, never taken for one listed first; the same list as a
+  role's Engine, an online service's models with their `group` and `service`). A select field's filter box is kept by
+  row and field (`filters`, its `data-field`): keyed by the row alone, a live redraw put the engine filter's text in
+  every list of the form and the focus on the first, hidden (the correctness review, 2026-12-04). A field's `when`
   (`{field: [values]}`) shows it only for those values of the others; one not shown is neither needed nor sent. Its
   button waits, dimmed, until every needed field shown has a value, and a line under it names them, `Needed first:
   Label, Used for.` (a form of one field, a role's Used for, only dims). `settings._add_argvs` checks the fields (`routes.custom_why`,
@@ -10831,15 +10838,18 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   choice its `kind`, labelled by the engine's `label` (an audio one by what it makes) and marked `· paid, online` or
   `· online` (`media.listed`'s `online` and `paid`: an online engine with `"paid": true`, or with a `key` and no
   `"paid": false`); the user's own first, then each online service's models (`media.choice`'s `service`, 2026-12-04:
-  `<service>/<model>`, a service lists hundreds) under their service, each choice's `group` and `service` the
-  service's name (the page's `<optgroup>`, and its filter past `ENGINE_FILTER_AT` 8, `Filter N models by name or
-  service`), labelled `<label> · <service> · <price>` (`_engine_label`: the service said once, its label often ending
-  with it; `paid` where it lists no price) → `wb route <role> --generator <value>`, each choice's `says` `Makes <kind> with <its label, whole>.`;
+  `<service>/<model>`, a service lists hundreds) under their service, each choice's `group` the service's label
+  (`service_label`: the page's `<optgroup>`; the name in lower case headed it, the UX review, 2026-12-04) and
+  `service` its name (both matched by its filter past `ENGINE_FILTER_AT` 8, `Filter N models by name or
+  service`), labelled `<label> · <price>` (`_engine_label`: its label names the service once already,
+  `services.entry`; `paid` where it lists no price) → `wb route <role> --generator <value>`, each choice's `says` `Makes <kind> with <its label, whole>.`;
   on the card while set, only its kind's (`only`), its own `says` empty (What it does, above it, says the engine), `hidden` while the role writes; an engine since taken out of its file is listed as `(gone)`.
   `does-<role>`, What it does (`settings._does_row`, 2026-12-04: on a role of the user's own, and on a built-in only while
   it makes something, the built-ins being Writes): Writes or Makes images|audio|video (a kind with an engine) →
   `wb route <role> --generator none`, or `--generator <kind>:<pick>` (`pick`: the role's engine of that kind, else the
-  kind's default), its `says` `Makes images with <engine>.`; `current` reads it as the kind or `write`. A role that
+  kind's default, else the first of the user's own, `_default_engine`; never a service's model nobody named, so a kind
+  whose engines are only services' models, none the default, isn't offered unless the role makes it: the correctness
+  review, 2026-12-04, a click sent the first of a service's paid list), its `says` `Makes images with <engine>.`; `current` reads it as the kind or `write`. A role that
   makes something shows What it does, Engine, Used for and Remove: its Runs on, models, thinking, fallback and skills
   rows are `hidden` (the owner, 2026-12-04: "Art on VidLab" showed GPU | API, a GPU model and "No API model yet").
 - *a role's card* (`significant`, `trivial`, `writing`, #1553: one role's settings were spread over three cards,
@@ -11239,8 +11249,9 @@ alone, and a generic renderer: a new setting touches only Python.
   mark. Last writer wins: no lock.
 - **Sections** (the owner, 2026-12-04: "settings is just a bunch of bubble windows with no sections … i cant find
   anything"): `SECTIONS`, each a `section.set-section[data-section]` with a divider (the first none: the bar's line is its,
-  two lines 13 px apart before, the UX review 2026-12-04) and an `h2.set-h2#settings-<id>`
-  over its groups' cards: Roles (`roles`: the built-in role cards, the user's own roles' (`card`), Add a role, What
+  two lines 13 px apart before, the UX review 2026-12-04), an `h2.set-h2#settings-<id>` and its `p.set-blurb` line
+  saying what the section is for (each `SECTIONS` entry's fourth item, as Stats', Studio's and Connect's have: the UX
+  review, 2026-12-04, found Settings' headings bare) over its groups' cards: Roles (`roles`: the built-in role cards, the user's own roles' (`card`), Add a role, What
   subagents get), Models and spending (`models`: `shared`, `gpu`, `api`), Asking first, Studio and media (`media`),
   Deep workflows (`workflows`, and a deep workflow's role's card, its row's `section`), Terminal, Experimental (and a
   group this page doesn't know), Web app last (`web`: Look and chat, then index.html's device cards, `#settings`, which
@@ -11316,7 +11327,7 @@ alone, and a generic renderer: a new setting touches only Python.
     providers after "In use", #1617). Past `FILTER_AT` 12 choices a filter box (`input[data-filter]`) sits above
     it: each word typed must be in an option's label, id or group, the chosen one always kept, "No model
     matches" when nothing else is; Escape clears it, Enter goes on to the select; its text is kept by row
-    (`filters`) through a redraw, until a pick. Such a select ends with "Other model…", which opens
+    (`filters`; a form's by row and field) through a redraw, until a pick. Such a select ends with "Other model…", which opens
     a text input (`input[data-other]`); Enter sends the typed id, Escape closes the input and the
     select shows the row's value again. A value off the list (none, for an API role without a model)
     is the select's first option. A segmented control is one Tab stop (the checked radio, else the first,
@@ -11406,7 +11417,8 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
 
 - **The page**: the `h1` "Studio", `intro` (the `studio.page` row's, story.py's `studio.intro`: "The tools <who> uses
   for pictures, sound, video and 3D, and how you like that work done.", the owner's unslop pass, 2026-12-04), the section
-  bar (*The section bar*, ids `studio-<id>`), the sections, and `precedence` under them. **Sections** (the owner,
+  bar (*The section bar*, ids `studio-<id>`), the sections, and `precedence` ending Your preferences (after its cards:
+  last on the page it sat under Online services and read as theirs, the UX review, 2026-12-04). **Sections** (the owner,
   2026-12-04: "same with studio"), each a heading and a line naming the driver (said again at each fill, `S.blurb`):
   Your preferences (`you`: How you work and the notes; "What <who> knows about the pictures, sound and video you make:
   your own words, and the notes it keeps as it learns."), Tools on this computer (`tools`: How <who> will choose and What
@@ -11433,7 +11445,7 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   tags, `new` in the accent text (every kind but the online services, which are their own section's); each media kind's default engine (the row's `defaults`, #1751) a `default <kind>
   engine` tag on its item, read-only, a link (`.sd-default`) that opens Settings at that `media-<kind>` row (`wb-settings-row`),
   and one this look didn't find said in a line with the same link; a service's row tagged `service` (and `no key in this
-  shell` when `key_set` is false), `N services` in the counts line; the online services under Online services, apart from the local
+  shell` when `key_set` is false), no count of the services in the counts line (their section's, the UX review, 2026-12-04); the online services under Online services, apart from the local
   tools (2026-12-04; its folded line names the local kinds alone): a service's label as its name (the name in its title; the closed group's summary names labels
   too), `N image models` and the like, `role <r> uses <model>` in the accent text (`role <r> uses <model>, no longer
   listed` in the warning text, `.sd-warn`, once the service dropped it), `its last model list failed`, `no models

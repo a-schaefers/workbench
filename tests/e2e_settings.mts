@@ -194,6 +194,10 @@ export async function check(page: any, ctx: E2eCtx) {
       if (sections.map((x: string) => x.split(':')[0] + ':' + x.split(':')[2]).join() !== listed.join()
           || !listed.length || sections.some((x: string) => !x.split(':')[1].startsWith('settings-'))) throw new Error(JSON.stringify({ sections, listed }))
       for (const want of ['roles', 'models', 'asking', 'web']) if (!listed.some((x: string) => x.startsWith(want + ':'))) throw new Error(`no ${want}: ${listed.join()}`)
+      // each heading with its line saying what the section is for, as the other tabs' (the UX review, 2026-12-04)
+      const blurbs = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#settings-rows .set-section')]
+        .map(s => (s.querySelector(':scope > .set-h2 + .set-blurb')?.textContent ?? '').trim()))
+      if (blurbs.some((b: string) => b.length < 20)) throw new Error('a heading with no line under it: ' + JSON.stringify(blurbs))
       // one line under the bar: the first section's own made two, 13 px apart (the UX review, 2026-12-04)
       const first = await page.evaluate(() => getComputedStyle(document.querySelector('#settings-rows .set-section')!).borderTopStyle)
       if (first !== 'none') throw new Error('the first section draws a line under the bar\'s: ' + first)
@@ -844,7 +848,7 @@ export async function check(page: any, ctx: E2eCtx) {
       // 2026-12-04: a service's models are engines ("<service>/<model>"), hundreds of them: the user's own
       // engines first, then each service's under its name, with a filter box as the API model list has
       const svc = Array.from({ length: 9 }, (_, i) => ({ value: `image:pixelforge/m${i + 1}`, label: `Model ${i + 1} · PixelForge · $0.0${i + 1}`,
-        kind: 'image', group: 'pixelforge', service: 'pixelforge' }))
+        kind: 'image', group: 'PixelForge', service: 'pixelforge' }))
       const rows: SettingRow[] = [
         ...MOCK_ROWS,
         { key: 'does-art', group: 'art', label: 'Art does', caption: 'What it does', kind: 'choice', value: 'image', other: false,
@@ -869,11 +873,11 @@ export async function check(page: any, ctx: E2eCtx) {
         groups: [...r.querySelectorAll('select > optgroup')].map(g => `${(g as HTMLOptGroupElement).label}:${g.querySelectorAll('option').length}`),
         first: r.querySelector('optgroup option')?.textContent }))
       const got = await look()
-      // the role's kind alone (no audio engine), its own two, then the service's nine under its name
-      if (got.filter !== 'Filter 11 models by name or service' || got.own.join() !== 'sketch,paint' || got.groups.join() !== 'pixelforge:9'
+      // the role's kind alone (no audio engine), its own two, then the service's nine under its label
+      if (got.filter !== 'Filter 11 models by name or service' || got.own.join() !== 'sketch,paint' || got.groups.join() !== 'PixelForge:9'
           || got.first !== 'Model 1 · PixelForge · $0.01') throw new Error(JSON.stringify(got))
       await row('gen-art').locator('input.set-filter').fill('model 7')
-      await until(async () => (await look()).groups.join() === 'pixelforge:1').catch(async () => { throw new Error('the filter: ' + JSON.stringify(await look())) })
+      await until(async () => (await look()).groups.join() === 'PixelForge:1').catch(async () => { throw new Error('the filter: ' + JSON.stringify(await look())) })
       await row('gen-art').locator('select').selectOption('image:pixelforge/m7')
       await until(() => posts.length === 1)
       if (posts[0].key !== 'gen-art' || posts[0].value !== 'image:pixelforge/m7') throw new Error(JSON.stringify(posts))
@@ -953,6 +957,46 @@ export async function check(page: any, ctx: E2eCtx) {
       await form.locator('[data-field="does"][data-value="image"]').click()
       s = await state()
       if (s.shown !== 'label,about,does,engine-image' || !s.add) throw new Error('Makes images: ' + JSON.stringify(s))
+    })
+
+    await ctx.check('Add a role: a filter typed in one engine list stays in that list alone, and keeps the focus through a redraw (2026-12-04)', async () => {
+      // the correctness review (2026-12-04): every filter box in the form was keyed by the row, so a live
+      // redraw put the engine filter's text in the API model's and the video engine's too, and gave the
+      // focus to the first of them, hidden
+      const many = (n: number, at: string, svc = '') => Array.from({ length: n }, (_, i) => ({ value: `${at}${i + 1}`, label: `Model ${i + 1}`,
+        ...(svc ? { group: 'PixelForge', service: svc } : { group: 'Prov' }) }))
+      const rows: SettingRow[] = [
+        ...MOCK_ROWS,
+        { key: 'add-role', group: 'addrole', label: 'Add a role', kind: 'form', text: 'A role of your own.',
+          fields: [{ name: 'label', label: 'Label', kind: 'text' }, { name: 'about', label: 'Used for', kind: 'text' },
+            { name: 'does', label: 'What it does', kind: 'choice', value: 'write',
+              choices: [{ value: 'write', label: 'Writes' }, { value: 'image', label: 'Makes images' }, { value: 'video', label: 'Makes video' }] },
+            { name: 'via', label: 'Runs on', kind: 'choice', optional: true, value: 'api', when: { does: ['write'] },
+              choices: [{ value: 'gpu', label: 'GPU' }, { value: 'api', label: 'API' }] },
+            { name: 'api', label: 'API model', kind: 'select', when: { does: ['write'], via: ['api'] }, choices: many(13, 'prov/m') },
+            { name: 'engine-image', label: 'Engine', kind: 'select', value: '', when: { does: ['image'] }, choices: many(9, 'pixelforge/i', 'pixelforge') },
+            { name: 'engine-video', label: 'Engine', kind: 'select', value: '', when: { does: ['video'] }, choices: many(9, 'pixelforge/v', 'pixelforge') }],
+          choices: [{ value: 'add', label: 'Add' }] }]
+      let reads = 0
+      unmock()
+      mock(async (method: string) => { if (method !== 'POST') { reads++; return answer(200, { rows, ts: 1 }) } return answer(200, { ok: true, said: 'changed', rows }) })
+      await reshow()
+      await until(async () => (await row('add-role').count()) === 1)
+      const form = row('add-role')
+      await form.locator('[data-field="does"][data-value="image"]').click()
+      const box = form.locator('input.set-filter[data-field="engine-image"]')
+      await box.fill('model 7')
+      const before = reads
+      await page.evaluate(() => dispatchEvent(new Event('focus')))  // a live read: settings.ts loads and draws again
+      await until(() => reads > before)
+      const got = () => form.evaluate((f: HTMLElement) => ({
+        boxes: Object.fromEntries([...f.querySelectorAll<HTMLInputElement>('input.set-filter')].map(i => [i.dataset.field, i.value])),
+        focus: (document.activeElement as HTMLElement | null)?.dataset.field ?? null }))
+      await until(async () => { const g = await got(); return g.focus === 'engine-image' && g.boxes['engine-image'] === 'model 7' })
+        .catch(async () => { throw new Error(JSON.stringify(await got())) })
+      const g = await got()
+      if (g.boxes['api'] !== '' || g.boxes['engine-video'] !== '') throw new Error('the filter spread: ' + JSON.stringify(g))
+      unmock()
     })
 
     await ctx.check('the toast hides by its look, never display:none, lasts 60 ms a character (3.5 s at least), and waits while hovered', async () => {

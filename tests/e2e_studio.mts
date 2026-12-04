@@ -214,6 +214,12 @@ export async function check(page: any, ctx: E2eCtx) {
       await until(async () => await page.locator(`${sec} .sd-item`).count() === 1)
       if (await page.locator(`${sec} .sd-name`).textContent() !== 'PixelForge') throw new Error('the service: ' + await page.locator(sec).textContent())
       if (await page.locator(`${foundCard} .sd-gname`, { hasText: 'Online services' }).count()) throw new Error('the services a group of what Claude can use too')
+      // nor counted there, and what wins when instructions disagree ends Your preferences, never under the
+      // services (the UX review, 2026-12-04)
+      const counts = await page.locator(`${foundCard} .sd-counts`).textContent()
+      if (/service/.test(counts ?? '')) throw new Error('the services counted under Tools: ' + counts)
+      const foot = await page.evaluate(() => (document.querySelector<HTMLElement>('#studio-body .sd-foot')?.closest<HTMLElement>('.set-section')?.dataset.section) ?? null)
+      if (foot !== 'you') throw new Error('the precedence line under ' + foot)
       await sections(page, ctx, 'studio', ['you', 'tools', 'services'])
     } finally {
       if (before === null) rmSync(found, { force: true }); else writeFileSync(found, before)

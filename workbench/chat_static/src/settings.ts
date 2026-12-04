@@ -25,15 +25,19 @@
   // Experimental. Web app is last: index.html's device cards (#settings) follow #settings-rows, so they
   // end its section where they stand (moved into it, a view that emptied #settings-rows took them
   // out of the page, and app.ts's drawApp threw on its missing #app)
-  const SECTIONS: [string, string, string[]][] = [
-    ['roles', i18nKey('Roles'), ['significant', 'trivial', 'writing', 'addrole', 'setup']],
-    ['models', i18nKey('Models and spending'), ['shared', 'gpu', 'api']],
-    ['asking', i18nKey('Asking first'), ['asking']],
-    ['media', i18nKey('Studio and media'), ['media']],
-    ['workflows', i18nKey('Deep workflows'), ['workflows']],
-    ['terminal', i18nKey('Terminal'), ['terminal']],
-    ['experimental', i18nKey('Experimental'), ['experimental']],
-    ['web', i18nKey('Web app'), ['web']]]
+  // Each with its line under the heading, as Stats', Studio's and Connect's have (the owner, 2026-12-04:
+  // "unify it so everything has a menu … with heading descriptions"; the UX review found Settings' bare)
+  const SECTIONS: [string, string, string[], string][] = [
+    ['roles', i18nKey('Roles'), ['significant', 'trivial', 'writing', 'addrole', 'setup'],
+      i18nKey('Who does which work: each role\'s model, on the GPU or an API, and what every subagent gets.')],
+    ['models', i18nKey('Models and spending'), ['shared', 'gpu', 'api'],
+      i18nKey('Where the orchestrator agent and subagents run, the GPU\'s models and the API\'s, and what a day may cost.')],
+    ['asking', i18nKey('Asking first'), ['asking'], i18nKey('What gets asked before it is done, and what just goes ahead.')],
+    ['media', i18nKey('Studio and media'), ['media'], i18nKey('The engine each kind of picture, sound and video is made with unless a request names another.')],
+    ['workflows', i18nKey('Deep workflows'), ['workflows'], i18nKey('Workflows that run many subagents in a row, and their roles.')],
+    ['terminal', i18nKey('Terminal'), ['terminal'], i18nKey('What Workbench shows in the terminal you work in.')],
+    ['experimental', i18nKey('Experimental'), ['experimental'], i18nKey('Settings still being tried out, and any this page doesn\'t know yet.')],
+    ['web', i18nKey('Web app'), ['web'], i18nKey('This page: its look and language, its chats, and the devices it is open on.')]]
   const BUILT_IN = 3                    // Roles' built-in role cards, before the user's own
   const SEG_MAX = 4                     // a segmented control up to this many choices, a <select> past it
   const OTHER = '\u0000other'           // the select's "Other model…" (never a model id: a NUL)
@@ -268,8 +272,12 @@
   // kept: a cap of 12 cut the user's 111 to Anthropic's (#1617, 2026-11-27). The box's text is kept
   // by row (`filters`) through a redraw, until a pick. An engine list (a role's Engine, Add a role's) has the
   // user's own engines, then each online service's models under it (the choices' `service`), filtered by
-  // name or service past ENGINE_FILTER_AT (2026-12-04)
-  function selectOf(row: SettingRow, value: unknown, at: string, pick: (v: string) => void, label = row.label) {
+  // name or service past ENGINE_FILTER_AT (2026-12-04). ``field``: a form's field the list is drawn for,
+  // its box's text kept by row and field: Add a role's engine lists and API model list all keyed by the
+  // row, a filter typed in one was put in every one, and the focus went back to the first, hidden (the
+  // correctness review, 2026-12-04)
+  function selectOf(row: SettingRow, value: unknown, at: string, pick: (v: string) => void, label = row.label, field = '') {
+    const fkey = field ? `${at}\u0000${field}` : at
     const choices = Array.isArray(row.choices) ? row.choices : [], lit = choices.find(c => c.value === value)
     const engines = choices.some(c => c.service)
     const sel = el('select', 'set-select')
@@ -306,21 +314,22 @@
       filter.type = 'search'
       filter.dataset.key = at
       filter.dataset.filter = '1'
+      if (field) filter.dataset.field = field
       filter.placeholder = engines ? t('Filter {n} models by name or service', { n: choices.length })
         : t('Filter {n} models by name or provider', { n: choices.length })
       filter.setAttribute('aria-label', t('{label}: filter the list', { label: t(label) }))
       filter.autocapitalize = 'off'; filter.autocomplete = 'off'; filter.spellcheck = false
-      filter.value = filters.get(at) || ''
+      filter.value = filters.get(fkey) || ''
       const f = filter
-      f.addEventListener('input', () => { filters.set(at, f.value); fill(f.value) })
+      f.addEventListener('input', () => { filters.set(fkey, f.value); fill(f.value) })
       f.addEventListener('keydown', e => {
-        if (e.key === 'Escape' && f.value) { e.preventDefault(); f.value = ''; filters.delete(at); fill('') }
+        if (e.key === 'Escape' && f.value) { e.preventDefault(); f.value = ''; filters.delete(fkey); fill('') }
         else if (e.key === 'Enter') { e.preventDefault(); sel.focus() }  // on to the list it narrowed
       })
     }
     fill(filter ? filter.value : '')
     sel.addEventListener('change', () => {
-      if (sel.value !== OTHER) { filters.delete(at); pick(sel.value); return }
+      if (sel.value !== OTHER) { filters.delete(fkey); pick(sel.value); return }
       const input = el('input', 'set-text')
       input.type = 'text'
       input.dataset.key = at
@@ -553,7 +562,7 @@
         lab.append(seg, says)
       } else if (f.kind === 'select') {  // a model or an engine: the rows' list, its filter past FILTER_AT
         const list = { key: row.key, group: row.group, kind: 'choice', label: f.label, choices: f.choices ?? [] } as SettingRow
-        lab.append(selectOf(list, val(f.name) || null, row.key, v => set(f.name, v), f.label))
+        lab.append(selectOf(list, val(f.name) || null, row.key, v => set(f.name, v), f.label, f.name))
         const sel = lab.querySelector('select')
         if (sel) sel.dataset.field = f.name
       } else if (f.kind === 'file') {
@@ -851,7 +860,7 @@
     // an id being typed elsewhere survives the redraw: only the row it was sent for is drawn anew
     const a = document.activeElement as HTMLInputElement | null
     const typing = a && root.contains(a) && a.tagName === 'INPUT' && a.dataset.key && !pending(a.dataset.key)
-      ? { key: a.dataset.key, other: a.dataset.other, filter: a.dataset.filter, value: a.value, at: a.selectionStart } : null
+      ? { key: a.dataset.key, other: a.dataset.other, filter: a.dataset.filter, field: a.dataset.field, value: a.value, at: a.selectionStart } : null
     // and any other control keeps the focus, found again by its row and value: the redraw took it,
     // a choice made by keyboard left the focus on the page, and the next Tab began again at the
     // first row (#1409, 2026-11-25)
@@ -890,7 +899,7 @@
         out.append(card)
       }
       const listed: WbSection[] = []
-      for (const [id, name, base] of SECTIONS) {
+      for (const [id, name, base, desc] of SECTIONS) {
         const groups = [...base.slice(0, id === 'roles' ? BUILT_IN : base.length), ...extra.filter(g => home(g) === id),
           ...(id === 'roles' ? base.slice(BUILT_IN) : [])]
         const drawn = groups.filter(g => all.some(r => r && r.group === g && !r.hidden))
@@ -898,7 +907,7 @@
         const made = drawn.map(g => groupCard(g, titleOf(g), drawn.length === 1 && titleOf(g) === name)).filter(c => c) as HTMLElement[]
         cards.prepend(...made)
         if (!cards.children.length && id !== 'web') continue  // Web app has the device cards after it
-        const s = { id, title: t(name) }
+        const s = { id, title: t(name), blurb: t(desc) }
         out.append(bar!.section(s, cards))
         listed.push(s)
       }
@@ -909,7 +918,8 @@
     try { root.replaceChildren(out) } finally { drawing = false }
     bar?.mark()
     if (typing && typing.key) {
-      let input = root.querySelector<HTMLInputElement>(`.set-row[data-key="${CSS.escape(typing.key)}"] input${typing.other ? '[data-other]' : typing.filter ? '[data-filter]' : ''}`)
+      const field = typing.field ? `[data-field="${CSS.escape(typing.field)}"]` : ''
+      let input = root.querySelector<HTMLInputElement>(`.set-row[data-key="${CSS.escape(typing.key)}"] input${typing.other ? '[data-other]' : typing.filter ? `[data-filter]${field}` : ''}`)
       if (!input && typing.other) {
         const sel = root.querySelector<HTMLSelectElement>(`.set-row[data-key="${CSS.escape(typing.key)}"] select`)
         if (sel) { sel.value = OTHER; sel.dispatchEvent(new Event('change')); input = sel.nextElementSibling as HTMLInputElement | null }

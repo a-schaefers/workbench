@@ -237,6 +237,13 @@ export async function check(page: any, ctx: E2eCtx) {
     await check('Stats: the bar lists Now, Results and Spend, each heading with its line, and a click brings it into view; Spend holds the week\'s card (2026-12-04)', async () => {
       await sections(page, ctx, 'stats', ['now', 'results', 'spend'])
       if (!(await page.evaluate(() => !!document.querySelector('#stats-body .set-section[data-section="spend"] #spend-card')))) throw new Error('Spend this week not under Spend')
+      // its title and opening line over the bar, as Studio and Connect open (the UX review, 2026-12-04)
+      const head = await page.evaluate(() => {
+        const h = document.querySelector<HTMLElement>('#view-stats h1'), p = document.querySelector<HTMLElement>('#stats-body .st-intro')
+        return { h: h && h.getClientRects().length ? h.textContent : null, p: p?.textContent ?? '',
+          above: !!p && !!(p.compareDocumentPosition(document.querySelector('#view-stats .set-bar')!) & Node.DOCUMENT_POSITION_FOLLOWING) }
+      })
+      if (head.h !== 'Stats' || head.p.length < 20 || !head.above) throw new Error('the title: ' + JSON.stringify(head))
     })
 
     await check('Stats: with no results, the empty state', async () => {
@@ -244,6 +251,14 @@ export async function check(page: any, ctx: E2eCtx) {
       await again()
       await until(async () => (await history()).includes('Results show here once a subagent finishes its first task.'))
         .catch(async () => { throw new Error(await history()) })
+      // a view too short to scroll lights its first section, not its last (the UX review, 2026-12-04: Spend
+      // lit with Now at the top, as the bottom's rule held on a page already at its bottom)
+      const lit = await page.evaluate(() => {
+        const v = document.getElementById('view-stats')!
+        return { can: v.scrollHeight > v.clientHeight, lit: document.querySelector<HTMLElement>('#view-stats .set-jump[aria-current="true"]')?.dataset.section,
+          first: [...document.querySelectorAll<HTMLElement>('#stats-body .set-section')].find(x => x.getClientRects().length)?.dataset.section }
+      })
+      if (!lit.can && lit.lit !== lit.first) throw new Error('lit on a page that cannot scroll: ' + JSON.stringify(lit))
     })
   } finally {
     rmSync(results, { force: true })

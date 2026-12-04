@@ -47,8 +47,10 @@ function wbSections(prefix, label, given) {
         for (const h of hs)
             if (h.getBoundingClientRect().top <= line)
                 now = idOf(h);
-        // the last section, short, can't reach the top: at the bottom, it is the one in view
-        if (hs.length && view.scrollTop + view.clientHeight >= view.scrollHeight - 2)
+        // the last section, short, can't reach the top: at the bottom, it is the one in view; only once the
+        // view has scrolled, as a page too short to scroll is at its bottom from the start, and Stats with no
+        // results lit Spend with Now at the top (the UX review, 2026-12-04)
+        if (hs.length && view.scrollTop > 0 && view.scrollTop + view.clientHeight >= view.scrollHeight - 2)
             now = idOf(hs[hs.length - 1]);
         if (here && Math.abs(view.scrollTop - hereTop) < 2 && hs.some(h => idOf(h) === here))
             now = here;
