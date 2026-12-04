@@ -124,8 +124,9 @@ echo "waiting for #$n: the check, an approval, then the merge"
 # red check is seen half a poll late on average, and the check is to take about four minutes
 # (scripts/suite.sh, 2026-11-25); an hour of polls is 360 of the 5,000 calls an hour gh may make.
 misses=0
+stuck=0
 for _ in $(seq 1 360); do
-  if ! view=$(gh pr view "$n" --json state,mergeCommit,statusCheckRollup,reviewDecision 2>/dev/null) \
+  if ! view=$(gh pr view "$n" --json state,mergeCommit,statusCheckRollup,reviewDecision,mergeable,autoMergeRequest 2>/dev/null) \
      || [ -z "$view" ]; then
     misses=$((misses + 1))
     if [ "$misses" -ge 10 ]; then
@@ -151,6 +152,10 @@ bad = [c for c in p.get("statusCheckRollup") or []
           ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED")]
 if bad:
     print("failed " + " ".join("%s(%s)" % (c.get("name") or c.get("context"), c.get("detailsUrl") or c.get("targetUrl") or "") for c in bad))
+elif p.get("mergeable") == "CONFLICTING":
+    print("stuck it conflicts with main, so no check runs: git merge origin/main, resolve, run scripts/ship.sh again")
+elif not p.get("autoMergeRequest"):
+    print("stuck auto-merge is no longer armed (" + (p.get("reviewDecision") or "no review") + "; a merged base dismisses the approval): git merge origin/main, run scripts/ship.sh again")
 else:
     print("pending " + (p.get("reviewDecision") or ""))
 ')
@@ -162,6 +167,11 @@ else:
     failed*) echo "#$n: a check failed: ${verdict#failed }" >&2
              echo "auto-merge stays armed: fix, commit, run scripts/ship.sh again (same branch, same PR)" >&2
              exit 1 ;;
+    stuck*) stuck=$((stuck + 1))
+            # three polls in a row: GitHub reads mergeable as UNKNOWN, and auto-merge briefly
+            # unset, while it works on a push
+            if [ "$stuck" -ge 3 ]; then echo "#$n will never merge as it is: ${verdict#stuck }" >&2; exit 1; fi ;;
+    *) stuck=0 ;;
   esac
   sleep 10
 done
