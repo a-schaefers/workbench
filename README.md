@@ -41,8 +41,8 @@ you. Each step is sized to the model that writes it ([why](ARCHITECTURE.md#why-i
 
 ## What's new in 2.6
 
-[2.6](https://github.com/a-schaefers/workbench/releases/tag/v2.6), released December 3, 2026, takes
-Workbench well beyond code.
+[2.6](https://github.com/a-schaefers/workbench/releases/tag/v2.6), released December 3, 2026, gives
+the orchestrator agent media work beside code.
 
 | Work | What the orchestrator agent does |
 |---|---|
@@ -88,7 +88,7 @@ tools, and finally the simplest tool that can do the job. The Studio page shows 
 
 ## Install
 
-Install the plugin in one of the following:
+Install the plugin in OpenCode or in Claude Code.
 
 ### OpenCode Workbench (CLI only)
 
@@ -118,14 +118,14 @@ Open Claude Code in your project, choose the strongest Claude model for the orch
 After `/workbench`, talk to the orchestrator agent as you normally would; the first time, it asks a
 few questions to set things up. The web app at `http://localhost:8090/#token=…`, linked from the
 Workbench panel, has the same chat beside the subagents' tasks, your stats and settings. Turn on
-New chat in its Settings to start a conversation in one of your projects from the web app, with no
+**New chat** in its Settings to start a conversation in one of your projects from the web app, with no
 terminal open.
 
 ## Models and roles
 
 The subagents run on any model OpenCode can reach: API models from any provider, local models on
 your GPUs, or an OpenAI-compatible server elsewhere on your network. Workbench mixes them and runs
-many subagents in parallel, each in its own copy of the project.
+many subagents in parallel.
 
 ### Roles
 
@@ -156,10 +156,10 @@ local or a paid service, and that kind of work goes there. For example:
 Setting up roles by hand is optional: the orchestrator agent also shapes them as you work. When it
 keeps getting a kind of work that no role fits, it adds a role for it, media roles included. When a
 role's results show that another model gets more of its work accepted, or does as well for less, it
-moves the role to that model. When you tell it how you want a role set up, it keeps that in How you
-work and follows it from then on. It never changes a role you set yourself. It never moves a setup
+moves the role to that model. When you tell it how you want a role set up, it keeps that in **How you
+work** and follows it from then on. It never changes a role you set yourself. It never moves a setup
 that runs only on your GPU onto a paid API, or any setup onto a provider you don't already use.
-Whether it asks you before a change is up to the *Asking first* setting in Settings. Each change is
+Whether it asks you before a change is up to the **Asking first** setting in Settings. Each change is
 announced with a way to undo it, and undoing one records your choice, so it isn't made again.
 
 ### Setups
@@ -170,7 +170,7 @@ announced with a way to undo it, and undoing one records your choice, so it isn'
   API models for the subagents. No GPU needed.
 - **Hybrid:** an API model as the orchestrator agent, with the roles split between your GPUs and API
   models: for example, Complex coding on a large local model and English writing on an API model,
-  or the reverse. If you allow it (Settings, *When the GPU is busy*), an API model takes the GPU's
+  or the reverse. If you allow it (Settings, **When the GPU is busy**), an API model takes the GPU's
   work while the GPU is busy.
 
 On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
@@ -234,7 +234,7 @@ Workbench gives two levels of access to programs that connect to it:
   one are treated as yours, and the token can approve actions and change Settings. Only you can
   create one. The orchestrator agent is never given one, so it can never approve its own requests.
 
-You choose in Settings, under Asking first, which actions wait for your approval. By default they
+You choose in Settings, under **Asking first**, which actions wait for your approval. By default they
 are posting to GitHub, merging into your branches, permanently deleting files, and
 using a real person's face or voice. When work started by a program token reaches one of these
 actions, it pauses until you approve or decline it, in your terminal or in the web app.
