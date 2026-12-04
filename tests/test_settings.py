@@ -1135,7 +1135,8 @@ class StudioRows(Rows):
         self.assertEqual(list(self.studio.state_dir().glob("page-*")), [])
         status, body = chat.admin_set(settings.STUDIO_PAGE, json.dumps({"text": "Mine.\n", "base": ""}))
         self.assertEqual((status, body["clash"]["version"]), (409, ver))
-        self.assertEqual({r["group"] for r in body["rows"]}, {"studio"})  # the studio's rows alone
+        # the studio's rows alone, with Asking first's level, which studio_rows serves under Agents and roles (#1720)
+        self.assertEqual({r["key"] for r in body["rows"] if r["group"] != "studio"}, {settings.STUDIO_LEVEL})
         # the user's "Save yours over it": the version now as the base
         status, body = chat.admin_set(settings.STUDIO_PAGE, json.dumps({"text": "Mine.\n", "base": ver}))
         self.assertEqual(status, 200, body)
