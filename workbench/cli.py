@@ -5841,6 +5841,9 @@ def cmd_accept(a):
     if a.merge and os.environ.get("WB_SCHEDULE"):  # a scheduled run's headless driver (#1204)
         die(f"a scheduled run ({os.environ['WB_SCHEDULE']}) never merges: accept without --merge, "
             "and the user merges the branch when they are back")
+    if a.merge and os.environ.get("WB_HEADLESS"):  # an agent's headless conversation (#1710): never the user's yes
+        die(f"a headless conversation ({os.environ['WB_HEADLESS']}) never merges: accept without --merge, "
+            "and the user merges the branch")
     task = need(a.name)
     # a repo kept to linear history says so once, in commands.json `repos` (#352)
     a.merge_as = a.merge_as or (a.merge and context.repo_conf(
@@ -9119,7 +9122,7 @@ def cmd_chat(a):
             die(f"wb chat reply: {e}")
         print("sent to the web chat" + (f": {' '.join(to)}" if a.if_owed else ""))
     elif a.action == "token":  # other agents' tokens (#1042)
-        chat_token(a.id, a.verdict, a.as_user, a.repo, a.thread)
+        chat_token(a.id, a.verdict, a.as_user, a.repo, a.thread, a.dispatch, a.driver)
     elif a.action == "ended":  # the mod: a turn of Claude's ended, having taken these messages (#1042)
         chat.turn_ended([i for i in (a.id, a.verdict, *a.more) if i], a.by, a.thread)
     elif a.action == "listen":  # the takes the user picks from by ear (#397), or images by eye
@@ -9200,8 +9203,9 @@ def chat_thread(a) -> None:
     Never an agent's (WB_TASK), and `--pid` must be a process this wb runs under, as a beat's
     (driver.write_beat): no caller registers another's conversation."""
     if a.id == "list":
+        from . import headless
         for t in chat.threads():
-            print(json.dumps(t))
+            print(json.dumps({**t, **headless.extra(t)}))  # a headless one's resume and spend (#1710)
         return
     if store.caller_kind() == "agent":
         die("wb chat thread: an agent has no conversation of the chat's")
@@ -9246,20 +9250,28 @@ AS_USER_SAID = ("its holder's words count as yours, a model's included; give it 
 # lends one, as only the user makes a delegate's token.
 LEND_REFUSED = ("wb chat token lend: a conversation is lent to another agent only by the user, in "
                 "their own terminal")
-TOKEN_USAGE = ("wb chat token add <name> [--as-user] [--repo <path>]... | list | revoke <name> | "
-               "lend|unlend <name> --thread <id>")
+TOKEN_USAGE = ("wb chat token add <name> [--as-user] [--repo <path>]... [--dispatch [--driver claude|opencode]] | "
+               "list | revoke <name> | lend|unlend <name> --thread <id>")
+# A token whose sends may open a headless conversation (#1710): each turn is a driver run at the
+# user's cost, so only the user lets one, as only the user makes a delegate's token.
+DISPATCH_REFUSED = ("wb chat token add --dispatch: only the user lets an agent open headless conversations, "
+                    "in their own terminal")
 
 
 def chat_token(what: str | None, name: str | None, as_user: bool = False, repos: list | None = None,
-               thread: str | None = None) -> None:
+               thread: str | None = None, dispatch: bool = False, driver: str | None = None) -> None:
     """`wb chat token add|list|revoke <name>`: another agent's token for the web chat's API
     (#1042), or with --as-user a delegate's, which speaks as the user (#1724); printed once by
     add, only its sha256 kept. ``repos`` (add's --repo): the projects its sends reach (#1709).
+    ``dispatch`` (add's --dispatch, ``driver`` its --driver): its sends may open a headless
+    conversation where none can take them (#1710).
     `lend|unlend <name> --thread <id>`: a conversation its sends may name (#1709)."""
     if as_user and what != "add":
         die("--as-user goes with wb chat token add <name>")
     if repos and what != "add":
         die("--repo goes with wb chat token add <name>")
+    if (dispatch and what != "add") or (driver and not dispatch):
+        die("--dispatch [--driver claude|opencode] goes with wb chat token add <name>")
     if what in ("lend", "unlend"):
         if not (name and thread):
             die(f"wb chat token {what} <name> --thread <id> (wb chat thread list names them)")
@@ -9275,11 +9287,17 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
     if what == "add" and name:
         if as_user and store.under_model():
             die(AS_USER_REFUSED)
+        if dispatch and store.under_model():
+            die(DISPATCH_REFUSED)
+        from . import headless
         try:
-            secret = chat.agent_add(name, as_user=as_user, repos=repos)
+            secret = chat.agent_add(name, as_user=as_user, repos=repos,
+                                    dispatch=headless.pick_driver(driver) if dispatch else None)
         except ValueError as e:
             die(f"wb chat token add: {e}")
         print(secret)
+        if dispatch and (why := headless.unavailable(chat.agent_tokens()[name]["driver"])):
+            print(f"--  note: its headless conversations can't start here now: {why}", file=sys.stderr)
         said = AS_USER_SAID if as_user else ("give it to that agent as WORKBENCH_TOKEN (or WORKBENCH_TOKEN_FILE), "
                                              "with WORKBENCH_URL the chat's address (docs/chat-api.md)")
         print(f"--  {name}'s token, shown this once: {said}; wb chat token revoke {name} ends it", file=sys.stderr)
@@ -9291,6 +9309,7 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
             print(f"{n}  {tier}  made {day(rec.get('ts'))}  "
                   + (f"last used {day(rec['used'])}" if rec.get("used") else "never used")
                   + (f"  repos {' '.join(chat.token_scopes(rec))}" if chat.token_scopes(rec) else "")
+                  + (f"  dispatch {rec.get('driver') or 'claude'}" if rec.get("dispatch") is True else "")
                   + (f"  lent {' '.join(rec['threads'])}" if rec.get("threads") else ""))
         if not agents:
             print("no tokens (wb chat token add <name>)")
@@ -10779,6 +10798,9 @@ def cmd_doctor(a):
         line(good, said)
     for good, said in schedule.doctor_lines():  # wb schedule (#1204)
         line(good, said)
+    from . import headless
+    for good, said in headless.doctor_lines():  # a token that may dispatch (#1710)
+        line(good, said)
     # #516: a warning, not BAD: a server or a desktop that never sleeps is fine. Its own name: once
     # it reassigned `ok`, forgetting every BAD above it and failing a healthy WSL2 install (#653)
     awake, said = awake_line()
@@ -11952,6 +11974,10 @@ def parser() -> argparse.ArgumentParser:
                    "for a client of your own; only you make one, here or in the web app's Connect page")
     s.add_argument("--repo", action="append", metavar="PATH", help="token add: a project its sends may "
                    "reach (again for more; default: any), the one it reaches when it names none")
+    s.add_argument("--dispatch", action="store_true", help="token add: its sends may open a headless "
+                   "conversation where none can take them (only you let one; off with a local orchestrator model)")
+    s.add_argument("--driver", choices=["claude", "opencode"], help="token add --dispatch: the driver its "
+                   "headless conversations run (default: the one on this PATH, Claude Code when both are)")
     s.add_argument("more", nargs="*", help=argparse.SUPPRESS)  # listen's further clips
     s.add_argument("--check", action="append", metavar="LINE", help="listen: the next file's check "
                    "line (again for each file, in order; at most "

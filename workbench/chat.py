@@ -271,12 +271,16 @@ def _agents_write(agents: dict, revoked: dict | None = None) -> None:
     store.write_json(agents_path(), {"agents": agents, **({"revoked": keep} if keep else {})}, mode=0o600)
 
 
-def agent_add(name: str, as_user: bool = False, repos: list | None = None) -> str:
+def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispatch: str | None = None) -> str:
     """A new token for ``name``, returned once: only its sha256 is kept. ``as_user``: a
     delegate's (`wbu-`, `authority: "user"`, #1724), else an agent's (`wba-`). ``repos``: the
     projects its sends may reach (#1709: `repos`, each a repository or a directory over some, kept
-    as named; none, every one). ValueError for a bad or reserved name, one that has a token already (revoke it
+    as named; none, every one). ``dispatch``: the driver (claude, opencode) of the headless
+    conversations its sends may open where none can take them (#1710: `dispatch: true`, `driver`).
+    ValueError for a bad or reserved name, one that has a token already (revoke it
     first: there is no promote), or a repository path not absolute."""
+    if dispatch is not None and dispatch not in DRIVER_TOOLS:
+        raise ValueError(f"the driver is {' or '.join(DRIVER_TOOLS)}")
     if not (isinstance(name, str) and AGENT_NAME.fullmatch(name)):
         raise ValueError("a token's name is 1 to 32 of a-z, 0-9 and -")
     if name in AGENT_RESERVED:
@@ -299,7 +303,8 @@ def agent_add(name: str, as_user: bool = False, repos: list | None = None) -> st
             raise ValueError(f"{name} has a token already: wb chat token revoke {name} first")
         secret = (USER_PREFIX if as_user else AGENT_PREFIX) + secrets.token_urlsafe(32)
         agents[name] = {"sha256": hashlib.sha256(secret.encode()).hexdigest(), "ts": store.now(),
-                        **({"authority": "user"} if as_user else {}), **({"repos": scopes} if scopes else {})}
+                        **({"authority": "user"} if as_user else {}), **({"repos": scopes} if scopes else {}),
+                        **({"dispatch": True, "driver": dispatch} if dispatch else {})}
         _agents_write(agents)
     return secret
 
@@ -680,14 +685,16 @@ def send(text: str, frm: str, cid: str | None = None, **extra) -> dict:
     """Append a message. A client id (cid) already in the thread returns that message instead,
     so a retried send never lands twice. ``extra``: a pair of screenshots (``shots``), or what a
     reply is about (``about``); an agent's message's ``role: "agent"`` (``frm`` its name), a reply's
-    ``re`` and ``to`` (#1042)."""
+    ``re`` and ``to`` (#1042). ``held``: a message to a headless conversation wb runs (#1710),
+    kept out of open.json, so no host delivers it: its turn takes it (headless.waiting)."""
+    held = bool(extra.pop("held", False))
     with _send_lock:
         if cid and (r := _by_cid(cid)) and r.get("from") != frm:
             # an agent can read the user's cids in the state: one sent again as its own got the
             # user's message back as its send, and a cut-off one re-indexed (#1042 review)
             raise ValueError("that cid is another sender's")
         if cid and r:
-            if _inbound(r) and r.get("id") not in open_work()["messages"]:
+            if _inbound(r) and r.get("id") not in open_work()["messages"] and not _held(r):
                 # a send cut off between the append and the index (a restart mid-request): the
                 # retry found the id and said sent, and the listener never had it (#446)
                 _open_update(lambda w: _reopen(w, r))
@@ -707,9 +714,15 @@ def send(text: str, frm: str, cid: str | None = None, **extra) -> dict:
                "from": frm, "text": text, **({"cid": cid} if cid else {}),
                **{k: v for k, v in extra.items() if v}}
         store.append_jsonl(chat_dir() / "messages.jsonl", row)
-        if _inbound(row):
+        if _inbound(row) and not held:
             _open_update(lambda w: w["messages"].__setitem__(row["id"], row))
         return row
+
+
+def _held(row: dict) -> bool:
+    """Whether message ``row`` went to a headless conversation wb runs (#1710): its turn's, never
+    open.json's."""
+    return isinstance(row.get("thread"), str) and dispatched(thread_record(row["thread"]))
 
 
 CIDS_KEPT = 5000  # client ids remembered: an outbox item older than that many messages is no retry
@@ -791,8 +804,9 @@ def _open_path() -> Path:
 
 def _open_rebuild() -> dict:
     got = {r.get("id") for r in store.read_jsonl(chat_dir() / "receipts.jsonl")[0]}
+    held = {t["thread"] for t in threads(live=False) if dispatched(t)}  # their turns' (#1710)
     msgs = {r["id"]: r for r in store.read_jsonl(chat_dir() / "messages.jsonl")[0]
-            if _inbound(r) and r.get("id") and r["id"] not in got}
+            if _inbound(r) and r.get("id") and r["id"] not in got and r.get("thread") not in held}
     return {"messages": msgs}
 
 
@@ -1012,7 +1026,7 @@ def turn_ended(ids, by: str | None = None, thread: str | None = None) -> dict:
                               {"ids": ids, "ended": store.now(), **({"by": by} if by else {}), **stamp(thread)})
 
 
-def taken() -> list[str]:
+def taken(session: str | None = None) -> list[str]:
     """The messages the listening session has (their receipt, newest per id, says `now`, by it)
     that no ended turn lists yet, under MESSAGE_EXPIRE old: what the turn running now answers.
     Only the listener's: a session that died mid-turn never recorded its end, and every reply of
@@ -1020,8 +1034,9 @@ def taken() -> list[str]:
     review). Only those that opened their turn (`now`): an agent's message delivered into a wake
     turn (`into`; queued or behind a wake too, #1212) took that turn's plain report to the away
     user, sent to the agent alone and pushed to no phone (#1175, 2026-11-24); the skill tells
-    Claude to answer an agent with `--to`."""
-    lst = listener()
+    Claude to answer an agent with `--to`. ``session``: that key's instead of the listener's (a
+    headless turn's, #1710)."""
+    lst = {"session": session} if session else listener()
     if not lst or not lst.get("session"):
         return []
     ended = {i for t in _turns() for i in t.get("ids") or [] if isinstance(i, str)}
@@ -1124,6 +1139,9 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
     messages are). ValueError for a ``to`` that is no message to Claude in the thread."""
     rows = {r.get("id"): r for r in store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
             if isinstance(r, dict) and _inbound(r)}
+    # a headless turn's own (#1710): what it took, and its turn's key, whoever listens
+    tid = stamp(extra.get("thread")).get("thread")
+    head = t if tid and dispatched(t := thread_record(tid)) else None
     if to:
         # "user": the user's thread, whatever this turn took: a consent question asked during an
         # agent's request went `to` that agent alone, pushed to no phone (#1042 review)
@@ -1133,6 +1151,8 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
         rows.update({i: r for i in ids if i not in rows and (r := inbound_at(i))})
         if missing := [i for i in ids if i not in rows]:
             raise ValueError(f"no message {missing[0][:64]} in the thread")
+    elif head:
+        ids = [i for i in taken(head["session"]) if i in rows]
     else:
         ids = [i for i in taken() if i in rows] if caller_listens() else []
         # a turn that took the user's message answers the user alone: an agent's message delivered
@@ -1142,7 +1162,9 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
     # whose turn wrote it (`turn_by`, the listener's key, as its turns.jsonl rows have it): any
     # session's turn end counted, and another session's ending after the listener's "On it" told
     # the agent Claude was done while the listener still worked (#1303, 2026-11-24)
-    if (lst := listener()) and isinstance(lst.get("session"), str) and lst["session"] and (
+    if head:
+        extra.setdefault("turn_by", head["session"])
+    elif (lst := listener()) and isinstance(lst.get("session"), str) and lst["session"] and (
             caller_listens() or _hosts_own(lst, extra)):
         extra.setdefault("turn_by", lst["session"])
     whose = list(dict.fromkeys(["user"] * bool(to and "user" in to) + [
@@ -2459,6 +2481,10 @@ def _thread_live(t: dict, lst: dict | None) -> bool:
     here: not live, so a shared state directory never turns two machines' one thread each into two."""
     if t.get("state") != "on" or t.get("machine") not in (None, store.machine()):
         return False
+    if dispatched(t):  # wb starts its turn (#1710): while a turn runs, or one ran in IDLE_HOURS
+        from . import headless
+        return headless.running(t["thread"]) or \
+            time.time() - max(headless.last_active(t["thread"]), float(t.get("opened") or 0)) < headless.IDLE_HOURS * 3600
     if not _alive(t.get("pid"), t.get("start")):
         return False
     if t["driver"] == "claude":
@@ -2588,12 +2614,13 @@ def thread_mark(kind: str, driver: str, session: str, pid: int | None = None) ->
 
 
 # The page's list of conversations (#1703, 2026-12-03): with two or more that can take a message,
-# the state's `threads`, each `{thread, title, repo, driver, status, live, listens?, muted?}`, the
+# the state's `threads`, each `{thread, title, repo, driver, status, live, listens?, muted?,
+# headless?, resume?, spend_usd?}` (the last three a headless conversation wb runs, #1710), the
 # live ones first, then by when each opened; a thread that can't take a message now is listed
 # only while a row of its is in the state's messages, so its history can still be opened. Its
 # `status`, the one thing it waits on, first that holds: `terminal` (a dialog waits there: a notice
-# of its own still open, or the listener's claim waiting), `working` (the listener mid-turn, or a
-# task of its own running), `gpu` or `api` (a task of its own queued for the GPU or an API slot),
+# of its own still open, or the listener's claim waiting), `working` (the listener mid-turn, a
+# headless turn running, or a task of its own running), `gpu` or `api` (a task of its own queued for the GPU or an API slot),
 # `you` (nothing running: its next move is the user's); `gone` for one that can't take a message.
 THREAD_STATUS = ("terminal", "working", "gpu", "api", "you", "gone")
 TITLE_MAX = 200
@@ -2636,6 +2663,7 @@ def thread_title(t: dict) -> str:
 def thread_list(roster: list[dict], lst: dict | None, rows: list[dict], tasks: list[dict]) -> list[dict]:
     """The state's `threads` (above): ``roster`` as `threads()` folds it, ``lst`` the listener,
     ``rows`` the state's messages, ``tasks`` its open tasks (with their `thread`)."""
+    from . import headless
     now, quiet = store.now(), muted_threads()
     had = {row_thread(r) for r in rows} - {""}
     # a dialog still up in that conversation's terminal: a notice the terminal hasn't settled (the
@@ -2652,14 +2680,17 @@ def thread_list(roster: list[dict], lst: dict | None, rows: list[dict], tasks: l
         listens = bool(t.get("live")) and _listens_in(t, lst)
         mine = [k for k in tasks if k.get("thread") == t["thread"]]
         queued = next((k for k in mine if k.get("phase") == "queued"), None)
+        head = headless.extra(t)  # a headless conversation wb runs (#1710): its resume and spend
         status = ("gone" if not t.get("live")
                   else "terminal" if t["thread"] in asking or (listens and _waiting_fact(lst))
                   else "working" if (listens and lst.get("busy")) or any(k.get("phase") in ("running", "testing") for k in mine)
+                  or (head and headless.running(t["thread"]))
                   else ("api" if queued.get("via") == "api" else "gpu") if queued
                   else "you")
         out.append({"thread": t["thread"], "title": thread_title(t), "repo": str(t.get("repo") or ""),
                     "driver": t["driver"], "status": status, "live": bool(t.get("live")),
-                    **({"listens": True} if listens else {}), **({"muted": True} if t["thread"] in quiet else {})})
+                    **({"listens": True} if listens else {}), **({"muted": True} if t["thread"] in quiet else {}),
+                    **head})
     order = {t["thread"]: (not t.get("live"), t.get("opened") or 0) for t in roster}
     return sorted(out, key=lambda x: order[x["thread"]])
 
@@ -2792,11 +2823,33 @@ def resume_command(t: dict | None) -> str | None:
     return f"cd {shlex.quote(where)} && {cmd}" if where else cmd
 
 
+def thread_record(tid) -> dict | None:
+    """Thread ``tid`` as threads() folds it, without whether it is live; None for none."""
+    return next((x for x in threads(live=False) if x["thread"] == tid), None) if isinstance(tid, str) and tid else None
+
+
+def dispatched(t: dict | None) -> bool:
+    """Whether thread ``t`` is a headless conversation wb runs (#1710, headless.py): `headless`
+    with no process of a host's (`pid`: a host's registration always names one, a schedule fire's
+    `--headless` too, and a terminal's attach drops `headless`)."""
+    return isinstance(t, dict) and bool(t.get("headless")) and not t.get("pid")
+
+
 def headless_thread(repo: str, name: str, rec: dict) -> dict | None:
-    """A headless conversation started in ``repo`` for token ``name`` (one the user lets dispatch,
-    `dispatch` in its entry), as threads() folds it. #1710 starts one here; until then there is
-    none, and a send with no conversation in its project goes to the queue."""
-    return None
+    """A new headless conversation in ``repo`` for token ``name`` (one the user lets dispatch,
+    `dispatch` in its entry), as threads() folds it (headless.open_thread, #1710); None when its
+    driver can't run here (not found, or OpenCode's orchestrator model local), and the send goes to
+    the queue as before."""
+    from . import headless
+    return headless.open_thread(repo, name, rec)
+
+
+def start_headless(tid: str) -> str:
+    """Start a turn of headless thread ``tid`` with what waits for it (headless.start, #1710):
+    "started", or "running" when one runs, which takes it when it ends (one writer per thread).
+    The plain call #1711 and #1713 build on; ValueError for a thread wb doesn't run headless."""
+    from . import headless
+    return headless.start(tid)
 
 
 def route(repo=None, thread=None, name: str | None = None, rec: dict | None = None) -> dict:
@@ -2841,11 +2894,15 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
     want = named_repo(repo)
     if scopes and not _within(want, scopes):
         raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
-    live = [t for t in threads() if t.get("live") and _where(t) == want]
+    # a headless conversation another token's request opened is never an agent's to join: each
+    # turn is the user's spend, and that conversation holds the other agent's words (#1710)
+    live = [t for t in threads() if t.get("live") and _where(t) == want
+            and not (agent and dispatched(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
     if live:
         idx = _offsets()
         t = max(live, key=lambda x: _active_at(x, idx))
-        return {"thread": t["thread"], "routed": "thread", "resume": resume_command(t), "repo": want}
+        return {"thread": t["thread"], "routed": "headless" if t.get("headless") else "thread",
+                "resume": resume_command(t), "repo": want}
     if rec and rec.get("dispatch") is True and (t := headless_thread(want, name or "", rec)):
         return {"thread": t["thread"], "routed": "headless", "resume": resume_command(t), "repo": want}
     if scopes and named_repo_or_none((listener() or {}).get("cwd")) != want:  # a listener in another project
@@ -4847,12 +4904,19 @@ class Handler(BaseHTTPRequestHandler):
             to = route(body.get("repo"), body.get("thread"), name, agent_tokens().get(name) if name else None)
         except RouteRefused as e:
             return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
+        # a headless conversation wb runs (#1710): its turn takes the message, never a host
+        held = to["routed"] == "headless" and dispatched(thread_record(to["thread"]))
         try:
             msg = send(text, self.agent or "user", cid, about=about, files=files, role="agent" if self.agent else None,
                        via=self.delegate,  # a delegate's: the user's row, saying which client (#1724)
-                       thread=to["thread"], repo=to["repo"])
+                       thread=to["thread"], repo=to["repo"], held=held)
         except ValueError as e:
             return self._json(409, {"error": str(e)})
+        if held:
+            try:
+                start_headless(to["thread"])
+            except (OSError, ValueError) as e:  # the message is sent: the next send starts its turn
+                print(f"headless {to['thread']}: {e}", file=sys.stderr)
         self._json(200, {"message": msg, "listener": listener_view(listener()), "state": self._snap(),
                          **self._routed(body, msg)})
         return msg

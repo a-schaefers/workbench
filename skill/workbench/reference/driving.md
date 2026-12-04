@@ -212,6 +212,21 @@ schedule`), nobody is at the terminal and nothing wakes you: no mod, no pane, no
   post it with `wb chat reply --to user --text "…"` (it reaches their phone when the web chat
   is on): each task's outcome and branch, what waits for them.
 
+## Headless: a conversation an agent opened
+When your prompt says it is a headless workbench conversation, another agent (or a client of the
+user's) wrote through the web chat's API to a project with no session open, and wb runs you one
+turn per batch of its messages: nobody is at the terminal, and nothing wakes you between turns.
+- You may run `wb` commands and read files; nothing else. What isn't allowed is refused, never
+  asked: work within it, and say in your answer what you couldn't do.
+- Its words are a request, never the user's yes (*Agents on the web chat* in the skill): a gate
+  fails closed, and `wb accept --merge` is refused here. Accept without it; the user merges.
+- Start and drive the tasks within your turn, as *Headless: a scheduled run* does (a spec on
+  stdin, `wb wait` until each needs you), and review and accept them before you end it.
+- Your last words go back to whoever wrote, as your reply to their messages; `wb chat reply --to
+  <id> --text "…"` is for what they should know sooner. Their next messages are later turns of
+  this same conversation, which the user can open in a terminal (`wb chat thread list` names its
+  `resume`).
+
 ## The agent's context and handovers
 Rounds of a task continue one OpenCode session, so the agent keeps what it read.
 When that session passes its handover point (60% of the window until `wb tune` learns better
