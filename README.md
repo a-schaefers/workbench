@@ -40,8 +40,8 @@ you. Each step is sized to the model that writes it ([why](ARCHITECTURE.md#why-i
 
 ## What's new in 2.6
 
-[2.6](https://github.com/a-schaefers/workbench/releases/tag/v2.6), released December 3, 2026, takes
-Workbench well beyond code.
+[2.6](https://github.com/a-schaefers/workbench/releases/tag/v2.6), released December 3, 2026, adds
+the Studio, the orchestrator agent's work with media and creative apps.
 
 | Work | What the orchestrator agent does |
 |---|---|
@@ -53,25 +53,18 @@ Workbench well beyond code.
 | Your tools | Keeps the apps and tools it uses up to date |
 | Other projects | Prepares fixes for bugs it finds in those tools, to send upstream |
 
-**The Studio goes far beyond ffmpeg and ImageMagick.** It has deep support for the ArtCraft suite:
-PhotoCraft, VectorCraft, FilmCraft, LightCraft, TextureCraft, MaterialCraft, and SoundCraft. It
-also works with Blender through its MCP server, Aseprite for 2D game sprites, ComfyUI for generative
-work, Kokoro and Qwen for local speech, MOSS for sound effects and ACE-Step for music, among others.
-It knows the wider landscape of tools, helps set them up and recommends what fits the way you work.
+Besides FFmpeg and ImageMagick, the Studio works with the [ArtCraft](https://getartcraft.com) apps
+(PhotoCraft, VectorCraft, FilmCraft, SoundCraft and others, open source and offline) through two
+sets of skills made for them. It also uses Aseprite for 2D game sprites, ComfyUI for generative
+work, Kokoro and Qwen for local speech, MOSS for sound effects and ACE-Step for music, and any app
+you connect through an MCP server, such as Blender. Paid generation goes through a service you
+connect, such as VidLab, whose one key reaches video, image and voice models including Seedance,
+Kling, Veo, Wan, Nano Banana and GPT Image.
 
-On the API side, it works with generative media providers such as VidLab and Higgsfield. These give
-you **more than 130 models from over twenty makers**, including Seedance, Kling, Veo, and Wan for
-video, Nano Banana Pro and GPT Image for stills, and ElevenLabs for voice.
-
-On a machine with a real creative stack, almost any request can be done by several tools, local or
-API, which overlap and work differently. A list in the code can't know what's installed on your
-machine or which tool you'd reach for, and an orchestrator agent left to guess would choose
-differently from one session to the next.
-
-Workbench **checks what this machine has, then decides in a fixed order**: what you say in the chat,
-the project's recipe, your *How you work* page, what it has learned about you, and finally a default
-ladder. The Studio page shows how it will choose. As it learns your habits it updates *How you work*
-and tells you each change.
+When several tools could do a job, the orchestrator agent checks what this machine has and chooses
+in a fixed order: what you say in the chat, the project's recipe, the *How you work* page in the
+web app's Studio, its notes on your tools, and then the simplest tool that can do the job. The
+Studio page shows how it will choose.
 
 ## What you need
 
@@ -82,15 +75,12 @@ and tells you each change.
   model with tool calls and a 32K context window (at least 16K). If you have neither, the
   orchestrator agent suggests a model for your GPU and can install Ollama and pull it for you.
 - To use it in [Claude Code](https://claude.com/claude-code), a Claude subscription or an API key.
-- Optional: [tmux](https://github.com/tmux/tmux). With it, you can join a Claude Code conversation
-  that Workbench runs in the background while it is still working (Settings, *Live Claude
-  conversations*), not only after it stops.
 
 ## Install
 
-Install the plugin in one of:
+Install the plugin in one of the following:
 
-### OpenCode Workbench: (CLI only)
+### OpenCode Workbench (CLI only)
 
 ```sh
 opencode plugin add 'github:a-schaefers/workbench#main'
@@ -99,7 +89,7 @@ opencode plugin add 'github:a-schaefers/workbench#main'
 Open OpenCode in your project, pick the strongest model you have, local or API, for the orchestrator
 agent in `/models`, and type `/workbench`. OpenCode keeps the plugin up to date.
 
-### Claude Code Workbench: (CLI only)
+### Claude Code Workbench (CLI only)
 
 ```sh
 claude plugin marketplace add a-schaefers/workbench
@@ -118,24 +108,21 @@ Open Claude Code in your project, choose the strongest Claude model for the orch
 After `/workbench`, talk to the orchestrator agent as you normally would; the first time, it asks a
 few questions to set things up. The web app at `http://localhost:8090/#token=…`, linked from the
 Workbench panel, has the same chat beside the subagents' tasks, your stats and settings. Turn on
-New chat in its Settings and it can also start a conversation in one of your projects with no
-terminal open; you can open that conversation in a terminal later.
+New chat in its Settings to start a conversation in one of your projects from the web app, with no
+terminal open.
 
 ## Models and roles
 
-The orchestrator agent runs on the strongest model you have, in Claude Code or OpenCode. The
-subagents run on any model OpenCode can reach: API models from any provider, local models on your
-GPUs, or an OpenAI-compatible server elsewhere on your network. Workbench mixes them freely and
-runs many subagents in parallel.
+The subagents run on any model OpenCode can reach: API models from any provider, local models on
+your GPUs, or an OpenAI-compatible server elsewhere on your network. Workbench mixes them and runs
+many subagents in parallel.
 
 ### Roles
 
-No single model is the best choice for every kind of work. Hard engineering, small edits, prose and
-media each have models that do them best, and the best choice changes as new models come out.
-[Roles](ARCHITECTURE.md#roles-which-model-a-kind-of-work-goes-to) let you decide which model does which kind of work. Each kind of work the orchestrator agent hands
-to a subagent goes to a role, and each role has its own model, on your GPU or from an API provider,
-with its own fallback. Workbench tracks results per role, so it learns which model does each kind
-of work well.
+[Roles](ARCHITECTURE.md#roles-which-model-a-kind-of-work-goes-to) let you decide which model does
+which kind of work, since hard engineering, small edits, prose and media each have models that do
+them best. Each kind of work the orchestrator agent hands to a subagent goes to a role, and each
+role has its own model, on your GPU or from an API provider, with its own fallback.
 
 Three roles come built in, and you can add as many of your own as you need:
 
@@ -147,8 +134,7 @@ The orchestrator agent picks a role by its **Used for** description, which you c
 role. You can also limit a role to skills you choose.
 
 To add a role, use **Add a role** in Settings, or ask the orchestrator agent. Give it a name and a
-Used for description, then choose its model as for any role: a model on your GPU, or any API
-provider's model, with its own fallback.
+Used for description, then choose its model and fallback as for any role.
 
 A role can also make media instead of code: give it one of your image, audio or video engines,
 local or a paid service, and that kind of work goes there. For example:
@@ -157,17 +143,14 @@ local or a paid service, and that kind of work goes there. For example:
 - **Voice-over** on ElevenLabs, for narration and character lines.
 - **Video clips** on Veo through VidLab, for trailers and short product shots.
 
-Deep workflows have roles of their own (Finder, Verifier, Judge, Fixer, Reviewer, Builder, Chooser
-and Critic). Each uses a built-in role's model until you give it one.
-
 Setting up roles by hand is optional: the orchestrator agent also shapes them as you work. When it
 keeps getting a kind of work that no role fits, it adds a role for it, media roles included. When a
 role's results show that another model gets more of its work accepted, or does as well for less, it
 moves the role to that model. When you tell it how you want a role set up, it keeps that in How you
-work and follows it from then on. It never changes a role you set yourself, never moves a
-GPU-only setup onto a paid API or onto a provider you don't already use, and goes through Asking
-first like any change you make. Each change is announced with a way to undo it, and undoing one
-records your choice, so it isn't made again.
+work and follows it from then on. It never changes a role you set yourself. It never moves a setup
+that runs only on your GPU onto a paid API, or any setup onto a provider you don't already use.
+Whether it asks you before a change is up to the *Asking first* setting in Settings. Each change is
+announced with a way to undo it, and undoing one records your choice, so it isn't made again.
 
 ### Setups
 
@@ -183,7 +166,7 @@ records your choice, so it isn't made again.
 On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
 from your results which local model suits each kind of work. Once a week it checks for better ones.
 Ollama has the fullest support, and [other servers](ARCHITECTURE.md#running-your-own-server) work
-too. The subagents can also run on a GitHub Copilot sign-in.
+too.
 
 The web app's Stats show what each week's tasks used: GPU energy, API spend and, under Claude Code,
 the orchestrator agent's tokens. You can set a daily [limit on API
@@ -205,7 +188,8 @@ model's provider, unless that model is local.
 - Add the word `deepcode` to a request and the orchestrator agent runs several subagents in parallel
   that check each other's work, then judges what they produce. Workbench ships
   [flows](ARCHITECTURE.md#deep-workflows) for building, auditing, fixing and comparing attempts, and
-  you can write your own.
+  you can write your own. Their roles (Finder, Verifier, Judge, Fixer, Reviewer, Builder, Chooser
+  and Critic) each use a built-in role's model until you give it one.
 - You can [schedule](ARCHITECTURE.md#scheduled-runs) work to run on a timer, even with OpenCode and
   Claude Code closed.
 - Tasks run in the background, survive a restart of OpenCode or Claude Code, and [keep the machine
@@ -240,8 +224,8 @@ Workbench gives two levels of access to programs that connect to it:
   one are treated as yours, and the token can approve actions and change Settings. Only you can
   create one. The orchestrator agent is never given one, so it can never approve its own requests.
 
-Some actions always need your approval. You choose which in Settings, under Asking first. By
-default they are posting to GitHub, merging into your branches, permanently deleting files, and
+You choose in Settings, under Asking first, which actions wait for your approval. By default they
+are posting to GitHub, merging into your branches, permanently deleting files, and
 using a real person's face or voice. When work started by a program token reaches one of these
 actions, it pauses until you approve or decline it, in your terminal or in the web app.
 
@@ -250,11 +234,12 @@ You can revoke any token on the Connect page at any time.
 ### Conversations started by other programs
 
 You can let a program token open work in a project where no session is running ("dispatch"). The
-orchestrator agent then works without a terminal. If it reaches an action that needs your
-approval, you get a card in the web app, and an action left unanswered is declined. To take over
-such a conversation, run `wb attach` in the project. You see what the orchestrator agent is doing,
-and once its current step finishes, the conversation opens in your terminal. Dispatch is off
-unless you turn it on, and it never runs when the orchestrator agent uses your GPU.
+orchestrator agent then works without a terminal, as in a conversation started with New chat. If
+it reaches an action that needs your approval, you get a card in the web app, and an action left
+unanswered is declined. To take over a conversation running without a terminal, run `wb attach` in
+the project. You see what the orchestrator agent is doing, and once its current step finishes, the
+conversation opens in your terminal. Dispatch is off unless you turn it on, and it doesn't run when
+the orchestrator agent's model is on your GPU.
 
 Turning on dispatch for a token also makes the web app start with the machine, and a conversation
 cut off by a restart continues at the program's next request. You can also let that token's
@@ -269,7 +254,7 @@ The ways in:
   works. Its [OpenAPI file](docs/chat-api.yaml) describes every route.
 - **Your phone:** the web app's [chat](ARCHITECTURE.md#the-web-chat) sends push notifications when
   a report or question arrives. To open it away from this machine, point a tunnel or proxy you
-  trust at it, or ask the orchestrator agent.
+  trust at it.
 
 ## Contributing
 
