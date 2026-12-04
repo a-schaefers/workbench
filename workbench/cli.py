@@ -4562,6 +4562,9 @@ def cmd_settings(a):
         rows = settings.rows(fresh=True)
         print(json.dumps(rows) if a.json else "\n".join(settings_lines(rows)))
         return
+    # a setting is the user's (#1762): never another agent's request or a backlog's text
+    if refused := user_decides("a setting changes", f"wb settings set {a.key} {a.value}"):
+        die(refused, 3)
     try:
         if a.dry_run:  # the mod's dialog: what the change's wb route --dry-run --json says
             code, out, err = settings.dry_run(a.key, a.value)
@@ -4595,6 +4598,21 @@ HEALTH = ("out of credit", *TRANSIENT)  # passing states: a role may name it
 # #1015). Off, such a start is refused before any dialog: the dialog once asked the user to send
 # their code to a provider for a start that then refused (2026-11-23 review)
 API_RUNS = True
+
+
+# What only the user decides, where nobody at the computer can answer for them (#1762, 2026-12-04):
+# a headless conversation another agent opened, or a scheduled fire (store.unattended). Refused at
+# any Asking first level, no dialog shown and no approval read: before, the default level asked
+# about neither roles nor spend, and another agent's request moved a role to API and raised the cap
+USER_DECIDES = ("{who}: nobody at the computer can say yes for the user here, so {what} only on "
+                "their own word, and nothing changed: the user decides, at the computer ({command}) "
+                "or in the web app's Settings")
+
+
+def user_decides(what: str, command: str) -> str:
+    """The refusal of what only the user decides under store.unattended(), else ""."""
+    who = store.unattended()
+    return USER_DECIDES.format(who=who, what=what, command=command) if who else ""
 
 
 def gate_refusal(what: str, command: str, tool: str = "workbench_route", topics=("roles", "spend")) -> str:
@@ -4790,9 +4808,12 @@ def start_gate(name: str, m: models.Model) -> bool:
     """Under Claude Code, an OpenCode driver or an agent's shell (store.under_model: #1309,
     #1310), an API --model starts on the host's dialog's yes (#1014) when Asking first asks about
     `spend` (routes.asked, #1720: not at the default level; always from an agent's shell); exit 3
-    without it. True when the dialog was asked and said yes. GPU models pass as before."""
-    if m.kind != "api" or not store.under_model() or not routes.asked(["spend"])[0]:
+    without it. True when the dialog was asked and said yes. GPU models pass as before. With
+    nobody at the computer (store.unattended, #1762) refused, no approval read."""
+    if m.kind != "api" or not (store.under_model() or store.unattended()) or not routes.asked(["spend"])[0]:
         return False
+    if why := user_decides("an API model starts", f"wb start {name} … --model {m.id}"):
+        die(why, 3)
     if not routes.approved({"start": {"task": name, "model": m.id}, "change": start_line(name, m)}):
         die(gate_refusal("an API model starts", f"wb start {name} … --model {m.id}", "workbench_start",
                          topics=["spend"]), 3)
@@ -4860,6 +4881,9 @@ def _route_start(a) -> None:
     if (why := _standing_gap(context.repo_conf(repo, sub), repo, sub)):
         die(why, 3)
     line = start_line(ns.name, m)
+    # nobody to show a dialog to (#1762): exit 3, the call goes through and wb start refuses it
+    if refused := user_decides("an API model starts", f"wb start {ns.name} … --model {m.id}"):
+        die(refused, 3)
     ask, why = routes.asked(["spend"])  # the dialog only when Asking first asks (#1720)
     print(json.dumps({"change": line, "gate": ask, "topics": ["spend"], "asks": why,
                       **({"approval": {"start": {"task": ns.name, "model": m.id}, "change": line}} if ask else {})})
@@ -5482,6 +5506,10 @@ def _route_apply(a, argv: list[str], changed) -> None:
         except routes.RoutesError as e:
             doc, broken = routes.normalize({}), str(e)
         ch = noted(changed(doc), broken)
+        # nobody to show a dialog to (#1762): exit 3 before one, as the change itself is refused
+        if (ch.gated or routes._cap_was(ch.doc) != routes._cap_was(doc)) and \
+                (refused := user_decides("a role changes", "wb " + shlex.join(argv))):
+            die(refused, 3)
         if a.json:
             # `gate`: whether the host's dialog asks now (Asking first, #1720), so a change it
             # doesn't ask about runs with no dialog and the host shows its line instead
@@ -5509,8 +5537,13 @@ def _route_apply(a, argv: list[str], changed) -> None:
             # a model's call, never the web's click, and only on a topic Asking first asks about.
             # Lowering the cap, or a first one, has no topic, but an agent's call changes no cap at
             # all (#1720's review, 2026-12-03: it was let through once no dialog guarded it)
-            capped = routes._cap_was(ch.doc) != routes._cap_was(held[0]) and store.caller_kind() == "agent"
-            if (ch.gated or capped) and store.under_model() and routes.asked(ch.topics or ["spend"])[0]:
+            # nor one nobody at the computer can answer for (store.unattended, #1762): the cap either way
+            capped = routes._cap_was(ch.doc) != routes._cap_was(held[0]) and (
+                store.caller_kind() == "agent" or bool(store.unattended()))
+            if (ch.gated or capped) and (store.under_model() or store.unattended()) \
+                    and routes.asked(ch.topics or ["spend"])[0]:
+                if refused := user_decides("a role changes", "wb " + shlex.join(argv)):
+                    die(refused, 3)
                 ok = routes.approved({"argv": argv, "change": ch.line})
                 if not ok:
                     die(gate_refusal("a role changes", "wb " + shlex.join(argv), topics=ch.topics), 3)
@@ -5700,8 +5733,8 @@ def cmd_workflows(a):
         # nagcheck: it was refused to every model, the user sent to Settings). A driver sets it on
         # the user's words and says so; asked (Careful, or their "always ask" line), it stays theirs
         # to set, as an agent's call always is
-        if a.side == "api" and store.under_model() and routes.asked(["spend"])[0]:
-            die(f"{RUN_SIDE_LABEL} API only is the user's to set here: in the web app's Settings "
+        if a.side == "api" and (store.under_model() or store.unattended()) and routes.asked(["spend"])[0]:
+            die(user_decides(f"{RUN_SIDE_LABEL} API only is set", "wb deepmode side api") or f"{RUN_SIDE_LABEL} API only is the user's to set here: in the web app's Settings "
                 "(Dynamic workflows) or a terminal (wb deepmode side api)" + ask_off_hint(["spend"]), 3)
         with store.locked(store.home() / "locks" / "workflows.lock"):
             doc = store.read_json(path, {})

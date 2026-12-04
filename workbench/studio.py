@@ -1531,6 +1531,7 @@ def cmd_studio(a) -> None:
             return
         if store.caller_kind() == "agent":
             die(AGENT_REFUSED)
+        user_decides("Keep tools up to date changes", f"wb studio updates {a.value}")
         if a.value not in UPDATES:
             die(f"wb studio updates {'|'.join(UPDATES)}", 2)
         was = updates_mode()
@@ -1579,6 +1580,7 @@ def cmd_studio(a) -> None:
             return
         if store.caller_kind() == "agent":
             die(AGENT_REFUSED)
+        user_decides("the paid limit changes", f"wb studio limit {a.value}")
         try:
             v = parse_limit(a.value)
         except ValueError as e:
@@ -1640,6 +1642,16 @@ def cmd_studio(a) -> None:
 AGENT_REFUSED = "an agent can't change what the user is asked: the driver writes it on the user's own words"
 
 
+def user_decides(what: str, command: str) -> None:
+    """Refuse a write of what the user is asked, or of what they pay for, where nobody at the
+    computer answers for them (store.unattended, #1762, 2026-12-04): a headless conversation
+    another agent opened could set the level to never, which drops every ask, posting to GitHub's
+    and merging's too; a scheduled fire's backlog text is no more the user's word. Exit 3."""
+    from .cli import die, user_decides as refusal
+    if why := refusal(what, command):
+        die(why, 3)
+
+
 def _cmd_asking(a, sub: str) -> None:
     """wb studio level|ask|asks (#1720)."""
     from .cli import die
@@ -1667,6 +1679,7 @@ def _cmd_asking(a, sub: str) -> None:
             return
         if store.caller_kind() == "agent":
             die(AGENT_REFUSED)
+        user_decides("Asking first's level changes", f"wb studio level {a.value}")
         # an old name (low, medium, high) taken as its new one; custom unlocks every topic (#1747)
         if (value := CUSTOM if a.value == CUSTOM else level_of(a.value)) is None:
             die(f"wb studio level {'|'.join(CHOICES)}", 2)
@@ -1683,6 +1696,7 @@ def _cmd_asking(a, sub: str) -> None:
     # sub == "ask"
     if store.caller_kind() == "agent":
         die(AGENT_REFUSED)
+    user_decides("an Asking line changes", f"wb studio ask {a.topic} {a.mode}")
     if a.topic not in TOPICS:
         die(f"no topic {a.topic!r}: {', '.join(TOPICS)}", 2)
     if a.mode not in ASK_MODES:
