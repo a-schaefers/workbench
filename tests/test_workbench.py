@@ -53883,7 +53883,8 @@ class ApiStats(Base):
         tsx = (ROOT / "mod" / "hooks" / "register.tsx").read_text()
         for src in (js, tsx):
             self.assertNotIn("toPrecision(2)", src)                 # the old two-figure rule
-            self.assertIn("'<$0.01'", src)
+        self.assertIn("'<$0.01'", tsx)
+        self.assertIn("t('under $0.01')", js)                       # the page's words since the unslop pass (2026-12-04)
 
     def test_a_bench_replay_on_an_api_task_writes_its_paid_to_runs_jsonl(self):
         # acceptance 11, driven through replay (#1022's review: dropping **paid(task) left it green).
