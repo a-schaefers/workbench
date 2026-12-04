@@ -172,3 +172,34 @@ jobs:
           wsl --list --verbose
           wsl -d Debian -u root -- cat /etc/os-release
       - run: wsl -d Debian -u root -- bash scripts/ci-wsl.sh
+
+  # A shard GitHub never gave a machine ran none of our code (2026-12-04: "The job was not acquired
+  # by Runner of type hosted even after multiple attempts", macOS arm64 at capacity: 4 of 5 shards at
+  # 15:07, 1 of 5 at 18:37), so it is asked for once more: nightly-retry.yml re-runs the run's failed
+  # jobs once this run has ended (a run can't re-run its own jobs while it is going). Only when every
+  # job that didn't pass is one that never started: a real failure stays red, never retried into
+  # green. Only the first attempt asks, and this job is skipped on the re-run: never a loop.
+  retry-unstarted:
+    needs: [check, macos, wsl]
+    if: always() && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Ask once more for the jobs GitHub never started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          REF: ${{ github.ref_name }}
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=100" --jq '[.jobs[] | select(.name != "retry-unstarted")]')
+          unstarted=$(jq '[.[] | select((.conclusion == "cancelled" or .conclusion == "failure") and ((.steps // []) | length) == 0)] | length' <<<"$jobs")
+          bad=$(jq '[.[] | select(.conclusion != "success" and .conclusion != "skipped")] | length' <<<"$jobs")
+          if [ "$unstarted" = 0 ]; then echo "every job started"; exit 0; fi
+          if [ "$unstarted" != "$bad" ]; then
+            echo "$unstarted never started, but $((bad - unstarted)) failed on their own: no retry, the run stays red"; exit 0
+          fi
+          echo "$unstarted never started: asking nightly-retry.yml to run them again once this run ends"
+          gh workflow run nightly-retry.yml --repo "$REPO" --ref "$REF" -f run_id="$RUN"

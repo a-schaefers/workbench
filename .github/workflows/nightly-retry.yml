@@ -1,0 +1,40 @@
+# Re-runs a nightly run's failed jobs once that run has ended, when nightly.yml's retry-unstarted
+# job found that every job which didn't pass never got a machine from GitHub (2026-12-04: macOS
+# arm64 runners at capacity, "The job was not acquired by Runner of type hosted even after multiple
+# attempts"). It starts on workflow_dispatch, the one event a workflow's own token may start
+# another workflow with, so the Actions event policy (scripts/github-settings.sh) needs nothing new.
+
+name: nightly-retry
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: the nightly run whose unstarted jobs to run again
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write
+    steps:
+      - name: Run the unstarted jobs again once the run has ended
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ inputs.run_id }}
+        run: |
+          case "$RUN" in ''|*[!0-9]*) echo "run_id must be a number" >&2; exit 64 ;; esac
+          # the run ends seconds after its last job (retry-unstarted, which started this): wait for it
+          for _ in $(seq 120); do
+            [ "$(gh api "repos/$REPO/actions/runs/$RUN" --jq .status)" = completed ] && break
+            sleep 10
+          done
+          sleep 120  # a moment for GitHub's runners to come back
+          gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs"
+          echo "run $RUN: its failed jobs asked for again"

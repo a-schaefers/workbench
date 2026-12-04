@@ -52,6 +52,28 @@ class Pins(unittest.TestCase):
                 self.assertRegex(path.read_text(), r"(?m)^permissions:")
 
 
+class NightlyRetry(unittest.TestCase):
+    """2026-12-04: GitHub gave 4 of the nightly's 5 macOS shards no machine ("not acquired by
+    Runner ... even after multiple attempts") and the badge went red with none of our code run."""
+
+    def test_a_nightly_whose_only_misses_never_started_is_run_again_once_and_never_a_real_failure(self):
+        retry = text("nightly.yml").split("\n  retry-unstarted:\n", 1)[1]
+        self.assertIn("needs: [check, macos, wsl]", retry)
+        self.assertIn("if: always() && github.run_attempt == 1", retry)       # once: the re-run skips it
+        self.assertIn("((.steps // []) | length) == 0", retry)                # never started: no step ran
+        self.assertIn('if [ "$unstarted" != "$bad" ]', retry)                 # a real failure stays red
+        self.assertIn("gh workflow run nightly-retry.yml", retry)
+        self.assertIn("actions: write", retry)
+        again = text("nightly-retry.yml")
+        self.assertIn("workflow_dispatch:", again)                            # the event policy's own
+        self.assertNotRegex(again.split("\njobs:")[0], r"(?m)^  (workflow_run|repository_dispatch):")
+        self.assertIn("case \"$RUN\" in ''|*[!0-9]*)", again)                # a number, or nothing runs
+        self.assertIn("RUN: ${{ inputs.run_id }}", again)                     # through env, never the shell's text
+        self.assertNotIn("${{ inputs.run_id }}\"", again.split("run: |", 1)[1])
+        self.assertIn("/rerun-failed-jobs", again)
+        self.assertIn('--jq .status)" = completed ] && break', again)         # after the run has ended
+
+
 class RequiredCheck(unittest.TestCase):
     def test_check_runs_on_every_pull_request(self):
         on = text("check.yml").split("\njobs:")[0]
