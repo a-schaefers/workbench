@@ -55606,7 +55606,7 @@ class FirstRunApi(Base):
         # wave 2's --order names one role's backends: never on several (wave 2's merge)
         code, _, err = self.wb("route", "trivial", "gpu", "significant", "gpu", "--order", "baseten")
         self.assertEqual(code, 1)
-        self.assertIn("--order, all, cap, busy and fallback go in a wb route of their own", err)  # #1196
+        self.assertIn("--order, --busy, all, cap, busy and fallback go in a wb route of their own", err)  # #1196
         # a pair's `api` puts a kept OpenRouter model on API with no backends: OpenRouter's pick,
         # said in the line (#1322: it was refused until the user named backends)
         routes.write({"day_usd": 5, "roles": {"significant": {"api": "openrouter/deepseek/deepseek-v4.1-flash"}}})
