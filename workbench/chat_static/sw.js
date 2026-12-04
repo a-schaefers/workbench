@@ -33,11 +33,12 @@ async function what() {
     if (test && now - test < 120 && test >= (last?.ts || 0))
         return { title: 'Notifications work', body: `You'll hear from ${driver(s)} here while you're away.` };
     // the command as it is: plain() would drop the `*` of `rm -rf runs/*`
+    const at = last && last.thread ? { thread: last.thread } : {};
     if (last && last.from === 'notice')
         return { title: last.text,
-            body: cut(String(last.what || '').replace(/\s+/g, ' ').trim() || 'Answer it in the terminal.', 180) };
+            body: cut(String(last.what || '').replace(/\s+/g, ' ').trim() || 'Answer it in the terminal.', 180), ...at };
     if (last)
-        return { title: named(last.driver) || driver(s), body: cut(plain(last.text), 180) };
+        return { title: named(last.driver) || driver(s), body: cut(plain(last.text), 180), ...at };
     return { title: driver(s), body: 'Something new in the chat.' };
 }
 self.addEventListener('push', e => {
@@ -50,7 +51,8 @@ self.addEventListener('push', e => {
             n = { title: 'Workbench', body: 'Something new in the chat.' };
         }
         await self.registration.showNotification(n.title, {
-            body: n.body, icon: '/icon-192.png', badge: '/badge-96.png', tag: 'wb-chat', renotify: true, data: { url: '/#chat' },
+            body: n.body, icon: '/icon-192.png', badge: '/badge-96.png', tag: n.thread ? 'wb-chat-' + n.thread : 'wb-chat',
+            renotify: true, data: { url: n.thread ? '/#t/' + n.thread : '/#chat' },
         }); // renotify: lib.dom's options lack it, the browsers that take it read it
         // news the open page hasn't shown (a push is only for what no page saw): its line may be dead
         for (const c of await self.clients.matchAll({ type: 'window', includeUncontrolled: true }))
@@ -61,12 +63,14 @@ self.addEventListener('notificationclick', e => {
     e.notification.close();
     e.waitUntil((async () => {
         const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-        // to the thread, whichever view the page was on (#1284)
+        // to the thread, whichever view the page was on (#1284); to its conversation's (#1703)
+        const data = e.notification.data;
+        const url = data && typeof data.url === 'string' && /^\/#(chat|t\/[\w:-]+)$/.test(data.url) ? data.url : '/#chat';
         const w = wins.find(c => new URL(c.url).origin === self.location.origin);
         if (w) {
-            w.postMessage({ kind: 'view', view: 'chat' });
+            w.postMessage({ kind: 'view', view: url.slice(2) });
             return w.focus();
         }
-        return self.clients.openWindow('/#chat');
+        return self.clients.openWindow(url);
     })());
 });

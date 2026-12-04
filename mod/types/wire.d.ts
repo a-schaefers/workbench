@@ -111,9 +111,12 @@ export type Driver = { tool: string; model?: string }
 export type ChatMsg = {
   id: string; cid?: string; from: string; role?: string; text: string; ts: number; to?: string[]
   local?: boolean; error?: string; about?: About; files?: ChatFile[]
-  received?: { how?: string; ts: number; by?: string }; expired?: boolean; what?: string; shots?: Shots; audio?: Listen
+  received?: { how?: string; ts: number; by?: string; thread?: string }; expired?: boolean; what?: string; shots?: Shots; audio?: Listen
   images?: Listen
   driver?: Driver
+  /** the conversation a driver's row or notice came from, `claude:<id>` or `opencode:<root>`: served
+   * only while two or more can take a message (#1702) */
+  thread?: string
   /** the Claude Code session and process `wb chat reply` ran under (#1096, #1129) */
   session?: string; claude_pid?: number
 }
@@ -135,7 +138,14 @@ export type ChatOpen = { messages?: Record<string, ChatMsg> }
 export type ChatLink = { state: 'up' | 'started' | 'off' | 'blocked' | 'failed'; url?: string; why?: string }
 
 /** chat.open_tasks: the strip's and the task sheet's */
-export type OpenTask = { name: string; phase: string; model?: string; label?: string; via?: string; provider_name?: string; updated_at?: number }
+export type OpenTask = { name: string; phase: string; model?: string; label?: string; via?: string; provider_name?: string; updated_at?: number
+  /** its repository and the conversation that started it, only with two or more threads (#1702) */
+  repo?: string; thread?: string }
+/** one of the state's `threads` (chat.thread_list, #1703): only while two or more can take a message */
+export type ChatThread = {
+  thread: string; title: string; repo: string; driver: string
+  status: 'terminal' | 'working' | 'gpu' | 'api' | 'you' | 'gone'; live: boolean; listens?: boolean; muted?: boolean
+}
 /** chat.open_runs: the runs strip's (runs.snapshot's rows, #1278): each stage's counts by state */
 export type OpenRun = {
   run: string; flow?: string | null; phase?: string | null; why?: string
@@ -168,6 +178,8 @@ export type ChatState = {
   driver?: DriverState | null; settings?: SettingsRev | null
   /** chat.theme (#1719): the web app's theme, opencode-dark (default), claude-light or claude-dark */
   theme?: string
+  /** the orchestrator conversations (#1703), absent with fewer than two that can take a message */
+  threads?: ChatThread[]
   /** chat.API_VERSION */
   api?: number
 }
@@ -185,6 +197,8 @@ export type TaskPart = {
   /** the summary's lead (chat.report_lead, #1339): what happened to a failed or stuck task, the
    * agent's summary, the files it changed (null with no report), the tests' line */
   happened?: string; agent_summary?: string | null; changed?: string[] | null; tests?: string
+  /** as OpenTask's, only with two or more threads (#1702) */
+  repo?: string; thread?: string
 }
 
 // ---- settings (workbench/settings.py, #1279)

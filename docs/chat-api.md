@@ -105,7 +105,7 @@ runs the new scripts.
       `/api/latest`, `read screenshots` for `/api/shot`, `read audio takes` for `/api/audio`,
       `read shortlist images` for `/api/image`,
       `read tasks` for `/api/task`, `transcribe the user's voice clips` for
-      `/api/transcribe/<id>`). An endpoint added later is the user's alone unless this list
+      `/api/transcribe/<id>`, `mute a conversation` for `/api/thread`). An endpoint added later is the user's alone unless this list
       names it.
     - It works only from this machine: a loopback peer with no proxy's forwarding header. A
       request with an agent token that comes through a tunnel or proxy (it carries
@@ -379,6 +379,16 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
 - `theme`: the web app's theme for every device, `opencode-dark` (the default), `claude-light` or
   `claude-dark` (Settings' Theme row, `wb chat theme`): an open page wears it when it moves.
 - `expire`: seconds a message waits before it is never passed on (21600).
+- `threads?` (workbench 2.6.3): the orchestrator conversations, only while two or more can take a
+  message (absent with one or none): `[{thread, title, repo, driver: "claude"|"opencode", status,
+  live, listens?, muted?}]`, the live ones first, then by when each opened; one that can't take a
+  message now is listed only while a row of its own is in `messages`. `title` is its own, else
+  OpenCode's session title, else the repository's name and a short id; `status` what it waits on:
+  `terminal` (a dialog in its terminal), `working` (it works, or a task of its own runs), `gpu` or
+  `api` (a task of its own is queued for the GPU or an API slot), `you`, or `gone` (it can't take
+  a message now). `listens`: the listener is this conversation (an unaddressed message goes to
+  it), never one `gone`; `muted`: muted with `POST /api/thread`. A user's or agent's message belongs to the
+  conversation its receipt names (`received.thread`).
 - `now`: the server's time (seconds).
 
 ### `GET /api/stream`
@@ -464,7 +474,9 @@ such file` (for an agent, also when it isn't its own).
 ### `GET /api/latest` (user only)
 What a push notification shows: `{now, messages: [the driver's last message for the user, or an
 open notice], listener, push: {test}}` (`listener` as in `/api/state`: its `driver` names a push
-whose row says none). A reply only to agents is never pushed.
+whose row says none). A reply only to agents is never pushed, nor, while the state lists
+conversations, a muted one's; then the message is the newest no page has shown, else the
+newest, and its row's `thread` (then only) is the conversation a push opens.
 
 ### `GET /api/shot?task=<task>&n=<n>&side=base|candidate` (user only)
 One side of a `wb shot` pair as a PNG (at most 16 MB). 410 `expired` once pruned with its task,
@@ -525,6 +537,12 @@ not seconds.
 `{}`: a page is in use on this device, so the user is away from the terminal while the chat is
 on → `{}`. A request whose Host is `localhost`, `127.*` or `::1` (a page on the computer itself)
 records only that a page is in use, never away (#1374).
+
+### `POST /api/thread` (user only)
+`{thread: <id>, muted: true|false}` (workbench 2.6.3): mutes one of the state's `threads` →
+`{thread, muted}`; `404` for a conversation the computer doesn't know. A muted conversation's
+news is pushed to no device while the state lists conversations (with one, every push goes as
+before).
 
 ### `POST /api/seen` (user only)
 `{ids: [up to 200 ids], endpoint?: this device's push URL}`: what a page showed, so no push is
@@ -699,5 +717,5 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   `/api/phone-qr.svg` came in 2.2 and went with #1616 (the web app listens on localhost only);
   (workbench 2.3) the user's state's `savings`, with its score, became `spend` (#1618: what the tasks
   spent, never a saving); only the user's token ever saw it; (workbench 2.6.3) `thread` on rows and
-  receipts, `repo` and `thread` on `tasks` and the task sheet, only with two or more live
-  conversations.
+  receipts, `repo` and `thread` on `tasks` and the task sheet, and the state's `threads`, only with
+  two or more live conversations, and `POST /api/thread`.

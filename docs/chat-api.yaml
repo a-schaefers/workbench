@@ -693,6 +693,49 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "415":
           $ref: "#/components/responses/JsonOnly"
+  /api/v1/thread:
+    post:
+      operationId: thread
+      tags: [user]
+      x-user-only: true
+      summary: Mute or unmute one conversation of the state's threads (2.6.3, #1703), so no push goes for its news.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [thread, muted]
+              additionalProperties: false
+              properties:
+                thread:
+                  type: string
+                  description: a thread id, as the state's threads name it
+                muted:
+                  type: boolean
+      responses:
+        "200":
+          description: the thread and whether it is muted now
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [thread, muted]
+                properties:
+                  thread:
+                    type: string
+                  muted:
+                    type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/JsonOnly"
   /api/v1/seen:
     post:
       operationId: seen
@@ -1213,8 +1256,50 @@ components:
         expire:
           type: number
           description: seconds a message waits before it is never passed on (21600)
+        threads:
+          type: array
+          description: >-
+            the orchestrator conversations, only while two or more can take a message (2.6.3, #1703);
+            absent with one or none
+          items:
+            $ref: "#/components/schemas/Thread"
         now:
           type: number
+      additionalProperties: true
+    Thread:
+      type: object
+      description: >-
+        One orchestrator conversation in the page's list (#1703): the live ones first, then one that
+        can't take a message while a row of its is in the state's messages
+      required: [thread, title, repo, driver, status, live]
+      properties:
+        thread:
+          type: string
+          description: claude:<session id> or opencode:<root session id>
+        title:
+          type: string
+          description: its registered title, else OpenCode's session title, else the repository's name and a short id
+        repo:
+          type: string
+          description: the repository its session runs in, "" for none
+        driver:
+          type: string
+          enum: [claude, opencode]
+        status:
+          type: string
+          enum: [terminal, working, gpu, api, you, gone]
+          description: >-
+            what it waits on: a dialog in its terminal, nothing (it works), the GPU, an API slot,
+            the user; gone, it can't take a message now
+        live:
+          type: boolean
+          description: it can take a message now
+        listens:
+          type: boolean
+          description: the listener's claim is its own (an unaddressed message goes to it); never on a gone one
+        muted:
+          type: boolean
+          description: muted on the page (POST /thread): no push for its news
       additionalProperties: true
     Wait:
       type: object
