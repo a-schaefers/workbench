@@ -12308,7 +12308,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     tests use beyond the others' declarations (`symlinkSync`).
   - `gates.ts`, `words.ts`: the pure rules `consent.ts` applies (paths: `places`, `guarded`,
     `taskOfPath`; `shellRefusal`, `lineCommands`, `removedBy`; `codingMode`; the local_only rules; the patch text's files and
-    lines) and the shell splitter, each tested alone.
+    lines) and the shell splitter, each tested alone. `consent-env.d.ts`: the runtime they and
+    `calls.ts` use beyond `env.d.ts`'s (#1314, #1331; chat-env.d.ts's rule).
   - `tools.ts` (#1335; the host-shape decision's "tool schemas replace the command recipes"): the
     procedure's everyday wb commands as typed tools in the `workbench` namespace, `codemode: false`
     (direct tools), each one wb command run as the calling session (`runner`: the options' wb,
@@ -12344,7 +12345,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     is its hand (committed with `--include`) and what a build its `shell` ran there wrote is left
     out (`RealOpenCodePlugin`'s
     `test_wb_accept_tells_an_opencode_drivers_write_in_the_worktree_from_the_build_it_ran_there`,
-    #1331's live acceptance, 2026-11-26).
+    #1331's live acceptance, 2026-11-26). Its runtime beyond `env.d.ts`'s: `consent-env.d.ts`'s.
   - `notices.ts`, `jobs.ts` (#1313, #1334): *Notices on OpenCode*, below; `notices-env.d.ts`, the
     runtime only they use (chat-env.d.ts's rule). `notices-tui.ts`: the TUI part's side, its toasts.
   - `rpc.ts`: the contract `Workbench` (`id: "workbench"`), JSON Schema, no validator package:
