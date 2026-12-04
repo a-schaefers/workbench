@@ -325,7 +325,8 @@ def _opencode_outcome(code: int, out: str, err: str) -> dict:
 def _owed(tid: str, msgs: list[dict], since: float) -> list[str]:
     """Which of ``msgs`` no row of the driver's in thread ``tid`` since ``since`` answered: by
     `re`, or (the user's) one to the user that answers none in particular."""
-    rows = [r for r in chat.thread_rows(tid, 1000) if r.get("from") == "claude" and r.get("ts", 0) >= since]
+    rows = [r for r in chat.thread_rows(tid, 1000) if r.get("from") == "claude" and not r.get("mirror")
+            and r.get("ts", 0) >= since]  # a turn's mirrored answer (#1706) answers nothing
     out = []
     for m in msgs:
         user = m.get("from") == "user"

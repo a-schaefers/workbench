@@ -2009,6 +2009,7 @@ const mem = {
   listenerAt: new Map<string, number>(), // another session's chat listener (pid@start), when last seen alive (#839)
   submitted: false, // this mod submitted a prompt while Claude was idle, and no turn has started since (#837)
   chatChecking: false, // a `wb chat url --json` under way (chatLink)
+  mirror: false, // the user's mirror is on (its `mirror`): each turn's answer goes into the chat (#1706)
   chatAgain: false, // asked for again meanwhile: once more after it
   switchKey: '', // chat/switch.json as last read: changed (`wb chat on|off`), the link is looked up now
   deepmode: false, // workflows.json's deepmode on, as last read (readDeep): the modeline's badge (#1628)
@@ -2914,6 +2915,10 @@ export function linkOf(run: WbRun, plain = false): Link | null {
   const why = typeof j.why === 'string' && j.why.trim() ? { why: brief(j.why) } : {}
   return { state: j.state, ...(j.state === 'off' ? {} : url), ...why }
 }
+// Whether `wb chat url --json` says the mirror is on (#1706): kept in mem, never in the chat atom's shape
+export function mirrorOf(run: WbRun): boolean {
+  try { return run.ok && JSON.parse(run.out)?.mirror === true } catch { return false }
+}
 async function chatLink($: any): Promise<void> {
   if (mem.chatChecking) { mem.chatAgain = true; return }
   mem.chatChecking = true
@@ -2923,6 +2928,7 @@ async function chatLink($: any): Promise<void> {
     const json = await runWb($, ['chat', 'url', '--json'], 30_000)
     if (json.aborted) return
     let link = linkOf(json)
+    mem.mirror = mirrorOf(json)
     if (!link) {
       const plain = await runWb($, ['chat', 'url'], 30_000)
       if (plain.aborted) return
@@ -3058,7 +3064,8 @@ async function claudeRows($: any, dir: string): Promise<Row[]> {
 export function answersTo(thread: Row[], m: Row): Row | null {
   let last: Row | null = null
   for (const r of thread) {
-    if (r.from !== 'claude' || !(Number(r.ts) < Number(m.ts))) continue
+    // a turn's mirrored answer (#1706) is a record, never what the user answers: routing stays as without it
+    if (r.from !== 'claude' || r.mirror || !(Number(r.ts) < Number(m.ts))) continue
     if (Array.isArray(r.to) && r.to.length && !r.to.includes('user')) continue // to an agent alone
     last = r
   }
@@ -3335,7 +3342,7 @@ function chatTurnStart($: any) {
   mem.chatTurnSize = (async () => webOn(await read($, chat))
     ? (await $.fs.stat(`${mem.root}/chat/messages.jsonl`).catch(() => undefined))?.size ?? 0 : -1)().catch(() => -1)
 }
-async function chatTurnEnd($: any, after: Promise<unknown> = Promise.resolve()) {
+async function chatTurnEnd($: any, after: Promise<unknown> = Promise.resolve(), turn?: { answer?: unknown; turnId?: unknown; isAborted?: unknown }) {
   const ids: string[] = []
   for (const [id, grace] of [...mem.chatTurn]) {
     if (grace > 0) mem.chatTurn.set(id, grace - 1)
@@ -3346,9 +3353,27 @@ async function chatTurnEnd($: any, after: Promise<unknown> = Promise.resolve()) 
   const was = await start
   await after // the turn's answer is posted first (#1352); the start's size was taken above
   const grew = was >= 0 && ((await $.fs.stat(`${mem.root}/chat/messages.jsonl`).catch(() => undefined))?.size ?? 0) > was
-  if (!ids.length && !grew) return
-  const { ok, out } = await runWb($, ['chat', 'ended', ...ids, '--by', (await read($, chat)).key, ...threadArgs()], 15_000)
-  if (!ok) warnOnce($, 'chat-ended', `wb chat ended failed: ${brief(out)}`)
+  if (ids.length || grew) {
+    const { ok, out } = await runWb($, ['chat', 'ended', ...ids, '--by', (await read($, chat)).key, ...threadArgs()], 15_000)
+    if (!ok) warnOnce($, 'chat-ended', `wb chat ended failed: ${brief(out)}`)
+  }
+  await mirrorTurn($, was, turn)
+}
+
+// The mirror (#1706): with the user's switch on, a workbench-mode turn's final text goes into its
+// conversation (`wb chat mirror`), the chat showing the conversation and not only what Claude
+// remembered to send. wb posts nothing when the turn wrote into it already (a reply, the owed
+// answer above: from its start's size on) and cuts and redacts it; an interrupted turn's partial
+// text, or none, never goes. One wb call a turn, only while the mirror is on.
+async function mirrorTurn($: any, was: number, turn?: { answer?: unknown; turnId?: unknown; isAborted?: unknown }) {
+  const answer = String(turn?.answer ?? '').trim().slice(0, ANSWER_ARGV)
+  if (!mem.mirror || was < 0 || !answer || turn?.isAborted) return
+  if ([...mem.chatOwed.values()].some(o => o.answer === answer)) return // its post failed: the next turn's end posts it as the answer
+  const st = await read($, chat)
+  if (!st.delegating || !webOn(st)) return
+  const { ok, out, aborted } = await runWb($, ['chat', 'mirror', `--text=${answer}`, '--after', String(was),
+    ...(turn?.turnId ? ['--turn', String(turn.turnId)] : []), '--driver', 'claude', ...threadArgs()], 15_000)
+  if (!ok && !aborted) warnOnce($, 'chat-mirror', `the turn's answer didn't reach the web chat: ${brief(out)}`)
 }
 
 // A queued web message enters at the running turn's next step or as the next turn, so once that
@@ -4229,7 +4254,7 @@ export const register: Register = (on, options) => {
       // record takes its start size at once, before a next turn's start replaces it, and the end
       // waits on the post alone, as it did, not on the record's stat
       const owed = owedAtTurnEnd($, String(e.answer ?? '')).catch(() => {})
-      void chatTurnEnd($, owed)
+      void chatTurnEnd($, owed, e)
       await owed
       mem.sawTurn = true
       mem.turnEndedAt = await $.clock.now()

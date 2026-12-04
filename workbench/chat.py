@@ -470,8 +470,9 @@ class RateLimit:
 
 
 def _for_user(r: dict) -> bool:
-    """Whether a row of Claude's is news for the user: a reply only to agents is pushed to no phone."""
-    return "user" in (r.get("to") or ["user"])
+    """Whether a row of Claude's is news for the user: a reply only to agents is pushed to no phone,
+    nor a turn's mirrored answer (#1706: the terminal's own words, drawn quietly)."""
+    return "user" in (r.get("to") or ["user"]) and not r.get("mirror")
 
 
 def _inbound(r: dict) -> bool:
@@ -1228,6 +1229,82 @@ def turn_answer(text: str) -> str:
     return text[:TURN_ANSWER_MAX - len(TURN_ANSWER_CUT)].rstrip() + TURN_ANSWER_CUT
 
 
+# The mirror (#1706, 2026-12-03; the threads plan's "the chat stops being a side venue"). The chat
+# showed only what the orchestrator remembered to send with `wb chat reply`, and in a large context
+# it often forgot: the chat sat silent, a side venue. With the user's switch on (chat.json `mirror`,
+# `wb chat mirror on`, Settings' Web app row; off by default, so the GPU-only chat stays as it was,
+# byte for byte), the hosts post each main-loop turn's final text into its conversation at the turn's
+# end: Claude Code's mod from `turn.complete`'s `answer`, the OpenCode plugin from the execution's
+# last assistant message. Only that text, never a tool's output or thinking, cut as a turn's answer
+# is, with anything key-shaped replaced (`mirror_text`). Never twice: a turn that wrote any row of
+# Claude's into its conversation (a `wb chat reply`, the hosts' own `--turn-answer`) isn't mirrored.
+MIRROR_SECRETS = (
+    r"(?i:bearer)\s+\S+",
+    r"\b(?:gh[oprsu]_\w+|github_pat_\w+)",            # patches.TOKEN's
+    r"(?<![A-Za-z0-9])wb[au]-[A-Za-z0-9_\-]{20,}",     # a chat token of an agent's or a delegate's
+    r"\bAKIA[0-9A-Z]{16}\b", r"\bAIza[0-9A-Za-z_\-]{35}", r"\bxox[abprs]-[A-Za-z0-9\-]{10,}",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)")
+
+
+def mirror_on() -> bool:
+    """Whether the hosts mirror each turn's answer into the chat (chat.json `mirror`, off by default)."""
+    conf = store.read_json(config_path(), {})
+    return isinstance(conf, dict) and conf.get("mirror") is True
+
+
+def set_mirror(on: bool) -> None:
+    """chat.json `mirror` (#1706), the file's other keys as they were (ConfigError as set_theme's)."""
+    _set_conf("mirror", bool(on), "the mirror")
+
+
+def mirror_text(text: str) -> str:
+    """A turn's answer as the chat shows it: anything key-shaped (keyhole.KEYLIKE's provider keys, a
+    bearer credential, a GitHub or chat token, a private key; the user's own chat token) replaced
+    with keyhole.REDACTED, then cut as a turn's answer (turn_answer). The terminal showed it to the
+    user; a phone, a push or a shared screen is another place. Not keyhole's any-long-run rule:
+    every commit hash and session id would go."""
+    from .keyhole import KEYLIKE, REDACTED  # only here: the server imports chat
+    parts = [KEYLIKE[0], *MIRROR_SECRETS]
+    try:
+        mine = token_path().read_text().strip()
+    except OSError:
+        mine = ""
+    if len(mine) >= 16:
+        parts.insert(0, re.escape(mine))
+    return turn_answer(re.sub("|".join(parts), REDACTED, text))
+
+
+def mirror(text: str, after: int, turn: str = "", thread: str | None = None, **writer) -> dict | str:
+    """Post turn ``turn``'s final ``text`` into its conversation (``thread``, else the writer's,
+    `stamp`) as a quiet row of Claude's (`mirror`, `auto`, `to: ["user"]`, `turn`), unless the
+    switch is off or that turn already wrote into it: a row of Claude's at or past byte ``after``
+    of messages.jsonl (its size when the turn began, as the hosts read it) whose `thread` is this
+    one or none (any row, for a writer with no thread). The row, or why not: `off`, `empty`,
+    `replied`."""
+    if not mirror_on():
+        return "off"
+    if not (said := mirror_text(text)):
+        return "empty"
+    tid = stamp(thread).get("thread", "")
+    path = chat_dir() / "messages.jsonl"
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(min(max(after, 0, size - THREAD_BYTES), size))
+            data = f.read()
+    except FileNotFoundError:
+        data = b""
+    for line in data.splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue  # the first line, when the turn's start fell inside one
+        if isinstance(r, dict) and r.get("from") == "claude" and (not tid or r.get("thread") in (None, "", tid)):
+            return "replied"
+    return send(said, "claude", mirror=True, auto=True, to=["user"], turn=turn[:200],
+                **({"thread": tid} if tid else {}), **writer)
+
+
 def reply(text: str, to: list[str] | None = None, **extra) -> dict:
     """Claude's reply (`wb chat reply`), with `re` (``to``, else `taken`, for the listening
     session's own calls: `caller_listens`; another's goes to the user) and `to` (whose those
@@ -1287,8 +1364,10 @@ def waiting_on_user() -> bool:
 
 
 def addressed(row: dict, caller: str) -> bool:
-    """Whether Claude's ``row`` is for ``caller`` ("user", or an agent's name)."""
-    return row.get("from") == "claude" and caller in (row.get("to") or ["user"])
+    """Whether Claude's ``row`` is for ``caller`` ("user", or an agent's name). A turn's mirrored
+    answer (`mirror`, #1706) is for no one: a record of the terminal, never a reply a wait gets,
+    nor in an agent's view."""
+    return row.get("from") == "claude" and not row.get("mirror") and caller in (row.get("to") or ["user"])
 
 
 def wait_state(after: str, caller: str) -> dict | None:

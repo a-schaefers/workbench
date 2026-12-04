@@ -32,7 +32,8 @@ def expected(key: str, value) -> list[str]:
              "theme": ["chat", "theme", value],  # the web app's theme (#1719)
              "decide": ["decide", value], "decide-via": ["decide", "via", value],  # the decision model (#1722)
              "web-answers": ["chat", "answers", value],  # OpenCode's prompts answered from the web (#1708)
-             "newchat": ["chat", "newchat", value]}  # New chat from the web app (#1713)
+             "newchat": ["chat", "newchat", value],  # New chat from the web app (#1713)
+             "web-mirror": ["chat", "mirror", value]}  # each turn's answer in the chat (#1706)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if key in fixed:

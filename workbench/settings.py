@@ -175,6 +175,11 @@ ANSWERS = [("off", "Off (default)", "OpenCode's permission asks and questions ar
             "the chat says one waits."),
            ("on", "On", "Each permission ask and question of an OpenCode conversation is a card in the chat too, "
             "with Allow once and Reject (Always stays the terminal's); the first answer, here or there, wins.")]
+# Each turn's answer mirrored into the chat (#1706): `wb chat mirror on|off`, chat.json `mirror`, off by default
+MIRROR = [("off", "Off (default)", "The chat shows what the driver sends it with wb chat reply, and a turn's "
+           "answer to a message from here."),
+          ("on", "On", "Every turn's final answer in the terminal shows here too, quietly: folded, never pushed, "
+           "never read by another agent. A turn that already replied here isn't shown twice.")]
 SPLASH = [("on", "Enabled (default)", "The first /workbench of a session opens with a short animation; any "
            "key skips it."),
           ("off", "Off", "The Tasks page opens at once.")]
@@ -318,6 +323,7 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
           "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme", "newchat": "New chat",
           "web-answers": "Answer OpenCode's prompts here",
+          "web-mirror": "Show the terminal's answers here",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date", "decide": "Decision model",
           "decide-via": "Decision model runs on",
@@ -1045,6 +1051,7 @@ def _build() -> dict:
     answers = "on" if chat.answers_on() else "off"
     out.append(_choice("web-answers", "web", LABELS["web-answers"], ANSWERS, answers,
                        **({} if answers == "on" or _opencode_path() else {"hidden": True})))
+    out.append(_choice("web-mirror", "web", LABELS["web-mirror"], MIRROR, "on" if chat.mirror_on() else "off"))
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
@@ -1411,6 +1418,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["chat", "theme", value]
     if key == "web-answers":
         return ["chat", "answers", value]
+    if key == "web-mirror":
+        return ["chat", "mirror", value]
     if key == "newchat":
         return ["chat", "newchat", value]
     if key == "tool-updates":
@@ -1746,6 +1755,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return rest[0], rest[1]
     if cmd == "chat" and len(rest) == 2 and rest[0] == "answers":
         return "web-answers", rest[1]
+    if cmd == "chat" and len(rest) == 2 and rest[0] == "mirror":
+        return "web-mirror", rest[1]
     if a == ["optimize", "start"]:
         return "optimize", "start"
     if cmd == "upstream" and len(rest) == 2 and rest[0] == "mode":
@@ -1837,6 +1848,8 @@ def current(key: str):
             return chat.theme()
         if key == "web-answers":
             return "on" if chat.answers_on() else "off"
+        if key == "web-mirror":
+            return "on" if chat.mirror_on() else "off"
         if key == "newchat":
             return "on" if chat.new_chat_on() else "off"
         if key == "probe":

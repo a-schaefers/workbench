@@ -724,7 +724,7 @@
       || (listens && (m.from === 'user' || m.role === 'agent') && !rowThread(m) && !m.received && !m.expired))
   }
   const unreadIn = (id: string) => state.messages.filter(m => m.from === 'claude' && m.role !== 'agent' && forUser(m)
-    && rowThread(m) === id && !seen.has(m.id)).length
+    && !m.mirror && rowThread(m) === id && !seen.has(m.id)).length
   // the title's count with conversations: the rows of each unmuted one not seen here
   const threadsUnread = () => threadsOn() ? state.threads!.filter(t => !t.muted).reduce((n, t) => n + unreadIn(t.thread), 0) : 0
   const TH_STATUS: Record<string, string> = { terminal: 'waiting in the terminal', working: 'working', gpu: 'waiting for the GPU',
@@ -970,7 +970,7 @@
       }
       if (w.m) {
         if (el.getAttribute('aria-label') !== rowName(w.m)) { el.setAttribute('role', 'group'); el.setAttribute('aria-label', rowName(w.m)) }
-        el.className = `row ${w.m.role === 'agent' ? 'agent' : w.m.from}${w.m.from === 'claude' && !forUser(w.m) ? ' to-agent' : ''}${w.same ? ' same' : ''}${w.m.local ? ' pending' : ''}${w.m.error ? ' failed' : ''}`
+        el.className = `row ${w.m.role === 'agent' ? 'agent' : w.m.from}${w.m.from === 'claude' && !forUser(w.m) && !w.m.mirror ? ' to-agent' : ''}${w.m.mirror ? ' mirrored' : ''}${w.same ? ' same' : ''}${w.m.local ? ' pending' : ''}${w.m.error ? ' failed' : ''}`
         // a row's line made anew only when it says something new: one made on every update was
         // read out again and took the focus from its buttons (#1408, #1409)
         const meta = metaFor(w.m), was = el.querySelector<HTMLElement>('.meta')!, key = meta.textContent + '\n' + (w.m.text || '')
@@ -1155,13 +1155,29 @@
   $('about-x').onclick = () => setAbout(null)
   setAbout(about)
 
+  // A mirrored answer (#1706) folded under its first line: the conversation is all here, and what
+  // the driver sent the chat stands out from what it said in the terminal
+  const MIRROR_PEEK = 90
+  function folded(m: Msg, b: HTMLElement) {
+    const d = document.createElement('details'); d.className = 'mirror'
+    const first = (m.text.split('\n').find(l => l.trim()) || '').replace(/[*`#>_]/g, '').trim()
+    const sum = document.createElement('summary')
+    sum.append(span('mirror-tag', 'In the terminal'),
+      span('mirror-peek', first.length > MIRROR_PEEK ? first.slice(0, MIRROR_PEEK - 1).trimEnd() + '…' : first))
+    d.append(sum, b)
+    return d
+  }
+
   function makeRow(m: Msg) {
     const row = document.createElement('div')
     const b = document.createElement('div'); b.className = 'bubble'
     if (m.about) row.append(span('about-tag', aboutTag(m.about)))
     if (m.files && m.files.length) row.append(makeFiles(m.files))
     if (m.from === 'user' || m.role === 'agent') b.textContent = m.text
-    else if (seen.has(m.id) || firstVisit || document.hidden || reduced.matches) {
+    else if (m.mirror) {  // a turn's answer from the terminal (#1706): quiet, never counted, read out or paced
+      rich(b, m.text)
+      seen.add(m.id); save(K.seen, [...seen].slice(-500))
+    } else if (seen.has(m.id) || firstVisit || document.hidden || reduced.matches) {
       if (!seen.has(m.id) && !firstVisit && document.hidden && forUser(m)) { unread++; drawTitle() }
       rich(b, m.text)
       if (!seen.has(m.id) && !firstVisit) say(m.text)
@@ -1170,7 +1186,8 @@
       b.classList.add('flowing'); flows.set(m.id, { text: m.text, shown: 0, el: b })
       if (!flowTimer) flowTimer = setInterval(flowTick, FLOW_MS)
     }
-    if ((m.from !== 'user' && m.role !== 'agent') || m.text) row.append(b)
+    if (m.mirror) row.append(folded(m, b))
+    else if ((m.from !== 'user' && m.role !== 'agent') || m.text) row.append(b)
     if (m.shots) row.append(makeShots(m.shots))
     if (m.audio) row.append(makeListen(m.audio))
     if (m.images) row.append(makePicks(m.images))
