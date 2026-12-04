@@ -1016,7 +1016,8 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
     unanswered, and their turn end; stood by (``hand_off``: `wb attach`'s, which stood it by), what
     came meanwhile goes to the hosts, the terminal's (#1771: the driver that would have handed it off
-    is gone), STOP_HANDED saying so. A tmux host it was starting is ended too (#1772). Its tasks run
+    is gone), STOP_HANDED saying so, and the reply names them (`handed`: a wait on one goes on to
+    the terminal's answer). A tmux host it was starting is ended too (#1772). Its tasks run
     on. False when no turn ran."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
@@ -1049,7 +1050,8 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
             msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
             if t and (owed := _owed(tid, msgs, began)):
                 chat.reply(STOP_REPLY + (STOP_HANDED if handed else ""), to=owed, auto=True, thread=tid,
-                           turn_by=t.get("session"), driver={"tool": t.get("driver")})
+                           turn_by=t.get("session"), driver={"tool": t.get("driver")},
+                           handed=[m["id"] for m in handed])
             if ids:
                 chat.turn_ended(ids, by=t.get("session"), thread=tid)
         _hand_off(handed)

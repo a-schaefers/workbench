@@ -1478,8 +1478,11 @@ def wait_state(after: str, caller: str) -> dict | None:
         # never passed on: a wait on it held to its timeout, again and again, and the agent's
         # client waited out its whole deadline for an answer that could not come (#1138)
         return {"replies": [], "done": False, "expired": True}
-    # done since the last row the caller now has: its newest reply's turn, else the message's
-    me, turns = (replies or rows[at:at + 1])[-1], _turns()
+    # done since the last row the caller now has: its newest reply's turn, else the message's. A
+    # reply that says this message waits for a terminal (`handed`: wb attach --stop's, #1771)
+    # answers it nothing: its wait goes on to that terminal's turn, never done by the stop's end
+    mine = [r for r in replies if after not in (r.get("handed") or ())]
+    me, turns = (mine or rows[at:at + 1])[-1], _turns()
     # a reply's: a turn of the session that wrote it (`turn_by`; an older or another session's
     # row has none: any), never another session's turn ending meanwhile (#1303)
     by = me.get("turn_by")

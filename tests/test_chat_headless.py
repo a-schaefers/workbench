@@ -971,6 +971,27 @@ class WbAttach(FakeDrivers):
         self.assertEqual([(r["text"], r["re"]) for r in said], [(headless.STOP_REPLY + headless.STOP_HANDED, [a])])
         self.assertEqual(len(self.calls()), 0)                                 # no wb turn took it
         self.assertFalse(headless.running(tid))
+        self.assertEqual(said[0]["handed"], [b])
+
+    def test_a_wait_on_what_stop_handed_to_the_terminal_goes_on_until_the_terminal_answers_it(self):
+        # #1771 (the review of its first fix): the stop reply to A, and the stopped turn's end, made
+        # the agent's wait on B done before anything had answered B
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, a = self.opened(tok, gate=True)
+        b = self.send({"text": "and Y", "thread": tid}, tok)[1]["message"]["id"]
+        with self.here():
+            self.assertEqual(self.attach("--stop", "--print")[2], 0)
+        self.assertTrue(chat.wait_state(a, "hermes")["done"])                   # A: stopped, its wait over
+        got = chat.wait_state(b, "hermes")
+        self.assertEqual([r["text"] for r in got["replies"]], [headless.STOP_REPLY + headless.STOP_HANDED])
+        self.assertFalse(got["done"])                                          # B: shown it waits, still waited on
+        sid = tid.partition(":")[2]
+        chat.ack(b, sid, "now", tid)                                           # the terminal's turn takes it
+        chat.reply("Done: Y.", to=[b], thread=tid, turn_by=sid)
+        self.assertFalse(chat.wait_state(b, "hermes")["done"])
+        chat.turn_ended([b], by=sid, thread=tid)
+        got = chat.wait_state(b, "hermes")
+        self.assertEqual((got["replies"][-1]["text"], got["done"]), ("Done: Y.", True))
 
     def test_a_running_turn_is_followed_and_still_running_says_how_to_stop_it(self):
         tok = chat.agent_add("hermes", dispatch="claude")

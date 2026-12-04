@@ -8494,7 +8494,9 @@ client; the server needs no browser.
   posts from its own process, which has no `CLAUDE_PID` (`chat._hosts_own`: a turn's own answer, `auto`,
   `--turn-answer`, and the consent-waiting line, `--to=user`; never from an OpenCode session, whose
   plugin runs as the session that caller_listens matches, nor another driver's, the 2026-12-02 review):
-  only that session's turn end makes a wait on it done, #1303; on a row an OpenCode session wrote, `driver:
+  only that session's turn end makes a wait on it done, #1303; `handed?: [ids]`: on `wb attach --stop`'s
+  `STOP_REPLY`, what was sent meanwhile and now waits for the terminal, a wait on which it never makes
+  done, #1771; on a row an OpenCode session wrote, `driver:
   {tool: "opencode", model?}` and `opencode_session`, its `OPENCODE_SESSION_ID`, never `session`, `cli._chat_writer`,
   #1319: the plugin's owed-reply check, `chat.owed`, reads it, and the Claude Code mod's #1096 rule
   never hands a message to a session it can't judge). A `notice` (`wb chat notice`) has `text: "Claude is waiting for you in the
@@ -9406,8 +9408,10 @@ steps in at the computer with one command, tmux or not.
   conversation over in a terminal.` to what it owed, `turn_ended`; what was sent while it ran, held for
   wb's next turn, goes to open.json for the terminal, the reply adding `STOP_HANDED` ` What was sent
   since waits for that terminal: its answer comes from there.`, #1771: the driver that would have handed
-  it off is the one killed, so it went nowhere; its tasks run on). The sender's wait on such a message
-  is done with that reply, as a wait follows the reply chain; the terminal's answer comes after it. Still running:
+  it off is the one killed, so it went nowhere; its tasks run on). The reply names those messages
+  (`handed`), so the sender's wait on one shows it but is not done by the stopped turn's end
+  (`chat.wait_state` skips a reply whose `handed` holds the message): it waits on for the terminal's
+  turn. Still running:
   exit 1, no command. Then, for a Claude project wb made (`created`) or one Claude Code doesn't trust
   (`headless.trusted`, E19), `TRUST_NOTE` (Claude Code's trust dialog
   preselects "No, exit"; wb never answers it nor writes `~/.claude.json`). On a terminal and never in
