@@ -35,6 +35,9 @@ class NewChat(Served):
         self.bin.mkdir()
         (self.bin / "claude").write_text(headless_tests.FAKE_CLAUDE)
         (self.bin / "claude").chmod(0o755)
+        # a turn starts keep_awake's Windows side on WSL: test_chat_headless's fake powershell.exe,
+        # never Windows' own, whose cold start outlived tearDown there (run 47361350863, 2026-12-04)
+        headless_tests.fake_powershell(self.bin)
         self.log = tmp / "claude-calls.jsonl"
         os.environ.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", FAKE_CLAUDE_LOG=str(self.log))
         self.addCleanup(self.stop_turns)
