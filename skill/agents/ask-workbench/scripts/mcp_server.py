@@ -5,7 +5,8 @@ API and config as ask_workbench.py, for an agent that speaks MCP (#1138, #1366).
 
     python3 mcp_server.py        # started by the MCP client, which talks to it on stdin/stdout
 
-Tools: ask_workbench(text) sends one request and returns its id at once; get_reply(id) returns
+Tools: ask_workbench(text, repo?, thread?) sends one request and returns its id at once (and
+the conversation it went to); get_reply(id) returns
 the driver's replies to it, which driver answered, and where it stands (done, still working,
 waiting on the user's yes, replied with no driver listening, queued, expired); list_requests()
 lists this agent's requests. With a token that speaks as the user (`wb chat token add <name>
@@ -70,12 +71,19 @@ TOOLS = [
          "Hand ONE request to the user's lead, Workbench's driver (a Claude Code or OpenCode "
          "session in workbench mode on this machine), and get its request id at once. For large "
          "or cross-cutting changes, design and review, or work that needs several agents; do "
-         "small edits yourself. Name the repository's path, the goal and what done means. Then "
+         "small edits yourself. Name the repository's path (as `repo`, and in the text), the goal "
+         "and what done means. Then "
          "call get_reply with the id: the work can take minutes or hours. The driver asks the "
          "user itself before anything that needs their yes (spending, pushing, deleting): you "
          "can't give it."),
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "the request, 1 to 8000 characters"},
+         "repo": {"type": "string", "description": (
+             "optional, the project's absolute path: the driver's conversation in it takes the "
+             "request (the most recently active of several), else whichever driver listens")},
+         "thread": {"type": "string", "description": (
+             "optional, instead of repo: a conversation's id, one this token opened or the user "
+             "lent it")},
          "key": {"type": "string", "description": (
              "optional, 1 to 64 of A-Z a-z 0-9 . _ : -: the same key on a retry of this request "
              "sends it once (each call without one is a new request)")}},
@@ -197,28 +205,34 @@ def _error(got: dict, code) -> str:
     return str(got.get("error") or f"HTTP {code}")
 
 
-def ask(text: str, key: str = "") -> dict:
+def ask(text: str, key: str = "", repo: str = "", thread: str = "") -> dict:
     """Send one request, at once; its id. Checks first that a session listens (nothing is sent
-    otherwise, as ask_workbench.py). ``key`` (else a new one) is both the send's `cid` and its
-    Idempotency-Key: a send cut off is sent again under it, and lands once."""
+    otherwise, as ask_workbench.py), unless it names a project (``repo``) or a conversation
+    (``thread``, #1709): the chat routes it then, and says where. ``key`` (else a new one) is both
+    the send's `cid` and its Idempotency-Key: a send cut off is sent again under it, and lands once."""
     if not text.strip():
         raise Refusal("text is the request: 1 to 8000 characters")
     if key and not KEY.fullmatch(key):
         raise Refusal("key is 1 to 64 of A-Z a-z 0-9 . _ : -")
+    if repo and thread:
+        raise Refusal("repo or thread, not both")
+    if repo and not os.path.isabs(os.path.expanduser(repo)):
+        raise Refusal("repo is the project's absolute path")
+    place = {"repo": repo} if repo else {"thread": thread} if thread else {}
     key = key or str(uuid.uuid4())
     code, health = call("GET", "/health")
     if code == 404:  # a chat before 2.0
         raise Refusal(NO_V1)
     if code != 200:
         raise Refusal(f"the chat answered {_error(health, code)}")
-    if not health.get("listening"):
+    if not health.get("listening") and not place:
         raise Refusal("no driver is listening (no Claude Code or OpenCode session in workbench "
                       "mode with the web chat on): nothing was sent. Do it yourself, or try later")
     why = ""
     for n in range(SEND_TRIES):
         answered: dict = {}
         try:
-            code, got = call("POST", "/send", {"text": text, "cid": key},
+            code, got = call("POST", "/send", {"text": text, "cid": key, **place},
                              {"Idempotency-Key": key}, answered=answered)
         except OSError as e:  # reset or refused: the chat restarting (it re-execs on an update)
             code, got = None, {"error": str(e)}
@@ -229,7 +243,10 @@ def ask(text: str, key: str = "") -> dict:
             lst = got.get("listener")
             return {"id": msg.get("id"), "key": key, "listening": lst is not None,
                     "driver": client.who((lst or {}).get("driver") or health.get("driver")),
-                    "replayed": answered.get("idempotent-replayed") == "true"}
+                    "replayed": answered.get("idempotent-replayed") == "true",
+                    # where it went (#1709): a conversation, or whichever driver listens
+                    "thread": got.get("thread"), "routed": got.get("routed") or "listener",
+                    "resume": got.get("resume")}
         if got.get("code") == "idempotency_key_reused":
             raise Refusal(f"key {key} went with another request in the last 24 hours: nothing was "
                           "sent. Ask without a key (or a new one) for a new request")
@@ -456,8 +473,12 @@ def settings(key, value) -> dict:
 def run_tool(name: str, args: dict) -> tuple[str, dict]:
     """(text, structured result) of one tool call; Refusal for one that can't go ahead."""
     if name == "ask_workbench":
-        got = ask(str(args.get("text", "")), str(args.get("key") or ""))
+        got = ask(str(args.get("text", "")), str(args.get("key") or ""), str(args.get("repo") or ""),
+                  str(args.get("thread") or ""))
         where = f"{got['driver'] or 'the driver'} is listening" if got["listening"] else "it waits in the queue"
+        if got["thread"]:  # #1709: the conversation the chat routed it to
+            where = (f"to conversation {got['thread']}" + (" (headless)" if got["routed"] == "headless" else "")
+                     + (f"; the user opens it with {got['resume']}" if got["resume"] else ""))
         if got["replayed"]:
             where = f"once: key {got['key']} had sent it already, and it was not sent again"
         return (f"request {got['id']}: sent ({where}). Call get_reply with id {got['id']} for "

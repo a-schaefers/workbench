@@ -2,8 +2,14 @@
 """Hand a request to Workbench's driver (the lead: Claude Code or OpenCode, whichever listens
 on the web chat) through the chat's API, and print the driver's replies.
 
-    ask_workbench.py "<request>" [--file F]... [--timeout S] [--key K]
+    ask_workbench.py "<request>" [--repo PATH | --thread ID] [--file F]... [--timeout S] [--key K]
     ask_workbench.py --after <message or reply id> [--timeout S]     # wait for a later report
+
+--repo names the project (an absolute path): the request goes to the driver's conversation in it
+(the most recently active of several), else to whichever session listens; --thread names one
+conversation, one this token opened or the user lent it (`wb chat token lend`). On stderr,
+"[to <conversation>]" or "[to whichever driver listens]" says where it went, and with a
+conversation the command that opens it in a terminal.
 
 Environment: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090) and WORKBENCH_TOKEN
 (this agent's token, from `wb chat token add <name>`), or WORKBENCH_TOKEN_FILE, a file holding it
@@ -239,12 +245,13 @@ def upload(path: Path, key: str) -> str:
     return uid
 
 
-def send(text: str, files: list[str], key: str) -> dict:
+def send(text: str, files: list[str], key: str, place: dict | None = None) -> dict:
     """POST /api/send, waiting out a rate limit, and sent again when the chat cut it (a reset, 502
     to 504) for up to OUTAGE_MOST: one Idempotency-Key (and cid) ``key`` for every try, so a send
     that landed before the cut is answered with its message, never sent twice (#1138). Still cut
-    then: Unreachable, with the key, for main to name (exit 2)."""
-    body = {"text": text, "cid": key, **({"files": files} if files else {})}
+    then: Unreachable, with the key, for main to name (exit 2). ``place``: `{repo}` or `{thread}`,
+    where it goes (#1709)."""
+    body = {"text": text, "cid": key, **({"files": files} if files else {}), **(place or {})}
     limited, pause, cut_since = 0, RETRY_FIRST, None
     while True:
         try:
@@ -267,6 +274,14 @@ def send(text: str, files: list[str], key: str) -> dict:
         if code != 200:
             raise RuntimeError(got.get("error") or f"HTTP {code}")
         return got
+
+
+def went(sent: dict) -> str:
+    """Where a send went, as the chat answered (#1709: `thread`, `routed`, `resume`), in words."""
+    if not sent.get("thread"):
+        return "[to whichever driver listens]"
+    how = " (headless)" if sent.get("routed") == "headless" else ""
+    return f"[to {sent['thread']}{how}" + (f"; open it with: {sent['resume']}]" if sent.get("resume") else "]")
 
 
 def follow(after: str, until: str, deadline: float) -> int:
@@ -342,6 +357,9 @@ def follow(after: str, until: str, deadline: float) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Hand a request to Workbench's driver (its web chat API).")
     p.add_argument("request", nargs="?", help="what to ask: one request, with the repo and the goal")
+    p.add_argument("--repo", metavar="PATH", help="the project (an absolute path): its conversation takes the "
+                   "request, else whichever driver listens")
+    p.add_argument("--thread", metavar="ID", help="the conversation: one this token opened, or the user lent it")
     p.add_argument("--file", action="append", default=[], help="a file to attach (again for more)")
     p.add_argument("--timeout", type=float, default=3600, help="seconds to wait in all (default 3600)")
     p.add_argument("--after", metavar="ID", help="send nothing: wait for the driver's next report after "
@@ -353,19 +371,24 @@ def main(argv=None) -> int:
         p.error("a request, or --after <id>")
     if a.key is not None and not (a.request and KEY.fullmatch(a.key)):
         p.error("--key goes with a request: 1 to 64 printable characters, no spaces")
+    if (a.repo or a.thread) and not a.request or a.repo and a.thread:
+        p.error("--repo or --thread goes with a request, one of them")
+    place = {"repo": os.path.abspath(os.path.expanduser(a.repo))} if a.repo else {"thread": a.thread} if a.thread else {}
     deadline = time.monotonic() + a.timeout
     try:
         if a.after:  # a message already sent: no listener needed, its reply can still come (#1697)
             return follow(a.after, "reply", deadline)
         _, health = call("GET", "/api/health")
-        if not health.get("listening"):  # only a new request needs a session to read it
+        if not health.get("listening") and not place:  # only a new request needs a session to read it
             return _say("no driver is listening (no Claude Code or OpenCode session in workbench "
                         "mode with the web chat on): do it yourself, or try later", 2)
         key = a.key or str(uuid.uuid4())
-        sent = send(a.request, [upload(Path(f), key) for f in a.file], key)
+        sent = send(a.request, [upload(Path(f), key) for f in a.file], key, place)
         mid = sent["message"]["id"]
         print(f"[message {mid}]", file=sys.stderr, flush=True)
-        if sent.get("listener") is None:
+        if "routed" in sent:
+            print(went(sent), file=sys.stderr, flush=True)
+        if sent.get("listener") is None and not sent.get("thread"):
             return _say(f"no driver is listening: message {mid} waits in the queue", 2)
         return follow(mid, "done", deadline)
     except Refused as e:

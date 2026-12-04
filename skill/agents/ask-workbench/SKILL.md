@@ -48,11 +48,19 @@ Do small, local edits yourself: a round trip costs more than they do.
 2. **Send one request.** The client script does the rest:
 
    ```sh
-   python3 scripts/ask_workbench.py "In ~/src/app: add a --json flag to 'app list'. Done means: tests pass, on a branch, not merged." --file notes.md
+   python3 scripts/ask_workbench.py "In ~/src/app: add a --json flag to 'app list'. Done means: tests pass, on a branch, not merged." --repo ~/src/app --file notes.md
    ```
 
-   It checks health, uploads each `--file`, sends, prints the driver's replies as they come, and
-   exits. On stderr it names which driver answered, `[answered by Claude Code]` or `[answered by
+   `--repo <the project's path>` sends it to the driver's conversation in that project (the most
+   recently active of several, a driver listening or not), else to whichever driver listens;
+   stderr says where: `[to <conversation>; open it with: <command>]` or `[to whichever driver
+   listens]`. `--thread <id>` names one conversation instead: one the user lent your token (`wb
+   chat token lend`). A token the user scoped to projects (`wb chat token add <name> --repo
+   <path>`) reaches only those: with no `--repo` it goes to its one, and outside them, or with
+   nothing open there, it is refused (`out_of_scope`, `no_thread`: try later).
+
+   It checks health (with `--repo` or `--thread` it sends anyway: the chat routes it), uploads
+   each `--file`, sends, prints the driver's replies as they come, and exits. On stderr it names which driver answered, `[answered by Claude Code]` or `[answered by
    OpenCode (<its model>)]`, when the chat says (workbench 2.2 and later).
    - `0`: the driver's turn is done (or, with no driver listening, its reply came and nobody
      listened for 10 s after). Read the report.
@@ -82,7 +90,9 @@ Do small, local edits yourself: a round trip costs more than they do.
 
 **Over MCP instead.** If you take tools from an MCP client, the user can add
 `scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives an agent's token three tools (a token that speaks as the user, a fourth, `workbench_settings`):
-- `ask_workbench(text)`: sends one request and returns its id at once.
+- `ask_workbench(text, repo?, thread?)`: sends one request and returns its id at once, and with
+  `repo` (the project's absolute path) or `thread`, the conversation it went to (`thread`,
+  `routed`, `resume`).
 - `get_reply(id)`: the driver's replies, which driver answered, and whether it is done, still
   working, waiting on the user's yes, replied (its reply came with nobody listening: that is
   the answer), queued (not read yet, nobody listening) or expired; `listening` says whether a
@@ -106,7 +116,7 @@ For a client that reads an `mcpServers` map (Cursor, Gemini CLI):
 "mcpServers": {"ask-workbench": {"command": "python3", "args": ["/path/to/scripts/mcp_server.py"], "env": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/<your name>"}}}
 ```
 
-Without the script, with curl: `POST /api/v1/send` `{"text": "…"}` with an `Idempotency-Key:
+Without the script, with curl: `POST /api/v1/send` `{"text": "…", "repo": "/abs/path"}` with an `Idempotency-Key:
 <a fresh UUID>` header (send again with the same key after a cut: never twice) returns the
 message's id; then `GET /api/v1/wait?after=<id>&timeout=300` until `done` is true, each time after
 the last reply's id (the reference has the whole flow). A reply's `driver` says who wrote it.
@@ -135,7 +145,7 @@ You never answer for the user: a prompt, a form, a consent or a Settings change 
 `agent_forbidden`, whatever your token. Ask the user instead.
 
 ## Etiquette
-- One request per message. Name the repository's path and the goal.
+- One request per message. Name the repository's path (as `--repo`, and in your words) and the goal.
 - Say what "done" means: tests passing, a branch, a pull request (which needs the user's yes),
   or just a plan.
 - Attach what the driver needs to read (`--file`), rather than pasting it.

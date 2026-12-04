@@ -176,6 +176,8 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "413":
@@ -618,6 +620,11 @@ paths:
                 authority:
                   type: string
                   enum: [agent, user]
+                repos:
+                  type: array
+                  items:
+                    type: string
+                  description: the projects its sends reach, absolute paths (none, every one)
                 revoke:
                   type: string
       responses:
@@ -945,13 +952,14 @@ components:
       description: >-
         an agent token from another machine (not_local), the user's alone (agent_forbidden), a Host
         the chat doesn't answer to (unknown_host), a web page that isn't the chat's own, by its Origin
-        or Sec-Fetch-Site, which a script never sends (foreign_origin), or refused otherwise (forbidden)
+        or Sec-Fetch-Site, which a script never sends (foreign_origin), a conversation not the agent's
+        (not_yours), a project outside the token's repositories (out_of_scope), or refused otherwise (forbidden)
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
     NotFound:
-      description: no such path, message, upload, file, screenshot, take, open task or listener; for an agent, also one not in its view (not_found)
+      description: no such path, message, upload, file, screenshot, take, open task, listener or conversation; for an agent, also one not in its view (not_found)
       content:
         application/json:
           schema:
@@ -960,7 +968,8 @@ components:
       description: >-
         another sender's cid or upload id, something else where an upload goes, wb refusing a setting
         (with the rows, and for How you work's Save over a newer page its clash), or the GPU busy with a
-        task (conflict)
+        task (conflict); a scoped token's project with no conversation that can take its message
+        (no_thread)
       content:
         application/json:
           schema:
@@ -1045,7 +1054,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, no_thread, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
@@ -1425,6 +1434,18 @@ components:
         about:
           type: object
           description: the user's only, what it answers (a pair of screenshots, an audio take, a kept image, a whole image shortlist, or {task})
+        repo:
+          type: string
+          maxLength: 4096
+          description: >-
+            the project, an absolute path (a subdirectory names its repository): its one live
+            conversation takes the message, the most recently active of several, else whichever
+            driver listens; a token scoped to repositories sends to its one by default
+        thread:
+          type: string
+          description: >-
+            instead of repo, a conversation's id (claude:… or opencode:…): for an agent's token,
+            one its request opened or the user lent it (wb chat token lend)
     SendResponse:
       type: object
       required: [message, listener, state]
@@ -1435,3 +1456,15 @@ components:
           $ref: "#/components/schemas/Listener"
         state:
           $ref: "#/components/schemas/State"
+        thread:
+          type: [string, "null"]
+          description: >-
+            the conversation the message went to, null for whichever driver listens; on a token's
+            send, or one that named repo or thread (the page's plain send has none of the three)
+        routed:
+          type: string
+          enum: [thread, listener, headless]
+          description: thread (that conversation), listener (the queue, as before), headless (a conversation opened for it)
+        resume:
+          type: [string, "null"]
+          description: the command that opens the conversation in a terminal, for the user
