@@ -109,7 +109,7 @@ WORKFLOW_LABELS = {"find": "Finder", "verify": "Verifier", "judge": "Judge", "fi
 FOLLOW, OWN = "follow", "own"  # wb route <workflow role> follow|own
 # the keys a workflow role's row holds: its model (a row of its own copies them from the role it
 # followed, so `own` moves nothing); its Used for and skills are its card's
-MODEL_KEYS = ("via", "gpu", "api", "thinking", "thinking_review", "order", "fallback", "thinks")
+MODEL_KEYS = ("via", "gpu", "api", "thinking", "thinking_review", "order", "fallback", "thinks", "busy")
 CUSTOM_RE = re.compile(r"^[a-z][a-z0-9-]{1,23}$")
 CUSTOM_MAX = 12
 LABEL_MAX = 40
@@ -139,6 +139,11 @@ AGENTS_BACK = "It waits: tell the user in one line; Agents on Both (wb route all
 # running task never moves, nor does anything go from API to the GPU, but by the role's fallback,
 # #1196). Agents GPU overrides it.
 BUSY = ("wait", "api")
+# A role's own `busy` (2026-12-04, the owner: "if both is selected … gpu is the preferred and api the
+# fallback"): routes.json `roles.<role>.busy`, wait or api, set by `wb route <role> --busy`, Settings'
+# Runs on: Both. Missing, the document's `busy` above holds for it (busy_api), so a file from before
+# reads as it did; `wb route busy` stays the default for every role without its own
+RUNS = ("gpu", "api", "both")  # Settings' Runs on (role_runs): its side, Both its GPU with the busy GPU's API
 BUSY_LINE = "GPU busy: on the role's API model, as you set"  # wb start's line when it applies
 THINKING = ("off", "on")
 # A role's `thinking_review` on (#1059, off by default): with its thinking off, an API task runs the
@@ -209,6 +214,28 @@ def unreadable(why) -> str:
 
 def default_role() -> dict:
     return {"via": "gpu", "gpu": AUTO, "thinking": "off"}
+
+
+def name_from(label, taken=()) -> str:
+    """A role's name made from its ``label`` (Settings' Add a role, 2026-12-04: the owner, "hard to
+    tell whats required", so the name is no longer asked first): lowercase ASCII, each run of
+    anything else one dash, leading words that don't start with a letter dropped, cut at CUSTOM_RE's 24; "-2", "-3"… after
+    one ``taken``, a built-in's or RESERVED; "" when nothing of it is left (the user then names it).
+    settings.ts's nameFrom says the same (Couplings)."""
+    import unicodedata
+    text = unicodedata.normalize("NFKD", str(label or "")).encode("ascii", "ignore").decode().lower()
+    words = [w for w in re.split(r"[^a-z0-9]+", text) if w]
+    while words and not words[0][0].isalpha():  # "3D art" is art: a name starts with a letter
+        words.pop(0)
+    base = "-".join(words)[:24].rstrip("-")
+    if not CUSTOM_RE.match(base):
+        return ""
+    used = {*taken, *ROLES, *RESERVED, *WORKFLOW}
+    name, n = base, 1
+    while name in used:
+        n += 1
+        name = f"{base[:24 - len(str(n)) - 1].rstrip('-')}-{n}"
+    return name
 
 
 def custom_why(name: str, label, like=None, about=None, new: bool = False) -> str:
@@ -460,7 +487,7 @@ def normalize(doc) -> dict:
                 raise RoutesError(f"{r}'s skills_mode is {e['skills_mode']!r}, not auto or mine")
             if e["skills_mode"] == "mine":
                 row["skills_mode"] = "mine"
-        for key, allowed in (("via", VIAS), ("thinking", THINKING), ("thinking_review", THINKING)):
+        for key, allowed in (("via", VIAS), ("thinking", THINKING), ("thinking_review", THINKING), ("busy", BUSY)):
             if key in e:
                 if e[key] not in allowed:
                     raise RoutesError(f"{r}'s {key} is {e[key]!r}, not {' or '.join(allowed)}")
@@ -578,12 +605,30 @@ def agents_gpu() -> bool:
         return False
 
 
+def busy_of(doc: dict, role: str) -> str:
+    """``role``'s busy-GPU rule: its own `busy` (Runs on: Both, 2026-12-04), else the document's
+    (`wb route busy`, #1023), else wait."""
+    own = (doc["roles"].get(role) or {}).get("busy")
+    return own if own in BUSY else doc.get("busy") if doc.get("busy") in BUSY else "wait"
+
+
 def busy_api(doc: dict, role: str) -> str | None:
     """The API model ``role`` starts on while the GPU is busy (#1023): its own API model, when
-    the user opted in (`busy` api), Agents isn't GPU and the role runs on the GPU; else None."""
-    if doc.get("busy") != "api" or doc.get("use") == "gpu" or effective_via(doc, role) != "gpu":
+    the user opted in (its own `busy` api, else the document's), Agents isn't GPU and the role runs
+    on the GPU; else None."""
+    if busy_of(doc, role) != "api" or doc.get("use") == "gpu" or effective_via(doc, role) != "gpu":
         return None
     return doc["roles"][role].get("api") or None
+
+
+def role_runs(doc: dict, role: str) -> str:
+    """Settings' Runs on for ``role`` (RUNS), from its own row and the busy rule, never the Agents
+    switch (which holds every role over for now): api on its API side; both on the GPU with an API
+    model the busy GPU sends it to; else gpu."""
+    row = doc["roles"].get(role) or {}
+    if row.get("via") == "api":
+        return "api"
+    return "both" if row.get("api") and busy_of(doc, role) == "api" else "gpu"
 
 
 def busy_api_any(doc: dict) -> bool:
@@ -845,7 +890,7 @@ def _busy_part(doc: dict, new: dict, cap, free: Callable[[str], bool] = lambda m
         return "", False
     if now == "wait":
         return "When the GPU is busy: the role's API model → wait (queue, as before)", False
-    has = [r for r in roles_of(new) if new["roles"][r].get("api")]
+    has = [r for r in roles_of(new) if new["roles"][r].get("api") and new["roles"][r].get("busy") != "wait"]
     if cap is None and _priced(has, new, free):
         raise _NoCap()
     what = ([f"a role with an API model ({', '.join(has)}) starts on it while the GPU is busy",
@@ -1059,8 +1104,19 @@ def _role_part(r: str, old: dict, row: dict, cap, who: Callable[[str], str],
     if row.get("order") and old.get("order") != row["order"] and not (moved and on_api):
         clauses.append(f"backends {', '.join(old.get('order') or ['none'])} → {', '.join(row['order'])}")
         gated = True  # where the code goes, within OpenRouter (#1021)
+    if old.get("busy") != row.get("busy"):
+        # its own busy-GPU rule (2026-12-04): said here so the role's row is written; the start it
+        # newly sends to API is _busy_newly's clause, with the yes and the cap
+        was_b, now_b = busy_of(doc_of(new, r, old), r), busy_of(after, r)
+        clauses.append(f"when the GPU is busy: {'its API model' if was_b == 'api' else 'wait'} → "
+                       f"{'its API model' if now_b == 'api' else 'wait'}")
     more, g = _fallback_part(old, row, cap, who, thinks, free)
     return clauses + more, gated or g
+
+
+def doc_of(new: dict, role: str, row: dict) -> dict:
+    """``new`` with ``role``'s row as ``row``: the document as it was for that role."""
+    return {**new, "roles": {**new["roles"], role: row}}
 
 
 def _goes_to(roles: list, doc: dict, who: Callable[[str], str]) -> str:
@@ -1121,7 +1177,8 @@ def change(doc: dict, role: str | None, via: str | None = None, gpu: str | None 
            who: Callable[[str], str] = lambda mid: mid.split("/", 1)[0], use: str | None = None,
            order: list[str] | None = None, busy: str | None = None, fallback: str | None = None,
            free: Callable[[str], bool] = lambda mid: False,
-           thinks: Callable[[str, str], str] = plain_thinks, thinking_review: str | None = None) -> Change:
+           thinks: Callable[[str, str], str] = plain_thinks, thinking_review: str | None = None,
+           role_busy: str | None = None) -> Change:
     """What a `wb route` does to ``doc``: ``role`` one of ROLES, "all" (``use``, the Agents
     switch, ``thinking`` and ``thinking_review`` only) or None (the cap alone). ``who``: an API
     id's provider, as the user knows it (the catalog's name); ``thinks``: what an API id does with a thinking setting,
@@ -1134,10 +1191,12 @@ def change(doc: dict, role: str | None, via: str | None = None, gpu: str | None 
     (meter.is_free): its role's line says FREE_LINE, and no cap is taken while every model newly
     on API is free (#1193). ``fallback`` (#1196): an API id, FALLBACK_GPU, or FALLBACK_OFF to
     clear it; an API one that is the role's own API model, on the same provider, or OpenRouter's
-    is refused. ``thinking_review`` (#1059): off or on, the role's self-review thinking."""
+    is refused. ``thinking_review`` (#1059): off or on, the role's self-review thinking.
+    ``role_busy`` (2026-12-04): the role's own busy-GPU rule, wait or api (Settings' Runs on: Both),
+    which needs an API model as the API side does."""
     args = dict(role=role, via=via, gpu=gpu, api=api, thinking=thinking, who=who, use=use,
                 order=order, busy=busy, fallback=fallback, free=free, thinks=thinks,
-                thinking_review=thinking_review)
+                thinking_review=thinking_review, role_busy=role_busy)
     try:
         return _change(doc, day_usd=day_usd, **args)
     except _NoCap:
@@ -1272,7 +1331,7 @@ def _change(doc: dict, role: str | None, via: str | None, gpu: str | None, api: 
             thinking: str | None, day_usd, who: Callable[[str], str], use: str | None,
             order: list[str] | None, busy: str | None, fallback: str | None,
             free: Callable[[str], bool], thinks: Callable[[str, str], str],
-            thinking_review: str | None = None) -> Change:
+            thinking_review: str | None = None, role_busy: str | None = None) -> Change:
     # a deep workflow's role still following (#1652): changed from the model it follows, its row
     # of its own made by the change
     doc = seeded(doc, role) if role not in (None, "all") and is_workflow(role, doc) else doc
@@ -1322,6 +1381,12 @@ def _change(doc: dict, role: str | None, via: str | None, gpu: str | None, api: 
             raise RoutesError(f"{r} has no API model yet: wb route {r} <provider/model>")
         if via is not None:
             row["via"] = via
+        if role_busy is not None:
+            if role_busy not in BUSY:
+                raise RoutesError(f"busy is wait or api, not {role_busy!r}")
+            if role_busy == "api" and not row.get("api"):
+                raise RoutesError(f"{r} has no API model yet: wb route {r} --api <provider/model>")
+            row["busy"] = role_busy
         clauses, g = _role_part(r, old, row, cap, who, new, free, thinks)
         if not clauses:
             continue
@@ -1521,6 +1586,11 @@ def summary(doc: dict) -> str:
         text = f"{r}{own} GPU " + ("(the router picks)" if row["gpu"] == AUTO else row["gpu"])
         if row.get("api"):
             text += f", API kept: {row['api']}{backends}"
+            # its own busy-GPU rule (2026-12-04), where it differs from the document's tail
+            if row.get("busy") == "api" and doc.get("busy") != "api":
+                text += ", on it when the GPU is busy"
+            elif row.get("busy") == "wait" and doc.get("busy") == "api":
+                text += ", waits when the GPU is busy"
         if row["thinking"] == "on":
             text += ", thinking on"
         elif row.get("thinking_review") == "on":  # #1059: kept for API, as thinking is
@@ -1601,11 +1671,13 @@ def off_api(role: str | None, doc: dict | None = None) -> tuple[str, str, str] |
     if effective_via(doc, role) == "api":
         if doc.get("use") != "api":
             return plain
-        if doc["roles"][role]["via"] == "gpu" and doc.get("busy") != "api":
+        if doc["roles"][role]["via"] == "gpu" and busy_of(doc, role) != "api":
             return "Agents on Both or GPU", "set Agents to Both or GPU", "wb route all both|gpu"
         return "Agents on GPU", "set Agents to GPU", "wb route all gpu"
     if busy_api(doc, role):
-        return "waiting for a busy GPU", "have starts wait for a busy GPU", "wb route busy wait"
+        # its own rule (Runs on: Both, 2026-12-04) is undone on the role, the default with wb route busy
+        how = f"wb route {role} --busy wait" if doc["roles"][role].get("busy") == "api" else "wb route busy wait"
+        return "waiting for a busy GPU", "have starts wait for a busy GPU", how
     return None
 
 

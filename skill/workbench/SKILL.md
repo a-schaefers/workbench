@@ -324,8 +324,9 @@ gpu|api|both`) puts every role on one side, or Both: each role as set. A role th
 (no key, no GPU model, Agents on API with no API model for it) exits 3 with one line of choices:
 tell the user in one line what it names (what only they can provide), and never retry with another
 `--role` or `--model` to dodge it.
-The exceptions are theirs: with **When the GPU is busy** set to the role's API model (`wb route busy
-api`), a start that would wait for the GPU runs on the role's API model, and its output says `GPU busy:
+The exceptions are theirs: with **When the GPU is busy** set to the role's API model (a role's own,
+Settings' Runs on: Both, `wb route <role> gpu --busy api`; or every role's default, `wb route busy api`), a
+start that would wait for the GPU runs on the role's API model, and its output says `GPU busy:
 on the role's API model, as you set`; and a role's **fallback** (`wb route <role> fallback
 <provider/model>|gpu|none`) takes a task whose API model's provider is out of credit, rate-limited or
 down, at the start or once mid-task (`on the role's fallback, as you set`; the report's `fallback:`
@@ -348,7 +349,7 @@ Only a role added and a role's model are ever learned: never `--learned` for the
 GPU, the Agents switch, a fallback, thinking, skills, `local_only` or the paid limit (wb refuses
 them). The user's words win and stay: when they say which model a role uses, that a role shouldn't
 exist, or what to do when the GPU is busy, add `--said "<their words>"` to the change (`wb route
-busy api|wait` takes it always: the busy GPU is never a guess); it writes their line in How you
+busy api|wait` and `wb route <role> --busy api|wait` take it always: the busy GPU is never a guess); it writes their line in How you
 work's Roles section, which no learned change reverses. Their "undo that" is `wb route undo <role>
 --said "<their words>"`; Settings shows each learned change on its role's card, with an Undo there.
 A deep workflow's role (find, verify, judge, fix, review, build, choose, critic) runs on the role it
@@ -379,7 +380,7 @@ tweak all the knobs for you as it learns from you just talking to it and asking 
   back: "Settings › <row>: <old> → <new> (say "put it back" and I will)". A change they put back,
   and a no, is never made again: `wb notes add "Settings: <row> stays <value>"` at once.
 - **Only on their word**, never as a guess: what spends or raises a limit (the day cap up or off,
-  the paid limit up, a role or the Agents switch onto an API model, `busy` onto API), Posting to
+  the paid limit up, a role or the Agents switch onto an API model, `busy` onto API, a role's own or the default), Posting to
   GitHub, and Asking first itself. On their ask these run at once as any setting does.
 Asking first decides whether you ask before a change you make (`wb studio asks settings`: at
 Careful you ask first; below it you make it and say so). For a setting that needs more to work, a

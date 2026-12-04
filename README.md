@@ -145,8 +145,8 @@ Three roles come built in, and you can add as many of your own as you need:
 The orchestrator agent picks a role by its **Used for** description, which you can rewrite for any
 role. You can also limit a role to skills you choose.
 
-To add a role, use **Add a role** in Settings, or ask the orchestrator agent. Give it a name and a
-Used for description, then choose its model and fallback as for any role.
+To add a role, use **Add a role** in Settings, or ask the orchestrator agent. Give it a label and a
+Used for description, then choose what it runs on and its model, as for any role.
 
 A role can also make media instead of code: give it one of your image, audio or video engines,
 local or a paid service, and that kind of work goes there. For example:
@@ -172,8 +172,8 @@ announced with a way to undo it, and undoing one records your choice, so it isn'
   API models for the subagents. No GPU needed.
 - **Hybrid:** an API model as the orchestrator agent, with the roles split between your GPUs and API
   models: for example, Complex coding on a large local model and English writing on an API model,
-  or the reverse. If you allow it (Settings, **When the GPU is busy**), an API model takes the GPU's
-  work while the GPU is busy.
+  or the reverse. A role set to run on **Both** (in Settings) prefers the GPU and moves new work to
+  its API model while the GPU is busy.
 
 On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
 from your results which local model suits each kind of work. Once a week it checks for better ones.

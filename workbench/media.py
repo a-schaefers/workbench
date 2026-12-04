@@ -333,6 +333,16 @@ def online(e: dict) -> str:
     return "" if boxes(e) or shares_gpu(host) else host
 
 
+def listed(name: str, e: dict) -> dict:
+    """An engine as `wb models --json`'s media lists it (images|audio|videos.choices): its name,
+    whether it needs this GPU (on_gpu), its `label` when it has one, and `online` and `paid` (an
+    online engine with a key of its own) so Settings marks a service where a role picks its engine
+    (2026-12-04: the owner's "Art on VidLab" role showed nothing of where its art was made)."""
+    away = bool(online(e))
+    return {"name": name, "gpu": on_gpu(e), **({"label": e["label"]} if isinstance(e.get("label"), str) and e["label"].strip() else {}),
+            "online": away, "paid": away and bool(e.get("key"))}
+
+
 def online_mark(e: dict) -> str:
     """An online engine's mark in `wb image|audio|video --list`, or ""."""
     return f" · online ({host}): the brief leaves this machine, one candidate unless asked" if (host := online(e)) else ""

@@ -96,7 +96,7 @@ def choices() -> dict:
     engine, with whether it needs this GPU (media.on_gpu)."""
     have = engines()
     return {k: {"default": default_of(k, have),
-                "engines": [{"name": n, "gpu": media.on_gpu(e)} for n, e in have.items() if kind_of(e) == k]}
+                "engines": [media.listed(n, e) for n, e in have.items() if kind_of(e) == k]}
             for k in KINDS}
 
 

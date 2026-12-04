@@ -4536,7 +4536,8 @@ def cmd_splash(a):
 # through the same writer the web app uses (the owner, 2026-11-24: "claude is an interactive
 # assistant to the web panel, in case a user gets confused about the options"; "We trust Claude")
 SETTINGS_GROUPS = {**routes.LABELS, "shared": "Shared", "web": "Web app", "gpu": "GPU", "api": "API", "terminal": "Terminal",
-                   "experimental": "Experimental", "studio": "Studio", "asking": "Asking first"}
+                   "experimental": "Experimental", "studio": "Studio", "asking": "Asking first", "addrole": "Add a role",
+                   "media": "Media engines"}
 SETTINGS_SET = ("wb settings set <key> <value> changes one, when the user asks for that change or as you learn how "
                 "they want Workbench to run (said in a line with its way back; spend, limits, GitHub posting and "
                 "Asking first only on their word)")
@@ -4558,7 +4559,8 @@ def settings_lines(rows: list[dict]) -> list[str]:
             head, _, role = r["key"].partition("-")
             how = {"usedfor": f"wb route {role} --used-for TEXT (now: {r.get('brief') or 'not set'})",
                    "skillup": f"wb route {role} --skill-from <SKILL.md or its directory>"}.get(
-                       head, "wb route add <name> --label TEXT --used-for TEXT")
+                       head, "wb route add <name> --label TEXT --used-for TEXT [--generator <kind>:<engine>], then "
+                             "its side as any role's")
             out.append(f"  {r['key']}: {r['label']}: {how}, on the user's ask")
             continue
         if kind == "note":
@@ -4886,13 +4888,13 @@ def _thinks(mid: str, thinking: str) -> str:
     return routes.thinking_of(m, thinking) if m is not None and m.kind == "api" else routes.plain_thinks(mid, thinking)
 
 
-def _route_argv(role, target, gpu, api, thinking, day, order=None, review=None) -> list[str]:
+def _route_argv(role, target, gpu, api, thinking, day, order=None, review=None, busy=None) -> list[str]:
     """The change as one canonical command (after `wb`): what the dialog approved and the gate
     compares, whatever spelling (an abbreviation, `--flag=value`) Claude used."""
     out = ["route", *([role] if role else []), *([str(target)] if target is not None else [])]
     for flag, v in (("--gpu", gpu), ("--api", api), ("--thinking", thinking), ("--thinking-review", review),
                     ("--day-usd", f"{day:g}" if day is not None else None),
-                    ("--order", ",".join(order) if order is not None else None)):
+                    ("--order", ",".join(order) if order is not None else None), ("--busy", busy)):
         if v is not None:
             out += [flag, v]
     return out
@@ -5033,6 +5035,11 @@ def _route_show(as_json: bool) -> None:
             bits = ["GPU (the router picks)" if row["gpu"] == routes.AUTO else f"GPU {row['gpu']} (pinned)"]
             if row.get("api"):
                 bits.append(f"API kept: {row['api']}" + (gone or ""))
+                # its own busy-GPU rule (Runs on: Both, 2026-12-04), where it differs from the default's line
+                if row.get("busy") == "api" and doc["busy"] != "api":
+                    bits.append("on it when the GPU is busy")
+                elif row.get("busy") == "wait" and doc["busy"] == "api":
+                    bits.append("waits when the GPU is busy")
             if row["thinking"] == "on":
                 bits.append("thinking on")
             elif row.get("thinking_review") == "on":  # kept for API, as routes.summary says it (#1059)
@@ -5228,6 +5235,9 @@ def cmd_route(a):
     if what in ("add", "remove"):  # the user's own roles (#1625)
         return _route_custom(a)
     roles = _route_roles()
+    if a.role_busy is not None and (target in ("fallback", routes.FOLLOW, routes.OWN) or a.about is not None
+                                    or a.skills is not None or a.skill_from is not None or a.generator is not None):
+        die("--busy goes with a role's side or models: wb route <role> [gpu|api] [--api <id>] --busy api|wait", 2)
     if what in routes.WORKFLOW and target in (routes.FOLLOW, routes.OWN):
         return _route_follow(a)  # a deep workflow's role: a model of its own, or the one it follows (#1652)
     if what in roles and (a.about is not None or a.skills is not None or a.skill_from is not None
@@ -5237,6 +5247,10 @@ def cmd_route(a):
         return _route_fallback(a)
     if a.more:
         return _route_pairs(a)
+    if a.role_busy is not None and what not in roles:
+        # a role's own busy-GPU rule (Settings' Runs on: Both, 2026-12-04); every role's default is wb route busy
+        die("--busy goes with one role: wb route <role> --busy api|wait (wb route busy wait|api sets the default "
+            "for every role without its own)", 2)
     role, via, api, gpu, day, use = None, None, a.api, a.gpu, a.day_usd, None
     order = privacy.parse_order(a.order) if a.order is not None else None
     if a.order is not None and (what not in roles or not order):
@@ -5292,7 +5306,7 @@ def cmd_route(a):
     else:  # an API id as resolved, given as the positional or --api
         argv = _route_argv(what, target if target in (None, *routes.USES) else api, gpu,
                            api if a.api is not None and target in (None, *routes.USES) else None,
-                           a.thinking, a.day_usd, order, a.thinking_review)
+                           a.thinking, a.day_usd, order, a.thinking_review, a.role_busy)
 
     def changed(doc) -> routes.Change:
         if use == "api" and not routes.any_api(doc):
@@ -5301,7 +5315,8 @@ def cmd_route(a):
         try:
             ch = routes.change(doc, None if what == "cap" else role, via=via, gpu=gpu, api=api,
                                thinking=a.thinking, day_usd=day, who=_who, use=use, order=order, busy=busy,
-                               free=_free, thinks=_thinks, thinking_review=a.thinking_review)
+                               free=_free, thinks=_thinks, thinking_review=a.thinking_review,
+                               role_busy=a.role_busy)
         except routes.RoutesError as e:
             die(str(e), 3)
         # a kept API model a role newly runs on (its own flip, or the Agents switch) must still be
@@ -5386,7 +5401,7 @@ def _route_custom(a) -> None:
     is taken this release as #1652's mapping (writing: writing's handbook pinned; else nothing)."""
     name = a.target
     if not name or a.more or a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None \
-            or a.day_usd is not None or a.skills is not None or a.skill_from is not None:
+            or a.day_usd is not None or a.skills is not None or a.skill_from is not None or a.role_busy is not None:
         die("wb route add <name> --label TEXT --used-for TEXT, or wb route remove <name>: in a wb route of its "
             "own; then wb route <name> gpu|api|<provider/model> and --skills as any role")
     if a.what == "add":
@@ -5582,9 +5597,9 @@ def _route_pairs(a) -> None:
     exact id. All or nothing: any pair wb refuses (an id not in the catalog, a key wb can't hold, a
     role named twice) exits 3 naming it, before anything is written."""
     if a.gpu or a.api or a.thinking or a.thinking_review or a.order is not None or a.start is not None \
-            or a.what in ("all", "cap", "busy") or "fallback" in a.more:
+            or a.role_busy is not None or a.what in ("all", "cap", "busy") or "fallback" in a.more:
         die("several roles take a choice each (gpu, api or an API model's exact id) and --day-usd; "
-            "--gpu, --api, --thinking, --thinking-review, --order, all, cap, busy and fallback go in a wb "
+            "--gpu, --api, --thinking, --thinking-review, --order, --busy, all, cap, busy and fallback go in a wb "
             "route of their own")
     words = [a.what, a.target, *a.more]
     if len(words) % 2:
@@ -5650,7 +5665,7 @@ def _route_roster_checks(a) -> None:
                 or a.target in ("fallback", routes.FOLLOW, routes.OWN) or (what in routes.WORKFLOW and what != "add") \
                 or a.thinking or a.thinking_review or a.skills is not None or a.skill_from is not None \
                 or a.order is not None or a.day_usd is not None or a.more or a.start is not None \
-                or (a.about is not None and what != "add"):
+                or a.role_busy is not None or (a.about is not None and what != "add"):
             die(NOT_LEARNED, 3)
     if a.said is not None:
         if what in (None, "cap", "all", "driver", "seen", "learn"):
@@ -13453,6 +13468,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--thinking-review", choices=routes.THINKING, help="on: with the role's thinking off, "
                    "an API task reviews its own change in one more round before review, that round alone "
                    "thinking (off by default, #1059)")
+    s.add_argument("--busy", dest="role_busy", choices=routes.BUSY, help="a role: api starts it on its API model "
+                   "while the GPU is busy (Settings' Runs on: Both), wait queues it; unset, wb route busy decides")
     s.add_argument("--order", metavar="NAME[,NAME]", help="an OpenRouter role's backends, which every "
                    "request goes to alone (the model's Providers tab on openrouter.ai): the user's choice")
     s.add_argument("--label", metavar="TEXT", help="add: the role's name as Settings shows it")

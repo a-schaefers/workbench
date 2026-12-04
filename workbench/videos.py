@@ -95,7 +95,7 @@ def choices() -> dict:
     choices, #1652): the default and each engine, with whether it needs this GPU."""
     have = engines()
     return {"default": default_name(have),
-            "engines": [{"name": k, "gpu": media.on_gpu(e)} for k, e in have.items()]}
+            "engines": [media.listed(k, e) for k, e in have.items()]}
 
 
 def lines() -> list[str]:

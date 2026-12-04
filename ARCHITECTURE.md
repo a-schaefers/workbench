@@ -5861,7 +5861,8 @@ selector between them, so flipping never loses the other side's model: `via` (`g
 (a GPU model's id, or `auto`: the router picks, the default), `api` (an API model's exact OpenCode
 id, kept while the role is on the GPU), `thinking` (`off`, the default, or `on`) and `thinking_review`
 (`on`: an API task's self-review round alone thinks, *Thinking for the self-review only*, #1059;
-missing is off, and `wb route` writes none for off). One spend cap
+missing is off, and `wb route` writes none for off), and `busy` (`wait` or `api`: its own busy-GPU rule over the
+document's, missing the document's, 2026-12-04, *When the GPU is busy*). One spend cap
 for the day, `day_usd`, set when the first role goes to API: `--day-usd N`, else `DAY_USD_SUGGEST`
 $5 in that change's own line (`cap $5/day`), so the dialog's one yes sets both (#1322: no cap was a
 refusal, `NO_CAP`, whose answer was always `--day-usd 5`); there is no cap before it. Kept in `~/.config/workbench/routes.json` (`$WB_ROUTES`,
@@ -5903,9 +5904,18 @@ or backlog stopped with its own notice before, the same ask, one wake and one `w
 role's own move to the GPU stops nothing: its started tasks keep their model, and its change line says so.
 
 **When the GPU is busy** (#1023, the owner's opt-in, off by default): routes.json's `busy`
-(`routes.BUSY`: `wait`, missing, or `api`; any other value a `RoutesError`), set by `wb route busy
-wait|api` and the web app's **When the GPU is busy** row (`busy`); a driver's `wb route busy` only with
-the user's words, `--said` (#1733: never on from a guess; their `GPU busy:` line in How you work). With `api`, a `wb start` that would wait for
+(`routes.BUSY`: `wait`, missing, or `api`; any other value a `RoutesError`), the default for every role, set by `wb route busy
+wait|api` and `wb settings set busy` (the web app draws no row for it since 2026-12-04: the `busy` row is `hidden`); a driver's `wb route busy` only with
+the user's words, `--said` (#1733: never on from a guess; their `GPU busy:` line in How you work). **A role's own**
+(2026-12-04, the owner: "if both is selected … gpu is the preferred and api the fallback"): routes.json's
+`roles.<role>.busy`, `wait` or `api` (`normalize` checks it as the document's), set by `wb route <role> --busy
+wait|api` (on a role alone, beside `gpu`/`api` and the model flags: `wb route <role> gpu --busy api` is Settings'
+**Runs on: Both**; refused with `fallback`, `own`/`follow`, the describe flags, pairs, `all`/`cap`/`busy` and a
+learned change, exit 2), comes before the document's (`routes.busy_of`: the role's, else the document's, else
+`wait`); `routes.role_runs` reads a role as `api`, `both` (the GPU with its busy rule `api`) or `gpu`. A file
+without it reads as before. Its change goes through `routes.change(role_busy=)`, gated as the opt-in is (to
+`api` the yes and a cap, `_busy_newly`; back to `wait` none), said in the role's part as `<role>: when the GPU
+is busy: wait → its API model …`; `api` with no API model kept is refused, exit 3. With `api` (the role's own or the default), a `wb start` that would wait for
 the GPU (queued) for a role with an API model, no `--model` asked for and
 Agents not GPU (`routes.busy_api`) starts on the role's API model instead (`cli._busy_api`; never a run's item, `--run`: the run sequences its own
 GPU items and its estimate and budget are the GPU side's, so its item waits for the GPU, #1567), and says
@@ -5923,7 +5933,9 @@ busy (an API model set on a GPU role, Agents back from GPU, an OpenRouter role's
 `routes._busy_newly`, which compares `routes._sent`, the model and its `order`) takes the yes and a
 cap too, adding `when the GPU is busy, <role> starts on its API model (your code goes to …; cap $N/day)`
 (with `; free: … (<role>)` for a free model, #1193, and the role's thinking clause before the cap when it will think: `thinks`' line, `; thinking on (effort high) (<role>)` or `; thinking as the model's default (…) (<role>)`; a model that really turns thinking off stays unsaid, #1177, #1237; no cap part when the cap is none and every such model is free). `routes.summary` ends `; when the GPU is busy, a role with an API model runs on it` while
-it is on.
+it is on, and a role whose own rule differs says it in its part (`, on it when the GPU is busy` or `, waits when
+the GPU is busy`; the mod's `routesSummary` the same, *Couplings*). `routes.off_api` names `wb route <role>
+--busy wait` for a role on it by its own rule.
 
 **A fallback per role** (#1196, the user's own, none by default): routes.json's
 `roles.<role>.fallback`, an exact API id on another provider than the role's API model, or `gpu`
@@ -6121,7 +6133,7 @@ orchestrator's own tasks, carries it. Nothing in wb changed for it.
 
 **Unset is the GPU, exactly as before.** A missing file or role reads as `{via: gpu, gpu: auto,
 thinking: off}` (`routes.read`, or `routes.load`, the same; `normalize`). A file that can't be read or isn't what wb writes (not
-JSON, an unknown role, a `via`, `thinking` or `thinking_review` outside its values, a role on API with no `api`, a cap
+JSON, an unknown role, a `via`, `thinking`, `thinking_review` or `busy` outside its values, a role on API with no `api`, a cap
 that isn't a positive number) raises `RoutesError`, never reads as all GPU: that would move the user
 off their API choice without a word. `wb start` exits 3 on one (`<path> can't be read (<why>): fix
 it, or wb route <role> … sets it again`, before the model is picked), `wb route` (show) the same,
@@ -6180,6 +6192,10 @@ The changes (each one exit 3 with one line when refused, writing nothing):
   sent to API takes no cap of its own (`routes.NO_LIMIT` in the change, said `no day cap`,
   `cap_said`); a number puts one back and drops `no_cap`. `wb route` says `day cap off: …`.
 - `wb route busy wait|api` sets the busy opt-in (*When the GPU is busy*); from a model's shell only with `--said "<the user's words>"` (#1733).
+- `wb route <role> [gpu|api] --busy wait|api` sets that role's own busy-GPU rule (`roles.<role>.busy`, 2026-12-04;
+  *When the GPU is busy*), alone or with the side and `--api`/`--gpu`: `wb route <role> gpu --busy api` is
+  Settings' Runs on: Both. `wb route` says `, on it when the GPU is busy` (or `, waits when the GPU is busy`) on the
+  role's line where it differs from the default.
 - `wb route seen <kind> --what TEXT [--makes …]`, `wb route learn`, `wb route undo <role>`: *Roles that grow with use*; `--learned EVIDENCE` and `--said WORDS` on a change, the same.
 - `wb route <role> fallback <provider/model>|gpu|none` sets or clears the role's fallback (*A fallback
   per role*), in a wb route of its own (with a flag, or beside pairs: exit 1).
@@ -8287,12 +8303,13 @@ default after 2.0 turned it on.
   (a driver's `who` for wb's own lines: a caller's, `store.caller_kind`, or a task's, `store.driver_of`; else
   `other`, "the driver" by default: `cli._driver_name`, `cli._actor`, `runner.reviewer`, `runner.next_by`,
   `transcript.driver_who`; they said Claude whoever drove, 2026-12-02). Keys:
-  `purpose`, `rule.terminal`, `rule.settings`, `state.*` and `next.*` (`none`, `idle`,
+  `purpose`, `rule.terminal`, `settings.lead` (Settings' opening line above its section bar, 2026-12-04, which took in
+  `rule.settings`), `state.*` and `next.*` (`none`, `idle`,
   `working`, `waiting`, `next.grant`), `wait.*` (`permission`, `question`, `plan`, `elicitation`,
   `consent`: what `state.waiting`'s `{what}` is), `note.waiting` (the notice row's bytes, `chat.WAITING`;
   `note.grant`, a permission's way out on every row and push, went with #1720: the state line's `grant` says it
-  once a device), `receipt.blocked`, `lane` (with `rule.terminal` and `rule.settings`,
-  Settings' *How the chat works*: three short lines where "prompts wait in the terminal" was said five times over
+  once a device), `receipt.blocked`, `lane` (with `rule.terminal`,
+  Settings' *How the chat works*: short lines where "prompts wait in the terminal" was said five times over
   three cards, `rule.chat` and `prompts` folded in, the web app's review, 2026-11-26);
   `link.where` (wb setup's last line: where the web app's link is), read by cli.py; `moved.deepmode` (`wb deepmode --moved`'s
   line, both hosts' toast, #1507); `refusal.question`, `refusal.plan`,
@@ -9286,7 +9303,7 @@ waiting for their words in `wb-chat-dictate`, bytes in IndexedDB beside the draf
 so after a reload or an outage too); the words join the box's end; a refusal shows on the banner (`note`) and drops the clip. The receipt texts
 (`receipt.blocked` while the driver waits on a prompt), the state line (`drawState`, *The driver's state line*: a notice is no thread row since
 #1355, and no dialog cards since #1350) and the Settings and Stats cards (*How the chat works*: the story's `lane`, `rule.terminal` (a prompt is answered in the terminal and
-the line at the top says while one waits) and `rule.settings`; *While away*, `#away-when`, the away rule alone; `drawSpend` shows no currency sign, as `wb spend`, #845, and no API dollars, #1339 (History's This week has them); no score or saving, #1618) are in `app.ts`. Over plain HTTP
+the line at the top says while one waits); *While away*, `#away-when`, the away rule alone; `drawSpend` shows no currency sign, as `wb spend`, #845, and no API dollars, #1339 (History's This week has them); no score or saving, #1618) are in `app.ts`. Over plain HTTP
 off localhost the page isn't a secure context: own ids, `copyText` (#745), no install or push.
 
 **The shell** (#1284; the owner, 2026-11-24: merecatholicity.com's three buttons at the foot; Studio the
@@ -10514,7 +10531,7 @@ still helps with one when the user asks (the owner, 2026-11-24). Every row the p
 entry in `workbench/settings.py`, under the pane's old key and making its old `wb` call, so a new
 setting touches only Python. The chat server draws from it (#1280); nothing in it serves HTTP.
 
-- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `asking`, Asking first, its own card after the role cards (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns), `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `web`, `terminal`, `experimental`: display order (`web`, the web app's own look, titled Web app, #1719); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`, and Asking first's `asking`).
+- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; `addrole`, Add a role's card; `shared`, `gpu`, `api`; `asking`, Asking first (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns); `media` (Studio's pointer and each media kind's default engine, 2026-12-04, from *gpu* and *shared*); `setup`, `studio`, `workflows`, `terminal`, `experimental`, `web`: display order, the page's sections' (*The Settings view (settings.ts)*: Roles, the role cards, `addrole` and `setup`; Models and spending, `shared`, `gpu`, `api`; Asking first; Studio and media; Deep workflows; Terminal; Experimental; Web app, last, `web`, the web app's own look, #1719, titled Look and chat, the device cards after it); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`, and Asking first's `asking`).
 - `studio_rows(driver=None)`: the `studio` group alone, read in-process from its small files, never a child and never cached (`GET /api/settings?group=studio` is this; *The Studio view*); `asking_rows(driver=None)`, Asking first's three studio rows (`ASKING_KEYS`: `studio.level`, `studio.asks`, `studio.limit`), read the same way, which `rows()` adds to the table; `annotate(rows)` puts each key's `changed` on them, as `rows()` does.
 - `rows(fresh=False) -> list[dict]`: every row, kept `ROWS_CACHE_S` 10 s (`fresh` reads again);
   `reads(fresh=False)`, the same cache's `{routes, models}` (`wb route --json`, `wb models --json`,
@@ -10524,12 +10541,15 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   first `` `…` `` or `wb …` it suggests): on a refusal always (a role put on API with no model: `Pick <Label>'s
   API model first: tap API, or under More.`, where it was told `wb route trivial <provider/model>`, a gated
   command naming the key the row calls Trivial coding, #1558; else `<label> wasn't changed: <wb's reason>.`), on a change
-  that went through only a note (`Set Subagents to Both for this to apply.`); wb's whole line stays `said`, for
+  that went through only a note (`This applies once Every role on (Models and spending, under More) is back to As
+  each role says.`); wb's whole line stays `said`, for
   the driver, which reads it): `KeyError` for no such row, `ValueError` for
   a value it doesn't take (a read-only row, a value off its choices, a number not positive; nothing
   runs), or a `by` not in `BY` (`web`, `claude`). `said` is the child's last non-empty stdout line,
   or its stderr's on failure; a run's Summary's is its report's first line, and `detail` the report,
-  cut at `RUN_DETAIL_CHARS` 16,000.
+  cut at `RUN_DETAIL_CHARS` 16,000. A row whose value makes more than one call (`_argvs`: Add a role's add, then its
+  side) runs them in order and stops at the first refused, `said` their lines joined, or `<the add's> But: <the refusal>`;
+  `dry_run` predicts the first.
 - `child_env(by="web")`: `os.environ` minus `chat.CLAUDE_VARS` (`CLAUDECODE`, `CLAUDE_PID`,
   `CLAUDE_CODE_SESSION_ID`, `OPENCODE_SESSION_ID`, `AI_AGENT`, `AGENT`: the one list `chat.start` scrubs too), plus `WB_ACTOR=web` (`ACTOR`);
   `by="claude"` (`wb settings set`, #1287): the caller's own, minus `WB_ACTOR`, so wb gates the
@@ -10549,7 +10569,9 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   `cli._SettingWrite`, whoever runs it (the web app's child, `wb settings set`'s child, an OpenCode
   driver's shell, the user's terminal): `key_for(argv) -> (key, value) | None`, `_argv`'s inverse
   (a read, a dry run, a flag no row's command takes, or a combined line such as `wb route
-  significant api --api x` is None; `--api=x` reads as `--api x`;
+  significant api --api x --thinking on` is None; `--api=x` reads as `--api x`; a role's side with `--api`, `--gpu`
+  or `--busy` is its Runs on, `role-<role>` `api`, `both` (`--busy api`) or `gpu` (`_runs_on`, 2026-12-04), and
+  `wb route <role> fallback X` its `fallback-<role>`;
   an audio engine's row by the engine's kind, `_audio_kind`; the studio's `studio.page`, How you work's
   `wb studio page --set-file …` whatever its flags, and `studio.limit`, `wb studio limit <value>`, *The
   studio*); `current(key)`, the row's value read
@@ -10574,8 +10596,14 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
 
 **A row** is JSON-safe: `key`, `group`, `label`, `kind` (`choice`, `number`, `info`, `action`, `note`, `form`:
 Add a role's, its `fields` posted as one JSON string, #1625; or the Studio's `page`, `found`, `learned`, `choose`, *The studio rows* below; `asking`, `studio.asks`'), `card` (a role of the user's own's row: its card's
-title, the role's label), `more` (true: drawn under its card's More, a role's
-model for the side it isn't on, and thinking, #1553; the side it runs on has its model on the card, #1626), `hidden` (true: the page doesn't draw it while it can do nothing; `wb
+title, the role's label; a deep workflow's role's adds `section` `workflows`, the page's section it is drawn in),
+`caption` (the name drawn over a role card's row in place of its label: Runs on, What it does, Engine, Fallback,
+2026-12-04), `on` (the Runs on values, `gpu`, `api`, `both`, a role card's row is drawn for, read from the
+`role-<role>` value shown, so a click shows its picker at once), `aside` (a word after its name: Both's GPU model
+`preferred`, its API model `when the GPU is busy`), `only` (the choices' `kind` drawn: a role's engines of the kind
+it makes), `pick` (What it does' engine per kind), `gpu_busy` (the role's busy-GPU rule now),
+`more` (true: drawn under its card's More: skills, the upload, thinking, self-review thinking, the fallback and
+Remove, 2026-12-04), `hidden` (true: the page doesn't draw it while it can do nothing; `wb
 settings` lists it still), `fixed` (true: a choice the page draws as its `says` alone), `ask` (a row with a
 problem or a request: true, or a string, the request itself; the page gives it an Ask link: a role that can't
 run, `api-connected` with a provider that has no key it can run on, Zen with none aside as it runs its free models, `flows`), `brief` (what a folded card's
@@ -10603,14 +10631,24 @@ in which Claude offers to set it up and installs nothing without a yes (#1283; #
 ask before an offer over an hour old (#1557's review): a key added to `HELP` needs its case there.
 
 **The rows** (the pane's choices and sentences, moved; each `→` its wb call):
-- *Add a role* (`add-role`, in *shared*, #1625) → `wb route add <name> --label … --used-for …`
-  (`settings._add_role_row`: Name, Label, Used for, all required; no Works as since #1652; its `text` what a new
-  role does before its model is picked, on the GPU's Auto pick, the owner having found "it starts on the GPU"
-  ambiguous, 2026-12-04; each field's `hint`, its placeholder, at most 16 characters, whole in a field a third of the
-  card wide, the unslop pass, and Name's `rule`, what a value its pattern refuses is told), checked by
-  `routes.custom_why` and `used_for_why` before anything runs; each role of the user's own gets a card of its own
-  after the built-ins' (`card`) and `remove-<role>` under its More → `wb route remove <role>`; `settings.current`
-  reads `add-role` as the user's roles' names and `remove-<role>` as kept or removed, so both are logged.
+- *Add a role* (`add-role`, its own card, group *addrole*, #1625; the owner, 2026-12-04: "hard to tell whats
+  required and whats optional … no way to say API, GPU or both, nor the engine"; `settings._add_role_row`): Label and
+  Used for first, required; `name`, `Its name`, optional, `from` `label` (made by `routes.name_from`, which settings.ts's
+  `nameFrom` mirrors: NFKD to ASCII, lowercase, each run of anything else one dash, leading words that don't start with a
+  letter dropped, cut at 24, `-2`, `-3`… after a name in `taken`, the user's roles, the built-ins, `RESERVED` and the
+  deep workflows'; the page shows `Its name: <name>` with a Change that opens the box, opened by itself when the label
+  makes none; its `rule` what a value its pattern refuses is told); `does`, What it does (a `choice` field, while an
+  engine is set up: Writes or Makes images, audio or video); for Writes `via`, Runs on GPU | API | Both (optional, the
+  GPU), `gpu`, its GPU model (optional, Auto), `api`, its API model (needed on API or Both; without an API provider no
+  Runs on and no API model); for a kind, `engine-<kind>`, its engine (needed, its default first). A field's `when`
+  (`{field: [values]}`) shows it only for those values of the others; one not shown is neither needed nor sent. Its
+  button waits until every needed field shown has a value. `settings._add_argvs` checks the fields (`routes.custom_why`,
+  `used_for_why`) before anything runs → `wb route add <name> --label … --used-for … [--generator <kind>:<engine>]`,
+  then for a role that writes on API, Both or a GPU model of the user's one more call, `wb route <name> api --api <id>`,
+  `wb route <name> gpu --api <id> --busy api [--gpu <id>]` or `wb route <name> --gpu <id>`, so a dialog it takes is
+  one. Each role of the user's own gets a card of its own after the built-ins' (`card`) and `remove-<role>` under its
+  More → `wb route remove <role>`; `settings.current` reads `add-role` as the user's roles' names and `remove-<role>` as
+  kept or removed, so both are logged.
 - *a learned change's Undo* (`undo-<role>`, #1733, `settings._learned_row`): on the card of a role whose
   routes.json row holds a `learned` record (never under More: Settings is the source of truth, and a learned
   role looked like one the user set, with only Remove), an `action` whose `text` is `Learned MM-DD: the
@@ -10625,33 +10663,46 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   chosen SKILL.md as text (up to `SKILL_UPLOAD_MAX` 64,000 characters) and the server writes it to
   `$WB_HOME/uploads/<role>-<hash>/SKILL.md` (`settings._uploaded`) → `wb route <role> --skill-from <that>`.
   `key_for` reads the three flags back (`DESCRIBE_FLAGS`), `current` reads them through `routes.used_for` and
-  `skills_of`. `gen-<role>` (`settings._gen_row`, once wb models --json's `media` lists an image, audio or video engine):
-  its chat model (`none`) or each engine, `image:<name>`, `audio:<name>` and `video:<name>` by kind → `wb route <role> --generator
-  <value>`, on the card while set (the role row's `says` then names the engine), under More while not; an engine
-  since taken out of its file is listed as `(gone)`.
+  `skills_of`. `gen-<role>` (`settings._gen_row`, once wb models --json's `media` lists an image, audio or video engine;
+  caption Engine): its chat model (`none`) or each engine, `image:<name>`, `audio:<name>` and `video:<name>` by kind, each
+  choice its `kind`, labelled by the engine's `label` (an audio one by what it makes) and marked `· paid, online` or
+  `· online` (`media.listed`'s `online` and `paid`) → `wb route <role> --generator <value>`; on the card while set, only
+  its kind's (`only`), `hidden` while the role writes; an engine since taken out of its file is listed as `(gone)`.
+  `does-<role>`, What it does (`settings._does_row`, 2026-12-04: on a role of the user's own, and on a built-in only while
+  it makes something, the built-ins being Writes): Writes or Makes images|audio|video (a kind with an engine) →
+  `wb route <role> --generator none`, or `--generator <kind>:<pick>` (`pick`: the role's engine of that kind, else the
+  kind's default), its `says` `Makes images with <engine>.`; `current` reads it as the kind or `write`. A role that
+  makes something shows What it does, Engine, Used for and Remove: its Runs on, models, thinking, fallback and skills
+  rows are `hidden` (the owner, 2026-12-04: "Art on VidLab" showed GPU | API, a GPU model and "No API model yet").
 - *a role's card* (`significant`, `trivial`, `writing`, #1553: one role's settings were spread over three cards,
-  its API model 2,000 px below the choice that needed it): `role-<role>` → `wb route <role> gpu|api` (GPU says `Runs
-  on this machine's GPU: your code stays here.`; API, labelled `API (<the model's catalog name>)`, says `Runs through
-  the API: your code goes to <provider>.`, and the `api-<role>` row on the card under it then says nothing: the card
-  named the model's id twice, the unslop pass, 2026-12-04; a role on
-  API whose `api_status` says it can't run says `Can't run on <name>: <why>.`, #1529; with no API model its
-  API choice, "API (pick its model)", `needs` `api-<role>`, #1558); then, on the card for the side the role
-  runs on and `more` for the other (#1626, the owner, 2026-11-27: under More the GPU model read as Claude's
-  or Optimize's to pick): `gpu-<role>` → `wb route <role> --gpu <id>|auto` (with GPU models); `api-<role>` (`_api_stops`: every model of
-  `wb models --json`'s `api`, each choice with its `group`: the role's model, the others', those used first, `IN_USE`
-  "In use", then one group per provider, its `provider_name`, by name, its models by name; a cap of 12 had shown the
-  owner's 111 as DeepSeek and 11 Claude models, no xAI, #1617) → `wb route <role> --api <id>`,
-  `think-<role>` (the pane's `thinkStops`) → `wb route <role> --thinking on|off` and `review-<role>`
-  (`REVIEW`, #1059) → `wb route <role> --thinking-review on|off`, both only for a role with an API model
-  (thinking is an API model's alone: with none the switch did nothing, the web app's review, 2026-11-26) (these three
-  with a provider connected or a role's API model, as the *api* group's rows).
+  its API model 2,000 px below the choice that needed it; `settings._role_rows`, the owner, 2026-12-04: "it should be
+  a choice one or the other … if i click GPU then it shows me my gpu models … if both is selected … gpu is the
+  preferred and api the fallback"): `role-<role>`, caption Runs on, GPU | API | Both (`_role_stops`; its value
+  `routes.role_runs`) → `wb route <role> gpu` (with `--busy wait` when its own rule was `api`), `wb route <role> api`,
+  or `wb route <role> gpu --busy api` (GPU says `Runs on this machine's GPU: your code stays here.`; API `Runs through
+  the API: your code goes to <provider>.`; Both `Runs on this machine's GPU; while the GPU is busy, a new task starts on
+  its API model instead, and your code goes to <provider>.`; a role on API or Both whose `api_status` says it can't run
+  says `Can't run on <name>: <why>.`, #1529; with no API model API and Both say `Pick its API model.` and `need`
+  `api-<role>`, #1558, the page opening its list under the row); then only the pickers that choice uses (`on`):
+  `gpu-<role>` (`on` gpu, both; `aside` preferred in Both) → `wb route <role> --gpu <id>|auto` (with GPU models);
+  `api-<role>` (`on` api, both; `aside` when the GPU is busy in Both; `No API model yet.` with none) (`_api_stops`:
+  every model of `wb models --json`'s `api`, each choice with its `group`: the role's model, the others', those used
+  first, `IN_USE` "In use", then one group per provider, its `provider_name`, by name, its models by name; a cap of 12
+  had shown the owner's 111 as DeepSeek and 11 Claude models, no xAI, #1617) → `wb route <role> --api <id>`; its Used
+  for; under More its skills and upload, `think-<role>` (the pane's `thinkStops`) → `wb route <role> --thinking on|off`
+  and `review-<role>` (`REVIEW`, #1059) → `wb route <role> --thinking-review on|off` (`on` api, both), and
+  `fallback-<role>`, caption Fallback (`_fallback_row`, `on` api: None (default), GPU or an API model on another
+  provider, `other`) → `wb route <role> fallback <value>`, these three only for a role with an API model (thinking is
+  an API model's alone: with none the switch did nothing, the web app's review, 2026-11-26) and with a provider
+  connected or a role's API model, as the *api* group's rows; then Remove for a role of the user's own.
 - *shared*: with no API provider (no stored key, no role's API model, the catalog read), first the
   `gpu-only` note, `GPU_ONLY` ("Every role runs on your GPU. To add an API model: /connect in OpenCode, or ask
-  <who>."), which stands for every API control: the roles' GPU|API rows are `fixed`, and `agents`,
-  `busy` and `cap` `hidden` (six API controls came before the line saying there was no provider, on the GPU-only
-  path: the web app's review, 2026-11-26); `busy` is `hidden` too until some role has an API model (before it,
-  "Use the role's API model" did nothing but set a cap), and the Claude Code `driver` line always is (the
-  line shows only under OpenCode, where it is a choice). `agents` → `wb route all gpu|api|both`; `busy` → `wb route busy wait|api`; `driver`
+  <who>."), which stands for every API control: the roles' Runs on rows are `fixed`, and `agents`
+  and `cap` `hidden` (six API controls came before the line saying there was no provider, on the GPU-only
+  path: the web app's review, 2026-11-26); `busy` is always `hidden` (2026-12-04: each role's Runs on: Both says it;
+  `wb route busy` and `wb settings set busy` still set the default), and the Claude Code `driver` line always is (the
+  line shows only under OpenCode, where it is a choice). `agents`, Every role on (under More, 2026-12-04: As each role
+  says (default) `both`, GPU only `gpu`, API only `api`) → `wb route all gpu|api|both`; `busy` → `wb route busy wait|api`; `driver`
   (#1316, after the roles' rows) → `wb route driver <id>|session`: with the OpenCode plugin
   installed (`ocplugin.installs`) a choice, `other` (any id), of `session` (each session's own
   `/models`), the GPU models (group `GPU`), then the API models (`_api_stops`, grouped as an API row's, each
@@ -10696,8 +10747,10 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
 - *gpu*: `size-<id>` for every discovered model, `<name> (<window>) tasks` as the GPU model rows name it
   (only a model whose own name ended in its window said one, the unslop judge, 2026-12-04)
   (no six-row cap) → `wb model sizes <id> [size]`; `optimize`, an action (`start`) beside its
-  status line → `wb optimize start`; `media-image|speech|sfx|music|video`, each only with two or more
-  engines → `wb image|audio|video --default <name>` (`settings.MEDIA`; video #1652).
+  status line → `wb optimize start`.
+- *media* (2026-12-04, from *shared* and *gpu*): `studio-pointer`, an info row (`STUDIO_POINTER_TEXT`, `view:
+  "studio"`); `media-image|speech|sfx|music|video`, each only with two or more engines → `wb image|audio|video
+  --default <name>` (`settings.MEDIA`; video #1652).
 - *api* (one `api-none` note, `NO_PROVIDER`, with no stored key and no role's API model; with
   `wb route --json`'s `catalog_error` set, `CATALOG_FAILED` naming it instead, #1342):
   `api-connected` (info, `_connected_line`: `Connected: opencode (free models only) · Deep Infra · xAI`, a provider
@@ -10713,7 +10766,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `on` (the default) or `off` → `wb skill opencode <name> on|off`. `setup-kept` is short (`kept_words`: the skills a
   count, the MCP servers a count and the first `KEPT_NAMES` 4 names, `+N`) and ends `<Who> itself still has them
   (Studio).`: the same server names listed in Studio as what the driver uses read as a contradiction (the UX
-  panel, 2026-12-02). *shared* ends with `studio-pointer`, an info row (`STUDIO_POINTER_TEXT`, `view: "studio"`).
+  panel, 2026-12-02).
 - *studio*, **the studio rows** (`studio_rows`, drawn by the Studio view alone): `studio.page` (`page`: `value` the
   text, `version`, `lines`, `max` `studio.PAGE_MAX`, `ts` the file's mtime, `edited` its newest log row `{ts, by}` at
   any age, and the view's `intro`, `precedence`, `who` and `pointer`, `ASKING_POINTER`, "When to ask you before
@@ -10721,7 +10774,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `PAGE_MAX` bytes, written to a temp file `page-*.md` in `studio.state_dir()`, removed after the call →
   `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.found` (`found`: found.json as `wb studio` wrote it,
   `age`, and `defaults`, `settings.media_defaults`: `[{kind, label, name, key}]`, each media kind's default engine as
-  its `media-<kind>` row in *gpu* has it, a kind only while that row is drawn, two engines or more, read in-process
+  its `media-<kind>` row in *media* has it, a kind only while that row is drawn, two engines or more, read in-process
   through `cli._media_json`, #1751); `studio.learned` (`learned`: `notes`, newest first, and `user_notes`, wb notes
   as `[{id, text}]` in their order, `cli.user_notes`, #1751) and, with any, `studio.drop` (an action, a `Drop`
   choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting) and `studio.user-drop`
@@ -10987,14 +11040,16 @@ alone, and a generic renderer: a new setting touches only Python.
 
 - **Read.** `WB.view('settings', …)`; each `show` (the tab, or the page back on screen), and the
   window's `focus` while shown (beside the terminal it stays shown, #1392), runs `GET
-  /api/settings` (`{rows, ts}`, #1280) into `#settings-rows`, above the device cards. A failed read
+  /api/settings` (`{rows, ts}`, #1280) into `#settings-rows`, under the lead (`.set-lead`, story.py's
+  `settings.lead`: "You don't need to set anything here. Tell <who> what you want in plain words …", which took in
+  `rule.settings`, 2026-12-04). A failed read
   keeps the last rows, or says `Settings couldn't load: <why>` with none yet, and a Try again button
   (`.set-retry`); the view shown is read again once the line is back (`reshowView`, *The views'
   API*), so one opened before it was, as a phone waking, no longer waits for a tab switch (#1412). A read that left
   before a write ended is dropped (`reads`, `wrote`), since the write's own rows are newer.
 - **Who changed what** (#1355): a row with `changed` says `Changed by <who> · <when>`
   (`.set-changed`; who from its `by`: the web app, Claude, OpenCode, the terminal, an agent), and a
-  *Recent changes* card (`.set-changes`, no group's `.set-card`) lists GET's `changes`, `label: from → to, by <who>`,
+  *Recent changes* card (`.set-changes`, no group's `.set-card`, under the section bar, closed until opened) lists GET's `changes`, `label: from → to, by <who>`,
   each value by its row's choice label (" (default)" dropped; `$N/day` for the cap), the raw value for a row
   not drawn: the list said a raw value where the rows said its label (the web app's review, 2026-11-26). A
   change made anywhere moves the chat state's `settings` (chat/settings-rev.json, *The driver's
@@ -11006,26 +11061,47 @@ alone, and a generic renderer: a new setting touches only Python.
   own write (`by: "web"` while a POST waits or within 5 s of one, or the Studio view's, which says so with a
   `wb-settings-wrote` event on `document` while its POST waits). The first state only sets the
   mark. Last writer wins: no lock.
-- **Groups** are `.card`s (`.set-card[data-group]`, an `h3` each) in a `.cards` box (from 1100 px two CSS
+- **Sections** (the owner, 2026-12-04: "settings is just a bunch of bubble windows with no sections … i cant find
+  anything"): `SECTIONS`, each a `section.set-section[data-section]` with a divider and an `h2.set-h2#settings-<id>`
+  over its groups' cards: Roles (`roles`: the built-in role cards, the user's own roles' (`card`), Add a role, What
+  subagents get), Models and spending (`models`: `shared`, `gpu`, `api`), Asking first, Studio and media (`media`),
+  Deep workflows (`workflows`, and a deep workflow's role's card, its row's `section`), Terminal, Experimental (and a
+  group this page doesn't know), Web app last (`web`: Look and chat, then index.html's device cards, `#settings`, which
+  follow `#settings-rows` where they stand: moved into it, a view that emptied `#settings-rows` took them out of the
+  page and app.ts's `drawApp` threw on its missing `#app`); a section with no card isn't drawn, but Web app. A section of one card named as it (Terminal, Experimental,
+  Deep workflows…) draws that card open and untitled, its heading the section's; Asking first keeps its fold, whose
+  line says its level. Above them index.html's
+  `nav#settings-bar.set-bar` (beside `#settings-rows`, so its sticky box is the whole view's; `hidden` until rows
+  are drawn), a `.set-jump` button per section drawn, sticky at the top of the scrolled view (`#view-settings`), wrapping on a
+  desktop, one row that scrolls sideways at 600 px and narrower (no new colours: a thread pill's look, `.th`); a
+  click scrolls its heading to just under the bar (`scrollTo`, the bar's height taken off), and the section in view
+  is `aria-current` (`mark`, on the view's scroll, a frame at a time, and after each draw; a jump's section stays lit
+  while the view stays where it left it, `here`, as a short last section can't reach the top; on a phone the lit one
+  is scrolled into the bar's row). No `#settings/<section>` hash: the router knows only its views and `#t/`.
+- **Groups** are `.card`s (`.set-card[data-group]`, an `h3` each) in a section's `.cards` box (from 1100 px two CSS
   columns, `columns: 2`, each card `break-inside: avoid`, the device cards' too: a grid row as tall as its
   taller card left about 1,000 px empty beside Orchestrator and subagents, the web app's review, 2026-11-26), in `GROUPS`
   order with their names: a card per role first (#1553), `significant` "Complex coding", `trivial` "Trivial
-  coding", `writing` "English writing" (`routes.LABELS`' words), its `role-<role>` row on top with no label of
-  its own (a row whose label is its card's name is drawn without it), its other rows by their own names (a label
+  coding", `writing` "English writing" (`routes.LABELS`' words), its What it does and Engine (a role that makes
+  something), else its `role-<role>` row on top captioned Runs on (a row's `caption`, drawn in place of its label,
+  2026-12-04), then only the rows whose `on` holds the Runs on value shown (a click shows GPU's picker, API's, or
+  both with their `aside`s at once, before wb answers; API or Both with no API model opens that list under the row,
+  its `says` over it, and a pick sends the model, then the choice: `pickingValue`), a choice row's `only` drawing its
+  choices of that `kind`, its other rows by their own names (a label
   that starts with the role's, `role-<role>`'s, drawn without it: "Skills", "Used for", "API model", where every row
   said "Complex coding …" under the card "Complex coding", the unslop pass, 2026-12-04; the whole label stays the
   control's accessible name, the toasts' and Recent changes'; a `form`'s lone field named as its row is drawn with
   no label of its own) and its `more` rows under a closed
-  `details.set-more` "More"; then `asking` "Asking first" (below), `shared` "Orchestrator and subagents" ("Agents and roles" until the unslop pass, 2026-12-04: a bare "agents"
-  could mean either), `gpu` "GPU", `api` "API", `setup` "What subagents get",
-  `workflows` "Deep workflows", `web` "Web app", `terminal` "Terminal", `experimental` "Experimental"; a group the table adds later follows, under
+  `details.set-more` "More"; then `addrole` "Add a role", `setup` "What subagents get", `shared` "Orchestrator and subagents" ("Agents and roles" until the unslop pass, 2026-12-04: a bare "agents"
+  could mean either), `gpu` "GPU", `api` "API", `asking` "Asking first" (below), `media` "Media engines",
+  `workflows` "Deep workflows", `terminal` "Terminal", `experimental` "Experimental", `web` "Look and chat"; a group the table adds later follows, under
   its key, but a group another view draws (`ELSEWHERE`: `studio`, *The Studio view*) has no card. An `info` row with a
   `view` (`studio-pointer`) has an `Open <its label>` link to that view's hash. **Folded** (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications and
   Spend today 4,000 to 5,000 px down): `asking`, `gpu`, `api`, `setup`, `workflows`, `terminal`, `experimental` and
   Recent changes (`FOLD`) are `details.set-fold` cards, their `<summary>` the name and, closed, one line of
   their state (`.set-sum`: up to three of the rows' `brief`s, else a choice's `<label>: <its choice>`;
-  Recent changes, how many and the newest); closed on a phone (600 px and narrower) and open wider, until
-  the user folds one. The role cards, Orchestrator and subagents (with Progress checks; the day cap is the API card's, beside the
+  Recent changes, how many and the newest); closed on a phone (600 px and narrower) and open wider (Recent changes
+  closed everywhere), until the user folds one; a section's lone card named as it isn't folded. The role cards, Orchestrator and subagents (with Progress checks; the day cap is the API card's, beside the
   providers, `settings._cap_row`: `Off: API tasks have no daily limit.` while `no_cap`, #1624), Web app and
   the device cards stay open. Each card's state, and each role's More (closed at first everywhere), is this
   device's: localStorage `wb-settings-open` (`{<group>|changes|more:<role>: bool}`, read at each show, inside
@@ -11088,6 +11164,14 @@ alone, and a generic renderer: a new setting touches only Python.
   - `action`: its `text`, then a button per choice, disabled while its click waits; an answer's `detail`
     (a run's Summary) under it as text alone (`pre.set-detail`, agent-written results among it), kept until a reload.
   - `info`: its `text` as a muted line.
+  - `form`: its `text`, its fields and its button (the first choice's label, Add). An optional field says
+    `(optional)`; the button stays disabled until every needed field shown has a value, and a value its `pattern`
+    refuses is said under the form (`rule`), nothing sent. A field's `when` shows it only for the others' values
+    (Add a role's Runs on and its pickers, a kind's engine); a `choice` field is a segmented control in a `div`, a
+    `select` the rows' list (`selectOf`, its filter past `FILTER_AT`); the field with `from` is drawn as `Its name:
+    <name>` made by `nameFrom` (routes.name_from's rules, *Couplings*) with a Change that opens its box. What is typed
+    is kept by row (`drafts`) through any redraw, and the focus by its field (`data-field`) and caret, until the
+    form's change goes through. The value sent is the fields shown, as one JSON string.
   - A row's `says`, `text` and note, and a kept refusal, draw a `` `…` `` span as `<code>` (text nodes and
     `<code>`, never markup: literal backticks showed, the web app's review, 2026-11-26).
   - **Ask <driver>** (`.set-ask`, the web app's review, 2026-11-26: Settings' only fixes were terminal
@@ -11127,7 +11211,11 @@ alone, and a generic renderer: a new setting touches only Python.
   left the focus on the page, and the next Tab began again at the first row (#1409). A blur caused
   by the redraw itself sends nothing (`drawing`).
 
-`tests/e2e_settings.mts` checks it once per device (*The tests*), Asking first's card among it (#1747: a grayed
+`tests/e2e_settings.mts` checks it once per device (*The tests*): the sections in order with Web app last, the device
+cards after it, and the lead above the bar; the bar listing every section, a click bringing its heading under it lit; Runs on
+GPU showing only the GPU model, API only the API model, Both both with their asides; a role that makes images showing
+What it does and its engine, no GPU or API control; Add a role waiting for its required fields, its name made from the
+label and the fields shown posted; Asking first's card among it (#1747: a grayed
 switch clicked under Normal written as its line and the card Custom from Normal, then Normal again naming the line
 inline before it drops it, Keep changing nothing; the mirrored rows drawn as their topics' controls, the limit
 under spend, a mirrored choice under Normal Custom from it and that choice).
@@ -14204,7 +14292,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb model rename <old id> <new id>` | | models.json `renamed_from` (#818); refused while the old id is configured, or for an API id. |
 | `wb model price <exact id>` | `--input X`, `--output Y`, `--cache-read Z`, `--cache-write W`, `--clear` | An API model's own prices per M (models.json `cost`, *Estimates or your prices*, #1135): its figures are plain, no `≈`, from the model's next task; `--clear` the catalog's again. Needs `--input` and `--output`; a cache price left out is the catalog's ratio to input, printed (`models.own_cache`, #1155); refused for an id not in the catalog, a plan, a free model, one `models.catalog_doc` can't carry, prices all 0 (free, outside the cap); another action's flag refused. |
 | `wb model sizes <id> [trivial] [significant]` | | The sizes it's routed; another action's flag refused (#602); an API id refused: `sizes are for GPU models; API models run by role`. |
-| `wb route seen <kind> --what TEXT [--makes image\|audio\|video]` / `wb route learn [--json]` / `wb route undo <role> [--said WORDS]` (#1733: *Roles that grow with use*) / `wb route add <name> --label TEXT --used-for TEXT [--like trivial\|significant\|writing] [--generator image\|audio\|video:<engine>]` / `wb route remove <name>` (the user's own roles, #1625: *Roles*; Used for required; `--like` taken this release only, as #1652's mapping: writing pins writing's handbook, the others nothing) / `wb route <role> --used-for TEXT \| --skills auto\|mine\|NAME[,NAME] \| --skill-from PATH \| --generator image:ENGINE\|audio:ENGINE\|video:ENGINE\|none` (a role's Used for, `--about` the same, Skills and generator, #1652: *Roles*) / `wb route [<role> gpu\|api\|<provider/model>] [<role> <choice>…]` (several roles, one change, #1024) / `wb route all gpu\|api\|both` (the Agents switch, `use`) / `wb route cap <usd>\|off` / `wb route busy wait\|api` (#1023) / `wb route <role> fallback <provider/model>\|gpu\|none` (#1196) / `wb route driver <provider/model>[#variant]\|session` (the OpenCode driver's pin, #1316: *The driver*; alone, it shows the pin, `--json` `{driver, runs?, why?}`, #1530; an API id from a model's call takes the dialog's yes; one OpenCode can't route exits 3) | `--gpu ID\|auto`, `--api ID`, `--thinking on\|off`, `--thinking-review on\|off` (the self-review alone thinks on API, #1059), `--day-usd N`, `--order NAME[,NAME]` (an OpenRouter role's backends, `privacy.parse_order`, #1021; without them the dialog says `via OpenRouter to its choice of backend`, #1322), `--json` (show: the roles, `busy`, `summary`, each API model's `api_status`, `spend_today`, `providers`, `catalog_error` (`models.hosted_error`, `""` when the last read worked, #1342); with `--dry-run`: `{change, gate, approval}`), `--dry-run` (the change line, nothing written, no approval needed), `--learned EVIDENCE` (a change on the orchestrator's own initiative: a role added or a role's model only, `cli.NOT_LEARNED`; its line ends with the evidence and its undo, routes.json keeps `learned`), `--said WORDS` (the user's words: their line in How you work's Roles section; a model's `wb route busy` and `undo` need it), `--start ARGS` (with `--dry-run`: the dialog line for `wb start ARGS` on an API `--model`, the mod's; exit 3 with `API_NOT_YET` while `cli.API_RUNS` is off) | *Roles*. No role: shows them. A change prints `changed: <line>` (`unchanged: <summary>` for none); exit 3 for an API id not in the catalog, a GPU id, one with no key wb can hold, `api` with none kept, the first API role with no cap, an API fallback with no cap or one `routes._fallback_check` refuses, and under Claude Code a gated change the mod's dialog didn't approve (`route-ok.json`). A GPU pin, a `gpu` fallback and `none` need no dialog. |
+| `wb route seen <kind> --what TEXT [--makes image\|audio\|video]` / `wb route learn [--json]` / `wb route undo <role> [--said WORDS]` (#1733: *Roles that grow with use*) / `wb route add <name> --label TEXT --used-for TEXT [--like trivial\|significant\|writing] [--generator image\|audio\|video:<engine>]` / `wb route remove <name>` (the user's own roles, #1625: *Roles*; Used for required; `--like` taken this release only, as #1652's mapping: writing pins writing's handbook, the others nothing) / `wb route <role> --used-for TEXT \| --skills auto\|mine\|NAME[,NAME] \| --skill-from PATH \| --generator image:ENGINE\|audio:ENGINE\|video:ENGINE\|none` (a role's Used for, `--about` the same, Skills and generator, #1652: *Roles*) / `wb route [<role> gpu\|api\|<provider/model>] [<role> <choice>…]` (several roles, one change, #1024) / `wb route all gpu\|api\|both` (the Agents switch, `use`) / `wb route cap <usd>\|off` / `wb route busy wait\|api` (#1023) / `wb route <role> fallback <provider/model>\|gpu\|none` (#1196) / `wb route driver <provider/model>[#variant]\|session` (the OpenCode driver's pin, #1316: *The driver*; alone, it shows the pin, `--json` `{driver, runs?, why?}`, #1530; an API id from a model's call takes the dialog's yes; one OpenCode can't route exits 3) | `--gpu ID\|auto`, `--api ID`, `--thinking on\|off`, `--thinking-review on\|off` (the self-review alone thinks on API, #1059), `--busy wait\|api` (a role's own busy-GPU rule, `roles.<role>.busy`, alone or with its side and models: `wb route <role> gpu --busy api` is Settings' Runs on: Both, 2026-12-04; exit 2 beside `all`, `cap`, `busy`, pairs, `fallback`, `own`/`follow`, the describe flags or `--learned`; `api` with no API model kept exit 3), `--day-usd N`, `--order NAME[,NAME]` (an OpenRouter role's backends, `privacy.parse_order`, #1021; without them the dialog says `via OpenRouter to its choice of backend`, #1322), `--json` (show: the roles, `busy`, `summary`, each API model's `api_status`, `spend_today`, `providers`, `catalog_error` (`models.hosted_error`, `""` when the last read worked, #1342); with `--dry-run`: `{change, gate, approval}`), `--dry-run` (the change line, nothing written, no approval needed), `--learned EVIDENCE` (a change on the orchestrator's own initiative: a role added or a role's model only, `cli.NOT_LEARNED`; its line ends with the evidence and its undo, routes.json keeps `learned`), `--said WORDS` (the user's words: their line in How you work's Roles section; a model's `wb route busy` and `undo` need it), `--start ARGS` (with `--dry-run`: the dialog line for `wb start ARGS` on an API `--model`, the mod's; exit 3 with `API_NOT_YET` while `cli.API_RUNS` is off) | *Roles*. No role: shows them. A change prints `changed: <line>` (`unchanged: <summary>` for none); exit 3 for an API id not in the catalog, a GPU id, one with no key wb can hold, `api` with none kept, the first API role with no cap, an API fallback with no cap or one `routes._fallback_check` refuses, and under Claude Code a gated change the mod's dialog didn't approve (`route-ok.json`). A GPU pin, a `gpu` fallback and `none` need no dialog. |
 | `wb scout` | `--done [--notes "…"]` (`--notes` alone refused, #602), `--due` (7 days), `--if-due` (#1334: when `cli.scout_offer_due`, `done_at` 7 days old and no `offered_at` since it fell due, prints `cli.SCOUT_OFFER` and writes `offered_at`, under `locks/scout.lock`; else `not due`, exit 1), `--watch "…"`, `--unwatch N` (1-based) | The weekly facts: `cli.gpu_line`, `cli.ollama_line`, `cli.server_lines` (`models.SERVER_COMMANDS`, `models.SERVER_PORTS`, `NEEDS_KEY`, `models.WSL_NAT`, `models.server_key`), `audio.coverage`, `cli.image_server_lines`; the API section (`cli.scout_api_lines`: roles, API records, spend, a count per provider, #1024); the Studio section (`studio.scout_lines`, only with found.json or How you work: *The studio*). |
 | `wb skill list \| show <n> \| scan <n\|path>` | | The library, a skill's history, the scan. |
 | `wb skill add <n> --from <src> -m "…"` | `--source "<origin>, <license>"`, `--lesson ID…`, `--reviewed RULE…` (never `scan.UNREVIEWABLE`) | Check, scan, copy, commit. |
@@ -14651,6 +14739,7 @@ $WB_HOME (~/.local/state/workbench)
                                  "busy": "wait"|"api" (when the GPU is busy, #1023; missing: wait), "day_usd": N|null, "no_cap": true (the user turned the cap off, `wb route cap off`, #1624: API tasks spend with no daily limit; missing with day_usd null: none set yet, an API task spends nothing), "roles": {"significant"|"trivial"|"writing"|<a deep workflow's with a model of its own, #1652: one of routes.WORKFLOW, no "custom", its model keys alone (a following one has no row)>|<the user's own, #1625: "custom": true, "label", "about" (its Used for: required of a new one, #1652), "like"?: a built-in (#1625's, never written now: writing's reads as "handbook": "writing", another as nothing)>:
                                  {"via": "gpu"|"api", "gpu": "<id>"|"auto", "api": "<exact id>" (kept on the GPU), "thinking": "off"|"on",
                                  "thinking_review": "on" (missing: off; the self-review alone thinks, #1059),
+                                 "busy": "wait"|"api" (its own busy-GPU rule, wb route <role> --busy, Settings' Runs on: Both, 2026-12-04; missing: the document's "busy"),
                                  "said": the gated change's line, "by": "dialog"|"pane"|"terminal"|"web", "ts", "gpu_by": "terminal"|"web"|"claude"|"opencode"|"agent", "gpu_ts"
                                  (a change that needed no yes: routes.stamp), "order": [backend…] (an OpenRouter role's, wb route --order,
                                  #1021), "thinks": {"api": "<id>", "off": "<line>", "on": "<line>"} (what that API model does with each
@@ -16748,13 +16837,16 @@ doc needs its own `!/` line).
   **`routes.thinking_said`** ↔ the mod's `thinkingSaid` (a role's `thinks`, #1263; `RoleResolution` and
   register.test.tsx's #1263 test), and `runner.THINKING_LOWEST`'s opening ↔ `settings.LOWEST_SAID` (the
   lowest effort, still cheaper than On); **`settings.GROUPS` and `KINDS`** ↔ `settings.ts`'s `GROUPS` (order and
-  names) and its kinds, and #1280's `/api/settings` shapes ↔ its `load` and `pump` and `e2e_settings.mts`'s
+  names) and `SECTIONS` (which section each group is in, 2026-12-04) and its kinds; **a row's `caption`, `on`, `aside`,
+  `only`, `pick`, `gpu_busy`, `section` and a form field's `when`, `from`, `taken` and `choice` kind** ↔ wire.d.ts's
+  `SettingRow`/`SettingField` and settings.ts's `groupCard`, `drawRow` and `form`; **`routes.name_from`** ↔ settings.ts's
+  `nameFrom` (the name Add a role shows is the one wb makes; e2e_settings' `docs-fr-2`); and #1280's `/api/settings` shapes ↔ its `load` and `pump` and `e2e_settings.mts`'s
   stand-in; **the change line**
   (`routes.change`, `cli.start_line`) → the mod's dialog, which shows what `wb route --dry-run --json` prints (an API
 start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --model` stays refused), and
   `route-ok.json`'s `approval` (`cli._route_argv`) ↔ `routes.approved`; **a `wb route` or `wb start` flag** →
   `routeCalls` (`--m` is `--model`'s only prefix among wb start's flags; a new `--m…` flag there breaks that).
-  **`wb route --json`** and **`wb models --json`** → wire.d.ts's `RouteJson`/`ModelsJson` (the mod's `WbRoutes`/`WbModels`) and `rolesNow` (the day-cap line); `routes.BUSY`/`busy` → `routesValid`, `readRoutes`, `routesSummary`; a role's `fallback` (#1196) → `routesValid`, `readRoutes`' plain check and `routesSummary`. **A routes.json key a role is picked by** (#1652: `custom`, `about`, `skills_mode`, `generator`) → `routes.summary`, the mod's `readRoutes`' plain check and `picks` and `routesSummary`, and the OpenCode plugin's `routesSaid` (upkeep.ts): a key none of the plain checks knows leaves that role's orchestrator told nothing.
+  **`wb route --json`** and **`wb models --json`** → wire.d.ts's `RouteJson`/`ModelsJson` (the mod's `WbRoutes`/`WbModels`) and `rolesNow` (the day-cap line); `routes.BUSY`/`busy` → `routesValid`, `readRoutes`, `routesSummary`; a role's own `busy` (2026-12-04) → `routesValid` and `routesSummary` (`, on it when the GPU is busy`, `, waits when the GPU is busy`, as `routes.summary`); a role's `fallback` (#1196) → `routesValid`, `readRoutes`' plain check and `routesSummary`. **A routes.json key a role is picked by** (#1652: `custom`, `about`, `skills_mode`, `generator`) → `routes.summary`, the mod's `readRoutes`' plain check and `picks` and `routesSummary`, and the OpenCode plugin's `routesSaid` (upkeep.ts): a key none of the plain checks knows leaves that role's orchestrator told nothing.
 - **A fallback and `--image`** (#1196, #1199): `runner._fallback_move`'s `models.takes_images` check ↔
   `cli._images_fit` (wb start's): a task's pictures go only to a model that says it takes them; the
   move also sets `CURRENT["model"]`, which `runner.lane_ports` reads (#1197).
@@ -16905,7 +16997,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   (`said`), and `_build`'s reads ↔ `wb route --json`'s and `wb models --json`'s keys and the in-process readers
   (`cli.coding_mode`, `stats.settings`, …): a flag, a value or a key renamed in a `wb` command changes its row the
   same commit (`tests/test_settings.py`), and a new setting is a row there, never a page or a pane of its own.
-  **`wb settings set`'s rule** (on the user's ask, their ask the yes, #1720; or unasked as the driver learns them, said with its way back, the owner 2026-12-04; spend, limits, GitHub posting and Asking first only on their word) → `skill/workbench/SKILL.md`, story.py's `rule.settings`. **`/api/top`'s events** (`top`, `down` `{why, retry}`) → the web app's
+  **`wb settings set`'s rule** (on the user's ask, their ask the yes, #1720; or unasked as the driver learns them, said with its way back, the owner 2026-12-04; spend, limits, GitHub posting and Asking first only on their word) → `skill/workbench/SKILL.md`, story.py's `settings.lead`. **`/api/top`'s events** (`top`, `down` `{why, retry}`) → the web app's
   Stats view, docs/chat-api.md.
 - **The turn-end record** (`turns.jsonl`: the mod's `chatTurnEnd`, `wb chat ended`; its `by`, the mod's chat key, is
   listener.json's `session` and a reply's `turn_by`) → `chat.taken`, `chat.wait_state`, `wb chat reply`'s default `re`; written after the owed reply's post (`owedAtTurnEnd`, `wb chat reply --turn-answer`;

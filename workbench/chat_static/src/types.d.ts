@@ -38,6 +38,7 @@ type TaskPart = import('../../../mod/types/wire.js').TaskPart
 // ---- GET /api/settings: settings.py's rows ----
 type SettingChoice = import('../../../mod/types/wire.js').SettingChoice
 type SettingRow = import('../../../mod/types/wire.js').SettingRow
+type SettingField = import('../../../mod/types/wire.js').SettingField
 type SettingChange = import('../../../mod/types/wire.js').SettingChange
 type StudioFound = import('../../../mod/types/wire.js').StudioFound
 type StudioItem = import('../../../mod/types/wire.js').StudioItem

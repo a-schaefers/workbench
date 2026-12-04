@@ -116,7 +116,7 @@ def choices() -> dict:
     engine, with whether it needs this GPU (media.on_gpu)."""
     have = engines()
     return {"default": default_name(have),
-            "engines": [{"name": k, "gpu": media.on_gpu(e)} for k, e in have.items()]}
+            "engines": [media.listed(k, e) for k, e in have.items()]}
 
 
 def _argv(e: dict, values: dict, refs: list[Path]) -> list[str]:

@@ -10,13 +10,31 @@
 // again with no reload, a draft kept, and a change this page didn't make is toasted on any view.
 (() => {
   'use strict'
-  // a card per role first, named as routes.LABELS names it (#1553: Couplings), its GPU|API on top and
+  // a card per role first, named as routes.LABELS names it (#1553: Couplings), its Runs on on top and
   // the rest of the role under More; then the rows for every role, and the power groups
   // titles in English, as the server's rows name them; each said through t() where it is drawn
   const GROUPS = [['significant', i18nKey('Complex coding')], ['trivial', i18nKey('Trivial coding')], ['writing', i18nKey('English writing')],
-    ['asking', i18nKey('Asking first')], ['shared', i18nKey('Orchestrator and subagents')], ['gpu', i18nKey('GPU')], ['api', i18nKey('API')],
-    ['setup', i18nKey('What subagents get')], ['workflows', i18nKey('Deep workflows')], ['web', i18nKey('Web app')], ['terminal', i18nKey('Terminal')],
-    ['experimental', i18nKey('Experimental')]]
+    ['addrole', i18nKey('Add a role')], ['setup', i18nKey('What subagents get')],
+    ['shared', i18nKey('Orchestrator and subagents')], ['gpu', i18nKey('GPU')], ['api', i18nKey('API')],
+    ['asking', i18nKey('Asking first')], ['media', i18nKey('Media engines')], ['workflows', i18nKey('Deep workflows')],
+    ['terminal', i18nKey('Terminal')], ['experimental', i18nKey('Experimental')], ['web', i18nKey('Look and chat')]]
+  // The page's sections, each a heading over its groups' cards, listed in the bar that stays at the top
+  // (the owner, 2026-12-04: "settings is just a bunch of bubble windows with no sections … i cant find
+  // anything"; settings.GROUPS keeps this order). A role of the user's own joins Roles after the
+  // built-ins, a deep workflow's role (its row's `section`) Deep workflows, a group this page doesn't know
+  // Experimental. Web app is last: index.html's device cards (#settings) follow #settings-rows, so they
+  // end its section where they stand (moved into it, a view that emptied #settings-rows took them
+  // out of the page, and app.ts's drawApp threw on its missing #app)
+  const SECTIONS: [string, string, string[]][] = [
+    ['roles', i18nKey('Roles'), ['significant', 'trivial', 'writing', 'addrole', 'setup']],
+    ['models', i18nKey('Models and spending'), ['shared', 'gpu', 'api']],
+    ['asking', i18nKey('Asking first'), ['asking']],
+    ['media', i18nKey('Studio and media'), ['media']],
+    ['workflows', i18nKey('Deep workflows'), ['workflows']],
+    ['terminal', i18nKey('Terminal'), ['terminal']],
+    ['experimental', i18nKey('Experimental'), ['experimental']],
+    ['web', i18nKey('Web app'), ['web']]]
+  const BUILT_IN = 3                    // Roles' built-in role cards, before the user's own
   const SEG_MAX = 4                     // a segmented control up to this many choices, a <select> past it
   const OTHER = '\u0000other'           // the select's "Other model…" (never a model id: a NUL)
   const FILTER_AT = 12                  // a select of more choices gets a filter box above it (#1617)
@@ -76,12 +94,20 @@
   let focusGroup = ''                   // a group to bring into view at the next draw (the runs strip's tap)
   let focusRow = ''                     // a row to bring into view and focus at the next draw (Studio's default engine, #1751)
   let picking = ''                      // the row whose choice opened its needed row's list under it (#1558)
+  let pickingValue = ''                 // which of its choices did: API or Both, sent after the pick
+  // a form's fields as typed, by row, kept through a redraw (another row's change, a state's) until
+  // it is sent: Add a role's eight fields lost every one to any redraw (2026-12-04)
+  const drafts = new Map<string, Record<string, string>>()
+  const OPENED = '\u0000open'           // a draft's mark: its made name opened to be typed
   const filters = new Map<string, string>()  // a filter box's text by its row, kept through a redraw (#1617)
   // Folded cards (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications
   // and Spend today 4,000 px down): the power groups and Recent changes are <details> cards with a
   // one-line summary of their state, closed on a phone and open on a wider screen until the user
   // folds one; a role's More starts closed everywhere. Each one's state is this device's
   // (localStorage, a convenience: a page with none still works)
+  // A section of one card named as the section (Terminal, Experimental…) shows it unfolded, its heading
+  // the section's (2026-12-04): the name twice, and a section that was only a folded line; Asking first
+  // keeps its fold, whose line says its level
   const FOLD = new Set(['asking', 'gpu', 'api', 'setup', 'workflows', 'terminal', 'experimental', 'changes'])
   const OPEN_KEY = 'wb-settings-open'
   let openState: Record<string, boolean> = {}
@@ -205,6 +231,7 @@
       went = r.ok && !!body.ok
       if (went) {
         refused.delete(key)
+        drafts.delete(key)               // a form's fields as sent: empty again
         said = okWords(before, rows ? rows.find(x => x.key === key) : undefined, value, body)
       } else {
         // the server's own words (`page`, settings.page_line), else its error by the row's label, no `wb:`
@@ -320,14 +347,17 @@
       if (at) { at.scrollIntoView({ block: 'center' }); const f = at.querySelector<HTMLElement>('select, input, button'); if (f) f.focus() }
       return true
     }
-    picking = picking === row.key ? '' : row.key
+    picking = picking === row.key && pickingValue === c.value ? '' : row.key
+    pickingValue = c.value
     draw()
     const sel = root && root.querySelector<HTMLSelectElement>(`.set-row[data-key="${CSS.escape(row.key)}"] .set-pick select`)
     if (sel) sel.focus()
     return true
   }
   function choice(row: SettingRow, box: HTMLElement, via?: (key: string, value: string) => void) {
-    const value = shown(row), choices = Array.isArray(row.choices) ? row.choices : []
+    // `only`: a role's engines of the kind it makes, of every kind's (2026-12-04), the one it has kept
+    const value = shown(row), every = Array.isArray(row.choices) ? row.choices : []
+    const choices = row.only ? every.filter(c => c.kind === row.only || c.value === value) : every
     const lit = choices.find(c => c.value === value)
     if (choices.length && choices.length <= SEG_MAX && !row.other) {
       const seg = el('div', 'seg set-seg')
@@ -348,14 +378,15 @@
         // sent even when lit: what's shown may be stale (a change made at the terminal), and a
         // click to put it back sent nothing while the setting stayed changed (#1392, 2026-11-25)
         b.addEventListener('click', () => { if (!needed(row, c)) { if (picking === row.key) picking = ''; (via || send)(row.key, c.value) } })
-        if (c.needs) b.setAttribute('aria-expanded', String(picking === row.key))
+        if (c.needs) b.setAttribute('aria-expanded', String(picking === row.key && pickingValue === c.value))
         seg.append(b)
       }
       box.append(seg)
-      const c = picking === row.key && choices.find(x => x.needs)
+      const c = picking === row.key && (choices.find(x => x.needs && x.value === pickingValue) || choices.find(x => x.needs))
       const want = c && rows && rows.find(r => r.key === c.needs)
       if (c && want) {                   // the needed row's list, under this one (#1558)
         const pick = el('div', 'set-pick')
+        if (c.says) pick.append(para('small set-says', t(c.says)))  // Both's too: its API model, picked first
         pick.append(selectOf(want, shown(want), row.key, v => { picking = ''; send(want.key, v, { key: row.key, value: c.value }) }, want.label))
         box.append(pick)
       }
@@ -400,39 +431,126 @@
     if (row.says) box.append(para('small set-says', t(row.says)))
   }
 
+  // The name Add a role makes from its label: routes.name_from's rules, which wb applies (Couplings)
+  function nameFrom(label: string, taken: string[]) {
+    const text = label.normalize('NFKD').replace(/[^\x00-\x7f]/g, '').toLowerCase()
+    const words = text.split(/[^a-z0-9]+/).filter(Boolean)
+    while (words.length && !/^[a-z]/.test(words[0]!)) words.shift()  // "3D art" is art: a name starts with a letter
+    const base = words.join('-').slice(0, 24).replace(/-+$/, '')
+    if (!/^[a-z][a-z0-9-]{1,23}$/.test(base)) return ''
+    const used = new Set(taken)
+    let name = base, n = 1
+    while (used.has(name)) { n += 1; name = `${base.slice(0, 24 - String(n).length - 1).replace(/-+$/, '')}-${n}` }
+    return name
+  }
   // Add a role (#1625), a role's Used for and skill upload (#1652): its fields, sent as one JSON
   // string by its button; a field left wrong says why under the form, nothing sent
   // ``shown``: the label the row is drawn under: a lone field of that name is labelled by it, never
   // again above its box ("Used for" twice under a role's, the unslop pass, 2026-12-04)
+  // Add a role (the owner, 2026-12-04: "hard to tell whats required and whats optional"): an optional
+  // field says so, the rest are needed and its button waits for them; a field's `when` shows it only
+  // for those values of another (Runs on's pickers, a kind's engine), and one not shown isn't sent; the
+  // name is made from the label (`from`) and shown, changed only if the user wants
   function form(row: SettingRow, box: HTMLElement, shown = '') {
     if (row.text) box.append(para('small set-says', t(row.text)))
-    const got: Record<string, () => string> = {}
-    const line = el('div', 'set-form')
-    const lone = (row.fields ?? []).length === 1 && row.fields![0].label === shown
-    for (const f of row.fields ?? []) {
-      const lab = el('label', 'set-field')
+    const fields = row.fields ?? []
+    const d = drafts.get(row.key) ?? {}
+    drafts.set(row.key, d)
+    const val = (name: string) => {
+      const f = fields.find(x => x.name === name)
+      return f ? d[name] ?? f.value ?? '' : ''
+    }
+    const showing = (f: SettingField): boolean => !f.when || Object.entries(f.when).every(([k, vs]: [string, string[]]) => {
+      const o = fields.find(x => x.name === k)
+      return (!o || showing(o)) && vs.includes(val(k))
+    })
+    const namer = fields.find(f => f.from)
+    const made = () => namer ? nameFrom(val(namer.from!), namer.taken ?? []) : ''
+    // the name's box: opened by Change, or when the label gives no name to make
+    const opened = () => !!namer && (d[OPENED] === '1' || (!!val(namer.from!).trim() && !made()))
+    const value = (f: SettingField) => f === namer && !(opened() && val(f.name).trim()) ? made() : val(f.name).trim()
+    const missing = () => fields.find(f => showing(f) && !f.optional && !value(f)) ||
+      (namer && !value(namer) ? namer : undefined)
+    const line = el('div', `set-form${namer || fields.some(f => f.kind === 'choice') ? ' set-stack' : ''}`)
+    const lone = fields.length === 1 && fields[0].label === shown
+    const drawn: [SettingField, HTMLElement][] = []
+    const first = (row.choices ?? [])[0]?.label
+    const b = el('button', 'plain', first ? t(first) : t('Add'))
+    let nameLine: HTMLElement | null = null, nameCode: HTMLElement | null = null
+    const refresh = () => {
+      for (const [f, lab] of drawn) lab.hidden = !showing(f) || (f === namer && !opened())
+      if (nameLine && nameCode) { nameLine.hidden = opened(); nameCode.textContent = made() || t('made from the label') }
+      b.disabled = !!pending(row.key) || !!missing()
+    }
+    const set = (name: string, v: string) => { d[name] = v; refresh() }
+    for (const f of fields) {
+      if (f === namer) {                 // "Its name: docs-fr  Change", the box under Change
+        nameLine = el('div', 'set-name small')
+        nameCode = el('code', '')
+        const change = el('button', 'set-ask', t('Change'))
+        change.type = 'button'
+        change.dataset.field = `${f.name}-change`
+        change.addEventListener('click', () => {
+          d[OPENED] = '1'
+          if (!d[f.name]) d[f.name] = made()
+          refresh()
+          const input = line.querySelector<HTMLInputElement>(`input[data-field="${CSS.escape(f.name)}"]`)
+          if (input) { input.value = d[f.name] || ''; input.focus() }
+        })
+        nameLine.append(`${t(f.label)}: `, nameCode, ' ', change)
+        line.append(nameLine)
+      }
+      // a choice's buttons in a <div>: a <label> clicked on its words pressed its first button
+      const lab = el(f.kind === 'choice' ? 'div' : 'label', 'set-field')
+      const named = f.optional ? t('{label} (optional)', { label: t(f.label) }) : t(f.label)
       if (lone) lab.setAttribute('aria-label', t(f.label))
-      else lab.append(el('span', 'small', f.optional ? t('{label} (optional)', { label: t(f.label) }) : t(f.label)))
-      if (f.kind === 'select') {
-        const sel = el('select', 'set-select')
-        for (const c of f.choices ?? []) { const o = el('option', '', t(c.label)); o.value = c.value; if (c.says) o.title = t(c.says); sel.append(o) }
-        sel.dataset.field = f.name
-        lab.append(sel)
-        got[f.name] = () => sel.value
+      else lab.append(el('span', 'small', named))
+      if (f.kind === 'choice') {         // What it does, Runs on: a segmented control, as a row's choice
+        const seg = el('div', 'seg set-seg')
+        seg.setAttribute('role', 'radiogroup')
+        seg.setAttribute('aria-label', named)
+        const choices = f.choices ?? []
+        seg.style.setProperty('--n', String(choices.length))
+        seg.addEventListener('keydown', e => WB.roving(e, [...seg.querySelectorAll<HTMLElement>('[role="radio"]')]))
+        const says = para('small set-says', '')
+        const light = () => {
+          const now = val(f.name)
+          for (const x of seg.querySelectorAll<HTMLElement>('[role="radio"]')) {
+            x.setAttribute('aria-checked', String(x.dataset.value === now)); x.tabIndex = x.dataset.value === now ? 0 : -1
+          }
+          const c = choices.find(x => x.value === now)
+          says.textContent = c?.says ? t(c.says) : ''
+          says.hidden = !says.textContent
+        }
+        for (const c of choices) {
+          const x = el('button', '', t(c.label))
+          x.type = 'button'
+          x.setAttribute('role', 'radio')
+          x.dataset.value = c.value
+          x.dataset.field = f.name
+          x.addEventListener('click', () => { set(f.name, c.value); light() })
+          seg.append(x)
+        }
+        light()
+        lab.append(seg, says)
+      } else if (f.kind === 'select') {  // a model or an engine: the rows' list, its filter past FILTER_AT
+        const list = { key: row.key, group: row.group, kind: 'choice', label: f.label, choices: f.choices ?? [] } as SettingRow
+        lab.append(selectOf(list, val(f.name) || null, row.key, v => set(f.name, v), f.label))
+        const sel = lab.querySelector('select')
+        if (sel) sel.dataset.field = f.name
       } else if (f.kind === 'file') {
         // a SKILL.md (#1652): its text, read when chosen; one past `max` is said, never sent
         const input = el('input', 'set-file')
         input.type = 'file'
         input.accept = '.md,text/markdown,text/plain'
         input.dataset.field = f.name
-        let text = ''
         input.addEventListener('change', async () => {
           const file = input.files?.[0]
-          text = file ? await file.text() : ''
+          let text = file ? await file.text() : ''
           if (f.max && text.length > f.max) { text = ''; WB.toast(t('{label}: up to {max} characters', { label: t(f.label), max: f.max.toLocaleString(i18nLocales()) }), { error: true }) }
+          set(f.name, text)
         })
         lab.append(input)
-        got[f.name] = () => text
       } else {
         // `lines`: a box that tall, its text shown whole where one line cut it (a role's Used for);
         // still one line of text, as the input it replaced kept it: Enter adds none, and a pasted
@@ -451,28 +569,27 @@
         input.dataset.field = f.name
         if (f.max) input.maxLength = f.max
         if (f.hint) input.placeholder = t(f.hint)
-        if (f.value) input.value = f.value  // a role's Used for as it is (#1652)
+        input.value = val(f.name)          // a role's Used for as it is (#1652), or as typed
+        if (f === namer) { input.autocapitalize = 'off'; input.spellcheck = false }
+        input.addEventListener('input', () => set(f.name, input.value.replace(/[\r\n]+/g, ' ')))
         lab.append(input)
-        got[f.name] = () => input.value.replace(/[\r\n]+/g, ' ').trim()
       }
+      drawn.push([f, lab])
       line.append(lab)
     }
     const why = el('p', 'small set-note')
     why.hidden = true
-    const first = (row.choices ?? [])[0]?.label
-    const b = el('button', 'plain', first ? t(first) : t('Add'))
     b.type = 'button'
-    b.disabled = !!pending(row.key)
     b.addEventListener('click', () => {
       const v: Record<string, string> = {}
-      for (const f of row.fields ?? []) v[f.name] = got[f.name]!()
-      const bad = (row.fields ?? []).find(f => !f.optional && !v[f.name]
-        || f.pattern && v[f.name] && !new RegExp(f.pattern).test(v[f.name]!))
+      for (const f of fields) if (showing(f) || f === namer) v[f.name] = value(f)
+      const bad = missing() || fields.find(f => f.pattern && v[f.name] && !new RegExp(f.pattern).test(v[f.name]!))
       why.hidden = !bad
       // a value given but refused by its pattern says the rule (`rule`); one missing, that it's needed
       if (bad) { why.textContent = `${t(bad.label)}: ${v[bad.name] && (bad.rule || bad.hint) ? `${t((bad.rule || bad.hint)!)}.` : t('needed.')}`; return }
       send(row.key, JSON.stringify(v))
     })
+    refresh()
     line.append(b)
     box.append(line, why)
   }
@@ -520,8 +637,14 @@
     if (row.kind === 'note') { box.append(para('small set-note', t(row.text || row.label))); return ask(row.text || row.label) }
     // a role's GPU|API with no API provider: its sentence alone (the shared group's line says how to add one)
     if (row.fixed) { if (row.says) box.append(para('small set-says', t(row.says))); return box }
-    const named = ownName(row.label, base)
-    if (row.label && row.label !== title) box.append(el('div', 'set-label', t(named)))  // a role's own row: its card's name
+    // `caption`: a role card's row by what it sets (Runs on, What it does, Engine, 2026-12-04), its
+    // label kept whole for the screen reader, the toasts and Recent changes; `aside`, Both's word on it
+    const named = row.caption || ownName(row.label, base)
+    if (row.caption || row.label && row.label !== title) {  // a role's own row: its card's name
+      const lab = el('div', 'set-label', t(named))
+      if (row.aside) lab.append(' ', el('span', 'set-aside', t(row.aside)))
+      box.append(lab)
+    }
     if (row.kind === 'choice') choice(row, box, via)
     else if (row.kind === 'number') number(row, box)
     else if (row.kind === 'action') action(row, box)
@@ -647,16 +770,16 @@
   }
 
   // a folded card: <details> whose <summary> holds its name and a line of its state
-  function foldCard(k: string, title: string, sum: string) {
+  function foldCard(k: string, title: string, sum: string, open = wide()) {
     const card = el('details', 'card set-fold')
-    card.open = isOpen(k, wide())
+    card.open = isOpen(k, open)
     const head = el('summary', 'set-fold-head')
     head.append(el('h3', '', title))
     if (sum) head.append(el('span', 'small set-sum', sum))
     card.append(head)
     // only the user's: the toggle a drawn-open card fires matches its state, and storing it would
     // pin the wide screen's default on this device
-    card.addEventListener('toggle', () => { if (card.open !== isOpen(k, wide())) setOpen(k, card.open) })
+    card.addEventListener('toggle', () => { if (card.open !== isOpen(k, open)) setOpen(k, card.open) })
     return card
   }
   // a folded card's line: each row's `brief` ("" for none), else a choice's `<label>: <its choice>`
@@ -670,71 +793,149 @@
     }
     return parts.slice(0, 3).join(' · ')
   }
-  let refocus: { key?: string; tag: string; value?: string } | null = null  // a control the last redraw couldn't focus (disabled while it waits)
+  // A group's card: its rows by kind, its More; a role's only the rows its Runs on shows (`on`, by the
+  // value shown, so a click shows its picker(s) at once, 2026-12-04). ``solo``: the one card of a
+  // section named as it, unfolded and untitled, the section's heading its name
+  function groupCard(g: string, title: string, solo: boolean): HTMLElement | null {
+    const every = rows!.filter(r => r && r.group === g && !r.hidden)
+    const runsRow = every.find(r => r.key === `role-${g}`)
+    const runs = runsRow ? String(shown(runsRow) ?? '') : ''
+    const mine = every.filter(r => !r.on || !runsRow || r.on.includes(runs))
+    if (!mine.length) return null
+    // Asking first stays a fold however alone: its line (Custom (from Normal) · asks before 3) is its state
+    const asking = g === 'asking' ? askingCard(mine, title) : null
+    if (asking) { asking.dataset.group = g; asking.classList.add('set-card'); return asking }
+    const fold = FOLD.has(g) && !solo
+    const card = fold ? foldCard(g, t(title), brief(mine)) : el('section', 'card set-card')
+    card.classList.add('set-card')
+    card.dataset.group = g
+    if (!fold && !solo) card.append(el('h3', '', t(title)))
+    const base = rows!.find(r => r.key === `role-${g}`)?.label || ''  // a role's card: its rows by their own names
+    for (const r of mine) if (!r.more) card.append(drawRow(r, title, undefined, base))
+    const more = mine.filter(r => r.more)
+    if (more.length) {
+      const k = `more:${g}`, fold = el('details', 'set-more')
+      fold.open = isOpen(k, false)
+      fold.append(el('summary', '', t('More')))
+      fold.addEventListener('toggle', () => { if (fold.open !== isOpen(k, false)) setOpen(k, fold.open) })
+      for (const r of more) fold.append(drawRow(r, title, undefined, base))
+      card.append(fold)
+    }
+    return card
+  }
+  // The section bar: the view scrolls under it, so a jump puts its target just below it, and the
+  // section in view is the lit one (aria-current), on a phone scrolled into the bar's row too
+  // index.html's bar (#settings-bar), beside #settings-rows: its sticky box is the whole view's, the
+  // device cards' under Web app too
+  let bar: HTMLElement | null = null
+  // a jump's section, lit while the view stays where it left it: a short last section, which can't reach
+  // the top, lit its neighbour below by the rule for the bottom
+  let here = '', hereTop = -1
+  const scroller = () => root && root.closest<HTMLElement>('.view')
+  const barHeight = () => bar && !bar.hidden ? bar.offsetHeight : 0
+  function scrollTo(at: HTMLElement) {
+    const view = scroller()
+    if (!view) { at.scrollIntoView({ block: 'start' }); return }
+    view.scrollTop += at.getBoundingClientRect().top - view.getBoundingClientRect().top - barHeight() - 8
+  }
+  function mark() {
+    const view = scroller()
+    if (!view || !bar || bar.hidden) return
+    const heads = [...root!.querySelectorAll<HTMLElement>('.set-h2')]
+    const line = view.getBoundingClientRect().top + barHeight() + 24
+    let now = heads.length ? heads[0].id.replace(/^settings-/, '') : ''
+    for (const h of heads) if (h.getBoundingClientRect().top <= line) now = h.id.replace(/^settings-/, '')
+    // the last section, short, can't reach the top: at the bottom, it is the one in view
+    if (heads.length && view.scrollTop + view.clientHeight >= view.scrollHeight - 2) now = heads[heads.length - 1].id.replace(/^settings-/, '')
+    if (here && Math.abs(view.scrollTop - hereTop) < 2 && heads.some(h => h.id === `settings-${here}`)) now = here
+    else here = ''
+    for (const b of bar.querySelectorAll<HTMLElement>('.set-jump')) {
+      const lit = b.dataset.section === now
+      if (lit) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current')
+      if (lit && bar.scrollWidth > bar.clientWidth) {  // a phone's row: the lit one in sight
+        const l = b.offsetLeft - bar.offsetLeft, r = l + b.offsetWidth
+        if (l < bar.scrollLeft || r > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = l - 16
+      }
+    }
+  }
+  let refocus: { key?: string; tag: string; value?: string; field?: string; at?: number | null } | null = null  // a control the last redraw couldn't focus (disabled while it waits)
   function draw() {
     if (!root) return
     // an id being typed elsewhere survives the redraw: only the row it was sent for is drawn anew
     const a = document.activeElement as HTMLInputElement | null
-    const typing = a && root.contains(a) && a.tagName === 'INPUT' && !pending(a.dataset.key)
+    const typing = a && root.contains(a) && a.tagName === 'INPUT' && a.dataset.key && !pending(a.dataset.key)
       ? { key: a.dataset.key, other: a.dataset.other, filter: a.dataset.filter, value: a.value, at: a.selectionStart } : null
     // and any other control keeps the focus, found again by its row and value: the redraw took it,
     // a choice made by keyboard left the focus on the page, and the next Tab began again at the
     // first row (#1409, 2026-11-25)
     const row = !typing && a && root.contains(a) && a.closest<HTMLElement>('.set-row')
-    const held = row ? { key: row.dataset.key, tag: a.tagName, value: a.dataset.value }
+    // a form's field by its name, its caret where it was (Add a role's, 2026-12-04)
+    const caret = (x: Element | null) => x instanceof HTMLInputElement || x instanceof HTMLTextAreaElement ? x.selectionStart : null
+    const held = row ? { key: row.dataset.key, tag: a.tagName, value: a.dataset.value, field: a.dataset.field, at: caret(a) }
       : !a || a === document.body ? refocus : null
     refocus = null
-    const out = el('div', 'cards set-cards')
+    const out = el('div', 'set-page')
     if (!rows) {
       if (why) {
         const c = el('div', 'card set-card'), again = el('button', 'plain set-retry', t('Try again'))
         again.type = 'button'
         again.addEventListener('click', load)  // the line back, and nothing has said so (#1412)
         c.append(el('p', 'small', t("Settings couldn't load: {why}", { why })), again)
-        out.append(c)
+        const cards = el('div', 'cards')
+        cards.append(c)
+        out.append(cards)
       }
     } else {
-      const known = GROUPS.map(g => g[0]), all = rows
+      const all = rows
+      const known = GROUPS.map(g => g[0])
       const extra = [...new Set(all.map(r => r.group))].filter(g => !known.includes(g) && !ELSEWHERE.has(g))
-      // a role of the user's own (#1625): its card after the built-ins', titled by its label
-      const titled = (g: string) => all.find(r => r.group === g && r.card)?.card
-      const own = extra.filter(g => titled(g)).map(g => [g, titled(g) as string])
-      const groups = [...GROUPS.slice(0, 3), ...own, ...GROUPS.slice(3), ...extra.filter(g => !titled(g)).map(g => [g, g])]
-      for (const [g, title] of groups) {
-        // `hidden`: a row that can do nothing yet (an API control with no provider), kept for `wb settings`
-        const mine = rows.filter(r => r && r.group === g && !r.hidden)
-        if (!mine.length) continue
-        const asking = g === 'asking' ? askingCard(mine, title) : null
-        if (asking) { asking.dataset.group = g; asking.classList.add('set-card'); out.append(asking); continue }
-        const card = FOLD.has(g) ? foldCard(g, t(title), brief(mine)) : el('section', 'card set-card')
-        card.classList.add('set-card')
-        card.dataset.group = g
-        if (!FOLD.has(g)) card.append(el('h3', '', t(title)))
-        const base = mine.find(r => r.key === `role-${g}`)?.label || ''  // a role's card: its rows by their own names
-        for (const r of mine) if (!r.more) card.append(drawRow(r, title, undefined, base))
-        const more = mine.filter(r => r.more)
-        if (more.length) {
-          const k = `more:${g}`, fold = el('details', 'set-more')
-          fold.open = isOpen(k, false)
-          fold.append(el('summary', '', t('More')))
-          fold.addEventListener('toggle', () => { if (fold.open !== isOpen(k, false)) setOpen(k, fold.open) })
-          for (const r of more) fold.append(drawRow(r, title, undefined, base))
-          card.append(fold)
-        }
-        out.append(card)
-      }
-      if (changes.length) {
+      // a role of the user's own (#1625) or a deep workflow's: its card titled by its label
+      const titled = (g: string) => all.find(r => r.group === g && r.card)
+      const titleOf = (g: string) => GROUPS.find(x => x[0] === g)?.[1] ?? titled(g)?.card ?? g
+      const home = (g: string) => titled(g)?.section || (titled(g) ? 'roles' : 'experimental')
+      const jumps: HTMLElement[] = []
+      if (changes.length) {              // closed until opened: who changed what, above every section
         const c0 = changes[0]
-        const card = foldCard('changes', t('Recent changes'), `${changes.length} · ` + t('newest {name}, {ago}', { name: c0.label ? t(c0.label) : c0.key, ago: ago(c0.ts) }))
+        const card = foldCard('changes', t('Recent changes'), `${changes.length} · ` + t('newest {name}, {ago}', { name: c0.label ? t(c0.label) : c0.key, ago: ago(c0.ts) }), false)
         card.classList.add('set-changes')
         const list = el('ul', 'set-change-list')
         for (const c of changes) list.append(el('li', 'small', `${changeWords(c)}, ` + t('by {who}', { who: byWord(c.by) }) + ` · ${ago(c.ts)}`))
         card.append(list)
         out.append(card)
       }
+      for (const [id, name, base] of SECTIONS) {
+        const groups = [...base.slice(0, id === 'roles' ? BUILT_IN : base.length), ...extra.filter(g => home(g) === id),
+          ...(id === 'roles' ? base.slice(BUILT_IN) : [])]
+        const drawn = groups.filter(g => all.some(r => r && r.group === g && !r.hidden))
+        const cards = el('div', 'cards')
+        const made = drawn.map(g => groupCard(g, titleOf(g), drawn.length === 1 && titleOf(g) === name)).filter(c => c) as HTMLElement[]
+        cards.prepend(...made)
+        if (!cards.children.length && id !== 'web') continue  // Web app has the device cards after it
+        const sec = el('section', 'set-section')
+        sec.dataset.section = id
+        const h = el('h2', 'set-h2', t(name))
+        h.id = `settings-${id}`
+        sec.setAttribute('aria-labelledby', h.id)
+        sec.append(h, cards)
+        out.append(sec)
+        const jump = el('button', 'set-jump', t(name))
+        jump.type = 'button'
+        jump.dataset.section = id
+        jump.addEventListener('click', () => {
+          const at = root && root.querySelector<HTMLElement>(`#settings-${id}`)
+          if (!at) return
+          scrollTo(at)
+          here = id; hereTop = scroller()?.scrollTop ?? -1  // lit while the view stays where the jump left it
+          mark()
+        })
+        jumps.push(jump)
+      }
+      if (bar) { bar.replaceChildren(...jumps); bar.hidden = false }
     }
+    if (!rows && bar) { bar.replaceChildren(); bar.hidden = true }
     drawing = true
     try { root.replaceChildren(out) } finally { drawing = false }
+    mark()
     if (typing && typing.key) {
       let input = root.querySelector<HTMLInputElement>(`.set-row[data-key="${CSS.escape(typing.key)}"] input${typing.other ? '[data-other]' : typing.filter ? '[data-filter]' : ''}`)
       if (!input && typing.other) {
@@ -752,7 +953,7 @@
       const card = root.querySelector<HTMLElement>(`.set-card[data-group="${CSS.escape(focusGroup)}"]`)
       if (card) {
         if (card instanceof HTMLDetailsElement && !card.open) { card.open = true; setOpen(focusGroup, true) }
-        focusGroup = ''; card.scrollIntoView({ block: 'start' })
+        focusGroup = ''; scrollTo(card)
       }
     }
     if (focusRow) {
@@ -767,9 +968,11 @@
     }
     if (held) {
       const box = root.querySelector(`.set-row[data-key="${CSS.escape(held.key!)}"]`)
-      const to = box && ((held.value != null && box.querySelector<HTMLElement>(`${held.tag}[data-value="${CSS.escape(held.value)}"]`))
-        || box.querySelector<HTMLElement>(held.tag) || box.querySelector<HTMLElement>('button, select, input'))
+      const scope = held.field ? `[data-field="${CSS.escape(held.field)}"]` : ''
+      const to = box && ((held.value != null && box.querySelector<HTMLElement>(`${held.tag}${scope}[data-value="${CSS.escape(held.value)}"]`))
+        || box.querySelector<HTMLElement>(`${held.tag}${scope}`) || box.querySelector<HTMLElement>('button, select, input'))
       if (to) to.focus({ preventScroll: true })
+      if (to && held.at != null && (to instanceof HTMLInputElement || to instanceof HTMLTextAreaElement)) try { to.setSelectionRange(held.at, held.at) } catch {}
       if (to && document.activeElement !== to) refocus = held
     }
   }
@@ -808,7 +1011,16 @@
   // Studio's default engine mark (#1751): Settings at that row, as the runs strip's tap brings its group
   document.addEventListener('wb-settings-row', e => { focusRow = String((e as CustomEvent).detail || ''); if (showing) draw() })
   WB.view('settings', {
-    mount(r: HTMLElement) { root = r },
+    mount(r: HTMLElement) {
+      root = r
+      bar = document.getElementById('settings-bar')
+      let queued = false                 // one mark a frame while it scrolls
+      scroller()?.addEventListener('scroll', () => {
+        if (queued) return
+        queued = true
+        requestAnimationFrame(() => { queued = false; mark() })
+      }, { passive: true })
+    },
     show() { showing = true; readOpen(); load() },
     hide() { showing = false },
   })

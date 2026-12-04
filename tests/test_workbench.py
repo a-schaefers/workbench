@@ -56041,6 +56041,49 @@ class SettingsRoles(Base):
         self.assertEqual((code, routes.read()["busy"]), (0, "wait"), err)
         self.assertEqual(self.wb("route", "busy", "maybe")[0], 1)
 
+    def test_a_roles_own_busy_rule_comes_before_the_default_and_a_file_without_one_reads_as_before(self):
+        # 2026-12-04 (the owner: "if both is selected … gpu is the preferred and api the fallback"):
+        # Settings' Runs on: Both is the role's own `busy`; missing, the document's holds for it
+        doc = routes.normalize({"roles": {"trivial": {"api": "deepseek/deepseek-flash"}}})
+        self.assertNotIn("busy", doc["roles"]["trivial"])                 # an old file: nothing new in it
+        self.assertIsNone(routes.busy_api(doc, "trivial"))
+        self.assertEqual(routes.role_runs(doc, "trivial"), "gpu")
+        own = routes.normalize({"roles": {"trivial": {"api": "deepseek/deepseek-flash", "busy": "api"}}})
+        self.assertEqual((routes.busy_api(own, "trivial"), routes.role_runs(own, "trivial")), ("deepseek/deepseek-flash", "both"))
+        self.assertIn("API kept: deepseek/deepseek-flash, on it when the GPU is busy", routes.summary(own))
+        default = routes.normalize({"busy": "api", "roles": {"trivial": {"api": "deepseek/deepseek-flash"}}})
+        self.assertEqual(routes.busy_api(default, "trivial"), "deepseek/deepseek-flash")   # the default, as before
+        held = routes.normalize({"busy": "api", "roles": {"trivial": {"api": "deepseek/deepseek-flash", "busy": "wait"}}})
+        self.assertIsNone(routes.busy_api(held, "trivial"))                # its own wait over the default's api
+        self.assertEqual(routes.off_api("trivial", own)[2], "wb route trivial --busy wait")
+        with self.assertRaisesRegex(routes.RoutesError, "trivial's busy is"):
+            routes.normalize({"roles": {"trivial": {"busy": "sometimes"}}})
+
+    def test_wb_route_role_busy_api_takes_the_yes_as_a_role_moved_to_api_and_wait_takes_none(self):
+        # 2026-12-04: `wb route <role> --busy api|wait`, Runs on: Both's command, through the route-change
+        # path, so Asking first and the dialog apply as for a role moved to API
+        self.assertEqual(self.wb("route", "trivial", "--busy", "api")[0], 3)   # no API model yet
+        self.assertEqual(self.wb("route", "busy", "--busy", "api")[0], 2)      # one role's, not the default's
+        self.set_role("trivial", "--api", "deepseek/deepseek-flash", "--day-usd", "5")
+        os.environ["CLAUDECODE"] = "1"
+        asked = json.loads(self.wb("route", "--dry-run", "--json", "trivial", "gpu", "--busy", "api")[1])
+        self.assertEqual((asked["gate"], asked["approval"]["argv"]), (True, ["route", "trivial", "gpu", "--busy", "api"]))
+        self.assertIn("trivial: when the GPU is busy: wait → its API model", asked["change"])
+        self.assertIn("when the GPU is busy, trivial starts on its API model (your code goes to DeepSeek", asked["change"])
+        code, _, err = self.wb("route", "trivial", "gpu", "--busy", "api")
+        self.assertEqual(code, 3)                                              # no yes: unchanged
+        self.assertNotIn("busy", routes.read()["roles"]["trivial"])
+        store.write_json(self.ok, {**asked["approval"], "at": time.time(), "by": "pane"})
+        code, out, err = self.wb("route", "trivial", "gpu", "--busy", "api")
+        self.assertEqual(code, 0, err)
+        doc = routes.read()
+        self.assertEqual((doc["roles"]["trivial"]["busy"], doc["busy"], routes.role_runs(doc, "trivial")), ("api", "wait", "both"))
+        self.assertIn("on it when the GPU is busy", self.wb("route")[1])
+        back = json.loads(self.wb("route", "--dry-run", "--json", "trivial", "--busy", "wait")[1])
+        self.assertFalse(back["gate"])                                        # nothing newly spends
+        code, _, err = self.wb("route", "trivial", "--busy", "wait")
+        self.assertEqual((code, routes.read()["roles"]["trivial"]["busy"]), (0, "wait"), err)
+
     def test_wb_route_cap_off_works_with_roles_on_api_and_their_tasks_spend_with_no_daily_limit_1624(self):
         # #1624 (the owner, 2026-11-27: "what if i was rich and didnt care?"): the cap was refused
         # off while a role or the busy opt-in could spend on API; it is the user's at any time,
@@ -56169,6 +56212,19 @@ class BusyGpu(Base):
         self.assertNotIn(routes.BUSY_LINE, out)
         self.assertEqual(self.begin("t-now", "--role", "trivial")[0], 0)   # without it, the move
         self.assertEqual(store.Task("t-now").spec["via"], "api")
+
+    def test_a_roles_own_busy_api_starts_it_on_its_api_model_while_the_default_waits(self):
+        # 2026-12-04: Settings' Runs on: Both for one role, the default (`busy`) left at wait
+        code, _, err = self.wb("route", "trivial", "--api", "deepseek/deepseek-flash", "--day-usd", "5")
+        self.assertEqual(code, 0, err)
+        code, _, err = self.wb("route", "trivial", "--busy", "api")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(routes.read()["busy"], "wait")
+        code, out, err = self.begin("t-own", "--role", "trivial")
+        self.assertEqual(code, 0, err)
+        sp = store.Task("t-own").spec
+        self.assertEqual((sp["via"], sp.get("busy")), ("api", True))
+        self.assertIn(f"\n{routes.BUSY_LINE}\n", out)
 
     def test_with_busy_wait_the_default_a_busy_gpu_queues_the_start_on_the_gpu(self):
         code, _, err = self.wb("route", "trivial", "--api", "deepseek/deepseek-flash", "--day-usd", "5")
@@ -57020,16 +57076,22 @@ class MediaDefaults(Base):
         self.assertIn("  m1 (music, CPU): ", listed)
 
     def test_wb_models_json_carries_each_kinds_engines_and_default_for_the_settings_rows(self):
+        # each engine's label, and whether it is a service online and paid (a key of its own): a role's
+        # engine picker in Settings marks one (2026-12-04)
         self.write(self.images, {"sd": {"command": "sd -p {prompt} -o {out}"},
-                                 "far": {"url": "http://192.0.2.9:7860/sdapi/v1/txt2img"}, "default": "far"})
+                                 "far": {"url": "http://192.0.2.9:7860/sdapi/v1/txt2img"},
+                                 "cloud": {"command": "gen {prompt} {out}", "online": True, "key": "{env:CLOUD_KEY}",
+                                           "label": "Cloud art"}, "default": "far"})
         self.write(self.audio, {"s1": self.sound("speech", gpu=True), "s2": self.sound("speech"),
                                 "m1": self.sound("music"), "ear": {"kind": "listen", "command": "true {in}"}})
         media = json.loads(self.wb("models", "--json")[1])["media"]
-        self.assertEqual(media["image"], {"default": "far", "engines": [{"name": "sd", "gpu": True},
-                                                                       {"name": "far", "gpu": False}]})
-        self.assertEqual(media["speech"], {"default": "s1", "engines": [{"name": "s1", "gpu": True},
-                                                                       {"name": "s2", "gpu": False}]})
-        self.assertEqual(media["music"], {"default": "m1", "engines": [{"name": "m1", "gpu": False}]})
+        local = {"online": False, "paid": False}
+        self.assertEqual(media["image"], {"default": "far", "engines": [
+            {"name": "sd", "gpu": True, **local}, {"name": "far", "gpu": False, **local},
+            {"name": "cloud", "gpu": True, "label": "Cloud art", "online": True, "paid": True}]})
+        self.assertEqual(media["speech"], {"default": "s1", "engines": [{"name": "s1", "gpu": True, **local},
+                                                                       {"name": "s2", "gpu": False, **local}]})
+        self.assertEqual(media["music"], {"default": "m1", "engines": [{"name": "m1", "gpu": False, **local}]})
         self.assertEqual(media["sfx"], {"default": None, "engines": []})
         self.assertEqual(media["video"], {"default": None, "engines": []})  # one more generator kind (#1652)
         self.audio.write_text("{ broken")                              # one file that doesn't parse
