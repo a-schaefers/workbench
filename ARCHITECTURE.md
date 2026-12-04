@@ -14407,7 +14407,9 @@ no leaving it in the outbox. Mid-work there is still no dialog. Both hosts
 deny an edit or a shell write of `upstream-repos.json`, and a shell removal or move of it away (`UPSTREAM_OWN`; the
 mod's `upstreamFileRefusal` and `upstreamWriteRefusal`, matching `upstream(?:-ok|-repos)?\.json`, the latter's
 `writesTo(…, moves)` with shell.ts's `removedBy` and `REMOVES_CODE` for an interpreter's; gates.ts's `guarded` →
-`upstream`, `TRACKED_FILE`, and its own `removedBy` in `shellRefusal`): it is the one record whose loss lifts a gate
+`upstream`, `TRACKED_FILE`, and its own `removedBy` in `shellRefusal`, which the permission hook reaches for any
+resource naming `upstream-repos`: `Gates.refusal`'s prefilter skipped rm, unlink, shred and truncate, so `rm
+"$WB_HOME/upstream-repos.json"` passed, #1782): it is the one record whose loss lifts a gate
 (a missing record tracks nothing), so no model untracks a clone, and with it the gate, by editing, removing or moving
 it. A line a host can't read (OpenCode's scan of an interpreter's code) stays the residual it is for upstream.json.
 

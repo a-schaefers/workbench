@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Answer } from '../consent.ts'
+import { Gates, type Answer } from '../consent.ts'
 import { gateOf } from '../../mod/hooks/core.ts'
 import { NOT_SENT, SEND_VIA_TOOL, UPSTREAM_NEVER, UPSTREAM_OWN, UPSTREAM_QUEUE, guarded, places, shellRefusal, upstreamMode } from '../gates.ts'
 import { simpleWords } from '../words.ts'
@@ -526,6 +526,33 @@ test('upstream-repos.json is wb\'s record, guarded as upstream.json is, its remo
   for (const line of ['cat /u/state/upstream-repos.json', 'cp /u/state/upstream-repos.json /tmp/b.json', 'rm /u/notes/upstream-repos.json',
     'mv /tmp/a.json /tmp/upstream-repos.json', 'rm /u/state/upstream-ok.json'])
     expect([line, await run([line])]).toEqual([line, ''])
+})
+
+// #1737's scan, 2026-12-04 (#1782): the test above calls shellRefusal itself, and the permission hook
+// never reached it for these lines: Gates.refusal's prefilter read none of rm, unlink, shred or
+// truncate, and $WB_HOME matched no word in it, so the plugin as shipped asked OpenCode's own rule
+test('#1782: OpenCode\'s permission hook denies removing upstream-repos.json, by rm, unlink, shred or truncate, in a cd or a workdir too', async () => {
+  const p = places({ HOME: '/u', WB_HOME: '/u/state' }, '/')
+  const g = new Gates({ places: () => p, dir: async () => '/repo', read: () => undefined, write: () => {}, real: x => x,
+    classify: gateOf, coding: undefined, dry: async () => false, asker: { ask: async () => 'yes' as const }, allow: async () => true })
+  let n = 0
+  const perm = async (command: string, resources: string[], workdir = '') => {
+    const id = `c${++n}`
+    await g.before({ tool: 'shell', sessionID: 'ses_1', id, input: { command, ...(workdir ? { workdir } : {}) } })
+    const e = { sessionID: 'ses_1', action: 'shell', resources, source: { type: 'tool', id }, effect: 'ask' } as
+      { sessionID: string; action: string; resources: string[]; source: { type: string; id: string }; effect: string; message?: string }
+    await g.evaluate(e)
+    return [e.effect, e.message ?? '']
+  }
+  const denied = ['deny', UPSTREAM_OWN]
+  for (const line of ['rm "$WB_HOME/upstream-repos.json"', 'rm -f /u/state/upstream-repos.json', 'unlink /u/state/upstream-repos.json',
+    'shred -u /u/state/upstream-repos.json', 'truncate -s0 /u/state/upstream-repos.json', 'rm ~/state/upstream-repos.json'])
+    expect([line, await perm(line, [line])]).toEqual([line, denied])
+  expect(await perm('rm upstream-repos.json', ['rm upstream-repos.json'], '/u/state')).toEqual(denied)
+  expect(await perm('cd /u/state && rm upstream-repos.json', ['rm upstream-repos.json'])).toEqual(denied)
+  // another file of that name, or another file there, is OpenCode's own rule
+  for (const line of ['rm /u/notes/upstream-repos.json', 'rm /u/state/notes.json'])
+    expect([line, await perm(line, [line])]).toEqual([line, ['ask', '']])
 })
 
 test('in ask mode a queued pull request to another repo brings up the outbox form naming its repo, once, and its yes sends that row alone', async () => {
