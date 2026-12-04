@@ -56,7 +56,8 @@ wb patch check <commit>  # its own tests on plain upstream: has upstream fixed i
 never in the live tree. A patch upstream already has is dropped and reported as `landed upstream,
 dropped from local`, and one whose own pull request merged (`wb patch send` recorded it; `wb
 update` asks GitHub) as `your pull request #<n> merged: dropped the local patch`, however it was
-reworded or squashed. A patch that no longer applies changes nothing: `wb update` names it, and
+reworded or squashed; one amended after it was sent is kept and rebased (what upstream has merges
+away, the rest stays a patch). A patch that no longer applies changes nothing: `wb update` names it, and
 you resolve it by hand or drop it, and so does an untracked file on a path the rebased patches
 add. `wb patch check <commit>` applies only the patch's tests to plain upstream and runs the ones
 it added, each by its directory's runner (`mod/`'s through claude, `opencode-plugin/`'s through
@@ -208,7 +209,8 @@ the code around your change.
 
 - **CI waits for the owner.** A fork's workflows run only once the owner approves the run, every
   time, not only the first. Then `check` runs the suite in six shards on Python 3.11, the mod's
-  tests and the kernel's check, with a read-only token and no secrets.
+  and the OpenCode plugin's tests, and the kernel's and the web app's build checks (the committed
+  builds must match their sources), with a read-only token and no secrets.
 - **The owner reviews and merges.** main needs a pull request, `check` green and one approving
   review; only the owner's own pull requests are approved automatically. A push after an approval
   dismisses it, and the new run waits for approval again: push fixes together.

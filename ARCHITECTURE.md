@@ -68,12 +68,16 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   `agent/schemas/`; *Deep workflows*): `wb run`, a flow's items as wb tasks on the user's roles,
   started by a detached driver of its own that wakes the session's driver only at checkpoints and
   the end.
-- **The web chat** (`chat.py`, `chat_static/`, `webpush.py`): the same session from a phone;
+- **The web chat** (`chat.py`, `chat_static/`, `webpush.py`): the same session from a phone, and
+  other agents' way in (the chat API, its MCP server, A2A: *The web chat*);
   `settings.py`, the admin table its Settings are drawn from (*The admin table (settings.py)*).
   Its scripts are TypeScript (`chat_static/src/`), built by `scripts/web.py` into the committed
   plain scripts the page loads (*The page's TypeScript*); users need no Node or compiler.
   `story.py` holds every sentence it and the docs tell of the driver, `scripts/gen_story.py`
   their copies (*The story*).
+- **Headless conversations** (`headless.py`, `permit.py`; *Threads*): an orchestrator conversation
+  wb runs with no session open, for a token the user lets dispatch or the web app's New chat, its
+  asks answered on the page; `wb attach` joins one from a terminal.
 - **The kernel** (`kernel/`, `scripts/kernel.py`; *The kernel*): the pure decisions the mod and
   the OpenCode plugin must make the same way, in PureScript, compiled into the committed
   `mod/hooks/kernel.js`. Users install nothing for it; wb never imports it.
@@ -83,12 +87,16 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
 
 The runner, the ask server and the chat server never call each other or the mod: they share
 files in `$WB_HOME` (`store.py`), and waiters sleep in the kernel (inotify, pidfd: `watch.py`).
-The mod's only calls are `wb` subcommands (`events`, `watch --json`, `status`, `chat
-ack|claim|url|log|ask|wait|answer|on|off`, `stop|takeover --all --repo … --session …`, `update`
-and its weekly `update --check --if-due`, `optimize start --if-due` once a session, `deepmode --moved`
-once a load while workflows.json holds 2.1's `mode: on`, `setup` when
-the skill isn't linked), plus `kill
--0` where there is no `/proc` and `tail -c`. A crash loses nothing; everything reads with `cat`.
+The mod's only calls are `wb` subcommands (`events`, `watch --json`, `status`, `ack`, `adopt`, `chat
+ack|claim|ended|log|url|notice|reply|mirror|thread|ask`, `stop --all --park-waiting` and `takeover --all
+--user` with `--repo … --session …`, `update` and its weekly `update --check --if-due`, `optimize start
+--if-due` once a session, `deepmode` (`--moved` once a load while workflows.json holds 2.1's `mode: on`,
+`--rule`, the slash command's `on|off`), `setup` when the skill isn't linked, `route --json`, `models
+--json`, `run flows --json`, `settings help`, `studio ask|asks`, `upstream ask|send`, `coding allow`, and
+a gated call's dry runs, `route --dry-run --json [--start …]` and `settings set <key> <value> --dry-run
+--json`), plus the upstream gate's `git -C <dir>` (`log`'s `Scope` trailers, `remote -v`, `remote get-url
+origin`) and `gh api repos/<slug> --jq .permissions.push`, `kill -0` and `env LC_ALL=C [TZ=UTC0] ps -o
+lstart=` where there is no `/proc`, and `tail -c`. A crash loses nothing; everything reads with `cat`.
 
 `bin/wb` and `bin/wb-ask-mcp` check the interpreter first: below 3.11 they exec the newest
 `python3.N` (N ≥ 11) on PATH that runs with ctypes (a pyenv shim exits 127, #526), with `-X
@@ -106,6 +114,8 @@ wb-python` against a second hand-over; with none, exit 78 and one line (the chat
 | the git shim | the agent's shell (`<rules>/bin/git`) | a `/bin/sh` wrapper exec'ing `<python> -I -c` (quoted: a shebang splits at a space) with `sys.path.insert` |
 | the lane | the runner (`context.lane_wrap`) | `python -I lane.py …`, standard library only; on macOS it execs `/usr/bin/sandbox-exec -p <profile> -D… -- …` |
 | a scheduled fire | the user's systemd timer or launchd agent (`wb schedule add`), or `wb schedule run` | `[sys.executable, -X, utf8, <root>/bin/wb, schedule, fire, <name>]` by full path (`schedule.fire_argv`), from OpenCode's install the newest generation's (`schedule._NEWEST`, #1497), with the PATH it was added under |
+| a headless conversation's driver | `headless.start` (`chat.start_headless`: a send held for the thread, New chat) | `python -X utf8 -m workbench.headless <thread>`, cwd the package root, `cli.detach`ed and kept awake, its environment `headless.env` (`WB_HEADLESS`, no driver's marks), output to `turn.log` |
+| the asks server of a headless `claude -p` | a headless turn's or a fire's `claude -p`, its `--mcp-config` (`permit.claude_flags`, while the web app answers prompts) | `[sys.executable, -X, utf8, -m, workbench.permit, …]`, `PYTHONPATH` the package root and wb's path variables in its `env` |
 | the agents' MCP server | another agent's MCP client | `python3 skill/agents/ask-workbench/scripts/mcp_server.py` (or the old path, `skill/agents/claude-workbench/scripts/mcp_server.py`, which `runpy`s it): no package, standard library only, `ask_workbench.py` beside it loaded by path |
 
 ## Why it's built this way
@@ -192,7 +202,8 @@ SIGTERM or a crash.
 **The role picks the model** (#1016, *Roles*). `wb start` resolves the task's role (`--role`, else
 from `--size`: `routes.role_and_size`) to its model (`routes.resolve`, through `cli.pick_model`):
 routes.json read first (an unreadable one exits 3, never read as all GPU); a `--model` as asked (an
-API one on the dialog's yes where Asking first asks about `spend`, `cli.start_gate`); else the role's side (`routes.effective_via`: the
+API one on the dialog's yes where Asking first asks about `spend`, `cli.start_gate`, and then refused
+with nobody at the computer, `store.unattended`, #1762); else the role's side (`routes.effective_via`: the
 Agents switch over the role's own `via`): the GPU, its pin (`gpu`) or the router's pick
 (`router.choose`, exactly as before roles), or API, the role's model by its exact id. **No
 fallback, in either direction**, but the one the user set for the role (*A fallback per role*,
@@ -637,8 +648,10 @@ exits. Claude Code's mod delivers it (*Waking the driver, exactly once*), the Op
 | `wb discard <task> --reason "…"` | stops it, removes worktree, runtime directory and branch (`--keep-branch`) |
 | `wb relocate <task> --repo <dir>` | after the repo moved: repairs the worktree's link |
 
-Each closed task leaves a `results.jsonl` row the router, slices, tuning and skill records learn
-from. `wb start --trial` (or `wb trial <task>…`) marks a check of workbench itself: kept, but left
+Each closed task leaves a `results.jsonl` row the router, slices, tuning, skill records and the
+roles (`wb route learn`, #1733) learn from; a row that tips its role's record ends `wb accept`'s or
+`wb discard`'s output with `note: the <role> role's record now argues for <model>: wb route learn`
+(`cli._learn_note`, `roster.tipped`). `wb start --trial` (or `wb trial <task>…`) marks a check of workbench itself: kept, but left
 out by `store.results()` and the lessons. A generator task's row (`generator: true`, #1733) is left out too unless
 `generators=True`: only `roster.learn` reads an engine's kept takes.
 
@@ -1230,8 +1243,10 @@ and #1020's.
 ### Kept awake
 
 Idle sleep froze overnight runs unseen by the monotonic guards (#516). Everything `cli.detach`
-starts unattended (runners, queued ones too, the bench driver, `wb optimize`; not the chat
-server) holds an inhibitor tied to its pid (`detach(…, awake=<why>)`, `cli.keep_awake`):
+starts unattended (runners, queued ones too, a run's driver, the bench driver, `wb optimize`, a
+headless conversation's driver; not the chat server) holds an inhibitor tied to its pid (`detach(…,
+awake=<why>)`, `cli.keep_awake`; a scheduled fire on itself, a conversation live in tmux on its
+Claude Code):
 - **macOS**: `caffeinate -i -w <pid>`.
 - **Linux with systemd**: `systemd-inhibit --what=idle:sleep --mode=block` around `AWAIT_PID`;
   where polkit refuses a sleep lock (SSH) `--what=idle`. It runs in the caller's session, not
@@ -1273,7 +1288,10 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   inhibitor (`detach(…, awake=…)`) keeps the machine awake meanwhile where it can; a reboot
   before the time fails it as `RESTARTED`, and `wb resume` holds it again. The cap is checked at
   start against today, and again before its round (`meter.stop_reason`).
-- **`wb schedule add <name> --file <backlog.md> --repo DIR --at "Sun 02:00" [--driver claude|opencode]`**
+- **`wb schedule add <name> --file <backlog.md> --repo DIR --at "Sun 02:00" [--driver claude|opencode]
+  [--max-turns N] [--unattended refuse|fail]`** (`add` and `rm` are the user's alone: under
+  `store.unattended`, a headless conversation or a fire, exit 3 with nothing written,
+  `schedule.refuse_unattended`, #1817: another agent's conversation ran `wb schedule add` unasked)
   records the backlog's headless driver (schedule.json `driver`, `schedule.pick_driver`, 2026-12-02): `--driver`;
   else the caller's (`store.caller_kind`: a Claude Code or an OpenCode session's shell); else the one on the
   unit's PATH, Claude Code when both are; else `opencode`, which every fire needs anyway. A schedule without
@@ -1329,8 +1347,9 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   Bash(wb:*) Read Grep Glob --disallowedTools "Bash(git push:*)" "Bash(gh:*)"` in the repo, for at
   most `FIRE_HOURS` (12), its whole group killed after (`media.run_group`). `dontAsk` refuses
   what isn't allowed whatever the user's default mode (with the web answering prompts, wb's
-  prompt tool instead, `headless.claude_permissions`: an ask waits on the page, *Asks with nobody at
-  a terminal*, #1710); `--tools` takes Edit and Write out (a spec
+  prompt tool instead, `headless.claude_permissions`: an ask waits on the page up to
+  `permit.ASK_WAIT`, then is refused, and schedule.json `unattended` `fail`, `--unattended`, ends
+  the fire, *Asks with nobody at a terminal*, #1710); `--tools` takes Edit and Write out (a spec
   goes on stdin, `wb start --spec -`); the user's own allow rules still add to the list, so the
   two that reach off the machine are denied by name. The prompt (`schedule.PROMPT`) names the
   skill's SKILL.md by path rather than `/workbench`, which can't be checked to expand under `-p`
@@ -1340,7 +1359,9 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   tasks the firing session's; and `store.AGENT_MARKS`, which headless Claude sets again for its own) and sets `WB_SCHEDULE`, under
   which `wb accept --merge` is refused. One runs.jsonl row per fire: its tasks (task.json
   `backlog` = the batch) with their phases, the closed ones' API dollars (`savings.api_totals`),
-  Claude's usage parsed as `wb bench self` parses it (`bench._self_result`, `_self_usage`), and the driver's
+  Claude's usage parsed as `wb bench self` parses it (`bench._self_result`, `_self_usage`), a Claude
+  fire's asks (`asks`: each one's `tool`, `how`, `reply`, from `permit.asked_since`; one that ended it under
+  `fail`, `permit.failed_since`, makes the row `outcome: "error"`, `unattended: "fail"`), and the driver's
   session (`session`: Claude's result `session_id`, OpenCode's run events' `sessionID`; only an id
   `store.SESSION_RE` takes, `schedule.session_of`), whose resume command `wb schedule list` prints for the newest
   fire that has one (`schedule.resume_line`: `cd <repo> && claude --resume <id>` or `opencode -s <id>`; the
@@ -1387,12 +1408,14 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   (`schedule._fire_env` sets `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` to the whole `FIRE_HOURS` unless the
   user's are set, `schedule.BASH_TIMEOUT_MS`: one call blocks outside Claude until a task needs it, where 100 s
   polls under Bash's two minutes ran a long GPU night out of `TURNS`, #1602, and 280 s polls paid ~140 idle turns
-  for a batch held at the day cap, #1622; its batch alone, never the repo's daytime tasks by directory; done at `no open tasks` or, the rest at review, stuck or failed, or held for the user, `nothing left running`, #1613), accept without `--merge` (unless the user's `never ask: merge` line says every accept merges), make
+  for a batch held at the day cap, #1622; its batch alone, never the repo's daytime tasks by directory; done at `no open tasks` or, the rest at review, stuck or failed, or held for the user, `nothing left running`, #1613), accept without `--merge` (refused under `WB_SCHEDULE`; and under `store.unattended` a plain accept never merges, the user's `never ask: merge` line notwithstanding: #1761, the user merges what ran while they were away), make
   the educated guess on a reversible call and note it (`wb note`), leave in review only what needs the
   user, and end with `wb backlog` and `wb chat reply --to user` (#1720: hard calls all waited for the
   morning; now only what Asking first asks does, GitHub posts going to the outbox; what only the user
   decides, a role, an API `--model`, the cap, a setting or an Asking line, is never taken from the
-  backlog's text, which the driver or an agent may have written, and waits too). Every consent gate
+  backlog's text, which the driver or an agent may have written, and waits too: under `WB_SCHEDULE`
+  wb refuses each at any Asking first level, `cli.user_decides`, #1762, sets no Posting to GitHub
+  mode, and short of the user's `auto` queues a post to the outbox). Every consent gate
   that still asks fails closed with no dialog to answer (`cli.start_gate`, route-ok.json, send-ok.json). The
   morning session claims the tasks by directory once headless Claude's process is gone (`cli._scope`).
 - **Headless OpenCode** has the same section as the plugin renders it (skill.ts's host lines): no form
@@ -1844,7 +1867,8 @@ a pass over `FROZEN_SECS` (60 s) was a freeze and counts as nothing; `ask_mcp.Wa
   or a key, setup or refused stop, ends it `stuck` with `cause` `provider`, `infra`
   `provider` (a bench replay scores `error`), and `provider_remedy` under the STOPPED line (`wb
   feedback <task> --text "carry on"` once the provider allows, a round that counts no review, #1153, and `routes.off_api`'s command, `wb route <role> gpu` (the user's
-  to take: no "(the user's yes)" in the line since #1720) or under Agents API `wb route all gpu`, when the task has a role and its next tasks aren't off API already, #1218; top up or wait for the plan's reset; for a refused key, store it
+  to take: no "(the user's yes)" in the line since #1720), under Agents API `wb route all gpu` (`wb route all both|gpu`
+  when the role's own side is the GPU and no busy opt-in sends it back), or for a busy opt-in's task `wb route busy wait`, when the task has a role and its next tasks aren't off API already, #1218; top up or wait for the plan's reset; for a refused key, store it
   again (`` `opencode auth login <provider>` in a terminal, or the variable it came from ``, #1189),
   or for an Ollama cloud model (`runner.ollama_cloud`, the cached catalog's `cloud`)
   `ollama signin`, its login being this machine's Ollama's, never a key (#1389), each the remedy alone (#1322 dropped "the provider's stop, not the agent's:"); for `setup`,
@@ -3904,11 +3928,11 @@ through `ask_mcp.answer_once`: the open check and `write_answer` in one step und
 "<id> was already answered (or closed with NO_ANSWER)", exit 1, status `answered` untouched (#938:
 apart, a late answer overwrote `NO_ANSWER` and counted as answered).
 
-**Granting.** `wb allow <task> "<pattern>"… [--path DIR…] [--port N…] [--always]` adds to
+**Granting.** `wb allow <task> "<pattern>"… [--path DIR…] [--port N…] [--always] [--text "…"]` adds to
 `rules/<task>/grants.json` (`context.grant`), and with `--always` to `commands.json`
 (`context.allow_always` via `store.edit_config`: locked, through a symlink, mode kept, #495;
-refuses a malformed file). It answers a pending question "Your reviewer allowed … Run it again now
-and carry on." and, if the agent runs, queues it as a `--now` note: rules are read when OpenCode starts.
+refuses a malformed file). It answers a pending question "Your reviewer allowed … for this task (`from
+now on` with `--always`). Run it again now and carry on.", `--text`'s words after it, and, if the agent runs, queues it as a `--now` note: rules are read when OpenCode starts.
 
 **Notes.** `wb steer <task> --text "…"` (queued, running, testing or asking, live runner) is
 delivered when the current run ends, before the tests. `--now` wakes the runner (`_steer_bell`),
@@ -3956,7 +3980,8 @@ no check came, and a 1.5-minute typical made every 1.5 minutes a wake). The web 
 always: it costs nothing, and the `recording` switch that could turn it off guarded nothing (#1322; a
 `recording` key in stats.json is ignored). A `round_end {secs, how, guard?}` event (`how`:
 `done`, `stuck`, `handover`, `interrupted`, `failed`; `runner._round_end`); the stopping guard named
-(`repeat`, `errors`, `no_edit`, `round`, `silence`, `think`, `handovers`, `spend`) and counted in status
+(`repeat`, `errors`, `no_edit`, `round`, `silence`, `think`, `handovers`, `spend`, and the provider's,
+`runner.PROVIDER_GUARDS`: `rate_limited`, `outage`, `quota`, `auth`, `setup`, `refused`) and counted in status
 `guards`; speed samples with time to first token (`router.speed_samples`) in status `speeds`; and
 `results.for_stats` in the row (`started_at`, `load_secs`, `setup_secs`, `nudges`, `asks` by kind,
 `answered`, `guards`, median `speed`, `gpu_w` `{mean, peak}` from status `gpu_w_*`, each only when
@@ -4032,7 +4057,7 @@ Local models work in a small context window, and so, in its own way, does the dr
 **The agent's.** Rounds continue one OpenCode session until the runner hands it to a fresh one
 (*The runner, inside*); OpenCode's compaction sits at least a step's growth past the handover
 point (#644). Reports show the fill (`agent context: 19.4K of 32K (60%)`). `--fresh` (on `wb
-feedback`/`wb next`) forces a fresh session; `--keep-context` keeps it. Context carries over only
+feedback`/`wb next`) forces a fresh session; `--keep-context` (`wb feedback`) keeps it even when it is getting full. Context carries over only
 within a task's worktree.
 
 **The slice** (`router.slice`). The first guess is three files and about 150 new lines on 32K,
@@ -4166,7 +4191,7 @@ A batch's other tasks are acked up to the row's stamp as written, never below th
   `register.tsx`; a `cause` outside the step's, `OUTSIDE_NEXT`, #1247; a question names `wb answer <n> --id <id>`, a PERMISSION one its `wb allow`); a batch wakes as `[workbench] Tasks <a>, <b> were interrupted.` with
   `BATCH_NEXT` (#544). A prompt the engine drops puts `acked` back (unless something acted since)
   and the safety net retries.
-- **Acting acknowledges.** `feedback`, `next`, `answer`, `allow`, `note`, `resume`, `takeover`,
+- **Acting acknowledges.** `feedback`, `next`, `rewind`, `answer`, `allow`, `note`, `resume`, `takeover`,
   `accept`, `discard`, `stop` ack the task (`cli._ack_all`), stopping just before the oldest unacked
   notice of the kind the phase stands for (`question` while asking, `checkin` while queued, running
   or testing, else the phase's name), else at now; never backwards (a note seconds after a failure
@@ -4224,7 +4249,10 @@ session's notice is at most toasted. `wb status`, a bare `wait`, and `stop`/`tak
 --all` from Claude Code's Bash take the caller's scope (`cli._caller`: `CLAUDE_CODE_SESSION_ID`,
 `claude-sessions/<CLAUDE_PID>` under this process's start, #787, the directory; `--all-sessions`
 for all; #693; an OpenCode driver's: *The OpenCode driver* below). Among owners the first to deliver wins. A session with no person (`claude -p`) does
-nothing until a surface attaches.
+nothing until a surface attaches. A task or run a conversation wb runs for an agent started (task.json or
+run.json `headless_thread`) is that thread's alone, both ways (*The task fence*, #1748, #1814, #1815): no
+session near it is woken for it or adopts it while the thread is dispatched, and that conversation's caller
+(`cli._headless_scope`; the mod in its tmux host, `headlessOwner`) owns only its own thread's and ids'.
 
 ### The OpenCode driver: whose task it is
 On the OpenCode path (2.2, #1296) the driver (the model with the final say) is an OpenCode
@@ -4474,7 +4502,7 @@ in the task sheet's note, #1339): while away, the chat is all the user sees.
   line it reads `[•_•] <link>`; narrower still the bar says `[•_•] Claude's Workbench` and the link
   goes on bar-coloured rows of its own under it (key `modeline-url-<n>`), cut by characters, never
   by words, so it stays one link to copy. The link comes from `chatLink`: `wb chat url --json`
-  (its `state`, `url`, `why`; `linkOf` reads it whole or not at all) at `session.start`, every
+  (its `state`, `url`, `why`, and `mirror` while the user's mirror is on, *The mirror*; `linkOf` reads it whole or not at all) at `session.start`, every
   `CHAT_CHECK_MS` (60 s), at once when chat/switch.json changes (`readSwitch`, a `wb chat on|off`),
   and again `CHAT_RECHECK_MS` (3 s) after a newly `started`, `failed` or `blocked`, once: one that
   stays down waits the minute. A url is taken only whole (`/^https?:\/\/\S+#token=\S+$/`), and
@@ -4987,7 +5015,7 @@ read as a wrong id, Claude hunted for the "right" one).
   `cli.API_NOT_YET` before any dialog); `wb try --model` refuses one (`<id>
   is an API model: wb try runs on GPU models only`, before the sample is copied); `wb model
   sizes|retire|rename` on an API id refuse (`sizes are for GPU models; API models run by role`,
-  `cli.API_SIZES`), and `wb bench --model` refuses one (replays take the GPU lease).
+  `cli.API_SIZES`), and `wb bench run --model` refuses one (replays take the GPU lease).
 
 **Thinking off by default** (#1018). An API task runs with thinking off unless its role says on
 (`thinking: off|on`, decision 5 of #1008; task.json `thinking`, default off). Why off: API
@@ -5365,8 +5393,8 @@ probe of a provider (hosted.json, status's key source and api-health.json). The 
 (`hosted_doc`: two OpenCode starts, a hung one `CATALOG_TIMEOUT`) only with no GPU model or a role on
 API; a GPU-only user's section reads hosted.json as it is, never rebuilt, so `wb models` waits as it
 did before API models (#1026's review: 4 s on a slow read, every `HOSTED_TTL`), and with no hosted.json
-yet says `catalog: not read yet (wb models --api <text> reads it)`. Each role (`significant`,
-`trivial`, `writing`, from `routes.read`, where each runs by `routes.effective_via`): `gpu (the router's pick above)` or its pinned GPU id, `· API kept: <id>` when one is stored; an
+yet says `catalog: not read yet (wb models --api <text> reads it)`. Each role (the built-ins, the deep workflows' with a model of
+their own (#1652) and the user's, `routes.roles_of` of `routes.read`, where each runs by `routes.effective_via`): `gpu (the router's pick above)` or its pinned GPU id, `· API kept: <id>` when one is stored; an
 API role its id, `ready` or status's `why` (or `models.unlisted_why`: `not in OpenCode's catalog now`, with a
 provider's missing key named, #1529), `· thinking off|on`,
 `· set by you MM-DD` (`_set_on`: none for a `ts` that isn't a time, a hand-edited 1e20 or NaN), and
@@ -5567,7 +5595,9 @@ known cost`, `savings.api_totals`, trials included, `unknown_parts`, #1106; its 
 (free ones, those the catalog doesn't say, a key wb can't hold): never each id, as a provider may list
 hundreds. Only hosted.json's catalog: no network beyond it. Then `Roles learned (wb route learn): …`
 (`cli.scout_learn_lines`, #1733), each role's own record's lines, the one role change the check makes
-on its own initiative (*Roles that grow with use*). Past those the driver researches primary
+on its own initiative (*Roles that grow with use*), then the Studio's (`studio.scout_lines`, *The studio*:
+How you work, the paid limit and the declined offers, #1751), only with found.json or How you work
+written. Past those the driver researches primary
 sources, recommends keep / add / retire and changes nothing without the user's yes; `wb scout --done
 --notes "…"` records it (`scout.json` `done_at`); `--due` says whether one is due; `--if-due`
 offers it once a due period (the OpenCode plugin's: *Background jobs on OpenCode*).
@@ -6267,7 +6297,7 @@ agent's own commands, and a task started from a terminal gave its agent no `CLAU
 role change was the user's own, #1310), Claude Code (`CLAUDECODE=1`), an OpenCode driver (`OPENCODE_SESSION_ID`,
 #1309; before it, an OpenCode driver was taken for the user at a terminal), or another driver (`other`: a generic
 agent mark, `store.AGENT_MARKS`, 2026-12-02), a gated change whose topics Asking first asks about
-(`routes.asked(ch.topics)`: none at the default level, #1720; always for an agent's call; refused outright, any level, where nobody is at the computer: `cli.user_decides`, #1762) applies only when
+(`routes.asked(ch.topics)`: none at the default level, #1720; always for an agent's call; refused outright, any level, where nobody is at the computer, `store.unattended`'s `WB_HEADLESS`, `WB_SCHEDULE` or a driver session `headless.caller_thread` finds indexed, a turn on OpenCode's service: `cli.user_decides`, #1762, #1748) applies only when
 `routes.approved({argv, change})` holds; one it doesn't ask about applies at once, the driver saying it in one line: `$WB_HOME/route-ok.json` (`ROUTE_OK`), written by the mod's
 dialog (*The consent gate*), fresh for `ROUTE_OK_SECS` 120, its `argv` the canonical command
 (`cli._route_argv`: after `wb`, the API id as resolved, flags in one order, so an abbreviation or
@@ -6315,7 +6345,7 @@ used the yes up, and the retry asked again, #1104): under a model (`store.under_
 `start <task> on API <id> (not a role's choice) · your code goes to <provider> · thinking off`
 (`cli.start_line`; its thinking `routes.thinking_of(m, "off")`, what the task will do, #1237), else exit 3 with the same wording. A GPU `--model` and `wb
 model sizes` are as before: router-driven, and the driver says the model in its reply. The bench driver
-inherits `CLAUDECODE`, so a replay on an API model would meet this gate with no dialog; `wb bench
+inherits `CLAUDECODE`, so a replay on an API model would meet this gate with no dialog; `wb bench run
 --model` refuses API models anyway until #1026 decides that path.
 
 ### Privacy for API roles
@@ -6404,7 +6434,7 @@ asked and it is refused (`the user is away, so nobody was asked`). OpenCode's pl
 
 **OpenRouter** routes to the role's backends alone, enforced by the keyhole (*What the agent knows*, *OpenRouter, routed
 by the keyhole*). `wb route <role> openrouter/<vendor>/<model>` takes `--order <name>[,<name>]`; with none OpenRouter picks
-the backend by its own and the account's settings, no fallbacks (`keyhole.route_body`), and the dialog says so (`via
+the backend by its own and the account's settings, no fallbacks (`Keyhole.route_body`), and the dialog says so (`via
 OpenRouter to its choice of backend`, `routes.OPENROUTER_ANY`). It was refused without one (`order_refusal`,
 `cli._order_check`), so Claude asked the user which backends before a dialog that asks them anyway (#1322);
 routes.json's role keeps `order` (`privacy.parse_order`; `routes.normalize` keeps it through every read and edit,
@@ -6512,8 +6542,7 @@ bare result; `calls` counts distinct assistant message ids, since `num_turns` co
 calls). The row has `arm: "claude"`, `model`/`label` `"claude"`, `claude`, `turns`, `claude_model`;
 `wb bench report` lists it under "Claude writing it" with the step's handoff cost (`handoff_cost`:
 the results row's `steps[step-1].claude`, *Each step's share*) and the ratio, or "not comparable"
-for a row with only a whole multi-step task's cost (before #558). Refused without `--yes`: it spends
-Claude tokens, and nothing runs it on its own.
+for a row with only a whole multi-step task's cost (before #558). Nothing runs it on its own.
 
 ## Optimize: measuring this machine, when asked
 
@@ -6533,7 +6562,8 @@ the end of `wb setup`, after each Ollama `wb model add` (pull, register and wind
 the first run's separate yes for it, #1195), and once per Claude Code session after its first quiet turn (the mod's
 `measureIfDue`, `quietForJobs`, #541, a toast, no wake), through `wb optimize start --if-due`, which
 waits while a task holds the GPU or a local OpenCode driver drives on it (#1501), and
-measures only the new or stale models (`--all` measures every one). `--bench` and anything heavier
+measures only the new or stale models; a `wb optimize start` the user asked for measures every one
+(the detached run's `--all`, as does one after a stopped run or a changed GPU). `--bench` and anything heavier
 wait for the user to ask: an unannounced long run could be cut short and alarm people (the user,
 2026-11-18).
 
@@ -6556,7 +6586,7 @@ when it has another model loaded (`busy`), or when another client is using the m
 `free_gpu`s only before its first local probe (#583). A model it can't measure goes in `skipped`
 (`_skip`: `busy`, `failed` for a `RuntimeError`, `unreachable` for an `OSError`) with a
 `retry_after` from `RETRY_SECS` (6 h, 1 day, 7 days), and the run carries on (#583: one HTTP 500
-stopped the run, and a skipped model was "new" every session); `--all` retries them, and a
+stopped the run, and a skipped model was "new" every session); a run asked for retries them, and a
 measured row clears its entry. Real work stops
 it: `cli._preempt_bench` sends SIGTERM and waits up to `OPTIMIZE_EXIT` (30 s) before reading the
 GPU's holders (#161); fits so far stay. `--bench` then starts `wb bench run` on every model,
@@ -6901,8 +6931,9 @@ shipped with a model (ComfyUI's custom nodes do).
 The driver makes sounds (a voice line, a sound effect, a music loop) as it makes images (*Images*), but
 **the driver can't hear**, so each candidate gets checks it can read: length against the one asked,
 peak and clipping, lead, tail and gaps, loudness (LUFS, with ffmpeg), a spectrogram `.png` to look
-at when it sees pictures, and for speech a **listener** whose transcript is scored against the script. Taste is the user's:
-the driver shortlists and the user listens, by the web chat when on (*Listening by ear*). A role whose model is an
+at when it sees pictures, and for speech a **listener** whose transcript is scored against the script. The driver
+keeps its best by those checks and says which; the user listens first (by the web chat when on, *Listening by ear*)
+only where Asking first asks before `media-picks` (#1720). A role whose model is an
 audio engine runs it as a detached task, `wb start --role <role>`, its candidates' check lines in the review
 notice (#1652: *Roles*). The weekly
 model check re-checks the audio picks and licences (#398). Setup is optional, done when a job needs
@@ -7195,7 +7226,7 @@ ladder (`story.py` `studio.precedence`).
 - **What the driver can use** is found, never written by hand: `wb studio` (`studio.look`) in the
   driver's own shell, the environment that really runs the tools, writes `$WB_HOME/studio/found.json`.
   Never from an agent's shell or the web server's children (`studio.may_write_found`: `WB_TASK`, or
-  `WB_ACTOR=web` from a terminal caller): the server's PATH is a setup-time copy and it holds no keys,
+  `WB_ACTOR` `web` or `web:<name>` from a terminal caller, `store.web_child`): the server's PATH is a setup-time copy and it holds no keys,
   so what it found would be false; there the report prints `not saved` and nothing is written. The look
   names no tool, service or model (the owner's stack grew nine connected servers and five apps in one
   morning) and takes about half a second; a probe that fails is skipped (`studio.discover`):
@@ -7407,7 +7438,8 @@ ladder (`story.py` `studio.precedence`).
   `generator image:<engine>`, `audio:` and `video:` alike), `- no role: <name>`, `- GPU busy: api|wait`, each with an
   optional note, the last parenthesis opened by a date (`studio.ROLE_NOTE`): `(YYYY-MM-DD: "<the user's words>")`
   or `(YYYY-MM-DD: <where>)`, so `GPU (the router picks)` keeps its own (it was once read as `GPU`, #1733's second
-  review) (`studio.ROLE_LINE`, `parse_role_line`, `role_lines` → `{roles, no_role, busy, notes}`). Written only by wb route (`studio.set_role_line`, `with_role_line`: a `role` line replaces the
+  review) (`studio.ROLE_LINE`, `parse_role_line`, `role_lines` → `{roles, no_role, busy, notes}`). Written only by wb route (`studio.set_role_line`, `with_role_line`: its `--said`, `undo` and `remove`, and a later
+  change of a role that has a line rewriting or dropping it, `cli._lines_after`; a `role` line replaces the
   name's `no role` line and back, the section made and dropped as Asking's, CRLF kept); its rules count in
   `studio._rules`, so a driver's whole-page write that changes one is refused too. Logged as `studio.ask-<topic>` (`Asking first: <topic>`, from and to
   `default`/`never`/`always`, with the page's new `version`), which the page row's `edited` counts too.
@@ -7430,7 +7462,8 @@ ladder (`story.py` `studio.precedence`).
   `routes.Change` carries `topics` (`roles` for a change the dialog guarded, `spend` for one that newly pays or
   raises the day cap; lowering it or setting a first one is never asked: less spend is no question,
   though an agent's call changes no cap at all);
-  `routes.asked(topics)` → `(ask, why)` is the one read, always True for an agent's call (`WB_TASK`) and
+  `routes.asked(topics, usd, unknown)` → `(ask, why)` is the one read (`usd` a learned change's cost a task,
+  `Change.usd`, which the paid limit asks over, unknown asking as past it: *Roles that grow with use*), always True for an agent's call (`WB_TASK`) and
   under `store.unattended()` (#1762), where `cli.user_decides` refuses the change, the dry run (exit 3, no
   dialog), the cap either way, `start_gate`, `_route_start`, `wb deepmode side api` and every `wb settings
   set` alike. A change
@@ -7648,7 +7681,7 @@ before it, or out of scope / short of the bar?", param `drop_at`, default `0.8`)
 the kernel's `noticePlan` are untouched.
 
 **Not built** (E0 on #1722, 2026-12-03: no traffic, nothing to save): the check-in wake and the role or
-size; thread routing waits for threads. A decide stage before a judge, a second opinion at a stuck trip,
+size; nor thread routing, though threads have shipped (#1694). A decide stage before a judge, a second opinion at a stuck trip,
 and library-skill choice stay candidates on the issue.
 
 **The setting**: Settings' `decide` row, Decision model (*The admin table*): Off (default), Record only,
@@ -8120,9 +8153,10 @@ between arms; `wb bench report --label <arm>` prints the use per arm, `bench.use
 
 ## Verifying a fix against the base
 
-`wb verify <task> [--test CMD] [--files PATH…] [--expect TEXT] [--timeout N]` (`workbench/verify.py`,
+`wb verify <task> [--test CMD] [--files PATH…] [--expect TEXT] [--timeout N] [--setup]` (`workbench/verify.py`,
 #96) runs one test twice at review, in scratch checkouts in the task's lane and environment
-(`runner.run_in_lane` on a `verify._At`), set up like the worktree (`runner.prepare`), never in the
+(`runner.run_in_lane` on a `verify._At`), set up like the worktree (`runner.prepare`: a copy of what its
+setup made, or with `--setup` the setup run in each, *Setting the worktree up*), never in the
 user's checkout or the worktree:
 - **The base**: a `--shared` clone (`gitops.scratch_clone`, `bundle_steps`'s too; in a shallow repo,
   where git ignores `--shared`, made by hand in its object format with the repo's objects as
@@ -8160,7 +8194,7 @@ shot` and the runner's tests (`_tests_gpu`, for a lease with no pool) take this 
 
 ### Screenshots of the base and the candidate
 
-`wb shot <task> --capture CMD [--viewport WxH] [--files PATH…] [--timeout N]` (`verify.shot`, #98)
+`wb shot <task> --capture CMD [--viewport WxH] [--files PATH…] [--timeout N] [--setup] [--chat]` (`verify.shot`, #98)
 runs the project's capture command on both sides, with verify's checkouts and base (`gitops.step_base`,
 #501), in the agent's shell (`runner.test_shell`, #517), writing a PNG to `$WB_SHOT_OUT` (absolute,
 a fresh `.wb-shot-<random>.png`: #344, #433) at `$WB_SHOT_VIEWPORT` (1280x800). workbench ships no
@@ -8521,7 +8555,7 @@ client; the server needs no browser.
   mod claimed before 2.2, and a claim with `parent` is the mod's at once, no beat read);
   `chat.listener_view` adds it to the listener every API answer carries (`/api/state` and the
   stream, `/api/wait`, `/api/send`), and `/api/health` says `driver` while one listens (not when
-  none does: `{api, listening}` as before). `chat.send` stamps each of Claude's rows with its
+  none does, as before 2.2). `chat.send` stamps each of Claude's rows with its
   writer, `driver` (`chat.writer_driver`: `claude` under `CLAUDECODE`, `opencode` with
   `OPENCODE_SESSION_ID` and its session's model from the live beat, `store.driver_server`; none for
   a terminal or an agent's shell); `from` stays `"claude"` (the API's name, any driver's).
@@ -8538,18 +8572,18 @@ client; the server needs no browser.
   `Handler.agent`; an agent token from a peer that isn't this machine (`Handler._from_this_machine`: a `127.*` or `::1` peer with none of `chat.FORWARDED`'s headers, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `Via`, `True-Client-IP`, `Cf-Connecting-Ip`, `Tailscale-User-Login`: behind a tunnel or proxy every peer is 127.0.0.1, #1616; an `ssh -L` forward adds none, so it still looks local) is 403 `not_local` (``agent tokens work only from this machine, at the address `wb chat url` prints``), as agents are this machine's own (owner, 2026-11-23), while the user's token still works through any tunnel; a held wait or open stream checks again at every wake (`Handler._revoked`:
   both went on reading its replies after a revoke, the #1042 review). An agent's token is on an
   allow-list, `AGENT_MAY` (`(method, path)` pairs, a trailing `/` matching by prefix: GET `/api/health`,
-  `/api/wait`, `/api/state`, `/api/stream`, `/api/upload/`, `/api/file/`; PUT `/api/upload/`; POST
-  `/api/send`; `chat.agent_may`), checked for every `/api/` request before its path's own handler
+  `/api/wait`, `/api/state`, `/api/stream`, `/api/upload/`, `/api/file/`, `/api/thread/state` (#1748); PUT `/api/upload/`; POST
+  `/api/send`, `/api/a2a` (*A2A*); `chat.agent_may`), checked for every `/api/` request before its path's own handler
   (`Handler._gate`: another page's 403 `foreign_origin`, the token's 401, then 403 `agent_forbidden`), so an endpoint added later is the user's alone until
   named there (#1280: the deny-lists it replaced, `AGENT_DENIED` and `AGENT_UNREAD`, left every new
   one open to agents). Every other path is 403 `agent tokens can't use <path>` (`chat.agent_refusal`),
   or the old wording where there was one (`AGENT_CANT`, wording only: `/api/push`, `/api/active`,
-  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/transcribe/` (#1203), `/api/task` (#1201), `/api/thread` (#1703)).
+  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/transcribe/` (#1203), `/api/task` (#1201), `/api/thread` (#1703), `/api/thread/new` (#1713)).
   **What only the user answers** (#1707, 2026-12-03): a prompt, a form, a consent and a Settings
   change are 403 `agent_forbidden` ("agent tokens can't answer for the user: …") to an agent's
   token, checked in `Handler._gate` before and apart from `AGENT_MAY` (`chat.user_only`, and
   `chat.agent_may` is false on them), so an entry added there by mistake never opens one. They
-  are `chat.USER_ONLY`, today POST `/api/settings` (and `/api/v1/settings`), and every `/api/`
+  are `chat.USER_ONLY`, today POST `/api/settings` (and `/api/v1/settings`) and POST `/api/thread/new` (*New chat*), and every `/api/`
   route whose first segment is one of `chat.ANSWER_WORDS` (`answer`, `ask`, `form`, `consent`,
   `permission`, `question`, `approval`, singular or plural, and `replies`): POST `/api/ask` (#1708,
   an OpenCode prompt's card answered; a delegate's token answers there as the user, #1724's
@@ -8734,7 +8768,7 @@ client; the server needs no browser.
   returns when that turns true during the wait (once: true at its start, it holds). `wb chat reply
   --to user` addresses the user's thread whatever the turn took: a consent question during an
   agent's request went to that agent alone, pushed to no phone (the review). `GET /api/health`:
-  `{api, listening, driver?}` (`driver` only while one listens, #1366). `/api/state` carries `api` (`API_VERSION` 1). A wait on a message to Claude
+  `{api, listening, driver?, caller}` (`driver` only while one listens, #1366; `caller`, #1724). `/api/state` carries `api` (`API_VERSION` 1). A wait on a message to Claude
   unread past `MESSAGE_EXPIRE`, with no reply, is 410 `expired` at once (`chat.wait_state`'s
   `expired`, read through `chat.expired`): it was held to its timeout again and again, and
   `ask_workbench.py` waited out its whole deadline for an answer that could not come (#1138); the
@@ -8756,7 +8790,8 @@ client; the server needs no browser.
   `{error, code, …}` (`Handler._json` adds `code` from `ERROR_CODES` by status unless the answer
   names its own: `token_revoked`, `not_local`, `unknown_host`, `agent_forbidden`,
   `bad_idempotency_key`, `foreign_origin` (*CSRF and origin*), and `not_audio` for `/api/transcribe/`'s 415 (the upload's type, not the
-  request's), `ERRORS_SAID`); `error` stays the text, as `app.ts` and `ask_workbench.py`
+  request's); `ERRORS_SAID` lists them all, the routing's, a new project's (*Always on*), New chat's and
+  the asks' too, each in its section); `error` stays the text, as `app.ts` and `ask_workbench.py`
   show it as is. `Handler.send_error` answers http.server's own refusals (501 for another method,
   a malformed request line) in that shape: they were HTML. A revoked agent token's sha256 moves to
   `chat-agents.json`'s `revoked` (the newest `REVOKED_KEPT` 200; `chat.token_revoked`), so its
@@ -8787,8 +8822,9 @@ client; the server needs no browser.
   `ask_workbench.py`. The same config (`WORKBENCH_URL`, `WORKBENCH_TOKEN` from its environment, or
   the old names) and `client.call` (`ask_workbench.py`, loaded by path). It calls only the versioned paths (`API` `/api/v1`, every
   path below under it): it is new with them in 2.1, and a chat without them (its `/health` 404s)
-  is refused as one to update, nothing sent. Three tools, each answering text and `structuredContent`:
-  - `ask_workbench {text, key?}`: `GET /api/health` first (not listening: refused, nothing sent, as
+  is refused as one to update, nothing sent. An agent's token gets three tools, a user-tier token's
+  five (`TIER`), each answering text and `structuredContent`:
+  - `ask_workbench {text, repo?, thread?, key?}` (`repo`, `thread`: *Where a send goes*): `GET /api/health` first (not listening: refused, nothing sent, as
     `ask_workbench.py`), then `POST /api/send` with `cid` and an `Idempotency-Key` header both the
     key (`key`, `KEY` 1 to 64 of `A-Za-z0-9._:-`, or a new uuid4), sent again under it up to
     `SEND_TRIES` 3 on a reset or 502 to 504; a 429 is refused naming `retry_after` and the key,
@@ -8827,6 +8863,10 @@ client; the server needs no browser.
   - `get_reply {thread}` (#1748's `thread_state`, folded in by #1724 to keep the tools at five;
     the old name an `ALIASES` entry, unlisted): `GET /api/v1/thread/state`, `<thread>: <state>`
     then its `say`; 404 a refusal, `no conversation <id> of this token's`.
+  - `workbench_settings {key?, value?}` (#1724, a user-tier token's; `settings`): no `key`, `GET
+    /api/settings`'s rows (`{key, label, value, choices?}`, `info` and `note` rows left out, the
+    first `SETTING_CHOICES` 12 choices); with one, `POST /api/settings` as the page's click,
+    `{ok, said}`.
   - `answer {id?, reply?, answers?}` (#1724, a user-tier token's): no `id`, the state's open
     `asks` (`cards`; with the web's answers off, a refusal saying so); with one, `POST /api/ask`
     as the user (`reply` once or reject, or a question's `answers`), a 409 a refusal.
@@ -8977,7 +9017,9 @@ written over (`chat.ConfigError`: a trailing comma read as `{}` lost the `hosts`
 app's language for every device (`auto`, the default, or a code of `chat.LANGS` with a catalog; another value reads as
 `auto`, `chat.lang`; written by `wb chat lang`, `chat.set_lang`, as the theme is: *The page's language*); `hosts`, extra names to
 answer to (`*`: any), a list of strings (a string is one item; anything else is
-`chat.ConfigError`, exit 78, #534). An old `bind` is ignored, never migrated (#1616). It listens on
+`chat.ConfigError`, exit 78, #534); the switches, each in its section: `answers` (*OpenCode's prompts answered from the web*),
+`mirror` (*The mirror*), `new_chat` (*New chat*), `boot`, `resume_after_restart` and `opencode_host` (*Always on*,
+*Live on OpenCode's background service*), `claude_host` (*Live in tmux*). An old `bind` is ignored, never migrated (#1616). It listens on
 `127.0.0.1` alone (`chat.BIND`; the owner, 2026-11-27, #1616: a tunnel or proxy, `ssh -L`, or
 whatever the user runs points at localhost, and listening on another address gave plain http,
 so push and the home-screen app never worked there; `wb chat reach`, the Settings row, the phone link
@@ -9012,7 +9054,7 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
 - The API wants `Authorization: Bearer <token>` (constant time), the user's or an agent's
   (*Other agents*), or with no `Authorization` header the page's session cookie with its `X-WB-Session` proof
   (*CSRF and origin*, #1764), else 401 "bad or missing token: open the link from `wb chat url`".
-- `GET /api/health` → `{api, listening}`; `GET /api/wait` (*Other agents*).
+- `GET /api/health` → `{api, listening, driver?, caller}` (`driver` while one listens; `caller`, *A delegate's token*); `GET /api/wait` (*Other agents*).
 - `GET /api/install` (`chat.OWNER_ONLY`) → `{key}`: an install key for the manifest's link (*The page's session*).
 - `GET /api/latest` (`chat.latest`): for a push: Claude's last message or an open notice (from
   the last `LATEST_BYTES` 1 MiB; a settled notice skipped; with the page's list of threads, the
@@ -9656,7 +9698,8 @@ entry, None for the user's own) decides at send time, raising `chat.RouteRefused
 code)`: `thread`, that conversation, any the roster knows for the user, the page or a delegate, an
 agent's only one its request opened (`by: <name>`, `chat._created`; `schedule` joined
 `AGENT_RESERVED`, so no token is a fire's `by`) or the user lent it (`threads`, `chat.token_lend`,
-`wb chat token lend`), else 403 `not_yours`, an unknown one 404; `repo`, the one live thread whose
+`wb chat token lend <name> --thread <id>`, refused in a model's shell, `cli.LEND_REFUSED`; `unlend` takes it
+back), else 403 `not_yours`, an unknown one 404; `repo`, the one live thread whose
 repository (`_where`: `repo`, else its `cwd`) it is, the most recently active of several
 (`chat._active_at`: its newest stamped row's `ts` through the offsets index, else its roster's,
 then when it opened, then its id; a headless conversation wb runs only for the user, a delegate,
@@ -9852,9 +9895,11 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     `…/form/<id>/reply {answer}` or `DELETE …/form/<id>` (`_svc_call`); unanswered at ASK_WAIT,
     `reject` with the refusal as its `message`, and under `fail` `session.interrupt` and the turn's
     end. An ask gone without wb's reply was answered at a TUI (`terminal`), or a service restart
-    dropped it (`gone`: the service's pid changed). A service unreachable mid-turn ends the turn only
-    past `RESTART_S` (30 s): any read of a look refused (`session.active`, or the messages just after
-    it, #1824) is a restart's seconds, never the turn's end. `--standalone` turns keep the deny-first rules: no client is there to ask.
+    dropped it (`gone`: another pid recorded, or that one dead or a zombie, `headless.service_gone`, read again
+    for the asks still carded when the turn ends, `_ServiceAsks.finish`: one dropped just before the turn's end
+    had read as `cancelled`). A service unreachable mid-turn ends the turn only past `RESTART_S` (30 s): any
+    read of a look refused (`session.active`, or the messages just after it, #1824) is a restart's seconds,
+    never the turn's end. `--standalone` turns keep the deny-first rules: no client is there to ask.
 
 **The way back** (#1711, 2026-12-03). Only a headless conversation's send answer and list named the
 command that opens it in a terminal; a terminal one's, a scheduled run's, none, and a terminal that
@@ -10359,8 +10404,8 @@ conversation, and the hosts honour it:
 
 **The mirror** (#1706, 2026-12-03; the plan's "the chat stops being a side venue"). The chat showed
 only what the orchestrator remembered to send with `wb chat reply`; in a large context it often
-forgot, and the user read the chat as a side venue. With the user's switch on (`wb chat mirror on`,
-Settings' Web app row *Show the terminal's answers here*, chat.json `mirror`; **off by default**,
+forgot, and the user read the chat as a side venue. With the user's switch on (`wb chat mirror on`, refused in a model's shell,
+`cli.MIRROR_REFUSED`; Settings' Web app row *Show the terminal's answers here*, chat.json `mirror`; **off by default**,
 so the GPU-only chat stays byte for byte as it was, the golden test included), each main-loop turn's
 final text goes into its conversation at the turn's end. The hosts learn the switch from their
 minute's `wb chat url --json` (`mirror: true`) and call `wb chat mirror --text <answer> --after
@@ -10435,7 +10480,7 @@ still helps with one when the user asks (the owner, 2026-11-24). Every row the p
 entry in `workbench/settings.py`, under the pane's old key and making its old `wb` call, so a new
 setting touches only Python. The chat server draws from it (#1280); nothing in it serves HTTP.
 
-- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `asking`, Asking first, its own card after the role cards (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns), `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `web`, `terminal`, `experimental`: display order (`web`, the web app's own look, titled Web app, #1719); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`).
+- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; then `asking`, Asking first, its own card after the role cards (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns), `shared`, `gpu`, `api`, `setup`, `studio`, `workflows`, `web`, `terminal`, `experimental`: display order (`web`, the web app's own look, titled Web app, #1719); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`, and Asking first's `asking`).
 - `studio_rows(driver=None)`: the `studio` group alone, read in-process from its small files, never a child and never cached (`GET /api/settings?group=studio` is this; *The Studio view*); `asking_rows(driver=None)`, Asking first's three studio rows (`ASKING_KEYS`: `studio.level`, `studio.asks`, `studio.limit`), read the same way, which `rows()` adds to the table; `annotate(rows)` puts each key's `changed` on them, as `rows()` does.
 - `rows(fresh=False) -> list[dict]`: every row, kept `ROWS_CACHE_S` 10 s (`fresh` reads again);
   `reads(fresh=False)`, the same cache's `{routes, models}` (`wb route --json`, `wb models --json`,
@@ -10461,7 +10506,7 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
 - `record(before, key, value, done, by)`: the change's row of `settings-changes.jsonl`, and
   chat/settings-rev.json's stamp of it; None, nothing written, for a `choice` or `number` set to
   the value it had (#1355), or a key in `NOT_RECORDED` (`run-`: a run's Stop or Summary changes no
-  setting; its Stop is a notice, and `key_for` names no run command). An `action` row (Optimize's Measure now)
+  setting; its Stop is a notice, and `key_for` names no run command; `mine-`; `outbox`, a Send or Drop). An `action` row (Optimize's Measure now)
   is logged with `from` null, as pressed, and Recent changes draws it `Optimize: started` (it was logged
   `Optimize: off → start` from a value that never was, the web app's review, 2026-11-26). A `number` row first set
   (the paid limit, the day cap) is from null too, but was off: Recent changes draws it `off → $2 a request`
@@ -10490,7 +10535,7 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   `changed`), and the stamp (*The Settings view (settings.ts)*, who changed what).
 
 **A row** is JSON-safe: `key`, `group`, `label`, `kind` (`choice`, `number`, `info`, `action`, `note`, `form`:
-Add a role's, its `fields` posted as one JSON string, #1625; or the Studio's `page`, `found`, `learned`, `choose`, *The studio rows* below), `card` (a role of the user's own's row: its card's
+Add a role's, its `fields` posted as one JSON string, #1625; or the Studio's `page`, `found`, `learned`, `choose`, *The studio rows* below; `asking`, `studio.asks`'), `card` (a role of the user's own's row: its card's
 title, the role's label), `more` (true: drawn under its card's More, a role's
 model for the side it isn't on, and thinking, #1553; the side it runs on has its model on the card, #1626), `hidden` (true: the page doesn't draw it while it can do nothing; `wb
 settings` lists it still), `fixed` (true: a choice the page draws as its `says` alone), `ask` (a row with a
@@ -10573,8 +10618,8 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   on API or any is spent (`_spent_today`: `API tasks stop for the day at $5 of spend: ≈$0.12 so far today.`, #1339;
   no `api-spend` row of its own since);
   `progress` → `wb progress on|off` (On names an `--after` threshold).
-  No *web* group: its one row,
-  the web app's reach, went with #1616 (the web app listens on localhost alone). No `record`, `live`,
+  The *web* group's first row,
+  the web app's reach, went with #1616 (the web app listens on localhost alone); its rows now are *web*'s, below. No `record`, `live`,
   `every` or `price` row: #1322 took Stats recording, Live view, Live refresh and the electricity
   price from the pane's Settings (recording is always on; `wb stats set` and `wb spend --price`
   keep the rest).
@@ -10582,7 +10627,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   its level a row in *shared*, the limit in How you work's card, and Posting to GitHub, Orchestrator coding and
   Keep tools up to date rows in *shared* beside it, the same facts twice): `coding` → `wb coding
   only|ask|decide`; `upstream`, Posting to GitHub → `wb upstream mode auto|daily|never`, and `outbox` while a post
-  waits; `tool-updates`, *Keep tools up to date*
+  waits (`settings._outbox_row`, an action: Send all → `wb upstream send`, Drop all → `wb upstream drop`); `tool-updates`, *Keep tools up to date*
   (`settings._updates_stops`, each `says` naming the driver: Automatically (default), Tell me first, Off) → `wb studio
   updates auto|ask|off`, studio.json's (*Keeping tools up to date*); `studio.level`, **Asking first** (#1720, the
   owner's three stops and words, 2026-12-04, `settings._ask_levels` from `studio.LEVEL_SAYS`: Never, "I never stop
@@ -10757,8 +10802,8 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   page?: <the refusal in the page's words, settings.page_line>, clash?, rows}` when wb refused (`clash`: How
   you work moved on since the Save's base, the page as it is now); a 200 carries
   `page` too when there is a note. `rows` are read again after the write (apply dropped the cache); a
-  studio-group key's are the studio rows alone (`settings.studio_only`: a `studio.` key but `studio.level`, whose
-  row is in Agents and roles, so its write answers with every row: Settings draws them whole).
+  studio-group key's are the studio rows alone (`settings.studio_only`: a `studio.` key but Asking first's,
+  `ASKING_KEYS`, whose rows are Settings' Asking first card, so their writes answer with every row: Settings draws them whole).
 - **The record.** A change that went through is `{ts, key, label, from (the row's value
   before), to (its value after), said, help?, by: "web"}` in `$WB_HOME/settings-changes.jsonl`
   (`chat.CHANGES`, `chat.changes_path`, `store.append_jsonl`), which the row's wb child logs
@@ -10781,7 +10826,7 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   viewer starts (`join`) and that kills the child `TOP_LINGER_S` 15 s after the last viewer leaves
   (`leave`; a tab switched back within it finds it running). A child that ends by itself (or can't
   start) is `down`, and tried again after `TOP_RETRY_S` 30 s, doubling to `TOP_RETRY_MAX_S` 10 min, the
-  backoff reset by a tick (the pane's `TOP_RETRY_MS`, `RETRY_MAX_MS`). Its viewers wait on its own
+  backoff reset by a tick (the Live view's own retries: `stats.ts`'s `TOP_RETRY_MS`, 5 s to 60 s). Its viewers wait on its own
   condition, woken by the child's lines, never on the `Hub`; `wb top` also ends once its parent goes.
 - **CSRF and origin.** A web page in the user's browser can never act on Workbench (the owner,
   #1724, 2026-12-03). The token rides an `Authorization: Bearer` header, the page's session a
@@ -10914,7 +10959,7 @@ alone, and a generic renderer: a new setting touches only Python.
   coding", `writing` "English writing" (`routes.LABELS`' words), its `role-<role>` row on top with no label of
   its own (a row whose label is its card's name is drawn without it) and its `more` rows under a closed
   `details.set-more` "More"; then `asking` "Asking first" (below), `shared` "Agents and roles", `gpu` "GPU", `api` "API", `setup` "What your agents get",
-  `workflows` "Deep workflows", `terminal` "Terminal", `experimental` "Experimental"; a group the table adds later follows, under
+  `workflows` "Deep workflows", `web` "Web app", `terminal` "Terminal", `experimental` "Experimental"; a group the table adds later follows, under
   its key, but a group another view draws (`ELSEWHERE`: `studio`, *The Studio view*) has no card. An `info` row with a
   `view` (`studio-pointer`) has an `Open <its label>` link to that view's hash. **Folded** (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications and
   Spend today 4,000 to 5,000 px down): `asking`, `gpu`, `api`, `setup`, `workflows`, `terminal`, `experimental` and
@@ -11157,7 +11202,7 @@ mode and close the pane (`/workbench` turns it back on).
 setting `userConfig.wake` `on`|`off`, default `on`, changed with `claude plugin configure
 workbench@workbench`, which reloads the module), `hooks/hooks.json` (`{"modules":
 ["./register.tsx"]}`), `hooks/register.tsx` (everything), `hooks/apprentice.ts`, `hooks/splash.ts`
-(#963), `hooks/modeline.ts` (#976), `hooks/tasks.ts` (#1048: the Tasks view's rows), `hooks/keywords.ts` (#1278: deepcode and deepmode in what the user typed, the OpenCode plugin's too), `hooks/flows.ts` (#1295: the flows' slash commands, both hosts'), `hooks/waiting.ts` (#1355: the driver's wait for the page's state line, both hosts'; its `waiting.test.ts`), `hooks/deliver.ts` (#1704: a message's address, `addressedTo`, and a late one's age, `lateNote`, both hosts'), `hooks/shell.ts` (#1296: a command line as bash reads it, `simpleCommands` and `runs`, and the consent gate's reading of it, `upstreamAim`, `gatedWhere`, `mcpAimsUpstream`, and the tracked clones', `trackedWhere`, `trackedAims`, `outwardPlaces`, `removedBy`, both hosts'; `register.tsx` re-exports what its tests import), `hooks/story.ts` (#1355: generated by `scripts/gen_story.py`, the story's host texts and skill blocks, both hosts'), `hooks/core.ts` with the generated `hooks/kernel.js` and `hooks/kernel.d.ts`, and `hooks/golden/` (*The kernel*; `register.tsx` and `tasks.ts` import their phase sets and shared constants from `core.ts`), `hooks/register.test.tsx`, `hooks/tasks.test.ts` and `hooks/kernel.test.ts` (`claude plugin test mod`), `types/index.d.ts`
+(#963), `hooks/modeline.ts` (#976), `hooks/tasks.ts` (#1048: the Tasks view's rows), `hooks/keywords.ts` (#1278: deepcode and deepmode in what the user typed, the OpenCode plugin's too), `hooks/flows.ts` (#1295: the flows' slash commands, both hosts'), `hooks/waiting.ts` (#1355: the driver's wait for the page's state line, both hosts'; its `waiting.test.ts`), `hooks/deliver.ts` (#1704: a message's address, `addressedTo`, and a late one's age, `lateNote`, both hosts'), `hooks/shell.ts` (#1296: a command line as bash reads it, `simpleCommands` and `runs`, and the consent gate's reading of it, `upstreamAim`, `gatedWhere`, `mcpAimsUpstream`, the tracked clones', `trackedWhere`, `trackedAims`, `outwardPlaces`, `removedBy`, and `wb upstream send --now`'s, `sendsNow`, `nowBeside`, `nowQuestion` (#1781), both hosts'; `register.tsx` re-exports what its tests import), `hooks/story.ts` (#1355: generated by `scripts/gen_story.py`, the story's host texts and skill blocks, both hosts'), `hooks/core.ts` with the generated `hooks/kernel.js` and `hooks/kernel.d.ts`, and `hooks/golden/` (*The kernel*; `register.tsx` and `tasks.ts` import their phase sets and shared constants from `core.ts`), `hooks/register.test.tsx`, `hooks/tasks.test.ts` and `hooks/kernel.test.ts` (`claude plugin test mod`), `types/index.d.ts`
 (the atom types), `types/wire.d.ts` (wb's shapes, #1323: *wb's shapes in one module*), `.claude-plugin/icon.png` (the `work` pose), `bin/wb` (#1190: the launcher
 Claude Code puts on its Bash tool's PATH, *Installing*).
 The root's `.claude-plugin/marketplace.json` (source `./mod`) makes the id `workbench@workbench`,
@@ -11168,7 +11213,10 @@ the generated, gitignored `./.claude-plugin/types/tsconfig.json`.
 functions declared at the top level of `register.tsx` (a declaration or a const bound to one;
 imports from the module's own files pass too). The helpers type `$` as `any`, so validate's listing
 (hooks, calls, env reads, "gating hook without .catch") is the check. Env reads are string
-literals: `HOME`, `WB_HOME`, `WB_BIN`, `CLAUDE_CONFIG_DIR`, `WB_COMPACT_AT`, `PATH` (`findWb`, `onPath`), `CLAUDE_CODE_PLUGIN_CACHE_DIR`.
+literals: `HOME`, `WB_HOME`, `WB_BIN`, `CLAUDE_CONFIG_DIR`, `WB_COMPACT_AT`, `PATH` (`findWb`, `onPath`), `CLAUDE_CODE_PLUGIN_CACHE_DIR`,
+`WB_SOURCE` (`gatedWhere`), `WB_ROUTES` (`routesPath`), `WB_STUDIO` (`askInputs`), `WB_COMMANDS`
+(`mem.commandsFile`, `localOnlyRefusal`), `WB_CHAT_TOKEN` (`chatKey`, #1707), `WB_CHAT_CONFIG`
+(`chatConfigPath`, #1712) and `WB_HEADLESS` (`headlessThread`, #1710).
 
 **State.** Seven `$.state` atoms survive a module reload; one read under an old shape tag is absent,
 so change the tag when its type changes: `tasks` (`tasks-12`, WbTask[]: name, phase, round, model,
@@ -11182,8 +11230,10 @@ also kept by session id in `$.store` `modes`, #689, and the web app's link, `che
 string[]: the process's session ids), `said` (`said-3`, WbSaid | null, {notes, wakeOff, coding, routes, workflows}:
 an atom since #697 (`routes` since #1014, `workflows` since #1041: a stored `said-1` or `said-2` is declined, read as nothing said), as in `mem` a reload emptied it and `sayRules` waited for good), `splash`
 (`splash-1`, boolean: the opening `/workbench` came, so a reload never replays it; cleared when the mode goes off). Everything else
-is `mem`, reset by a reload. Task facts are re-read from `$WB_HOME`; the mod writes only
-`tasks/<n>/acked`, scout.json's `offered_at` and `chat/listener.json`.
+is `mem`, reset by a reload. Task facts are re-read from `$WB_HOME`; of its own the mod writes only
+`tasks/<n>/acked`, scout.json's `offered_at`, `update-told.json`, `chat/listener.json` and `chat/away.json`;
+beside them the user's answers in its dialogs (`route-ok.json`, `send-ok.json`, `upstream-ok.json`), a
+one-task coding allowance's `started` and the call rows (below).
 
 **session.start.** `mem.root`, `mem.wb`, `mem.skill` (`$CLAUDE_CONFIG_DIR` or `~/.claude`, then
 `skills/workbench/SKILL.md`); `WB_HOME` and `CLAUDE_CONFIG_DIR` resolved by
@@ -11199,8 +11249,10 @@ reloads); `mem.cwd`, `mem.home` (which
 session-less tasks are `mine`); `mem.ids`. Workbench mode comes back when `$.store` `modes` holds
 one of those ids (`modeKept`; `keepMode` writes every id when the mode turns on and a /clear's new
 id while on, #840, drops the process's ids when off, ages entries out at 30 days: the kernel's `modesPlan`;
-#689: `claude --continue` came back with the mode off), and on a successful `wb adopt` of a task
-still delegated (`delegatedWork`: running, or waiting on Claude, not parked or `taken_over`, #834).
+#689: `claude --continue` came back with the mode off), in a session `chat/headless/index.json` names
+(`headlessHere`: a conversation wb ran for an agent, resumed here, #1748, *Threads*), and on a
+successful `wb adopt` of a task still delegated (`delegatedWork`: running, or waiting on Claude, not
+parked or `taken_over`, #834).
 It registers the commands, and with a person there each flow's own (#1295: `registerFlows`, one `wb run flows
 --json` not waited on (Claude Code lists a command from the next keystroke on), `mod/hooks/flows.ts`'s `flowCommands`,
 `flowHint` its `argumentHint`; a name the engine refuses is left out), answered by
@@ -11247,16 +11299,17 @@ the chat link) keeps its last value and reads again
 are read by `readTail`: whole up to 1 MiB (events 64 KiB), else `tail -c` from a whole line, since
 `$.fs.read` rejects a file over 4 MiB (no wake came again, the 2026-11-16 audit).
 
-**poll()** (re-entrant calls set `again`): `scan` reads every `tasks/*/status.json`, then
-`task.json` for the tasks shown (closed ones drop out 30 min after their last update and aren't
-read again that load; open ones get their last 4 event lines, `recentEvents`, cached by
+**poll()** (re-entrant calls set `again`): `keepThread` (*The web chat's thread*, below); `scan`
+reads every `tasks/*/status.json`, then `task.json` for the tasks shown (closed ones drop out 30 min
+after their last update and aren't read again that load; open ones get their last 4 event lines, `recentEvents`, cached by
 size@mtime, #739); the status line; opens the pane once per load for a queued/running/testing task
 of the session's or the mode on (unasked only on a wide terminal; one the user closed stays
 closed); refreshes the transcript only while the pane shows (#838; `wb watch <task> --json
 --last 2000` every `LIVE_EVERY_MS` 5 s while active, #691; `focusOf` sticks to the followed task);
-submits one queued turn when idle (a dropped one waits a minute); the boundary compaction; the
-weekly check, the update check beside it; then `deliver`, `rewake`, `listen`, `readSwitch` and
-`settingsTurns` (*Seeing what the agent does*); `chatLink` runs on its own minute's timer.
+submits one queued turn when idle (a dropped one waits a minute); `sayRules`; the boundary
+compaction; the weekly check, the update check and `measureIfDue` beside it; then `deliver`,
+`rewake`, `listen`, `readSwitch`, `readDeep`, `settingsTurns` (*Seeing what the agent does*) and
+`awayEnded`; `chatLink` runs on its own minute's timer.
 
 **Busy.** `mem.busy` is set by `turn.start` (main loop) and by the model's own main-loop
 `tool.call` (`next.origin.plugin === 'engine'`: a module reloaded mid-turn never saw `turn.start`;
@@ -11335,8 +11388,9 @@ follow the skill, every plan is a handoff plan, the SKILL.md path); `user-notes`
 with notes; `dynamic-workflows` with Dynamic workflows on, delegating or a task open (*Dynamic workflows*); `web-chat` while away (`awayNow`; AWAY_NOTE: "The user is away from the terminal: they
 last used the web chat", reply with `wb chat reply`); `workbench-wake` with `wake` off, delegating
 or a `mine` task open (WAKE_OFF_NOTE: no wake will come, tell the user); `workbench` when `wb
-status` with `scope()` exits 0 listing open tasks or runs (with no task open, the run lines after `no open tasks`
-alone: dropped whole, a run at review was never said, #1491; plus the story's `tasks.pickup`, the OpenCode plugin's
+status` with `scope()` exits 0 listing open tasks or runs (with no task open, the run lines and the `owed:` line
+after `no open tasks` alone: dropped whole, a run at review was never said, #1491, nor a web chat message the
+conversation still owes, #1705; plus the story's `tasks.pickup`, the OpenCode plugin's
 `TASKS_NOTE` line word for word: `wb report`, and `wb wait` to follow one, never `wb watch`, which follows a
 task until it closes, so a driver on one at review waited out its shell's timeout, #1515; a failure toasts
 once). None without a person.
@@ -11432,7 +11486,8 @@ retried a minute later; two sessions both submitted one, #84): idle → `prompt.
 <words>', asUser)`, receipt `now` (an agent's behind a prompt submitted this poll, `mem.submitted`: `into`, #1212); busy → `session.send` with WEB_NOTE (an agent's: AGENT_NOTE, receipt `into`, so the turn's plain `wb chat reply` is never its answer, #1175), else a queued prompt
 (`queued`, acked `now`, an agent's `into`, when that turn ends: `mem.chatQueued`, `readQueued`; acked `now`, the next wake turn's report went to the agent, #1212); `wb chat ack <id> --by
 <key> --how …` once it entered (a dropped prompt is retried a minute later); `chat/away.json` `{at:
-now, by: <key>}`. Away is read by every session (`away()`); a typed prompt writes `{at: 0}`
+now, by: <key>}`, never for a delegate's (`[web chat] (via <name>) …`, `viaOf`, #1724: the user may
+be here). Away is read by every session (`away()`); a typed prompt writes `{at: 0}`
 (`back`), as does a terminal dialog settled there (`termDialogDone`). Typed is
 `byUser` on the engine's `origin.kind`: `composer`, `bridge`, `sdk`, `auto-continuation`, or an
 `unclassified` or unstamped one not `isMeta` (a /loop, another plugin's or a peer's prompt ended away
@@ -11669,7 +11724,8 @@ once said to show them and ask, and Claude opened a dialog of its own pleading f
 of the gate runs the real gh form with a fake gh on PATH: an `echo` of it is text, never asked about. No `$.state`
 atom. A rejected dialog off the terminal also toasts (`askOrNo`, *Surfaces*). After this pass, the clones the user
 tracks get one of their own, each target with its own maintainer exemption (`trackedRefusal`, `mcpTrackedRefusal`;
-*Posting to GitHub*, *The tracked clones' gate*).
+*Posting to GitHub*, *The tracked clones' gate*), and a `wb upstream send --now` the user asked for its own
+dialog (`nowRefusal`, after `sendRefusal`, #1781; *Posting to GitHub*).
 
 **The roles' dialog** (`routeRefusal`, beside `sendRefusal` in the same hook, #1014; *Roles*). In Bash and Monitor
 commands, read as above (`runs`: `simpleCommands`, `bash -c` and `eval` inside; the kernel's `gateOf`: its gates `route`,
@@ -11831,6 +11887,8 @@ one shared types module).
   `*.test.*`, and `golden/` import it), the sets `ACTIVE`, `NEEDS`, `PARKS`, `CLOSED`, `NO_ANSWER`,
   `CHAT_STALE_MS`, `WAKE_OPENING`, and `phaseOf`, `openCounts(tasks)`, `owns(facts)`,
   `awayNow(webAt, now, tasks)`, `noticesDue(rows, startedAt, now)`, `noticePlan(facts)`,
+  `runNoticesDue(rows, startedAt, now)` and `runNoticePlan(facts)` (a run's own notices through
+  the same two: `runs: true`, and its kind the phase the row was raised in, #1278, #1493),
   `rewakePlan(facts)`, `tellPlan(facts)`, `modesPlan(modes, ids, now, on)`, `compactPlan(facts)`,
   `gateOf(words, writes = [])` (its `gate` typed `GateName`), `codingGate` (its `verdict` typed) and
   `editFields(host)` (`editTools`' rows for `claude-code` or `opencode`, as a tool-to-field map),
@@ -11861,11 +11919,11 @@ one shared types module).
   `_owner_gone`, `store.folds_case`, `Path.home`), which stays the lock. A caller that is a
   conversation wb runs for an agent never reaches it (*The task fence*, #1815): the mod's tmux host
   judges by `headlessOwner`, `cli._scope` by `_headless_scope`, its own ids and thread alone.
-- **`noticesDue({rows, startedAt, now})`** → `{due: [{task, picks}], noticed: [{task, ts}]}`: from
+- **`noticesDue({rows, startedAt, now, runs})`** → `{due: [{task, picks}], noticed: [{task, ts}]}`: from
   notify.jsonl's rows (`{task, kind, ts, tasks}`), per task in the order they first come due its
   every question and its newest notice, none older than an hour before the later of the load's
-  start and now (`picks`: row indices); `noticed`, each task's newest notice however old, a
-  batch's for each task it names (`mem.noticed`, rewake's mark).
+  start and now (`runs`, a run's rows: twelve hours, `oldestRunWakeMs`) (`picks`: row indices);
+  `noticed`, each task's newest notice however old, a batch's for each task it names (`mem.noticed`, rewake's mark).
 - **`noticePlan({kind, hasId, phase, questionOpen, ts, acked, own, wake, busy, toasted, heldAsk})`**
   → `{current, toast, act}`: still true (a check-in while running, queued included; a question
   while asking and, with an id, still open; else the phase its kind names), toasted once, and
@@ -12039,13 +12097,15 @@ drivers on one machine: *Both drivers on one machine*.
 | The pane "Claude's Workbench": Tasks, the modeline, the splash and the apprentice, the `⚒ wb ·` status line, the minimized strip | the panel "Workbench" (beside the session at 108 columns or more, fullscreen narrower), the sidebar section, the footer item; one Tasks view (`mod/hooks/tasks.ts`) and one animation for both | `pane.tsx`, `pane-view.ts`, `spans.ts`, `splash.tsx` |
 | Wakes: a `[workbench] Task …` prompt, exactly once (`wb events`, `wb ack`) | `session.synthetic` from the server part's one `wb events`, the same text and ack; an agent's question steers into a running turn | `notices.ts`, *Notices on OpenCode* |
 | The context blocks, `KEEP_ON_COMPACT`, compaction at a task boundary | session instruction entries (the `context` hook as fallback), the `compaction` hook | `upkeep.ts` |
-| The consent dialog: an API role, an API `--model` start, a role's Settings row, `wb patch send` | a session form asked by the gated tool (`workbench_route`, `workbench_start`, `workbench_settings_set`, `workbench_patch_send`); the shell path to them denied on the permission hook; no TUI, no form: refused | `consent.ts`, `gates.ts` |
+| The consent dialog where Asking first asks (#1720): a role change, an API `--model` start, a role's Settings row; `wb patch send` where Posting to GitHub says `ask` | a session form asked by the gated tool (`workbench_route`, `workbench_start`, `workbench_settings_set`, `workbench_patch_send`); the shell path to them denied on the permission hook where the tool would ask; no TUI, no form: refused | `consent.ts`, `gates.ts` |
 | The consent dialog on every other send upstream: a gh write, a `git push`, a GitHub MCP tool's write | the same form, asked from `execute.before` over the line as the mod reads it (`mod/hooks/shell.ts`, one copy for both); no TUI, no form: refused | `upstream.ts` |
 | The coding gate (`wb coding`), routes.json and approval-file edits refused, `local_only` | the same rules on the permission hook and `execute.before` | `consent.ts` |
 | Whose task: `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID`, `claude-sessions/` | `OPENCODE_SESSION_ID` and the server's heartbeat (`drivers/`), task.json `driver` | *The OpenCode driver: whose task it is* |
 | The driver's own edits in `claude-calls/` | `execute.after` writes the same rows | `calls.ts` |
 | The driver is Claude Code (fixed) | `/models`, a standing pin (`wb route driver`, the web app's `driver` row), the once-only notes; a GPU driver held beside the agents | *The driver*, *A local driver on the GPU* |
 | The web chat: listener, turns, replies, the waiting line | the same over `session.prompt`/`synthetic` and `workbench_chat_reply` | `chat.ts`, *The web chat on OpenCode* |
+| The conversation's thread (#1702), messages sent to it (#1704), the mirror (#1706), `wb attach`'s hint (#1748) | the same: `ChatLane.thread`, `addressed`, `mirrored`, `headlessHints` | `chat.ts`, `pane.ts`, *Threads* |
+| A permission answered from the web (#1712, opt-in) | permission asks and the question tool's forms on cards (#1708) | `answers.ts`, *OpenCode's prompts answered from the web* |
 | The weekly model check, the update check, settings help turns, `wb optimize --if-due` | the same due rules in wb, from the idle hook: the update toasted once per line, the model check a note the next turn reads (#1720) | `jobs.ts`, *Background jobs on OpenCode* |
 | `deepcode`, `deepmode` | the same keywords, the same `wb run` flows | `deep.ts`, *Deep workflows* |
 | `wb patch` and its procedure | the same commands; the procedure in OpenCode's facts (below) | *Local patches*, `skill.ts` |
@@ -12067,7 +12127,8 @@ drivers on one machine: *Both drivers on one machine*.
   `git push`, a GitHub MCP tool's write, `wb patch send`), read and aimed by one copy
   (`mod/hooks/shell.ts`, #1296's row 14); on OpenCode `wb patch send` itself goes only through
   `workbench_patch_send` (the shell's, where Posting to GitHub reads as `ask`, is refused with that tool), whose form shows its title and
-  body, and away on the web chat the form waits for the user, as the mod's dialog does.
+  body; away on the web chat no form opens, the send refused for the outbox (`UPSTREAM_AWAY`), as the
+  mod's dialog does (#1720).
 - **A patch to the plugin**: OpenCode's Git install can't keep one (`wb patch` refuses there and
   names the clone to make); with a clone's wb, the plugin's own code stays the Git install's while
   OpenCode's `plugins` entry names it, so a patch under `opencode-plugin/` needs that entry swapped
@@ -12093,7 +12154,8 @@ one package whose parts OpenCode loads from one `plugins` entry (OpenCode 2.4.1'
 Its driver side is built from OpenCode's own parts (the host-shape decision,
 https://github.com/a-schaefers/workbench/issues/1296#issuecomment-7158435888); the agents stay one
 laned `opencode run --standalone` per round from the runner. The skeleton (#1311), the web chat
-(#1319, `chat.ts`: *The web chat on OpenCode*, below), the Workbench agent and its skills (#1335,
+(#1319, `chat.ts`: *The web chat on OpenCode*, below; its cards, #1708, `answers.ts`: *OpenCode's prompts
+answered from the web*), the Workbench agent and its skills (#1335,
 `skill.ts`, `agent.ts`, below), the driver part (#1316), the notices and the background jobs (#1313,
 #1334, `notices.ts`, `jobs.ts`: *Notices on OpenCode*, below), the conversation's upkeep and the
 user's commands (#1315, `upkeep.ts`, `commands.ts`, below), the consent gates and the driver's call
@@ -12139,7 +12201,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     the web chat (`chat.ts`'s `chat(ctx)`), the Workbench agent and its skills (`agent.ts`'s
     `registerAgent`; no `skill/` to read, none, the rest stands), starts the driver part
     (`startDriver`), the consent gates (`consent(ctx)`), the procedure's tools (`tools(ctx)`) and the call rows (`calls(ctx)`), and the notices (`notices.ts`'s `notices(ctx)`, which runs the background jobs
-    too), sets up the upkeep (`upkeep`) and the commands (`registerCommands`), each
+    too), sets up the keywords (`deep`, #1278: its `prompt` hook before the upkeep's, which reads the
+    toggle), the upkeep (`upkeep`), the commands (`registerCommands`) and the flows' (`registerFlows`, #1295), each
     skipped on a server without its API, starts the panel's part (`startPane`: its RPC and
     `/workbench`) and the child sessions' RPC (`startChildren`); each part's cleanup joins `stops`, and setup returns one cleanup that runs
     them all, newest first, one that throws not stopping the rest, at its end, so a part
@@ -12163,7 +12226,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       size, test, model, skill[], image[], setup, auto_fix, args[]}`, a value one `--flag=value` word, the
       spec on stdin as `--spec -`, which the dry run doesn't read; `{args}` alone, the tool's first shape
       and what the gates' `VIA_TOOL` refusal names, is that argv as it is),
-      `workbench_settings_set {key, value}` and `workbench_patch_send {slug, title, body_file,
+      `workbench_settings_set {key, value, said?}` (`said`, the user's words, `--said` on the dry run and
+      the call: `busy` and `undo-<role>` need them, #1733) and `workbench_patch_send {slug, title, body_file,
       draft?, anyway?}`. Each runs wb (`runner`: the plugin's wb, `findWb`, in the session's
       directory, with `OPENCODE_SESSION_ID` the calling session's and `CLAUDECODE`,
       `CLAUDE_PID`, `CLAUDE_CODE_SESSION_ID` and `WB_TASK` dropped, stdin a typed start's spec, else closed). Route, start (an
@@ -12178,7 +12242,10 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       don't ask again`, when wb gave verdicts and a topic's verdict asks, not the paid limit alone: it approves, then `neverAsk` runs `wb studio ask <topic> never --said=…`,
       its line added to the answer), and on the yes writes the dry run's `approval` to
       `$WB_HOME/route-ok.<session>.json` (`writeApproval`, `at` now) before the real call, which
-      wb takes (`store.approval_name`, `routes.approved`). The send reads the body file, shows
+      wb takes (`store.approval_name`, `routes.approved`). The send asks only where Posting to
+      GitHub reads as `ask` as wb reads it (`sendMode`: upstream.json's mode with Asking first's
+      `github` verdict over it, gates.ts's `postingMode`, #1763); otherwise it runs `wb patch send`
+      at once, which sends, queues or keeps it by that mode. Asking, it reads the body file, shows
       where it goes (patches.json's `upstream`, default `a-schaefers/workbench`, publicly), a
       personal-patch line when a commit carries the trailer, the title and the body's first
       `BODY_LINES` 20 lines, asks `Send it` / `Don't send` / `Send it, and don't ask again` (gates.ts's
@@ -12209,7 +12276,9 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       `shell`: OpenCode's resources are each simple command's raw text; `simpleWords`
       (`words.ts`: quotes undone, redirects' files apart, a heredoc's body never words) feeds the
       kernel's `gateOf` (commands, not mentions: #1364's rule), and `shellRefusal` denies a write
-      onto routes.json or an approval file (`ROUTES_EDIT`, `APPROVAL_OWN`), `wb patch send` where Posting to GitHub
+      onto routes.json or an approval file (`ROUTES_EDIT`, `APPROVAL_OWN`), a write onto upstream.json or
+      the daily yes, or a write, removal or move away of upstream-repos.json (`UPSTREAM_OWN`; `removedBy`:
+      rm, unlink, shred, truncate, mv, #1782), `wb patch send` where Posting to GitHub
       reads as `ask` (`SEND_VIA_TOOL`; `postingMode`, the `github` verdict over upstream.json's mode), and a live `wb route`, `wb start
       --model` or `wb settings set` whose own dry run (as the session) says gated and whose topic
       Asking first asks about (`VIA_TOOL(<tool>)`, `the user asks to see this change first (Asking
@@ -12226,11 +12295,13 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       between (each resource found where a command starts, never inside a cd's words; one not
       found leaves the scan's list) (#1314's lane notes, 2026-11-26). A line OpenCode couldn't split (`metadata.reason`: a heredoc,
       `$(…)`) is left to wb, whose gate refuses it without an approval anyway. `edit` (every file
-      tool's): routes.json (`$WB_ROUTES`) and `route-ok`/`send-ok` files, with or without a
-      session (`gates.APPROVAL`), denied for every agent; then the coding gate (`codingGate`, on
+      tool's): routes.json (`$WB_ROUTES`), the `route-ok`/`send-ok`/`upstream-ok` files, with or
+      without a session (`gates.APPROVAL`), upstream.json and upstream-repos.json (`guarded`), denied
+      for every agent; then the coding gate (`codingGate`, on
       `$WB_HOME/coding.json` and the task's own `coding.json`) for a file in a task's worktree:
       `decide` passes (no coding.json choice: Asking first's `coding` verdict, `ask` at careful or with
-      `always ask: coding`, else `decide`, #1720), a one-task exception's first edit stamps it `started`,
+      `always ask: coding`, else `decide`, #1720; a choice the verdict contradicts is the user's Asking
+      line over it, which wins, #1758, as the mod's `codingMode`), a one-task exception's first edit stamps it `started`,
       `ask` asks (`Let the driver edit <task>'s code now?`, one form per session and task however many
       edits wait; away, no form: the chat's line and `WAITING_YES`) and on the yes runs `wb coding
       allow <task> --said=…` (`CODING_SAID`), on `Allow, and don't ask again` `wb studio ask coding
@@ -12285,12 +12356,14 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     then `wb studio ask github never`); away (`UpstreamDeps.away`), no form: `UPSTREAM_AWAY`, the outbox's way; the yes lets that one call through,
     nothing remembered; a no or a dismissal is `NOT_SENT`, no TUI in time `NO_FORM_SENT` (fail
     closed); `--auto` never answers a form. Then the tracked clones' pass (`Upstream.tracked`, `decide`, the MCP
-    one in `mcp`), each target's maintainer alone exempt, and in `ask` the outbox form for a queued pull request to
+    one in `mcp`), each target's maintainer alone exempt, then a `wb upstream send --now` the user asked for
+    in its own form at once (`Upstream.askNow`, #1781), and in `ask` the outbox form for a queued pull request to
     another repo (`Upstream.outbox`; *Posting to GitHub*, *The tracked clones' gate*). `upstream-env.d.ts`: what its
     tests use beyond the others' declarations (`symlinkSync`).
   - `gates.ts`, `words.ts`: the pure rules `consent.ts` applies (paths: `places`, `guarded`,
     `taskOfPath`; `shellRefusal`, `lineCommands`, `removedBy`; `codingMode`; the local_only rules; the patch text's files and
-    lines) and the shell splitter, each tested alone.
+    lines) and the shell splitter, each tested alone. `consent-env.d.ts`: the runtime they and
+    `calls.ts` use beyond `env.d.ts`'s (#1314, #1331; chat-env.d.ts's rule).
   - `tools.ts` (#1335; the host-shape decision's "tool schemas replace the command recipes"): the
     procedure's everyday wb commands as typed tools in the `workbench` namespace, `codemode: false`
     (direct tools), each one wb command run as the calling session (`runner`: the options' wb,
@@ -12326,7 +12399,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     is its hand (committed with `--include`) and what a build its `shell` ran there wrote is left
     out (`RealOpenCodePlugin`'s
     `test_wb_accept_tells_an_opencode_drivers_write_in_the_worktree_from_the_build_it_ran_there`,
-    #1331's live acceptance, 2026-11-26).
+    #1331's live acceptance, 2026-11-26). Its runtime beyond `env.d.ts`'s: `consent-env.d.ts`'s.
   - `notices.ts`, `jobs.ts` (#1313, #1334): *Notices on OpenCode*, below; `notices-env.d.ts`, the
     runtime only they use (chat-env.d.ts's rule). `notices-tui.ts`: the TUI part's side, its toasts.
   - `rpc.ts`: the contract `Workbench` (`id: "workbench"`), JSON Schema, no validator package:
@@ -12424,7 +12497,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     (`freshAt`: core.ts's `freshInstall` over `setup.json`, `tasks/` and `results.jsonl`, #1606)
     `FIRSTRUN_NOTE`, the mod's note, after the request in that prompt (offsets kept), or alone with
     nothing typed, so the procedure's *First run* starts at once (#1574). Once the switch took, it
-    emits the RPC's `open` event (`{sessionID}`): a switch to the agent the session already has
+    emits the RPC's `open` event (`{sessionID, hints?}`: `hints`, `headlessHints`' lines for another
+    agent's conversation wb runs in the session's project, #1748, *Threads*): a switch to the agent the session already has
     publishes no selection, so `/workbench` after the panel closed opened nothing (#1517). Nothing in the pane hands
     OpenCode a task's worktree: no `location`, no `/diff` and no `vcs` call (the host-shape
     decision's critic 1; the source scan in `pane.test.ts`). `startPane(host, run)` registers the
@@ -12468,7 +12542,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     opens it too, once an arrival (`Landing`, an effect on the route and the session's agent;
     once the panel was opened nowhere then, #1517), and so does `/workbench` in the session on screen
     (`WorkbenchPane`'s `open` event, `SETTLE_MS` after it, so a selection's own open comes first), as
-    after the panel closed. `Feed` polls `tasks` (one `Poll`) every `POLL_MS` 2 s while a task is open
+    after the panel closed; the event's `hints` are one info toast (`Workbench`).
+    `Feed` polls `tasks` (one `Poll`) every `POLL_MS` 2 s while a task is open
     or the panel shows, else `IDLE_MS` 10 s, and `link` while the panel shows (`LinkPoll`, below). The page (the
     panel's width at 108 columns or more beside the session, fullscreen narrower): the driver row
     (`driverRow`; its press opens `/models`, *The driver*), the task rows (a press on a task's first line follows it, the mod's
@@ -12574,9 +12649,11 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
     --opencode` that make one; the plugin's own code stays that install's while OpenCode's
     `plugins` entry names it, so a patch under `opencode-plugin/` needs that entry swapped for the
     clone's; `wb patch init` only for Claude Code's marketplace install on a machine with both);
-    every send upstream asks in a form (`workbench_patch_send`'s, and `upstream.ts`'s for an issue,
-    a comment or another send through gh, git or a GitHub MCP tool, #1296's row 14), and away on the
-    web chat the form waits (nothing refuses it); the GitHub plugin for Claude Code is a GitHub MCP server in OpenCode's `mcp`; the
+    a send upstream asks in a form where Posting to GitHub says `ask` (`workbench_patch_send`'s, and
+    `upstream.ts`'s for an issue, a comment or another send through gh, git or a GitHub MCP tool,
+    #1296's row 14; `auto` sends at once, `never` keeps it local), and a form up while the user is
+    away on the web chat waits in the terminal;
+    the GitHub plugin for Claude Code is a GitHub MCP server in OpenCode's `mcp`; the
     marketplace rescue is met only with Claude Code installed too; and each `! <cmd>` (gh's login,
     `setup-git`, the workflow scope, models.md's Ollama install) is typed `PANE_OR_TERMINAL`, in
     OpenCode's terminal pane (ctrl+x t) or a terminal of their own, as OpenCode's `!` runs a
@@ -12638,7 +12715,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       config entry's options `wake` is `"off"`, as notices.ts reads it,
       while in the mode or with a task of its own open; plus `workbench`, `wb status` as the session
       in its directory, while it has open tasks or any run is open (`openRuns`: runs/*/status.json not
-      closed; `openListed`: with no task open the run lines alone, #1491), read again when their names
+      closed; `openListed`: with no task open the run lines and the `owed:` line alone, #1491, #1705), read again when their names
       or phases change.
       `refresh` reads those facts (`openTasks`: `tasks/*/status.json` active or waiting, `task.json`
       `session` the session's, or none and near the session's directory by the kernel's `owns`, as
@@ -12853,7 +12930,11 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   `opencode-plugin/test/chat.test.ts` (the web chat's lane against a fake wb and session
   API, *The web chat on OpenCode*: a Build-agent prompt moves nothing, #1695; the claim dropped
   three beats after the last TUI's, a child session's say keeping its root, a stale say waited
-  past, a wake's new window, #1696; wb's side in `tests/test_chat_opencode.py`),
+  past, a wake's new window, #1696; a thread registered once, standing by and back, #1702, and again
+  at each typed prompt in a conversation wb runs, #1748; a message sent to a conversation into its own
+  session, listening or not, waiting while no TUI shows it, its age said, #1704; a delegate's as the
+  user's via its name, never away, #1724; a claim renewed while OpenCode holds the message, #1760; the
+  mirror's post, and none with it off, #1706; wb's side in `tests/test_chat_opencode.py`),
   `opencode-plugin/test/answers.test.ts` (#1708, *OpenCode's prompts answered from the web*: a card after
   2 s as its conversation, never an autoaccept's or an unregistered session's; the web's Allow once through
   `ctx.permission.reply` in the asking session's path, never `always`; answered at the terminal first, the user
@@ -12869,7 +12950,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   `test_deepcode_typed_brings_wbs_rule_to_the_model_and_a_deepmode_line_sets_it` (a real server's request
   carries the rule, the toggle set and said, by the ids its two hooks see),
   `opencode-plugin/test/notices.test.ts` (the notices' lane and the jobs against an in-memory state
-  dir, a fake wb and session API, and the TUI's toasts: *Notices on OpenCode*), `RealOpenCodePlugin`'s
+  dir, a fake wb and session API, and the TUI's toasts: *Notices on OpenCode*; a sessionless run's wake
+  never to a conversation wb runs, #1815; the update line once per news, #1720), `RealOpenCodePlugin`'s
   `test_a_review_notice_reaches_its_session_once_and_a_resend_under_its_id_adds_nothing` and
   `test_a_web_settings_change_with_help_gets_one_offer_in_the_session_the_user_typed_in` (#1334's
   live acceptance: a prompt with no provider, then a `help` row), `Setup`'s
@@ -12887,7 +12969,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   never alone, nor a floor over the point) and again from the first after a compaction (#1569), a session
   begun on Build from its first Workbench step (#1578); `WB_COMPACT_AT=1` and `0`, a task waiting, out of the mode and a window
   OpenCode doesn't list; KEEP_ON_COMPACT once, only for a session that delegated with a task open or in the boundary compaction after the last one closed;
-  which tasks are the session's; the setup's three hooks),
+  which tasks are the session's; the setup's three hooks; the `owed:` line kept with no task open, #1705; the
+  roles' note letting the driver run only the `--learned` changes wb prints, #1733),
   `opencode-plugin/test/commands.test.ts` (#1315: each command's wb argv as the session in its
   directory, the switch to Build only from the Workbench agent, which posts start a turn, the
   hand-back's error when nothing was taken over and its turn when some was, scout.json's
@@ -12898,7 +12981,15 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   forms by the server's id with a yes, a no, a cancel, another session's reply and no TUI, each
   tool's dry run, form, approval file and call, the typed start's argv and its spec on stdin past
   the dry run, the coding gate's verdicts and its one form, the
-  local_only throws, the web app's key denied by both hooks (#1707), the TUI half, the wiring), `tools.test.ts` (#1335: each tool's wb command and
+  local_only throws, the web app's key and a delegate's token denied by both hooks (#1707, #1724), the TUI half,
+  the wiring; #1720: a verdict from wb's own ask, then the topics, a change not asked run at once with no form,
+  don't ask again's line, away no form; the settings tool's `--said` (#1733); the coding gate by the verdict,
+  the user's line over a contradicted choice (#1758); the send tool and a shell send by Posting to GitHub as wb
+  reads it, #1763), `upstream.test.ts` (the forms on a gh write, a push or a GitHub MCP write aimed upstream,
+  the maintainer, Posting to GitHub's modes and its daily form, the tracked clones, upstream-repos.json guarded,
+  its removal in a cd or a workdir too, #1782; a line with a `wb patch send` and another send, #1780;
+  `wb upstream send --now`'s form, its Not now, a no-ids one beside another `wb upstream` refused unasked,
+  #1781; Never as auto and an `always ask: github` line, #1720, #1763), `tools.test.ts` (#1335: each tool's wb command and
   flags, one argv word a value, the feedback on stdin, wb's refusal thrown and wait's exit 2 its
   answer, its minutes bounded, the typed start's argv and the `{args}` shape, every schema closed,
   the runner as the session without Claude Code's or an agent's marks, stdin fed, stopped on the
@@ -12937,7 +13028,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   `/workbench`'s pin, agent and prompt in that order (with what the TUI attached), and its error without the agent;
   on a fresh install `FIRSTRUN_NOTE`, after a request when there is one, an API role no matter, none once
   `setup.json`, a task or a result is there, nothing written (#1574, #1606);
-  its `open` event once the switch took, none on a refused one (#1517); the driver
+  its `open` event once the switch took, none on a refused one (#1517), with the hint of another agent's
+  conversation wb runs in the project, never its own (#1748); the driver
   row (its side, another pin, `not known yet`, cut from the pin first, `change` kept); the registrations with and
   without commands; ownership through the kernel; the footer, the sidebar (its head cut to its
   width), the panel's rows (a press on each first line, the followed name underlined, the compact
@@ -13029,7 +13121,8 @@ notice with a timer fallback). The same outcomes as the mod's deliver and rewake
 finish*, the notices), OpenCode-native; the decisions are the kernel's (`noticesDue`, `noticePlan`,
 `rewakePlan`, `owns`, imported from `../mod/hooks/core.ts`, the membrane), and wb stays the system of
 record: the plugin reads `notify.jsonl` (its last `NOTIFY_TAIL` 1 MiB), each task's `task.json`,
-`status.json`, `acked`, `noticed` and `ask/<id>.{json,answer}`, and writes only through `wb ack`.
+`status.json`, `acked`, `noticed` and `ask/<id>.{json,answer}`, and writes only through `wb ack` (and
+the jobs' `update-told.json`, below).
 - **One lane per server process** (`lanes()`, on `globalThis`, as the chat's): one `wb events`
   child (`ears`: its hello sets `earsOk`, every line a look; respawned `EARS_RETRY_MS` 2 s after it
   ends, doubling to a minute until a hello; with no wb found, a minute), one `SCAN_MS` 15 s timer
@@ -13117,14 +13210,19 @@ anywhere active and none of this server's waiting on its driver within rewake's 
 the mod's `runWb`), not the lane's `RUN_MS` 15 s: `wb update --check` fetches, and its `checked_at`
 is written before the fetch, so a killed check lost the week's (the 2026-11-26 review).
 - `wb update --check --if-due`, once a load: `update available …` and the marketplace clone's
-  local changes (`LOCAL_CHANGES`, patches.CHECK_LINE's opening) toasted as wb says them.
+  local changes (`LOCAL_CHANGES`, patches.CHECK_LINE's opening) toasted as wb says them, once per
+  line: `update-told.json` (`UPDATE_TOLD`, `{said, at}`, the mod's file) holds the line last toasted by
+  either host (#1720).
 - `wb optimize start --if-due`, once a load, quiet: `measuring …` toasted; never while a local
   driver drives on this GPU (*A local driver on the GPU*, #1501), so a GPU driver measures only when asked.
 - `wb deepmode --moved`, once a load while workflows.json holds 2.1's `mode: on` and no `deepmode`:
   its one line (the story's `moved.deepmode`) toasted, as the mod's `deepmodeMoved` does (#1507).
 - `wb scout --if-due`, once a load, in a server that owned a task in this load (`delegated`), wakes
-  on, quiet, every session idle and `QUIET_MS` (a minute) after a turn: wb's offer line toasted
-  (`cli.scout_offer_due`, the mod's `scoutIfDue` rule moved into wb; scout.json `offered_at`).
+  on, quiet, every session idle and `QUIET_MS` (a minute) after a turn: wb's offer line as
+  `SCOUT_NOTE` (`[workbench] <offer>. Mention it in one line when the user's work reaches a quiet point;
+  run it only when they ask.`), a steer that doesn't resume, into the session last typed in, else the
+  one whose turn ended last (`lastEnded`), the next turn reading it (#1720: a toast was a nag Claude Code
+  has none of) (`cli.scout_offer_due`, the mod's `scoutIfDue` rule moved into wb; scout.json `offered_at`).
 - `wb settings offers --if-due --json` once settings-changes.jsonl grew, as the session the web chat
   listens to here (chat/listener.json's, this server's pid), else the root session the user last
   typed in here (the `prompt` hook, unmarked, in a session a TUI shows: `whenShownHere`, #1492), never while another listener's live claim stands
@@ -13209,8 +13307,11 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
   chat on, registers its thread once (`ChatLane.thread`: `wb chat thread --pid <server>` as the
   session, `--follows <the session the listener moved from>` for a /new: one made at that prompt,
   `time.created` within `FOLLOWS_MS`); again only after a `standby` (`session.agent.selected` away
-  from the agent: `wb chat thread --standby`); an older wb's refusal (`failed`) is never asked
-  again. The beat marks the sessions a TUI shows now `shown` (`showingHere`: `onScreen`, said
+  from the agent: `wb chat thread --standby`), or at each typed prompt in a session
+  `chat/headless/index.json` names (`ChatLane.headless`: a conversation wb runs for an agent, which wb
+  takes back once no TUI shows it, so each registration hands it to the user again, #1748); an older
+  wb's refusal (`refused`) is never asked again.
+  The beat marks the sessions a TUI shows now `shown` (`showingHere`: `onScreen`, said
   within `SHOWN_NOW_MS` and none arrived since; `driver.ts` `beatOf`, a beat at once when they
   change, `SHOWN_CHECK_MS`), which makes the thread live.
 - **Addressed delivery** (#1704, *Addressed delivery*). Each poll first takes the messages sent to
@@ -13236,7 +13337,8 @@ system of record: every write is a `wb chat` command (`runner`: the options' wb 
   `REPLY_ID`). Nothing while a revert is staged in the
   session (a prompt commits it: `session.revert.staged` until `cleared`/`committed`). On
   `session.inbox.delivered`: `wb chat ack <id> --by <session> --how now` (an agent's into a running
-  turn `into`, #1175) and, for the user's, `--away`. On `session.inbox.cancelled` (only
+  turn `into`, #1175) and, for the user's own, `--away` (never a delegate's, `[web chat] (via <name>) …`,
+  `viaOf`, #1724). On `session.inbox.cancelled` (only
   `Session.cancelInbox` publishes it: the user cancelled the pending item in the TUI or the app)
   the message is dismissed, never sent again: `wb chat ack <id> --by <session> --how now`, not
   owed, and for the user's `wb chat back` (a retry under the same inbox id came back after every
@@ -13292,7 +13394,8 @@ here* (`web-answers` → `wb chat answers on|off`, chat.json `answers`, off by d
 writes nothing and the state has no `asks` key (the GPU-only guarantee). The same cards carry a
 Claude Code session's permission prompts (#1712, *A permission answered from the web*: the mod's
 hook, `driver: "claude"` on the card).
-- **The card** (`opencode-plugin/answers.ts`, `WebAnswers`, made by `chat()` on the lane's `answers`):
+- **The card** (`opencode-plugin/answers.ts`, `WebAnswers`, made by `chat()` on the lane's `answers`;
+  `answers-env.d.ts`, the runtime only it uses):
   a `permission.asked`, or a `form.created` of OpenCode's question tool (`metadata.kind: "question"`;
   an MCP server's form and Workbench's own consent forms stay the terminal's), in a session whose root
   is the listening one or a thread this server registered (`ChatLane.threads` `on`), up
@@ -13357,8 +13460,11 @@ hook, `driver: "claude"` on the card).
   so answer it in the terminal (a headless turn's: Reject it, or nobody answering refuses it).
   In a thread's view (`#t/<id>`) only that thread's cards. A question's typed text survives the
   state's redraws (a card is drawn again only when its state changes).
-- **Left to the dispatch issue**: Workbench's own consent forms stay TUI-created; one for a session no
-  TUI shows (a headless thread) is the headless threads' to create over `opencode api`.
+- **Workbench's own consent forms** stay TUI-created, never cards. In a conversation wb runs for an
+  agent (no TUI shows it) none is needed: what they gate is the user's alone there, and the gated tool's
+  dry run, run as that session, is refused by wb (`store.unattended` by the session's index.json entry,
+  `cli.USER_DECIDES`, exit 3, #1762, #1810); a form nobody shows is `NO_FORM` all the same. Its
+  permission asks and questions are the cards above, or wb's (*Asks with nobody at a terminal*).
 
 ## Both drivers on one machine
 
@@ -13379,9 +13485,9 @@ fixed, and nothing here adds a lock (no case lost work or gave a wrong result wi
   `chat.caller_listens` (`_listens_across`) lets only the listening driver thread a phone reply.
 - **One-shot approvals** (#1314): `store.take_approval` renames the file away whether it matches
   or not, so either driver's gated call within seconds spent the other's yes unused. An OpenCode
-  driver's yes is its session's own file, `route-ok.<session>.json` / `send-ok.<session>.json`
-  (`store.approval_name`, the plugin's `writeApproval`), which only that session's call takes;
-  Claude Code's stays `route-ok.json` / `send-ok.json`. Per session, not per pid: one OpenCode
+  driver's yes is its session's own file, `route-ok.<session>.json` / `send-ok.<session>.json` /
+  `upstream-ok.<session>.json` (`store.approval_name`, the plugin's `writeApproval`), which only that
+  session's call takes; Claude Code's stays `route-ok.json` / `send-ok.json` / `upstream-ok.json`. Per session, not per pid: one OpenCode
   server runs many sessions, and the plugin's wb child carries its caller's session id.
 - **Just works, traced**: a notice once, to its owner (`claim_ack` under the ack lock); accept,
   discard or feedback from the other driver (naming a task is the user's intent; listings name
@@ -14033,7 +14139,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb model rename <old id> <new id>` | | models.json `renamed_from` (#818); refused while the old id is configured, or for an API id. |
 | `wb model price <exact id>` | `--input X`, `--output Y`, `--cache-read Z`, `--cache-write W`, `--clear` | An API model's own prices per M (models.json `cost`, *Estimates or your prices*, #1135): its figures are plain, no `≈`, from the model's next task; `--clear` the catalog's again. Needs `--input` and `--output`; a cache price left out is the catalog's ratio to input, printed (`models.own_cache`, #1155); refused for an id not in the catalog, a plan, a free model, one `models.catalog_doc` can't carry, prices all 0 (free, outside the cap); another action's flag refused. |
 | `wb model sizes <id> [trivial] [significant]` | | The sizes it's routed; another action's flag refused (#602); an API id refused: `sizes are for GPU models; API models run by role`. |
-| `wb route seen <kind> --what TEXT [--makes image\|audio\|video]` / `wb route learn [--json]` / `wb route undo <role> [--said WORDS]` (#1733: *Roles that grow with use*) / `wb route add <name> --label TEXT --used-for TEXT [--like trivial\|significant\|writing]` / `wb route remove <name>` (the user's own roles, #1625: *Roles*; Used for required; `--like` taken this release only, as #1652's mapping: writing pins writing's handbook, the others nothing) / `wb route <role> --used-for TEXT \| --skills auto\|mine\|NAME[,NAME] \| --skill-from PATH \| --generator image:ENGINE\|audio:ENGINE\|video:ENGINE\|none` (a role's Used for, Skills and generator, #1652: *Roles*) / `wb route [<role> gpu\|api\|<provider/model>] [<role> <choice>…]` (several roles, one change, #1024) / `wb route all gpu\|api\|both` (the Agents switch, `use`) / `wb route cap <usd>\|off` / `wb route busy wait\|api` (#1023) / `wb route <role> fallback <provider/model>\|gpu\|none` (#1196) / `wb route driver <provider/model>[#variant]\|session` (the OpenCode driver's pin, #1316: *The driver*; alone, it shows the pin, `--json` `{driver, runs?, why?}`, #1530; an API id from a model's call takes the dialog's yes; one OpenCode can't route exits 3) | `--gpu ID\|auto`, `--api ID`, `--thinking on\|off`, `--thinking-review on\|off` (the self-review alone thinks on API, #1059), `--day-usd N`, `--order NAME[,NAME]` (an OpenRouter role's backends, `privacy.parse_order`, #1021; without them the dialog says `via OpenRouter to its choice of backend`, #1322), `--json` (show: the roles, `busy`, `summary`, each API model's `api_status`, `spend_today`, `providers`, `catalog_error` (`models.hosted_error`, `""` when the last read worked, #1342); with `--dry-run`: `{change, gate, approval}`), `--dry-run` (the change line, nothing written, no approval needed), `--learned EVIDENCE` (a change on the orchestrator's own initiative: a role added or a role's model only, `cli.NOT_LEARNED`; its line ends with the evidence and its undo, routes.json keeps `learned`), `--said WORDS` (the user's words: their line in How you work's Roles section; a model's `wb route busy` and `undo` need it), `--start ARGS` (with `--dry-run`: the dialog line for `wb start ARGS` on an API `--model`, the mod's; exit 3 with `API_NOT_YET` while `cli.API_RUNS` is off) | *Roles*. No role: shows them. A change prints `changed: <line>` (`unchanged: <summary>` for none); exit 3 for an API id not in the catalog, a GPU id, one with no key wb can hold, `api` with none kept, the first API role with no cap, an API fallback with no cap or one `routes._fallback_check` refuses, and under Claude Code a gated change the mod's dialog didn't approve (`route-ok.json`). A GPU pin, a `gpu` fallback and `none` need no dialog. |
+| `wb route seen <kind> --what TEXT [--makes image\|audio\|video]` / `wb route learn [--json]` / `wb route undo <role> [--said WORDS]` (#1733: *Roles that grow with use*) / `wb route add <name> --label TEXT --used-for TEXT [--like trivial\|significant\|writing]` / `wb route remove <name>` (the user's own roles, #1625: *Roles*; Used for required; `--like` taken this release only, as #1652's mapping: writing pins writing's handbook, the others nothing) / `wb route <role> --used-for TEXT \| --skills auto\|mine\|NAME[,NAME] \| --skill-from PATH \| --generator image:ENGINE\|audio:ENGINE\|video:ENGINE\|none` (a role's Used for, `--about` the same, Skills and generator, #1652: *Roles*) / `wb route [<role> gpu\|api\|<provider/model>] [<role> <choice>…]` (several roles, one change, #1024) / `wb route all gpu\|api\|both` (the Agents switch, `use`) / `wb route cap <usd>\|off` / `wb route busy wait\|api` (#1023) / `wb route <role> fallback <provider/model>\|gpu\|none` (#1196) / `wb route driver <provider/model>[#variant]\|session` (the OpenCode driver's pin, #1316: *The driver*; alone, it shows the pin, `--json` `{driver, runs?, why?}`, #1530; an API id from a model's call takes the dialog's yes; one OpenCode can't route exits 3) | `--gpu ID\|auto`, `--api ID`, `--thinking on\|off`, `--thinking-review on\|off` (the self-review alone thinks on API, #1059), `--day-usd N`, `--order NAME[,NAME]` (an OpenRouter role's backends, `privacy.parse_order`, #1021; without them the dialog says `via OpenRouter to its choice of backend`, #1322), `--json` (show: the roles, `busy`, `summary`, each API model's `api_status`, `spend_today`, `providers`, `catalog_error` (`models.hosted_error`, `""` when the last read worked, #1342); with `--dry-run`: `{change, gate, approval}`), `--dry-run` (the change line, nothing written, no approval needed), `--learned EVIDENCE` (a change on the orchestrator's own initiative: a role added or a role's model only, `cli.NOT_LEARNED`; its line ends with the evidence and its undo, routes.json keeps `learned`), `--said WORDS` (the user's words: their line in How you work's Roles section; a model's `wb route busy` and `undo` need it), `--start ARGS` (with `--dry-run`: the dialog line for `wb start ARGS` on an API `--model`, the mod's; exit 3 with `API_NOT_YET` while `cli.API_RUNS` is off) | *Roles*. No role: shows them. A change prints `changed: <line>` (`unchanged: <summary>` for none); exit 3 for an API id not in the catalog, a GPU id, one with no key wb can hold, `api` with none kept, the first API role with no cap, an API fallback with no cap or one `routes._fallback_check` refuses, and under Claude Code a gated change the mod's dialog didn't approve (`route-ok.json`). A GPU pin, a `gpu` fallback and `none` need no dialog. |
 | `wb scout` | `--done [--notes "…"]` (`--notes` alone refused, #602), `--due` (7 days), `--if-due` (#1334: when `cli.scout_offer_due`, `done_at` 7 days old and no `offered_at` since it fell due, prints `cli.SCOUT_OFFER` and writes `offered_at`, under `locks/scout.lock`; else `not due`, exit 1), `--watch "…"`, `--unwatch N` (1-based) | The weekly facts: `cli.gpu_line`, `cli.ollama_line`, `cli.server_lines` (`models.SERVER_COMMANDS`, `models.SERVER_PORTS`, `NEEDS_KEY`, `models.WSL_NAT`, `models.server_key`), `audio.coverage`, `cli.image_server_lines`; the API section (`cli.scout_api_lines`: roles, API records, spend, a count per provider, #1024); the Studio section (`studio.scout_lines`, only with found.json or How you work: *The studio*). |
 | `wb skill list \| show <n> \| scan <n\|path>` | | The library, a skill's history, the scan. |
 | `wb skill add <n> --from <src> -m "…"` | `--source "<origin>, <license>"`, `--lesson ID…`, `--reviewed RULE…` (never `scan.UNREVIEWABLE`) | Check, scan, copy, commit. |
@@ -14155,7 +14261,7 @@ directories are restated as `completion.runs_dir`, `schedules_dir` and `flow_dir
 
 ```
 $WB_HOME (~/.local/state/workbench)
-  notify.jsonl                   notices that need Claude, all tasks (the runner writes them; `thread`: its task.json session's, #1702)
+  notify.jsonl  .lock            notices that need Claude, all tasks (the runner writes them; `thread`: its task.json session's, #1702)
   notify.old.jsonl               handled notices older than ARCHIVE_DAYS, moved by gc (_rotate_notices); past NOTIFY_OLD_MAX its newest half kept
   claude-sessions/<pid>          "<ts> <session id>" lines after a "start <its start>" line (#787): sessions a Claude Code process ran wb in (spend.sessions, cli._caller)
   drivers/opencode-<machine_tag>-<pid>.json   one per OpenCode server, the workbench plugin's server part's every 30 s through wb driver beat (#1309, #1316, driver.write_beat): {tool: "opencode", pid, machine?, store?, ts, sessions: {<id>: {model?, variant?, dir?, used?, parent?, shown?, title?}}}, `parent` a subagent's lead (store.opencode_root, #1477), `shown` a TUI on it shows the session now (#1702), `title` OpenCode's session title (the web chat's thread name, #1703), `model` the session's last primary request's or its selection, `used` that request's time (epoch s; store.driver_models, #1317), `store` the server's database, `sessions` every session in it when the listing began (`ts`), no `store` when it can't list them all (*The heartbeat*); store.beat_path, read by store.heartbeats (which removes this machine's files whose pid exited), store.driver_server
@@ -14328,10 +14434,11 @@ $WB_HOME (~/.local/state/workbench)
   videos/<YYYYmmdd-HHMMSS>/      wb video's clips (#1652): .mp4 (or the container's own suffix), .json sidecar, .png frames strip, engine.log
   chat/                          messages.jsonl receipts.jsonl open.json listener.json (listener.lock: wb chat listener's, #1319) claims.json switch.json ({on, v})
                                  serve.pid ({pid, port, start}: chat.ensure waits on it; `{port}` alone after `wb chat off`) ensure.lock serve.log port.json ({port, pid, start})
-                                 away.json ({at, by}; 0 once the user types in the terminal) page.json ({at})
+                                 away.json ({at, by}; 0 once the user types in the terminal) page.json ({at}) open.lock claims.lock
+                                 push.json push.lock push-test.json seen.jsonl (Web Push's subscriptions, test and seen marks: *The web chat*)
                                  audio/<batch>/ (wb chat listen's takes or images: <n>.<ext>, audio.json; newest 20) uploads/<id>/ (<name> 0600, .meta.json, .transcript.txt) uploads.lock
                                  turns.jsonl ({ids, ended, by, thread?}: the mod's turn ends, wb chat ended; #1042)
-                                 threads.jsonl ({kind: open|alias|attach|standby|close|dispatch, thread, driver, session, pid, start, machine, cwd, repo, events?, events_start?, follows?, title?, headless?, by?, dispatch?, created?, ts}: the threads, wb chat thread; #1702; a headless one wb runs: headless, no pid, #1710; a fire's: by schedule, #1711; dispatch: the token wb opened it for, kept by every later row, created: a project wb made for it, and a `dispatch` row when wb runs it again after a terminal, #1748)
+                                 threads.jsonl ({kind: open|alias|attach|standby|close|dispatch, thread, driver, session, pid, start, machine, cwd, repo, events?, events_start?, follows?, title?, headless?, by?, attaching?, dispatch?, created?, ts}: the threads, wb chat thread; #1702; attaching: {pid, start}, a standby's alone, the wb attach waiting behind it, #1770; a headless one wb runs: headless, no pid, #1710; a fire's: by schedule, #1711; dispatch: the token wb opened it for, kept by every later row, created: a project wb made for it, and a `dispatch` row when wb runs it again after a terminal, #1748)
                                  headless/<thread, : as ->/  a headless thread's (#1710, headless.py): turn.json {pid, start, ts, boot, pgid, ids?, turn_ts?, child?, child_start?, host?, since_ms?, asking?, end?} (its driver while a
                                  turn runs; the boot, the messages it took and the turn's own process group, #1748; `host: tmux` while it starts a tmux host, #1748's PR 5; `host: service`, `since_ms` and `asking`: a turn on OpenCode's background service (`since_ms` once its prompt goes, never while held behind the user's turn, #1773), its ask open, PR 4; `child_start`, its turn's process's start, so recover leaves a turn whose driver alone died running, #1801; `end`, the turn's end journaled before its row and answer, #1802; every field but the driver's written anew each batch), turn.events.jsonl (the turn's driver output, stream-json, made anew each turn: wb attach's steps), turn.lock (one writer), turns.jsonl ({ts, end, ids, driver, outcome: ran|error|interrupted|stopped, why?, exit?, model?,
                                  usd?, claude?|opencode? (the usage), denied?, session?, doing?, host?, taken_over?, asks? ([{tool, how, reply?}], #1710), unattended? (fail: an ask nobody answered ended it)}: its turns and spend; interrupted: why restart|died; stopped: wb attach --stop, #1748; `host: tmux`: what a tmux host took and never ended, cut or stopped, no usage, #1748's PR 5; `host: service`: a turn on OpenCode's background service, PR 4; `taken_over`: one the user typed in mid-turn, its usage wb's part alone, #1773), turn.log (the driver's stderr),
@@ -14366,6 +14473,8 @@ $WB_HOME (~/.local/state/workbench)
   locks/<task>.ack.lock          one taker of a notice (cli.claim_ack; _ack_all, release_ack)
   locks/<task>.ask.lock          one answer to a question (ask_mcp.answer_once)
   locks/<task>.held.lock         one resume of a run's held item, the driver's or wb run resume's (runs.HELD_LOCK, #1799)
+  locks/<run>.drive.lock         a run's driver for its life, one a run (runs.drive); <run>.runstatus.lock its status.json and run.json's
+                                 amends (Run.set_status, amend); <run>.runack.lock its notices' mark (Run.claim_ack); <run>.skip.lock a --skip's stops (runs._stop_skipped)
                                  (store.task_lock: locks live here, out of every lane: in the task dir an agent flocked runner.lock and status.lock and froze every runner and wb stop, the 0.90 review)
   locks/prepare.json, prepare-<n>.lock   the setups' queue ({pid: {task, since, start, holding}}), PREP_SLOTS turns (runner.prep_turn)
   locks/prepare-check.json, prepare-check-<n>.lock   the base checks' and the rounds' tests' own
@@ -14375,6 +14484,8 @@ $WB_HOME (~/.local/state/workbench)
   locks/provider-stop-<provider>.lock   empty: one running task's quota, rate limit or outage stop at a time looks for a told one and tells (runner._told_stop, #1344)
   locks/workflows.lock           one `wb deepmode --moved` at a time: two hosts loading at once say the 2.1 move once (cli.deepmode_moved, #1507)
   locks/skills.lock              one skill-library change at a time, add to commit (skills._library_lock)
+  locks/scout.lock               one `wb scout --if-due` at a time: the weekly check's offer said once (#1334)
+  locks/settings-offered.lock    one `wb settings offers --if-due` moving settings-offered.json's mark (settings.offers, #1334)
   locks/schedule-<name>.fire.lock   held by a schedule's fire for its life: the next fire skips while it is (schedule.lock_path, #1204)
   locks/config-<key>.lock        not here: store.config_lock_dir ($XDG_RUNTIME_DIR/workbench, else 0700 workbench-<uid> in the temp dir, else here),
                                  shared by every WB_HOME of the account (#939); never beside the file (a stray in the user's dotfiles, #495)
@@ -14414,6 +14525,8 @@ $WB_HOME (~/.local/state/workbench)
 ~/.local/share/workbench/skills/ ($WB_SKILLS) the skill library, its own git repo; retired/
 ~/.local/share/workbench/try/<n>/ wb try's sample projects (task try-<n>; beside $WB_SKILLS)
 ~/.local/share/workbench/source/ ($WB_SOURCE) wb patch init's clone: branch local, the patches; refs/workbench/before-update, the tip before wb moved it (its reflog: every earlier one)
+~/.local/share/workbench/opencode-plugin/<tree>/ the copy of opencode-plugin/ OpenCode loads, one per committed tree, mod/hooks/ beside it, copy.json {commit, tree, clone} (ocplugin.copies_dir, *The OpenCode plugin*)
+~/.workbench-tokens/<name>       where the Connect page has the user keep a client's token, 600 (chat.TOKEN_FILE_HINT); out of every lane (context.private_paths, #1765)
 ~/.cache/workbench/kernel/<pin>/ ($XDG_CACHE_HOME/workbench/kernel when absolute; kernel.py --into DIR instead) scripts/kernel.py's toolchain, for a
                                  kernel change only (*The kernel*): purs-<v>/purs, esbuild-<v>/esbuild, packages/<name>-<v>.tar.gz; <pin> a
                                  digest of kernel/toolchain.json and spago.lock, each file checked again every run; beside it spago-<v>/ and spago-home/, relock's
@@ -14426,7 +14539,7 @@ $WB_HOME (~/.local/state/workbench)
                                  "ports": [N] (TCP ports every lane lets connect, wb allow --port --always; port numbers or refused, #1197),
                                  "mcp": [server names] (the user's OpenCode MCP servers every agent gets; the user's line only, #1202),
                                  "denied_skills": [skill names] (the global OpenCode skills turned off for agents, wb skill opencode <name> off, #1463 P4),
-                                 "repos": {"<repo path>": {"setup", "setup_timeout", "copy", "siblings", "merge": "merge|ff|squash",
+                                 "repos": {"<repo path>": {"setup", "setup_timeout", "copy", "siblings", "merge": "merge|ff|squash", "merge_on_accept": true,
                                  "local_only": true|false (API models never get it, nor its repo's other tasks, #1255, its superproject's or its submodules', #1267, nor a lane that reads it, #1268; a bool or refused, #1021),
                                  "mcp": [server names] (that repo's agents too; names [A-Za-z0-9-]+, never workbench's, or refused),
                                  "test": "<command>" (the repo's standing acceptance command, run before each task's own --test, as one:
@@ -14438,9 +14551,10 @@ $WB_HOME (~/.local/state/workbench)
   i18n/<code>.json               beside chat.json: the user's own catalog, {English string: translation}, over the shipped
                                  workbench/chat_static/i18n/<code>.json key by key (*The page's language*, docs/translations.md)
   chat-token ($WB_CHAT_TOKEN)    mode 600; the user's alone: no orchestrator reads, prints or sends it (#1707, *The web app's key*);
-                                 the page's `wb_session_<…>` cookie and its proof are HMACs keyed by it, never it (*CSRF and origin*)
+                                 the page's `wb_session_<…>` cookie and its proof, and the installed app's `wbi-` key (chat.install_key), are HMACs
+                                 keyed by it, never it (*CSRF and origin*); chat-token-push beside it, 600: the VAPID key (webpush.key_path)
   chat-agents.json               beside chat-token, mode 600: {"agents": {"<name>": {"sha256", "ts", "authority"?: "user" (a delegate's, #1724), "used"?, "repos"?: [its repositories, #1709], "threads"?: [conversations lent it, #1709], "dispatch"?: true, "driver"?: "claude"|"opencode" (its sends may open a headless conversation, #1710), "new_under"?: [directories its sends may make a project in, #1748], "unattended"?: "refuse"|"fail" (what an ask nobody answers does in its conversations, #1710)}}, "revoked"?: {"<sha256>": ts}}
-                                 (wb chat token; *Other agents*, #1042; revoked: the newest 200, so a revoked token is told so, #1138)
+                                 (wb chat token; *Other agents*, #1042; revoked: the newest 200, so a revoked token is told so, #1138); written under chat-agents.lock beside it
   savings.json ($WB_SAVINGS)     {"kwh_price": N} (wb spend --price; off removes it; other keys kept)
   AGENTS.md ($WB_AGENTS_MD)      the user's own file for agents, every project's (*What the agent knows*, #1061); wb only reads it
   studio/ ($WB_STUDIO)           the studio's (*The studio*): how-you-work.md (How you work, UTF-8, ≤8,000 bytes, its version
@@ -14608,7 +14722,9 @@ off), not `wb start`'s.
 | `machine`, `host` | `store.machine()`, `store.host()`: another machine's runner is never reaped, stopped or signalled here while its lock beats (`store.elsewhere`) |
 | `beat` | `runner.BEAT_SECS`; silent past `cli.BEAT_DEAD`, another machine's runner is dead |
 | `round`, `round_started_at` | the round (every kind counts); its start |
-| `round_for` | why the round is (#1048, for the pane's stage words): `start` (`wb start`), `fix` (an auto-fix), `self_review`, `feedback` (`wb feedback`; `resume` after an `infra` stop, #1153, or an `env_skip`, #1257; kept when it reruns a round never sent, #1180), `steer` (a steer round), `fresh` (a full window's fresh session, `_full_round`), `next` (`wb next`), `resume` (`wb resume`); set with each new round, never cleared; missing before #1048 |
+| `round_for` | why the round is (#1048, for the pane's stage words): `start` (`wb start`), `fix` (an auto-fix), `self_review`, `feedback` (`wb feedback`; `resume` after an `infra` stop, #1153, or an `env_skip`, #1257; kept when it reruns a round never sent, #1180), `steer` (a steer round), `fresh` (a full window's fresh session, `_full_round`), `next` (`wb next`), `resume` (`wb resume`), `schema_fix` (a report's one repair round, `runner.SCHEMA_FIX`); set with each new round, never cleared; missing before #1048 |
+| `schema_fixes` | 1 once a report task's repair round was asked (`runner.report_end`): a second invalid object fails the task |
+| `candidates`, `next_seed` | a generator role's task (#1652): the candidates' names at review; the seed its next candidate starts from, claimed before the engine runs (a resume's, #1801's review) |
 | `typical` | `{min, n}` at each round's start (`runner.typical_now`): the step's typical active minutes on this model and size (`router.expected`, the files alone; a writing task's on writing's record, `router.record_role`) and how many timed tasks back it; the pane shows an estimate only from `progress.TYPICAL_MIN` (3); missing when there is no timed task, for an API model `hosted.json` doesn't list, or when the record can't be read (the round runs on: only the pane reads it) |
 | `late_min` | with `typical`: the progress checks' first point (`progress.typical`: the user's `--after`, else the typical length at least `FLOOR_MIN`), where the pane starts colouring a task late once its estimate says `over` (2× it error); missing while that is only the size's default (#1048) |
 | `cards` | after the lease (`runner.cards_now`): the cards a local GPU model's Ollama sees (`models.card_numbers`), for the pane's `GPU 1`; only on a machine of two or more discrete cards; null when a later runner can't tell, missing otherwise, and when the server or sysfs can't be read (the round runs on) (#1048) |
@@ -14857,14 +14973,14 @@ ln -s "$PWD/skill/workbench" ~/.claude/skills/workbench
 claude plugin marketplace add "$PWD" && claude plugin install workbench@workbench
 ```
 (`bin/wb setup` makes the same links; `wb setup --force` repoints them from the copy you want.) `wb update` fast-forwards
-to the commit it fetched, refuses while tasks run, then runs the two `claude plugin` steps (a path marketplace is copied too).
+to the commit it fetched, refuses while tasks run (`--stop` stops them first, `--when-idle` waits for them), then runs the two `claude plugin` steps (a path marketplace is copied too).
 Claude Code never resets a directory marketplace, so a clone keeps its commits; on branch `local` they are patches.
 
 **Patched** (`wb patch init`): a user's own clone, by default `~/.local/share/workbench/source` (`WB_SOURCE`), added as a
 directory marketplace in place of the git one, `wb` and the skill relinked to it; it updates like a developer's
 clone, its patches rebased (*Local patches*). `wb doctor`'s `install:` line says which of the three this copy is.
 
-**OpenCode alone** (2.2, in progress: #1296; today the plugin is its skeleton, *The OpenCode plugin*): OpenCode
+**OpenCode alone** (2.2, #1296; *The OpenCode plugin*): OpenCode
 installs the plugin itself, `opencode plugin add 'github:a-schaefers/workbench#main'`, which brings the plugin
 and the wb it runs (the root `package.json`'s `files`), no clone needed. The fallback, from a clone: `wb setup
 --opencode` links `wb` and writes the plugin's entry (or gives OpenCode's own its options) with this clone's
@@ -14937,7 +15053,9 @@ bin/wb setup --opencode there)` (#1311's third review).
   template, said "updated", #1789). After it, `move_branch` refuses a HEAD that moved meanwhile,
   runs `reset --keep`, then keeps the old tip at `refs/workbench/before-update` (`BEFORE`, its own reflog listing every
   earlier tip). A patch upstream already has drops out of the rebase; `landed` finds it by author, date and subject.
-  Any other branch keeps the diverged refusal. `wb patch drop` is the same rebase, `--onto <c>^ <c>`.
+  Any other branch keeps the diverged refusal. `wb patch drop` is the same rebase, `--onto <c>^ <c>`, with the same
+  `check_move` and `save_in_the_way` before its `move_branch` (a dropped patch that had ignored the user's settings
+  file put upstream's back over it, #1789's second review).
 - **Knowing when upstream took it** (#1005, 2026-11-22): the rebase alone sees only a clean cherry-pick or an empty
   result, so a pull request upstream squashed, reworded or edited left the patch to conflict or double up. Three
   signals, two that drop by themselves and one that only recommends:
@@ -15417,7 +15535,13 @@ shipped flows loaded unchanged as `shipped`);
 and bytes, wb doctor's two lines, a global skill or AGENTS.md counted in `fixed_prompt`; a failing repo `test` sent back
 for a fix, the task's own after it, a report running neither, the parentheses, the repo's `skills` handed, the
 refusals; `RealOpenCode`'s `test_what_agent_setup_says_reaches_is_what_the_model_receives`, a seeded home on the real
-OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
+OpenCode in the lane; `NeverNaggier`, #1720: at Asking first's default a role moved to API and an API `--model`
+start said with no dialog (one over an unreadable routes.json still asked), the day cap lowered never asked and raised
+only where spend is, `gh auth setup-git` the user's until GitHub isn't asked, media candidates delivered as the
+driver's best, a setting that needs setting up set up and said, the refusal's way to stop being asked naming only
+what is asked, the first accept's merge offer once, and an agent's call changing no role at any level;
+`InitClaudeMd`, #1748: `wb init <dir> --claude-md -` writing, linking and committing a new project's CLAUDE.md
+once, `cli.init_repo` refusing the home and a directory inside another repo); `test_gpu.py` (sharing, `can_share`, the budget);
 `test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, the polling watcher, the launchers; `Completion`: the scripts and the man page against the parser walked, bash driven, zsh and fish parsed and fish's `complete -C` when on PATH, `wb complete` through `bin/wb`, groff's render when on PATH, setup's four files under a temp HOME);
 `test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd, #1281, #1342, #1343);
 `test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, a Keep grading the decision model's pick (#1722), the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
@@ -15426,8 +15550,7 @@ OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 turn's answer posted into its own conversation for both drivers' calls, never an agent's; never twice: the turn's
 `wb chat reply`, the host's `--turn-answer`, a retry; another conversation's reply meanwhile doesn't keep it out;
 anything key-shaped replaced while a commit hash stays, cut at `TURN_ANSWER_MAX`; no push, no wait's reply, in no
-agent's view, nor what a headless turn owes); `test_chat_answers.py` (#1708, OpenCode's prompts answered from the web: off by default with no `asks` in the state and nothing written; `wb chat answers` keeping chat.json's other keys; the first answer wins and `always` is 400; a terminal's settling refuses the web's; a question's answers' shape; gone with its server, a settled card leaving after `ASK_SHOWN_FOR`; `wb chat ask` never an agent's, with its own server's pid; a card's thread and directory; POST `/api/ask` the user's, an agent's 403 with no `asks` in its state, a delegate's answering as the user with `via` on the card (#1724); the Settings row read back from its command line, shown on either driver's path; #1712's `ClaudeCard`: a Claude Code card named so, a permission only, the web's signed answer read by `wb chat ask --wait`, an answer row without the server's mark no answer (`waiting`), `waiting` after its wait and `settled` once settled; #1776's `Forged`: a row appended by hand, unsigned or with a wrong mark, `none` to `--answer-of`, the card open and the user's own answer still first, a question's signed answers, `settled`, no card or an agent's call exit 1; #1813's `Cut`: a card past `ASK_TEXT` ending `…` and `cut`, Allow once 409 `too_long` with nothing written and Reject taken, one that fits as before, a headless turn's its own words, 2,000 emoji and a `curl … | sh` cut and never Allow once (both hosts' `firstChars`), and the plugin's `TEXT_SENT`, the mod's `ASK_SENT`, `permit.describe` and the waiting line handing on more than the card shows); `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
-`test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `Addressed` (#1704: the plan's acceptance, two sessions answered in reverse order, each answer once in its own session and each reply in its own thread, for Claude/Claude, OpenCode/OpenCode on one server and Claude/OpenCode, with `Host`, a fake of both hosts' delivery through `wb`; `wb chat claim`'s fence, an older host's included; withdrawn, on its way, expired); `Owed` (#1705: an agent's message delivered `into` a busy turn owed until a reply to it, across a resume; nothing owed adds nothing to `wb status`, and the user's own message owed only while away; a task started for a message records it (`chat`, `asked_by`) and owes it past a compaction's and a /clear's first block and its review notice until an answer after the work ends; an adopter owes what the gone session's task recorded, never that session's own); `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
+agent's view, nor what a headless turn owes); `test_chat_answers.py` (#1708, OpenCode's prompts answered from the web: off by default with no `asks` in the state and nothing written; `wb chat answers` keeping chat.json's other keys; the first answer wins and `always` is 400; a terminal's settling refuses the web's; a question's answers' shape; gone with its server, a settled card leaving after `ASK_SHOWN_FOR`; `wb chat ask` never an agent's, with its own server's pid; a card's thread and directory; POST `/api/ask` the user's, an agent's 403 with no `asks` in its state, a delegate's answering as the user with `via` on the card (#1724); the Settings row read back from its command line, shown on either driver's path; #1712's `ClaudeCard`: a Claude Code card named so, a permission only, the web's signed answer read by `wb chat ask --wait`, an answer row without the server's mark no answer (`waiting`), `waiting` after its wait and `settled` once settled; #1776's `Forged`: a row appended by hand, unsigned or with a wrong mark, `none` to `--answer-of`, the card open and the user's own answer still first, a question's signed answers, `settled`, no card or an agent's call exit 1; #1813's `Cut`: a card past `ASK_TEXT` ending `…` and `cut`, Allow once 409 `too_long` with nothing written and Reject taken, one that fits as before, a headless turn's its own words, 2,000 emoji and a `curl … | sh` cut and never Allow once (both hosts' `firstChars`), and the plugin's `TEXT_SENT`, the mod's `ASK_SENT`, `permit.describe` and the waiting line handing on more than the card shows); `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `Addressed` (#1704: the plan's acceptance, two sessions answered in reverse order, each answer once in its own session and each reply in its own thread, for Claude/Claude, OpenCode/OpenCode on one server and Claude/OpenCode, with `Host`, a fake of both hosts' delivery through `wb`; `wb chat claim`'s fence, an older host's included; withdrawn, on its way, expired); `Owed` (#1705: an agent's message delivered `into` a busy turn owed until a reply to it, across a resume; nothing owed adds nothing to `wb status`, and the user's own message owed only while away; a task started for a message records it (`chat`, `asked_by`) and owes it past a compaction's and a /clear's first block and its review notice until an answer after the work ends; an adopter owes what the gone session's task recorded, never that session's own); `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
 `test_chat_a2a.py` (#1724's A2A door: the card with no token, both versions and bearer auth, the
 Host check; SendMessage once per messageId and GetTask to its reply and artifact; CancelTask never an
 agent's, a delegate's withdraw; another token's task not found; text parts only, ListTasks
@@ -15517,7 +15640,11 @@ write keeping the Asking lines, and the coding gate following the user's `never`
 agent's `wb studio ask` moves it at none; notes' cap, ids and drops; `choose`'s tags (a note by id only); PNGs built here
 through every filter, palette and `tRNS`, 16-bit gray and Adam7, with a palette; another format's alpha from its pixels
 through a fake `magick`, one over 4 megapixels never converted or inflated; a WAV with no ffmpeg, an unreadable one
-exiting 1; scout's Studio section; the weekly prompt's clause in both hosts); `RolesGrow` (#1733, *Roles that grow with
+exiting 1; scout's Studio section; the weekly prompt's clause in both hosts; `DeclinedOffers`, #1751: the studio's
+`declined:` lines moved to `wb notes`, every one kept past its cap, a move cut short after notes.md was written
+finishing with no line twice, `wb studio learn "declined: …"` kept there and said, a declined offer kept beside 20
+preferences and never taking their slots, the 31st declined dropping the oldest declined one, `wb notes drop` by
+id and refusing one no note has now, its help saying numbers or ids); test_workbench.py's `RolesGrow` (#1733, *Roles that grow with
 use*): a kind seen three times in a week proposing its role and twice nothing, none for the user's `no role:` line or with
 nothing that can run it, an agent's call never tallying, adding, learning or undoing; a learned add starting on the GPU
 with its undo, undo removing it and writing `no role:`, undo restoring the row before a learned model change, undo
@@ -15603,7 +15730,11 @@ row's widened intro and pointer), and `kept_words`; and `ClaudeSets`,
 value, an agent's shell denied `wb settings`; and `OneWriter`, #1355's one log writer: every row's own command line read
 back by `key_for` as its key and value, reads, dry runs and combined lines none, a terminal's change logged once `by:
 "terminal"` with wb's line and a no-op not, `web`, `claude` (its `WB_ACTOR=web` too) and `opencode` by who runs it, a
-refusal logging nothing); `fake_opencode.py`, `capture_llm.py`, `e2e_chat.mts`. The tests' own
+refusal logging nothing; `LearnedRoles`, #1733: a learned change said on its role's card with an Undo, none on a
+role the user set, Settings' Undo putting the row back and logged, a driver's `wb settings set` of busy or an undo
+refused without the user's words; `AlwaysOnRows`, #1748: the Web app group's Start at boot, Carry on after a restart
+and Live Claude conversations drawn once a token dispatches (the last with tmux and a Claude dispatch token too),
+each read back from chat.json and its command line); `fake_opencode.py`, `capture_llm.py`, `e2e_chat.mts`. The tests' own
 `HTTPServer`/`ThreadingHTTPServer` (`_Listens`, 0.02 s tick) listen at once: http.server's looked the name up first, 35 s
 on macOS runners (#950), and the fake's `serve --stdio` server too, whose lookup outlasted `model_list`'s 30 s and
 failed every catalog read on macOS (nightly run 45454423406); not patched suite-wide, so `WebChat` still catches
@@ -15792,7 +15923,7 @@ shell lines, rule order, git by path, the edit rule, PATH, the lane, `tool_outpu
 with it shut out (#994), and the instructions: the user's `~/.config/workbench/AGENTS.md` and its imports in, Claude's
 `~/.claude/CLAUDE.md` and rules out, in the lane and (OpenCode's own read, `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT`) without
 it (#513, #1061), and OpenTelemetry: an `OTEL_EXPORTER_OTLP_ENDPOINT` in the user's environment reaches no
-listener and no agent's shell, and passed by commands.json `env` it does, its unnamed headers not (`TELEMETRY_ENV`). `run_calls(name, calls, *start_flags)` runs `opencode run --agent wb-code --auto` (the runner's argv, #1290) through `agent_env` and
+listener and no agent's shell, and passed by commands.json `env` it does, its unnamed headers not (`TELEMETRY_ENV`). `run_calls(name, calls, *extra)` runs `opencode run --agent wb-code --auto` (the runner's argv, #1290) through `agent_env` and
 `lane.wrap`; refusals read `permission.rejected`, `external_directory` or `Permission denied`. `RealOpenCodeRun` is the
 runner on real OpenCode (`wb start --model cap`): argv, `run --format json` events (a `tool_use`'s `state.output`, #1086; the shell tool's `workdir` in `state.input`, #1210's third review), `session export`
 (`context_state`), `session list` (`find_session`), `--session`, a real compaction (and the tail it keeps, `compaction.keep`, #1185), the task's own OpenCode home
@@ -15817,7 +15948,11 @@ and Chromium (`$CHROMIUM`, `/usr/bin/chromium`, else Playwright's) as a Pixel 7,
 (`DESKTOP`: the checks through Settings', then the shell's alone). The key (#1707): gone from the address and
 never stored, the session's proof kept and sent on a reload with no `Authorization`, an older page's stored
 `wb-chat-token` taken to a session once and dropped, a session ended (its cookie cleared) asking for the
-link again in its own words and taking it pasted, and the worker's `/key` the proof. The shell (`shell`, #1284): the bar at the foot
+link again in its own words and taking it pasted, and the worker's `/key` the proof; an https origin's installed app
+(storage and cookies of its own, opened at its `start_url`) keyed by the manifest's install key, its next day's visit
+by its session alone, and after its session ended a new one from that key; over plain http a tab onto Settings keyed
+by its first GET, and a reload before any answer (the computer away) keeping the token in that tab's sessionStorage
+only (#1707's reviews). The shell (`shell`, #1284): the bar at the foot
 on a phone and the rail on the desktop (and with an iPhone's sideways insets, app.css with them written in for
 `env()`, each tab 44 px or wider, #1413), the hash and Back, the Chat tab's badge, the bar hidden with the keyboard
 (a visual viewport made short by hand; on the Pixel the whole page too, #1414), the cards' styles kept out of the chat (the intro's `<code>`), `window.WB`, and the gear's old checks from Settings and Stats (`goTo`);
@@ -15925,8 +16060,17 @@ let the page write under `hosts: ["*"]` and from a local https proxy, while anot
 `127.evil.com` at the chat's port are refused (the review of 2026-12-03,
 `test_a_proxy_that_rewrites_the_host_still_lets_the_page_write_and_no_other_port_or_127_name_gets_in`); a foreign
 Host is `unknown_host`; `OPTIONS`/`HEAD`/`DELETE` 501 with no `Access-Control-*`; the page, its files and the manifest
-alone answer without a token. `ChatSession` (#1707): the page's session cookie, never alone (#1764; *CSRF and origin*) and the agents'
-403 on what only the user answers, `AGENT_MAY` patched to name those routes too. `WebChat` runs the agents' client, `skill/agents/ask-workbench/scripts/ask_workbench.py`, against its server with a
+alone answer without a token. `ChatSession` (#1707): the page's session cookie (HttpOnly, SameSite=Strict, set on the first request with the
+token and taken in its place), never alone (#1764; *CSRF and origin*), renewed in use with the same proof and kept up
+to `chat.SESSION_DAYS` (400) unused, refused from another site's page and replayed from another localhost port, ended
+by a new token, two chats on one host named apart; a page keyed by its session alone given an install key
+(`chat.install_key`) whose app opens a session of its own at any age; the token over plain http to a proxy name a
+session on its first GET; `wb chat on`'s link without the token in a model's shell; and the agents' 403 on what only
+the user answers, `AGENT_MAY` patched to name those routes too. `ChatDelegates` (#1724): a delegate's `wbu-` token
+speaks as the user, its rows and a Settings change stamped `via`, the tokens' own routes (`OWNER_ONLY`) still the
+user's; revoked at once, an edited entry lifting none; `wb chat token add --as-user` refused in a model's shell; the
+Connect page listing every route and MCP tool from their tables, each copied block parsing, its curl and Python ones
+run against the server. `WebChat` runs the agents' client, `skill/agents/ask-workbench/scripts/ask_workbench.py`, against its server with a
 listener played in the test (#1042), a Claude Code one and an OpenCode one (a heartbeat listing its session) each
 taking a request, its follow-up and a later report and named as the one that answered, and with both open a plain
 report threading to the agent only from the one that listens (#1366), and against a stub that cuts a send (one Idempotency-Key every try; cut for good,
@@ -16144,8 +16288,8 @@ doc needs its own `!/` line).
   `skill/workbench/reference/deep.md`; **`MODES`** → settings.py's `DECIDE` row and `wb decide`'s parser; **`VIAS`**
   → `VIA_WORDS`, `wb decide via`, settings.py's `decide-via` row and `DECIDE_HELP` (one note per where); **`IMAGE_FORMS`
   a `via` implies** (Jev's `assets`) → `cli._decide_via`, which sets it and puts it back; **rows that carry one note**
-  (`settings.OFFER_AS`) → the mod's `OFFER_AS` in register.tsx; **`studio.asks`** (How you work's asks, #1720, not on
-  main yet) → `DECIDE_HELP`'s offer and `settings.offers`' closing line read it once it lands, as every gate does;
+  (`settings.OFFER_AS`) → the mod's `OFFER_AS` in register.tsx; **`studio.asks`' `installs` verdict** (Asking first,
+  #1720) → `settings.setup_line` (`SETUP_ASK` or `SETUP_DO`), the closing line `settings.offers` puts on a setup note, `DECIDE_HELP`'s among them;
   **`RECOMMENDED`** → the measurement on #1722 (set by hand, never at run time).
 
 - **Roles that grow with use** (`workbench/roster.py`, #1733): **`roster.MAKES`** → `wb route seen --makes`'s
@@ -16192,9 +16336,13 @@ doc needs its own `!/` line).
   tags** → the skill's `--choose` lines and the view's source marks. **`sees_images`** → `cli.LOOK`,
   `runner.GENERATOR_LOOK` and the skill's "look only when you see images" (creative.md, images.md,
   audio.md, video.md, SKILL.md's generator review): each says to open a picture only when it is true. **The weekly prompt's Studio
-  clause** → both copies, the mod's and the plugin's `SCOUT_NOTE`, word for word.
+  clause** → both copies, the mod's and the plugin's `SCOUT_NOTE`, word for word. **Studio's notes** (#1751):
+  `cli.note_id` (a note's sha256[:6]) ↔ `cli.user_notes`' ids, the `studio.user-drop` row's (`settings.STUDIO_USER_DROP`)
+  `wb notes drop <id>` and wire.d.ts's `UserNote`; a `declined:` line ↔ `studio.learn`'s refusal of it and
+  `studio.move_declined` (one store, notes.md); `settings.media_defaults`' `key` ↔ its `media-<kind>` row and the
+  `wb-settings-row` event studio.ts sends and settings.ts's `focusRow` takes.
 - **The README's bold opening line and the sentence after it** → the GitHub repository's About description, word for word, the Markdown (bold, backticks) aside (the owner, 2026-11-24, on #1357: keep the two in sync while iterating). `tests/test_docs.py` pins the README side; the About side is set by hand (`gh repo edit --description`).
-- **A headless thread's turn** (#1710, `headless.py`) reuses the fire's: `schedule.TOOLS`, `ALLOWED`, `DENIED`, `TURNS`, `FIRE_AGENT`, `fire_rules` and `opencode_fire_env`, `CLAUDE_MARKS`, `BASH_TIMEOUT_MS`, `opencode_outcome`: a change there changes both. `headless.FIRST`'s section name ↔ driving.md's *Headless: a conversation an agent opened* (`SOURCE_WEB`, New chat's, #1713, too); `headless.prompt_of` ↔ the hosts' `chatPrompt` (register.tsx, chat.ts: prompt openings are an API); `headless._argv`'s `stream-json` ↔ `_claude_outcome`/`_events`, `now_step` and the tests' fake `claude` (#1748); `chat/headless/index.json` (`index_put`) ↔ the mod's `headlessHere`/`headlessOthers`, and turn.json's `pid`/`ts` and `headless.TURN_HOURS` ↔ its `forkHeld`/`TURN_LIMIT_S`; `cli._fork_line`'s words ↔ the mod's `FORK_SAID`; `chat.thread_state` ↔ chat-api.yaml's `ThreadState` and the MCP `get_reply {thread}`; the tmux host (#1748's PR 5): `headless.tmux_argv`'s tool set ↔ the -p turn's (`schedule.TOOLS`, `ALLOWED`, `DENIED`), `TRUST_SCREEN`, `DIALOG_SCREEN` and `WORKING_SCREEN` ↔ Claude Code's own words (E19: check them on a new Claude Code), its delivery ↔ the mod's `headlessHere`, `keepThread` and #1704's addressed delivery, turn.json `host: tmux` ↔ `cli._fork_line`, host.json ↔ `recover`/`_recover_tmux`, and `FAKE_TMUX` ↔ the tmux calls wb makes; `chat.dispatched` (`dispatch`, or `headless` with no `pid`; not closed; no `chat.live_host`) ↔ every host registration naming its `pid` (`thread_register`), a fire's thread naming the fire's (`schedule.fire_thread`), and `wb chat thread attach`'s `standby` under `turn.lock`, which `headless.drive` reads before each turn (#1711); the turn's argv ↔ `tests/test_chat_headless.py`'s fake `claude` and `fake_opencode.py` (`--session`, `FAKE_RUNS`). On the background service (#1748's PR 4): `headless._svc`'s operations and the shapes `service_outcome` reads ↔ `fake_opencode.py`'s `svc_api` (E20: a change in OpenCode's answers changes both); `headless._typed` (a typed prompt ends wb's part of a turn, #1773) ↔ the plugin's `typedByUser` (chat.ts: unmarked is typed); TAKEOVER_RULES ↔ the Workbench agent's own rules (agent.ts: `[]` hands the session back to them); the plugin's `headlessHints` sentence ↔ the mod's `HEADLESS_HINT`; `chat.ts`'s `headless(sid)` and `pane.ts`'s hint ↔ `chat/headless/index.json` (`headless.index_put`); `chat._opencode_shown` ↔ the plugin's beat (`shown`).
+- **A headless thread's turn** (#1710, `headless.py`) reuses the fire's: `schedule.TOOLS`, `ALLOWED`, `DENIED`, `TURNS`, `FIRE_AGENT`, `fire_rules` and `opencode_fire_env`, `CLAUDE_MARKS`, `BASH_TIMEOUT_MS`, `opencode_outcome`: a change there changes both. `headless.FIRST`'s section name ↔ driving.md's *Headless: a conversation an agent opened* (`SOURCE_WEB`, New chat's, #1713, too); `headless.prompt_of` ↔ the hosts' `chatPrompt` (register.tsx, chat.ts: prompt openings are an API); `headless._argv`'s `stream-json` ↔ `_claude_outcome`/`_events`, `now_step` and the tests' fake `claude` (#1748); `chat/headless/index.json` (`index_put`) ↔ the mod's `headlessHere`/`headlessOthers`, and turn.json's `pid`/`ts` and `headless.TURN_HOURS` ↔ its `forkHeld`/`TURN_LIMIT_S`; `cli._fork_line`'s words ↔ the mod's `FORK_SAID`; `chat.thread_state` ↔ chat-api.yaml's `ThreadState` and the MCP `get_reply {thread}`; the tmux host (#1748's PR 5): `headless.tmux_argv`'s tool set ↔ the -p turn's (`schedule.TOOLS`, `ALLOWED`, `DENIED`), `TRUST_SCREEN`, `DIALOG_SCREEN` and `WORKING_SCREEN` ↔ Claude Code's own words (E19: check them on a new Claude Code), its delivery ↔ the mod's `headlessHere`, `keepThread` and #1704's addressed delivery, turn.json `host: tmux` ↔ `cli._fork_line`, host.json ↔ `recover`/`_recover_tmux`, and `FAKE_TMUX` ↔ the tmux calls wb makes; `chat.dispatched` (`dispatch`, or `headless` with no `pid`; not closed; no `chat.live_host`) ↔ every host registration naming its `pid` (`thread_register`), a fire's thread naming the fire's (`schedule.fire_thread`), and `wb chat thread attach`'s `standby` under `turn.lock`, which `headless.drive` reads before each turn (#1711); `headless.kill`'s stop reply (`STOP_REPLY`, `STOP_HANDED`, `STOP_NEXT`) and its row's `handed` ↔ `chat.wait_state`, which never counts a reply that hands the message it waits on (#1771); `headless.host_owes` and `tmux_starting` ↔ `wb attach`'s join of a tmux host (#1772); the turn's argv ↔ `tests/test_chat_headless.py`'s fake `claude` and `fake_opencode.py` (`--session`, `FAKE_RUNS`). On the background service (#1748's PR 4): `headless._svc`'s operations and the shapes `service_outcome` reads ↔ `fake_opencode.py`'s `svc_api` (E20: a change in OpenCode's answers changes both); `headless._typed` (a typed prompt ends wb's part of a turn, #1773) ↔ the plugin's `typedByUser` (chat.ts: unmarked is typed); TAKEOVER_RULES ↔ the Workbench agent's own rules (agent.ts: `[]` hands the session back to them); the plugin's `headlessHints` sentence ↔ the mod's `HEADLESS_HINT`; `chat.ts`'s `headless(sid)` and `pane.ts`'s hint ↔ `chat/headless/index.json` (`headless.index_put`); `chat._opencode_shown` ↔ the plugin's beat (`shown`).
 - **What a scheduled fire lets headless Claude use** (`schedule.TOOLS`, `ALLOWED`, `DENIED`, the permission mode) and `schedule.PROMPT`'s section names → driving.md's *Headless: a scheduled run* (a spec on stdin, `wb wait --backlog <batch>` loops with no `--timeout`, inside `schedule.BASH_TIMEOUT_MS` (the whole `FIRE_HOURS`, #1622), done at its `no open tasks` or `nothing left running` exit, `cli._batch_left`, #1613, held tasks included, #1622), and `tests.test_workbench.ScheduledRuns`. The fire's batch name (`<name>-YYYY-MM-DD[-N]`, `schedule.batch_name`, N up to `SAME_DAY` 99) → `schedule.NAME_RE`'s 34 against `store.NAME_RE`'s 48 (#1204). OpenCode's fire (2026-12-02): `schedule.FIRE_AGENT` ↔ agent.ts `AGENT` (the plugin's `workbench`); `schedule.fire_rules` ↔ claude -p's set above and the plugin's tool namespace (`workbench_*`, tools.ts and consent.ts `NAMESPACE`); `schedule.PROMPT_OPENCODE`'s section names and `FIRST_PLUGIN`'s `workbench-driving` ↔ driving.md and skill.ts's `partId`; skill.ts's host lines for *Headless: a scheduled run* ↔ that section's Claude Code text (`opencode-plugin/test/skill.test.ts`); the `opencode run` argv and its events ↔ `tests/fake_opencode.py` (`--agent` a config's agent, FAKE_RUNS' `argv`, `agent`, `pwd`, `content`, `env_names`).
 - **`launchd/workbench.chat.plist`, in a release** → the release before's sha256 into `cli.SHIPPED_PLISTS`, or `wb setup` keeps a copy of it as the user's (#1406).
 - **SKILL.md or a reference file reworded** (`skill/workbench/`) → `opencode-plugin/skill.ts`'s
@@ -16231,7 +16379,7 @@ doc needs its own `!/` line).
   `ocplugin.shared_files` copies beside a clone's copy (#1333), with what that file imports in turn.
 - **A caller kind** (`store.caller_kind`: `agent`, `claude`, `opencode`, `other`, `terminal`; `other`, a generic
   agent mark, `store.AGENT_MARKS`, 2026-12-02) → `store.under_model` and `approval_name`, `cli.gate_refusal`,
-  `cli._by_word`, `routes.BY`, the `next: wb wait` lines of `cli._start` and `_start_generator`, `patches._user_runs`
+  `cli._by_word`, `routes.BY`, the `next: wb wait` lines of `cli.cmd_start` and `_start_generator`, `patches._user_runs`
   and `driver_name`, and the web pages' `BY` (`settings.ts`, `studio.ts`); **a mark it reads** → every scrub that
   keeps a child the user's: `chat.CLAUDE_VARS` (`chat.start`, `settings.child_env`), `schedule.CLAUDE_MARKS`, the
   bench's and optimize's detached drivers, and `runner.DRIVER_ENV` (never an agent's).
@@ -16450,7 +16598,7 @@ doc needs its own `!/` line).
   `execute` taken out of `DENIED_TOOLS` → `mcp_servers` (a server without `codemode: false` would then go behind it).
 - **The lane** (`context.writable`, `readable`, `SECRETS`, `lane.py`) → the Lane and RealOpenCode tests on Landlock, Seatbelt's
   on the nightly macOS job; `readable`'s walk → `read_rules` with it (the Lane tests compare the two); what Seatbelt can't hold → `SEATBELT_GAPS`; the
-  the handbook's lane line. What it leaves writable that runs later outside it (`TOOL_HOMES`, `NOT_WRITABLE`), what WSL's interop
+  handbook's lane line. What it leaves writable that runs later outside it (`TOOL_HOMES`, `NOT_WRITABLE`), what WSL's interop
   runs outside it (`windows_drives`, `agent_path`, `interop_gap`) → the lane's *Writes* and *Reads*, `wb doctor`. A `NOT_WRITABLE` place → Landlock's split
   (`MADE_FIRST` where the tool makes it later) and Seatbelt's `write_denied` (its roots' own paths `lane.profile`'s literal denies), read by `read_only` too. A secret in a `TOOL_HOMES` entry → `SPLIT_MADE`; one a
   tool opens at every start (helm, k6) → its path in `agent_env`. The ports it refuses (`context.DAEMON_PORTS`,
@@ -16707,7 +16855,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **OpenCode's prompts answered from the web** (#1708): asks.jsonl's rows (`chat.ask_open`, `ask_answer`, `ask_settle`)
   ↔ `answers.ts`'s `answers()` (the `answer` rows it counts) and `post`/`signed`/`done` (`wb chat ask`'s flags: `--ask`, `--tool`, `--text`,
   `--questions`, `--pid`, `--answer-of` (`chat.ask_answered`'s JSON, `none`, `settled`, #1776), `--done`, `--ended`, `--reply`) ↔ register.tsx's `webAnswer` and `settleCard` (#1712: `--session`,
-  `--wait`, `chat.ask_wait`'s words ↔ its `once`/`reject`/`waiting` (`answer`, a headless question's, is `permit.verdict`'s alone: the mod's own cards are permissions, #1806); `chat.ASK_WAIT_S` ↔ its `ASK_WAIT_S`; `chat.answer_sig` on
+  `--wait`, `chat.ask_wait`'s words ↔ its `once`/`reject`/`waiting` (`answer`, a headless question's, is `permit.verdict`'s alone: the mod's own cards are permissions, #1806); `chat.ASK_WAIT_S` ↔ its `ASK_WAIT_S`; `chat.ASK_TEXT` (a card's cut, `…` and `cut`) ↔ both hosts' `firstChars` (by code point) and what they hand on, the mod's `ASK_SENT` and the plugin's `TEXT_SENT` (#1813); `chat.answer_sig` on
   the `answer` row ↔ `chat._signed`, the fold's check; #1710: `headlessAnswer` and `headlessDecision` ↔ `wb chat ask --headless`,
   `cli.chat_ask_headless`, `permit.hook_open`, `hook_step` and `verdict`'s JSON, `{behavior, message?, interrupt?,
   answers?}`, #1776); `ASK_DRIVERS` ↔ wire.d.ts `AskCard.driver` ↔ asks.ts's `who`; `chat.ASK_HOW` and `ASK_REPLIES` ↔ `answers.ts`'s `settled` and

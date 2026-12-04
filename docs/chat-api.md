@@ -312,8 +312,9 @@ curl -s "${auth[@]}" "$WORKBENCH_URL/api/wait?after=1795436900301-a1b2c3&timeout
   returned) has ended; another session's turn never counts. The driver may still report later, after work it handed off: its reply says
   so, and `until=reply` waits for that report.
 - **`waiting_on_user: true`**: the driver is paused on the user (a permission, a plan, a question,
-  or a consent it asked in words). The driver's dialogs are answered in its terminal, by the user
-  alone; the web page shows a line while one waits. Keep waiting.
+  or a consent it asked in words). The user alone answers the driver's dialogs: in its terminal,
+  or on the web page when they turned on *Answer prompts here* (the state's `asks`, never an
+  agent's); the page shows a line while one waits. Keep waiting.
 - **Follow-ups** are new messages: send again, and wait on the new id.
 
 ## An agent's view
@@ -806,7 +807,7 @@ inbox), and `… is not waiting …` once it was read, expired or withdrawn.
 (one list a question, in order; at most one where the question takes one) or `{id, reply:
 "reject"}` (dismiss) for a question card (workbench 2.6.3) → `{id, state: "answering"}`; the
 OpenCode plugin hands it to OpenCode (a Claude Code card's, the workbench mod's hook to Claude
-Code), and the card's `how` says how it ended. The first answer
+Code; a headless turn's, the wait wb runs beside that turn), and the card's `how` says how it ended. The first answer
 wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone (a headless
 conversation's ask past its `closes`, settled or not yet: `409 too_late`, `Too late: nobody answered by HH:MM, so it was
 refused. Nothing was allowed.`), `409 too_long` for `reply: "once"` on a card marked `cut` (its
@@ -1012,8 +1013,8 @@ A **message** (`messages`, `replies`, `message`):
 - `id` (`<ms>-<6 hex>`), `ts` (seconds), `text`.
 - `from`: `"user"`, `"claude"` (the driver's, whichever driver wrote it: *The driver*), `"notice"`
   (a dialog waits in the terminal: `text` the waiting line,
-  `tool`, `kind`: `permission`, `plan`, `question` or `elicitation`, `what?`; no buttons, since
-  the driver's dialogs are answered in the terminal), or an agent's name
+  `tool`, `kind`: `permission`, `plan`, `question` or `elicitation`, `what?`; no buttons: an ask
+  the web may answer is a card in the state's `asks`), or an agent's name
   with `role: "agent"`.
 - On a message to the driver: `cid?`, `files?: [{id, name, size, type, path}]`, `about?`, `thread?`
   (the conversation it was sent to), and in the state `received: {id, ts, by, how:
@@ -1084,4 +1085,9 @@ bumps it; adding a field or an endpoint doesn't (the admin endpoints, `/api/sett
   receipts, `repo` and `thread` on `tasks` and the task sheet, and the state's `threads`, only with
   two or more live conversations (or one wb runs headless), and `POST /api/thread`; then `POST /api/send`'s `thread` (a
   message sent to one conversation), `POST /api/withdraw` and a row's `withdrawn`; `GET` and `POST
-  /api/thread/new` and the state's `new_chat` (#1713).
+  /api/thread/new` and the state's `new_chat` (#1713); the state's `asks` and `POST /api/ask`
+  (#1708, #1712: the driver's prompts, answered here while the user has that on); a token's
+  `repos` and lent conversations (#1709); the delegate's token, `GET /api/connect`, `POST
+  /api/tokens` and *A2A* (#1724); the page's session in place of a kept token, and `GET
+  /api/install` (#1707); `GET /api/thread/state` and a send's `attach`, `say` and `thread_state`
+  (#1748).
