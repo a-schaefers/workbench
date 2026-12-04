@@ -117,6 +117,8 @@ export type ChatMsg = {
   /** the conversation a driver's row or notice came from, `claude:<id>` or `opencode:<root>`: served
    * only while two or more can take a message (#1702) */
   thread?: string
+  /** a delegate's message (#1724): the user's, sent with the token the user named so */
+  via?: string
   /** the Claude Code session and process `wb chat reply` ran under (#1096, #1129) */
   session?: string; claude_pid?: number
 }

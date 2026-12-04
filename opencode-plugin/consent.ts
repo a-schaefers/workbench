@@ -37,7 +37,7 @@ import type { ServerContext } from './host.d.ts'
 import {
   APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ASK, allowances, codingMode, editedText, guarded, lineCommands,
   localOnlyPatchRefusal, localOnlyRefusal, patchFiles, patchLines, places, shellRefusal, taskOfPath, UPSTREAM_OWN, upstreamFile, upstreamMode, wordPath,
-  chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
+  AGENTS_FILE, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
 } from './gates.ts'
 import { findWb, NAMESPACE_DESCRIPTION, wbEnv } from './wb.ts'
 import { dirOfSession, sessionRoots, START_INPUT, startCall } from './tools.ts'
@@ -549,13 +549,14 @@ export class Gates {
   private keyLine(line: string, commands: ReadonlyArray<string>, cwd: string): boolean {
     const p = this.d.places()
     const file = chatKeyFile(p)
-    if (!/chat|token|bearer/i.test(line) && !line.includes(basename(file))) return false // most calls: no parse
+    if (!/chat|token|bearer|wbu-/i.test(line) && !line.includes(basename(file))) return false // most calls: no parse
     return chatKeyUse(line, commands.map(c => simpleWords(c).words), { file, home: p.user, cwd, port: chatPort(p.home, this.d.read) })
   }
 
   // ``abs`` is the key, by its path or its real path; ``orDir``: its directory too (a grep reads it there)
   private isKey(abs: string, file: string, orDir: boolean): boolean {
     return abs === file || (orDir && abs === dirname(file)) || this.d.real(abs) === this.d.real(file)
+      || abs === join(dirname(file), AGENTS_FILE) // the tokens' hashes (#1724): a write would make one
   }
 
   // The coding gate for an edit of ``abs``: '' to let it through

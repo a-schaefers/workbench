@@ -1889,8 +1889,8 @@ async function run(engine: string, device?: string) {
   // The shell (#1284): the nav, the views by the hash, the Chat tab's badge, the nav and the
   // keyboard, window.WB; then each view's own checks (e2e_stats.mts, e2e_settings.mts, e2e_studio.mts), and the tour's (e2e_tour.mts)
   async function shell() {
-    await check(desktop ? 'a left rail of Chat, Stats, Studio and Settings, the chat a centred column; no gear'
-                        : 'four tabs at the foot, Chat, Stats, Studio and Settings, under the composer; no gear', async () => {
+    await check(desktop ? 'a left rail of Chat, Stats, Studio, Connect and Settings, the chat a centred column; no gear'
+                        : 'five tabs at the foot, Chat, Stats, Studio, Connect and Settings, under the composer; no gear', async () => {
       await goTo('chat')
       if (await page.locator('#gear').count()) throw new Error('the gear is still there')
       const g = await page.evaluate(() => {
@@ -1900,8 +1900,8 @@ async function run(engine: string, device?: string) {
             icon: !!b.querySelector('svg'), w: b.getBoundingClientRect().width, current: b.getAttribute('aria-current') })) }
       })
       const say = () => JSON.stringify(g)
-      if (g.tabs.map((t: any) => `${t.view}:${t.label}:${t.icon}`).join() !== 'chat:Chat:true,stats:Stats:true,studio:Studio:true,settings:Settings:true') throw new Error(say())
-      if (g.tabs.map((t: any) => t.current).join() !== 'page,,,') throw new Error('the current tab: ' + say())
+      if (g.tabs.map((t: any) => `${t.view}:${t.label}:${t.icon}`).join() !== 'chat:Chat:true,stats:Stats:true,studio:Studio:true,connect:Connect:true,settings:Settings:true') throw new Error(say())
+      if (g.tabs.map((t: any) => t.current).join() !== 'page,,,,') throw new Error('the current tab: ' + say())
       const near = (a: number, b: number) => Math.abs(a - b) <= 2
       if (desktop) {
         if (!near(g.nav.left, 0) || !near(g.nav.width, 76) || !near(g.nav.top, 0) || !near(g.nav.height, g.h)) throw new Error('the rail: ' + say())
@@ -1910,7 +1910,7 @@ async function run(engine: string, device?: string) {
       } else {
         if (!near(g.nav.left, 0) || !near(g.nav.width, g.w) || !near(g.nav.bottom, g.h) || g.nav.height < 56) throw new Error('the bar: ' + say())
         if (!near(g.composer.bottom, g.nav.top)) throw new Error('the composer is not on the bar: ' + say())
-        if (g.tabs.some((t: any) => !near(t.w, g.w / 4))) throw new Error('unequal tabs: ' + say())
+        if (g.tabs.some((t: any) => !near(t.w, g.w / 5))) throw new Error('unequal tabs: ' + say())
       }
     })
     if (desktop) await check('an iPhone held sideways, its notch on the left: the rail takes the inset beside its 76 px, each tab wide enough for its label, and the views pad for it no more (#1413)', async () => {
@@ -2033,11 +2033,11 @@ async function run(engine: string, device?: string) {
     })
     await check('the hash picks the view, Back walks back through them, anything else is the chat, and a notification\'s click opens it', async () => {
       const at = () => page.evaluate(() => ({ view: document.body.dataset.view, hash: location.hash,
-        shown: ['chat', 'stats', 'studio', 'settings'].filter(v => getComputedStyle(document.getElementById('view-' + v)!).display !== 'none'),
+        shown: ['chat', 'stats', 'studio', 'connect', 'settings'].filter(v => getComputedStyle(document.getElementById('view-' + v)!).display !== 'none'),
         current: [...document.querySelectorAll<HTMLElement>('#tabbar .tab[aria-current="page"]')].map(b => b.dataset.view),
         title: document.title, h1: [...document.querySelectorAll('h1')].filter(h => h.closest('.view')!.id === 'view-' + document.body.dataset.view).map(h => h.textContent) }))
       // #1339: the tab's title and the view's (hidden) heading name the view too
-      const NAMES: Record<string, string> = { chat: 'Chat', stats: 'Stats', studio: 'Studio', settings: 'Settings' }
+      const NAMES: Record<string, string> = { chat: 'Chat', stats: 'Stats', studio: 'Studio', connect: 'Connect', settings: 'Settings' }
       const is = async (v: string) => until(async () => { const a = await at(); return a.view === v && a.shown.join() === v && a.current.join() === v
         && a.title === `${NAMES[v]} · Workbench` && a.h1.join() === NAMES[v] })
         .catch(async () => { throw new Error(JSON.stringify(await at())) })

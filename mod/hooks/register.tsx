@@ -241,10 +241,17 @@ const AGENT_NOTE =
 export function agentOf(m: Row): string {
   return m.role === 'agent' && /^[a-z0-9-]{1,32}$/.test(String(m.from ?? '')) ? String(m.from) : ''
 }
+// A delegate's message (#1724): the user's own words, sent with a token the user made to speak as
+// them (`wb chat token add <name> --as-user`), stored `from: "user", via: <name>` and submitted as
+// `[web chat] (via <name>) …`, so every reader of `[web chat]` treats it as the user's and the
+// terminal shows which client spoke. It never makes the user away: they may be at the terminal.
+export function viaOf(m: Row): string {
+  return m.role !== 'agent' && m.from === 'user' && /^[a-z0-9-]{1,32}$/.test(String(m.via ?? '')) ? String(m.via) : ''
+}
 // The prompt a web message is submitted as: the user's `[web chat] …`, an agent's `[agent <name>] …`
 export function chatPrompt(m: Row, about = ''): string {
   const agent = m.role === 'agent' // a name wb never makes is no name: never the user's prefix
-  const head = agent ? `[agent ${agentOf(m) || 'unknown'}]` : WEB
+  const head = agent ? `[agent ${agentOf(m) || 'unknown'}]` : viaOf(m) ? `${WEB} (via ${viaOf(m)})` : WEB
   // an agent's later lines indented: none of them starts as the user's `[web chat]`, a `[message …]`
   // line or the mod's own markers (#1042 review)
   const said = agent ? String(m.text ?? '').split(/\r\n|[\r\n\u2028\u2029]/).join('\n  ') : String(m.text ?? '')
@@ -875,6 +882,7 @@ export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) 
   'the user what you wanted done there; they do it in the web app or their own terminal. Another agent ' +
   'gets a token of its own, which the user makes (wb chat token add).'
 export interface ChatKey { file: string; home: string; cwd: string; port: number }
+export const AGENTS_FILE = 'chat-agents.json' // the tokens' hashes, beside the key (chat.agents_path)
 const WRAPPERS = ['env', 'command', 'exec', 'nohup', 'sudo', 'time']
 
 // Whether a shell line (``commands``: its simple commands' words) reads, prints or sends the key
@@ -885,6 +893,10 @@ export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<s
   if (/\$\{?WB_CHAT_TOKEN\b/.test(line) || line.includes(`${rel}/${name}`)) return true
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   if (new RegExp(`(?:^|[\\s'"=<>(:/])${esc}(?![\\w.-])`).test(line) && (line.includes(rel) || k.cwd === dir)) return true
+  // a delegate's token (`wbu-…`, #1724) speaks as the user, and chat-agents.json beside the key
+  // holds every token's hash, so a write there would make one: neither is an orchestrator's
+  if (/\bwbu-[A-Za-z0-9_-]{8}/.test(line) || line.includes(`${rel}/${AGENTS_FILE}`)) return true
+  if (/(?:^|[\s'"=<>(:/])chat-agents\.json(?![\w.-])/.test(line) && (line.includes(rel) || k.cwd === dir)) return true
   for (const w of commands) {
     const i = w.findIndex(x => !/^[A-Za-z_]\w*=/.test(x) && !WRAPPERS.includes(x))
     if (i >= 0 && w[i]!.split('/').pop() === 'wb' && w[i + 1] === 'chat' && w[i + 2] === 'url') return true
@@ -914,7 +926,7 @@ async function chatKeyRefusal($: any, e: Row): Promise<string> {
   const tool = String(e.tool ?? '')
   if ((tool === 'Bash' || tool === 'Monitor') && typeof e.command === 'string') {
     const moved = String((await $.env.get('WB_CHAT_TOKEN').catch(() => '')) ?? '').split('/').pop() || 'chat-token'
-    if (!/chat|token|bearer/i.test(e.command) && !e.command.includes(moved)) return '' // most calls: no parse
+    if (!/chat|token|bearer|wbu-/i.test(e.command) && !e.command.includes(moved)) return '' // most calls: no parse
     return chatKeyUse(e.command, runs(e.command).map(r => r.words.slice(r.gate.at)), await chatKey($)) ? CHAT_KEY_OWN : ''
   }
   const paths = ['file_path', 'path', 'notebook_path'].map(f => e[f]).filter((p): p is string => typeof p === 'string')
@@ -926,6 +938,7 @@ async function chatKeyRefusal($: any, e: Row): Promise<string> {
     const abs = absolutePath(p, k.home, k.cwd)
     // Grep on the key's directory reads it too
     if (abs === k.file || (tool === 'Grep' && abs === dir) || (await realPath($, abs)) === real) return CHAT_KEY_OWN
+    if (abs === `${dir}/${AGENTS_FILE}`) return CHAT_KEY_OWN // the tokens (#1724): a write would make one
   }
   return ''
 }
@@ -3029,6 +3042,7 @@ async function listen($: any, now: number) {
     }
     mem.chatTurn.set(id, mem.chatOwed.get(id)?.grace ?? 0) // its turn's end goes to turns.jsonl (#1042)
     if (agentOf(m)) { $.ui.toast(`workbench: a message from agent ${agentOf(m)}`); continue } // never the user away
+    if (viaOf(m)) continue // a delegate's (#1724): the user may be here, so never away
     // no toast for the user's own message: they just sent it (#1322)
     await $.fs.write(awayFile(), JSON.stringify({ at: now / 1000, by: st.key })).catch(() => {})
   }

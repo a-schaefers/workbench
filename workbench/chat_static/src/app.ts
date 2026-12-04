@@ -100,7 +100,7 @@
   const nodes = new Map<string, HTMLElement>()                       // key → row element
   const flows = new Map<string, { text: string; shown: number; el: HTMLElement }>()                       // message id → {text, shown, el}
   let unread = 0
-  let curView: string | null = null                            // the view shown (#1284): 'chat', 'stats', 'studio' or 'settings'
+  let curView: string | null = null                            // the view shown (#1284): 'chat', 'stats', 'studio', 'connect' or 'settings'
 
   const now = () => Date.now() / 1000 + skew
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
@@ -2186,12 +2186,13 @@
   for (const ev of ['pointerdown', 'keydown'])
     addEventListener(ev, reportActive, { capture: true, passive: true })
 
-  // ---- the shell (#1284): Chat, Stats, Studio and Settings, one shown, picked by the address's hash ----
+  // ---- the shell (#1284): Chat, Stats, Studio, Connect and Settings, one shown, picked by the address's hash ----
   // The owner (2026-11-24): the bottom bar of merecatholicity.com on a phone; a left rail from
   // 601px. The hash is the route, so Back walks the views; anything but #stats, #studio or #settings is
   // the chat, and the key's own fragment was taken and dropped above, before any of this.
-  const VIEWS = ['chat', 'stats', 'studio', 'settings']  // Studio: pictures, sound and video (studio.ts)
-  const ROOTS: Record<string, string> = { stats: 'stats-body', studio: 'studio-body', settings: 'settings-rows' }
+  // Studio: pictures, sound and video (studio.ts); Connect: the ways in and the tokens (connect.ts, #1724)
+  const VIEWS = ['chat', 'stats', 'studio', 'connect', 'settings']
+  const ROOTS: Record<string, string> = { stats: 'stats-body', studio: 'studio-body', connect: 'connect-body', settings: 'settings-rows' }
   const tabs = [...document.querySelectorAll<HTMLElement>('#tabbar .tab')]
   const chatTab = tabs.find(b => b.dataset.view === 'chat')!, tabBadge = chatTab.querySelector<HTMLElement>('.tab-badge')!
   const mods = new Map<string | null, { mod: WbView; shown: boolean }>()                         // name → {mod, shown}: stats.js, settings.js (WB.view)
@@ -2225,7 +2226,7 @@
   // The tab's title names the view, after the unread count (#1339, 2026-11-26): a screen reader
   // user couldn't tell which view they were in; each view has its hidden <h1> too, and the nav's
   // current tab is aria-current="page"
-  const VIEW_TITLES: Record<string, string> = { chat: 'Chat', stats: 'Stats', studio: 'Studio', settings: 'Settings' }
+  const VIEW_TITLES: Record<string, string> = { chat: 'Chat', stats: 'Stats', studio: 'Studio', connect: 'Connect', settings: 'Settings' }
   // with conversations (#1703), the unmuted ones' rows not seen here count too
   function drawTitle() { const n = unread + threadsUnread(); document.title = `${n ? `(${n}) ` : ''}${VIEW_TITLES[curView || 'chat']} · Workbench` }
   let chatTop = 0

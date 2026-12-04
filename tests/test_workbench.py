@@ -34744,6 +34744,163 @@ class ChatSession(Base):
             self.assertNotIn("#", shown, marks)
 
 
+class ChatDelegates(Base):
+    """#1724 (2026-12-03): a delegate's token (`wbu-`, `wb chat token add <name> --as-user` or the
+    Connect page) speaks as the user: the user's rows, stamped `via`, every route the user's own
+    token reaches but the tokens' own (OWNER_ONLY); made only by the user, never in a model's shell
+    or under another token; revoked at once. The Connect page's data comes from ROUTES and the MCP
+    server's own tables, and its copy-paste blocks parse and run."""
+    _serve, _ask = ChatSession._serve, ChatSession._ask
+
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")  # not the user's
+        from workbench import chat
+        self.chat = chat
+        chat._used_at.clear()  # a last-use stamp another test's token wrote this minute
+        fqdn = mock.patch("socket.getfqdn", lambda name="": name or socket.gethostname())  # WebChat's why
+        fqdn.start()
+        self.addCleanup(fqdn.stop)
+        self.srv, self.port = self._serve()
+
+    def _post(self, path, body, token=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        h = {"Host": f"localhost:{self.port}", "Content-Type": "application/json",
+             **({"Authorization": f"Bearer {token}"} if token else {}), **(headers or {})}
+        c.request("POST", path, json.dumps(body).encode(), h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, json.loads(data) if data else {}
+
+    def test_a_delegates_token_speaks_as_the_user_its_rows_say_via_and_the_tokens_stay_the_users_own(self):
+        wbu = self.chat.agent_add("hermes", as_user=True)
+        wba = self.chat.agent_add("ci-bot")
+        self.assertTrue(wbu.startswith("wbu-") and wba.startswith("wba-"))
+        code, health, _ = self._ask("GET", "/api/v1/health", wbu)
+        self.assertEqual((code, health["caller"]), (200, {"tier": "user", "name": "hermes"}))
+        self.assertEqual(self._ask("GET", "/api/health", wba)[1]["caller"], {"tier": "agent", "name": "ci-bot"})
+        self.assertEqual(self._ask("GET", "/api/health", self.chat.token())[1]["caller"], {"tier": "user"})
+        code, got = self._post("/api/send", {"text": "status?"}, wbu)
+        self.assertEqual(code, 200)
+        # the page's own Origin still passes: chat.authority(value, scheme) is the Host's, and a
+        # token's tier of the same name once shadowed it, so every page POST hung up (e2e, 2026-12-03)
+        code, _ = self._post("/api/send", {"text": "from the page"}, self.chat.token(),
+                             headers={"Origin": f"http://localhost:{self.port}"})
+        self.assertEqual(code, 200)
+        row = got["message"]
+        self.assertEqual((row["from"], row.get("role"), row["via"]), ("user", None, "hermes"))
+        self.assertIn("settings", got["state"])                                  # the user's whole view
+        self.assertEqual(self._ask("GET", "/api/settings", wbu)[0], 200)        # Settings: the user's routes
+        # the tokens are the user's own token's or session's alone: never a delegate's, never an agent's
+        for tok in (wbu, wba):
+            code, r, _ = self._ask("GET", "/api/connect", tok)
+            self.assertEqual((code, r["code"]), (403, "agent_forbidden"))
+            code, r = self._post("/api/tokens", {"name": "successor", "authority": "user"}, tok)
+            self.assertEqual((code, r["code"]), (403, "agent_forbidden"))
+        self.assertNotIn("successor", self.chat.agent_tokens())
+        code, r = self._post("/api/tokens", {"name": "successor", "authority": "user"}, self.chat.token())
+        self.assertEqual((code, r["authority"]), (200, "user"))
+        self.assertTrue(r["token"].startswith("wbu-"))
+        self.assertNotIn(r["token"], json.dumps(r["tokens"]))                   # listed, never its secret
+        listed = {t["name"]: t for t in r["tokens"]}
+        self.assertEqual((listed["hermes"]["tier"], listed["hermes"]["sent"], listed["ci-bot"]["tier"]), ("user", 1, "agent"))
+        self.assertIsNotNone(listed["hermes"].get("used"))                       # last use, stamped at its calls
+        self.assertEqual(self._post("/api/tokens", {"name": "x", "authority": "root"}, self.chat.token())[0], 400)
+        self.assertEqual(self.chat.delegate_for(wbu), "hermes")
+        self.assertIsNone(self.chat.agent_for(wbu))
+
+    def test_revoking_a_delegate_ends_it_at_once_and_an_edited_entry_lifts_no_token(self):
+        wbu = self.chat.agent_add("hermes", as_user=True)
+        wba = self.chat.agent_add("ci-bot")
+        code, r = self._post("/api/tokens", {"revoke": "hermes"}, self.chat.token())
+        self.assertEqual((code, r["revoked"]), (200, "hermes"))
+        code, r, _ = self._ask("GET", "/api/state", wbu)
+        self.assertEqual((code, r["code"]), (401, "token_revoked"))
+        self.assertEqual(self._post("/api/tokens", {"revoke": "hermes"}, self.chat.token())[0], 404)
+        # an entry edited to "user" lifts no wba- token; a wbu- one whose entry says agent is none
+        doc = store.read_json(self.chat.agents_path(), {})
+        doc["agents"]["ci-bot"]["authority"] = "user"
+        store.write_json(self.chat.agents_path(), doc, mode=0o600)
+        self.assertIsNone(self.chat.delegate_for(wba))
+        self.assertIsNone(self.chat.agent_for(wba))
+        self.assertEqual(self._ask("GET", "/api/settings", wba)[0], 401)
+
+    def test_wb_chat_token_add_as_user_is_refused_in_a_models_shell_and_made_at_the_users_terminal(self):
+        for marks in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_x"}, {"AI_AGENT": "x"}, {"WB_TASK": "t"}):
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, marks), contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                run_wb("chat", "token", "add", "hermes", "--as-user")
+            self.assertIn("made only by the user", err.getvalue(), marks)
+            self.assertEqual(self.chat.agent_tokens(), {}, marks)
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(run_wb("chat", "token", "add", "teammate").startswith("wba-"))  # an agent's: as ever
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertTrue(run_wb("chat", "token", "add", "hermes", "--as-user").startswith("wbu-"))
+        self.assertIn("count as yours", err.getvalue())
+        listed = run_wb("chat", "token", "list")
+        self.assertIn("hermes  user (speaks as you)", listed)
+        self.assertIn("teammate  agent", listed)
+        self.assertEqual(self.chat.token_tier(self.chat.agent_tokens()["hermes"]), "user")
+
+    def test_the_connect_page_lists_every_route_and_mcp_tool_from_their_own_tables(self):
+        code, d, _ = self._ask("GET", "/api/connect", self.chat.token())
+        self.assertEqual(code, 200)
+        served = {(m, r) for m, routes in self.chat.ROUTES.items() for r in routes}
+        self.assertEqual(sorted(k.split(" ", 1)[0] + " " + k.split(" ", 1)[1] for k in self.chat.ROUTE_SAYS),
+                         sorted(f"{m} {r}" for m, r in served), "one line per route in ROUTE_SAYS")
+        listed = {(r["method"], "/api/" + r["path"][len("/api/v1/"):].removesuffix("{id}")) for r in d["routes"]}
+        self.assertEqual(listed, served)
+        self.assertTrue(all(r["says"] for r in d["routes"]))
+        mcp = self.chat.mcp_server()
+        self.assertEqual([t["name"] for t in d["tools"]], [t["name"] for t in mcp.TOOLS])
+        self.assertLessEqual(len(mcp.TOOLS), mcp.MAX_TOOLS)
+        for t in mcp.TOOLS:                                  # each tool's routes served, and its tier may call them
+            tier = mcp.TIER.get(t["name"], "agent")
+            for m, r in mcp.TOOL_ROUTES[t["name"]]:
+                self.assertIn((m, r), served, t["name"])
+                self.assertTrue(self.chat.agent_may(m, r) if tier == "agent" else not self.chat.owner_only(m, r),
+                                (t["name"], m, r))
+        self.assertEqual(d["url"], f"http://localhost:{self.port}")
+
+    def test_every_copied_block_parses_and_the_curl_and_python_ones_run_against_this_server(self):
+        _, d, _ = self._ask("GET", "/api/connect", self.chat.token())
+        blocks = {k: v.replace("{name}", "hermes") for k, v in d["blocks"].items()}
+        for k in ("opencode_json", "generic_json"):
+            env = json.loads(blocks[k])
+            server = env["mcp"]["servers"]["ask-workbench"] if k == "opencode_json" else env["mcpServers"]["ask-workbench"]
+            self.assertEqual((server.get("environment") or server.get("env"))["WORKBENCH_URL"], d["url"])
+        self.assertTrue(blocks["claude_mcp"].startswith("claude mcp add ask-workbench -e WORKBENCH_URL="))
+        tf = Path(self.tmp.name) / "hermes.token"
+        tf.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp.name, "WORKBENCH_TOKEN_FILE": str(tf)}
+        if shutil.which("curl"):
+            r = subprocess.run(["sh", "-c", blocks["curl"]], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            first, second = r.stdout.split("}{", 1) if "}{" in r.stdout else (r.stdout, "")
+            self.assertEqual(json.loads(first + "}")["caller"], {"tier": "user", "name": "hermes"})
+            self.assertEqual(json.loads("{" + second)["message"]["via"], "hermes")
+        r = subprocess.run([sys.executable, "-I", "-c", blocks["python"]], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("'tier': 'user'", r.stdout)
+
+    def test_a_delegates_settings_change_is_stamped_via_its_name(self):
+        from workbench import settings
+        self.assertEqual(settings.child_env("web", "hermes")[settings.ACTOR], "web:hermes")
+        self.assertEqual(settings.child_env("web", "a:b")[settings.ACTOR], "web")         # no name wb makes
+        with mock.patch.dict(os.environ, {"WB_ACTOR": "web:hermes"}):
+            self.assertTrue(store.web_child())
+            self.assertEqual(settings.actor(), "web")
+            row = settings.record({"key": "cap", "label": "Cap", "kind": "number", "value": 1}, "cap", 2,
+                                  {"said": "done"}, settings.actor())
+        self.assertEqual((row["by"], row["via"]), ("web", "hermes"))
+        with mock.patch.dict(os.environ, {"WB_ACTOR": "web"}):
+            self.assertNotIn("via", settings.record({"key": "cap", "label": "Cap", "kind": "number", "value": 2}, "cap", 3,
+                                                   {"said": "done"}, settings.actor()))
+
+
 class AgentMcp(Base):
     """The agents' MCP server (#1138): skill/agents/ask-workbench/scripts/mcp_server.py, run as
     an MCP client runs it, on stdio, against this test's chat server; no network."""
@@ -34828,6 +34985,28 @@ class AgentMcp(Base):
         self.assertTrue(rpc.lines.empty())                               # the notification had none
         self.assertEqual(rpc("tools/call", {"name": "nope"})["error"]["code"], -32602)
         self.assertEqual(rpc("resources/list")["error"]["code"], -32601)
+
+    def test_the_mcp_servers_tools_follow_its_tokens_tier_and_it_reads_the_token_from_a_file(self):
+        # #1724: a token that speaks as the user sees workbench_settings too, an agent's never; and
+        # WORKBENCH_TOKEN_FILE keeps the secret out of the client's config
+        def names(rpc):
+            return {t["name"] for t in rpc("tools/list")["result"]["tools"]}
+        agent = self._server()
+        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests"})
+        self.assertEqual(agent("tools/call", {"name": "workbench_settings"})["error"]["code"], -32602)
+        f = Path(self.tmp.name) / "hermes.token"
+        f.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
+        user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
+        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "workbench_settings"})
+        got = user.tool("workbench_settings")
+        self.assertFalse(got["isError"], got)
+        self.assertIn("cap", {r["key"] for r in got["structuredContent"]["rows"]})
+        self._listening()
+        sent = user.tool("ask_workbench", text="status of the parser fix?")
+        self.assertFalse(sent["isError"], sent)
+        mine = user.tool("list_requests")["structuredContent"]["requests"]
+        self.assertEqual([r["id"] for r in mine], [sent["structuredContent"]["id"]])  # its own, by `via`
+        self.assertEqual(self.chat.thread()[-1]["via"], "hermes")
 
     def test_the_mcp_server_says_which_driver_listens_and_which_answered(self):
         # #1366: the tools said "Claude" whichever driver listened; an OpenCode session listening

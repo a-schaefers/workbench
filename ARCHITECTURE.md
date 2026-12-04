@@ -7791,7 +7791,12 @@ client; the server needs no browser.
   was `claude-workbench` with `ask_claude.py`, its every line "Claude". It is `ask-workbench`
   now (SKILL.md `name`), with `ask_workbench.py`, the MCP tool `ask_workbench` and the variables
   `WORKBENCH_URL`/`WORKBENCH_TOKEN` (`URL_VARS`, `TOKEN_VARS`: `CLAUDE_WB_URL`/`CLAUDE_WB_TOKEN`
-  still read after them); `skill/agents/claude-workbench/` stays as a pointer (a SKILL.md saying
+  still read after them; or `WORKBENCH_TOKEN_FILE`, `TOKEN_FILE_VAR`, a file holding the token, `~`
+  expanded, so a client's config names the file and never holds the secret, #1724: `client.token`;
+  the MCP server's tools follow the token's tier, `TIER` (`client.tier`: `wba-` an agent's, else
+  the user's), at most `MAX_TOOLS` 5, `workbench_settings` a user-tier token's alone (read the
+  Settings rows, or set one as the page's click), each tool's chat routes `TOOL_ROUTES`, and a
+  user-tier token's `list_requests` its own rows by `via`, from `/api/health`'s `caller`); `skill/agents/claude-workbench/` stays as a pointer (a SKILL.md saying
   it moved, and `ask_claude.py` and `mcp_server.py` that `runpy` the new scripts by path, so an
   install or MCP config made before 2.2 still runs; `ask_claude` still reaches `ask_workbench`,
   `ALIASES`, unlisted). The driver is `{tool: "claude"|"opencode", model?}` (`chat.DRIVER_TOOLS`,
@@ -7850,6 +7855,51 @@ client; the server needs no browser.
   never counts in the tab's unread (it read as a reply to the user, counted, #1128). The
   skill: a teammate's request, answered with `wb chat reply --to <id>`, the user's consent gates
   untouched.
+- **A delegate's token** (#1724, 2026-12-03): a token that speaks as the user, for a client of the
+  user's own (a script, Hermes, another Claude Code or OpenCode used as a client). `wb chat token add
+  <name> --as-user` (or the Connect page) prints `wbu-` (`chat.USER_PREFIX`) + `token_urlsafe(32)`
+  once, its entry in `chat-agents.json` with `authority: "user"` (`chat.TIERS`, `chat.token_tier`; missing is an
+  agent's), and says on stderr that its holder's words count as the user's. Only the user makes
+  one: `--as-user` is refused in one line under `store.under_model` (Claude Code's Bash, an OpenCode
+  driver's shell, another driver's, an agent's: `cli.AS_USER_REFUSED`, no dialog; a plain `token
+  add` is ungated as before), and POST `/api/tokens` and GET `/api/connect` are `chat.OWNER_ONLY`:
+  403 `agent_forbidden` to any token but the user's own or the page's session (`Handler._gate`), so
+  a leaked delegate mints no successor. `Handler._authed` takes one by `chat.delegate_for` (its
+  `wbu-` prefix and its entry's authority must both say so: an entry edited to `user` lifts no
+  `wba-` token) and returns `"user via <name>"`, `Handler.delegate` set: the user's every route
+  but the owner's, the user's whole state, wherever the user's own token works (a tunnel of
+  theirs too; no `not_local`). Its message is the user's row, stamped `via: <name>`; its
+  Idempotency-Key apart from the page's (`via:<name>`); a Settings change runs its wb child with
+  `WB_ACTOR=web:<name>` (`settings.child_env(via=)`; `store.web_child` and `store.web_via` read it,
+  `web` for every reader of the web's mark) and is logged `by: "web", via: <name>`. Both hosts
+  deliver it as `[web chat] (via <name>) …` (`viaOf`, the mod's and the OpenCode plugin's
+  `chatPrompt`), so every reader of `[web chat]` (the skill, keywords) treats it as the user's, and
+  it never makes the user away (no `away.json` write, no `--away` on its ack): they may be at the
+  terminal. Revoked like an agent's (`token_revoked` knows both prefixes; a held wait or stream
+  ends, `Handler._revoked`). There is no promote: revoke, then add again. Each token's `used` is
+  stamped at its requests (`chat.note_used`, at most once a `USED_EVERY` 60 s, under the lock), and
+  `wb chat token list` says each one's tier, when made and when last used. `/api/health` says who
+  calls, `caller: {tier, name?}`. The hosts' fence (#1707) covers it too: a `wbu-` string in a
+  command and `chat-agents.json` (`AGENTS_FILE`: a file tool on it, a command naming it with its
+  directory) are refused with `CHAT_KEY_OWN`, as the key is.
+- **The Connect page** (#1724; `chat_static/src/connect.ts`, `connect.css`, the `#connect` view
+  between Studio and Settings): which way in fits which job (the HTTP API, the MCP server, the
+  skill, the wb CLI, the Claude Code mod, the OpenCode plugin), what each can do at each
+  authority, copy-paste setup for this machine, a "Give this to your agent" Markdown handoff per
+  way (the token in it only when ticked, and only one just made on the page), a live check
+  (reachable / no token / refused, by `GET /api/v1/health` with the token checked and no cookie;
+  listening for each host), info bubbles on its terms, links to docs/chat-api.md, the OpenAPI
+  file, the skill's README and this section, and the tokens: make one (a name, an agent's or
+  speaking as you), shown once with Copy, listed with made, last used and what it sent lately
+  (`chat.tokens_view`: its rows in the thread's recent part, a delegate's by `via`), revoked in one
+  click. Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
+  with `agent_may` and `owner_only` per route (`chat.route_table`, its line from `ROUTE_SAYS`,
+  which a test holds to `ROUTES`), and the MCP server's own `TOOLS`, `TIER` and `TOOL_ROUTES`
+  (`chat.mcp_tools`, the script loaded by its path); its blocks are `chat.connect_blocks`
+  (curl, Python, the environment, `claude mcp add`, OpenCode's `opencode.json` `mcp`, an
+  `mcpServers` map, the skill's link and client line, wb, the mod's and the plugin's installs),
+  each reading the token from `WORKBENCH_TOKEN_FILE` (`chat.TOKEN_FILE_HINT`), never holding it.
+  A2A (the issue's later comment) is not built yet.
 - **Send, then wait.** `wb chat reply` writes `re` (`--to`, else `chat.taken` for the listening
   session's own calls, `chat.caller_listens`: its `CLAUDE_PID` is listener.json's `parent`, a claim
   naming no `parent` (an older mod's) counting as yes, a caller with no `CLAUDE_PID` against one that
@@ -8340,13 +8390,13 @@ the line at the top says while one waits) and `rule.settings`; *While away*, `#a
 off localhost the page isn't a secure context: own ids, `copyText` (#745), no install or push.
 
 **The shell** (#1284; the owner, 2026-11-24: merecatholicity.com's three buttons at the foot; Studio the
-fourth, 2026-12-02). Four views (`VIEWS`), `<section id="view-chat">` (the strip `#tasks`, `#hint`, `main#scroll`,
-`#jump`, `#about`, `#tray`, `#composer`), `#view-stats`, `#view-studio` and `#view-settings`; `body[data-view]`
-shows one. The hash is the route: `#chat`, `#stats`, `#studio`, `#settings`, `#t/<thread>` (the chat on one thread, with two or more: *Threads*, #1703), anything else (none too) the chat; `hashchange` switches (`setView`;
+fourth, 2026-12-02; Connect the fifth, #1724). Five views (`VIEWS`), `<section id="view-chat">` (the strip `#tasks`, `#hint`, `main#scroll`,
+`#jump`, `#about`, `#tray`, `#composer`), `#view-stats`, `#view-studio`, `#view-connect` and `#view-settings`; `body[data-view]`
+shows one. The hash is the route: `#chat`, `#stats`, `#studio`, `#connect`, `#settings`, `#t/<thread>` (the chat on one thread, with two or more: *Threads*, #1703), anything else (none too) the chat; `hashchange` switches (`setView`;
 a tab's press sets the hash, `go`), so Back walks them and a reload keeps its view. `<nav
-id="tabbar" aria-label="Primary">` holds four `button.tab[data-view]` (Studio's a palette), each a 24 px stroke icon
+id="tabbar" aria-label="Primary">` holds five `button.tab[data-view]` (Studio's a palette, Connect's a link), each a 24 px stroke icon
 over an 11 px `.tab-lbl`; the current one has `aria-current="page"`, colour and a 1 px lift, and the
-page's title names the view (`drawTitle`, `VIEW_TITLES`: `Chat · Workbench`, `Stats · Workbench`, `Studio · Workbench`, `Settings · Workbench`,
+page's title names the view (`drawTitle`, `VIEW_TITLES`: `Chat · Workbench`, `Stats · Workbench`, `Studio · Workbench`, `Connect · Workbench`, `Settings · Workbench`,
 after the unread count, `(1) Chat · Workbench`), each view with a hidden `<h1>` of its name (#1339: a screen
 reader user couldn't tell which view they were in). On a
 phone (≤600 px) it is the body's last flex child, under the composer, `56px` plus the safe area
@@ -8377,13 +8427,13 @@ the ids are as they were, and `drawShown` draws the cards of the view shown (`dr
 The manifest has no shortcuts to the views: the keyed one is built in `chat.py`, and a shortcut without the key
 would open an iPhone app keyless.
 
-**The views' API** (`window.WB`, frozen, set by `app.ts` before `stats.ts`, `studio.ts`, `settings.ts` and `tour.ts` run:
-`defer`, after it; `stats.css`, `settings.css`, `studio.css` after `app.css`): `token()` (`''` without a key),
+**The views' API** (`window.WB`, frozen, set by `app.ts` before `stats.ts`, `studio.ts`, `connect.ts`, `settings.ts` and `tour.ts` run:
+`defer`, after it; `stats.css`, `settings.css`, `studio.css`, `connect.css` after `app.css`): `token()` (`''` without a key),
 `api(path, init?)` (`fetch` with the bearer header and `cache: 'no-store'`; a plain-object body is
 sent as JSON, and a JSON or string body gets `Content-Type: application/json`), `post(path, body)`
 (`app.ts`'s `post`: JSON, the key, given up after `POST_MS` of silence; a `{ok, status, headers,
 json()}`, #1391), `view(name, {mount(root),
-show(), hide()})` (`stats` gets `#stats-body`, `studio` `#studio-body`, `settings` `#settings-rows`; mounted once, at once,
+show(), hide()})` (`stats` gets `#stats-body`, `studio` `#studio-body`, `connect` `#connect-body`, `settings` `#settings-rows`; mounted once, at once,
 shown and hidden on each switch and on `visibilitychange`, and the view shown is shown again,
 `reshowView`, when the network comes back (`online`) or the stream does after a failure, #1412; a
 second registration is ignored),
@@ -8543,7 +8593,7 @@ A change to `chat.py` or `chat_static/` also gets the browser test, in CI (*The 
 output the page draws: `settings.py`, `runs.py`, `stats.py`, `top.py`, `savings.py`, `story.py`, `mod/types/wire.d.ts` (#1528).
 
 **The page's TypeScript** (#1323, the owner, 2026-11-24: "either typescript or purescript, no more
-javascript"). `chat_static/src/` holds the sources: `app.ts`, `stats.ts`, `settings.ts`, `studio.ts`, `tour.ts` (the pages,
+javascript"). `chat_static/src/` holds the sources: `app.ts`, `stats.ts`, `settings.ts`, `studio.ts`, `connect.ts`, `tour.ts` (the pages,
 `src/tsconfig.json`: lib dom) and `sw.ts` (the service worker, `src/tsconfig.sw.json`: lib
 webworker, its `sw.d.ts` giving lib.webworker's `WorkerGlobalScope` the `ServiceWorkerGlobalScope`
 members it uses). Each is still a plain script, an IIFE (the worker's at its top), never a module: the pages share
@@ -9826,7 +9876,9 @@ its directory, by real path too), and a Bash or Monitor command (`chatKeyUse`) t
 the mod's own `wb chat url --json` is no tool call; `wb chat on` runs, as it prints a model's shell the link
 without its token, `cli._chat_link_shown`: refused, nothing could turn the chat on when `wb chat listen` said it was off), or sends an `Authorization` bearer (`--oauth2-bearer` too) to
 the web app's port (`chat/port.json`'s, else `switch.json`'s, else 8090) or `$WORKBENCH_URL`, but for an agent's
-own token (`wba-…`, no user authority). The OpenCode plugin's is the same rule (*The OpenCode plugin*). It stops
+own token (`wba-…`, no user authority); a delegate's token (`wbu-…`, #1724) in a command, and a file tool on or a
+command naming `chat-agents.json` beside the key (`AGENTS_FILE`: the tokens' hashes, where a write would make one),
+are refused the same way. The OpenCode plugin's is the same rule (*The OpenCode plugin*). It stops
 a mistake and casual misuse, never a determined process: the file is the user's, their own shell reads it, and a
 command spelled to slip past these words (a path built in code) still can; wb holds no gate on it, as the user's
 own terminal must keep reading it.
@@ -11877,7 +11929,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb image "<prompt>"` | `--n` (4; an online engine's 1), `--size WxH` (1024x1024), `--seed`, `--ref <img>…`, `--out DIR`, `--engine`, `--role ROLE` (a role's image generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Images*; refuses while the GPU is held (`--wait` queues), an engine off this GPU (`"gpu": false`, another host) runs beside tasks; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets images.json's `"default"` (*The default engines*). |
 | `wb audio "<text>"` | `--kind speech\|sfx\|music`, `--n` (3; an online engine's 1), `--seconds S` (the entry's `seconds`, else `audio.DEFAULT_SECONDS`: 5 sfx, 30 music, 10 otherwise), `--voice NAME` (the entry's first of `voices`), `--ref <clip>…`, `--lyrics FILE\|-`, `--seed`, `--engine`, `--role ROLE` (a role's audio generator, #1652), `--out DIR`, `--no-check`, `--list`, `--default NAME`, `--wait` | *Audio*; `--n` below 1 refused before any lease (exit 2, #592); a clip that isn't audio fails it; GPU as `wb image`; an option the engine lacks is refused. `--default NAME` (no text) sets audio.json's `"default_<its kind>"`; never the listener (*The default engines*). |
 | `wb video "<prompt>"` | `--n` (2; an online engine's 1), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
-| `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back\|theme\|thread]` | `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once), `token list`, `token revoke <name>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `theme [opencode-dark\|claude-light\|claude-dark]` (the web app's theme for every device, chat.json `theme`, #1719: `web app theme: OpenCode dark (default)`, `Claude light` or `Claude dark`; another name, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Theme row's command); the hosts' (#1702, *Threads*): `thread --session <id> --pid <Claude Code> --events <wb events> [--cwd]` (the mod's) or `thread --pid <server> [--follows <session>]` as an OpenCode session (the plugin's), `[--title] [--headless]`: `<thread> open\|alias\|attach\|same`, exit 1 for an agent's call or a `--pid` this wb doesn't run under; `thread --standby\|--close [--session] [--pid]`: `<thread> standby\|close` or `none`; `thread list` (the roster, one JSON line each, with `live`); `--thread <id>` on `reply`, `ack`, `ended`, `notice` (the host's thread on the row, else the writer's, `chat.stamp`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
+| `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back\|theme\|thread]` | `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once; `--as-user`: a delegate's `wbu-` token that speaks as the user, #1724, refused in a model's shell), `token list` (each one's tier, made, last used), `token revoke <name>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `theme [opencode-dark\|claude-light\|claude-dark]` (the web app's theme for every device, chat.json `theme`, #1719: `web app theme: OpenCode dark (default)`, `Claude light` or `Claude dark`; another name, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Theme row's command); the hosts' (#1702, *Threads*): `thread --session <id> --pid <Claude Code> --events <wb events> [--cwd]` (the mod's) or `thread --pid <server> [--follows <session>]` as an OpenCode session (the plugin's), `[--title] [--headless]`: `<thread> open\|alias\|attach\|same`, exit 1 for an agent's call or a `--pid` this wb doesn't run under; `thread --standby\|--close [--session] [--pid]`: `<thread> standby\|close` or `none`; `thread list` (the roster, one JSON line each, with `live`); `--thread <id>` on `reply`, `ack`, `ended`, `notice` (the host's thread on the row, else the writer's, `chat.stamp`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
 | `wb try` | `--model <id>` (a GPU model's fragment will do; an API id never matches one), `--queue` (accepted, a no-op: the sample queues behind the GPU's holders as any start does, #1251, #1322), `--force` (passed to wb start: the sample waits for a model whose server isn't up yet, else exit 3 with wb start's can't-run refusal, whose `--force` advice wb try once rejected as an unknown argument, #1297) | A sample trial (#112): `workbench/try/project/` copied to `~/.local/share/workbench/try/<n>` (not the state dir, hidden from the lane, #164), started as `try-<n>` on `workbench/try/spec.md`, `--size trivial --trial` (so the trivial role's model, an API one when the user put it there, #1016) and `--no-sign`, set up by `wb init --no-sign` (a locked key failed it or hung it on a prompt, #1226), its test `sys.executable` (#530); Claude's hidden check `workbench/try/check.py <worktree>`; a refusal removes the copy (#161). An API `--model`: exit 3, `<id> is an API model: wb try runs on GPU models only`, before the copy (#1014). A sample on the trivial role's API model (task.json `via`/`role`, #1016) says so in wb start's model line (#1322: its own line went). |
 | `wb chat reply --turn-answer` | `--text`, `--to <id>` (again for more), `--if-owed` (the OpenCode plugin's: only the `--to` messages its session still owes, `chat.owed`; none: `not owed: the session replied`, exit 0; a post says `sent to the web chat: <ids>`; without `--turn-answer` and `--to`, exit 1) | The mod's: a turn's own answer for a web message it didn't reply to (*The web chat listener*, #1352): an `auto` row, cut to `chat.TURN_ANSWER_MAX` 4,000 characters (`chat.turn_answer`). The OpenCode plugin's the same, with `--if-owed` (*The web chat on OpenCode*). |
 | `wb init <dir>` | `--no-sign` (its commits unsigned, whatever `commit.gpgsign` says; else signed as accept's, `UNLOCK` at once for a locked key, #1226) | git, a first commit, AGENTS.md → CLAUDE.md (#931; nothing while `gitops.under_way`), no hooks run (#1254). Refuses home or above, inside another repo (but a home repo nests, #684), a repo git refuses (`gitops.NotARepo`), no git identity, likely secrets or uncovered installed directories. |
@@ -12205,7 +12257,7 @@ $WB_HOME (~/.local/state/workbench)
   chat.json ($WB_CHAT_CONFIG)    {"hosts": [...], "upload_mb": 25, "upload_message_mb": 50, "theme": "opencode-dark"}; an old `bind` is ignored (#1616); `theme` the web app's (opencode-dark, claude-light, claude-dark; else the first: #1719, `wb chat theme`)
   chat-token ($WB_CHAT_TOKEN)    mode 600; the user's alone: no orchestrator reads, prints or sends it (#1707, *The web app's key*);
                                  the page's `wb_session` cookie is an HMAC keyed by it, never it (*CSRF and origin*)
-  chat-agents.json               beside chat-token, mode 600: {"agents": {"<name>": {"sha256", "ts"}}, "revoked"?: {"<sha256>": ts}}
+  chat-agents.json               beside chat-token, mode 600: {"agents": {"<name>": {"sha256", "ts", "authority"?: "user" (a delegate's, #1724), "used"?}}, "revoked"?: {"<sha256>": ts}}
                                  (wb chat token; *Other agents*, #1042; revoked: the newest 200, so a revoked token is told so, #1138)
   savings.json ($WB_SAVINGS)     {"kwh_price": N} (wb spend --price; off removes it; other keys kept)
   AGENTS.md ($WB_AGENTS_MD)      the user's own file for agents, every project's (*What the agent knows*, #1061); wb only reads it

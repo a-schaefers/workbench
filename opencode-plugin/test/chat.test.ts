@@ -293,6 +293,21 @@ test('a waiting message is claimed, prompted in as a steer, and acked once OpenC
   expect(w.said().filter(s => s.startsWith('chat ack'))).toEqual([`chat ack ${id} --by ses_root --how now --away`])
 })
 
+// #1724 (2026-12-03): a delegate's message is the user's, via the client the user named, and the
+// user may be at the terminal meanwhile: never acked `--away`
+test('a delegate\'s message goes in as the user\'s via its name, and its receipt never makes the user away', async () => {
+  const id = '1800000000000-abc124'
+  const w = world({ 'open.json': waiting(message(id, 'status?', { via: 'hermes' })) })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  w.calls.length = 0
+  await w.lane.poll()
+  expect(String((w.prompts[0] as { text?: string })?.text).startsWith('[web chat] (via hermes) status?')).toBe(true)
+  await w.lane.event({ id: 'e1', type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(id) } })
+  expect(w.said().filter(s => s.startsWith('chat ack'))).toEqual([`chat ack ${id} --by ses_root --how now`])
+  expect(chatPrompt({ id, from: 'user', via: 'a] [b', text: 'hi' }).startsWith('[web chat] hi')).toBe(true)
+})
+
 test('the turn\'s answer goes to the message it took unless the session replied, then the turn\'s end', async () => {
   const id = '1800000000000-abc123'
   const w = world({ 'open.json': waiting(message(id, 'status?')) })

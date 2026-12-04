@@ -6,8 +6,10 @@ on the web chat) through the chat's API, and print the driver's replies.
     ask_workbench.py --after <message or reply id> [--timeout S]     # wait for a later report
 
 Environment: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090) and WORKBENCH_TOKEN
-(this agent's token, from `wb chat token add <name>`); CLAUDE_WB_URL and CLAUDE_WB_TOKEN, their
-names before 2.2, still work. Standard library only.
+(this agent's token, from `wb chat token add <name>`), or WORKBENCH_TOKEN_FILE, a file holding it
+(mode 0600: the token stays out of configs, argv and shell history); CLAUDE_WB_URL and
+CLAUDE_WB_TOKEN, their names before 2.2, still work. A token made `--as-user` (`wbu-`) speaks as
+the user: its requests are the user's own words. Standard library only.
 
 Prints each of the driver's replies to stdout as it comes, and on stderr the ids to follow up
 with and which driver answered ("[answered by OpenCode (<its model>)]", when the chat says).
@@ -47,6 +49,8 @@ TRANSIENT = (502, 503, 504)
 # The variables, the new names first: the old ones (CLAUDE_WB_*) named one driver where either
 # answers (#1366, 2026-11-25), and an install made before 2.2 still sets them
 URL_VARS, TOKEN_VARS = ("WORKBENCH_URL", "CLAUDE_WB_URL"), ("WORKBENCH_TOKEN", "CLAUDE_WB_TOKEN")
+# the token read from a file instead (#1724): a config can name the file, never hold the secret
+TOKEN_FILE_VAR = "WORKBENCH_TOKEN_FILE"
 # the chat's driver names (a reply's `driver.tool`, the listener's `driver`), as a person reads them
 DRIVERS = {"claude": "Claude Code", "opencode": "OpenCode"}
 RETRY_FIRST, RETRY_MOST = 1.0, 15.0
@@ -93,6 +97,26 @@ def env(names: tuple[str, ...]) -> str:
     return next((v for n in names if (v := os.environ.get(n, ""))), "")
 
 
+def token() -> str:
+    """The token: WORKBENCH_TOKEN (or its old name), else the first line of WORKBENCH_TOKEN_FILE
+    (``~`` expanded); "" for neither. A file that can't be read is said, never taken for none."""
+    if got := env(TOKEN_VARS):
+        return got
+    path = os.environ.get(TOKEN_FILE_VAR, "")
+    if not path:
+        return ""
+    try:
+        return Path(path).expanduser().read_text(encoding="utf-8").strip().split("\n")[0].strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise SystemExit(_say(f"{TOKEN_FILE_VAR}: can't read {path} ({e.__class__.__name__})", 3)) from None
+
+
+def tier(secret: str) -> str:
+    """The token's authority by its prefix (#1724): "agent" for `wba-`, else "user" (a delegate's
+    `wbu-`, or the user's own token)."""
+    return "agent" if secret.startswith("wba-") else "user"
+
+
 def who(driver) -> str:
     """A driver as the chat reports it (`{tool, model?}`) in words: "Claude Code", "OpenCode
     (<provider>/<model>)"; "" when the chat doesn't say (a chat before 2.2)."""
@@ -106,10 +130,10 @@ def call(method: str, path: str, body=None, headers=None, timeout: float = 30, a
     """(status, JSON) for one request to the chat; Refused for 401 and 403. ``answered``, a dict,
     gets the response's headers (the MCP server reads Idempotent-Replayed from them)."""
     base = env(URL_VARS).rstrip("/")
-    token = env(TOKEN_VARS)
-    if not base or not token:
-        raise SystemExit(_say("set WORKBENCH_URL and WORKBENCH_TOKEN", 3))
-    h = {"Authorization": f"Bearer {token}", **(headers or {})}
+    secret = token()
+    if not base or not secret:
+        raise SystemExit(_say("set WORKBENCH_URL and WORKBENCH_TOKEN (or WORKBENCH_TOKEN_FILE)", 3))
+    h = {"Authorization": f"Bearer {secret}", **(headers or {})}
     if isinstance(body, dict):
         body, h["Content-Type"] = json.dumps(body).encode(), "application/json"
     req = urllib.request.Request(base + path, data=body, method=method, headers=h)

@@ -130,6 +130,20 @@ runs the new scripts.
     - `wb chat token list` names the agents; `wb chat token revoke <name>` ends one at once
       (the next request is 401 `token_revoked`; a held wait answers it too and an open stream
       closes).
+  - **A delegate's** (`wb chat token add <name> --as-user`, or the web app's Connect page;
+    `wbu-…`, kept as an agent's is): speaks as the user, for a client of the user's own (a script,
+    Hermes, another Claude Code or OpenCode used as a client). It reaches every route the user's
+    token does, but `GET /api/connect` and `POST /api/tokens` (the user's own token or the page's
+    session alone: a token never makes another), and works wherever the user's token works. Its
+    messages are the user's (`from: "user"`), stamped `via: "<name>"`; the driver gets them as
+    `[web chat] (via <name>) …` and treats them as the user's, and they never mark the user away.
+    A Settings change it makes is recorded `by: "web", via: "<name>"`. It never lifts a repo's
+    local-only, the day cap or a paid limit: those are the user's settings, which hold for the user
+    too. Only the user makes one: `--as-user` is refused in a model's shell (Claude Code's, an
+    OpenCode driver's, an agent's). Revoked as an agent's is, at once.
+  - Either kind can be read from a file: `WORKBENCH_TOKEN_FILE=<path>` (`~` expanded) in place of
+    `WORKBENCH_TOKEN`, for `ask_workbench.py` and the MCP server, so a client's config names the
+    file and never holds the token.
 - **Agents never carry the user's authority.** An agent's message is stored with `role:
   "agent"` and `from: "<name>"`. The driver gets it as `[agent <name>] …`, not as the user's
   `[web chat] …`, and treats it as a teammate's request. Anything that needs the user's yes
@@ -280,7 +294,7 @@ The user's own token reads everything, as below.
 
 ## An MCP server
 
-`skill/agents/ask-workbench/scripts/mcp_server.py` puts the agent flow behind three MCP tools,
+`skill/agents/ask-workbench/scripts/mcp_server.py` puts the agent flow behind three MCP tools (four for a delegate's token),
 for an agent or tool that speaks MCP. It is a stdio server (newline-delimited JSON-RPC), standard
 library only, started by the agent's MCP client. It reads the same `WORKBENCH_URL` and
 `WORKBENCH_TOKEN` as `ask_workbench.py`, from its environment (`CLAUDE_WB_URL` and
@@ -315,22 +329,29 @@ is said so, nothing sent). It listens on nothing but stdio. It refuses a `WORKBE
   once nobody has listened for 10 seconds more (a session that comes back meanwhile goes on to
   `done`).
 - **`list_requests {}`**: the agent's 20 newest requests, how far each got, and which driver
-  listens, if any.
+  listens, if any (a delegate's: its own, by `via`).
+- **`workbench_settings {key?, value?}`** (a delegate's token only, `wbu-…`; an agent's never
+  lists it): the Settings rows, or with `key` and `value` one row changed as the page's click
+  changes it (`POST /api/settings`).
+
+The tools follow the token's tier, at most five.
 
 The config, one line. For OpenCode (`opencode.json`; `codemode: false` offers the tools as
 themselves, not behind `execute`):
 
 ```json
-"mcp": {"servers": {"ask-workbench": {"type": "local", "command": ["python3", "/path/to/workbench/skill/agents/ask-workbench/scripts/mcp_server.py"], "environment": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN": "wba-…"}, "codemode": false}}}
+"mcp": {"servers": {"ask-workbench": {"type": "local", "command": ["python3", "/path/to/workbench/skill/agents/ask-workbench/scripts/mcp_server.py"], "environment": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/my-agent"}, "codemode": false}}}
 ```
 
 For clients that read an `mcpServers` map (Cursor's `mcp.json`, Gemini CLI's `settings.json`):
 
 ```json
-"mcpServers": {"ask-workbench": {"command": "python3", "args": ["/path/to/workbench/skill/agents/ask-workbench/scripts/mcp_server.py"], "env": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN": "wba-…"}}}
+"mcpServers": {"ask-workbench": {"command": "python3", "args": ["/path/to/workbench/skill/agents/ask-workbench/scripts/mcp_server.py"], "env": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/my-agent"}}}
 ```
 
-The token is the agent's own (`wb chat token add <name>`), with an agent's view and limits.
+The token is the agent's own (`wb chat token add <name>`), with an agent's view and limits, in
+the file `WORKBENCH_TOKEN_FILE` names (`WORKBENCH_TOKEN` holding it works too). The web app's
+Connect page fills these in for this machine.
 
 ## Endpoints
 
@@ -340,7 +361,9 @@ Every `/api/` path below needs the bearer token. *User only* means an agent toke
 `{"api": 1, "listening": bool, "driver"?: {"tool": "claude"|"opencode", "model"?}}`. `listening`
 is true while a driver (a Claude Code or OpenCode session in workbench mode, with the web chat
 on; OpenCode's while a terminal shows that session) is listening, and `driver` says which, only
-then (*The driver*). An agent's first call.
+then (*The driver*). `caller` says who calls: `{"tier": "user"}` for the user's token or the
+page, `{"tier": "user", "name": <delegate>}` for a delegate's, `{"tier": "agent", "name"}` for an
+agent's. An agent's first call.
 
 ### `GET /api/state`
 The whole state the page draws (an agent's token gets its own view: *An agent's view*):
@@ -639,6 +662,22 @@ through the same writer with `wb settings set`, on the user's yes in the convers
 say who ran it (`by`: `claude` under Claude Code, `opencode` from an OpenCode session, `agent`,
 or `terminal`), and so does a row's own `wb` command typed anywhere (`wb coding ask` at a
 terminal is `by: "terminal"`). Each recorded change moves the state's `settings`, so an open page draws it.
+
+### `GET /api/connect` (the user's own)
+The web app's Connect page's data: `url` (this machine's base), `routes` (every route: `method`,
+`path`, `says`, `agent` whether an agent's token may call it, `delegate` whether a delegate's
+token may), `tools` (the MCP server's: `name`, `tier`, `says`, `routes`), `tokens` (each one's
+`name`, `tier`, `ts`, `used`, `sent`, `last`: never a secret), `blocks` (copy-paste setup for this
+machine, each reading the token from `WORKBENCH_TOKEN_FILE`), `paths`, `links` and `found` (whether
+the mod and the OpenCode plugin are installed). 403 `agent_forbidden` to an agent's or a delegate's
+token.
+
+### `POST /api/tokens` (the user's own)
+`{name, authority: "agent"|"user"}` makes a token: 200 `{name, authority, token, tokens}`, the
+token shown this once (`wba-…` an agent's, `wbu-…` a delegate's). `{revoke: name}` ends one: 200
+`{revoked, tokens}`, 404 for no such token. 400 for a bad name, a name taken, or another
+`authority`. 403 `agent_forbidden` to an agent's or a delegate's token, so a leaked token can't
+make a successor.
 
 ### `GET /api/stats` (user only)
 The Stats view's history: `{"feed": <wb stats --json>, "routes": <wb route --json, or null>,

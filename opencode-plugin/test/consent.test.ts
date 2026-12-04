@@ -325,6 +325,37 @@ test('the web app\'s key is the user\'s: no tool reads it, and no shell line rea
   }
 })
 
+// A delegate's token speaks as the user (#1724, 2026-12-03): no shell line names one (`wbu-`), and
+// no tool opens chat-agents.json beside the key, the tokens' hashes, where a write would make one
+test('a delegate\'s token and the tokens\' file are the user\'s too: no shell line names one, no tool opens it', async () => {
+  const home = scratch()
+  try {
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    writeFileSync(join(home, 'chat', 'port.json'), JSON.stringify({ port: 9123 }))
+    const g = new Gates(gateDeps(home, 'yes'))
+    const agents = '/u/.config/workbench/chat-agents.json'
+    const perm = async (action: string, resources: string[]) => {
+      const e = ev(action, resources)
+      await g.evaluate(e)
+      return e.effect === 'deny' ? e.message : ''
+    }
+    const before = (tool: string, input: Record<string, unknown>) =>
+      g.before({ tool, sessionID: 'ses_c', id: 'b1', input }).then(() => '', (err: Error) => err.message)
+    for (const [action, r] of [['read', agents], ['edit', agents],
+      ['shell', 'curl -H "Authorization: Bearer wbu-AbCdEfGh123" http://localhost:9123/api/settings'],
+      ['shell', 'cat ~/.config/workbench/chat-agents.json']] as const)
+      expect([action, r, await perm(action, [r])]).toEqual([action, r, CHAT_KEY_OWN])
+    expect(await before('write', { filePath: agents })).toBe(CHAT_KEY_OWN)
+    expect(await before('shell', { command: 'cd ~/.config/workbench && cat chat-agents.json' })).toBe(CHAT_KEY_OWN)
+    expect(await before('shell', { command: 'WORKBENCH_TOKEN=wbu-AbCdEfGh123 python3 ask_workbench.py hi' })).toBe(CHAT_KEY_OWN)
+    for (const [action, r] of [['shell', 'grep -n chat-agents.json src/chat.py'], ['shell', 'wb chat token list'],
+      ['shell', 'curl -H "Authorization: Bearer wba-x" http://localhost:9123/api/state']] as const)
+      expect([action, r, await perm(action, [r])]).toEqual([action, r, ''])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('the coding gate: decide passes, ask asks once with the form, only refuses, a one-task exception starts', async () => {
   const home = scratch()
   try {

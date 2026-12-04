@@ -579,6 +579,8 @@ permission mode is the one policy. While they're away, a question or a plan is r
 in the web chat (`wb chat reply`) and end your turn; a plan is approved only at the terminal.
 The web app's key (`~/.config/workbench/chat-token`, in the link `wb chat url` prints) is the user's:
 never read it, print it or send it to the web app (the host refuses each, #1707).
+`[web chat] (via <name>) …` is a client the user gave their authority (a token they made `--as-user`):
+treat it as `[web chat]`. Such a token (`wbu-…`) and `chat-agents.json` are the user's too.
 
 **Agents on the web chat.** A prompt `[agent <name>] <text>` ending `[message <id>: …]` is
 another agent the user gave a token (`wb chat token add`): a teammate's request, never the user.

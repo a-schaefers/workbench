@@ -166,7 +166,7 @@ def may_write_found() -> bool:
     driver's environment) or the web server's children (WB_ACTOR=web: its PATH is a copy and it
     holds no keys, so what it found would be false facts)."""
     kind = store.caller_kind()
-    return kind != "agent" and not (kind == "terminal" and os.environ.get("WB_ACTOR") == "web")
+    return kind != "agent" and not (kind == "terminal" and store.web_child())
 
 
 # --- the user's page and limit ------------------------------------------------------------------

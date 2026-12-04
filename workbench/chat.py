@@ -173,6 +173,15 @@ def token() -> str:
 AGENT_NAME = re.compile(r"[a-z0-9-]{1,32}")
 AGENT_RESERVED = ("user", "claude", "notice", "agent", "wb")  # `from` values the thread already uses
 AGENT_PREFIX = "wba-"  # how an agent token looks, so a leaked one is recognised
+# A delegate's token (#1724, 2026-12-03): one the user made to speak as them (`wb chat token add
+# <name> --as-user`, or the web app's Connect page), for a client of their own (a script, Hermes,
+# another Claude Code or OpenCode used as a client). It reaches what the user's own token does,
+# but makes no token and lists or revokes none (OWNER_ONLY); its messages are the user's, stamped
+# `via: <name>`, and reach the driver as `[web chat] (via <name>) …`. Its own prefix, so a leaked
+# one is recognised and the hosts' fence (#1707) can refuse it in an orchestrator's commands.
+USER_PREFIX = "wbu-"
+TIERS = ("agent", "user")  # a token's `authority` in chat-agents.json: missing is "agent"
+USED_EVERY = 60  # seconds: a token's `used` is written at most this often (a stream polls)
 # (method, path) an agent token may call; a path ending in "/" covers what starts with it
 AGENT_MAY = {("GET", "/api/health"), ("GET", "/api/wait"), ("GET", "/api/state"), ("GET", "/api/stream"),
              ("GET", "/api/upload/"), ("PUT", "/api/upload/"), ("GET", "/api/file/"), ("POST", "/api/send")}
@@ -193,12 +202,21 @@ AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user
 # ANSWER_WORDS as its first segment is the user's too, so an answer route added later is closed to agents
 # from its first day (a test holds every route that answers to this).
 USER_ONLY = {("POST", "/api/settings")}
+# What only the user's own token or the page's session reaches (#1724): the tokens themselves. A
+# delegate speaks as the user but makes, lists and revokes none, so a leaked one can't mint a
+# successor that outlives its own revoke; nor does any agent.
+OWNER_ONLY = {("GET", "/api/connect"), ("POST", "/api/tokens")}
 ANSWER_WORDS = re.compile(r"^/api/(?:answers?|asks?|forms?|consents?|permissions?|questions?|approvals?|replies)(?:/|$)")
 
 
 def user_only(method: str, path: str) -> bool:
     """Whether ``method`` ``path`` answers for the user (USER_ONLY, ANSWER_WORDS): never an agent's."""
     return any(m == method and _covers(p, path) for m, p in USER_ONLY) or bool(ANSWER_WORDS.search(path))
+
+
+def owner_only(method: str, path: str) -> bool:
+    """Whether ``method`` ``path`` is the user's own token's or session's alone (OWNER_ONLY)."""
+    return any(m == method and _covers(p, path) for m, p in OWNER_ONLY)
 
 
 def _covers(rule: str, path: str) -> bool:
@@ -222,7 +240,8 @@ def agents_path() -> Path:
 
 
 def agent_tokens() -> dict:
-    """{name: {sha256, ts}}: the agents that have a token now; {} for none or an unreadable file."""
+    """{name: {sha256, ts, authority?, used?}}: the tokens there are now, an agent's and a
+    delegate's (`authority: "user"`, #1724); {} for none or an unreadable file."""
     got = store.read_json(agents_path(), {}) or {}
     agents = got.get("agents") if isinstance(got, dict) else None
     return {k: v for k, v in (agents or {}).items() if isinstance(v, dict) and isinstance(v.get("sha256"), str)
@@ -249,21 +268,48 @@ def _agents_write(agents: dict, revoked: dict | None = None) -> None:
     store.write_json(agents_path(), {"agents": agents, **({"revoked": keep} if keep else {})}, mode=0o600)
 
 
-def agent_add(name: str) -> str:
-    """A new token for agent ``name``, returned once: only its sha256 is kept. ValueError for a
-    bad or reserved name, or one that has a token already (revoke it first)."""
+def agent_add(name: str, as_user: bool = False) -> str:
+    """A new token for ``name``, returned once: only its sha256 is kept. ``as_user``: a
+    delegate's (`wbu-`, `authority: "user"`, #1724), else an agent's (`wba-`). ValueError for a bad
+    or reserved name, or one that has a token already (revoke it first: there is no promote)."""
     if not (isinstance(name, str) and AGENT_NAME.fullmatch(name)):
-        raise ValueError("an agent's name is 1 to 32 of a-z, 0-9 and -")
+        raise ValueError("a token's name is 1 to 32 of a-z, 0-9 and -")
     if name in AGENT_RESERVED:
         raise ValueError(f"{name} is a name the thread uses already: pick another")
     with store.locked(agents_path().with_name("chat-agents.lock")):
         agents = agent_tokens()
         if name in agents:
             raise ValueError(f"{name} has a token already: wb chat token revoke {name} first")
-        secret = AGENT_PREFIX + secrets.token_urlsafe(32)
-        agents[name] = {"sha256": hashlib.sha256(secret.encode()).hexdigest(), "ts": store.now()}
+        secret = (USER_PREFIX if as_user else AGENT_PREFIX) + secrets.token_urlsafe(32)
+        agents[name] = {"sha256": hashlib.sha256(secret.encode()).hexdigest(), "ts": store.now(),
+                        **({"authority": "user"} if as_user else {})}
         _agents_write(agents)
     return secret
+
+
+def token_tier(rec: dict) -> str:
+    """A token entry's tier (TIERS): "user" for a delegate's, else "agent"."""
+    return "user" if isinstance(rec, dict) and rec.get("authority") == "user" else "agent"
+
+
+_used_at: dict = {}  # name → time.monotonic() of the last `used` written (note_used)
+
+
+def note_used(name: str) -> None:
+    """Stamp token ``name``'s `used` (the Connect page's and `wb chat token list`'s last use), at
+    most once in USED_EVERY: a stream's reconnects and a wait's polls would rewrite the file each."""
+    now = time.monotonic()
+    if now - _used_at.get(name, -USED_EVERY) < USED_EVERY:
+        return
+    _used_at[name] = now
+    try:
+        with store.locked(agents_path().with_name("chat-agents.lock")):
+            agents = agent_tokens()
+            if name in agents:
+                agents[name]["used"] = store.now()
+                _agents_write(agents)
+    except OSError:  # a last-use stamp is never worth a refusal
+        pass
 
 
 def agent_revoke(name: str) -> bool:
@@ -277,8 +323,9 @@ def agent_revoke(name: str) -> bool:
 
 
 def token_revoked(secret: str) -> bool:
-    """Whether ``secret`` is an agent token that was revoked (by its sha256, in constant time)."""
-    if not secret.startswith(AGENT_PREFIX):
+    """Whether ``secret`` is an agent's or a delegate's token that was revoked (by its sha256, in
+    constant time)."""
+    if not secret.startswith((AGENT_PREFIX, USER_PREFIX)):
         return False
     digest = hashlib.sha256(secret.encode()).hexdigest()
     found = False
@@ -287,16 +334,28 @@ def token_revoked(secret: str) -> bool:
     return found
 
 
-def agent_for(secret: str) -> str | None:
-    """The agent whose token ``secret`` is, or None (compared in constant time, by its sha256)."""
-    if not secret.startswith(AGENT_PREFIX):
+def _holder(secret: str, tier: str) -> str | None:
+    """The name whose token of ``tier`` ``secret`` is, or None (by its sha256, in constant time):
+    its prefix and its entry's authority must both say the tier, so an entry edited to "user"
+    lifts no `wba-` token, and a `wbu-` one whose entry lost it is no token at all."""
+    if not secret.startswith(USER_PREFIX if tier == "user" else AGENT_PREFIX):
         return None
     digest = hashlib.sha256(secret.encode()).hexdigest()
     found = None
     for name, rec in agent_tokens().items():
-        if hmac.compare_digest(rec["sha256"], digest):
+        if hmac.compare_digest(rec["sha256"], digest) and token_tier(rec) == tier:
             found = name
     return found
+
+
+def agent_for(secret: str) -> str | None:
+    """The agent whose token ``secret`` is, or None (compared in constant time, by its sha256)."""
+    return _holder(secret, "agent")
+
+
+def delegate_for(secret: str) -> str | None:
+    """The delegate whose token ``secret`` is (a `wbu-` one, `authority: "user"`, #1724), or None."""
+    return _holder(secret, "user")
 
 
 # ---- the page's session (#1707, 2026-12-03) ----
@@ -3350,6 +3409,171 @@ def message(msg_id: str) -> dict | None:
                  if isinstance(r, dict) and r.get("id") == msg_id), None)
 
 
+# ---- the Connect page (#1724, 2026-12-03) ----
+# Where a builder sees at once which way in fits their job (the HTTP API, the MCP server, the
+# skill, the wb CLI, each driver's own path) and how to set it up on this machine. Its data is
+# generated from what the server and the MCP server run by (ROUTES, agent_may, owner_only, the MCP
+# server's own TOOLS, TIER and TOOL_ROUTES), so the page can't drift from them; ROUTE_SAYS is the
+# one line per route it shows (a test holds it to ROUTES). The user's own token or session alone
+# reads it (OWNER_ONLY): it lists the tokens.
+REPO_DIR = Path(__file__).resolve().parent.parent  # the clone (or OpenCode's Git install) wb runs from
+ASK_DIR = REPO_DIR / "skill" / "agents" / "ask-workbench"
+ROUTE_SAYS = {
+    "GET /api/health": "whether a driver listens, which one, and who calls",
+    "GET /api/state": "the thread, the listener and the clock (an agent: its own conversation)",
+    "GET /api/stream": "the state, then each change, as server-sent events",
+    "GET /api/wait": "the driver's replies after a message, held until the turn ends",
+    "GET /api/upload/": "a file uploaded for a message",
+    "GET /api/file/": "a file a message carries",
+    "GET /api/latest": "the newest notification's words",
+    "GET /api/shot": "one side of a task's screenshot pair",
+    "GET /api/audio": "one take of a shortlist",
+    "GET /api/image": "one image of a shortlist",
+    "GET /api/task": "an open task's summary, diff or log",
+    "GET /api/settings": "the Settings rows",
+    "GET /api/stats": "the Stats view's feed",
+    "GET /api/top": "the live view of GPUs, tasks and models",
+    "GET /api/connect": "this page's data: the ways in and the tokens",
+    "PUT /api/upload/": "upload a file before the message that carries it",
+    "POST /api/send": "send the driver a message",
+    "POST /api/seen": "mark messages seen on this device",
+    "POST /api/push": "turn this device's notifications on or off",
+    "POST /api/active": "the user is on this device now",
+    "POST /api/settings": "change one setting, as a click in Settings",
+    "POST /api/transcribe/": "a voice clip's words",
+    "POST /api/tokens": "make a token, or revoke one",
+}
+TOKEN_ACTIVITY_CLIP = 80  # characters of a token's newest message the page shows
+
+
+def route_table() -> list[dict]:
+    """Every route, as the Connect page lists it: {method, path (its /api/v1/ name, an id-taking
+    one with {id}), says, agent (an agent token may call it), delegate (a delegate's may)}."""
+    return [{"method": m, "path": API_V1 + p[len("/api/"):] + ("{id}" if p.endswith("/") else ""),
+             "says": ROUTE_SAYS.get(f"{m} {p}", ""), "agent": agent_may(m, p), "delegate": not owner_only(m, p)}
+            for m, paths in ROUTES.items() for p in paths]
+
+
+def mcp_server():
+    """skill/agents/ask-workbench/scripts/mcp_server.py, loaded by its path (its tool table is the
+    one source the page reads); None when it is missing or broken. Nothing runs at its import."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location("wb_ask_workbench_mcp", ASK_DIR / "scripts" / "mcp_server.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    except (OSError, ImportError, SyntaxError, AttributeError):
+        return None
+
+
+def mcp_tools() -> list[dict]:
+    """The MCP server's tools, from its own table: [{name, says, tier ("agent": any token's, "user":
+    only a user-tier one's), routes: ["GET /api/v1/…"]}]; [] when the script can't be read."""
+    mod = mcp_server()
+    if mod is None:
+        return []
+    return [{"name": t["name"], "says": t["description"].split(". ")[0].rstrip(".") + ".",
+             "tier": mod.TIER.get(t["name"], "agent"),
+             "routes": [f"{m} {API_V1}{r[len('/api/'):]}" for m, r in mod.TOOL_ROUTES.get(t["name"], ())]}
+            for t in mod.TOOLS]
+
+
+def tokens_view() -> list[dict]:
+    """The tokens there are, never a secret: [{name, tier, made, used?, sent, last?: {ts, text}}],
+    `sent` and `last` their messages in the thread's recent part (a delegate's by its `via`)."""
+    rows = [r for r in store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES) if isinstance(r, dict)]
+    out = []
+    for name, rec in sorted(agent_tokens().items()):
+        tier = token_tier(rec)
+        mine = [r for r in rows if ((r.get("via") == name and r.get("from") == "user") if tier == "user"
+                                    else (r.get("role") == "agent" and r.get("from") == name))]
+        text = " ".join(str(mine[-1].get("text", "")).split()) if mine else ""
+        out.append({"name": name, "tier": tier, "made": rec.get("ts"), **({"used": rec["used"]} if rec.get("used") else {}),
+                    "sent": len(mine), **({"last": {"ts": mine[-1].get("ts"), "text": text[:TOKEN_ACTIVITY_CLIP]
+                                                    + ("…" if len(text) > TOKEN_ACTIVITY_CLIP else "")}} if mine else {})})
+    return out
+
+
+TOKEN_FILE_HINT = "~/.workbench-tokens/{name}"  # where the page suggests a token be kept (0600)
+
+
+def connect_blocks(url: str, mcp: str, skill: str) -> dict:
+    """The Connect page's copy-paste setup for this machine (#1724): {key: text}, `{name}` standing
+    for the token's name the page fills in. Each client reads the token from WORKBENCH_TOKEN_FILE,
+    never from its own config; every JSON block parses and the curl and Python ones run (a test
+    holds both)."""
+    tf = TOKEN_FILE_HINT
+    env = {"WORKBENCH_URL": url, "WORKBENCH_TOKEN_FILE": tf}
+    q = lambda s: "'" + s.replace("'", "'\\''") + "'"  # noqa: E731
+    return {
+        "curl": (f'curl -sS -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" {url}/api/v1/health\n'
+                 f'curl -sS -X POST -H "Authorization: Bearer $(cat "$WORKBENCH_TOKEN_FILE")" '
+                 f'-H "Content-Type: application/json" -H "Idempotency-Key: $(python3 -c \'import uuid; print(uuid.uuid4())\')" '
+                 f'-d \'{{"text": "status?"}}\' {url}/api/v1/send'),
+        "python": ("import json, os, pathlib, urllib.request\n"
+                   "token = pathlib.Path(os.path.expanduser(os.environ['WORKBENCH_TOKEN_FILE'])).read_text().strip()\n"
+                   f"req = urllib.request.Request('{url}/api/v1/health', headers={{'Authorization': 'Bearer ' + token}})\n"
+                   "print(json.load(urllib.request.urlopen(req)))"),
+        "env": f"export WORKBENCH_URL={url}\nexport WORKBENCH_TOKEN_FILE={tf}",
+        "claude_mcp": (f"claude mcp add ask-workbench -e WORKBENCH_URL={url} -e WORKBENCH_TOKEN_FILE={tf} "
+                       f"-- python3 {q(mcp)}"),
+        "opencode_json": json.dumps({"mcp": {"servers": {"ask-workbench": {
+            "type": "local", "command": ["python3", mcp], "environment": env, "codemode": False}}}}, indent=2),
+        "generic_json": json.dumps({"mcpServers": {"ask-workbench": {"command": "python3", "args": [mcp], "env": env}}},
+                                   indent=2),
+        "skill_claude": f"mkdir -p ~/.claude/skills && ln -s {q(skill)} ~/.claude/skills/ask-workbench",
+        "skill_client": (f"export WORKBENCH_URL={url} WORKBENCH_TOKEN_FILE={tf}\n"
+                         f"python3 {q(str(Path(skill) / 'scripts' / 'ask_workbench.py'))} \"status?\""),
+        "wb": "wb status\nwb chat token list\nwb chat token add {name} --as-user   # in your own terminal",
+        "mod": "claude plugin marketplace add a-schaefers/workbench\nclaude plugin install workbench@workbench",
+        "opencode_plugin": "wb setup --opencode",
+    }
+
+
+def connect_data(port: int) -> dict:
+    """GET /api/connect: {url, port, api, routes, tools, tokens, paths, links, found}. `paths`: this
+    machine's files a setup names (a missing one is left out); `links`: the docs online; `found`:
+    the live facts beside each way in (wb on PATH, the driver listening)."""
+    from .ocplugin import REPO
+    lst = listener()
+    files = {"skill": ASK_DIR, "skill_md": ASK_DIR / "SKILL.md", "mcp": ASK_DIR / "scripts" / "mcp_server.py",
+             "client": ASK_DIR / "scripts" / "ask_workbench.py", "api_md": REPO_DIR / "docs" / "chat-api.md",
+             "openapi": REPO_DIR / "docs" / "chat-api.yaml", "wb": REPO_DIR / "bin" / "wb",
+             "tokens": agents_path().parent}
+    blob, raw = f"https://github.com/{REPO}/blob/main/", f"https://raw.githubusercontent.com/{REPO}/main/"
+    base = f"http://localhost:{port}"
+    return {"url": base, "port": port, "api": API_VERSION, "routes": route_table(),
+            "tools": mcp_tools(), "tokens": tokens_view(), "token_file": TOKEN_FILE_HINT,
+            "blocks": connect_blocks(base, str(files["mcp"]), str(files["skill"])),
+            "paths": {k: str(v) for k, v in files.items() if v.exists()},
+            "links": {"api": blob + "docs/chat-api.md", "openapi": raw + "docs/chat-api.yaml",
+                      "skill": blob + "skill/agents/ask-workbench/SKILL.md",
+                      "architecture": blob + "ARCHITECTURE.md#the-web-chat"},
+            "found": {"wb": shutil.which("wb") is not None, "listening": listener_driver(lst) if lst else None}}
+
+
+def tokens_post(body) -> tuple[int, dict]:
+    """POST /api/tokens (#1724): {name, authority: "agent"|"user"} makes a token, shown this once
+    ({ok, name, authority, token, tokens}); {revoke: name} revokes one ({ok, revoked, tokens}). 400
+    for a bad name or one taken (revoke it first), 404 for no such token to revoke."""
+    if not isinstance(body, dict):
+        return 400, {"error": "tokens is {name, authority} or {revoke: name}"}
+    if "revoke" in body:
+        name = body.get("revoke")
+        if not (isinstance(name, str) and agent_revoke(name)):
+            return 404, {"error": "no such token"}
+        return 200, {"ok": True, "revoked": name, "tokens": tokens_view()}
+    tier = body.get("authority", "agent")
+    if tier not in TIERS:
+        return 400, {"error": "authority is agent or user"}
+    try:
+        secret = agent_add(body.get("name"), as_user=tier == "user")
+    except ValueError as e:
+        return 400, {"error": str(e)}
+    return 200, {"ok": True, "name": body["name"], "authority": tier, "token": secret, "tokens": tokens_view()}
+
+
 # ---- the server ----
 
 # One shape for every error answer (#1138): {"error": the plain line, "code": a stable code}.
@@ -3372,10 +3596,10 @@ API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#11
 # it (an agent's token on any path outside AGENT_MAY is 403, as it was)
 ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api/upload/", "/api/file/",
                   "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
-                  "/api/top"),
+                  "/api/top", "/api/connect"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
-                   "/api/thread")}
+                   "/api/thread", "/api/tokens")}
 
 
 def routed(method: str, path: str) -> bool:
@@ -3383,7 +3607,7 @@ def routed(method: str, path: str) -> bool:
     return any(_covers(r, path) for r in ROUTES.get(method, ()))
 
 
-REVOKED = {"error": "this agent token was revoked: ask the user for a new one (wb chat token add)",
+REVOKED = {"error": "this token was revoked: ask the user for a new one (wb chat token add)",
            "code": "token_revoked"}
 
 # ---- the web app's admin (#1280): Settings, Stats, the live view; the user's token alone ----
@@ -3414,19 +3638,20 @@ def settings_rev() -> dict | None:
     return st if isinstance(st, dict) and isinstance(st.get("ts"), (int, float)) else None
 
 
-def admin_set(key, value) -> tuple[int, dict]:
+def admin_set(key, value, via: str | None = None) -> tuple[int, dict]:
     """POST /api/settings: (status, body). 200 {ok, said, rows, changes, help?, detail?, page?}; 400 for no such row
     or a value it doesn't take (its reason, nothing runs); 409 {ok: false, error, page?, clash?, rows} when wb
     refused (`clash`: How you work moved on since the Save's base); a studio-group key's `rows` its group's alone (settings.studio_only). A
     change that went through is {ts, key, label, from, to, said, help?, by: "web"} in CHANGES, which
-    the row's wb child logs (cli.main, settings.logged: one writer for every caller, #1355)."""
+    the row's wb child logs (cli.main, settings.logged: one writer for every caller, #1355). ``via``:
+    a delegate's name (#1724), stamped `via` on that row (its child's WB_ACTOR is `web:<name>`)."""
     from . import settings as admin
     if not isinstance(key, str):
         return 400, {"error": "no such setting"}
     if isinstance(value, bool) or not isinstance(value, (str, int, float, type(None))):
         return 400, {"error": "not one of its choices"}
     try:
-        done = admin.apply(key, value)
+        done = admin.apply(key, value, via=via)
     except KeyError:
         return 400, {"error": "no such setting"}
     except ValueError as e:  # its reason: a number box was told "not one of its choices" (the web app's review, 2026-11-26)
@@ -3585,6 +3810,7 @@ class Handler(BaseHTTPRequestHandler):
     sends: RateLimit  # an agent token's sends (#1042)
     top: TopFeed  # GET /api/top's one child (#1280)
     agent: str | None = None  # the agent calling, by its token; None for the user's own
+    delegate: str | None = None  # the delegate calling (a `wbu-` token, #1724): the user, via <name>
     agent_token = ""  # that token, so a held wait or stream ends once it is revoked (_revoked)
     new_session = ""  # a session cookie this answer sets (_authed: the page's first request with the token)
 
@@ -3795,13 +4021,19 @@ class Handler(BaseHTTPRequestHandler):
         The user's token from a browser without a live session is answered with a new one."""
         auth = self.headers.get("Authorization") or ""
         got = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
-        self.agent, self.new_session = None, ""
+        self.agent, self.delegate, self.new_session = None, None, ""
         if self.secret and got and hmac.compare_digest(got.encode(), self.secret.encode()):
             if self._browser() and not session_valid(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE)):
                 self.new_session = session_value(self.secret)
             return "user"
         if not auth and session_valid(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE)):
             return "user"  # the page's session: a bearer sent decides alone, a wrong one 401 as ever
+        if got and (name := delegate_for(got)):
+            # the user's authority, where the user's own token works (a tunnel of theirs too: the
+            # Decision on #1724), named on every row it writes; never the tokens' own routes
+            self.delegate, self.agent_token = name, got
+            note_used(name)
+            return f"user via {name}"
         if got and (name := agent_for(got)):
             if not self._from_this_machine():
                 # agents are this machine's own (owner, 2026-11-23): an agent token sent from
@@ -3811,6 +4043,7 @@ class Handler(BaseHTTPRequestHandler):
                                           " `wb chat url` prints", "code": "not_local"})
                 return None
             self.agent, self.agent_token = name, got
+            note_used(name)
             return f"agent {name}"
         if got and token_revoked(got):
             self._json(401, REVOKED)
@@ -3822,7 +4055,15 @@ class Handler(BaseHTTPRequestHandler):
         """Whether the agent's token was revoked (or replaced) since this request began: a stream
         open and a wait held went on reading Claude's replies to it after `wb chat token revoke`,
         which no request wakes (the #1042 review). Checked at every wake, before anything is sent."""
-        return self.agent is not None and agent_for(self.agent_token) != self.agent
+        return (self.agent is not None and agent_for(self.agent_token) != self.agent
+                or self.delegate is not None and delegate_for(self.agent_token) != self.delegate)
+
+    def _caller(self) -> dict:
+        """Who calls, as /api/health says it (#1724): {tier: "user"|"agent", name?} (`name`: a
+        delegate's or an agent's token; none: the user's own token or the page)."""
+        if self.agent:
+            return {"tier": "agent", "name": self.agent}
+        return {"tier": "user", **({"name": self.delegate} if self.delegate else {})}
 
     def _snap(self) -> dict:
         """The state for whoever calls: the whole of it for the user, an agent's own view (#1042)."""
@@ -3839,6 +4080,10 @@ class Handler(BaseHTTPRequestHandler):
         if self._foreign():
             return False
         if not self._authed():
+            return False
+        if (self.agent or self.delegate) and owner_only(method, path):  # the tokens: the user's own (#1724)
+            self._json(403, {"error": "only the user makes, lists or revokes tokens: the web app's Connect page, "
+                                      "or `wb chat token` in their own terminal", "code": "agent_forbidden"})
             return False
         if self.agent and user_only(method, path):  # apart from AGENT_MAY: never an agent's (#1707)
             self._json(403, {"error": "agent tokens can't answer for the user: a prompt, a form, a consent "
@@ -3971,7 +4216,8 @@ class Handler(BaseHTTPRequestHandler):
             # and which driver listens (#1366): only while one does, as before 2.2 it was the whole answer
             lst = listener()
             return self._json(200, {"api": API_VERSION, "listening": lst is not None,
-                                    **({"driver": listener_driver(lst)} if lst else {})})
+                                    **({"driver": listener_driver(lst)} if lst else {}),
+                                    "caller": self._caller()})
         if path == "/api/wait":  # send, then wait for the answer (#1042)
             return self._wait()
         if path == "/api/latest":  # the service worker's, at a push (#755)
@@ -3994,6 +4240,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"feed": stats.feed(), **admin.reads()})
         if path == "/api/top":  # the Stats view's live part: wb top --json's ticks (TopFeed)
             return self._top()
+        if path == "/api/connect":  # the Connect page (#1724): the ways in, from ROUTES and the MCP tools
+            return self._json(200, connect_data(self.server.server_address[1]))
         name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
         f = STATIC / name
         if "/" in name or f.suffix not in TYPES or not f.is_file():
@@ -4305,14 +4553,16 @@ class Handler(BaseHTTPRequestHandler):
              else webpush.unsubscribe(endpoint))
             return self._json(200, {"on": on})
         if self.path == "/api/settings":  # one of the web app's Settings, through its wb command
-            return self._json(*admin_set(body.get("key"), body.get("value")))
+            return self._json(*admin_set(body.get("key"), body.get("value"), self.delegate))
+        if self.path == "/api/tokens":  # the Connect page's tokens (#1724): make one, or revoke one
+            return self._json(*tokens_post(body))
         return None
 
     def _send_once(self, body: dict, text: str, cid, key: str) -> None:
         """POST /api/send with an Idempotency-Key (#1138): the first answer's message again for a
         key this caller sent within IDEM_FOR (header `Idempotent-Replayed: true`), sending nothing;
         422 for the same key on another body; else sent, and the key recorded."""
-        k, req = idem_key(self.agent or "user", key), idem_request(body)
+        k, req = idem_key(self.agent or (f"via:{self.delegate}" if self.delegate else "user"), key), idem_request(body)
         if (had := idem_lookup(k)) and (msg := message(had["id"])):
             if had.get("req") != req:
                 return self._json(422, {"error": "that Idempotency-Key went with another request in the "
@@ -4368,7 +4618,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "no such screenshots"})
             about = {k: pair[k] for k in ("task", "n", "step", "round")}
         try:
-            msg = send(text, self.agent or "user", cid, about=about, files=files, role="agent" if self.agent else None)
+            msg = send(text, self.agent or "user", cid, about=about, files=files, role="agent" if self.agent else None,
+                       via=self.delegate)  # a delegate's: the user's row, saying which client (#1724)
         except ValueError as e:
             return self._json(409, {"error": str(e)})
         self._json(200, {"message": msg, "listener": listener_view(listener()), "state": self._snap()})

@@ -18,7 +18,8 @@
 // - an edit of commands.json that drops a repo's `"local_only": true` is refused (execute.before,
 //   which sees the edit's text: the permission hook sees only its path);
 // - the user's web chat token (chat-token, $WB_CHAT_TOKEN) is never read, printed or sent as a
-//   bearer to the web app (chatKeyUse, #1707), by any tool.
+//   bearer to the web app (chatKeyUse, #1707), by any tool; nor is a delegate's token (`wbu-`) or
+//   chat-agents.json beside it, the tokens' hashes (#1724).
 // Pure but for the file reads the callers hand in; nothing runs at import.
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
@@ -65,6 +66,7 @@ export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) 
   'the user what you wanted done there; they do it in the web app or their own terminal. Another agent ' +
   'gets a token of its own, which the user makes (wb chat token add).'
 export interface ChatKey { readonly file: string; readonly home: string; readonly cwd: string; readonly port: number }
+export const AGENTS_FILE = 'chat-agents.json' // the tokens' hashes, beside the key (chat.agents_path)
 const WRAPPERS = ['env', 'command', 'exec', 'nohup', 'sudo', 'time']
 
 export const chatKeyFile = (p: Places): string => p.chatToken ?? join(p.user, '.config', 'workbench', 'chat-token')
@@ -88,6 +90,10 @@ export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<s
   if (/\$\{?WB_CHAT_TOKEN\b/.test(line) || line.includes(`${rel}/${name}`)) return true
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   if (new RegExp(`(?:^|[\\s'"=<>(:/])${esc}(?![\\w.-])`).test(line) && (line.includes(rel) || k.cwd === dir)) return true
+  // a delegate's token (`wbu-…`, #1724) speaks as the user, and chat-agents.json beside the key
+  // holds every token's hash, so a write there would make one: neither is an orchestrator's
+  if (/\bwbu-[A-Za-z0-9_-]{8}/.test(line) || line.includes(`${rel}/${AGENTS_FILE}`)) return true
+  if (/(?:^|[\s'"=<>(:/])chat-agents\.json(?![\w.-])/.test(line) && (line.includes(rel) || k.cwd === dir)) return true
   for (const w of commands) {
     const i = w.findIndex(x => !/^[A-Za-z_]\w*=/.test(x) && !WRAPPERS.includes(x))
     if (i >= 0 && w[i]!.split('/').pop() === 'wb' && w[i + 1] === 'chat' && w[i + 2] === 'url') return true

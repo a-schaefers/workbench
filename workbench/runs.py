@@ -3284,7 +3284,7 @@ def cmd_stop(a) -> None:
     run = need(a.name)
     # the web app's Stop (settings.py's run row): the user's, so the run's session hears of it as a
     # notice (Claude's own stop is news to no one); a run-* row is no settings change (#1278's S12)
-    web = os.environ.get("WB_ACTOR") == "web" and store.caller_kind() == "terminal"
+    web = store.web_child() and store.caller_kind() == "terminal"
     stopped = stop(run, WEB_STOP if web else "stopped (wb run stop)")
     if stopped is None:
         _die(f"run {run.name} is {run.status.get('phase')}, not running")

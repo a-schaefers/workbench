@@ -526,6 +526,19 @@ def under_model() -> bool:
 AGENT_MARKS = ("AI_AGENT", "AGENT")
 
 
+def web_child() -> bool:
+    """Whether this wb is the web app's Settings child (WB_ACTOR `web`, or `web:<delegate>` for a
+    change a delegate's token asked for, #1724). Read as the web's only at a terminal's mark
+    (caller_kind): a model setting WB_ACTOR changes nothing."""
+    return os.environ.get("WB_ACTOR", "").partition(":")[0] == "web"
+
+
+def web_via() -> str:
+    """The delegate a web child's change was asked by (WB_ACTOR `web:<name>`, #1724), else ""."""
+    head, _, name = os.environ.get("WB_ACTOR", "").partition(":")
+    return name if head == "web" else ""
+
+
 def agent_marked() -> bool:
     """Whether this process carries a generic agent mark: AI_AGENT set, or AGENT=1."""
     return bool(os.environ.get("AI_AGENT")) or os.environ.get("AGENT") == "1"
