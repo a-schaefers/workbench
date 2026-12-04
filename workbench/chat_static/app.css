@@ -450,6 +450,9 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow
   display: flex; align-items: flex-end; gap: 8px; max-width: 760px; width: 100%; margin: 0 auto;
   padding: 10px max(12px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
 }
+/* its display beat the hidden attribute: a conversation read only (#1703) and a page with no key
+   hid it in name only, the box still there to type in (2026-12-03) */
+.composer[hidden] { display: none; }
 /* the keyboard covers the home indicator, and on a phone the nav pads for it: no safe-area gap */
 body.kb-open .composer { padding-bottom: 10px; }
 @media (max-width: 600px) {

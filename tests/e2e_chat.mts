@@ -1787,7 +1787,10 @@ async function run(engine: string, device?: string) {
       if (!(await page.locator('#threads').isVisible())) throw new Error('the list is hidden')
       if ((await page.textContent('#th-list .th[data-thread="claude:e2e-beta"] .th-sub')) !== 'waiting for you · threads-repo · Claude')
         throw new Error(await page.textContent('#th-list .th[data-thread="claude:e2e-beta"] .th-sub'))
-      if ((await said()).join() !== 'Alpha says one.,Beta says one.') throw new Error('All: ' + (await said()).join())  // All: today's stream
+      // All: today's stream. Waited on: Beta's open and its reply reach the page in two patches, and
+      // the chips match on the first (a Pixel's run, 2026-12-03)
+      await until(async () => (await said()).join() === 'Alpha says one.,Beta says one.')
+        .catch(async () => { throw new Error('All: ' + (await said()).join()) })
       if (!(await page.locator('#composer').isVisible())) throw new Error('All has no box')
       // Alpha's rows alone; nobody listens, so a message from here would go to none of them: read only
       await page.click('#th-list .th[data-thread="claude:e2e-alpha"]')
