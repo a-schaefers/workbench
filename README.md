@@ -20,6 +20,8 @@ plans and reviews the work and makes media; OpenCode subagents via API or GPU wr
 
 https://github.com/user-attachments/assets/30ba580b-2e35-461e-bd69-057dcde1059e
 
+<sub>No player above? GitHub's mobile app shows only a link: [watch the video here](https://github.com/a-schaefers/workbench/raw/main/docs/workbench-video-v8.mp4).</sub>
+
 > "Workbench is considerably more sophisticated than a conventional AI coding plugin. It is
 > effectively an orchestration and execution infrastructure that combines premium reasoning models,
 > inexpensive API models and locally hosted models into a coordinated development environment."
