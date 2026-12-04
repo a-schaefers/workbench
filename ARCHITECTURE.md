@@ -8424,7 +8424,11 @@ client; the server needs no browser.
   task, then a status update per new reply and per change of state, the last at its end (0.3's
   `final`), looked at every `A2A_LOOK` 5 s without news and closed at `A2A_STREAM_MAX` an hour,
   a revoke or a client gone. ListTasks, push configs and the extended card are -32004. Tested
-  by `tests/test_chat_a2a.py`.
+  by `tests/test_chat_a2a.py`. Tureen (github.com/jackrabbithanna/tureen, `agentic-architecture`
+  at 92349c6, read 2026-12-04) has no client to check against: it serves A2A 1.1's records to its
+  own windows and CLI over a Unix socket (`$XDG_RUNTIME_DIR/tureen/tureen.sock`, its own
+  `unix-jsonrpc` binding, an `initialize` that carries the card, its extension required), and
+  fetches no Agent Card and sends no `SendMessage` anywhere else.
 - **Send, then wait.** `wb chat reply` writes `re` (`--to`, else `chat.taken` for the listening
   session's own calls, `chat.caller_listens`: its `CLAUDE_PID` is listener.json's `parent`, a claim
   naming no `parent` (an older mod's) counting as yes, a caller with no `CLAUDE_PID` against one that
