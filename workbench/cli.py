@@ -5309,7 +5309,7 @@ def _route_apply(a, argv: list[str], changed) -> None:
     # agent's WB_TASK, CLAUDECODE and an OpenCode driver's id win, so a model setting WB_ACTOR
     # changes nothing
     by = store.caller_kind()
-    by = "web" if by == "terminal" and os.environ.get("WB_ACTOR") == "web" else by
+    by = "web" if by == "terminal" and store.web_child() else by
     try:
         with routes.editing(lenient=True) as held:  # the gate compares the line computed under the lock
             ch = noted(changed(held[0]), held[1])
@@ -8713,6 +8713,17 @@ def _chat_started() -> str:
     return chat.service_name()
 
 
+def _chat_link_shown(url: str) -> str:
+    """The link `wb chat on` prints: whole at the user's terminal, without its token to a model's
+    shell (#1707, 2026-12-03). The token is the user's key to the web app, never an orchestrator's;
+    the hosts' panes show the whole link (their own `wb chat url --json`, no tool call). Refusing
+    `wb chat on` instead left an orchestrator unable to turn the chat on when `wb chat listen` said
+    it was off (the review of fence-1707)."""
+    if not store.under_model() or "#" not in url:
+        return url
+    return url.split("#", 1)[0] + " (its key is the user's: the link in the pane, or `wb chat url` in their terminal)"
+
+
 def _chat_writer() -> dict:
     """The Claude Code session writing a `wb chat reply`, as task.json records it (`session`,
     `claude_pid`, `claude_start`, `claude_machine`): the user's answer to the row is that
@@ -8799,8 +8810,9 @@ def cmd_chat(a):
             if got["state"] == "failed" and not why.startswith(chat.service_name()):
                 why = f"its server didn't start: {why} ({chat.chat_dir() / 'serve.log'})"
             die(f"web chat {said}: {why}")
-        print(f"web chat on: {got['url']}" if got["state"] == "up" else
-              f"web chat on: started its server ({_chat_started()}): {got['url']}")
+        link = _chat_link_shown(got["url"])  # a model's shell: no token (#1707)
+        print(f"web chat on: {link}" if got["state"] == "up" else
+              f"web chat on: started its server ({_chat_started()}): {link}")
         for why in logout_stops():  # its unit is a user service: a logout stops it (#351)
             print(f"--  {why}")
     elif a.action == "off":
@@ -8834,7 +8846,7 @@ def cmd_chat(a):
             die(f"wb chat reply: {e}")
         print("sent to the web chat" + (f": {' '.join(to)}" if a.if_owed else ""))
     elif a.action == "token":  # other agents' tokens (#1042)
-        chat_token(a.id, a.verdict)
+        chat_token(a.id, a.verdict, a.as_user)
     elif a.action == "ended":  # the mod: a turn of Claude's ended, having taken these messages (#1042)
         chat.turn_ended([i for i in (a.id, a.verdict, *a.more) if i], a.by, a.thread)
     elif a.action == "listen":  # the takes the user picks from by ear (#397), or images by eye
@@ -8947,30 +8959,48 @@ def _row_writer(r: dict) -> str:
     return story.who(d.get("tool"), "Claude" if r.get("claude_pid") or r.get("session") else "the driver")
 
 
-def chat_token(what: str | None, name: str | None) -> None:
+# A delegate's token speaks as the user (#1724): only the user makes one, at their own terminal or
+# in the web app's Connect page. A model's shell (store.under_model: Claude Code's Bash, an OpenCode
+# driver's, another driver's, an agent's) is refused in one line, never a dialog: an orchestrator
+# that could mint one would answer its own asks.
+AS_USER_REFUSED = ("wb chat token add --as-user: a token that speaks as the user is made only by the user: "
+                   "in their own terminal, or the web app's Connect page")
+AS_USER_SAID = ("its holder's words count as yours, a model's included; give it as WORKBENCH_TOKEN_FILE "
+                "(a 0600 file), with WORKBENCH_URL the chat's address")
+
+
+def chat_token(what: str | None, name: str | None, as_user: bool = False) -> None:
     """`wb chat token add|list|revoke <name>`: another agent's token for the web chat's API
-    (#1042), printed once by add; only its sha256 is kept."""
+    (#1042), or with --as-user a delegate's, which speaks as the user (#1724); printed once by
+    add, only its sha256 kept."""
+    if as_user and what != "add":
+        die("--as-user goes with wb chat token add <name>")
     if what == "add" and name:
+        if as_user and store.under_model():
+            die(AS_USER_REFUSED)
         try:
-            secret = chat.agent_add(name)
+            secret = chat.agent_add(name, as_user=as_user)
         except ValueError as e:
             die(f"wb chat token add: {e}")
         print(secret)
-        print(f"--  {name}'s token, shown this once: give it to that agent as WORKBENCH_TOKEN, with "
-              f"WORKBENCH_URL the chat's address (docs/chat-api.md); wb chat token revoke {name} ends it",
-              file=sys.stderr)
+        said = AS_USER_SAID if as_user else ("give it to that agent as WORKBENCH_TOKEN (or WORKBENCH_TOKEN_FILE), "
+                                             "with WORKBENCH_URL the chat's address (docs/chat-api.md)")
+        print(f"--  {name}'s token, shown this once: {said}; wb chat token revoke {name} ends it", file=sys.stderr)
     elif what == "list" and not name:
         agents = chat.agent_tokens()
+        day = lambda ts: time.strftime("%Y-%m-%d %H:%M", time.localtime(ts or 0))  # noqa: E731
         for n, rec in sorted(agents.items()):
-            print(f"{n}  since {time.strftime('%Y-%m-%d %H:%M', time.localtime(rec.get('ts') or 0))}")
+            tier = "user (speaks as you)" if chat.token_tier(rec) == "user" else "agent"
+            print(f"{n}  {tier}  made {day(rec.get('ts'))}  "
+                  + (f"last used {day(rec['used'])}" if rec.get("used") else "never used"))
         if not agents:
-            print("no agent tokens (wb chat token add <name>)")
+            print("no tokens (wb chat token add <name>)")
     elif what == "revoke" and name:
         if not chat.agent_revoke(name):
-            die(f"no agent {name} has a token")
+            die(f"no token named {name}")
         print(f"revoked {name}'s token")
     else:
-        die("wb chat token add <name> | list | revoke <name>")
+        die("wb chat token add <name> [--as-user] | list | revoke <name>")
 
 
 def chat_line() -> tuple[bool | None, str]:
@@ -11587,7 +11617,7 @@ def parser() -> argparse.ArgumentParser:
                        "the user to pick by ear or eye (listen), "
                        "the thread (log), receipts (ack, claim), what waits (pending), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
-                       "(token add|list|revoke), a turn's end (ended: the mod's), the "
+                       "(token add|list|revoke; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
                        "OpenCode plugin's claim on it (listener), away and back, its theme (theme), and the hosts' "
                        "conversations (thread; thread list)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
@@ -11599,6 +11629,8 @@ def parser() -> argparse.ArgumentParser:
                    "list or revoke; theme: opencode-dark (default), claude-light or claude-dark; ended: the messages the "
                    f"turn took; on: the port to keep (default {chat.PORT})")
     s.add_argument("verdict", nargs="?", help="token: the agent's name")
+    s.add_argument("--as-user", action="store_true", help="token add: a token that speaks as you (wbu-), "
+                   "for a client of your own; only you make one, here or in the web app's Connect page")
     s.add_argument("more", nargs="*", help=argparse.SUPPRESS)  # listen's further clips
     s.add_argument("--check", action="append", metavar="LINE", help="listen: the next file's check "
                    "line (again for each file, in order; at most "

@@ -573,6 +573,72 @@ paths:
           $ref: "#/components/responses/Conflict"
         "415":
           $ref: "#/components/responses/JsonOnly"
+  /api/v1/connect:
+    get:
+      operationId: connect
+      tags: [user]
+      x-user-only: true
+      summary: "The Connect page's data: every route, the MCP tools, the tokens (never their secrets), setup blocks for this machine."
+      description: >-
+        The user's own token or the page's session only: an agent's or a delegate's (wbu-) token is
+        403 agent_forbidden. Built from what runs (the routes, the MCP server's tools and tiers).
+      responses:
+        "200":
+          description: "{url, routes, tools, tokens, blocks, paths, links, found}"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, routes, tools, tokens, blocks]
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/tokens:
+    post:
+      operationId: tokens
+      tags: [user]
+      x-user-only: true
+      summary: Make a token (shown once) or revoke one.
+      description: >-
+        {name, authority: agent|user} makes one (user is a delegate's wbu- token, which speaks as
+        the user) and answers its secret once; {revoke: name} ends one at once. The user's own token
+        or the page's session only: an agent's or a delegate's token is 403 agent_forbidden, so a
+        token never mints another.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                authority:
+                  type: string
+                  enum: [agent, user]
+                revoke:
+                  type: string
+      responses:
+        "200":
+          description: "{name, authority, token, tokens} for a new one; {revoked, tokens} for a revoke"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tokens]
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "415":
+          $ref: "#/components/responses/JsonOnly"
   /api/v1/stats:
     get:
       operationId: stats
@@ -832,7 +898,10 @@ components:
       scheme: bearer
       description: >-
         The user's token (chat-token), or an agent's (`wb chat token add <name>`, `wba-…`), which
-        works only from this machine and sees only its own conversation.
+        works only from this machine and sees only its own conversation, and is 403 agent_forbidden
+        on every route that answers for the user (a prompt, a form, a consent, a Settings change).
+        The web app's own page may send its session cookie (wb_session: HttpOnly, SameSite=Strict,
+        set on its first request with the user's token) in place of this header; a client never needs it.
   parameters:
     IdempotencyKey:
       name: Idempotency-Key
@@ -997,6 +1066,21 @@ components:
           description: a driver (a Claude Code or OpenCode session in workbench mode, with the web chat on) is listening
         driver:
           $ref: "#/components/schemas/Driver"
+        caller:
+          type: object
+          description: "who calls (#1724): tier user (the user's token, the page, or a delegate's, with its name) or agent, with its name"
+          required: [tier]
+          properties:
+            tier:
+              type: string
+              enum: [user, agent]
+            name:
+              type: string
+            driver_pids:
+              type: array
+              items:
+                type: integer
+              description: "to a user-tier caller on this machine, while a driver listens here: its processes; a client inside one of them refuses a user-tier token (the self-loop)"
     Driver:
       type: object
       description: >-

@@ -33170,7 +33170,8 @@ class WebChat(Base):
         kept = self.chat.agents_path()
         self.assertEqual(oct(kept.stat().st_mode & 0o777), "0o600")
         self.assertNotIn(tok, kept.read_text())                            # only its hash is kept
-        self.assertEqual(self.call("/api/health", token=tok), (200, {"api": 1, "listening": False}))
+        self.assertEqual(self.call("/api/health", token=tok), (200, {"api": 1, "listening": False,
+                                                                     "caller": {"tier": "agent", "name": "my-agent"}}))
         code, r = self.call("/api/send", {"text": "refactor the parser in ~/src/app"}, token=tok)
         self.assertEqual(code, 200)
         self.assertEqual((r["message"]["from"], r["message"]["role"]), ("my-agent", "agent"))
@@ -33191,7 +33192,7 @@ class WebChat(Base):
         # #1350: no dialog is answered from the chat, by anyone
         for path, body in (("/api/answer", {"id": "ask-1", "answer": "allow"}), ("/api/prefs", {"away": "allow"})):
             self.assertEqual(self.call(path, body, token=self.chat.token())[0], 404, path)
-        self.assertIn("my-agent  since ", run_wb("chat", "token", "list"))
+        self.assertIn("my-agent  agent  made ", run_wb("chat", "token", "list"))
 
     def test_an_agent_token_through_a_tunnel_is_refused_while_the_users_token_still_works_1616(self):
         # agents are this machine's own (owner, 2026-11-23). #1616 (2026-11-27): the chat listens on
@@ -34146,7 +34147,8 @@ class WebChat(Base):
         self.assertEqual(self.call(f"/api/wait?after={mid}&timeout=0", token=tok)[0], 200)
         self.assertEqual(self.call(f"/api/wait?after={oid}&timeout=0", token=user)[0], 200)
         self.assertEqual(self.call("/api/health", token=tok)[1], {"api": 1, "listening": True,
-                                                                   "driver": {"tool": "claude"}})
+                                                                   "driver": {"tool": "claude"},
+                                                                   "caller": {"tier": "agent", "name": "my-agent"}})
 
     def test_an_agents_message_cant_carry_about(self):
         # what a message answers (a pair of screenshots, a take) is the user's to say
@@ -34599,6 +34601,308 @@ class ChatOrigin(Base):
             self.assertEqual(self._ask(method, path)[0], 401, (method, path))
 
 
+class ChatSession(Base):
+    """#1707 (2026-12-03): the page's session is an HttpOnly, SameSite=Strict cookie set on its first
+    request with the user's token, holding a session secret (never the token), taken in place of
+    the bearer, refused from another site's page as the bearer is, and ended by a new token; agent
+    tokens get 403 on every route that answers for the user, apart from AGENT_MAY."""
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")  # not the user's
+        from workbench import chat
+        self.chat = chat
+        fqdn = mock.patch("socket.getfqdn", lambda name="": name or socket.gethostname())  # WebChat's why
+        fqdn.start()
+        self.addCleanup(fqdn.stop)
+        self.srv, self.port = self._serve()
+
+    def _serve(self):
+        srv = self.chat.make_servers(0)[0][0]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        def stop():
+            srv.shutdown()
+            srv.server_close()
+            srv.RequestHandlerClass.hub.close()
+        self.addCleanup(stop)
+        return srv, srv.server_address[1]
+
+    def _ask(self, method, path, token=None, headers=None, port=None):
+        """(status, its JSON or bytes, the response); a POST's body is JSON."""
+        port = port or self.port
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        h = {"Host": f"localhost:{port}", **({"Authorization": f"Bearer {token}"} if token else {})}
+        body = None
+        if method == "POST":
+            body, h["Content-Type"] = json.dumps({"ids": []}).encode(), "application/json"
+        h.update(headers or {})
+        c.request(method, path, body, h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, (json.loads(data) if data and r.getheader("Content-Type") == "application/json" else data), r
+
+    def _session(self):
+        """The cookie the page's first request with the token is answered with: (its value, the header)."""
+        page = {"Sec-Fetch-Site": "same-origin"}
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers=page)
+        self.assertEqual(code, 200)
+        said = r.getheader("Set-Cookie") or ""
+        self.assertTrue(said.startswith(f"{self.chat.SESSION_COOKIE}="), said)
+        return said.split(";")[0].split("=", 1)[1], said
+
+    def test_the_pages_first_request_with_the_token_sets_an_httponly_strict_session_it_uses_in_place_of_the_bearer(self):
+        value, said = self._session()
+        attrs = {a.strip().split("=")[0] for a in said.split(";")[1:]}
+        self.assertLessEqual({"Path", "HttpOnly", "SameSite", "Max-Age"}, attrs)
+        self.assertIn("SameSite=Strict", said)
+        self.assertIn("Path=/;", said)
+        self.assertNotIn(self.chat.token(), said)                                # a session secret, never the token
+        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}"}
+        own = {**jar, "Sec-Fetch-Site": "same-origin"}
+        code, state, r = self._ask("GET", "/api/state", headers=own)             # no bearer: the cookie alone
+        self.assertEqual(code, 200)
+        self.assertIn("messages", state)
+        self.assertIsNone(r.getheader("Set-Cookie"))                             # a live session: none again
+        code, _, _ = self._ask("POST", "/api/seen", headers={**jar, "Origin": f"http://localhost:{self.port}"})
+        self.assertEqual(code, 200)                                              # a write, from the page's own origin
+        # a script with the token gets no cookie; a bearer sent decides alone, a wrong one 401
+        self.assertIsNone(self._ask("GET", "/api/health", self.chat.token())[2].getheader("Set-Cookie"))
+        code, r, _ = self._ask("GET", "/api/state", "not-the-token", headers=own)
+        self.assertEqual((code, r["code"]), (401, "bad_token"))
+        issued, nonce, mac = value.split(".")
+        for forged in (f"{issued}.{nonce}.{'0' * len(mac)}", f"{int(issued) + 1}.{nonce}.{mac}", self.chat.token(), ""):
+            code, r, _ = self._ask("GET", "/api/state", headers={"Cookie": f"{self.chat.SESSION_COOKIE}={forged}"})
+            self.assertEqual((code, r["code"]), (401, "bad_token"), forged)
+        # older than SESSION_DAYS: refused, and the link makes a new one
+        old = self.chat.session_value(self.chat.token(), now=time.time() - self.chat.SESSION_DAYS * 86400 - 60)
+        self.assertFalse(self.chat.session_valid(self.chat.token(), old))
+
+    def test_the_session_is_refused_from_another_sites_page_on_every_route(self):
+        value, _ = self._session()
+        jar = f"{self.chat.SESSION_COOKIE}={value}"
+        for method, paths in self.chat.ROUTES.items():
+            for path in paths:
+                path += "abcdefgh-1" if path.endswith("/") else ""
+                for page in ({"Origin": "http://evil.example"}, {"Sec-Fetch-Site": "cross-site"},
+                             {"Origin": f"http://localhost:{self.port + 1}", "Sec-Fetch-Site": "same-site"}):
+                    code, r, _ = self._ask(method, path, headers={"Cookie": jar, **page})
+                    self.assertEqual((code, r.get("code")), (403, "foreign_origin"), (method, path, page))
+        self.assertEqual(self.chat.thread(), [])
+
+    def test_a_new_token_ends_every_session(self):
+        value, _ = self._session()
+        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}"}
+        self.assertEqual(self._ask("GET", "/api/state", headers=jar)[0], 200)
+        # rotation as it is today: chat-token deleted, the server started again on the new one
+        Path(os.environ["WB_CHAT_TOKEN"]).unlink()
+        _, port = self._serve()
+        code, r, _ = self._ask("GET", "/api/state", headers=jar, port=port)
+        self.assertEqual((code, r["code"]), (401, "bad_token"))
+        code, _, resp = self._ask("GET", "/api/state", self.chat.token(), headers={"Sec-Fetch-Site": "same-origin"},
+                                  port=port)
+        self.assertEqual(code, 200)                                              # the new link: a new session
+        self.assertIn(f"{self.chat.SESSION_COOKIE}=", resp.getheader("Set-Cookie") or "")
+
+    def test_agent_tokens_get_403_on_every_route_that_answers_for_the_user_even_if_agent_may_named_it(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            agent = run_wb("chat", "token", "add", "my-agent").strip()
+        answers = [("POST", "/api/settings"), ("POST", "/api/v1/settings"), ("POST", "/api/answer/a1"),
+                   ("POST", "/api/permission/p1"), ("POST", "/api/question"), ("POST", "/api/consent/c1"),
+                   ("POST", "/api/form/f1"), ("POST", "/api/approval"), ("POST", "/api/v1/replies/r1")]
+        opened = self.chat.AGENT_MAY | {(m, p.replace("/api/v1/", "/api/")) for m, p in answers}
+        for may in (self.chat.AGENT_MAY, opened):
+            with mock.patch.object(self.chat, "AGENT_MAY", may):
+                for method, path in answers:
+                    code, r, _ = self._ask(method, path, agent)
+                    self.assertEqual((code, r.get("code")), (403, "agent_forbidden"), (method, path))
+                    self.assertIn("can't answer for the user", r["error"])
+        # every route that answers for the user is user_only, so a new one is closed from its first day
+        for method, paths in self.chat.ROUTES.items():
+            for path in paths:
+                if (method, path) in self.chat.USER_ONLY or self.chat.ANSWER_WORDS.search(path):
+                    self.assertTrue(self.chat.user_only(method, path + "x" if path.endswith("/") else path))
+        self.assertFalse(self.chat.user_only("PUT", "/api/upload/answers"))       # an upload's id is no route
+        self.assertTrue(self.chat.agent_may("POST", "/api/send"))                 # a teammate's send, as ever
+        code, r, _ = self._ask("POST", "/api/settings", self.chat.token())        # the user's own: past the gate
+        self.assertNotEqual(r.get("code"), "agent_forbidden")
+        # an agent's own routes (its send, wait, stream, uploads) are never one the user alone answers
+        self.assertEqual([(m, p) for m, p in self.chat.AGENT_MAY if self.chat.user_only(m, p)], [])
+
+    def test_wb_chat_on_prints_a_models_shell_its_link_without_the_token_and_the_users_terminal_all_of_it(self):
+        # the review of fence-1707 (2026-12-03): both hosts refused an orchestrator's `wb chat on`, as
+        # it printed the token, so when `wb chat listen` said the chat was off nothing could turn it
+        # on; now it prints a model's shell the link without its key, and the hosts let it run
+        from workbench import cli
+        link = self.chat.url(self.port)
+        self.assertIn("#token=", link)
+        self.assertEqual(cli._chat_link_shown(link), link)                   # the user's terminal
+        for marks in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_d"}, {"AI_AGENT": "x"}):
+            with mock.patch.dict(os.environ, marks):
+                shown = cli._chat_link_shown(link)
+            self.assertTrue(shown.startswith(f"http://localhost:{self.port}/ "), (marks, shown))
+            self.assertNotIn(self.chat.token(), shown, marks)
+            self.assertNotIn("#", shown, marks)
+
+
+class ChatDelegates(Base):
+    """#1724 (2026-12-03): a delegate's token (`wbu-`, `wb chat token add <name> --as-user` or the
+    Connect page) speaks as the user: the user's rows, stamped `via`, every route the user's own
+    token reaches but the tokens' own (OWNER_ONLY); made only by the user, never in a model's shell
+    or under another token; revoked at once. The Connect page's data comes from ROUTES and the MCP
+    server's own tables, and its copy-paste blocks parse and run."""
+    _serve, _ask = ChatSession._serve, ChatSession._ask
+
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")  # not the user's
+        from workbench import chat
+        self.chat = chat
+        chat._used_at.clear()  # a last-use stamp another test's token wrote this minute
+        fqdn = mock.patch("socket.getfqdn", lambda name="": name or socket.gethostname())  # WebChat's why
+        fqdn.start()
+        self.addCleanup(fqdn.stop)
+        self.srv, self.port = self._serve()
+
+    def _post(self, path, body, token=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        h = {"Host": f"localhost:{self.port}", "Content-Type": "application/json",
+             **({"Authorization": f"Bearer {token}"} if token else {}), **(headers or {})}
+        c.request("POST", path, json.dumps(body).encode(), h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, json.loads(data) if data else {}
+
+    def test_a_delegates_token_speaks_as_the_user_its_rows_say_via_and_the_tokens_stay_the_users_own(self):
+        wbu = self.chat.agent_add("hermes", as_user=True)
+        wba = self.chat.agent_add("ci-bot")
+        self.assertTrue(wbu.startswith("wbu-") and wba.startswith("wba-"))
+        code, health, _ = self._ask("GET", "/api/v1/health", wbu)
+        self.assertEqual((code, health["caller"]), (200, {"tier": "user", "name": "hermes"}))
+        self.assertEqual(self._ask("GET", "/api/health", wba)[1]["caller"], {"tier": "agent", "name": "ci-bot"})
+        self.assertEqual(self._ask("GET", "/api/health", self.chat.token())[1]["caller"], {"tier": "user"})
+        code, got = self._post("/api/send", {"text": "status?"}, wbu)
+        self.assertEqual(code, 200)
+        # the page's own Origin still passes: chat.authority(value, scheme) is the Host's, and a
+        # token's tier of the same name once shadowed it, so every page POST hung up (e2e, 2026-12-03)
+        code, _ = self._post("/api/send", {"text": "from the page"}, self.chat.token(),
+                             headers={"Origin": f"http://localhost:{self.port}"})
+        self.assertEqual(code, 200)
+        row = got["message"]
+        self.assertEqual((row["from"], row.get("role"), row["via"]), ("user", None, "hermes"))
+        self.assertIn("settings", got["state"])                                  # the user's whole view
+        self.assertEqual(self._ask("GET", "/api/settings", wbu)[0], 200)        # Settings: the user's routes
+        # the tokens are the user's own token's or session's alone: never a delegate's, never an agent's
+        for tok in (wbu, wba):
+            code, r, _ = self._ask("GET", "/api/connect", tok)
+            self.assertEqual((code, r["code"]), (403, "agent_forbidden"))
+            code, r = self._post("/api/tokens", {"name": "successor", "authority": "user"}, tok)
+            self.assertEqual((code, r["code"]), (403, "agent_forbidden"))
+        self.assertNotIn("successor", self.chat.agent_tokens())
+        code, r = self._post("/api/tokens", {"name": "successor", "authority": "user"}, self.chat.token())
+        self.assertEqual((code, r["authority"]), (200, "user"))
+        self.assertTrue(r["token"].startswith("wbu-"))
+        self.assertNotIn(r["token"], json.dumps(r["tokens"]))                   # listed, never its secret
+        listed = {t["name"]: t for t in r["tokens"]}
+        self.assertEqual((listed["hermes"]["tier"], listed["hermes"]["sent"], listed["ci-bot"]["tier"]), ("user", 1, "agent"))
+        self.assertIsNotNone(listed["hermes"].get("used"))                       # last use, stamped at its calls
+        self.assertEqual(self._post("/api/tokens", {"name": "x", "authority": "root"}, self.chat.token())[0], 400)
+        self.assertEqual(self.chat.delegate_for(wbu), "hermes")
+        self.assertIsNone(self.chat.agent_for(wbu))
+
+    def test_revoking_a_delegate_ends_it_at_once_and_an_edited_entry_lifts_no_token(self):
+        wbu = self.chat.agent_add("hermes", as_user=True)
+        wba = self.chat.agent_add("ci-bot")
+        code, r = self._post("/api/tokens", {"revoke": "hermes"}, self.chat.token())
+        self.assertEqual((code, r["revoked"]), (200, "hermes"))
+        code, r, _ = self._ask("GET", "/api/state", wbu)
+        self.assertEqual((code, r["code"]), (401, "token_revoked"))
+        self.assertEqual(self._post("/api/tokens", {"revoke": "hermes"}, self.chat.token())[0], 404)
+        # an entry edited to "user" lifts no wba- token; a wbu- one whose entry says agent is none
+        doc = store.read_json(self.chat.agents_path(), {})
+        doc["agents"]["ci-bot"]["authority"] = "user"
+        store.write_json(self.chat.agents_path(), doc, mode=0o600)
+        self.assertIsNone(self.chat.delegate_for(wba))
+        self.assertIsNone(self.chat.agent_for(wba))
+        self.assertEqual(self._ask("GET", "/api/settings", wba)[0], 401)
+
+    def test_wb_chat_token_add_as_user_is_refused_in_a_models_shell_and_made_at_the_users_terminal(self):
+        for marks in ({"CLAUDECODE": "1"}, {"OPENCODE_SESSION_ID": "ses_x"}, {"AI_AGENT": "x"}, {"WB_TASK": "t"}):
+            err = io.StringIO()
+            with mock.patch.dict(os.environ, marks), contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                run_wb("chat", "token", "add", "hermes", "--as-user")
+            self.assertIn("made only by the user", err.getvalue(), marks)
+            self.assertEqual(self.chat.agent_tokens(), {}, marks)
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(run_wb("chat", "token", "add", "teammate").startswith("wba-"))  # an agent's: as ever
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertTrue(run_wb("chat", "token", "add", "hermes", "--as-user").startswith("wbu-"))
+        self.assertIn("count as yours", err.getvalue())
+        listed = run_wb("chat", "token", "list")
+        self.assertIn("hermes  user (speaks as you)", listed)
+        self.assertIn("teammate  agent", listed)
+        self.assertEqual(self.chat.token_tier(self.chat.agent_tokens()["hermes"]), "user")
+
+    def test_the_connect_page_lists_every_route_and_mcp_tool_from_their_own_tables(self):
+        code, d, _ = self._ask("GET", "/api/connect", self.chat.token())
+        self.assertEqual(code, 200)
+        served = {(m, r) for m, routes in self.chat.ROUTES.items() for r in routes}
+        self.assertEqual(sorted(k.split(" ", 1)[0] + " " + k.split(" ", 1)[1] for k in self.chat.ROUTE_SAYS),
+                         sorted(f"{m} {r}" for m, r in served), "one line per route in ROUTE_SAYS")
+        listed = {(r["method"], "/api/" + r["path"][len("/api/v1/"):].removesuffix("{id}")) for r in d["routes"]}
+        self.assertEqual(listed, served)
+        self.assertTrue(all(r["says"] for r in d["routes"]))
+        mcp = self.chat.mcp_server()
+        self.assertEqual([t["name"] for t in d["tools"]], [t["name"] for t in mcp.TOOLS])
+        self.assertLessEqual(len(mcp.TOOLS), mcp.MAX_TOOLS)
+        for t in mcp.TOOLS:                                  # each tool's routes served, and its tier may call them
+            tier = mcp.TIER.get(t["name"], "agent")
+            for m, r in mcp.TOOL_ROUTES[t["name"]]:
+                self.assertIn((m, r), served, t["name"])
+                self.assertTrue(self.chat.agent_may(m, r) if tier == "agent" else not self.chat.owner_only(m, r),
+                                (t["name"], m, r))
+        self.assertEqual(d["url"], f"http://localhost:{self.port}")
+
+    def test_every_copied_block_parses_and_the_curl_and_python_ones_run_against_this_server(self):
+        _, d, _ = self._ask("GET", "/api/connect", self.chat.token())
+        blocks = {k: v.replace("{name}", "hermes") for k, v in d["blocks"].items()}
+        for k in ("opencode_json", "generic_json"):
+            env = json.loads(blocks[k])
+            server = env["mcp"]["servers"]["ask-workbench"] if k == "opencode_json" else env["mcpServers"]["ask-workbench"]
+            self.assertEqual((server.get("environment") or server.get("env"))["WORKBENCH_URL"], d["url"])
+        self.assertTrue(blocks["claude_mcp"].startswith("claude mcp add ask-workbench -e WORKBENCH_URL="))
+        tf = Path(self.tmp.name) / "hermes.token"
+        tf.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": self.tmp.name, "WORKBENCH_TOKEN_FILE": str(tf)}
+        if shutil.which("curl"):
+            r = subprocess.run(["sh", "-c", blocks["curl"]], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            first, second = r.stdout.split("}{", 1) if "}{" in r.stdout else (r.stdout, "")
+            self.assertEqual(json.loads(first + "}")["caller"], {"tier": "user", "name": "hermes"})
+            self.assertEqual(json.loads("{" + second)["message"]["via"], "hermes")
+        r = subprocess.run([sys.executable, "-I", "-c", blocks["python"]], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("'tier': 'user'", r.stdout)
+
+    def test_a_delegates_settings_change_is_stamped_via_its_name(self):
+        from workbench import settings
+        self.assertEqual(settings.child_env("web", "hermes")[settings.ACTOR], "web:hermes")
+        self.assertEqual(settings.child_env("web", "a:b")[settings.ACTOR], "web")         # no name wb makes
+        with mock.patch.dict(os.environ, {"WB_ACTOR": "web:hermes"}):
+            self.assertTrue(store.web_child())
+            self.assertEqual(settings.actor(), "web")
+            row = settings.record({"key": "cap", "label": "Cap", "kind": "number", "value": 1}, "cap", 2,
+                                  {"said": "done"}, settings.actor())
+        self.assertEqual((row["by"], row["via"]), ("web", "hermes"))
+        with mock.patch.dict(os.environ, {"WB_ACTOR": "web"}):
+            self.assertNotIn("via", settings.record({"key": "cap", "label": "Cap", "kind": "number", "value": 2}, "cap", 3,
+                                                   {"said": "done"}, settings.actor()))
+
+
 class AgentMcp(Base):
     """The agents' MCP server (#1138): skill/agents/ask-workbench/scripts/mcp_server.py, run as
     an MCP client runs it, on stdio, against this test's chat server; no network."""
@@ -34628,9 +34932,9 @@ class AgentMcp(Base):
         with contextlib.redirect_stderr(io.StringIO()):
             return run_wb("chat", "token", "add", "my-agent").strip()
 
-    def _listening(self):
+    def _listening(self, pid=None):
         from workbench import models
-        me = os.getpid()
+        me = pid or os.getpid()
         store.write_json(self.chat.chat_dir() / "listener.json",
                          {"session": "s1", "cwd": "/home/u/project", "pid": me, "start": models._started(me)})
 
@@ -34683,6 +34987,68 @@ class AgentMcp(Base):
         self.assertTrue(rpc.lines.empty())                               # the notification had none
         self.assertEqual(rpc("tools/call", {"name": "nope"})["error"]["code"], -32602)
         self.assertEqual(rpc("resources/list")["error"]["code"], -32601)
+
+    def test_the_mcp_servers_tools_follow_its_tokens_tier_and_it_reads_the_token_from_a_file(self):
+        # #1724: a token that speaks as the user sees workbench_settings too, an agent's never; and
+        # WORKBENCH_TOKEN_FILE keeps the secret out of the client's config
+        def names(rpc):
+            return {t["name"] for t in rpc("tools/list")["result"]["tools"]}
+        agent = self._server()
+        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests"})
+        self.assertEqual(agent("tools/call", {"name": "workbench_settings"})["error"]["code"], -32602)
+        f = Path(self.tmp.name) / "hermes.token"
+        f.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
+        user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
+        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "workbench_settings"})
+        got = user.tool("workbench_settings")
+        self.assertFalse(got["isError"], got)
+        self.assertIn("cap", {r["key"] for r in got["structuredContent"]["rows"]})
+        self._listening(self._outside())  # a driver this client isn't inside (the self-loop: the next test)
+        sent = user.tool("ask_workbench", text="status of the parser fix?")
+        self.assertFalse(sent["isError"], sent)
+        mine = user.tool("list_requests")["structuredContent"]["requests"]
+        self.assertEqual([r["id"] for r in mine], [sent["structuredContent"]["id"]])  # its own, by `via`
+        self.assertEqual(self.chat.thread()[-1]["via"], "hermes")
+
+    def _outside(self) -> int:
+        """A live process that is no ancestor of the MCP server: a driver it runs outside."""
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        return p.pid
+
+    def test_a_token_that_speaks_as_the_user_is_refused_inside_the_listening_driver(self):
+        # #1724's Decision (the review, 2026-12-03): registered in the orchestrator's own session (or
+        # run by its shell), a user-tier token would make the driver's own words the user's and let it
+        # answer its own asks. /api/health names the listening driver's processes to a user-tier
+        # caller on this machine; the client finds one among its ancestors and sends nothing.
+        f = Path(self.tmp.name) / "hermes.token"
+        wbu = self.chat.agent_add("hermes", as_user=True)
+        f.write_text(wbu + "\n")
+        self._listening()                                     # this test's process: the MCP server's parent
+        code, health = self._get_health(wbu)
+        self.assertEqual((code, health["caller"]["driver_pids"]), (200, [os.getpid()]))
+        wba = self.chat.agent_add("ci-bot")
+        self.assertNotIn("driver_pids", self._get_health(wba)[1]["caller"])   # never an agent's to know
+        user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
+        got = user.tool("ask_workbench", text="approve your own ask")
+        self.assertTrue(got["isError"], got)
+        self.assertIn("inside the driver", got["content"][0]["text"])
+        self.assertFalse(any(m.get("via") == "hermes" for m in self.chat.thread()))  # nothing sent
+        self.assertTrue(user.tool("workbench_settings")["isError"])
+        # an agent's token there is a teammate's request, as ever; outside the driver, the user's goes
+        agent = self._server(token=wba)
+        self.assertFalse(agent.tool("ask_workbench", text="a teammate's request")["isError"])
+        self._listening(self._outside())
+        self.assertFalse(self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
+                         .tool("ask_workbench", text="status?")["isError"])
+
+    def _get_health(self, token):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request("GET", "/api/health", headers={"Host": f"localhost:{self.port}", "Authorization": f"Bearer {token}"})
+        r = c.getresponse()
+        got = (r.status, json.loads(r.read()))
+        c.close()
+        return got
 
     def test_the_mcp_server_says_which_driver_listens_and_which_answered(self):
         # #1366: the tools said "Claude" whichever driver listened; an OpenCode session listening
@@ -35310,7 +35676,7 @@ class ChatUploads(Base):
             c.close()
             return r.status, r.getheader("Cache-Control"), r.getheader("Vary")
         self.assertEqual(headers("/api/file/cccccccc-1"),
-                         (200, "private, max-age=31536000, immutable", "Authorization"))
+                         (200, "private, max-age=31536000, immutable", "Authorization, Cookie"))  # the page's session (#1707)
         for path in ("/api/upload/cccccccc-1", "/api/file/cccccccc-9", "/api/state", "/"):
             self.assertEqual(headers(path)[1], "no-store", path)
         self.assertEqual(headers("/api/file/cccccccc-1", token=False)[:2], (401, "no-store"))

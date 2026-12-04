@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { ELSEWHERE_NOTE, HANDOFF_MS, absolutePath, agentOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingSaid, splashTarget, taskOfPath, tasksNamed, usd, wrapWords } from './register.js'
+import { CHAT_KEY_OWN, ELSEWHERE_NOTE, HANDOFF_MS, absolutePath, agentOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingSaid, splashTarget, taskOfPath, tasksNamed, usd, wrapWords } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -2647,6 +2647,31 @@ test('an image the user keeps, or a reply about the image shortlist, reaches Cla
   expect(asked.join('\n')).toContain("[web chat] (about the shortlist's images: /home/u/project/art/a.png, /home/u/project/art/b.png) all too dark")
 })
 
+// #1724 (2026-12-03): a delegate's message is the user's, from the client the user named, and the
+// user may be at the terminal meanwhile: `[web chat] (via <name>) …`, and never made away
+test('a delegate\'s message reaches Claude as the user\'s via its name and never makes the user away', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  chatOn(files)
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.cwd', () => ({ value: '/home/u/project' }))
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: 'no open tasks', stderr: '' } }))
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_000, from: 'user', via: 'hermes',
+    text: 'status?' }) + '\n'
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.skill.prompt({ skill: 'workbench', text: 'x', frontmatter: {}, source: 'userSettings' })
+  await clock.advance(3000)
+  expect(asked).toEqual(['[web chat] (via hermes) status?'])
+  expect(files['/wb/chat/away.json']).toBeUndefined()                // the user may be right here
+  // a name wb never makes, or an agent's row, is no delegate's
+  expect(chatPrompt({ id: 'x', from: 'user', via: 'a] [b', text: 'hi' })).toBe('[web chat] hi')
+  expect(chatPrompt({ id: 'x', from: 'my-agent', role: 'agent', via: 'hermes', text: 'hi' }).startsWith('[agent my-agent] hi')).toBe(true)
+})
+
 test('the web chat reaches Claude only in /workbench mode, with a receipt, and one session listens', async ($, on) => {
   const clock = mock.clock(on, { now: 1_800_000_000_000 })
   const files: Record<string, string> = {}
@@ -4888,6 +4913,84 @@ test('upstream-repos.json is wb\'s record: no file tool, shell write, removal or
   expect(await call({ tool: 'Bash', command: `cp ${record} /tmp/backup.json` })).toBeUndefined()
   expect(await call({ tool: 'Bash', command: 'rm /home/u/notes/upstream-repos.json' })).toBeUndefined()
   expect(await call({ tool: 'Write', file_path: '/home/u/notes/upstream-repos.json', content: '{}' })).toBeUndefined()
+  await clock.advance(1000)
+})
+
+// The web app's key speaks for the user there: no orchestrator reads, prints or sends it (#1707,
+// 2026-12-03). A mistake and casual misuse, not a determined process (CHAT_KEY_OWN's comment)
+test('the web app\'s key is the user\'s: no file tool on it, and no command that reads, prints or sends it as a bearer', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  w.cwd = '/home/u/project'
+  const key = '/home/u/.config/workbench/chat-token'
+  files[key] = 'k'.repeat(43)
+  files['/wb/chat/port.json'] = JSON.stringify({ port: 9123 })
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const call = async (e: Record<string, unknown>) => ((await $.tool.call(e as any)) as any).deny as string | undefined
+  for (const e of [{ tool: 'Read', file_path: key }, { tool: 'Read', file_path: '~/.config/workbench/chat-token' },
+    { tool: 'Grep', pattern: 'x', path: '/home/u/.config/workbench' }, { tool: 'Write', file_path: key, content: 'x' }])
+    expect([e, await call(e)]).toEqual([e, CHAT_KEY_OWN])
+  for (const command of ['cat ~/.config/workbench/chat-token', 'cat "$HOME/.config/workbench/chat-token"', `cat ${key}`,
+    'cd ~/.config/workbench && cat chat-token', 'cat "$WB_CHAT_TOKEN"', 'wb chat url', '/home/u/bin/wb chat url --json',
+    'env X=1 wb chat url', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state',
+    'curl --oauth2-bearer "$T" "$WORKBENCH_URL/api/send"',
+    `python3 -c "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:9123/api/settings', headers={'Authorization': 'Bearer ' + t}))"`])
+    expect([command, await call({ tool: 'Bash', command })]).toEqual([command, CHAT_KEY_OWN])
+  expect(['monitor', await call({ tool: 'Monitor', command: 'tail -f ~/.config/workbench/chat-token' })]).toEqual(['monitor', CHAT_KEY_OWN])
+  // a mention, another file, an agent's own token, another port: none is the key; and `wb chat on`,
+  // which prints a model's shell its link without the token (cli._chat_link_shown): refused, an
+  // orchestrator couldn't turn the chat on when `wb chat listen` said it was off (fence-1707's review)
+  for (const command of ['grep -n chat-token workbench/chat.py', 'wb chat log', 'git commit -m "wb chat url: the link"',
+    'wb chat on', 'env X=1 wb chat on 9000',
+    'curl -H "Authorization: Bearer wba-abc" http://localhost:9123/api/state', 'curl http://localhost:9123/api/health',
+    'curl -H "Authorization: Bearer $T" https://api.example.com:443/v1', 'cat ~/.config/workbench/routes.json'])
+    expect([command, await call({ tool: 'Bash', command })]).toEqual([command, undefined])
+  expect(await call({ tool: 'Read', file_path: '/home/u/.config/workbench/routes.json' })).toBeUndefined()
+  // $WB_CHAT_TOKEN moves it, as wb reads it (chat.token_path)
+  engine.env = { WB_CHAT_TOKEN: '/srv/keys/web-key' }
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  expect(['moved', await call({ tool: 'Read', file_path: '/srv/keys/web-key' })]).toEqual(['moved', CHAT_KEY_OWN])
+  expect(['moved, cd', await call({ tool: 'Bash', command: 'cd /srv/keys && cat web-key' })]).toEqual(['moved, cd', CHAT_KEY_OWN])
+  engine.env = undefined
+  await clock.advance(1000)
+})
+
+// A delegate's token speaks as the user (#1724, 2026-12-03): no orchestrator uses one (a `wbu-` in a
+// command) or touches chat-agents.json beside the key, the tokens' hashes, where a write would make one
+test('a delegate\'s token and the tokens\' file are the user\'s too: no command names one, no file tool opens it', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  w.cwd = '/home/u/project'
+  files['/wb/chat/port.json'] = JSON.stringify({ port: 9123 })
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const call = async (e: Record<string, unknown>) => ((await $.tool.call(e as any)) as any).deny as string | undefined
+  const agents = '/home/u/.config/workbench/chat-agents.json'
+  for (const e of [{ tool: 'Read', file_path: agents }, { tool: 'Write', file_path: agents, content: '{}' },
+    { tool: 'Edit', file_path: agents, old_string: 'a', new_string: 'b' }])
+    expect([e, await call(e)]).toEqual([e, CHAT_KEY_OWN])
+  for (const command of ['curl -H "Authorization: Bearer wbu-AbCdEfGh123" http://localhost:9123/api/settings',
+    'WORKBENCH_TOKEN=wbu-AbCdEfGh123 python3 ask_workbench.py "hi"', 'cat ~/.config/workbench/chat-agents.json',
+    'cd ~/.config/workbench && cat chat-agents.json',
+    // where the Connect page keeps a client's token, and the clients' variables: a token read there
+    // is used without its `wbu-` in the line (the #1724 review, 2026-12-03)
+    'cat ~/.workbench-tokens/hermes', 'TOK=$(cat $HOME/.workbench-tokens/hermes); echo ok',
+    'python3 -c "print(open(\'/home/u/.workbench-tokens/hermes\').read())"', 'echo $WORKBENCH_TOKEN',
+    'cat "$WORKBENCH_TOKEN_FILE"', 'printenv | grep x; echo ${CLAUDE_WB_TOKEN}'])
+    expect([command, await call({ tool: 'Bash', command })]).toEqual([command, CHAT_KEY_OWN])
+  for (const e of [{ tool: 'Read', file_path: '/home/u/.workbench-tokens/hermes' },
+    { tool: 'Read', file_path: '~/.workbench-tokens/ci-bot' }, { tool: 'Grep', pattern: 'wb', path: '/home/u/.workbench-tokens' }])
+    expect([e, await call(e)]).toEqual([e, CHAT_KEY_OWN])
+  expect(await call({ tool: 'Read', file_path: '/home/u/project/.workbench-tokens-notes.md' })).toBeUndefined()
+  // an agent's own token, and a mention of the file elsewhere, pass
+  for (const command of ['curl -H "Authorization: Bearer wba-abc" http://localhost:9123/api/state',
+    'grep -n chat-agents.json workbench/chat.py', 'wb chat token list'])
+    expect([command, await call({ tool: 'Bash', command })]).toEqual([command, undefined])
   await clock.advance(1000)
 })
 

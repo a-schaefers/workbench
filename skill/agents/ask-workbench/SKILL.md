@@ -17,10 +17,21 @@ the workbench repository, and `docs/chat-api.yaml` beside it is the same as Open
 - You get two environment variables:
   - `WORKBENCH_URL`: the chat's address, the one `wb chat url` prints, for instance
     `http://localhost:8090`.
-  - `WORKBENCH_TOKEN`: your token (it starts `wba-`). Keep it secret; it is revoked with `wb chat
-    token revoke <your name>`.
+  - `WORKBENCH_TOKEN_FILE`: a file holding your token (`~` works), or `WORKBENCH_TOKEN`: the token
+    itself (it starts `wba-`). Keep it secret; it is revoked with `wb chat token revoke <your name>`.
 
-  Their names before workbench 2.2, `CLAUDE_WB_URL` and `CLAUDE_WB_TOKEN`, still work.
+  Their names before workbench 2.2, `CLAUDE_WB_URL` and `CLAUDE_WB_TOKEN`, still work. The web
+  app's Connect page makes the token and fills all of this in for that machine.
+
+- **A token that speaks as the user** (`wbu-…`, made only by the user: `wb chat token add <name>
+  --as-user`, or the Connect page). With it you act for the user, not as a teammate: your messages
+  are the user's (the driver reads them as the user's own, marked with your name), you see the
+  user's whole chat and Settings, and the MCP server adds `workbench_settings`. Use it only as the
+  user asked you to. It still can't make or revoke tokens, and it lifts none of the user's own
+  limits (a repo kept off API models, the day cap, a paid limit). Inside the very session that drives
+  Workbench (its shell, or an MCP server in its own config) the client refuses it and sends nothing:
+  the driver would answer its own asks; use an agent's token there. The rest of this skill describes
+  an agent's token; with this one, "what you can see" is everything the user sees.
 
 ## When to hand work over
 - Large or cross-cutting changes: many files, a refactor, a new feature end to end.
@@ -70,7 +81,7 @@ Do small, local edits yourself: a round trip costs more than they do.
 5. **Follow up** with a new message: a new `ask_workbench.py "<request>"`.
 
 **Over MCP instead.** If you take tools from an MCP client, the user can add
-`scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives you three tools:
+`scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives an agent's token three tools (a token that speaks as the user, a fourth, `workbench_settings`):
 - `ask_workbench(text)`: sends one request and returns its id at once.
 - `get_reply(id)`: the driver's replies, which driver answered, and whether it is done, still
   working, waiting on the user's yes, replied (its reply came with nobody listening: that is
@@ -86,13 +97,13 @@ answer says it was not sent again. It works only with a chat on this machine (`l
 OpenCode's `opencode.json`:
 
 ```json
-"mcp": {"servers": {"ask-workbench": {"type": "local", "command": ["python3", "/path/to/scripts/mcp_server.py"], "environment": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN": "wba-…"}, "codemode": false}}}
+"mcp": {"servers": {"ask-workbench": {"type": "local", "command": ["python3", "/path/to/scripts/mcp_server.py"], "environment": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/<your name>"}, "codemode": false}}}
 ```
 
 For a client that reads an `mcpServers` map (Cursor, Gemini CLI):
 
 ```json
-"mcpServers": {"ask-workbench": {"command": "python3", "args": ["/path/to/scripts/mcp_server.py"], "env": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN": "wba-…"}}}
+"mcpServers": {"ask-workbench": {"command": "python3", "args": ["/path/to/scripts/mcp_server.py"], "env": {"WORKBENCH_URL": "http://localhost:8090", "WORKBENCH_TOKEN_FILE": "~/.workbench-tokens/<your name>"}}}
 ```
 
 Without the script, with curl: `POST /api/v1/send` `{"text": "…"}` with an `Idempotency-Key:
@@ -120,6 +131,8 @@ stuck: wait, or carry on with other work.
 Your token reads only your own conversation: your messages and the driver's replies to you, and
 the files you uploaded or that came with those replies. The user's own messages and the user's
 settings are not yours to read (404 or 403). `about` on a message is the user's alone (400).
+You never answer for the user: a prompt, a form, a consent or a Settings change is 403
+`agent_forbidden`, whatever your token. Ask the user instead.
 
 ## Etiquette
 - One request per message. Name the repository's path and the goal.

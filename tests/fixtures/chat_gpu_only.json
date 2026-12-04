@@ -1,5 +1,5 @@
 {
- "agent_health": "{\"api\": 1, \"listening\": false}",
+ "agent_health": "{\"api\": 1, \"listening\": false, \"caller\": {\"tier\": \"agent\", \"name\": \"helper\"}}",
  "agent_state": "{\"api\": 1, \"messages\": [], \"listener\": null, \"uploads\": {\"file\": 26214400, \"message\": 52428800, \"files\": 10}, \"expire\": 21600, \"now\": 1800000000.0}",
  "agent_wait": "{\"error\": \"no such message\", \"code\": \"not_found\"}",
  "latest": "{\"now\": 1800000000.0, \"messages\": [{\"id\": \"T-000002\", \"ts\": 1800000000.0, \"from\": \"claude\", \"text\": \"on it\", \"re\": [\"T-000001\"], \"to\": [\"user\"]}], \"listener\": null, \"push\": {\"test\": null}}",

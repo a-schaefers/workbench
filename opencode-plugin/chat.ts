@@ -124,6 +124,11 @@ export const EVENTS = [
 export function agentOf(m: Partial<ChatMsg>): string {
   return m.role === 'agent' && /^[a-z0-9-]{1,32}$/.test(String(m.from ?? '')) ? String(m.from) : ''
 }
+// A delegate's message (#1724, the mod's viaOf): the user's words through a token the user made to
+// speak as them, `[web chat] (via <name>) …`; it never makes the user away
+export function viaOf(m: Partial<ChatMsg>): string {
+  return m.role !== 'agent' && m.from === 'user' && /^[a-z0-9-]{1,32}$/.test(String(m.via ?? '')) ? String(m.via) : ''
+}
 
 // A web message's attachments, one line each, so the driver can read each file wb saved (the mod's)
 export function attachedLines(files: unknown): string {
@@ -138,7 +143,7 @@ export function attachedLines(files: unknown): string {
 // with its later lines indented and its id to answer (the mod's chatPrompt), then the note
 export function chatPrompt(m: Partial<ChatMsg>): string {
   const agent = m.role === 'agent'
-  const head = agent ? `[agent ${agentOf(m) || 'unknown'}]` : WEB
+  const head = agent ? `[agent ${agentOf(m) || 'unknown'}]` : viaOf(m) ? `${WEB} (via ${viaOf(m)})` : WEB
   const a = m.about && typeof m.about === 'object' ? m.about : null
   const about = !a ? ''
     : a.audio ? `(keeps take ${Number(a.n)} of the shortlist: ${String(a.path ?? a.name ?? '')}) `
@@ -209,7 +214,7 @@ export class ChatLane {
   readonly sent = new Set<string>()
   readonly expired = new Set<string>()
   readonly retry = new Map<string, number>()
-  readonly inflight = new Map<string, { id: string; agent: string; into: boolean }>() // inbox id → message
+  readonly inflight = new Map<string, { id: string; agent: string; via?: string; into: boolean }>() // inbox id → message
   readonly owed = new Map<string, Owed>()  // delivered messages no reply has answered yet
   // by session: the listener may move to another session (the user typed there) while a message
   // given to the first is still owed its answer, which only that session's turn gives
@@ -473,7 +478,7 @@ export class ChatLane {
       if (!inbox) continue // no id of wb's shape (chat.send's): never one to hand over
       this.sent.add(id)
       // an agent's into a turn it didn't open is `into`: that turn's plain reply isn't its answer (#1175)
-      this.inflight.set(inbox, { id, agent, into: !!agent && this.busy })
+      this.inflight.set(inbox, { id, agent, via: viaOf(m), into: !!agent && this.busy })
       try {
         await this.sessions.prompt({ sessionID: sid, id: inbox, text: chatPrompt(m),
           metadata: { source: SOURCE, chat: id }, delivery: 'steer' })
@@ -498,7 +503,7 @@ export class ChatLane {
     if (!f) return
     this.inflight.delete(inbox)
     await this.deps.run(['chat', 'ack', f.id, '--by', sid, '--how', f.into ? 'into' : 'now',
-      ...(f.agent ? [] : ['--away'])], { session: sid })
+      ...(f.agent || f.via ? [] : ['--away'])], { session: sid })  // a delegate's never makes the user away (#1724)
     this.owed.set(f.id, { session: sid, sender: f.agent || 'user', answer: '' })
     this.turn(sid).ids.push(f.id)
   }

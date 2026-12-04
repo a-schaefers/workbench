@@ -245,22 +245,23 @@ def label_of(key: str) -> str:
     return key
 
 
-def child_env(by: str = "web") -> dict[str, str]:
+def child_env(by: str = "web", via: str | None = None) -> dict[str, str]:
     """The environment of every wb the server runs: never Claude's (a server started under Claude
     Code carries CLAUDECODE=1, and wb would then gate the user's own click), marked as the web's.
-    by="claude" (`wb settings set`): the caller's own, unmarked, so wb gates it as it gates Claude."""
+    by="claude" (`wb settings set`): the caller's own, unmarked, so wb gates it as it gates Claude.
+    ``via``: a delegate's change (#1724), WB_ACTOR `web:<name>`, so its logged row names it."""
     if by == "claude":
         return {k: v for k, v in os.environ.items() if k != ACTOR}
     env = {k: v for k, v in os.environ.items() if k not in chat.CLAUDE_VARS}  # what chat.start scrubs
-    env[ACTOR] = "web"
+    env[ACTOR] = f"web:{via}" if via and chat.AGENT_NAME.fullmatch(via) else "web"
     return env
 
 
-def _call(argv: list[str], timeout: float, by: str = "web") -> tuple[int | None, str, str]:
-    """wb ARGV as a child of child_env(by): (exit code, stdout, stderr); a timeout or a launch
+def _call(argv: list[str], timeout: float, by: str = "web", via: str | None = None) -> tuple[int | None, str, str]:
+    """wb ARGV as a child of child_env(by, via): (exit code, stdout, stderr); a timeout or a launch
     failure is None, its reason in stderr."""
     try:
-        p = subprocess.run([sys.executable, "-X", "utf8", str(WB), *argv], env=child_env(by),
+        p = subprocess.run([sys.executable, "-X", "utf8", str(WB), *argv], env=child_env(by, via),
                            capture_output=True, text=True, errors="replace", timeout=timeout,
                            stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
@@ -1330,19 +1331,20 @@ def _uploaded(role: str, text) -> Path:
     return at / "SKILL.md"
 
 
-def apply(key: str, value, by: str = "web") -> dict:
+def apply(key: str, value, by: str = "web", via: str | None = None) -> dict:
     """Set ``key`` to ``value`` through its wb command: {"ok", "said", "help"?, "detail"?, "page"?}
     (`page`: a refusal in the page's words, or a note to a change that went through: page_line)
     (`detail`: a run's Summary, its report, cut at RUN_DETAIL_CHARS). KeyError for no
     such row, ValueError for a value it doesn't take (nothing runs for either); `ok` false is wb's
     refusal, `said` its line. `help`, when the value chosen needs Claude's help to work (HELP).
-    `by` (BY): "web", the user's click, never gated; "claude", run as its caller (child_env)."""
+    `by` (BY): "web", the user's click, never gated; "claude", run as its caller (child_env).
+    ``via``: the delegate whose token asked (#1724), named on the logged row."""
     if by not in BY:
         raise ValueError(f"by is one of {', '.join(BY)}")
     argv = _argv(_row(key), value)
     with _WRITE:
         try:
-            code, out, err = _call(argv, WRITE_TIMEOUT_S, by)
+            code, out, err = _call(argv, WRITE_TIMEOUT_S, by, via)
         finally:
             drop()
             if (tmp := _page_file(argv)) is not None:
@@ -1435,7 +1437,8 @@ def record(before: dict, key: str, value, done: dict, by: str) -> dict | None:
     was = None if before.get("kind") == "action" else before.get("value")
     entry = {"ts": store.now(), "key": key, "label": before.get("label") or key, "from": was,
              "to": value, "said": done["said"], **({"help": done["help"]} if done.get("help") else {}),
-             **({"version": done["version"]} if done.get("version") else {}), "by": by}
+             **({"version": done["version"]} if done.get("version") else {}), "by": by,
+             **({"via": v} if by == "web" and (v := store.web_via()) else {})}  # a delegate's (#1724)
     store.append_jsonl(chat.changes_path(), entry)
     stamp = {k: entry[k] for k in ("ts", "key", "label", "to", "by")}
     if key == STUDIO_PAGE:  # its line counts too: an open page's toast says them (the UX panel's spec)
@@ -1632,7 +1635,7 @@ def actor() -> str:
     for the web app's child (WB_ACTOR, which child_env sets; Claude's own WB_ACTOR=web stays
     Claude's), else `terminal`."""
     kind = store.caller_kind()
-    return "web" if kind == "terminal" and os.environ.get(ACTOR) == "web" else kind
+    return "web" if kind == "terminal" and store.web_child() else kind
 
 
 def logged(key: str, value: str, before, said: str, by: str | None = None) -> dict | None:

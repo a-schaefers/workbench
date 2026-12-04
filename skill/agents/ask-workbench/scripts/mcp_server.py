@@ -8,10 +8,14 @@ API and config as ask_workbench.py, for an agent that speaks MCP (#1138, #1366).
 Tools: ask_workbench(text) sends one request and returns its id at once; get_reply(id) returns
 the driver's replies to it, which driver answered, and where it stands (done, still working,
 waiting on the user's yes, replied with no driver listening, queued, expired); list_requests()
-lists this agent's requests.
+lists this agent's requests. With a token that speaks as the user (`wb chat token add <name>
+--as-user`, `wbu-`), workbench_settings too: read the Settings, or change one as the user's click
+would. The tools listed follow the token's tier (TIER), at most five (each costs every client
+context); TOOL_ROUTES names the chat routes each calls (a test holds them to chat.py's).
 
 Environment, as ask_workbench.py: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090)
-and WORKBENCH_TOKEN (this agent's token, from `wb chat token add <name>`); CLAUDE_WB_URL and
+and WORKBENCH_TOKEN (this agent's token, from `wb chat token add <name>`), or WORKBENCH_TOKEN_FILE
+(a 0600 file holding it, so the secret stays out of the client's config); CLAUDE_WB_URL and
 CLAUDE_WB_TOKEN, their names before 2.2, still work. Local only, by design: the
 URL must name this machine (localhost, 127.*, ::1), or every tool refuses
 and sends nothing; the chat refuses an agent token from any other machine anyway. It calls the
@@ -95,7 +99,25 @@ TOOLS = [
     {"name": "list_requests",
      "description": "This agent's recent requests to the driver: id, how far each got, its replies.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "workbench_settings",
+     "description": (
+         "Read Workbench's settings (no arguments), or change one (key and value) as the user's "
+         "click in the web app's Settings would: your token speaks as the user. Change one only "
+         "when the user asked for it."),
+     "inputSchema": {"type": "object", "properties": {
+         "key": {"type": "string", "description": "a setting's key, as the list shows it"},
+         "value": {"type": ["string", "number", "null"], "description": "its new value: one of its choices"}}}},
 ]
+# Which tokens see each tool (#1724): "agent", any token; "user", only one that speaks as the user
+# (a delegate's `wbu-`, or the user's own). At most MAX_TOOLS in all.
+TIER = {"workbench_settings": "user"}
+MAX_TOOLS = 5
+# The chat routes each tool calls: a test checks each is one chat.py serves and that its tier may
+TOOL_ROUTES = {"ask_workbench": (("GET", "/api/health"), ("POST", "/api/send")),
+               "get_reply": (("GET", "/api/wait"), ("GET", "/api/state")),
+               "list_requests": (("GET", "/api/health"), ("GET", "/api/state")),
+               "workbench_settings": (("GET", "/api/settings"), ("POST", "/api/settings"))}
+SETTING_CHOICES = 12  # a setting's choices listed, then "…"
 # the tool's name before 2.2 (#1366): a client that kept it still reaches it, though only the new
 # name is listed
 ALIASES = {"ask_claude": "ask_workbench"}
@@ -131,15 +153,33 @@ def this_machine(url: str) -> bool:
 
 def config() -> None:
     """Refusal unless both variables are set and the URL is this machine's."""
-    url, token = client.env(client.URL_VARS), client.env(client.TOKEN_VARS)
+    url = client.env(client.URL_VARS)
+    try:
+        token = client.token()
+    except SystemExit:  # the file named can't be read: client.token said why on stderr
+        token = ""
     if not url or not token:
         raise Refusal("set WORKBENCH_URL (the chat's address, e.g. http://localhost:8090) and "
-                      "WORKBENCH_TOKEN (the user makes it: `wb chat token add <name>`) in this MCP "
-                      "server's environment")
+                      "WORKBENCH_TOKEN, or WORKBENCH_TOKEN_FILE (the user makes it: `wb chat token add "
+                      "<name>`) in this MCP server's environment")
     if not this_machine(url):
         raise Refusal(f"WORKBENCH_URL must be this machine's chat (localhost, 127.*, ::1), "
                       f"not {url[:200]}: agents work only from this machine. "
                       "Nothing was sent")
+
+
+def tier() -> str:
+    """This server's token's tier (client.tier): "agent", or "user"; "agent" while none is set."""
+    try:
+        return client.tier(client.token()) if client.token() else "agent"
+    except SystemExit:
+        return "agent"
+
+
+def tools() -> list[dict]:
+    """The tools this token's tier sees (TIER): an agent's never lists a user-tier one."""
+    mine = tier()
+    return [t for t in TOOLS if TIER.get(t["name"], "agent") == "agent" or mine == "user"]
 
 
 def call(method: str, path: str, body=None, headers=None, timeout: float = 30, answered=None):
@@ -222,6 +262,21 @@ def _wait(after: str, hold: float, until: str = "done") -> dict:
     return got
 
 
+_me: dict = {}  # who calls, once: /api/health's `caller` (#1724)
+
+
+def _mine():
+    """A test for this token's own requests in the state: an agent's `role: "agent"` rows; a
+    delegate's, the user's rows stamped `via` its name; the user's own token, the user's rows."""
+    if "caller" not in _me:
+        code, got = call("GET", "/health")
+        _me["caller"] = got.get("caller") if code == 200 and isinstance(got.get("caller"), dict) else {}
+    c = _me["caller"]
+    if c.get("tier", tier()) == "agent":
+        return lambda m: m.get("role") == "agent"
+    return lambda m: m.get("from") == "user" and m.get("via") == c.get("name")
+
+
 def _messages() -> dict:
     """This agent's view of the thread from /api/state, by id ({} when the chat won't say)."""
     code, got = call("GET", "/state")
@@ -246,7 +301,8 @@ def reply(rid: str, wait: float = WAIT_DEFAULT) -> dict:
     def later(ids: set) -> bool:
         """Whether any of ``ids`` is a request of this agent's sent after ``rid``."""
         if ids - sent.keys():
-            sent.update({i: m.get("ts", 0) for i, m in _messages().items() if m.get("role") == "agent"})
+            mine = _mine()
+            sent.update({i: m.get("ts", 0) for i, m in _messages().items() if mine(m)})
         # a request past the state's newest 200 is older than every request it lists
         at = sent.get(rid, float("-inf"))
         return any(sent[i] > at for i in ids if i in sent)
@@ -361,7 +417,8 @@ def requests() -> dict:
         raise Refusal(f"the chat answered {_error(got, code)}")
     rows = got.get("messages") or []
     out = []
-    for m in [m for m in rows if m.get("role") == "agent"][-LISTED:]:
+    mine = _mine()
+    for m in [m for m in rows if mine(m)][-LISTED:]:
         # a driver's reply is `from: "claude"` whichever driver wrote it (the API's name, kept)
         n = sum(1 for r in rows if r.get("from") == "claude" and m.get("id") in (r.get("re") or []))
         how = ("expired" if m.get("expired") else f"{n} replies" if n
@@ -371,6 +428,29 @@ def requests() -> dict:
                     "text": text[:CLIP] + ("…" if len(text) > CLIP else "")})
     lst = got.get("listener")
     return {"listening": lst is not None, "driver": client.who((lst or {}).get("driver")), "requests": out}
+
+
+def settings(key, value) -> dict:
+    """workbench_settings: with no key, the Settings rows {rows: [{key, label, value, choices?}]};
+    with one, that row set to ``value`` ({ok, said}), as the user's click (POST /settings)."""
+    if key in (None, ""):
+        code, got = call("GET", "/settings")
+        if code != 200:
+            raise Refusal(f"the chat answered {_error(got, code)}")
+        rows = []
+        for r in got.get("rows") or []:
+            if not isinstance(r, dict) or not r.get("key") or r.get("kind") in ("info", "note"):
+                continue
+            ch = [c.get("value") if isinstance(c, dict) else c for c in r.get("choices") or []]
+            rows.append({"key": r["key"], "label": r.get("label", ""), "value": r.get("value"),
+                         **({"choices": ch[:SETTING_CHOICES] + (["…"] if len(ch) > SETTING_CHOICES else [])} if ch else {})})
+        return {"rows": rows}
+    if not isinstance(key, str) or isinstance(value, bool) or not isinstance(value, (str, int, float, type(None))):
+        raise Refusal("key is a setting's key, value one of its choices")
+    code, got = call("POST", "/settings", {"key": key, "value": value})
+    if code not in (200, 409):
+        raise Refusal(f"not changed: {_error(got, code)}")
+    return {"ok": bool(got.get("ok")), "said": got.get("page") or got.get("said") or got.get("error") or ""}
 
 
 def run_tool(name: str, args: dict) -> tuple[str, dict]:
@@ -399,6 +479,13 @@ def run_tool(name: str, args: dict) -> tuple[str, dict]:
         lines = [f"{got['driver'] or 'The driver'} is listening." if got["listening"] else "No driver is listening."]
         lines += [f"{r['id']}  {r['status']}  {r['text']}" for r in got["requests"]] or ["No requests yet."]
         return "\n".join(lines), got
+    if name == "workbench_settings":
+        got = settings(args.get("key"), args.get("value"))
+        if "rows" in got:
+            return "\n".join(f"{r['key']} = {r['value']!r}  ({r['label']})" + (
+                f"  choices: {', '.join(map(str, r['choices']))}" if r.get("choices") else "")
+                for r in got["rows"]) or "No settings.", got
+        return (("changed: " if got["ok"] else "not changed: ") + got["said"]), got
     raise KeyError(name)
 
 
@@ -413,14 +500,14 @@ def handle(msg: dict):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": TOOLS}
+        result = {"tools": tools()}
     elif method == "tools/call":
         params = msg.get("params") or {}
         args = params.get("arguments") or {}
         if not isinstance(args, dict):
             args = {}
         name = ALIASES.get(params.get("name"), params.get("name"))
-        if name not in {t["name"] for t in TOOLS}:
+        if name not in {t["name"] for t in tools()}:
             return {"jsonrpc": "2.0", "id": mid,
                     "error": {"code": -32602, "message": f"unknown tool {name}"}}
         try:

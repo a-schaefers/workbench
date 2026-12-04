@@ -16,7 +16,10 @@
 // - an edit in a task's worktree meets the coding gate (the kernel's `codingGate`): pass, start,
 //   ask (the form) or refuse;
 // - an edit of commands.json that drops a repo's `"local_only": true` is refused (execute.before,
-//   which sees the edit's text: the permission hook sees only its path).
+//   which sees the edit's text: the permission hook sees only its path);
+// - the user's web chat token (chat-token, $WB_CHAT_TOKEN) is never read, printed or sent as a
+//   bearer to the web app (chatKeyUse, #1707), by any tool; nor is a delegate's token (`wbu-`) or
+//   chat-agents.json beside it, the tokens' hashes (#1724).
 // Pure but for the file reads the callers hand in; nothing runs at import.
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
@@ -35,6 +38,7 @@ export interface Places {
   readonly commands: string  // commands.json (context.commands_path: $WB_COMMANDS)
   readonly user: string      // $HOME
   readonly upstream?: string // upstream.json, beside routes.json (upstream.path): Posting to GitHub's mode
+  readonly chatToken?: string // the web app's key (chat.token_path: $WB_CHAT_TOKEN), else ~/.config/workbench/chat-token
 }
 
 export function places(env: Env, cwd: string): Places {
@@ -45,7 +49,63 @@ export function places(env: Env, cwd: string): Places {
     routes: env.WB_ROUTES ? expandPath(env.WB_ROUTES, env, cwd) : join(conf, 'routes.json'),
     commands: env.WB_COMMANDS ? expandPath(env.WB_COMMANDS, env, cwd) : join(conf, 'commands.json'),
     user,
+    chatToken: env.WB_CHAT_TOKEN ? expandPath(env.WB_CHAT_TOKEN, env, cwd) : join(conf, 'chat-token'),
   }
+}
+
+// --- the web app's key (#1707, 2026-12-03)
+// The user's web chat token speaks for them in the web app: Settings without the forms, and soon
+// the answers to asks. No orchestrator reads it (a tool on its path, a command naming it or
+// $WB_CHAT_TOKEN), prints it (`wb chat url`: the plugin's own runs are no tool call; `wb chat on`
+// prints a model's shell no token, cli.py) or sends a bearer to the web app's port with it. This stops a mistake and casual misuse, never a
+// determined process: the file is the user's, and their own shell, or a command spelled to slip
+// past these words, still reads it. The Claude Code mod's register.tsx (chatKeyUse), the same rule:
+// this file imports nothing of the mod's.
+export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) is the user's alone: no " +
+  'orchestrator reads it, prints it (wb chat url) or sends it as a bearer to the web app. Tell ' +
+  'the user what you wanted done there; they do it in the web app or their own terminal. Another agent ' +
+  'gets a token of its own, which the user makes (wb chat token add).'
+export interface ChatKey { readonly file: string; readonly home: string; readonly cwd: string; readonly port: number }
+export const AGENTS_FILE = 'chat-agents.json' // the tokens' hashes, beside the key (chat.agents_path)
+export const TOKENS_DIR = '.workbench-tokens' // in the home: where the Connect page keeps clients' tokens
+const WRAPPERS = ['env', 'command', 'exec', 'nohup', 'sudo', 'time']
+
+export const chatKeyFile = (p: Places): string => p.chatToken ?? join(p.user, '.config', 'workbench', 'chat-token')
+
+// The web app's port as chat.port reads it: chat/port.json's, else switch.json's, else 8090
+export function chatPort(home: string, read: (path: string) => string | undefined): number {
+  for (const f of ['port.json', 'switch.json']) {
+    try {
+      const port = JSON.parse(read(join(home, 'chat', f)) ?? '').port
+      if (Number.isInteger(port) && port > 0) return port
+    } catch { /* the next */ }
+  }
+  return 8090
+}
+
+// Whether a shell line (``commands``: its simple commands' words) reads, prints or sends the key
+export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<string>>, k: ChatKey): boolean {
+  const name = basename(k.file)
+  const dir = dirname(k.file)
+  const rel = k.home && dir.startsWith(`${k.home}/`) ? dir.slice(k.home.length + 1) : dir // ~, $HOME or the path
+  if (/\$\{?WB_CHAT_TOKEN\b/.test(line) || line.includes(`${rel}/${name}`)) return true
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (new RegExp(`(?:^|[\\s'"=<>(:/])${esc}(?![\\w.-])`).test(line) && (line.includes(rel) || k.cwd === dir)) return true
+  // a delegate's token (`wbu-…`, #1724) speaks as the user, and chat-agents.json beside the key
+  // holds every token's hash, so a write there would make one: neither is an orchestrator's
+  if (/\bwbu-[A-Za-z0-9_-]{8}/.test(line) || line.includes(`${rel}/${AGENTS_FILE}`)) return true
+  if (/(?:^|[\s'"=<>(:/])chat-agents\.json(?![\w.-])/.test(line) && (line.includes(rel) || k.cwd === dir)) return true
+  // where the Connect page has the user keep a client's token (TOKENS_DIR, chat.TOKEN_FILE_HINT), and
+  // the clients' own variables: a token read there is used without its `wbu-` ever in a line (#1724)
+  if (line.includes(TOKENS_DIR) || /\$\{?(?:WORKBENCH|CLAUDE_WB)_TOKEN(?:_FILE)?\b/.test(line)) return true
+  for (const w of commands) {
+    const i = w.findIndex(x => !/^[A-Za-z_]\w*=/.test(x) && !WRAPPERS.includes(x))
+    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && w[i + 1] === 'chat' && w[i + 2] === 'url') return true
+  }
+  // a bearer to the web app (its port, or $WORKBENCH_URL), but an agent's own token (wba-…)
+  const bearers = line.match(/authorization["']?\s*[:=,]\s*["']?\s*bearer\b|--oauth2-bearer\b/gi)?.length ?? 0
+  const agents = line.match(/(?:bearer\s+|--oauth2-bearer[=\s]+)["']?wba-/gi)?.length ?? 0
+  return bearers > agents && (new RegExp(`:${k.port}(?!\\d)`).test(line) || /\bWORKBENCH_URL\b/.test(line))
 }
 
 // upstream.json: beside routes.json (upstream.path)

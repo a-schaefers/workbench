@@ -6,8 +6,10 @@ on the web chat) through the chat's API, and print the driver's replies.
     ask_workbench.py --after <message or reply id> [--timeout S]     # wait for a later report
 
 Environment: WORKBENCH_URL (the chat's address, e.g. http://localhost:8090) and WORKBENCH_TOKEN
-(this agent's token, from `wb chat token add <name>`); CLAUDE_WB_URL and CLAUDE_WB_TOKEN, their
-names before 2.2, still work. Standard library only.
+(this agent's token, from `wb chat token add <name>`), or WORKBENCH_TOKEN_FILE, a file holding it
+(mode 0600: the token stays out of configs, argv and shell history); CLAUDE_WB_URL and
+CLAUDE_WB_TOKEN, their names before 2.2, still work. A token made `--as-user` (`wbu-`) speaks as
+the user: its requests are the user's own words. Standard library only.
 
 Prints each of the driver's replies to stdout as it comes, and on stderr the ids to follow up
 with and which driver answered ("[answered by OpenCode (<its model>)]", when the chat says).
@@ -27,7 +29,9 @@ import json
 import mimetypes
 import os
 import re
+import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -47,6 +51,8 @@ TRANSIENT = (502, 503, 504)
 # The variables, the new names first: the old ones (CLAUDE_WB_*) named one driver where either
 # answers (#1366, 2026-11-25), and an install made before 2.2 still sets them
 URL_VARS, TOKEN_VARS = ("WORKBENCH_URL", "CLAUDE_WB_URL"), ("WORKBENCH_TOKEN", "CLAUDE_WB_TOKEN")
+# the token read from a file instead (#1724): a config can name the file, never hold the secret
+TOKEN_FILE_VAR = "WORKBENCH_TOKEN_FILE"
 # the chat's driver names (a reply's `driver.tool`, the listener's `driver`), as a person reads them
 DRIVERS = {"claude": "Claude Code", "opencode": "OpenCode"}
 RETRY_FIRST, RETRY_MOST = 1.0, 15.0
@@ -93,6 +99,79 @@ def env(names: tuple[str, ...]) -> str:
     return next((v for n in names if (v := os.environ.get(n, ""))), "")
 
 
+def token() -> str:
+    """The token: WORKBENCH_TOKEN (or its old name), else the first line of WORKBENCH_TOKEN_FILE
+    (``~`` expanded); "" for neither. A file that can't be read is said, never taken for none."""
+    if got := env(TOKEN_VARS):
+        return got
+    path = os.environ.get(TOKEN_FILE_VAR, "")
+    if not path:
+        return ""
+    try:
+        return Path(path).expanduser().read_text(encoding="utf-8").strip().split("\n")[0].strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise SystemExit(_say(f"{TOKEN_FILE_VAR}: can't read {path} ({e.__class__.__name__})", 3)) from None
+
+
+def tier(secret: str) -> str:
+    """The token's authority by its prefix (#1724): "agent" for `wba-`, else "user" (a delegate's
+    `wbu-`, or the user's own token)."""
+    return "agent" if secret.startswith("wba-") else "user"
+
+
+# The self-loop (#1724's Decision, 2026-12-03): a token that speaks as the user, used from inside
+# the very driver that listens to the chat (this client run by its shell, or this MCP server
+# registered in its own session), would make the orchestrator's words the user's and let it
+# answer its own asks. /api/health names the listening driver's processes to a user-tier caller on
+# this machine (`caller.driver_pids`); a client that finds one among its own ancestors refuses.
+SELF_LOOP = ("this client runs inside the driver that listens to Workbench's chat: a token that speaks "
+             "as the user would make the driver's own words the user's. Use an agent's token (wba-) here; "
+             "a token that speaks as the user is for a client outside the driver")
+LOOP_EVERY = 30.0  # seconds a self-loop check holds (the listening driver may change)
+_loop: dict = {"at": None, "inside": False}
+_loop_lock = threading.Lock()
+
+
+def _parent(pid: int) -> int:
+    """``pid``'s parent (0: unknown): /proc on Linux and WSL, else `ps` (macOS)."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+        return int(out.stdout.strip() or 0)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
+
+
+def ancestors() -> set[int]:
+    """This process's ancestors' pids (its own included), up to init."""
+    seen, pid = set(), os.getpid()
+    while pid > 1 and pid not in seen and len(seen) < 128:
+        seen.add(pid)
+        pid = _parent(pid)
+    return seen
+
+
+def _self_loop() -> bool:
+    """Whether this client runs inside the listening driver (SELF_LOOP), asked of /api/health at
+    most every LOOP_EVERY seconds; False when the chat won't say."""
+    with _loop_lock:  # the MCP server's calls overlap (a held get_reply)
+        now = time.monotonic()
+        if _loop["at"] is not None and now - _loop["at"] < LOOP_EVERY:
+            return _loop["inside"]
+        try:
+            code, got = _request("GET", "/api/health")
+            pids = (got.get("caller") or {}).get("driver_pids") if code == 200 else None
+        except (OSError, ValueError, Refused):
+            pids = None
+        _loop.update(at=now, inside=bool(isinstance(pids, list)
+                                         and ancestors() & {p for p in pids if isinstance(p, int)}))
+        return _loop["inside"]
+
+
 def who(driver) -> str:
     """A driver as the chat reports it (`{tool, model?}`) in words: "Claude Code", "OpenCode
     (<provider>/<model>)"; "" when the chat doesn't say (a chat before 2.2)."""
@@ -104,12 +183,25 @@ def who(driver) -> str:
 
 def call(method: str, path: str, body=None, headers=None, timeout: float = 30, answered=None):
     """(status, JSON) for one request to the chat; Refused for 401 and 403. ``answered``, a dict,
-    gets the response's headers (the MCP server reads Idempotent-Replayed from them)."""
-    base = env(URL_VARS).rstrip("/")
-    token = env(TOKEN_VARS)
-    if not base or not token:
-        raise SystemExit(_say("set WORKBENCH_URL and WORKBENCH_TOKEN", 3))
-    h = {"Authorization": f"Bearer {token}", **(headers or {})}
+    gets the response's headers (the MCP server reads Idempotent-Replayed from them). A token
+    that speaks as the user is refused inside the listening driver (SELF_LOOP, #1724)."""
+    if tier(_config()[1]) == "user" and _self_loop():
+        raise Refused(SELF_LOOP)
+    return _request(method, path, body, headers, timeout, answered)
+
+
+def _config() -> tuple[str, str]:
+    """(the chat's address, the token); exit 3 when either is missing."""
+    base, secret = env(URL_VARS).rstrip("/"), token()
+    if not base or not secret:
+        raise SystemExit(_say("set WORKBENCH_URL and WORKBENCH_TOKEN (or WORKBENCH_TOKEN_FILE)", 3))
+    return base, secret
+
+
+def _request(method: str, path: str, body=None, headers=None, timeout: float = 30, answered=None):
+    """call() without the self-loop check."""
+    base, secret = _config()
+    h = {"Authorization": f"Bearer {secret}", **(headers or {})}
     if isinstance(body, dict):
         body, h["Content-Type"] = json.dumps(body).encode(), "application/json"
     req = urllib.request.Request(base + path, data=body, method=method, headers=h)

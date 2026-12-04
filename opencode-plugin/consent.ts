@@ -32,12 +32,12 @@
 // "Ask me first" or "Only when I say" is refused, never let through unasked.
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ServerContext } from './host.d.ts'
 import {
-  APPROVAL_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ASK, allowances, codingMode, editedText, guarded, lineCommands,
+  APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ASK, allowances, codingMode, editedText, guarded, lineCommands,
   localOnlyPatchRefusal, localOnlyRefusal, patchFiles, patchLines, places, shellRefusal, taskOfPath, UPSTREAM_OWN, upstreamFile, upstreamMode, wordPath,
-  type Classify, type Coding, type Env, type Places,
+  AGENTS_FILE, TOKENS_DIR, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
 } from './gates.ts'
 import { findWb, NAMESPACE_DESCRIPTION, wbEnv } from './wb.ts'
 import { dirOfSession, sessionRoots, START_INPUT, startCall } from './tools.ts'
@@ -498,6 +498,8 @@ export class Gates {
   }
 
   async refusal(e: Evaluation): Promise<string> {
+    const key = await this.keyRefusal(e)
+    if (key) return key
     if (e.action === 'shell') {
       // a line OpenCode couldn't scan (metadata.reason) is one text: wb's own refusal guards it
       if (e.metadata?.reason !== undefined || !this.d.classify) return ''
@@ -526,6 +528,42 @@ export class Gates {
       if (why) return why
     }
     return ''
+  }
+
+  // The web app's key (#1707, gates.ts's chatKeyUse): a shell line that reads, prints or sends it,
+  // or any tool's permission on its path (a read, an edit); a line OpenCode couldn't scan too
+  private async keyRefusal(e: Evaluation): Promise<string> {
+    const p = this.d.places()
+    const file = chatKeyFile(p)
+    const session = await this.d.dir(e.sessionID)
+    if (e.action === 'shell') {
+      const call = this.call(e)
+      const line = call?.command ?? e.resources.join('\n')
+      const cwd = call?.workdir ? wordPath(call.workdir, session, p) : session
+      return this.keyLine(line, call ? lineCommands(call.command, e.resources) : [...e.resources], cwd) ? CHAT_KEY_OWN : ''
+    }
+    if (e.action === 'external_directory') return '' // `<dir>/*`: routes.json's directory is the key's too
+    return e.resources.some(r => this.isKey(expandPath(r, { HOME: p.user }, session), file, false)) ? CHAT_KEY_OWN : ''
+  }
+
+  private keyLine(line: string, commands: ReadonlyArray<string>, cwd: string): boolean {
+    const p = this.d.places()
+    const file = chatKeyFile(p)
+    if (!/chat|token|bearer|wbu-/i.test(line) && !line.includes(basename(file))) return false // most calls: no parse
+    return chatKeyUse(line, commands.map(c => simpleWords(c).words), { file, home: p.user, cwd, port: chatPort(p.home, this.d.read) })
+  }
+
+  // ``abs`` is the key, by its path or its real path; ``orDir``: its directory too (a grep reads it there)
+  private isKey(abs: string, file: string, orDir: boolean): boolean {
+    return abs === file || (orDir && abs === dirname(file)) || this.d.real(abs) === this.d.real(file)
+      || abs === join(dirname(file), AGENTS_FILE) // the tokens' hashes (#1724): a write would make one
+      || this.inTokensDir(abs)
+  }
+
+  // ``abs`` is in (or is) ~/.workbench-tokens, where the Connect page keeps clients' tokens (#1724)
+  private inTokensDir(abs: string): boolean {
+    const dir = join(this.d.places().user, TOKENS_DIR)
+    return abs === dir || abs.startsWith(`${dir}/`)
   }
 
   // The coding gate for an edit of ``abs``: '' to let it through
@@ -571,6 +609,17 @@ export class Gates {
   // lifts a repo's local_only refused (the permission hook sees only the path, never the text)
   async before(e: Before): Promise<void> {
     const input = (e.input ?? {}) as Row
+    // the web app's key (#1707): the whole line here (a heredoc, `$(…)`: no scan), a read or a grep's path
+    if ((e.tool === 'shell' || e.tool === 'bash') && typeof input.command === 'string') {
+      const session = await this.d.dir(e.sessionID)
+      const cwd = typeof input.workdir === 'string' ? wordPath(input.workdir, session, this.d.places()) : session
+      if (this.keyLine(input.command, input.command.split(/&&|\|\||[;|&\n]/), cwd)) throw new Error(CHAT_KEY_OWN)
+    }
+    const named = String(input.path ?? input.filePath ?? '')
+    if (named && ['read', 'grep', 'edit', 'write'].includes(e.tool)) {
+      const p = this.d.places()
+      if (this.isKey(expandPath(named, { HOME: p.user }, await this.d.dir(e.sessionID)), chatKeyFile(p), e.tool === 'grep')) throw new Error(CHAT_KEY_OWN)
+    }
     if ((e.tool === 'shell' || e.tool === 'bash') && e.id && typeof input.command === 'string') {
       this.calls.delete(e.id)
       this.calls.set(e.id, { session: e.sessionID, command: input.command,

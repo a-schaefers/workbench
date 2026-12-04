@@ -176,8 +176,10 @@ class ChatAdmin(Base):
             agent = run_wb("chat", "token", "add", "my-agent").strip()
         for path in ("/api/settings", "/api/stats", "/api/top"):
             self.assertEqual(self.call(path, token=agent), (403, {"error": f"agent tokens can't use {path}", "code": "agent_forbidden"}))
+        # a Settings change answers for the user: refused apart from AGENT_MAY, in its own words (#1707)
         self.assertEqual(self.call("/api/settings", {"key": "coding", "value": "only"}, token=agent),
-                         (403, {"error": "agent tokens can't use /api/settings", "code": "agent_forbidden"}))
+                         (403, {"error": "agent tokens can't answer for the user: a prompt, a form, a consent or a "
+                                         "Settings change is the user's own", "code": "agent_forbidden"}))
         self.assertEqual(cli.coding_mode(), "decide")
         # every path the handler answers, by every method it takes: outside AGENT_MAY is 403
         paths = set(re.findall(r'"(/api/[a-z][a-z.-]*/?)', (ROOT / "workbench" / "chat.py").read_text()))
@@ -191,7 +193,8 @@ class ChatAdmin(Base):
                     continue
                 code, r = self.call(at, {} if method != "GET" else None, token=agent, method=method)
                 self.assertEqual(code, 403, f"{method} {at}")
-                self.assertTrue(r["error"].startswith("agent tokens can't "), r)
+                # the token routes say their own reason (#1724: only the user makes tokens)
+                self.assertTrue(r["error"].startswith(("agent tokens can't ", "only the user makes")), r)
                 refused += 1
         self.assertGreater(refused, 30)
         # the old wording where there was one
