@@ -486,6 +486,47 @@ class Lineage(FakeDrivers):
         self.assertEqual(roster_kinds(tid), ["open", "attach", "dispatch"])     # one hand-back row
         self.assertIsNone(chat.thread_record(tid).get("pid"))
 
+    def test_a_clear_or_resume_in_the_terminal_that_took_a_tokens_conversation_never_hands_it_the_users_new_one(self):
+        # #1774 (2026-12-04): the user's /clear (or in-process /resume) in the Claude Code that
+        # attached the token's conversation was aliased into it, `dispatch` kept, so the token's
+        # next send ran `claude -p --resume <the user's own session>` with the agent's message
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok)
+        sid = tid.partition(":")[2]
+        term, events = (subprocess.Popen(["sleep", "300"]) for _ in range(2))
+        self.addCleanup(term.kill), self.addCleanup(events.kill)
+        self.assertEqual(chat.thread_register("claude", sid, term.pid, events=events.pid, cwd=self.app), (tid, "attach"))
+        mine = "0b5e7c1a-2f3d-4e5f-8a9b-0c1d2e3f4a5b"                          # the user's /clear in that terminal
+        new, kind = chat.thread_register("claude", mine, term.pid, events=events.pid, cwd=self.app)
+        self.assertEqual((new, kind), (f"claude:{mine}", "open"))              # a thread of its own, never an alias
+        self.assertNotIn("dispatch", chat.thread_record(new))
+        self.assertEqual(chat.thread_record(tid)["session"], sid)
+        self.assertEqual(chat.thread_record(tid)["state"], "standby")         # the process runs one conversation
+        older = "1c2d3e4f-5a6b-4c7d-8e9f-a0b1c2d3e4f5"                         # then a /resume to an older one of the user's
+        self.assertEqual(chat.thread_register("claude", older, term.pid, events=events.pid, cwd=self.app)[0], new)
+        term.kill(), term.wait(), events.kill(), events.wait()                  # the terminal closed
+        self.assertIsNone(chat.thread_state_for(new, "hermes"))                # never reported as the token's
+        back = self.send({"text": "carry on", "repo": self.app}, tok)[1]
+        self.assertEqual((back["thread"], back["routed"]), (tid, "headless"))
+        self.settled(tid, 2)
+        argv = self.calls()[-1]["argv"]
+        self.assertEqual(argv[argv.index("--resume") + 1], sid)                # its own conversation, resumed
+        self.assertEqual(chat.thread_record(tid)["session"], sid)
+
+    def test_a_process_that_resumed_a_tokens_conversation_unregistered_opens_its_next_one_as_its_own(self):
+        # #1774: `claude --resume <its id>` with workbench mode off leaves it first in the
+        # process's ledger, never registered; the mode on after a /clear took the ledger's first
+        # as the thread to attach, and the new session became the token's conversation
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok)
+        sid, term = tid.partition(":")[2], self.proc()
+        store.note_claude_session(sid, str(term))                              # the ledger's first, the token's
+        mine = "2d3e4f5a-6b7c-4d8e-9fa0-b1c2d3e4f5a6"
+        self.assertEqual(chat.thread_register("claude", mine, term, events=self.proc(), cwd=self.app),
+                         (f"claude:{mine}", "open"))
+        t = chat.thread_record(tid)
+        self.assertEqual((t["session"], t.get("pid"), chat.dispatched(t)), (sid, None, True))
+
     def test_a_standby_younger_than_the_grace_holds_the_thread_for_its_terminal(self):
         tok = chat.agent_add("hermes", dispatch="claude")
         tid, _ = self.opened(tok)

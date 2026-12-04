@@ -3287,11 +3287,22 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
         # an earlier session of this process's (its ledger) is a thread this process runs: /clear.
         # The newest first: after a /resume inside the process its current thread is the resumed
         # one, never the ledger's first (the review of #1702, 2026-12-03)
+        own = False
         for s in reversed(mine):
             o = recs.get(store.thread_of(s, rows))
             if s != session and o and o["driver"] == driver and o.get("pid") == pid and o.get("start") == start:
+                if o.get("dispatch"):
+                    # a conversation wb opened for a token, taken over here (wb attach): the
+                    # user's /clear or in-process /resume after it is the user's own, never the
+                    # token's, or its next send resumed the user's conversation headless (#1774,
+                    # 2026-12-04). wb can't tell the two apart: either is a thread of its own, and
+                    # this registration stands the token's by, so its next send runs its own again
+                    own = True
+                    break
                 return o["thread"], _thread_row("alias", o["thread"], fields, recs)["kind"]
         tid = f"{driver}:{(mine or [session])[0]}"
+        if own or (recs.get(tid) or {}).get("dispatch"):
+            tid = f"{driver}:{session}"  # the ledger's first is the token's thread itself (#1774)
         if f := store.thread_of(follows, rows) if follows else "":
             fields["follows"] = f
         if tid in recs and _owned_elsewhere(recs[tid], pid, start):
