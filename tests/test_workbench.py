@@ -47078,8 +47078,10 @@ class RateLimits(Base):
         self.assertNotIn(n["cause"], results.THE_STEP)
         self.assertNotIn("no output for", n["text"])
         self.assertNotIn("no first output", n["text"])
+        # #1720: the way off API is the user's to take, said in the line with no "(the user's yes)":
+        # a free local move asks no second yes at the default level
         self.assertIn('wb feedback t-only --text "carry on" resumes it once deepseek allows; or '
-                      'wb route significant gpu (the user\'s yes) for the next tasks', n["text"])
+                      'wb route significant gpu for the next tasks', n["text"])
         self.assertIsNone(runner.read_bound(task, 1, {"guard": "rate_limited", "waited": 900}))
 
     def test_a_revived_rounds_new_session_still_hears_the_skills(self):
@@ -52666,8 +52668,7 @@ class RoleResolution(Base):
         subprocess.run(["git", "-C", str(self.repo), "commit", "-qm", "ignore it"], check=True)
         (self.repo / "deploy.cfg").write_text("token=abc123\n")
         Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"copy": ["deploy.cfg"]}}}))
-        self.set_role("trivial", "--api", "deepseek/deepseek-flash", "--day-usd", "5")  # its own side: GPU
-        self.set_role("all", "api")
+        self.set_role("trivial", "deepseek/deepseek-flash", "--day-usd", "5")  # the role's own side: API
         line = ("wb: commands.json copies deploy.cfg into every task and it holds a credential: an API task "
                 "doesn't take it (run on the GPU, or keep the secret in an environment variable)\n")
         from workbench import router
@@ -52682,6 +52683,11 @@ class RoleResolution(Base):
         self.assertIn("); the trivial role stays as set (with the secret in an environment variable instead, it "
                       "could run on API)\n", out)
         self.assertEqual(store.Task("t-role-gpu").spec["via"], "gpu")
+        # but never with Agents on API, the user's own switch to keep agents off the GPU
+        # (routes.gpu_side_ok, the nagcheck's review): refused, a GPU model there or not
+        self.set_role("all", "api")
+        self.assertEqual(self.begin("t-role-agents", "--role", "trivial")[::2], (3, line))
+        self.assertFalse(store.Task("t-role-agents").exists)
         os.environ["CLAUDECODE"] = "1"
         argv = ["t-m", "--spec", str(self.spec), "--repo", str(self.repo), "--model", "deepseek/deepseek-v4-pro"]
         for extra in ((), ("--copy", "deploy.cfg")):
@@ -53131,10 +53137,11 @@ class FirstRunApi(Base):
         # #1100 (2026-11-23): the skill's one command for an OpenRouter pick exited 3 twice (pairs
         # refuse OpenRouter; alone it needs --order) after the user's only yes. The skill now asks
         # for the backends in the same question and gives each OpenRouter role a route of its own;
-        # #1322: --order is offered, not asked for (with none OpenRouter picks)
+        # #1322: --order is offered, not asked for (with none OpenRouter picks); #1720: named in
+        # the line, never a question of its own
         first = self.skills_first_run()
         self.assertIn("`wb route <role> <id>` of its own, `--day-usd` on the first", first)
-        self.assertIn("offer `--order <name>[,<name>]` if they care which", first)
+        self.assertIn("name `--order <name>[,<name>]` if they care which", first)
         self.catalog([*ROUTES_CATALOG, api_entry("openrouter", "vendor/model-x"), api_entry("openrouter", "vendor/model-y")],
                      [key_row("openrouter", "OpenRouter", STORED)])
         runner.models.hosted(fresh=True)
@@ -53155,10 +53162,11 @@ class FirstRunApi(Base):
         # #1100 (2026-11-23): split into a route per OpenRouter role, the first run has several
         # dialogs; a Don't after one Allow leaves trivial on API and the rest on the GPU, so the
         # skill's "every role stays on the GPU" was false there. It now says which roles stay, from
-        # wb route
+        # wb route (#1720: a dialog asks only where Asking first asks before roles or spend, so the
+        # earlier route is a change, Allowed or said in a line)
         first = self.skills_first_run()
         self.assertNotIn("every role stays on the GPU", first)
-        self.assertIn("say which roles it left on the GPU (after an earlier Allow in the OpenRouter "
+        self.assertIn("say which roles it left on the GPU (after an earlier change in the OpenRouter "
                       "routes, `wb route` shows what is set)", first)
         self.catalog([*ROUTES_CATALOG, api_entry("openrouter", "vendor/model-x")],
                      [key_row("openrouter", "OpenRouter", STORED)])
