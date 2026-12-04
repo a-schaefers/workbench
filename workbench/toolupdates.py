@@ -1606,7 +1606,9 @@ def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
         if it.get("what") == "app":
             apps[it["name"]] = {k: it[k] for k in ("kind", "path", "id") if it.get(k)}
         elif it.get("what") == "clone":
-            clones[it["name"]] = {"dir": it["dir"], "also": list(it.get("also") or [])}
+            # a list per name: two clones share a folder name (many skill repos are `skills`), and
+            # one kept alone left the other's broken update reading healthy (the review of #1759)
+            clones.setdefault(it["name"], []).append({"dir": it["dir"], "also": list(it.get("also") or [])})
         elif it.get("what") == "command":
             commands += [it["name"], *(it.get("also") or [])]
         rows.append({**{k: v for k, v in it.items() if not k.startswith("_")}, **st, "line": line(it, st)})
@@ -1619,7 +1621,7 @@ def outdated(cwd: Path | None = None, fresh: bool = False) -> dict:
                          if isinstance(v, dict) and now - float(v.get("at") or 0) < 30 * 86400}
         doc["names"] = names
         doc["apps"] = apps   # `wb upstream health` checks an app without running it
-        doc["clones"] = clones   # and a clone, named for its folder (#1759)
+        doc["clones"] = clones   # and each clone, named for its folder (#1759)
         doc["commands"] = commands   # and a command beside a skill or server of its name
         doc["at"] = now
         doc["counts"] = counts
@@ -1961,16 +1963,18 @@ def _skill_problem(md: Path) -> str | None:
     return f"SKILL.md has no {' or '.join(missing)} in its front matter" if missing else None
 
 
-def _clone_health(name: str, clone: dict, cwd: Path) -> tuple[list[str], bool]:
+def _clone_health(name: str, clone: dict, cwd: Path, where: bool = False) -> tuple[list[str], bool]:
     """A clone the last outdated named (or `wb upstream track` keeps), checked with git alone,
     nothing of the clone's run (no hook, filter or fsmonitor): a commit checked out, nothing left
     unmerged and no merge, rebase or cherry-pick half done; then each skill it holds parses. Its
     folder's name matched no server, skill or command, so the check after a good update was exit 1
-    and the driver reverted and held it (#1759)."""
+    and the driver reverted and held it (#1759). `where` names its folder too: another clone has
+    its folder's name."""
     from glob import escape
 
     from . import gitops, studio
-    d, head = str(clone.get("dir") or ""), f"{name} (clone, git)"
+    d = str(clone.get("dir") or "")
+    head = f"{name} (clone, git, {_shown(d)})" if where else f"{name} (clone, git)"
     if not os.path.isdir(d):
         return [f"unhealthy: {head}: {_shown(d)} is gone"], False
     git = ["git", "-C", d, *gitops.PLAIN, *gitops.NO_HOOKS, "-c", "core.fsmonitor=false"]
@@ -2036,8 +2040,8 @@ def _command_health(name: str, exe: str) -> tuple[list[str], bool]:
 
 def health(name: str, cwd: Path | None = None) -> tuple[list[str], bool]:
     """`wb upstream health <name>`: every thing of that name here is checked, and one unhealthy
-    makes it unhealthy: each connected server (both drivers'), the skill, a clone the last
-    outdated named or `wb upstream track` keeps, a library skill, an app the last outdated named
+    makes it unhealthy: each connected server (both drivers'), the skill, each clone of that
+    folder name the last outdated named or `wb upstream track` keeps, a library skill, an app the last outdated named
     (from its files, never run), and the command on PATH: alone, beside a clone, or when the last
     outdated listed it as a command; never beside an app (an app is never run). Every name
     outdated lists is one of these (#1759). The first that matched used to return alone, so a
@@ -2056,12 +2060,17 @@ def health(name: str, cwd: Path | None = None) -> tuple[list[str], bool]:
             return [f"unhealthy: {name} (skill): {why}" if why else f"healthy: {name} (skill): SKILL.md parses"], not why
         checks.append(skill_check)
     cache = read_cache()
-    clone = (cache.get("clones") or {}).get(name) if isinstance(cache.get("clones"), dict) else None
-    if not isinstance(clone, dict):  # outdated not run since it was tracked: its folder's name
-        clone = next(({"dir": d, "also": []} for d in upstream.tracked()
-                      if Path(d).name == name and os.path.isdir(d)), None)
-    if clone:
-        checks.append(lambda: _clone_health(name, clone, cwd))
+    # every clone of that folder name: the ones the last outdated named, then any tracked one it
+    # didn't (outdated not run since it was tracked); one kept per name let a broken update to
+    # another clone of the name read healthy (the review of #1759, 2026-12-04)
+    got = (cache.get("clones") or {}).get(name) if isinstance(cache.get("clones"), dict) else None
+    clones = [c for c in ([got] if isinstance(got, dict) else got if isinstance(got, list) else [])
+              if isinstance(c, dict) and c.get("dir")]
+    seen = {os.path.realpath(str(c["dir"])) for c in clones}
+    clones += [{"dir": d, "also": []} for d in upstream.tracked()
+               if Path(d).name == name and os.path.isdir(d) and os.path.realpath(d) not in seen]
+    for c in clones:
+        checks.append(lambda c=c: _clone_health(name, c, cwd, where=len(clones) > 1))
     if name and "/" not in name and (md := Path(os.path.expanduser(str(skills.library()))) / name / "SKILL.md").is_file():
         def library_check(md=md):
             why = _skill_problem(md)
@@ -2073,7 +2082,7 @@ def health(name: str, cwd: Path | None = None) -> tuple[list[str], bool]:
         checks.append(lambda: _app_health(name, app))
     # the command beside another thing of its name only when it is one of the tools too, or that
     # thing is a clone (often the command's own source): a skill named cut never runs coreutils'
-    elif (exe := shutil.which(name)) and (not checks or clone or name in (cache.get("commands") or [])):
+    elif (exe := shutil.which(name)) and (not checks or clones or name in (cache.get("commands") or [])):
         checks.append(lambda: _command_health(name, exe))
     if not checks:
         raise ToolError(f"{name}: no connected server, skill, clone, app or command by that name here")

@@ -1423,6 +1423,53 @@ class ToolUpdates(Base):
         toolupdates.cache_path().unlink()                              # outdated not run since: tracked still found
         self.assertTrue(toolupdates.health("brushes", self.project)[1])
 
+    def test_two_clones_of_one_folder_name_are_both_checked_and_either_broken_fails_the_name(self):
+        # the review of #1759 (2026-12-04): the clones cache kept one clone per folder name, so with
+        # a skill linked from a/skills and a tracked b/skills, a merge the update left half done in
+        # a/skills read healthy (b's check alone) and the bad update was kept; many skill repos
+        # are named `skills`
+        tmp = Path(self.tmp.name)
+        a = tmp / "a" / "skills"
+        (a / "drawing").mkdir(parents=True)
+        (a / "drawing" / "SKILL.md").write_text("---\nname: drawing\ndescription: Draw.\n---\n")
+        self.g(a, "init", "-q")
+        self.g(a, "add", "-A")
+        self.g(a, "commit", "-qm", "drawing")
+        (self.claude / "skills" / "drawing").symlink_to(a / "drawing")
+        b = tmp / "b" / "skills"
+        b.mkdir(parents=True)
+        self.g(b, "init", "-q")
+        (b / "README").write_text("b\n")
+        self.g(b, "add", "-A")
+        self.g(b, "commit", "-qm", "b")
+        upstream.repos_path().write_text(json.dumps({"repos": {str(b): {"repo": "acme/skills"}}}))
+        with mock.patch.object(upstream, "_ask_github", return_value={"commits": 0}):
+            self.outdated()
+        self.assertEqual(sorted(c["dir"] for c in toolupdates.read_cache()["clones"]["skills"]),
+                         sorted([str(a), str(b)]))
+        ha, hb = (self.g(d, "rev-parse", "--short=7", "HEAD") for d in (a, b))
+        self.assertEqual(sorted(toolupdates.health("skills", self.project)[0]),
+                         sorted([f"healthy: skills (clone, git, {a}): {ha} checked out, nothing unmerged; "
+                                 "skill drawing parses",
+                                 f"healthy: skills (clone, git, {b}): {hb} checked out, nothing unmerged"]))
+        self.g(a, "checkout", "-qb", "theirs")                          # the update to a/skills, half done
+        (a / "drawing" / "SKILL.md").write_text("---\nname: drawing\ndescription: Theirs.\n---\n")
+        self.g(a, "commit", "-qam", "theirs")
+        self.g(a, "checkout", "-q", "-")
+        (a / "drawing" / "SKILL.md").write_text("---\nname: drawing\ndescription: Ours.\n---\n")
+        self.g(a, "commit", "-qam", "ours")
+        subprocess.run(["git", "-C", str(a), "merge", "-q", "theirs"], capture_output=True)
+        lines, good = toolupdates.health("skills", self.project)
+        self.assertFalse(good)
+        self.assertTrue(any(x.startswith(f"unhealthy: skills (clone, git, {a}): 1 unmerged file") for x in lines))
+        # a tracked clone the cache lacks (outdated not run since it was tracked) joins the cached ones
+        cache = toolupdates.read_cache()
+        cache["clones"] = {"skills": [{"dir": str(b), "also": []}]}
+        toolupdates.cache_path().write_text(json.dumps(cache))
+        upstream.repos_path().write_text(json.dumps({"repos": {str(a): {"repo": "acme/a"},
+                                                               str(b): {"repo": "acme/skills"}}}))
+        self.assertFalse(toolupdates.health("skills", self.project)[1])
+
     def test_a_name_that_is_a_clone_and_a_command_too_is_healthy_only_when_both_are(self):
         # the review of #1759 (2026-12-04): the clone's check returned alone, so a command of the
         # same name that an update broke (often a script in that very clone) read healthy and
