@@ -15748,6 +15748,41 @@ class Lane(Base):
             self.seatbelt_keeps_out(task, [home / p for p in out], [home / p for p in kept])
 
     @home_outside_the_lane
+    def test_platformios_state_file_and_its_lock_are_writable_in_a_home_split_around_penv(self):
+        # #1808's review: with ~/.platformio split around penv/, every 7 days a `pio run` makes
+        # appstate.json.lock to write its state (app.State, package/lockfile.py), was refused, and
+        # failed the build after it, then every later one: both are made first, the user's own
+        # state kept, a missing one PlatformIO's empty object
+        home = self.fake_home()
+        for d in (".platformio/penv/bin", "pio/penv/bin"):
+            (home / d).mkdir(parents=True)
+        (home / ".platformio/appstate.json").write_text('{"last_check": 1}')
+        task = self.bare_task("t-1808-pio", self.repo)
+        with mock.patch.dict(os.environ, {"PLATFORMIO_CORE_DIR": str(home / "pio")}):
+            w = self.writable_as("landlock", task)
+        for d in (".platformio", "pio"):
+            self.assert_out_of(w, home, [f"{d}/penv"])
+            for n in ("appstate.json", "appstate.json.lock"):
+                self.assertIn(str(home / d / n), w, f"{d}/{n}")
+        self.assertEqual((home / ".platformio/appstate.json").read_text(), '{"last_check": 1}')
+        self.assertEqual(json.loads((home / "pio/appstate.json").read_text()), {})
+
+    @home_outside_the_lane
+    def test_pubs_active_roots_is_writable_in_a_pub_cache_without_one(self):
+        # #1808's review: ~/.pub-cache is split around bin/, and every `pub get` with a hosted
+        # dependency makes active_roots/<xx>/ (system_cache.dart's markRootActive, uncaught), so in
+        # a cache an older Dart filled it failed; PUB_CACHE's too
+        home = self.fake_home()
+        for d in (".pub-cache/hosted", "pubcache/hosted"):
+            (home / d).mkdir(parents=True)
+        task = self.bare_task("t-1808-pub", self.repo)
+        with mock.patch.dict(os.environ, {"PUB_CACHE": str(home / "pubcache")}):
+            w = self.writable_as("landlock", task)
+        for d in (".pub-cache", "pubcache"):
+            self.assert_out_of(w, home, [f"{d}/bin"])
+            self.assertIn(str(home / d / "active_roots"), w, d)
+
+    @home_outside_the_lane
     def test_a_directory_on_path_inside_a_tool_home_is_kept_out_of_the_lane(self):
         # #1808: what NOT_WRITABLE doesn't name, the runner's PATH does: a bin directory there
         # inside a granted home (a DENO_DIR of ~/.deno, whose bin/ `deno install` fills) is split

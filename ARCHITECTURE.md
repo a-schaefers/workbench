@@ -2703,9 +2703,11 @@ deliberately hostile process.
   home that exists, which Landlock always splits, #1194's fifth review), `NIMBLE_MADE` with
   `MADE_TEXT` (nimble parses its data file, #911; its first `nimble refresh` is Claude's),
   `SPLIT_MADE` (`~/.m2`; and #1808's homes split around a bin directory: pub's `hosted/`,
-  `git/`, `_temp/`…, Julia's depot entries, Mix's `archives/` and `elixir/`, PlatformIO's
-  `packages/` and `platforms/`, hatch's `env/`; a tool's entry not listed is refused and named
-  with its grant). The agent's poetry and pipenv make their venv in the worktree.
+  `git/`, `_temp/`, `active_roots/` (every `pub get` with a hosted dependency writes there,
+  uncaught)…, Julia's depot entries, Mix's `archives/` and `elixir/`, PlatformIO's `packages/`,
+  `platforms/`, `appstate.json` (`{}` in `MADE_TEXT`) and `appstate.json.lock` (a `pio run`
+  makes the lock every 7 days to write its state, and a refusal failed the build: #1808's
+  review), hatch's `env/`; a tool's entry not listed is refused and named with its grant). The agent's poetry and pipenv make their venv in the worktree.
   A home kept whole is a documented trade, like `/tmp`: it can hold a program the user's tools run
   later outside the lane (`.dotnet`, `.ghcup`, `.julia`'s packages, `~/.cache`'s pre-commit hooks and
   OpenCode's `bin/`, OpenCode's `npm/` while the plugin isn't there (a generation planted under

@@ -1561,7 +1561,8 @@ CARGO_MADE = ("registry/", "git/", ".package-cache", ".package-cache-mutate", ".
 # made ahead (an empty one reads as a broken list, not a missing one), so a home without one
 # needs a first `nimble refresh` from Claude.
 NIMBLE_MADE = ("pkgs2/", "pkgcache/", "buildtemp/", "packages_temp.json", "nimbledata2.json")
-MADE_TEXT = {"nimbledata2.json": '{"version": 1, "reverseDeps": {}}\n'}
+# PlatformIO's state file gets an empty object, what its State reads a missing one as (app.py)
+MADE_TEXT = {"nimbledata2.json": '{"version": 1, "reverseDeps": {}}\n', "appstate.json": "{}"}
 # What the common tools make in a cache home split around an active venv (poetry's, from
 # `poetry shell` or direnv), made first so the split grants them: Landlock can only allow, so a
 # split home refuses every new entry, and uv's, Go's and pre-commit's first run failed (#825).
@@ -1587,13 +1588,20 @@ SPLIT_MADE = {".m2": ("repository/", "wrapper/"),
                           ".tmp/", "build-scan-data/"),
               ".hex": ("packages/",), ".nuget": ("packages/",),
               # and the homes split around a bin directory on the user's PATH (#1808): what Dart's
-              # pub, Julia's Pkg, Mix, PlatformIO and hatch make at their top
+              # pub, Julia's Pkg, Mix, PlatformIO and hatch make at their top. pub's active_roots/
+              # too: every `pub get` with a hosted dependency makes a directory there, uncaught,
+              # so a cache filled by an older Dart failed it (#1808's review). And PlatformIO's
+              # state file and its lock: every 7 days a `pio run` takes the lock by making
+              # appstate.json.lock (and deletes it, a refusal ignored) to write the file, and a
+              # refused make failed the build after it, then every later one (#1808's review)
               ".pub-cache": ("hosted/", "git/", "hosted-hashes/", "global_packages/", "_temp/",
-                             "log/"),
+                             "log/", "active_roots/"),
               ".julia": ("artifacts/", "clones/", "compiled/", "config/", "conda/", "datadeps/",
                          "dev/", "environments/", "logs/", "packages/", "prefs/", "registries/",
                          "scratchspaces/"),
-              ".mix": ("archives/", "elixir/"), ".platformio": ("packages/", "platforms/", ".cache/"),
+              ".mix": ("archives/", "elixir/"),
+              ".platformio": ("packages/", "platforms/", ".cache/", "appstate.json",
+                              "appstate.json.lock"),
               ".local/share/hatch": ("env/",),
               # and ~/.cache, split around Hugging Face's token (#1092) or anything hidden there
               # (HISTFILE=~/.cache/zsh/history, on the GPU too): its common tools' caches, and in
