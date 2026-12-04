@@ -1540,8 +1540,10 @@ components:
           description: >-
             page, found, learned and choose are the Studio view's (group studio): How you work (value the
             text, version, lines, max, ts, edited, and the view's intro, precedence, pointer and who; set with
-            {text, base} as one JSON string), found.json (found, age), the driver's notes (notes), How it will
-            choose (choose, ts, stale). asking is Asking first's card, in Settings (group asking, since the
+            {text, base} as one JSON string), found.json (found, age; defaults, each media kind's default
+            engine, #1751), the driver's notes (notes) and the user's standing notes (user_notes, wb notes,
+            which workbench-mode sessions read; each dropped by its id with the action studio.user-drop,
+            #1751), How it will choose (choose, ts, stale). asking is Asking first's card, in Settings (group asking, since the
             owner-approved Studio vs Settings review, 2026-12-04): level, custom, drops, levels, topics,
             unknown, version, who, mirror (a topic's row drawn as its control) and under (rows drawn under a
             topic); a topic's line set with {topic, mode, base} as one JSON string, #1720; custom, #1747

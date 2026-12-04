@@ -741,9 +741,10 @@
                     body.append(more);
                 }
             };
-            // wb notes (#1751): what every session reads, Asking's answers to offers and the declined ones among them
+            // wb notes (#1751): what sessions in workbench mode read (the mod and the OpenCode plugin hand them to no
+            // other session), Asking's answers to offers and the declined ones among them, which wb studio prints too
             if (yours.length) {
-                body.append(el('h4', 'sd-notes-head', 'Every session reads'), el('p', 'small sd-dim', `Your answers to ${w}'s offers, and how you want work handed out: kept so no session asks again.`));
+                body.append(el('h4', 'sd-notes-head', 'Sessions in workbench mode read'), el('p', 'small sd-dim', `Your answers to ${w}'s offers, and how you want work handed out: kept so ${w} doesn't ask again.`));
                 list('sd-yours', yours, USER_DROP, 'standing note');
             }
             if (notes.length) {

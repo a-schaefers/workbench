@@ -18,8 +18,9 @@ with and for the user, and it is described in the dashboard, no secret magic").
 3. **The driver's notes** (`$WB_HOME/studio/notes.json`): short tool facts that change a future
    choice, at most NOTES_MAX, each with a short id so a Drop from the phone can't remove the wrong
    line. Not settings; not logged. A declined offer is no tool fact: it goes to `wb notes` with the
-   rest of Asking's `offers` answers (notes.md, which every session reads), and one written here
-   before is moved there (move_declined, #1751).
+   rest of Asking's `offers` answers (notes.md, handed to every workbench-mode session), and one
+   written here before is moved there (move_declined, #1751); `wb studio`, `wb studio learned` and
+   `wb scout` print the declined ones, so a session in any mode that reads them doesn't offer again.
 
 Discovery names no tool, service or model (the stack changes weekly: the owner's grew nine
 connected servers and five apps in one morning): the OS's own catalogue of apps (freedesktop
@@ -867,7 +868,8 @@ def is_declined(text: str) -> bool:
 def move_declined() -> int:
     """Declined offers kept in one store (#1751, the owner-approved Studio vs Settings review,
     2026-12-04): a `declined:` note here (where creative.md once had the driver write them) moved
-    to wb notes (notes.md, which every session reads, with Asking's other `offers` answers), each
+    to wb notes (notes.md, handed to every workbench-mode session, with Asking's other `offers`
+    answers; wb studio and wb scout print the declined ones: declined_line), each
     line kept, past wb notes' cap too. notes.md is written first, so a crash between the two writes
     leaves a line in both, moved the next time, never in neither. The number moved; nothing written
     when there is none."""
@@ -882,6 +884,21 @@ def move_declined() -> int:
         keep_notes([r["text"] for r in moving])
         _write_notes([r for r in rows if not is_declined(r["text"])])
     return len(moving)
+
+
+def declined() -> list[str]:
+    """The declined offers kept in wb notes (#1751), in their order."""
+    from .cli import _notes
+    return [n for n in _notes() if is_declined(n)]
+
+
+def declined_line(rows: list[str] | None = None) -> str | None:
+    """The declined offers in one line, for `wb studio` and `wb studio learned` (#1751's review,
+    2026-12-04): before the move they were among the driver's notes these print, and wb notes reach
+    only workbench-mode sessions, so a session in another mode that reads the studio still sees
+    them and doesn't make one again. None when there is none."""
+    rows = declined() if rows is None else rows
+    return f"Declined offers (never made again; wb notes): {'; '.join(rows)[:300]}" if rows else None
 
 
 def learn(text: str) -> tuple[dict, bool]:
@@ -1563,7 +1580,8 @@ def cmd_studio(a) -> None:
         if a.json:
             print(json.dumps({"found": doc, "written": written,
                               "page": {"version": ver, "lines": line_count(text), "text": text},
-                              "notes": list(reversed(rows)), "recipe": str(rec) if rec else None,
+                              "notes": list(reversed(rows)), "declined": declined(),
+                              "recipe": str(rec) if rec else None,
                               "asking": {"level": ask_level(), "custom": is_custom(text), "limit": limit(),
                                          "inputs": [str(p) for p in ask_inputs()],
                                          "asks": {k: {"ask": v["ask"], "why": v["why"], "how": v["how"]}
@@ -1574,6 +1592,8 @@ def cmd_studio(a) -> None:
         out = [asking_line(verdicts)] + report(doc, written) + page_lines(text, ver)
         out.append(f"{_cap(driver_name())}'s notes ({len(rows)}):")
         out += note_lines(rows, NOTES_SHOWN)
+        if said := declined_line():
+            out.append(said)
         if rec:
             out.append(f"Recipe: {rec}")
         from . import toolupdates  # the cache alone: no network here (`wb upstream outdated` asks)
@@ -1684,6 +1704,8 @@ def cmd_studio(a) -> None:
         print(f"{_cap(driver_name())}'s notes ({len(rows)}):")
         if rows:
             print("\n".join(note_lines(rows)))
+        if said := declined_line():
+            print(said)
         return
     if sub == "check":
         pal = None
@@ -2207,14 +2229,12 @@ def scout_lines() -> list[str]:
                    f"{c.get('generators', 0)} generators · {c.get('howtos', 0)} how-tos")
     out.append(f"  How you work: {lines_word(line_count(text)) if ver else 'not written'}"
                f" · paid limit: {limit_said(limit())}")
-    from .cli import _notes
     try:
         move_declined()
     except OSError:
         pass
-    declined = [n for n in _notes() if is_declined(n)]  # wb notes' (#1751)
-    if declined:
-        out.append(f"  declined before (never suggest again): {'; '.join(declined)[:300]}")
+    if rows := declined():  # wb notes' (#1751)
+        out.append(f"  declined before (never suggest again): {'; '.join(rows)[:300]}")
     out.append("  step: run wb studio, research better tools for what How you work says the user makes, and "
                "offer at most 3 suggestions (retire or try), each backed by their own use; change nothing "
                "without their yes, never re-suggest a declined one, never suggest a looser money limit")

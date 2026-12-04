@@ -162,7 +162,7 @@ export async function check(page: any, ctx: E2eCtx) {
   }
   const wbNotes = () => py('from workbench import cli; print("\\n".join(cli._notes()))')
 
-  await check('the notes card lists wb notes, the answers to offers every session reads, each with a Drop that removes it from wb notes (#1751)', async () => {
+  await check('the notes card lists wb notes, the answers to offers sessions in workbench mode read, each with a Drop that removes it from wb notes (#1751)', async () => {
     // the owner-approved Studio vs Settings review (2026-12-04): Asking's offers answers went to wb notes, which no page showed
     const mine = `Offers: schedules: no (${who}).`
     execFileSync(join(ROOT, 'bin', 'wb'), ['notes', 'add', mine], { env, encoding: 'utf8' })
@@ -170,7 +170,7 @@ export async function check(page: any, ctx: E2eCtx) {
     const line = page.locator(`${notesCard} .sd-yours li`, { hasText: mine })
     await until(async () => await line.count() === 1)
     await opened(notesCard)
-    if (await page.locator(`${notesCard} .sd-notes-head`).first().textContent() !== 'Every session reads')
+    if (await page.locator(`${notesCard} .sd-notes-head`).first().textContent() !== 'Sessions in workbench mode read')
       throw new Error('the standing notes\' heading: ' + await page.locator(`${notesCard} .sd-notes-head`).allTextContents())
     await line.locator('.sd-drop').click()
     await until(() => !wbNotes().includes(mine))

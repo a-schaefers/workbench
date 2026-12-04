@@ -609,6 +609,29 @@ class Studio(tw.Base):
         scout = (tw.ROOT / "workbench" / "cli.py").read_text()
         self.assertIn("for line in studio.scout_lines():", scout)
 
+    def test_wb_studio_and_its_learned_print_the_declined_offers_wb_notes_keep_for_a_session_in_any_mode(self):
+        # #1751's review (2026-12-04): declined offers were among the driver's notes these print;
+        # moved to wb notes, which only a workbench-mode session is handed, a plain session that
+        # reads the studio lost them and could make a declined offer again
+        cli.add_note("Offers: schedules: no")
+        studio.studio_dir().mkdir(parents=True, exist_ok=True)
+        store.write_json(studio.notes_path(), {"v": 1, "notes": [
+            {"id": "a1b2c3", "ts": 1.0, "text": "declined: a PR to the paint app, 12-03"},
+            {"id": "d4e5f6", "ts": 2.0, "text": "The 3D app needs its window open."}]})
+        said = "Declined offers (never made again; wb notes): declined: a PR to the paint app, 12-03"
+        code, out, _ = self.wb("studio")
+        self.assertEqual(code, 0, out)
+        lines = out.splitlines()
+        self.assertIn(said, lines)                                     # moved first, then printed
+        self.assertEqual(lines[lines.index(said) - 1].split(" ", 2)[0], "d4e5f6")  # right under the notes
+        self.assertEqual(json.loads(self.wb("studio", "--json")[1])["declined"],
+                         ["declined: a PR to the paint app, 12-03"])
+        code, out, _ = self.wb("studio", "learned")
+        self.assertEqual((code, out.splitlines()[-1]), (0, said))
+        self.assertNotIn("Offers: schedules", out)                     # an answer that isn't a no stays wb notes'
+        cli._write_notes(["Offers: schedules: no"])
+        self.assertNotIn("Declined offers", self.wb("studio", "learned")[1])
+
     def test_the_weekly_prompt_points_at_scouts_studio_section_in_both_hosts(self):
         for rel in ("mod/hooks/register.tsx", "opencode-plugin/commands.ts"):
             with self.subTest(host=rel):
@@ -620,7 +643,7 @@ class Studio(tw.Base):
 
 class DeclinedOffers(tw.Base):
     """Declined offers in one store, wb notes (#1751, the owner-approved Studio vs Settings review,
-    2026-12-04): what Asking's `offers` answers were already kept in, which every session reads, now
+    2026-12-04): what Asking's `offers` answers were already kept in, which workbench mode reads, now
     shown in Studio with a Drop by id; the ones the studio's notes held before are moved there."""
 
     def wb(self, *argv) -> tuple[int, str, str]:

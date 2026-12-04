@@ -861,9 +861,14 @@ closed (its `text` the run's flow, phase, stage counts and spend; its choices `s
 `lines`, `max` (8,000 bytes), `ts` (the file's mtime), `edited: {ts, by}|null` (its newest recorded change), and
 the view's `intro`, `precedence`, `pointer` (Asking first is in Settings) and `who`: the driver they name, the
 state's `driver` when one is known); `studio.found` (`kind:
-found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds); `studio.learned` (`kind:
-learned`: `notes: [{id, ts, text}]`, newest first) and, with any, `studio.drop` (an action, a `Drop` choice per
-note, its value the note's id); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
+found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds; `defaults: [{kind, label,
+name, key}]`, each media kind's default engine as Settings' row `key` (`media-<kind>`) has it, read-only, a kind
+only while that row is drawn, #1751); `studio.learned` (`kind: learned`: `notes: [{id, ts, text}]`, the driver's
+notes, newest first; `user_notes: [{id, text}]`, the user's standing notes (`wb notes`, declined offers among
+them) in their order, handed to workbench-mode sessions, #1751) and, with any driver's note, `studio.drop` (an
+action, a `Drop` choice per note, its value the note's id: `wb studio learn --drop <id>`) and, with any standing
+note, `studio.user-drop` (an action, a `Drop` choice per note, its value the note's id, the first 6 hex of its
+text's sha256: `wb notes drop <id>`); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
 `ts`; `stale`: the page changed after them).
 
 Asking first's rows are in the full table, group `asking` (Settings' card after the role cards, since the

@@ -3,6 +3,7 @@ each one makes, as a child that isn't Claude."""
 import io
 import json
 import os
+import re
 import sys
 import textwrap
 import time
@@ -1269,6 +1270,24 @@ class StudioRows(Rows):
         with self.assertRaises(ValueError):                                         # only a note there is: never a number
             settings.apply(settings.STUDIO_USER_DROP, "1")
         self.assertEqual(self.changes(), [])                                        # a Drop is no setting
+
+    def test_every_studio_row_and_each_field_it_carries_is_named_in_the_chat_api_docs_1751(self):
+        # #1751's review (2026-12-04): `defaults`, `user_notes` and `studio.user-drop` were served but
+        # docs/chat-api.md, the page another client is handed, still listed the rows without them
+        self.studio.learn("The paint app's connection drops layers past 50: flatten first.")
+        cli.add_note("declined: the ArtCraft skills install, 12-02")
+        doc = (tw.ROOT / "docs" / "chat-api.md").read_text()
+        para = doc[doc.index("`GET /api/settings?group=studio`"):doc.index("Asking first's rows are in the full table")]
+        kinds = (tw.ROOT / "docs" / "chat-api.yaml").read_text()
+        kinds = " ".join(kinds[kinds.index("page, found, learned and choose are the Studio view's"):].split()[:160])
+        generic = {"key", "group", "label", "kind", "value", "text", "choices", "brief"}  # every row's: told once above
+        missing = []
+        for r in settings.studio_rows():
+            missing += [] if f"`{r['key']}`" in para else [r["key"]]
+            missing += [f"{r['key']}.{f}" for f in sorted(set(r) - generic) if not re.search(rf"`{re.escape(f)}\b", para)]
+            missing += [f"{r['key']}.{f} (yaml)" for f in sorted(set(r) - generic)
+                        if r["kind"] in ("found", "learned") and not re.search(rf"\b{re.escape(f)}\b", kinds)]
+        self.assertEqual(missing, [], "name these in docs/chat-api.md's GET /api/settings?group=studio (and chat-api.yaml's kind)")
 
     def test_a_declined_offer_left_in_the_studios_notes_is_moved_to_wb_notes_when_studio_is_read_1751(self):
         # #1751: declined offers in one store; creative.md once had the driver keep them in studio/notes.json
