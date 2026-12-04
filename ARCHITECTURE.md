@@ -7020,6 +7020,13 @@ ladder (`story.py` `studio.precedence`).
   or try, each backed by the user's own use; nothing changed without their yes; never one declined again;
   never a looser money limit). The weekly prompt (the mod's and the plugin's `SCOUT_NOTE`) says to act on
   it too.
+- **A plan's web-only generations, through the user's browser** (Claude Code only; the owner,
+  2026-12-04): some media services give a plan's unlimited or free generations only on their own
+  website, never through their API, MCP server or CLI (Higgsfield's, by its pricing page that day).
+  A Claude Code session started with Claude in Chrome (`claude --chrome`, the extension installed)
+  can still make them, in the user's signed-in tab, as the user would. Claude offers it once, to a
+  user on the Claude Code CLI who holds such a plan, and the user signs in; never on OpenCode, which
+  has no bridge to the user's browser. Nothing in wb drives it: it is the session's own browser tool.
 
 ## Git, commits and projects
 

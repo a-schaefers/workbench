@@ -175,18 +175,39 @@ model's provider, unless that model is local.
   them.
 - Accepted commits carry your name as author and a
   [trailer](ARCHITECTURE.md#git-commits-and-projects) naming the model that wrote the code.
-- To reach the web app and its [chat](ARCHITECTURE.md#the-web-chat) from another device, point a
-  tunnel or proxy you trust at it, or ask the orchestrator agent.
-- Another AI tool, such as Hermes Agent, can give the orchestrator agent work through the web
-  app's [chat API](docs/chat-api.md) and wait for its report: give the tool a token of its own
-  (`wb chat token add <name>`) and the [ask-workbench skill](skill/agents/ask-workbench/SKILL.md).
-  Its requests never count as your yes: spending, pushing or deleting still waits for you.
 - When a review turns up a lesson, the orchestrator agent records it as a
   [skill](ARCHITECTURE.md#the-skill-library) and gives it to later subagents.
 - To have the orchestrator agent finish the subagents' open tasks itself when you quit, use
   `/workbench-quit-and-hand-back` (in Claude Code, `/workbench-quit-and-hand-back-claude`).
 
 Every command, setting and file is described in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Connecting other apps
+
+Other programs can talk to the orchestrator agent through Workbench's web app, which listens only
+on this machine. Its **Connect** page shows each way in, with setup you can copy for this machine,
+and makes the token each program uses.
+
+![The Connect page: a check of a token, three programs' tokens with Revoke buttons, and setup steps to copy](docs/connect-page.png)
+
+Each program gets a token of its own, made on the page or with `wb chat token add <name>`, and you
+can revoke it there at any time. A token is one of two kinds:
+- **A program's token:** the program can send requests and read the orchestrator agent's replies,
+  but its requests never count as your yes. Spending, pushing or deleting still waits for you.
+- **A token that speaks as you** (`--as-user`, or "speaks as you" on the page): its messages count
+  as yours, and it can change Settings. Only you can make one, never the orchestrator agent.
+
+The ways in:
+- **AI tools such as Hermes Agent:** the [ask-workbench skill](skill/agents/ask-workbench/SKILL.md)
+  gives the tool a script that sends a request and waits for the report.
+- **Any MCP client** (Claude Desktop, Cursor, Gemini CLI and others): the same skill's MCP server,
+  `mcp_server.py`, offers the same requests as tools.
+- **Scripts:** the [chat API](docs/chat-api.md) is plain HTTP with the token in a header, so `curl`
+  works. Its [OpenAPI file](docs/chat-api.yaml) describes every route. For work on a timer, use
+  [`wb schedule`](ARCHITECTURE.md#scheduled-runs) instead.
+- **Your phone:** the web app's [chat](ARCHITECTURE.md#the-web-chat) sends push notifications when
+  a report or question arrives. To open
+  it away from this machine, point a tunnel or proxy you trust at it, or ask the orchestrator agent.
 
 ## Contributing
 
