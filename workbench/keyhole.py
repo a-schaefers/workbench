@@ -153,6 +153,15 @@ RATE_LIMIT_SECS = 60    # a 429 without Retry-After: how long the model is rate 
 # pause meanwhile: OpenCode prints nothing while a request waits.
 RATE_HOLD_S = 300
 QUEUED_AFTER_S = 30     # a 200 with only SSE keep-alives this long: the provider's queue
+# Each request in flight as a file of its own, tasks/<t>/flying/<id>.json (outside the lane), until
+# it is booked or lands: what book_cut would book from it (its input as the room counts it, what
+# streamed, the usage so far) and the model's prices. close() books what is in flight from the
+# runner's finally, which SIGKILL, the OOM killer or a power loss skip: the provider billed the
+# request and the ledger, the day cap's room, a run's budget and wb spend said $0 (#1801,
+# 2026-12-04). meter.book_left books what a dead runner left, from cli.reap, the next runner and
+# the run driver's resume. Rewritten at most every FLYING_EVERY_S while it streams.
+FLYING_DIR = "flying"
+FLYING_EVERY_S = 2.0
 HOLD_FLOOR_S = 60
 BACKOFF = (2, 60)       # without Retry-After: 2, 4, 8 … 60 s
 # Cloudflare's 520-524 (the origin's unknown error, down, refused, timed out) in front of a
@@ -704,7 +713,8 @@ class Keyhole:
     ``on_usage(usage)`` gets each response's usage, once, before its end marker (`[DONE]`,
     `message_stop`, `response.completed`) or else its last byte
     goes to OpenCode (the meter, #1019, #1114), and a response cut before its end an estimate
-    marked `cut` (_cut_usage, #1276), and close() books each still in flight so (#1349);
+    marked `cut` (_cut_usage, #1276), and close() books each still in flight so (#1349), each
+    noted under the task's FLYING_DIR meanwhile for a runner killed before it closes (#1801);
     ``on_health(state, why, until)``
     each outcome (ok, no_credit, rate_limited, unreachable); ``room(body, size)`` is asked before
     each request is sent on (the meter's spend room: negative is refused); ``worst(body, size)``
@@ -753,6 +763,13 @@ class Keyhole:
         self._landed = 0
         st = task.status if task is not None else {}
         self.served = st.get("served") if isinstance(st.get("served"), dict) else None
+        # where each request in flight is noted, and what every note says of the model (#1801)
+        self.flying = task.dir / FLYING_DIR if task is not None else None
+        self.priced = {"model": model.id, "provider": model.provider,
+                       "cost": (getattr(model, "config", None) or {}).get("cost"),
+                       "cloud": bool(getattr(model, "cloud", False)),
+                       "free": bool(getattr(model, "free", False)),
+                       "yours": "cost" in (getattr(model, "extra", None) or {})}
         self._server = _Server(("127.0.0.1", 0), _handler(self))
         self._server.log = self.log
         self.port = self._server.server_address[1]
@@ -1140,6 +1157,9 @@ def _handler(kh: Keyhole):
         # one request's answer (lift): its usage so far, its end marker seen, what streamed
         flight = False  # sent on and not yet answered in full or with an error: in kh._flying
         settled = False  # booked by kh.close(): nothing more of it is booked (#1349)
+        note = None  # its file in kh.flying while in flight, None once booked or landed (#1801)
+        noted = 0.0  # when the note was last written (monotonic)
+        rnd = None   # the task's round when it went out
         reserve = 0.0  # its worst case in dollars, held against the room while in flight (#1778)
         used, ended, sse, tokens = None, False, False, 0
         said = deltas = streamed = 0
@@ -1161,11 +1181,46 @@ def _handler(kh: Keyhole):
                 self.started = self.queued = self.booked = False
                 self.flight = True
                 kh._flying.add(self)
+                # named under the lock: a close() from here on books it and unnotes it, and the
+                # write below then finds it None, never a note left behind for a booked request
+                self.note = kh.flying / f"{secrets.token_hex(8)}.json" if kh.flying else None
+            self.rnd = kh.task.status.get("round") if kh.task is not None else None
+            self.write_note(force=True)  # before it goes out: a kill from here on finds it
             return True
+
+        def write_note(self, force: bool = False):
+            """This request's note (#1801): what book_cut would book from it, written at once
+            (``force``) or at most every FLYING_EVERY_S. Under kh._booking, so never after it was
+            booked and unnoted."""
+            if self.note is None or (not force and time.monotonic() - self.noted < FLYING_EVERY_S):
+                return
+            with kh._booking:
+                if self.note is None:
+                    return
+                self.noted = time.monotonic()
+                try:
+                    store.write_json(self.note, {
+                        **kh.priced, "ts": round(time.time(), 3), "round": self.rnd,
+                        "tokens": self.tokens, "out": self.out_so_far(), "used": self.used or {},
+                        "queued": self.queued, "started": self.started})
+                except OSError:  # a full disk never fails the request: close() still books it
+                    pass
+
+        def unnote(self):
+            """Its note removed (under kh._booking), before its usage is booked: a kill between
+            the two loses a booking, never makes two (#1801)."""
+            with kh._booking:
+                note, self.note = self.note, None
+                if note is not None:
+                    try:
+                        note.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
         def land(self):
             """Answered in full, or with an error (no cut to book): out of flight, its worst case
             no longer held, and a request waiting for room woken (#1778)."""
+            self.unnote()
             with kh._lock:
                 self.flight = False
                 kh._flying.discard(self)
@@ -1217,6 +1272,7 @@ def _handler(kh: Keyhole):
                     self.used = _cut_usage(self.used, self.tokens, self.out_so_far())
                     self.ended = True  # its cut booked: never a second
                 self.settled = closing
+                self.unnote()  # booked here or not at all: meter.book_left never books it (#1801)
                 used, self.used = self.used, {}
                 if used:
                     self.booked = True
@@ -1619,6 +1675,7 @@ def _handler(kh: Keyhole):
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
                 while True:
+                    self.write_note()  # what streamed and was read so far, for a kill to book (#1801)
                     piece = resp.read1(65536)
                     if not piece:
                         break
@@ -1712,6 +1769,7 @@ def _handler(kh: Keyhole):
                         and self.route("POST") != COUNT_TOKENS_PATH:
                     used = _cut_usage({}, self.tokens, self.out_so_far())
                 if used:
+                    self.unnote()  # booked from now on: never again from its note (#1801)
                     self.booked = True
                     kh.usage(used)
 

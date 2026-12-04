@@ -6573,6 +6573,8 @@ def drive(task: store.Task) -> None:
     task.set_status(last="starting" if api else "waiting for the GPU")
     CURRENT["api"] = api  # no GPU power to sample, no keep-alive to renew (run_round)
     pin_api(task, m)  # an API task's caps, read from the task from now on (#1017)
+    if api:  # a killed runner's requests in flight, booked before the meter reads the ledger (#1801)
+        meter.book_left(task)
     meter.for_task(task, m)  # an API task's meter (#1019): the ledger, the spend guard, the keyhole's hooks
     # the GPU is not ours to measure when the model is remote; an API model's isn't a GPU's at
     # all, and its savings line is its own (#1015)

@@ -605,6 +605,8 @@ def reap(task: store.Task, quiet: bool = False) -> bool:
         except (ProcessLookupError, PermissionError):
             pass
     runner.sweep(task)
+    # what its keyhole had in flight, billed all the same: the ledger's now (#1801, 2026-12-04)
+    meter.book_left(task)
     if not far:  # a self-review's edits aside, as wb stop's (#1610); another machine's tree isn't here
         runner.stopped_aside(task, "its runner died")
     runner.hands_off(task)  # the agent is gone: what is written next is Claude's (#1179)

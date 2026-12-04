@@ -2366,6 +2366,11 @@ def _resume_held(run: Run, stage: dict, it: Item, by: str) -> bool:
     ended wb run stop's hold, so the next tick took a report item as null, its paid work dropped,
     and read a code item as null, escalated to the paid role unasked; the driver's own refusal
     other than exit 3 was its null (#1623, 2026-11-27)."""
+    from . import cli
+    if not cli.runner_alive(t := store.Task(it.task)):
+        # what its killed runner left in flight, booked before the budget is asked: the run
+        # resumed it with room only the ledger thought it had (#1801, 2026-12-04)
+        meter.book_left(t)
     if over := _budget_stop(run, stage, paid_model(stage, it)):
         _pause_at_budget(run, over)
         return False

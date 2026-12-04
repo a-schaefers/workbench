@@ -50655,6 +50655,82 @@ class ApiSpendKeyhole(_KeyholeTest):
             self.assertEqual(self.up.seen, [], provider)               # nothing went upstream
 
 
+    def in_flight(self, kh, m):
+        """A request to ``kh`` that streamed one delta and waits on a silent provider, as a
+        runner's keyhole holds one when it is killed (#1801); its note under the task."""
+        delta = {"model": m.name, "choices": [{"index": 0, "delta": {"content": "x" * 40}}]}
+        self.up.mode, self.up.status, self.up.ctype = "raw", 200, "text/event-stream"
+        self.up.pieces, self.up.tail = [f"data: {json.dumps(delta)}\n\n".encode()], 3
+        size = self.cut(kh, read=20)
+        flying = self.task.dir / "flying"
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            notes = list(flying.glob("*.json"))
+            if notes and json.loads(notes[0].read_text()).get("out"):
+                return size, notes[0]
+            time.sleep(0.05)
+        self.fail(f"no note of the request in flight: {list(flying.glob('*'))}")
+
+    def test_a_request_in_flight_is_noted_beside_its_task_until_booked_and_never_left_for_the_reap(self):
+        # #1801 (2026-12-04): the requests in flight lived in the runner's memory alone, so a
+        # runner killed hard took them with it; each is now noted under the task until booked
+        from workbench import meter
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        usage = []
+        kh = self.keyhole(m, on_usage=usage.append)
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0):
+            size, note = self.in_flight(kh, m)
+        rec = json.loads(note.read_text())
+        self.assertEqual((rec["model"], rec["provider"], rec["cost"], rec["tokens"], rec["started"]),
+                         (m.id, "deepinfra", [{"input": 3, "output": 15}], -(-size // 4), True))
+        self.assertGreaterEqual(rec["out"], 10)                  # the delta's 40 characters
+        self.assertEqual(usage, [])
+        kh.close()                                               # drive's finally books it
+        self.assertEqual(len(usage), 1)
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])  # booked: no note
+        self.assertEqual(meter.book_left(self.task), 0.0)        # so the reap books it never again
+        self.assertEqual(store.read_jsonl(meter.ledger_path())[0], [])
+        ok = self.keyhole(m, on_usage=usage.append)
+        self.up.mode = "ok"
+        self.assertEqual(self.post(ok)[0], 200)                  # a whole answer leaves none either
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])
+
+    def test_a_runner_killed_with_a_request_in_flight_has_it_booked_as_cut_by_the_reap_once(self):
+        # #1801 (2026-12-04): only Keyhole.close(), from drive's finally, booked a request in
+        # flight, and SIGKILL, the OOM killer or a power loss skip it: the provider billed the
+        # request while the ledger, the day cap's room, a run's budget and wb spend said $0
+        from workbench import cli, meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 100, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}]}
+        usage = []
+        kh = self.keyhole(m, on_usage=usage.append)
+        with mock.patch.object(self.kh_mod, "FLYING_EVERY_S", 0):
+            _, note = self.in_flight(kh, m)
+        left = note.read_bytes()
+        kh.close()                                               # what the close would have booked
+        (cut,) = usage
+        note.write_bytes(left)                                   # the note a killed runner leaves
+        queued = note.with_name("queued.json")                   # one still in the provider's queue
+        queued.write_text(json.dumps({**json.loads(left), "queued": True, "started": False}))
+        self.task.set_status(phase="running", pid=None, round=2)
+        backdate(self.task.name)
+        self.assertTrue(cli.reap(self.task))
+        (row,) = store.read_jsonl(meter.ledger_path())[0]
+        want = meter.usage_tokens(cut)
+        self.assertEqual((row["kind"], row["source"], row["cut"], row["task"], row["model"], row["round"],
+                          row["tok"]), ("step", "keyhole", True, self.task.name, m.id, 2, want))
+        self.assertAlmostEqual(row["usd"], (want["in"] * 3 + want["out"] * 15) / 1e6)
+        self.assertGreater(row["usd"], 0)
+        self.assertEqual(meter.run_total([self.task.name]), round(row["usd"], 10))  # a run's budget
+        self.assertEqual(meter.today()["usd"], round(row["usd"], 6))                # the day cap's room
+        self.assertEqual(self.task.status["api"]["usd"], round(row["usd"], 6))
+        self.assertEqual(list((self.task.dir / "flying").glob("*.json")), [])
+        self.assertEqual(meter.book_left(self.task), 0.0)        # once: the next runner books nothing
+        self.assertFalse(cli.reap(self.task))
+        self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
+
 class Privacy(_KeyholeTest):
     """Privacy for API roles (#1021): a per-repo or per-task local_only, a standing copy that
     holds a credential refused, token

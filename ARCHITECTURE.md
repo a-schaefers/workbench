@@ -239,7 +239,8 @@ notice naming them and `wb resume <a> <b> …` by name (`_restart_notice`, #692,
 status`, `wait`, `feedback`, `resume`, `next`, `steer`, `accept`, `wb events` once a minute,
 `wb top` and `wb log -f`. The agent's group (`agent_pid`) is killed if `models.runs` shows it
 still runs `run --standalone` (off Linux it outlives its parent), and `runner.sweep` kills what
-it left; on Linux `lane.py` sets `PR_SET_PDEATHSIG`.
+it left; on Linux `lane.py` sets `PR_SET_PDEATHSIG`. What its keyhole had in flight is booked as
+cut (`meter.book_left`, #1801: *Spend*).
 
 On a shared state directory, a runner whose status `machine` isn't `store.machine()`
 (`/etc/machine-id`, macOS's hardware UUID, else the host name; on macOS `ioreg` and `sysctl`
@@ -929,6 +930,19 @@ call, so on `wb stop`, `wb discard` and `wb stop --all` the runner closed the ke
 each one still in flight through the same `Handler.book_cut`: what streamed, or a request still
 waiting for its answer's head as its input; once, under `Keyhole._booking`, so the handler's own
 booking never lands too, and nothing of it is booked after. A request after the close isn't sent.
+**Killed with a request in flight** (#1801, 2026-12-04): the close is the runner's `finally`, which
+SIGKILL, the OOM killer and a power loss skip, so the provider billed the request and the ledger, the
+day cap's room, a run's `--budget-usd` and `wb spend` said $0 (and a run resumed the item at once).
+Now each request in flight is a note too, `tasks/<t>/flying/<id>.json` (`keyhole.FLYING_DIR`, outside
+the lane): written as it is lifted, before it goes out, and again at most every `FLYING_EVERY_S` (2 s)
+while it streams (`Handler.write_note`: the model, its catalog `cost`, round, input `tokens` as the
+room counts them, `out` so far, `used`, `queued`, `started`), and removed (`Handler.unnote`, under
+`Keyhole._booking`) when it lands or before its usage is booked, so a kill between the two loses a
+booking, never makes two. `meter.book_left(task)` books what a dead runner left, each note claimed by
+a rename first, as a `step` row marked `cut` with `book_cut`'s estimate (`keyhole._cut_usage`) at
+the note's prices (none for a queued one): from `cli.reap`, from `drive` before the next runner's
+meter reads the ledger, and from the run driver before it resumes an item (`runs._resume_held`, its
+budget asked after).
 Without the keyhole's view (a model `runner.needs_keyhole` starts none for: an Ollama cloud
 model, a keyless free one other than OpenCode Zen's), OpenCode's compaction requests count only as far as its `info.cost` does. A catalog price below a backend's
 (an OpenRouter endpoint priced over its listing, without `usage.cost`) meters under. The day cap's
@@ -14191,6 +14205,8 @@ $WB_HOME (~/.local/state/workbench)
                                  notes.md (Claude's notes folded into prompt.md: runner.folded_notes) nudged (prompt.md is a nudge, think or explore; round_asks skips it)
                                  resumed (a wb feedback after an infra stop: round_asks walks past it, #1169)
     ask/<id>.json  <id>.answer   questions and permission requests; answers
+    flying/<id>.json             an API request in flight, the keyhole's note (#1801, outside the lane): {model, provider, cost, cloud, free,
+                                 yours, ts, round, tokens, out, used, queued, started}; gone once booked or landed, else booked as cut by meter.book_left
     ask/result.json              a report task's submit_result ({ts, result}: ask_mcp.submit, checked there and again by the runner, #1278)
     result.json                  a report task's object, valid against its schema (runner.report_end), outside the lane
     opencode/{share,state}/      the agent's OpenCode's own data and state (0700, context.opencode_home, #1010): share/opencode/opencode.db
@@ -15493,7 +15509,7 @@ naming its role and model (the runners are the test's: the leases taken as a run
 `spawn_runner` patched, task.json then naming the API model) and runs `runner.drive` in the test's process, the keyhole `drive`
 starts (#1015) recording each `close` told a reason (`record_closes`); `ApiSpendKeyhole` drives the keyhole's `close(reason)`, `room` and one usage per
 response against `_KeyholeTest`'s upstream (a stream OpenCode drops mid-answer, `cut`: its estimate in the
-ledger and status `api`, Anthropic's `message_start` input kept, none for a queued one or a whole answer's last write, #1276; one still in flight when the keyhole closes, a silent provider's (the upstream's `tail`) or one still waiting for its head (`head`), booked once by the close, #1349; DeepInfra's own stream shape too, from a real request on
+ledger and status `api`, Anthropic's `message_start` input kept, none for a queued one or a whole answer's last write, #1276; one still in flight when the keyhole closes, a silent provider's (the upstream's `tail`) or one still waiting for its head (`head`), booked once by the close, #1349; such a request noted under the task until booked, and a killed runner's note booked as cut by `cli.reap` once, a queued one's never, #1801; DeepInfra's own stream shape too, from a real request on
 2026-11-24: `usage: null` until a last `choices: []` chunk with `estimated_cost`, its raw `pieces`
 into a real `Meter`, then OpenCode's catalog figure booking no top-up, #1165; then the review's: a
 `step_finish` ahead of its response's usage leaving `paid` at the meter, a second `Meter` for round
