@@ -473,11 +473,15 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   session's permission prompts (`driver: "claude"`), the web may answer, only
   while Settings' Web app row, *Answer prompts here* (`wb chat answers on`), has it on
   (absent while off): `[{id, ask: "permission"|"question", tool, text, questions?, thread?, driver?,
-  title, where, state: "open"|"answering"|"settled", answer?, how?, reply?, ts}]`, each open one and each
+  headless?, closes?, title, where, state: "open"|"answering"|"settled", answer?, how?, reply?, ts}]`, each open one and each
   settled in the last 5 minutes, oldest first. `questions`: `[{header, question, multiple, custom,
   options: [{label, description?}]}]`; `how`, once settled: `web` (answered here), `terminal`,
   `cancelled` (dismissed, or its turn ended), `refused` (OpenCode didn't take the answer from here)
-  or `gone` (OpenCode stopped or restarted); `reply` what OpenCode took (`once`, `reject`, `answer`).
+  or `gone` (OpenCode stopped or restarted), and `unanswered` (a headless conversation's ask nobody
+  answered by `closes`: refused); `reply` what OpenCode took (`once`, `reject`, `answer`).
+  `headless: true` (workbench 2.6.3, #1710): an ask of a conversation wb runs headless, with no
+  terminal behind it, Claude Code's (a question too) or OpenCode's; it waits here until `closes`
+  (10 minutes after it was asked), then is refused, never approved.
   Answer one with `POST /api/ask`. Never in an agent's or a delegate's state.
 - `now`: the server's time (seconds).
 
@@ -568,7 +572,10 @@ A message names its project or conversation, or neither (#1709). Decided when it
   token add <name> --dispatch`, workbench 2.6.3) gets a headless conversation there instead
   (`routed: "headless"`): wb runs the driver (Claude Code's `claude -p`, or OpenCode's `opencode
   run`) one turn at a time in that project, a message sent mid-turn waits for the next, and the
-  turn's last words come back as its reply, then `done`. Its asks are refused, never approved; it
+  turn's last words come back as its reply, then `done`. Its asks are never approved by wb: with the
+  user's Web app row answering prompts, each waits for the user on the page (`asks`, `headless`) for
+  10 minutes, else it is refused at once; refused, the driver carries on and says what it skipped
+  (or, with the token's `--unattended fail`, the turn ends, its reply saying why). It
   never merges. Its next sends to that project go on in it, however long after, and no other agent
   joins it; when the user took it over in a terminal and closed it, wb runs it again (workbench
   2.6.3, #1748). A turn a restart cut is answered once, `(wb) Cut off by a restart: …`, and goes on
@@ -719,7 +726,9 @@ inbox), and `… is not waiting …` once it was read, expired or withdrawn.
 "reject"}` (dismiss) for a question card (workbench 2.6.3) → `{id, state: "answering"}`; the
 OpenCode plugin hands it to OpenCode (a Claude Code card's, the workbench mod's hook to Claude
 Code), and the card's `how` says how it ended. The first answer
-wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone, and `409` while
+wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone (a headless
+conversation's ask closed unanswered: `409 too_late`, `Too late: nobody answered by HH:MM, so it was
+refused. Nothing was allowed.`), and `409` while
 the Web app row has answering off; `400` for `reply: "always"` (it saves a rule for the project:
 only the terminal offers it) or another shape; `404` for no such card. A Reject also rejects that
 session's other waiting asks (OpenCode's own; a Claude Code card's Reject is that prompt's alone). An agent's or a delegate's token: `403

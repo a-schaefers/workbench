@@ -10,6 +10,8 @@
 // terminal's to make. The answer is POST /api/ask; the OpenCode plugin hands it on. A Claude Code
 // permission prompt is a card too (`driver: 'claude'`, #1712): the mod's PermissionRequest hook waits
 // for the answer while the terminal's dialog stays live (probe E1), and its Reject rejects only it.
+// A headless turn's ask (`headless`, #1710) has no terminal behind it: it waits here until `closes`,
+// then is refused (`unanswered`), and an answer after that is refused as too late.
 // A thread's view (#t/<id>) shows its own cards; All shows every one. Without `asks` nothing here is made.
 (() => {
     'use strict';
@@ -34,7 +36,9 @@
         cancelled: c => `Cancelled by ${who(c)} (dismissed, or its turn ended).`,
         refused: c => `${who(c)} didn't take the answer from here: answer it in the terminal.`,
         gone: c => `Gone: ${who(c)} stopped or restarted, so it no longer waits.`,
+        unanswered: c => `Nobody answered by ${at(c.closes)}: refused.`,
     };
+    const at = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'its deadline';
     let cards = [];
     let threads = [];
     const drawn = new Map();
@@ -84,7 +88,9 @@
         node.append(head);
         if (c.ask !== 'question' && c.text)
             node.append(el('pre', 'ask-what', c.text));
-        node.append(el('p', 'ask-where', `${c.title}${c.where ? ` · ${c.where}` : ''} · its terminal shows this too: the first answer wins.`));
+        node.append(el('p', 'ask-where', `${c.title}${c.where ? ` · ${c.where}` : ''} · ` + (c.headless
+            ? `nobody is at a terminal: unanswered by ${at(c.closes)}, it is refused.`
+            : 'its terminal shows this too: the first answer wins.')));
         if (c.state === 'settled') {
             node.append(el('p', 'ask-ended', (ENDED[c.how || 'gone'] || ENDED.gone)(c)));
             return node;

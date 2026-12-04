@@ -464,6 +464,30 @@ if args[:1] == ["api"] and args[1:2] and args[1].startswith("session.") and "--s
         i += 1
     svc_api(args[1], params, data)
     sys.exit(0)
+# an ask's answer over the API, as the OpenCode plugin and wb's headless turns send it (#1708, #1710):
+# `api POST /api/session/<s>/permission/<id>/reply --data {decision, message?}`; the ask goes, and
+# the turn finishes 0.3 s later; each logged to FAKE_SERVICE/replies.jsonl
+if args[:1] == ["api"] and args[1:2] in (["POST"], ["DELETE"]) and SVC and "--standalone" not in args:
+    if not svc_running():
+        sys.exit("Error: Unable to connect. Is the computer able to access the url?")
+    hit = re.fullmatch(r"/api/session/([^/]+)/(permission|form)/([^/]+)(/reply)?", args[2] if len(args) > 2 else "")
+    if not hit:
+        sys.exit(f"Error: no route {args[1:3]} in the fake")
+    body = json.loads(args[args.index("--data") + 1]) if "--data" in args else None
+    sid, kind, rid = hit.group(1), hit.group(2), hit.group(3)
+
+    def answer(st):
+        for m in (st.get(sid) or {}).get("messages", []):
+            if m.get("asks") and f"per_{m['id']}" == rid:
+                m["asks"] = False
+                m["done_at"] = time.time() * 1000 + 300
+                return True
+        return False
+    if not svc_state(answer):
+        sys.exit(f"Error: HTTP 404 Not Found ({kind} {rid})")
+    with open(os.path.join(SVC, "replies.jsonl"), "a") as fh:
+        fh.write(json.dumps({"session": sid, "kind": kind, "id": rid, "method": args[1], "data": body}) + "\n")
+    sys.exit(0)
 if args[:2] == ["serve", "--stdio"]:
     import base64
     import threading

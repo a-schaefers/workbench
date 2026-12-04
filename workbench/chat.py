@@ -281,15 +281,17 @@ def _agents_write(agents: dict, revoked: dict | None = None) -> None:
 
 
 def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispatch: str | None = None,
-              new_under: list | None = None) -> str:
+              new_under: list | None = None, unattended: str | None = None) -> str:
     """A new token for ``name``, returned once: only its sha256 is kept. ``as_user``: a
     delegate's (`wbu-`, `authority: "user"`, #1724), else an agent's (`wba-`). ``repos``: the
     projects its sends may reach (#1709: `repos`, each a repository or a directory over some, kept
     as named; none, every one). ``dispatch``: the driver (claude, opencode) of the headless
     conversations its sends may open where none can take them (#1710: `dispatch: true`, `driver`).
     ``new_under``: the directories it may make a new project directly under (#1748, `new_under`,
-    with ``dispatch`` only). ValueError for a bad or reserved name, one that has a token already (revoke it
-    first: there is no promote), or a repository path not absolute."""
+    with ``dispatch`` only). ``unattended``: what an ask nobody answers on the page does in its
+    conversations, refuse or fail (#1710, `unattended`, with ``dispatch`` only). ValueError for a bad
+    or reserved name, one that has a token already (revoke it first: there is no promote), or a
+    repository path not absolute."""
     if dispatch is not None and dispatch not in DRIVER_TOOLS:
         raise ValueError(f"the driver is {' or '.join(DRIVER_TOOLS)}")
     if not (isinstance(name, str) and AGENT_NAME.fullmatch(name)):
@@ -310,6 +312,8 @@ def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispa
         raise ValueError(f"at most {REPOS_MAX} repositories a token")
     if new_under and not dispatch:
         raise ValueError("--new-under goes with --dispatch: only a conversation wb runs makes a project")
+    if unattended is not None and (not dispatch or unattended not in UNATTENDED):
+        raise ValueError("--unattended refuse|fail goes with --dispatch: only a conversation wb runs asks unattended")
     roots = _new_under_roots(new_under or [])
     with store.locked(agents_path().with_name("chat-agents.lock")):
         agents = agent_tokens()
@@ -319,9 +323,30 @@ def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispa
         agents[name] = {"sha256": hashlib.sha256(secret.encode()).hexdigest(), "ts": store.now(),
                         **({"authority": "user"} if as_user else {}), **({"repos": scopes} if scopes else {}),
                         **({"dispatch": True, "driver": dispatch} if dispatch else {}),
-                        **({"new_under": roots} if roots else {})}
+                        **({"new_under": roots} if roots else {}),
+                        **({"unattended": unattended} if unattended else {})}
         _agents_write(agents)
     return secret
+
+
+UNATTENDED = ("refuse", "fail")  # permit.MODES, a token's `unattended` (#1710)
+
+
+def token_unattended(name: str, mode: str) -> bool:
+    """Set what an ask nobody answers does in token ``name``'s conversations (`wb chat token set
+    <name> --unattended refuse|fail`, #1710). False: no such token. ValueError for a token that
+    doesn't dispatch, or another mode."""
+    if mode not in UNATTENDED:
+        raise ValueError("--unattended is refuse or fail")
+    with store.locked(agents_path().with_name("chat-agents.lock")):
+        agents = agent_tokens()
+        if name not in agents:
+            return False
+        if agents[name].get("dispatch") is not True:
+            raise ValueError(f"{name} doesn't dispatch: only a conversation wb runs asks unattended")
+        agents[name]["unattended"] = mode
+        _agents_write(agents)
+    return True
 
 
 # A new project from a dispatch (#1748, 2026-12-03): a token the user lets dispatch may name a
@@ -2214,7 +2239,8 @@ def notice_done(msg_id: str, thread: str | None = None) -> bool:
 ASKS = "asks.jsonl"
 ASK_KINDS = ("permission", "question")
 ASK_REPLIES = ("once", "reject")  # never "always": it saves a project rule, the terminal's to make
-ASK_HOW = ("web", "terminal", "cancelled", "refused", "gone")
+# `unanswered`: a headless turn's ask nobody answered within permit.ASK_WAIT, refused (#1710)
+ASK_HOW = ("web", "terminal", "cancelled", "refused", "gone", "unanswered")
 ASK_SHOWN_FOR = 300       # a settled card stays on the page this long, saying how it ended (s)
 ASK_OPEN_MAX = 86400      # an open card older than this is gone: its ask can't be waiting still
 ASK_QUESTIONS_MAX = 8     # a question form's questions, and each one's options, as the page draws them
@@ -2262,14 +2288,17 @@ def _ask_questions(raw) -> list[dict]:
 
 
 def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=None,
-             thread: str | None = None, driver: str = "opencode") -> dict | None:
+             thread: str | None = None, driver: str = "opencode", headless: bool = False,
+             closes: float | None = None) -> dict | None:
     """The OpenCode plugin's card for a prompt waiting in ``session``'s terminal (`wb chat ask`):
     the `open` row as written, or None with the web's answers off (nothing written). ``pid``: its
     server, whose end makes the card gone (a restarted service drops its asks with no event, E6).
-    ``driver`` "claude": the mod's, a Claude Code permission (#1712), ``pid`` its Claude Code."""
+    ``driver`` "claude": the mod's, a Claude Code permission (#1712), ``pid`` its Claude Code.
+    ``headless``: a headless turn's ask (#1710, permit.py), no terminal behind it, refused unanswered
+    at ``closes``; a Claude Code one may be a question (AskUserQuestion, E4)."""
     if kind not in ASK_KINDS:
         raise ValueError(f"kind: one of {', '.join(ASK_KINDS)}")
-    if driver not in ASK_DRIVERS or driver == "claude" and kind != "permission":
+    if driver not in ASK_DRIVERS or driver == "claude" and kind != "permission" and not headless:
         raise ValueError("a Claude Code card is a permission")
     if not answers_on():
         return None
@@ -2277,7 +2306,8 @@ def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=
     row = {"kind": "open", "id": f"{int(time.time() * 1000)}-{secrets.token_hex(3)}", "ask": kind,
            "tool": tool[:200], "text": text[:ASK_TEXT], **({"questions": qs} if qs else {}),
            "session": session, "pid": pid, "start": _started(pid), "machine": store.machine(),
-           **({"driver": driver} if driver != "opencode" else {}), **stamp(thread), "ts": store.now()}
+           **({"driver": driver} if driver != "opencode" else {}), **stamp(thread),
+           **({"headless": True, "closes": closes} if headless else {}), "ts": store.now()}
     return store.append_jsonl(asks_path(), row)
 
 
@@ -2291,8 +2321,27 @@ def _signed(r: dict, key: str) -> bool:
     """An `answer` row the server wrote (#1712, #1776): its `sig` is answer_sig of its id and reply
     under ``key`` (the user's web app key). A row a model's shell appended by hand is not."""
     reply, sig = r.get("reply"), r.get("sig")
+    text = _signed_text(reply, r.get("answers") if reply == "answer" else None)  # #1710's answers too
     return reply in (*ASK_REPLIES, "answer") and isinstance(sig, str) \
-        and hmac.compare_digest(sig, answer_sig(r["id"], reply, key))
+        and hmac.compare_digest(sig, answer_sig(r["id"], text, key))
+
+
+def _signed_text(reply: str, answers=None) -> str:
+    """What an answer's `sig` covers: the reply, and a question's answers too (#1710: a headless
+    turn hands them to Claude Code, so they are the user's as much as the reply)."""
+    return reply if answers is None else f"{reply}\n{json.dumps(answers, separators=(',', ':'))}"
+
+
+def _sig_ok(ask_id: str, row: dict) -> bool:
+    return _signed({**row, "id": ask_id}, token())  # one check for both (#1710, #1776)
+
+
+def ask_signed(ask_id: str) -> dict | None:
+    """The web's answer to card ``ask_id`` when the server signed it: `{reply, answers?}`; None for
+    none, or one without its mark."""
+    row = next((r for r in store.read_jsonl_tail(asks_path(), ASK_TAIL) if isinstance(r, dict)
+                and r.get("id") == ask_id and r.get("kind") == "answer"), None)
+    return {k: row[k] for k in ("reply", "answers") if k in row} if row and _sig_ok(ask_id, row) else None
 
 
 def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
@@ -2403,6 +2452,10 @@ def ask_answer(body: dict) -> tuple[int, dict]:
             return 404, {"error": f"no ask {ask_id[:64]}"}
         if "settled" in c or _ask_gone(c, store.now()):
             how = (c.get("settled") or {}).get("how") or "gone"
+            if how == "unanswered":  # a headless turn's, closed at its deadline (#1710): said so
+                from .permit import TOO_LATE
+                at = time.strftime("%H:%M", time.localtime(float(c.get("closes") or c["settled"].get("ts") or 0)))
+                return 409, {"error": TOO_LATE.format(at=at), "how": how, "code": "too_late"}
             return 409, {"error": f"that ask has ended ({how})", "how": how}
         if "answer" in c:
             return 409, {"error": "that ask was answered already", "how": "web"}
@@ -2416,7 +2469,8 @@ def ask_answer(body: dict) -> tuple[int, dict]:
             return 400, {"error": "a question is answered with answers, or reject to dismiss it"}
         row = {"kind": "answer", "id": ask_id, "reply": reply or "answer",
                **({"answers": answers} if answers is not None else {}), "by": "web",
-               "sig": answer_sig(ask_id, reply or "answer"), "ts": store.now()}  # taken only signed (#1712, #1776)
+               # taken only signed (#1712, #1776); a question's answers signed with it (#1710)
+               "sig": answer_sig(ask_id, _signed_text(reply or "answer", answers)), "ts": store.now()}
         store.append_locked(path, row)
     return 200, {"id": ask_id, "state": "answering"}
 
@@ -2443,7 +2497,8 @@ def asks_view() -> list[dict] | None:
         if done and now - float(done.get("ts") or 0) > ASK_SHOWN_FOR:
             continue
         t = roster.get(c.get("thread") or "")
-        out.append({k: c[k] for k in ("id", "ask", "tool", "text", "questions", "thread", "driver", "ts") if k in c}
+        out.append({k: c[k] for k in ("id", "ask", "tool", "text", "questions", "thread", "driver", "headless", "closes",
+                                      "ts") if k in c}
                    | {"title": thread_title(t) if t else ASK_DRIVERS.get(c.get("driver") or "opencode", "OpenCode"),
                       "where": Path((t or {}).get("repo") or (t or {}).get("cwd") or "").name,
                       "state": "settled" if done else "answering" if "answer" in c else "open"}
@@ -5003,7 +5058,8 @@ ERROR_CODES = {400: "bad_request", 401: "bad_token", 403: "forbidden", 404: "not
 ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", "bad_idempotency_key",
                "not_audio", "foreign_origin", "not_yours", "out_of_scope", "no_thread",
                "not_allowed_here", "bad_name", "name_the_project", "cannot_create",  # a new project (#1748)
-               "new_chat_off", "unknown_project", "driver_unavailable")  # the last three: New chat's (#1713)
+               "new_chat_off", "unknown_project", "driver_unavailable",  # New chat's (#1713)
+               "too_late")  # an answer to a headless turn's ask after it closed unanswered (#1710)
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
 # and a test checks it both ways and that each is a branch of its do_<method>; a route ending in

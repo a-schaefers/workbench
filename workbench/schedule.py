@@ -491,8 +491,10 @@ def pick_driver(given: str | None, path: str) -> str:
 
 
 def add(name: str, file: str | None, repo: str, at: str, turns: int | None = None, flow: str | None = None,
-        params: list[str] | None = None, budget_usd: float | None = None, driver: str | None = None) -> list[str]:
-    """`wb schedule add`: schedule.json and the unit. Returns the lines to print."""
+        params: list[str] | None = None, budget_usd: float | None = None, driver: str | None = None,
+        unattended: str | None = None) -> list[str]:
+    """`wb schedule add`: schedule.json and the unit. Returns the lines to print. ``unattended``
+    (#1710): what an ask nobody answers on the page does in its fires, refuse (default) or fail."""
     from . import gitops
     if not NAME_RE.match(name):
         raise ScheduleError("a schedule name is lowercase letters, digits and hyphens, at most 34 "
@@ -507,6 +509,8 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
         raise ScheduleError("--driver goes with --file: a flow's run has its own driver")
     if driver and driver not in DRIVERS:
         raise ScheduleError(f"--driver is {' or '.join(DRIVERS)}")
+    if unattended is not None and unattended not in ("refuse", "fail"):
+        raise ScheduleError("--unattended is refuse or fail")
     path = None
     if file:
         path = Path(file).expanduser().resolve()
@@ -524,6 +528,7 @@ def add(name: str, file: str | None, repo: str, at: str, turns: int | None = Non
     env = unit_env()
     s = {"name": name, **({"file": str(path)} if path else fl), "repo": str(top), "at": parse_at(at),
          **({} if flow else {"max_turns": turns or TURNS, "driver": pick_driver(driver, env["PATH"])}),
+         **({"unattended": unattended} if unattended else {}),
          "env": env, **unit_wb(), "created_at": store.now()}
     d = sched_dir(name)
     d.mkdir(parents=True, exist_ok=True)
@@ -824,6 +829,8 @@ def _fire_flow(name: str, s: dict, started: float) -> int:
             "--repo", s["repo"], "--overnight", "--budget-usd", f"{float(s.get('budget_usd') or 0):g}"]
     for kv in s.get("params") or ():
         argv += ["--param", kv]
+    if s.get("unattended") in ("refuse", "fail"):  # the run's own (#1710): a repo's flow only tightens it
+        argv += ["--unattended", s["unattended"]]
     try:
         p = subprocess.run(argv, cwd=s["repo"], env=_fire_env(name), capture_output=True, text=True, timeout=115)
         ok, said = p.returncode == 0, (p.stdout if p.returncode == 0 else p.stderr or p.stdout).strip()
@@ -1071,11 +1078,14 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
         env.update(opencode_fire_env(s["repo"], turns, _fire_wb(env)))
         last = "last.jsonl"
     else:
+        from . import headless, permit
         prompt = PROMPT.format(name=name, skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md", batch=batch,
                                repo=s["repo"], file=s["file"], text=text.strip())
+        # with the web's answers on, an ask waits for the user on the page up to permit.ASK_WAIT (#1710)
+        (sched_dir(name) / permit.FAILED).unlink(missing_ok=True)
         argv = [*exe, "-p", "--output-format", "json", "--max-turns", str(turns),
-                "--permission-mode", "dontAsk", "--tools", TOOLS, "--allowedTools", *ALLOWED,
-                "--disallowedTools", *DENIED, "--", prompt]
+                *headless.claude_permissions(sched_dir(name), s.get("unattended") or permit.DEFAULT),
+                "--allowedTools", *ALLOWED, "--disallowedTools", *DENIED, "--", prompt]
         last = "last.json"
     try:
         p = media.run_group(argv, FIRE_HOURS * 3600, cwd=s["repo"], env=env,
@@ -1104,6 +1114,12 @@ def _fire(name: str, s: dict, started: float, batch: str) -> int:
         row["why"] = "stopped by a signal"
     finally:
         signal.signal(signal.SIGTERM, old)
+        if driver == "claude":  # its asks (#1710): how each ended, and under `fail` the one that ended it
+            from . import permit
+            if asked := permit.asked_since(sched_dir(name), started):
+                row["asks"] = [{k: a[k] for k in ("tool", "how", "reply") if a.get(k)} for a in asked]
+            if failed := permit.failed_since(sched_dir(name), started):
+                row.update(outcome="error", why=failed.get("why") or "an ask nobody answered", unattended="fail")
         tasks, usd = _tasks_of(batch)
         _row(name, {**row, "end": store.now(), "tasks": tasks, **({"api_usd": usd} if usd is not None else {})})
         (sched_dir(name) / "fire.json").unlink(missing_ok=True)
@@ -1141,7 +1157,7 @@ def cmd(a) -> None:
     try:
         if a.action == "add":
             print("\n".join(add(a.name, a.file, a.repo, a.at, a.max_turns, a.flow, a.param, a.budget_usd,
-                                  a.driver)))
+                                  a.driver, a.unattended)))
         elif a.action == "list":
             print("\n".join(listing()))
         elif a.action == "rm":

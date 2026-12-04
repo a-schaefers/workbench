@@ -1,0 +1,386 @@
+"""A headless turn's asks (#1710's last part, 2026-12-04; probes E4, E5, E6).
+
+Before it, a headless turn refused every ask at once (Claude's `--permission-mode dontAsk`,
+OpenCode's deny-first rules): what it wasn't allowed to do it couldn't ask for, even with the user
+at the page. Now, while the web app answers prompts (Settings' Web app row, chat.json `answers`,
+#1708, #1712), an ask waits for the user on the page:
+
+- **Claude Code** (`claude -p`): `--permission-mode default --permission-prompt-tool
+  mcp__wbpermit__ask --mcp-config <dir>/permit-mcp.json`. Its one tool is this module's stdio MCP
+  server (stdlib, newline-delimited JSON-RPC, as ask_mcp's): each ask Claude would have shown in a
+  dialog, AskUserQuestion's questions too (E4), becomes a card on the page (chat.ask_open, the
+  #1712 cards, `headless: true`, `closes` its deadline), a row in its thread that pushes it to the
+  phone, and a wait of up to ASK_WAIT for the user's signed answer (chat.answer_sig: only the
+  user's page or a user-tier token answers, never an agent). Long waits send MCP progress
+  notifications (E4: a 30-minute stdio idle timeout).
+- **OpenCode on its background service**: the session's rules ask where they denied (ask_rules,
+  E5: an API-made session asks only by a rule), and the headless driver posts each pending ask as
+  a card, relays the user's answer over `opencode api`, and keeps the same deadline
+  (headless._service_asks). A pending ask a service restart dropped (E6) is gone.
+- **Every ask has an end.** Unanswered by ASK_WAIT it closes as a refusal, never an approval: the
+  card settles `unanswered`, the thread says `Asked at HH:MM: … Nobody answered, refused.`, and a
+  late answer is refused with TOO_LATE. What follows is the run's `unattended` mode: `refuse` (the
+  default: the driver is told no, carries on and says what it skipped) or `fail` (the turn ends at
+  once, its reply says why). A schedule, a flow run and a dispatching token each set it; a repo's
+  flow may only tighten it (runs.tighten).
+- Never `--auto`, bypass or accept-all. With the web's answers off nothing changes: dontAsk and
+  the deny-first rules refuse at once, as before.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import __version__, chat, store
+
+ASK_WAIT = 600            # seconds an ask waits for the user on the page; then it is refused
+MODES = ("refuse", "fail")
+DEFAULT = "refuse"
+PROGRESS_S = 60           # a waiting ask's MCP progress notification this often (E4's idle timeout is 30 min)
+FAIL_GRACE = 5            # seconds Claude has to end the turn itself under `fail` before its process is stopped
+SERVER = "wbpermit"       # the MCP server's name in the turn's config
+TOOL_NAME = "ask"
+PROMPT_TOOL = f"mcp__{SERVER}__{TOOL_NAME}"  # claude -p --permission-prompt-tool
+CONFIG = "permit-mcp.json"  # in the thread's (or schedule's) directory: claude -p --mcp-config
+ASKED = "asked.jsonl"     # there too: {ts, tool, what, how: web|unanswered|unsigned|off, reply?, card?, mode}
+FAILED = "failed.json"    # there too, under `fail`: {ts, at, tool, what, why}
+QUESTION_TOOL = "AskUserQuestion"
+PROTOCOL = "2025-06-18"
+
+# the thread's rows: the open one is a reply the phone is pushed (chat.news), the close one says how
+OPEN_ROW = "Asks you on its card here: {what}. Unanswered by {by}, it is refused{fail}."
+CLOSED_ROW = "Asked at {at}: {what}. Nobody answered, refused{fail}."
+FAIL_TAIL = ", and its turn ends (unattended: fail)"
+TOO_LATE = "Too late: nobody answered by {at}, so it was refused. Nothing was allowed."
+DENY = {
+    "unanswered": ("Nobody answered this on the web app within {mins} min (asked at {at}): refused. Carry on "
+                   "without it, and say in your reply what you skipped."),
+    "fail": ("Nobody answered this on the web app within {mins} min (asked at {at}): refused, and this turn "
+             "ends now (unattended: fail)."),
+    "reject": "The user rejected this on the web app. Carry on without it, and say in your reply what you skipped.",
+    "unsigned": "An answer the web app didn't sign came instead of the user's: refused.",
+    "off": ("The web app doesn't answer prompts (Settings, Web app): refused. Carry on without it, and say in "
+            "your reply what you skipped."),
+}
+
+
+def hhmm(ts: float) -> str:
+    return time.strftime("%H:%M", time.localtime(ts))
+
+
+def stricter(*modes) -> str:
+    """The strictest of ``modes``: `fail` when any is, else `refuse` (a repo's flow, a token, a run)."""
+    return "fail" if "fail" in modes else DEFAULT
+
+
+def valid(mode) -> bool:
+    return mode in MODES
+
+
+def thread_mode(t: dict | None) -> str:
+    """What an unanswered ask does in headless thread ``t``: its token's `unattended` (`wb chat token
+    add|set --unattended`), else `refuse`; the stricter of that and every open run it started
+    (run.json `unattended`, `headless_thread`)."""
+    from . import runs
+    rec = chat.agent_tokens().get((t or {}).get("dispatch") or "") if t else None
+    mine = rec.get("unattended") if isinstance(rec, dict) and valid(rec.get("unattended")) else DEFAULT
+    tid = (t or {}).get("thread")
+    theirs = []
+    if tid:
+        for name in runs.all_runs():
+            r = runs.Run(name)
+            spec = r.spec
+            if spec.get("headless_thread") == tid and valid(spec.get("unattended")) and r.open():
+                theirs.append(spec["unattended"])
+    return stricter(mine, *theirs)
+
+
+def config(d: Path, mode: str, thread: str = "", wait: float | None = None) -> Path:
+    """The turn's MCP config (`--mcp-config`): this server alone, started with wb's paths (each set
+    store.PATH_VARS, absolute) and this package on PYTHONPATH, its directory, mode, wait and thread
+    on its command line."""
+    from .runner import PKG_ROOT
+    env = {k: os.path.abspath(os.path.expanduser(os.environ[k])) for k in store.PATH_VARS if os.environ.get(k)}
+    env["PYTHONPATH"] = str(PKG_ROOT)
+    args = ["-X", "utf8", "-m", "workbench.permit", "--dir", str(d), "--mode", mode if valid(mode) else DEFAULT,
+            "--wait", f"{ASK_WAIT if wait is None else wait:g}", *(("--thread", thread) if thread else ())]
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / CONFIG
+    store.write_json(path, {"mcpServers": {SERVER: {"type": "stdio", "command": sys.executable, "args": args,
+                                                    "env": env}}})
+    return path
+
+
+def claude_flags(d: Path, mode: str, thread: str = "") -> list[str]:
+    """claude -p's permission flags with the web's answers on: the default mode (never dontAsk,
+    auto or bypass) and this tool as the prompt; [] with them off (dontAsk stays the caller's)."""
+    return ["--permission-mode", "default", "--permission-prompt-tool", PROMPT_TOOL,
+            "--mcp-config", str(config(d, mode, thread))]
+
+
+def describe(tool: str, inp: dict) -> str:
+    """An ask in a line: the command, path or pattern it names, else its input as JSON."""
+    for k in ("command", "file_path", "path", "url", "pattern"):
+        if isinstance(inp.get(k), str) and inp[k]:
+            return inp[k]
+    return json.dumps(inp, ensure_ascii=False)[:chat.ASK_TEXT] if inp else ""
+
+
+def questions_of(inp: dict) -> list[dict]:
+    """AskUserQuestion's questions as a card carries them (chat._ask_questions' shape)."""
+    out = []
+    for q in inp.get("questions") or []:
+        if not isinstance(q, dict):
+            continue
+        out.append({"header": str(q.get("header") or ""), "question": str(q.get("question") or ""),
+                    "multiple": q.get("multiSelect") is True, "custom": True,
+                    "options": [{"label": str(o.get("label")), **({"description": str(o["description"])}
+                                                                   if o.get("description") else {})}
+                                for o in q.get("options") or [] if isinstance(o, dict) and isinstance(o.get("label"), str)]})
+    return out
+
+
+def say(thread: str, text: str, ask_id: str, driver: str) -> None:
+    """A row in the thread (a schedule's fire, with none yet: the chat's), from its driver, for the
+    user (pushed: chat.news); `ask` marks it, so it answers none of the turn's messages (headless._owed)."""
+    chat.send(text, "claude", to=["user"], auto=True, thread=thread or None, ask=ask_id or True, driver={"tool": driver})
+
+
+def record(d: Path, row: dict) -> None:
+    store.append_jsonl(d / ASKED, {"ts": store.now(), **row})
+
+
+def failed_since(d: Path, since: float) -> dict | None:
+    """The `fail` marker a turn's ask wrote since ``since``, else None."""
+    got = store.read_json(d / FAILED, None)
+    return got if isinstance(got, dict) and float(got.get("ts") or 0) >= since else None
+
+
+def asked_since(d: Path, since: float) -> list[dict]:
+    return [r for r in store.read_jsonl(d / ASKED)[0] if isinstance(r, dict) and float(r.get("ts") or 0) >= since]
+
+
+def close(ask_id: str, how: str, reply: str | None = None) -> None:
+    if ask_id:
+        chat.ask_settle(ask_id, how, reply)
+
+
+class Ask:
+    """One ask: its card and how it ended. ``kind`` permission|question; ``session`` the card's;
+    ``pid`` whose end makes it gone (this server, or OpenCode's service)."""
+
+    def __init__(self, d: Path, mode: str, wait: float, thread: str, tool: str, what: str, kind: str = "permission",
+                 questions: list | None = None, session: str = "", pid: int | None = None, driver: str = "claude"):
+        self.d, self.mode, self.wait, self.thread = d, mode, wait, thread
+        self.tool, self.what, self.kind, self.questions = tool, what, kind, questions
+        self.session = session or os.environ.get("CLAUDE_CODE_SESSION_ID") or thread or "headless"
+        self.pid, self.driver = pid or os.getpid(), driver
+        self.at = store.now()
+        self.card = ""
+
+    @property
+    def line(self) -> str:
+        return f"{self.tool} {self.what}".strip()[:300] if self.kind == "permission" else (
+            "a question: " + "; ".join(q["question"] for q in self.questions or [] if q.get("question")))[:300]
+
+    def post(self) -> bool:
+        """The card and the thread's row; False with the web's answers off (nothing written)."""
+        got = chat.ask_open(self.kind, self.tool, self.what, self.session, self.pid, self.questions, self.thread,
+                            self.driver, headless=True, closes=self.at + self.wait)
+        if got is None:
+            return False
+        self.card = got["id"]
+        say(self.thread, OPEN_ROW.format(what=self.line, by=hhmm(self.at + self.wait),
+                                         fail=" and its turn ends" if self.mode == "fail" else ""),
+            self.card, self.driver)
+        return True
+
+    def left(self) -> float:
+        return self.at + self.wait - store.now()
+
+    def unanswered(self) -> str:
+        """Closed unanswered: the card settled so, the thread told, the ask recorded; the deny text."""
+        close(self.card, "unanswered")
+        tail = FAIL_TAIL if self.mode == "fail" else ""
+        say(self.thread, CLOSED_ROW.format(at=hhmm(self.at), what=self.line, fail=tail), self.card, self.driver)
+        record(self.d, {"tool": self.tool, "what": self.what[:300], "how": "unanswered", "card": self.card,
+                        "mode": self.mode})
+        mins = f"{self.wait / 60:g}"
+        if self.mode == "fail":
+            store.write_json(self.d / FAILED, {"ts": store.now(), "at": self.at, "tool": self.tool,
+                                               "what": self.what[:300],
+                                               "why": f"it asked at {hhmm(self.at)} for {self.line} and nobody "
+                                                      f"answered within {mins} min (unattended: fail)"})
+            return DENY["fail"].format(mins=mins, at=hhmm(self.at))
+        return DENY["unanswered"].format(mins=mins, at=hhmm(self.at))
+
+    def ended(self, how: str, reply: str | None = None) -> None:
+        record(self.d, {"tool": self.tool, "what": self.what[:300], "how": how, **({"reply": reply} if reply else {}),
+                        **({"card": self.card} if self.card else {}), "mode": self.mode})
+
+
+def decide(args: dict, d: Path, mode: str, wait: float, thread: str, progress=None) -> dict:
+    """Claude's permission prompt (its tool's arguments: `tool_name`, `input`) answered: the
+    decision Claude takes, `{behavior: allow, updatedInput}` or `{behavior: deny, message,
+    interrupt?}`. Never an allow but the user's signed answer."""
+    tool = str(args.get("tool_name") or "tool")[:200]
+    inp = args.get("input") if isinstance(args.get("input"), dict) else {}
+    question = tool == QUESTION_TOOL
+    qs = questions_of(inp) if question else None
+    t = chat.thread_record(thread) if thread else None
+    ask = Ask(d, mode, wait, thread, tool, "" if question else describe(tool, inp),
+              "question" if qs else "permission", qs, session=(t or {}).get("session") or "",
+              driver=(t or {}).get("driver") or "claude")
+    try:
+        posted = ask.post()
+    except (OSError, ValueError):
+        posted = False
+    if not posted:
+        ask.ended("off")
+        return {"behavior": "deny", "message": DENY["off"]}
+    while True:
+        left = ask.left()
+        if left <= 0:
+            text = ask.unanswered()
+            return {"behavior": "deny", "message": text, **({"interrupt": True} if mode == "fail" else {})}
+        try:
+            got = chat.ask_wait(ask.card, min(left, PROGRESS_S))
+        except KeyError:
+            got = "settled"
+        if got == "waiting":
+            if progress:
+                progress(wait - ask.left(), wait)
+            continue
+        if got == "once":
+            close(ask.card, "web", "once")
+            ask.ended("web", "once")
+            return {"behavior": "allow", "updatedInput": inp}
+        if got == "answer" and question and (a := chat.ask_signed(ask.card)) and isinstance(a.get("answers"), list):
+            close(ask.card, "web", "answer")
+            ask.ended("web", "answer")
+            picked = {q["question"]: ", ".join(x for x in (a["answers"][i] if i < len(a["answers"]) else []))
+                      for i, q in enumerate(qs or [])}
+            return {"behavior": "allow", "updatedInput": {**inp, "answers": picked}}
+        if got == "reject":
+            close(ask.card, "web", "reject")
+            ask.ended("web", "reject")
+            return {"behavior": "deny", "message": DENY["reject"]}
+        how = "unsigned" if got in ("unsigned", "answer") else "off" if got == "off" else "settled"
+        close(ask.card, "refused")
+        ask.ended(how)
+        return {"behavior": "deny", "message": DENY["unsigned" if how == "unsigned" else "off"]}
+
+
+def _stop_turn(grace: float) -> None:
+    """`fail`: the turn ends at once. Claude Code (this server's parent) gets ``grace`` seconds to
+    end it itself on the denial's `interrupt`, then SIGTERM, as `wb attach --stop` ends a turn."""
+    parent = os.getppid()
+    if parent <= 1:
+        return
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        try:
+            os.kill(parent, 0)
+        except OSError:
+            return
+        time.sleep(0.1)
+    try:
+        os.kill(parent, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+TOOL = {
+    "name": TOOL_NAME,
+    "description": ("Workbench's permission prompt for a headless turn: Claude Code calls it for each ask; "
+                    "the user answers on the web app, or it is refused."),
+    "inputSchema": {"type": "object", "properties": {
+        "tool_name": {"type": "string"}, "input": {"type": "object"}, "tool_use_id": {"type": "string"}},
+        "required": ["tool_name", "input"]},
+}
+
+
+def handle(msg: dict, d: Path, mode: str, wait: float, thread: str, emit=None):
+    """One JSON-RPC message's reply (None for a notification). ``emit`` writes a notification."""
+    method, mid = msg.get("method"), msg.get("id")
+    if mid is None:
+        return None
+    if method == "initialize":
+        version = (msg.get("params") or {}).get("protocolVersion") or PROTOCOL
+        result = {"protocolVersion": version, "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "workbench-permit", "version": __version__}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": [TOOL]}
+    elif method == "tools/call":
+        params = msg.get("params") or {}
+        if params.get("name") != TOOL_NAME:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool {params.get('name')}"}}
+        token = ((params.get("_meta") or {}) if isinstance(params.get("_meta"), dict) else {}).get("progressToken")
+
+        def progress(done: float, total: float) -> None:
+            if token is not None and emit:
+                emit({"jsonrpc": "2.0", "method": "notifications/progress",
+                      "params": {"progressToken": token, "progress": round(done), "total": round(total),
+                                 "message": "waiting for the user on the web app"}})
+        args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        try:
+            got = decide(args, d, mode, wait, thread, progress)
+        except Exception as e:  # never an allow by accident: any failure is a refusal
+            got = {"behavior": "deny", "message": f"Workbench couldn't ask the user ({type(e).__name__}): refused."}
+        reply = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": json.dumps(got)}]}}
+        return {**reply, "_stop": True} if got.get("interrupt") else reply
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    p = argparse.ArgumentParser(prog="python -m workbench.permit")
+    p.add_argument("--dir", required=True)
+    p.add_argument("--mode", choices=MODES, default=DEFAULT)
+    p.add_argument("--wait", type=float, default=ASK_WAIT)
+    p.add_argument("--thread", default="")
+    a = p.parse_args(argv)
+    d = Path(a.dir)
+    out = threading.Lock()
+
+    def emit(obj: dict) -> None:
+        with out:
+            sys.stdout.write(json.dumps(obj) + "\n")
+            sys.stdout.flush()
+
+    def serve(line: str) -> None:
+        mid = None
+        try:
+            msg = store.loads(line)
+            mid = msg.get("id") if isinstance(msg, dict) else None
+            reply = handle(msg, d, a.mode, a.wait, a.thread, emit)
+        except Exception as e:
+            reply = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": str(e)}}
+        if reply is not None:
+            stop = reply.pop("_stop", False)
+            emit(reply)
+            if stop:  # unattended: fail, an ask nobody answered: the turn ends at once
+                _stop_turn(FAIL_GRACE)
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        if '"tools/call"' in line:  # an ask waits for the user: pings go on meanwhile
+            threading.Thread(target=serve, args=(line,), daemon=True).start()
+        else:
+            serve(line)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

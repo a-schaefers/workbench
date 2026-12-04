@@ -45,7 +45,7 @@ SHIPPED = PKG_ROOT / "agent" / "flows"
 RUN_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}\Z")
 STAGE_RE = re.compile(r"^[a-z][a-z0-9]{0,7}\Z")
 FLOW_KEYS = ("v", "name", "description", "params", "budget_usd", "budget_min", "context", "stages",
-             "command", "from")
+             "command", "from", "unattended")
 STAGE_KEYS = ("id", "card", "kind", "role", "items", "from", "split", "keep", "flow", "batch",
               "attempts", "schema", "tools", "skills", "ask", "setup", "test", "refix", "on_failure",
               "max_items", "claude", "final", "prompt", "compare", "escalate", "unless_exists", "question",
@@ -506,6 +506,8 @@ def validate(flow) -> list[str]:
             errs.append(f"{k}: a number")
     if "context" in flow and not isinstance(flow["context"], str):
         errs.append("context: text")
+    if "unattended" in flow and flow["unattended"] not in ("refuse", "fail"):  # #1710, permit.MODES
+        errs.append("unattended: refuse or fail (what an ask nobody answers on the web app does)")
     st = stages(flow)
     if not st or len(st) != len(flow.get("stages") or ()):
         return errs + ["stages: a list of stage objects"]
@@ -3154,6 +3156,19 @@ def _budget(flow: dict, a, said: list, clamped: list | None = None) -> tuple[flo
     return usd_, mins
 
 
+def _unattended(flow: dict, given: str | None, clamped: list | None) -> str:
+    """The run's `unattended` (#1710): --unattended, else the flow's, else refuse. A repo's flow
+    (``clamped``, tighten's list) may only tighten it: its `refuse` under the user's `fail` is
+    clamped, and said."""
+    from . import permit
+    mine = flow.get("unattended") if permit.valid(flow.get("unattended")) else None
+    if clamped is None:
+        return given or mine or permit.DEFAULT
+    if mine and given and permit.stricter(mine, given) != mine:
+        clamped.append(f"unattended {mine} -> {given} (your --unattended)")
+    return permit.stricter(given or permit.DEFAULT, mine or permit.DEFAULT)
+
+
 def cmd_start(a) -> None:
     from . import cli, context
     if not RUN_RE.match(a.name or ""):
@@ -3207,6 +3222,7 @@ def cmd_start(a) -> None:
             if m is not None and not (meter.is_plan(m) or meter.is_free(m)) and meter.cap() is None:
                 _die(f"stage {s['id']} runs on {m.id} (role {item_role(s, probe)}), and {meter.no_cap()}")
     usd_, mins = _budget(flow, a, said, clamped)
+    unattended = _unattended(flow, getattr(a, "unattended", None), clamped)
     if clamped:  # one line, never asked (#1720): what this repo's flow asked past your settings
         said.insert(0, "repo flow: " + "; ".join(clamped))
     ctx = a.context or ""
@@ -3253,6 +3269,9 @@ def cmd_start(a) -> None:
             # (#1541, 2026-11-26); null for a detached HEAD, tag or commit, as a task's
             "base_ref": a.base, "base_branch": gitops.start_branch(repo, a.base or "HEAD"), "cwd": os.getcwd(), "budget_usd": usd_, "budget_min": mins,
             "overnight": bool(a.overnight), "trial": bool(a.trial), "no_claude_md": bool(a.no_claude_md),
+            # what an ask nobody answers does in the conversation that started it (#1710, permit.thread_mode)
+            "unattended": unattended,
+            **({"headless_thread": ht["thread"]} if (ht := cli._headless_caller()) else {}),
             "side": routes.run_side(),  # as it started; the items read it live (#1627)
             "created": store.now(), "driver": {"python": sys.executable, "machine": store.machine()},
             **({"session": sid} if (sid := os.environ.get("CLAUDE_CODE_SESSION_ID")) else {}),

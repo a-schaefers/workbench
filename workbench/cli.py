@@ -9620,7 +9620,7 @@ def cmd_chat(a):
         print("sent to the web chat" + (f": {' '.join(to)}" if a.if_owed else ""))
     elif a.action == "token":  # other agents' tokens (#1042)
         chat_token(a.id, a.verdict, a.as_user, a.repo, a.thread, a.dispatch, a.driver, a.new_under,
-                   a.no_new_under, a.no_boot)
+                   a.no_new_under, a.no_boot, a.unattended)
     elif a.action == "boot":  # always on (#1748): Settings' Start at boot runs it too
         if a.verdict is not None or a.id not in (None, "on", "off"):
             die("wb chat boot [on|off]")
@@ -10121,8 +10121,11 @@ AS_USER_SAID = ("its holder's words count as yours, a model's included; give it 
 LEND_REFUSED = ("wb chat token lend: a conversation is lent to another agent only by the user, in "
                 "their own terminal")
 TOKEN_USAGE = ("wb chat token add <name> [--as-user] [--repo <path>]... [--dispatch [--driver claude|opencode] "
-               "[--new-under <dir>]... [--no-boot]] | set <name> --new-under <dir>... | --no-new-under | "
-               "list | revoke <name> | lend|unlend <name> --thread <id>")
+               "[--new-under <dir>]... [--unattended refuse|fail] [--no-boot]] | set <name> --new-under <dir>... | "
+               "--no-new-under | --unattended refuse|fail | list | revoke <name> | lend|unlend <name> --thread <id>")
+# what an ask nobody answers does in an agent's conversations (#1710): only the user sets it
+UNATTENDED_REFUSED = ("wb chat token --unattended: only the user says what an unanswered ask does, "
+                      "in their own terminal")
 # A token whose sends may open a headless conversation (#1710): each turn is a driver run at the
 # user's cost, so only the user lets one, as only the user makes a delegate's token.
 DISPATCH_REFUSED = ("wb chat token add --dispatch: only the user lets an agent open headless conversations, "
@@ -10134,14 +10137,17 @@ NEW_UNDER_REFUSED = ("wb chat token --new-under: only the user lets an agent's c
 
 def chat_token(what: str | None, name: str | None, as_user: bool = False, repos: list | None = None,
                thread: str | None = None, dispatch: bool = False, driver: str | None = None,
-               new_under: list | None = None, no_new_under: bool = False, no_boot: bool = False) -> None:
+               new_under: list | None = None, no_new_under: bool = False, no_boot: bool = False,
+               unattended: str | None = None) -> None:
     """`wb chat token add|list|revoke <name>`: another agent's token for the web chat's API
     (#1042), or with --as-user a delegate's, which speaks as the user (#1724); printed once by
     add, only its sha256 kept. ``repos`` (add's --repo): the projects its sends reach (#1709).
     ``dispatch`` (add's --dispatch, ``driver`` its --driver): its sends may open a headless
     conversation where none can take them (#1710); with it ``new_under`` (--new-under), where its
     sends may have wb make a new project, and the web app made to start at boot unless ``no_boot``
-    (#1748). `set <name> --new-under DIR... | --no-new-under` changes where.
+    (#1748), and ``unattended`` (--unattended), what an ask nobody answers on the page does in its
+    conversations (#1710). `set <name> --new-under DIR... | --no-new-under | --unattended MODE`
+    changes them.
     `lend|unlend <name> --thread <id>`: a conversation its sends may name (#1709)."""
     if as_user and what != "add":
         die("--as-user goes with wb chat token add <name>")
@@ -10153,9 +10159,22 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
         die(NEW_UNDER_REFUSED)
     if (new_under and what not in ("add", "set")) or (no_new_under and what != "set") or (new_under and no_new_under):
         die("--new-under <dir> goes with wb chat token add|set <name>, --no-new-under with set")
+    if unattended and (what not in ("add", "set") or (what == "add" and not dispatch)):
+        die("--unattended refuse|fail goes with wb chat token add <name> --dispatch, or token set <name>")
+    if unattended and store.under_model():
+        die(UNATTENDED_REFUSED)
+    if what == "set" and unattended and not (new_under or no_new_under):
+        try:
+            if not chat.token_unattended(name or "", unattended):
+                die(f"no token named {name}")
+        except ValueError as e:
+            die(f"wb chat token set: {e}")
+        print(f"{name}: an ask nobody answers on the web app is "
+              + ("refused and its turn ends" if unattended == "fail" else "refused, and its conversation carries on"))
+        return
     if what == "set":
         if not name or not (new_under or no_new_under):
-            die("wb chat token set <name> --new-under <dir>... | --no-new-under")
+            die("wb chat token set <name> --new-under <dir>... | --no-new-under | --unattended refuse|fail")
         try:
             if not chat.token_new_under(name, None if no_new_under else new_under):
                 die(f"no token named {name}")
@@ -10184,7 +10203,8 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
         from . import headless
         try:
             secret = chat.agent_add(name, as_user=as_user, repos=repos,
-                                    dispatch=headless.pick_driver(driver) if dispatch else None, new_under=new_under)
+                                    dispatch=headless.pick_driver(driver) if dispatch else None, new_under=new_under,
+                                    unattended=unattended)
         except ValueError as e:
             die(f"wb chat token add: {e}")
         print(secret)
@@ -10207,6 +10227,7 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
                   + (f"last used {day(rec['used'])}" if rec.get("used") else "never used")
                   + (f"  repos {' '.join(chat.token_scopes(rec))}" if chat.token_scopes(rec) else "")
                   + (f"  dispatch {rec.get('driver') or 'claude'}" if rec.get("dispatch") is True else "")
+                  + (f"  unattended {rec['unattended']}" if rec.get("unattended") in chat.UNATTENDED else "")
                   + (f"  lent {' '.join(rec['threads'])}" if rec.get("threads") else ""))
         if not agents:
             print("no tokens (wb chat token add <name>)")
@@ -12693,6 +12714,9 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--context-file", metavar="FILE", help="the same, from a file")
     x.add_argument("--trial", action="store_true", help="its items are trials: kept from the learners")
     x.add_argument("--no-claude-md", action="store_true", help="for a repo without a committed CLAUDE.md")
+    x.add_argument("--unattended", choices=["refuse", "fail"], help="what an ask nobody answers on the web app "
+                   "does in the conversation that started it (default: the flow's, else refuse; a repo's flow "
+                   "only tightens it)")
     x = rs.add_parser("status", help="each open run, or one: its phase, stages and spend")
     x.add_argument("name", nargs="?"); x.add_argument("--all", action="store_true", help="closed runs too")
     x.add_argument("--json", action="store_true")
@@ -13013,6 +13037,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--new-under", action="append", metavar="DIR", help="token add --dispatch, token set: a "
                    "directory its sends may have wb make a new project directly under (again for more)")
     s.add_argument("--no-new-under", action="store_true", help="token set: it makes no new projects")
+    s.add_argument("--unattended", choices=["refuse", "fail"], help="token add --dispatch, token set: what an ask "
+                   "nobody answers on the web app does in its conversations (refuse, the default: the driver "
+                   "carries on without it; fail: the turn ends)")
     s.add_argument("--no-boot", action="store_true", help="token add --dispatch: leave the web app's start "
                    "at boot as it is (by default it is turned on: wb chat boot on)")
     s.add_argument("--boot", action="store_true", help="on: and start it with the machine (its service enabled; "
@@ -13181,6 +13208,8 @@ def parser() -> argparse.ArgumentParser:
     x.add_argument("--driver", choices=schedule.DRIVERS, help="--file: who runs the backlog headless, claude "
                    "(claude -p) or opencode (opencode run); default: the driver you run this from, else the "
                    "one on PATH (claude when both)")
+    x.add_argument("--unattended", choices=["refuse", "fail"], help="what an ask nobody answers on the web app "
+                   "does (refuse, the default: the driver carries on without it; fail: the fire ends)")
     ss.add_parser("list", help="each schedule and its last run (tasks, API dollars, the driver's tokens)")
     x = ss.add_parser("rm", help="remove a schedule and its timer"); x.add_argument("name")
     x = ss.add_parser("run", help="fire a schedule now, in the background"); x.add_argument("name")

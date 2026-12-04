@@ -1,0 +1,343 @@
+"""A headless turn's asks wait for the user on the page (#1710's last part, 2026-12-04; probes E4-E6):
+Claude Code's through wb's --permission-prompt-tool (permit.py), OpenCode's on its background
+service through wb's own cards; each closes unanswered at permit.ASK_WAIT as a refusal, never an
+approval, and `unattended: fail` ends the turn instead. Only the fakes run: a `claude` that calls
+the prompt tool as Claude Code does, and tests/fake_opencode.py's service."""
+import contextlib
+import http.client
+import io
+import json
+import os
+import sys
+import textwrap
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
+
+from workbench import chat, headless, ocplugin, permit, runs, store  # noqa: E402
+from tests import test_chat_headless as base  # noqa: E402  (its classes by module: never run again here)
+from tests.test_chat_headless import FakeDrivers  # noqa: E402
+from tests.test_chat_route import fails  # noqa: E402
+from tests.test_workbench import run_wb  # noqa: E402
+from tests.test_workbench import OPENCODE_CONFIG  # noqa: E402
+
+# a claude -p that, given --permission-prompt-tool and FAKE_ASK ({tool_name, input}), starts the
+# config's MCP server, asks it once as Claude Code does (E4) and logs the decision; told to
+# interrupt (unattended: fail) it hangs on, as a Claude that didn't stop would, until it is stopped
+FAKE_CLAUDE = textwrap.dedent(f"""\
+    #!{sys.executable}
+    import json, os, subprocess, sys, time
+    if "--help" in sys.argv:
+        print("--session-id --resume --permission-mode dontAsk --permission-prompt-tool --mcp-config")
+        sys.exit(0)
+    log, a = os.environ["FAKE_CLAUDE_LOG"], sys.argv[1:]
+    def note(x):
+        with open(log, "a") as f:
+            f.write(json.dumps(x) + "\\n")
+    note({{"argv": a, "pid": os.getpid()}})
+    sid = a[a.index("--session-id") + 1] if "--session-id" in a else a[a.index("--resume") + 1]
+    said = "no ask"
+    if os.environ.get("FAKE_ASK") and "--permission-prompt-tool" in a:
+        srv = json.load(open(a[a.index("--mcp-config") + 1]))["mcpServers"][a[a.index("--permission-prompt-tool") + 1].split("__")[1]]
+        p = subprocess.Popen([srv["command"], *srv["args"]], env={{**os.environ, **srv["env"]}},
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        def rpc(obj):
+            p.stdin.write(json.dumps(obj) + "\\n")
+            p.stdin.flush()
+        rpc({{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {{"protocolVersion": "2025-06-18"}}}})
+        p.stdout.readline()
+        rpc({{"jsonrpc": "2.0", "method": "notifications/initialized"}})
+        rpc({{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {{"name": "ask",
+             "arguments": json.loads(os.environ["FAKE_ASK"]), "_meta": {{"progressToken": "pt"}}}}}})
+        got = None
+        while got is None:
+            line = p.stdout.readline()
+            if not line:
+                break
+            msg = json.loads(line)
+            if msg.get("id") == 2:
+                got = json.loads(msg["result"]["content"][0]["text"])
+        note({{"permit": got}})
+        if got and got.get("interrupt"):
+            time.sleep(60)
+        said = f"asked: {{(got or {{}}).get('behavior')}}"
+    print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "num_turns": 2,
+                      "session_id": sid, "total_cost_usd": 0.01, "result": said,
+                      "usage": {{"input_tokens": 5, "output_tokens": 5}}}}))
+    """)
+
+BASH = {"tool_name": "Bash", "input": {"command": "rm -rf build"}, "tool_use_id": "t1"}
+QUESTION = {"tool_name": "AskUserQuestion", "tool_use_id": "t2", "input": {"questions": [
+    {"question": "Which colour?", "header": "Colour", "multiSelect": False,
+     "options": [{"label": "Blue", "description": "calm"}, {"label": "Red"}]}]}}
+
+
+class Asks(FakeDrivers):
+    """Claude Code's asks in a headless turn, each through wb's prompt tool."""
+
+    def setUp(self):
+        super().setUp()
+        (self.bin / "claude").write_text(FAKE_CLAUDE)
+        chat.set_answers(True)  # Settings' Web app row: prompts answered here (#1708)
+
+    def thread(self, unattended=None) -> dict:
+        chat.agent_add("hermes", dispatch="claude", unattended=unattended)
+        return headless.open_thread(self.app, "hermes", chat.agent_tokens()["hermes"])
+
+    def turn(self, t, ask, wait=1.5, answer=None) -> tuple[dict, dict]:
+        """One turn of ``t`` in this process (permit.ASK_WAIT ``wait``), the fake asking ``ask``;
+        ``answer``(card) runs once its card is up. The turn's row and the fake's decision."""
+        m = chat.send("clean up", "hermes", role="agent", thread=t["thread"], held=True)
+        chat.ack(m["id"], t["session"], "now", t["thread"])
+        os.environ["FAKE_ASK"] = json.dumps(ask)
+        if answer:
+            def answering():
+                deadline = time.time() + 30
+                while time.time() < deadline:
+                    if cards := [c for c in chat.asks_open() if c.get("headless")]:
+                        answer(cards[-1])
+                        return
+                    time.sleep(0.05)
+            threading.Thread(target=answering, daemon=True).start()
+        with mock.patch.object(permit, "ASK_WAIT", wait):
+            row = headless.turn(t, [m])
+        got = [json.loads(x) for x in self.log.read_text().splitlines()]
+        return row, next((r["permit"] for r in got if "permit" in r), {})
+
+    def rows(self, t) -> list[str]:
+        return [r["text"] for r in chat.thread_rows(t["thread"]) if r.get("ask")]
+
+    def test_an_ask_nobody_answers_closes_at_ask_wait_as_a_refusal_and_the_turn_carries_on(self):
+        t = self.thread()
+        began = time.time()
+        row, got = self.turn(t, BASH)
+        self.assertGreaterEqual(time.time() - began, 1.5)                      # it waited for the user
+        self.assertEqual(got["behavior"], "deny")                               # never an approval
+        self.assertNotIn("interrupt", got)
+        self.assertIn("Nobody answered this on the web app", got["message"])
+        self.assertIn("say in your reply what you skipped", got["message"])
+        argv = next(json.loads(x) for x in self.log.read_text().splitlines() if "argv" in json.loads(x))["argv"]
+        self.assertEqual((argv[argv.index("--permission-mode") + 1], argv[argv.index("--permission-prompt-tool") + 1]),
+                         ("default", permit.PROMPT_TOOL))
+        self.assertFalse({"dontAsk", "bypassPermissions", "--dangerously-skip-permissions", "auto"} & set(argv))
+        self.assertIn("AskUserQuestion", argv[argv.index("--tools") + 1])
+        self.assertEqual((row["outcome"], row["asks"]), ("ran", [{"tool": "Bash", "how": "unanswered"}]))
+        card = next(c for c in chat._asks(store.read_jsonl_tail(chat.asks_path(), chat.ASK_TAIL)).values())
+        self.assertEqual((card["headless"], card["driver"], card["thread"], card["settled"]["how"]),
+                         (True, "claude", t["thread"], "unanswered"))
+        opened, closed = self.rows(t)                                            # the thread says which
+        self.assertRegex(opened, r"^Asks you on its card here: Bash rm -rf build\. Unanswered by \d\d:\d\d, it is refused\.$")
+        self.assertRegex(closed, r"^Asked at \d\d:\d\d: Bash rm -rf build\. Nobody answered, refused\.$")
+        replies = [r for r in chat.thread_rows(t["thread"]) if r.get("from") == "claude" and not r.get("ask")]
+        self.assertEqual([r["text"] for r in replies], ["asked: deny"])         # the turn's own answer, still owed
+        code, body = chat.ask_answer({"id": card["id"], "reply": "once"})       # a late answer
+        self.assertEqual((code, body["code"], body["how"]), (409, "too_late", "unanswered"))
+        self.assertTrue(body["error"].startswith("Too late: nobody answered by "))
+        self.assertEqual(chat.asks_view()[0]["how"], "unanswered")
+
+    def test_under_fail_the_same_ask_ends_the_turn_at_once_with_the_reason(self):
+        t = self.thread(unattended="fail")
+        began = time.time()
+        row, got = self.turn(t, BASH)
+        self.assertLess(time.time() - began, 30)                                # the fake would hang 60 s
+        self.assertEqual((got["behavior"], got["interrupt"]), ("deny", True))
+        self.assertEqual((row["outcome"], row["unattended"]), ("error", "fail"))
+        self.assertRegex(row["why"], r"^it asked at \d\d:\d\d for Bash rm -rf build and nobody answered within "
+                                     r"[0-9.]+ min \(unattended: fail\)$")
+        self.assertTrue(self.rows(t)[-1].endswith("Nobody answered, refused, and its turn ends (unattended: fail)."))
+        said = [r["text"] for r in chat.thread_rows(t["thread"]) if r.get("from") == "claude" and not r.get("ask")]
+        self.assertEqual(said, [f"(wb) This headless conversation's turn ended: {row['why']}."])
+
+    def test_the_users_answer_on_the_page_allows_once_and_answers_a_question(self):
+        t = self.thread()
+        row, got = self.turn(t, BASH, wait=30, answer=lambda c: chat.ask_answer({"id": c["id"], "reply": "once"}))
+        self.assertEqual(got, {"behavior": "allow", "updatedInput": {"command": "rm -rf build"}})
+        self.assertEqual(row["asks"], [{"tool": "Bash", "how": "web", "reply": "once"}])
+        self.log.unlink()
+        row, got = self.turn(t, QUESTION, wait=30, answer=lambda c: chat.ask_answer({"id": c["id"], "answers": [["Blue"]]}))
+        self.assertEqual((got["behavior"], got["updatedInput"]["answers"]), ("allow", {"Which colour?": "Blue"}))
+        card = [c for c in chat.asks_view() if c["ask"] == "question"][0]
+        self.assertEqual((card["driver"], card["questions"][0]["options"][0]["label"], card["how"]),
+                         ("claude", "Blue", "web"))
+
+    def test_an_answer_the_server_never_signed_is_refused_and_a_reject_is_the_users_no(self):
+        t = self.thread()
+
+        def forged(c):  # a model's shell appending to asks.jsonl by hand: no sig
+            store.append_jsonl(chat.asks_path(), {"kind": "answer", "id": c["id"], "reply": "once", "by": "web",
+                                                  "sig": "0" * 64, "ts": store.now()})
+        _, got = self.turn(t, BASH, wait=30, answer=forged)
+        self.assertEqual(got["behavior"], "deny")
+        self.assertIn("didn't sign", got["message"])
+        self.log.unlink()
+        _, got = self.turn(t, BASH, wait=30, answer=lambda c: chat.ask_answer({"id": c["id"], "reply": "reject"}))
+        self.assertEqual(got["behavior"], "deny")
+        self.assertIn("The user rejected this", got["message"])
+
+    def test_only_the_users_token_answers_and_with_answers_off_a_turn_runs_as_before(self):
+        t = self.thread()
+        card = chat.ask_open("permission", "Bash", "ls", t["session"], os.getpid(), thread=t["thread"],
+                             driver="claude", headless=True, closes=store.now() + 60)
+        tok = chat.agent_add("other")
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/api/ask", json.dumps({"id": card["id"], "reply": "once"}),
+                  {"Host": f"localhost:{self.port}", "Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
+        r = c.getresponse()
+        self.assertEqual((r.status, json.loads(r.read())["code"]), (403, "agent_forbidden"))
+        c.close()
+        self.assertNotIn("answer", chat._asks(store.read_jsonl_tail(chat.asks_path(), chat.ASK_TAIL))[card["id"]])
+        chat.set_answers(False)
+        argv, _ = headless._argv(t, "hi", False, "")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")  # every ask refused at once, as before
+        self.assertNotIn("--permission-prompt-tool", argv)
+        self.assertNotIn("AskUserQuestion", argv[argv.index("--tools") + 1])
+
+    def test_only_the_user_sets_unattended_and_an_open_run_the_conversation_started_tightens_it(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            run_wb("chat", "token", "add", "nightly", "--dispatch", "--driver", "claude", "--unattended", "fail", "--no-boot")
+        self.assertEqual(chat.agent_tokens()["nightly"]["unattended"], "fail")
+        self.assertIn("unattended fail", run_wb("chat", "token", "list"))
+        t = headless.open_thread(self.app, "nightly", chat.agent_tokens()["nightly"])
+        self.assertEqual(permit.thread_mode(t), "fail")
+        self.assertIn("carries on", run_wb("chat", "token", "set", "nightly", "--unattended", "refuse"))
+        self.assertEqual(permit.thread_mode(t), "refuse")
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertIn("only the user says", fails("chat", "token", "set", "nightly", "--unattended", "fail"))
+        self.assertIn("goes with", fails("chat", "token", "add", "plain", "--unattended", "fail"))
+        d = runs.run_dir("night-1")
+        d.mkdir(parents=True)
+        store.write_json(d / "run.json", {"name": "night-1", "headless_thread": t["thread"], "unattended": "fail"})
+        runs.Run("night-1").set_status(phase="running")
+        self.assertEqual(permit.thread_mode(t), "fail")                         # the stricter of the two
+        runs.Run("night-1").set_status(phase="done")
+        self.assertEqual(permit.thread_mode(t), "refuse")
+
+    def test_a_long_wait_sends_mcp_progress_notifications(self):
+        t = self.thread()
+        sent = []
+        msg = {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+               "params": {"name": "ask", "arguments": BASH, "_meta": {"progressToken": "pt"}}}
+        with mock.patch.object(permit, "PROGRESS_S", 0.2):
+            got = permit.handle(msg, headless.thread_dir(t["thread"]), "refuse", 1.0, t["thread"], sent.append)
+        self.assertEqual(json.loads(got["result"]["content"][0]["text"])["behavior"], "deny")
+        self.assertGreaterEqual(len(sent), 2)
+        self.assertEqual({(n["method"], n["params"]["progressToken"], n["params"]["total"]) for n in sent},
+                         {("notifications/progress", "pt", 1)})
+
+
+class Unattended(unittest.TestCase):
+    """`unattended` (#1710): the strictest wins; a repo's flow may only tighten it."""
+
+    def test_a_repos_flow_only_tightens_unattended_and_a_users_flow_sets_it(self):
+        said: list[str] = []
+        self.assertEqual(runs._unattended({"unattended": "fail"}, None, said), "fail")       # tighter: kept
+        self.assertEqual(runs._unattended({"unattended": "fail"}, "refuse", said), "fail")   # past --unattended refuse too
+        self.assertEqual(runs._unattended({"unattended": "refuse"}, "fail", said), "fail")   # looser: clamped, said
+        self.assertEqual(said, ["unattended refuse -> fail (your --unattended)"])
+        self.assertEqual(runs._unattended({"unattended": "fail"}, "refuse", None), "refuse")  # the user's own flow
+        self.assertEqual(runs._unattended({}, None, None), "refuse")
+        self.assertIn("unattended: refuse or fail", " ".join(runs.validate({"v": 1, "name": "x", "unattended": "approve",
+                                                                            "stages": [{"id": "a", "final": True}]})))
+        self.assertEqual((permit.stricter("refuse", "fail"), permit.stricter("refuse"), permit.stricter()),
+                         ("fail", "refuse", "refuse"))
+
+
+class ServiceAsks(FakeDrivers):
+    """An OpenCode conversation on the background service: its asks reach the page as wb's own
+    cards, under rules that ask; the user's answer goes back over `opencode api`. The fake's
+    service alone (OpenCodeService's setup: never the user's)."""
+
+    stop_service = base.OpenCodeService.stop_service
+    prompts = base.OpenCodeService.prompts
+
+    def setUp(self):
+        FakeDrivers.setUp(self)
+        tmp = Path(self.tmp.name)
+        self.svc = tmp / "svc"
+        self.svc.mkdir()
+        os.environ.update(XDG_STATE_HOME=str(tmp / "xdg-state"), FAKE_SERVICE=str(self.svc), FAKE_SCENARIO="say",
+                          FAKE_RUNS=str(tmp / "oc-runs.jsonl"), FAKE_SERVICE_OUTCOME="ask", FAKE_SERVICE_TURN="60")
+        Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps(
+            {**OPENCODE_CONFIG, "model": "deepx/coder", "plugins": [ocplugin.GIT_SPEC]}))
+        self.assertTrue(headless.service_up())
+        chat.set_answers(True)
+
+    def tearDown(self):
+        self.stop_service()
+        FakeDrivers.tearDown(self)
+
+    def turn(self, unattended=None, wait=1.5, answer=None, name="hermes") -> tuple[dict, dict]:
+        chat.agent_add(name, dispatch="opencode", unattended=unattended)
+        t = headless.open_thread(self.app, name, chat.agent_tokens()[name])
+        m = chat.send("push it", "hermes", role="agent", thread=t["thread"], held=True)
+        chat.ack(m["id"], t["session"], "now", t["thread"])
+        if answer:
+            def answering():
+                deadline = time.time() + 30
+                while time.time() < deadline:
+                    if cards := [c for c in chat.asks_open() if c.get("headless")]:
+                        answer(cards[-1])
+                        return
+                    time.sleep(0.05)
+            threading.Thread(target=answering, daemon=True).start()
+        with mock.patch.object(permit, "ASK_WAIT", wait), mock.patch.object(headless, "POLL_S", 0.2):
+            row = headless.turn(t, [m])
+        return row, t
+
+    def replies(self) -> list[dict]:
+        f = self.svc / "replies.jsonl"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def test_a_service_ask_is_a_card_the_users_answer_goes_back_over_the_api_under_rules_that_ask(self):
+        row, t = self.turn(answer=lambda c: chat.ask_answer({"id": c["id"], "reply": "once"}), wait=30)
+        self.assertEqual((row["outcome"], row["host"], row["asks"]), ("ran", "service", [{"tool": "shell", "how": "web", "reply": "once"}]))
+        (r,) = self.replies()
+        self.assertEqual((r["kind"], r["method"], r["data"]), ("permission", "POST", {"decision": "once"}))
+        rules = self.prompts()[0]["permissions"]
+        self.assertEqual(rules[0], {"action": "*", "resource": "*", "effect": "ask"})   # E5: asks only by a rule
+        self.assertIn({"action": "shell", "resource": "git push *", "effect": "deny"}, rules)
+        card = next(c for c in chat.asks_view() if c.get("headless"))
+        self.assertEqual((card["thread"], card["text"], card["how"]), (t["thread"], "git push", "web"))
+
+    def test_a_service_ask_nobody_answers_is_rejected_and_under_fail_the_turn_ends(self):
+        row, t = self.turn()
+        self.assertEqual((row["outcome"], row["asks"]), ("ran", [{"tool": "shell", "how": "unanswered"}]))
+        (r,) = self.replies()
+        self.assertEqual(r["data"]["decision"], "reject")                            # never an approval
+        self.assertIn("Nobody answered this on the web app", r["data"]["message"])
+        self.assertRegex([x["text"] for x in chat.thread_rows(t["thread"]) if x.get("ask")][-1],
+                         r"^Asked at \d\d:\d\d: shell git push\. Nobody answered, refused\.$")
+        (self.svc / "replies.jsonl").unlink()
+        row, t = self.turn(unattended="fail", name="strict")
+        self.assertEqual((row["outcome"], row["unattended"]), ("error", "fail"))
+        self.assertIn("(unattended: fail)", row["why"])
+
+    def test_an_ask_a_service_restart_dropped_is_gone(self):
+        def restart(c):  # E6: pending asks live in the server's memory
+            self.stop_service()
+
+            def drop(st):
+                for sess in st.values():
+                    for m in sess["messages"]:
+                        if m.get("asks"):
+                            m.update(asks=False, done_at=time.time() * 1000 + 300)
+            st = json.loads((self.svc / "sessions.json").read_text())
+            drop(st)
+            (self.svc / "sessions.json").write_text(json.dumps(st))
+            headless.service_up()
+        row, t = self.turn(answer=restart, wait=30)
+        self.assertEqual(row["asks"], [{"tool": "shell", "how": "gone"}])
+        self.assertEqual(self.replies(), [])                                       # nothing answered it
+        self.assertEqual(next(c for c in chat.asks_view() if c.get("headless"))["how"], "gone")
+
+    def test_with_answers_off_the_service_turn_keeps_its_deny_first_rules(self):
+        chat.set_answers(False)
+        self.assertEqual(headless.dispatch_rules()[0], {"action": "*", "resource": "*", "effect": "deny"})
+
+
+if __name__ == "__main__":
+    unittest.main()
