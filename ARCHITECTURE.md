@@ -1052,12 +1052,31 @@ dearest tier's input price, each image at `meter.IMAGE_TOKENS` in place of its b
 `images_in` finds a `data:image/` URI or a `data` string beside an `image/` media type, OpenAI's, Anthropic's
 and Google's shapes, and Bedrock Converse's `image: {format, source: {bytes}}` (#1483: missed, a 3 MiB image
 was $3.15 at $3/M); at bytes / 4 a 10 MiB image was 3.5M tokens, $10.49 at $3/M, past a $10 cap, #1199's review; its `max_tokens`, `max_completion_tokens` or `max_output_tokens`, Gemini's
-`generationConfig.maxOutputTokens` or Converse's `inferenceConfig.maxTokens` (`meter.max_output`, #1192),
-else `models.API_OUTPUT`, at the output price). Negative: refused the same way, and status
+`generationConfig.maxOutputTokens` or Converse's `inferenceConfig.maxTokens` (`meter.max_output`, #1192;
+the nested ones under either spelling, `keyhole.nested`, as Google's JSON API reads a field's snake_case name
+too: `generation_config.max_output_tokens` was priced at the layer's cap, #1778's review; the largest when a
+body names more than one), else `models.API_OUTPUT`, at the output price). Negative: refused the same way, and status
 `api_stop` `{guard: spend, worst, text}` stops the round on the next tick; its text leads with `STOP`
 at the cap, else `meter.NEAR` (`too near the day's API spend cap for its next request: ≈$4.80 of $5
-today, and its next request could cost up to $0.33`, #1150). Parallel tasks overshoot by at most
-one worst request each. `Meter.begin(n)` clears an old `api_stop`, whatever its guard, as each
+today, and its next request could cost up to $0.33`, #1150). **Requests in flight** (#1778): each
+request sent on holds its worst case (`Meter.worst`, the keyhole's `worst` hook: the room's own price
+of it, 0 when the room keeps nothing) against the room until it lands (`Handler.reserve`, summed over
+`Keyhole._flying`), and the room is asked and the request put in flight as one step
+(`Handler.admit`, under `Keyhole._admit`), asked there every time: one in flight that landed after
+do_POST's check (which counts none in flight) had booked its spend unseen, and a request napping
+through another task's 429 between them went out on that stale check (#1778's review). Before, requests at once each passed a room that counted
+none of the others, and an agent's own parallel requests to the keyhole's port overshot by all of
+them. A request whose room fits only once one in flight lands (`keyhole.IN_FLIGHT`) waits for that
+landing, never refused for it (OpenCode's own parallel requests near the cap would otherwise stop
+the round), then asks the whole room again. So one task never passes the cap by more than what its
+answers cost over their worst; parallel tasks, which don't see each other's requests in flight,
+overshoot by at most what each has in flight. What the meter can't see is refused before the room
+(`keyhole.unmetered`, 400 `keyhole: <what> is refused: the day's API spend cap can't see what it
+spends`, logged once): a `background` request (the Responses API answers it `queued` with no usage
+and bills it later: 30 looped at the port booked nothing, #1778) and more than one choice (`n`,
+Gemini's `generationConfig.candidateCount`, either spelling, `generation_config.candidate_count` too:
+`keyhole.nested`; they multiply the output the room prices for one).
+OpenCode sends neither. `Meter.begin(n)` clears an old `api_stop`, whatever its guard, as each
 round starts (a resumed task begins clean), before OpenCode is spawned, as `_ProviderWait` clears the
 rate-limit keys: after it, a fast first request's 402 stop was cleared too, its 400 read as `refused`,
 and a waiter's recheck stopped `stuck` (#1240). **Between
@@ -3256,7 +3275,9 @@ whose path names the model, the path's instead (`other_model`, #1192): Gemini's 
 Converse's must be the name as OpenCode writes it (`encodeURIComponent`: an unencoded `:` is
 another spelling, refused) and a body `modelId`, if any, the name: 403
 `invalid_request_error` "keyhole: this task may use only <id>", which OpenCode doesn't retry,
-logged once per model as `keyhole: refused <model> (this task runs <id>)`). Then the body goes on
+logged once per model as `keyhole: refused <model> (this task runs <id>)`); no `background` and
+no more than one choice (`unmetered`, 400, #1778), then the day cap's room, counting the requests
+in flight (*Spend*). Then the body goes on
 as it is, hop-by-hop and every client auth header (`CLIENT_AUTH`: `authorization`, `x-api-key`,
 `api-key`, `x-goog-api-key`) dropped and the real one added (`auth_header`: the protocol's), `Host` the upstream's, `Accept-Encoding: identity`, on a new
 connection per request (`ssl.create_default_context()`, through wb's own `https_proxy` by
@@ -3306,7 +3327,8 @@ quota" as its daily one does, so a 429 whose body names a `PerMinute` quota id i
 <provider> on 127.0.0.1:<port> for <id>`, the refusals and that failure line are all it logs (the runner's stdout,
 runner.log); no request is logged, and no line holds the key or the token. Accepted: the agent's
 shell can reach the keyhole too, holding the token (the layer is readable), and spend on the task's
-model only, while the runner lives. Without a lane (no Landlock, no Seatbelt) the user's OpenCode store is readable
+model only, within the day cap (no background request, one choice, its requests in flight
+counted: #1778), while the runner lives. Without a lane (no Landlock, no Seatbelt) the user's OpenCode store is readable
 anyway; API tasks run there all the same, with no warning (the owner's call on #1008 and #1012:
 it just works). Status `served` reaches the results row's `api` (`results.api_usage`): `by` as
 `backend`, and `model` as `served_model` when it isn't the id asked for (`results.served_model`:
@@ -3320,7 +3342,7 @@ model whose `key` is `none`, except OpenCode Zen's, `models.keyless_free`: provi
 rate-limit and quota hold, the health record, the meter and the pin to the task's model that a free
 tier's request caps need, #1193; `OPENCODE_DISABLE_FREE_MODELS` is never set), starts it before the first round as `CURRENT["keyhole"]`
 (`start_keyhole`: `on_health` is `models.note_api(provider, state, why, until)`, the model's
-health record; `on_usage` and `room` are the task's meter's, `meter.Meter.hooks`, #1019) and closes it when
+health record; `on_usage`, `room` and `worst` are the task's meter's, `meter.Meter.hooks`, #1019, #1778) and closes it when
 the drive ends. A `KeyholeError` fails the task through `_load_failed` (`<model> can't run:
 <why>`, a `failed` notice) with `keyhole.remedy(<provider>)` appended unless the text already gives the
 remedy (an environment key's refusal names its own, #1189), or is OpenCode failing to run or answer

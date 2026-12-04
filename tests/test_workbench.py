@@ -39766,6 +39766,12 @@ class Keyhole(_KeyholeTest):
         self.assertEqual((code, json.loads(text)["models"][0]["name"]), (200, "models/gemini-x-flash"))
         self.assertEqual(meter.max_output({"generationConfig": {"maxOutputTokens": 512}}), 512)
         self.assertEqual(meter.max_output({"inferenceConfig": {"maxTokens": 256}}), 256)
+        # #1778's review: the snake_case spelling Google reads too, priced at its own cap and
+        # not the layer's; two spellings, the dearer
+        for outer in ("generationConfig", "generation_config"):
+            self.assertEqual(meter.max_output({outer: {"max_output_tokens": 999999}}), 999999)
+        self.assertEqual(meter.max_output({"generationConfig": {"maxOutputTokens": 512},
+                                           "generation_config": {"max_output_tokens": 4096}}), 4096)
         self.assertEqual(meter.max_output({"contents": []}), self.models.API_OUTPUT)
 
     def test_gemini_refuses_another_model_in_the_path_and_a_key_in_the_query(self):
@@ -49297,7 +49303,9 @@ class ApiSpendKeyhole(_KeyholeTest):
         self.assertEqual((code, json.loads(body)["error"]["message"]),
                          (400, "workbench: the day's API spend cap is reached"))
         self.assertEqual(len([s for s in self.up.seen if s["method"] == "POST"]), 1)  # the 429 alone
-        self.assertEqual(state["asked"], 2)
+        # do_POST's and admit's before the first send (#1778's review: admit always asks), then
+        # the hold's, which refused it
+        self.assertEqual(state["asked"], 3)
 
     def test_each_response_gives_one_usage_however_many_chunks_carry_it(self):
         usage = []
@@ -49364,6 +49372,119 @@ class ApiSpendKeyhole(_KeyholeTest):
         mt.on_usage({"prompt_tokens": 1_000_000, "completion_tokens": 0, "cost": 0.01, "cut": True})
         row = store.read_jsonl(meter.ledger_path())[0][-1]
         self.assertEqual((row["usd"], row["source"], row["cut"]), (3.0, "keyhole", True))
+
+    def test_a_background_responses_request_is_refused_and_never_reaches_the_provider(self):
+        # #1778 (#1737's scan, 2026-12-04): a `background` Responses request is answered at once,
+        # `queued` with null usage, and runs and is billed upstream afterwards; an agent looping
+        # one at the keyhole's port spent past the day cap with nothing booked (30 sent, 0 booked)
+        usage, asked = [], []
+        self.up.mode, self.up.status, self.up.ctype = "raw", 200, "application/json"
+        self.up.pieces = [b'{"id": "resp_bg", "object": "response", "status": "queued", "usage": null}']
+        kh = self.keyhole(on_usage=usage.append, room=lambda body, size: (asked.append(1), 5.0)[1])
+        body = {"model": kh.model.name, "background": True, "max_output_tokens": 100000, "input": "hi"}
+        for _ in range(3):
+            code, _, text = self.post(kh, "/responses", body)
+            self.assertEqual(code, 400)
+            self.assertIn("a background request is refused", json.loads(text)["error"]["message"])
+        self.assertEqual((self.up.seen, usage), ([], []))       # never sent on with the key
+        self.assertEqual([ln for ln in self.lines if "background" in ln],
+                         [f"keyhole: refused a background request (this task runs {kh.model.id})"])
+        for v in ("yes", 1, {}):                                 # anything but absent or false
+            self.assertEqual(self.post(kh, "/responses", {**body, "background": v})[0], 400)
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.post(kh, "/responses", {**body, "background": False})[0], 200)
+        self.assertEqual(len(self.up.seen), 1)
+
+    def test_a_request_for_more_than_one_choice_is_refused_before_the_room_prices_it_for_one(self):
+        # #1778: `n: 128` multiplied the output the room priced for one choice (Gemini's
+        # candidateCount alike); OpenCode never asks for more than one
+        kh = self.keyhole(room=lambda body, size: 5.0)
+        for n in (128, 2, 0, True, "1"):
+            code, _, text = self.post(kh, body={"model": kh.model.name, "stream": True, "n": n})
+            self.assertEqual(code, 400, n)
+            self.assertIn("more than one choice per request is refused",
+                          json.loads(text)["error"]["message"])
+        gem = self.keyhole(self.model("google", "gemini-x-flash", "/v1beta", "@opencode/ai/providers/google"),
+                           room=lambda body, size: 5.0)
+        path = "/models/gemini-x-flash:streamGenerateContent?alt=sse"
+        # #1778's review: Google's JSON API reads a field's snake_case name as well, so
+        # generation_config.candidate_count: 8 was eight choices past a camelCase-only check
+        for outer in ("generationConfig", "generation_config"):
+            for inner in ("candidateCount", "candidate_count"):
+                self.assertEqual(self.post(gem, path, {"contents": [], outer: {inner: 4}})[0], 400,
+                                 (outer, inner))
+        self.assertEqual(self.up.seen, [])
+        self.assertEqual(self.post(kh, body={"model": kh.model.name, "stream": True, "n": 1})[0], 200)
+        self.assertEqual(self.post(gem, path, {"contents": [], "generationConfig": {
+            "candidateCount": 1}})[0], 200)
+        self.assertEqual(self.post(gem, path, {"contents": [], "generation_config": {
+            "candidate_count": 1}})[0], 200)
+        self.assertEqual(len(self.up.seen), 3)
+
+    def parallel(self, completion: int, cool: float = 0.0):
+        """Two requests at once through a real meter's keyhole, a $1 cap and each request's worst
+        $0.60 (60,000 output tokens at $10/M), the first answered after 1 s with
+        ``completion`` output tokens: (codes, how many went upstream while the first flew).
+        ``cool``: the second meets another task's rate limit on the provider, that many seconds
+        of it left."""
+        from workbench import meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": 1, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 0, "output": 10}]}
+        mt = meter.Meter(self.task, m)
+        mt.begin(1)
+        kh = self.keyhole(m, **mt.hooks())
+        self.up.mode, self.up.status, self.up.ctype, self.up.head = "raw", 200, "text/event-stream", 1
+        self.up.pieces = [f'data: {{"model": "m", "usage": {{"prompt_tokens": 1, "completion_tokens": '
+                          f'{completion}}}}}\n\n'.encode(), b"data: [DONE]\n\n"]
+        body = {"model": m.name, "stream": True, "max_tokens": 60000}
+        codes = {}
+
+        def send(i):
+            codes[i] = self.post(kh, body=body)[0]
+        first = threading.Thread(target=send, args=(1,))
+        first.start()
+        time.sleep(0.3)
+        if cool:  # api-health.json's, as another task's 429 writes it; the first has read its own
+            until = time.time() + cool
+            kh.cooldown = lambda: until
+        second = threading.Thread(target=send, args=(2,))
+        second.start()
+        time.sleep(0.4)
+        meanwhile = len(self.up.seen)
+        first.join(15)
+        second.join(15)
+        return codes, meanwhile
+
+    def test_a_request_beside_one_in_flight_never_passes_a_room_that_counted_only_itself(self):
+        # #1778: the room counted only booked spend, so requests at once (an agent's own, straight
+        # to the keyhole's port) each passed it and a task overshot the cap by all of them; each
+        # in flight now holds its worst against the room, and the second, which fits only beside
+        # nothing, waits for the first to land: here the first spent $0.60, and it is refused
+        codes, meanwhile = self.parallel(60000)
+        self.assertEqual(meanwhile, 1)                          # never sent while the first flew
+        self.assertEqual(codes, {1: 200, 2: 400})
+        self.assertEqual(len(self.up.seen), 1)
+        self.assertEqual(self.task.status["api_stop"]["guard"], "spend")
+
+    def test_a_request_napping_through_a_rate_limit_asks_the_room_again_once_one_in_flight_lands(self):
+        # #1778's review (2026-12-04): admit asked the room only with something in flight or
+        # after a wait, trusting do_POST's check, which counts nothing in flight. The second
+        # request passed it ($1 - $0 - $0.60), napped through another task's 429 while the first
+        # landed and booked $0.60, then went out on that stale check: $1.20 on a $1 cap
+        codes, meanwhile = self.parallel(60000, cool=1.2)
+        self.assertEqual(meanwhile, 1)
+        self.assertEqual(codes, {1: 200, 2: 400})
+        self.assertEqual(len(self.up.seen), 1)                   # never sent past the cap
+        self.assertEqual(self.task.status["api_stop"]["guard"], "spend")
+
+    def test_a_request_waiting_on_one_in_flight_goes_out_once_it_lands_with_room_to_spare(self):
+        # #1778: waiting, not refused, as OpenCode's own parallel requests near the cap would
+        # otherwise stop the round: the first spent $0.01, so the second fits once it landed
+        codes, meanwhile = self.parallel(1000)
+        self.assertEqual(meanwhile, 1)
+        self.assertEqual(codes, {1: 200, 2: 200})
+        self.assertEqual(len(self.up.seen), 2)
 
     def test_a_cut_request_carrying_an_image_books_its_input_as_the_room_counts_it_not_its_base64(self):
         # #1474 (the #1373 audit, 2026-11-26): a cut's input was the body's bytes / 4, so one 3 MiB

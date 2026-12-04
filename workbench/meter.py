@@ -311,17 +311,16 @@ def usage_tokens(u: dict) -> dict:
 
 def max_output(body) -> int | float:
     """A request's output cap, wherever its API puts it: top-level `max_tokens` and the like,
-    Gemini's `generationConfig.maxOutputTokens`, Converse's `inferenceConfig.maxTokens` (#1192);
-    models.API_OUTPUT (the layer's cap) when it names none."""
+    Gemini's `generationConfig.maxOutputTokens` (or its snake_case spelling, which Google reads
+    too: `keyhole.nested`, #1778's review), Converse's `inferenceConfig.maxTokens` (#1192); the
+    largest when a body names more than one; models.API_OUTPUT (the layer's cap) when it names
+    none."""
     if not isinstance(body, dict):
         return models.API_OUTPUT
-    nested = [(body.get(o), k) for o, k in (("generationConfig", "maxOutputTokens"),
-                                            ("inferenceConfig", "maxTokens"))]
-    for v in [body.get(k) for k in ("max_tokens", "max_completion_tokens", "max_output_tokens")] + [
-            o.get(k) for o, k in nested if isinstance(o, dict)]:
-        if _num(v):
-            return v
-    return models.API_OUTPUT
+    caps = [v for v in [body.get(k) for k in ("max_tokens", "max_completion_tokens", "max_output_tokens")]
+            + keyhole.nested(body, "generationConfig", "maxOutputTokens")
+            + keyhole.nested(body, "inferenceConfig", "maxTokens") if _num(v)]
+    return max(caps) if caps else models.API_OUTPUT
 
 
 def _total(tok: dict) -> int:
@@ -642,7 +641,7 @@ def _near(task, c: float, t: float, worst: float | None = None,
 
 class Meter:
     """One API task's meter in its runner: the ledger rows, status `api`, and the keyhole's hooks
-    (`hooks()`: on_usage and room)."""
+    (`hooks()`: on_usage, room and worst)."""
 
     def __init__(self, task, m):
         self.task, self.m = task, m
@@ -665,8 +664,8 @@ class Meter:
         self.round_oc = self.round_kh = self.round_fix = 0.0
 
     def hooks(self) -> dict:
-        """What keyhole.start takes from the meter: `on_usage` and `room`."""
-        return {"on_usage": self.on_usage, "room": self.room}
+        """What keyhole.start takes from the meter: `on_usage`, `room` and `worst`."""
+        return {"on_usage": self.on_usage, "room": self.room, "worst": self.worst}
 
     def begin(self, n: int) -> None:
         """A round starts: its live figures from 0, and an old round's keyhole stop cleared."""
@@ -788,6 +787,21 @@ class Meter:
             return
         self._book("reconcile", extra, "opencode")
 
+    def _dearest(self, body, size: int) -> float:
+        """A request at its worst: its input (body_tokens) and max output at the dearest tier."""
+        top = self.prices[-1]
+        out = max_output(body)
+        return (body_tokens(body, size) * top["input"] + out * max(top["output"], top["reasoning"])) / 1e6
+
+    def worst(self, body, size: int) -> float:
+        """The keyhole's hold on the room while a request is in flight (#1778): its worst case as
+        the room prices it, or 0 when the room keeps nothing (a plan, a free or unpriced model,
+        no cap). Without it, parallel requests each passed a room that counted none of the
+        others."""
+        if self.plan or self.free or not self.prices or cap() is None:
+            return 0.0
+        return self._dearest(body, size)
+
     def room(self, body: dict, size: int) -> float | None:
         """The keyhole's check before each request: the cap less today less this request at its
         worst (its body's length / 4 at the input price, an image at IMAGE_TOKENS: body_tokens;
@@ -809,9 +823,7 @@ class Meter:
             if not self.task.status.get("api_stop"):
                 self.task.set_status(api_stop={"guard": "spend", "text": no_cap()})
             return -1.0
-        top = self.prices[-1]  # the dearest tier: the worst case
-        out = max_output(body)
-        worst = (body_tokens(body, size) * top["input"] + out * max(top["output"], top["reasoning"])) / 1e6
+        worst = self._dearest(body, size)
         t = today()["usd"]
         left = c - t - worst
         if left < 0 and not self.task.status.get("api_stop"):
