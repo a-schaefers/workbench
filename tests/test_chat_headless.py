@@ -949,6 +949,27 @@ class WbAttach(FakeDrivers):
             self.assertFalse(chat._alive(pid, None), pid)                     # the driver and its claude ended
         self.assertEqual(len(self.calls()), 0)                                 # it never finished
 
+    def test_stop_hands_what_came_mid_turn_to_the_terminal_and_the_stop_reply_says_it_waits_there(self):
+        # #1771: a message held for wb's next turn while --stop ended this one went nowhere (the
+        # driver that hands off was killed), and its sender's wait ended on the stop reply alone
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, a = self.opened(tok, gate=True)
+        code, b = self.send({"text": "and Y", "thread": tid}, tok)
+        self.assertEqual(b["routed"], "headless")                              # held for wb's next turn
+        b = b["message"]["id"]
+        self.assertNotIn(b, chat.open_work()["messages"])
+        with self.here():
+            out, err, code = self.attach("--stop", "--print")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"{tid}: its turn is stopped; what it was asked waits here", out)
+        self.assertIn(b, chat.open_work()["messages"])                         # the terminal's mod delivers it
+        self.assertEqual(chat.open_work()["messages"][b]["thread"], tid)
+        self.assertEqual([(r["outcome"], r["ids"]) for r in headless.turns(tid)], [("stopped", [a])])
+        said = [r for r in chat.thread_rows(tid) if r["from"] == "claude"]
+        self.assertEqual([(r["text"], r["re"]) for r in said], [(headless.STOP_REPLY + headless.STOP_HANDED, [a])])
+        self.assertEqual(len(self.calls()), 0)                                 # no wb turn took it
+        self.assertFalse(headless.running(tid))
+
     def test_a_running_turn_is_followed_and_still_running_says_how_to_stop_it(self):
         tok = chat.agent_add("hermes", dispatch="claude")
         tid, _ = self.opened(tok, gate=True)

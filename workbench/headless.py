@@ -1004,6 +1004,9 @@ def release(tid: str, holder: int) -> None:
 
 
 STOP_REPLY = "(wb) Stopped: you took this conversation over in a terminal."
+# ... and what came while that turn ran (#1771): held for wb's next turn, which the stand-by never
+# starts, it went nowhere, and the reply above was all its sender's wait got
+STOP_HANDED = " What was sent since waits for that terminal: its answer comes from there."
 STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SIGKILL
 
 
@@ -1011,7 +1014,9 @@ def kill(tid: str, why: str = "taken over in a terminal") -> bool:
     """`wb attach --stop` (#1748): end the turn running in thread ``tid`` now. Its driver and the
     driver's turn (turn.json `pgid`, `child`) get SIGTERM, then SIGKILL past STOP_GRACE; then, as
     recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
-    unanswered, and their turn end. Its tasks run on. False when no turn ran."""
+    unanswered, and their turn end; stood by (`wb attach`), what came meanwhile goes to the hosts,
+    the terminal's (#1771: the driver that would have handed it off is gone), STOP_HANDED saying so.
+    Its tasks run on. False when no turn ran."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
         cur = store.read_json(d / "turn.json", None)
@@ -1029,15 +1034,17 @@ def kill(tid: str, why: str = "taken over in a terminal") -> bool:
         t = chat.thread_record(tid) or {}
         began = float(cur.get("turn_ts") or cur.get("ts") or store.now())
         ids = [i for i in cur.get("ids") or [] if isinstance(i, str)]
+        handed = waiting(tid) if t and not chat.dispatched(t) else []  # OpenCode's service: wb's still
         if not any(float(r.get("ts") or 0) >= began for r in turns(tid)):  # its own end raced this one: said
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})
             msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
             if t and (owed := _owed(tid, msgs, began)):
-                chat.reply(STOP_REPLY, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
-                           driver={"tool": t.get("driver")})
+                chat.reply(STOP_REPLY + (STOP_HANDED if handed else ""), to=owed, auto=True, thread=tid,
+                           turn_by=t.get("session"), driver={"tool": t.get("driver")})
             if ids:
                 chat.turn_ended(ids, by=t.get("session"), thread=tid)
+        _hand_off(handed)
         (d / "turn.json").unlink(missing_ok=True)
     return True
 
