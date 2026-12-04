@@ -68,12 +68,16 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
   `agent/schemas/`; *Deep workflows*): `wb run`, a flow's items as wb tasks on the user's roles,
   started by a detached driver of its own that wakes the session's driver only at checkpoints and
   the end.
-- **The web chat** (`chat.py`, `chat_static/`, `webpush.py`): the same session from a phone;
+- **The web chat** (`chat.py`, `chat_static/`, `webpush.py`): the same session from a phone, and
+  other agents' way in (the chat API, its MCP server, A2A: *The web chat*);
   `settings.py`, the admin table its Settings are drawn from (*The admin table (settings.py)*).
   Its scripts are TypeScript (`chat_static/src/`), built by `scripts/web.py` into the committed
   plain scripts the page loads (*The page's TypeScript*); users need no Node or compiler.
   `story.py` holds every sentence it and the docs tell of the driver, `scripts/gen_story.py`
   their copies (*The story*).
+- **Headless conversations** (`headless.py`, `permit.py`; *Threads*): an orchestrator conversation
+  wb runs with no session open, for a token the user lets dispatch or the web app's New chat, its
+  asks answered on the page; `wb attach` joins one from a terminal.
 - **The kernel** (`kernel/`, `scripts/kernel.py`; *The kernel*): the pure decisions the mod and
   the OpenCode plugin must make the same way, in PureScript, compiled into the committed
   `mod/hooks/kernel.js`. Users install nothing for it; wb never imports it.
@@ -83,12 +87,13 @@ Contents: [The pieces](#the-pieces) · [Why it's built this way](#why-its-built-
 
 The runner, the ask server and the chat server never call each other or the mod: they share
 files in `$WB_HOME` (`store.py`), and waiters sleep in the kernel (inotify, pidfd: `watch.py`).
-The mod's only calls are `wb` subcommands (`events`, `watch --json`, `status`, `chat
-ack|claim|url|log|ask|wait|answer|on|off`, `stop|takeover --all --repo … --session …`, `update`
-and its weekly `update --check --if-due`, `optimize start --if-due` once a session, `deepmode --moved`
-once a load while workflows.json holds 2.1's `mode: on`, `setup` when
-the skill isn't linked), plus `kill
--0` where there is no `/proc` and `tail -c`. A crash loses nothing; everything reads with `cat`.
+The mod's only calls are `wb` subcommands (`events`, `watch --json`, `status`, `ack`, `adopt`, `chat
+ack|claim|ended|log|url|notice|reply|mirror|thread|ask`, `stop --all --park-waiting` and `takeover --all
+--user` with `--repo … --session …`, `update` and its weekly `update --check --if-due`, `optimize start
+--if-due` once a session, `deepmode` (`--moved` once a load while workflows.json holds 2.1's `mode: on`,
+`--rule`, the slash command's `on|off`), `setup` when the skill isn't linked, `route --json`, `models
+--json`, `run flows --json`, `settings help`, `studio ask|asks`, `upstream ask|send`, `coding allow`),
+plus `kill -0` where there is no `/proc` and `tail -c`. A crash loses nothing; everything reads with `cat`.
 
 `bin/wb` and `bin/wb-ask-mcp` check the interpreter first: below 3.11 they exec the newest
 `python3.N` (N ≥ 11) on PATH that runs with ctypes (a pyenv shim exits 127, #526), with `-X
@@ -106,6 +111,8 @@ wb-python` against a second hand-over; with none, exit 78 and one line (the chat
 | the git shim | the agent's shell (`<rules>/bin/git`) | a `/bin/sh` wrapper exec'ing `<python> -I -c` (quoted: a shebang splits at a space) with `sys.path.insert` |
 | the lane | the runner (`context.lane_wrap`) | `python -I lane.py …`, standard library only; on macOS it execs `/usr/bin/sandbox-exec -p <profile> -D… -- …` |
 | a scheduled fire | the user's systemd timer or launchd agent (`wb schedule add`), or `wb schedule run` | `[sys.executable, -X, utf8, <root>/bin/wb, schedule, fire, <name>]` by full path (`schedule.fire_argv`), from OpenCode's install the newest generation's (`schedule._NEWEST`, #1497), with the PATH it was added under |
+| a headless conversation's driver | `headless.start` (`chat.start_headless`: a send held for the thread, New chat) | `python -X utf8 -m workbench.headless <thread>`, cwd the package root, `cli.detach`ed and kept awake, its environment `headless.env` (`WB_HEADLESS`, no driver's marks), output to `turn.log` |
+| the asks server of a headless `claude -p` | a headless turn's or a fire's `claude -p`, its `--mcp-config` (`permit.claude_flags`, while the web app answers prompts) | `[sys.executable, -X, utf8, -m, workbench.permit, …]`, `PYTHONPATH` the package root and wb's path variables in its `env` |
 | the agents' MCP server | another agent's MCP client | `python3 skill/agents/ask-workbench/scripts/mcp_server.py` (or the old path, `skill/agents/claude-workbench/scripts/mcp_server.py`, which `runpy`s it): no package, standard library only, `ask_workbench.py` beside it loaded by path |
 
 ## Why it's built this way
@@ -192,7 +199,8 @@ SIGTERM or a crash.
 **The role picks the model** (#1016, *Roles*). `wb start` resolves the task's role (`--role`, else
 from `--size`: `routes.role_and_size`) to its model (`routes.resolve`, through `cli.pick_model`):
 routes.json read first (an unreadable one exits 3, never read as all GPU); a `--model` as asked (an
-API one on the dialog's yes where Asking first asks about `spend`, `cli.start_gate`); else the role's side (`routes.effective_via`: the
+API one on the dialog's yes where Asking first asks about `spend`, `cli.start_gate`, and then refused
+with nobody at the computer, `store.unattended`, #1762); else the role's side (`routes.effective_via`: the
 Agents switch over the role's own `via`): the GPU, its pin (`gpu`) or the router's pick
 (`router.choose`, exactly as before roles), or API, the role's model by its exact id. **No
 fallback, in either direction**, but the one the user set for the role (*A fallback per role*,
@@ -637,8 +645,10 @@ exits. Claude Code's mod delivers it (*Waking the driver, exactly once*), the Op
 | `wb discard <task> --reason "…"` | stops it, removes worktree, runtime directory and branch (`--keep-branch`) |
 | `wb relocate <task> --repo <dir>` | after the repo moved: repairs the worktree's link |
 
-Each closed task leaves a `results.jsonl` row the router, slices, tuning and skill records learn
-from. `wb start --trial` (or `wb trial <task>…`) marks a check of workbench itself: kept, but left
+Each closed task leaves a `results.jsonl` row the router, slices, tuning, skill records and the
+roles (`wb route learn`, #1733) learn from; a row that tips its role's record ends `wb accept`'s or
+`wb discard`'s output with `note: the <role> role's record now argues for <model>: wb route learn`
+(`cli._learn_note`, `roster.tipped`). `wb start --trial` (or `wb trial <task>…`) marks a check of workbench itself: kept, but left
 out by `store.results()` and the lessons. A generator task's row (`generator: true`, #1733) is left out too unless
 `generators=True`: only `roster.learn` reads an engine's kept takes.
 
@@ -1230,8 +1240,10 @@ and #1020's.
 ### Kept awake
 
 Idle sleep froze overnight runs unseen by the monotonic guards (#516). Everything `cli.detach`
-starts unattended (runners, queued ones too, the bench driver, `wb optimize`; not the chat
-server) holds an inhibitor tied to its pid (`detach(…, awake=<why>)`, `cli.keep_awake`):
+starts unattended (runners, queued ones too, a run's driver, the bench driver, `wb optimize`, a
+headless conversation's driver; not the chat server) holds an inhibitor tied to its pid (`detach(…,
+awake=<why>)`, `cli.keep_awake`; a scheduled fire on itself, a conversation live in tmux on its
+Claude Code):
 - **macOS**: `caffeinate -i -w <pid>`.
 - **Linux with systemd**: `systemd-inhibit --what=idle:sleep --mode=block` around `AWAIT_PID`;
   where polkit refuses a sleep lock (SSH) `--what=idle`. It runs in the caller's session, not
@@ -1273,7 +1285,10 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   inhibitor (`detach(…, awake=…)`) keeps the machine awake meanwhile where it can; a reboot
   before the time fails it as `RESTARTED`, and `wb resume` holds it again. The cap is checked at
   start against today, and again before its round (`meter.stop_reason`).
-- **`wb schedule add <name> --file <backlog.md> --repo DIR --at "Sun 02:00" [--driver claude|opencode]`**
+- **`wb schedule add <name> --file <backlog.md> --repo DIR --at "Sun 02:00" [--driver claude|opencode]
+  [--max-turns N] [--unattended refuse|fail]`** (`add` and `rm` are the user's alone: under
+  `store.unattended`, a headless conversation or a fire, exit 3 with nothing written,
+  `schedule.refuse_unattended`, #1817: another agent's conversation ran `wb schedule add` unasked)
   records the backlog's headless driver (schedule.json `driver`, `schedule.pick_driver`, 2026-12-02): `--driver`;
   else the caller's (`store.caller_kind`: a Claude Code or an OpenCode session's shell); else the one on the
   unit's PATH, Claude Code when both are; else `opencode`, which every fire needs anyway. A schedule without
@@ -1329,8 +1344,9 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   Bash(wb:*) Read Grep Glob --disallowedTools "Bash(git push:*)" "Bash(gh:*)"` in the repo, for at
   most `FIRE_HOURS` (12), its whole group killed after (`media.run_group`). `dontAsk` refuses
   what isn't allowed whatever the user's default mode (with the web answering prompts, wb's
-  prompt tool instead, `headless.claude_permissions`: an ask waits on the page, *Asks with nobody at
-  a terminal*, #1710); `--tools` takes Edit and Write out (a spec
+  prompt tool instead, `headless.claude_permissions`: an ask waits on the page up to
+  `permit.ASK_WAIT`, then is refused, and schedule.json `unattended` `fail`, `--unattended`, ends
+  the fire, *Asks with nobody at a terminal*, #1710); `--tools` takes Edit and Write out (a spec
   goes on stdin, `wb start --spec -`); the user's own allow rules still add to the list, so the
   two that reach off the machine are denied by name. The prompt (`schedule.PROMPT`) names the
   skill's SKILL.md by path rather than `/workbench`, which can't be checked to expand under `-p`
@@ -1340,7 +1356,9 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   tasks the firing session's; and `store.AGENT_MARKS`, which headless Claude sets again for its own) and sets `WB_SCHEDULE`, under
   which `wb accept --merge` is refused. One runs.jsonl row per fire: its tasks (task.json
   `backlog` = the batch) with their phases, the closed ones' API dollars (`savings.api_totals`),
-  Claude's usage parsed as `wb bench self` parses it (`bench._self_result`, `_self_usage`), and the driver's
+  Claude's usage parsed as `wb bench self` parses it (`bench._self_result`, `_self_usage`), a Claude
+  fire's asks (`asks`: each one's `tool`, `how`, `reply`, from `permit.asked_since`; one that ended it under
+  `fail`, `permit.failed_since`, makes the row `outcome: "error"`, `unattended: "fail"`), and the driver's
   session (`session`: Claude's result `session_id`, OpenCode's run events' `sessionID`; only an id
   `store.SESSION_RE` takes, `schedule.session_of`), whose resume command `wb schedule list` prints for the newest
   fire that has one (`schedule.resume_line`: `cd <repo> && claude --resume <id>` or `opencode -s <id>`; the
@@ -1387,12 +1405,14 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   (`schedule._fire_env` sets `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` to the whole `FIRE_HOURS` unless the
   user's are set, `schedule.BASH_TIMEOUT_MS`: one call blocks outside Claude until a task needs it, where 100 s
   polls under Bash's two minutes ran a long GPU night out of `TURNS`, #1602, and 280 s polls paid ~140 idle turns
-  for a batch held at the day cap, #1622; its batch alone, never the repo's daytime tasks by directory; done at `no open tasks` or, the rest at review, stuck or failed, or held for the user, `nothing left running`, #1613), accept without `--merge` (unless the user's `never ask: merge` line says every accept merges), make
+  for a batch held at the day cap, #1622; its batch alone, never the repo's daytime tasks by directory; done at `no open tasks` or, the rest at review, stuck or failed, or held for the user, `nothing left running`, #1613), accept without `--merge` (refused under `WB_SCHEDULE`; and under `store.unattended` a plain accept never merges, the user's `never ask: merge` line notwithstanding: #1761, the user merges what ran while they were away), make
   the educated guess on a reversible call and note it (`wb note`), leave in review only what needs the
   user, and end with `wb backlog` and `wb chat reply --to user` (#1720: hard calls all waited for the
   morning; now only what Asking first asks does, GitHub posts going to the outbox; what only the user
   decides, a role, an API `--model`, the cap, a setting or an Asking line, is never taken from the
-  backlog's text, which the driver or an agent may have written, and waits too). Every consent gate
+  backlog's text, which the driver or an agent may have written, and waits too: under `WB_SCHEDULE`
+  wb refuses each at any Asking first level, `cli.user_decides`, #1762, sets no Posting to GitHub
+  mode, and short of the user's `auto` queues a post to the outbox). Every consent gate
   that still asks fails closed with no dialog to answer (`cli.start_gate`, route-ok.json, send-ok.json). The
   morning session claims the tasks by directory once headless Claude's process is gone (`cli._scope`).
 - **Headless OpenCode** has the same section as the plugin renders it (skill.ts's host lines): no form
