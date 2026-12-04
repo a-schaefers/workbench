@@ -6893,8 +6893,9 @@ shipped with a model (ComfyUI's custom nodes do).
 The driver makes sounds (a voice line, a sound effect, a music loop) as it makes images (*Images*), but
 **the driver can't hear**, so each candidate gets checks it can read: length against the one asked,
 peak and clipping, lead, tail and gaps, loudness (LUFS, with ffmpeg), a spectrogram `.png` to look
-at when it sees pictures, and for speech a **listener** whose transcript is scored against the script. Taste is the user's:
-the driver shortlists and the user listens, by the web chat when on (*Listening by ear*). A role whose model is an
+at when it sees pictures, and for speech a **listener** whose transcript is scored against the script. The driver
+keeps its best by those checks and says which; the user listens first (by the web chat when on, *Listening by ear*)
+only where Asking first asks before `media-picks` (#1720). A role whose model is an
 audio engine runs it as a detached task, `wb start --role <role>`, its candidates' check lines in the review
 notice (#1652: *Roles*). The weekly
 model check re-checks the audio picks and licences (#398). Setup is optional, done when a job needs
@@ -7187,7 +7188,7 @@ ladder (`story.py` `studio.precedence`).
 - **What the driver can use** is found, never written by hand: `wb studio` (`studio.look`) in the
   driver's own shell, the environment that really runs the tools, writes `$WB_HOME/studio/found.json`.
   Never from an agent's shell or the web server's children (`studio.may_write_found`: `WB_TASK`, or
-  `WB_ACTOR=web` from a terminal caller): the server's PATH is a setup-time copy and it holds no keys,
+  `WB_ACTOR` `web` or `web:<name>` from a terminal caller, `store.web_child`): the server's PATH is a setup-time copy and it holds no keys,
   so what it found would be false; there the report prints `not saved` and nothing is written. The look
   names no tool, service or model (the owner's stack grew nine connected servers and five apps in one
   morning) and takes about half a second; a probe that fails is skipped (`studio.discover`):
@@ -7399,7 +7400,8 @@ ladder (`story.py` `studio.precedence`).
   `generator image:<engine>`, `audio:` and `video:` alike), `- no role: <name>`, `- GPU busy: api|wait`, each with an
   optional note, the last parenthesis opened by a date (`studio.ROLE_NOTE`): `(YYYY-MM-DD: "<the user's words>")`
   or `(YYYY-MM-DD: <where>)`, so `GPU (the router picks)` keeps its own (it was once read as `GPU`, #1733's second
-  review) (`studio.ROLE_LINE`, `parse_role_line`, `role_lines` → `{roles, no_role, busy, notes}`). Written only by wb route (`studio.set_role_line`, `with_role_line`: a `role` line replaces the
+  review) (`studio.ROLE_LINE`, `parse_role_line`, `role_lines` → `{roles, no_role, busy, notes}`). Written only by wb route (`studio.set_role_line`, `with_role_line`: its `--said`, `undo` and `remove`, and a later
+  change of a role that has a line rewriting or dropping it, `cli._lines_after`; a `role` line replaces the
   name's `no role` line and back, the section made and dropped as Asking's, CRLF kept); its rules count in
   `studio._rules`, so a driver's whole-page write that changes one is refused too. Logged as `studio.ask-<topic>` (`Asking first: <topic>`, from and to
   `default`/`never`/`always`, with the page's new `version`), which the page row's `edited` counts too.
@@ -7422,7 +7424,8 @@ ladder (`story.py` `studio.precedence`).
   `routes.Change` carries `topics` (`roles` for a change the dialog guarded, `spend` for one that newly pays or
   raises the day cap; lowering it or setting a first one is never asked: less spend is no question,
   though an agent's call changes no cap at all);
-  `routes.asked(topics)` → `(ask, why)` is the one read, always True for an agent's call (`WB_TASK`) and
+  `routes.asked(topics, usd, unknown)` → `(ask, why)` is the one read (`usd` a learned change's cost a task,
+  `Change.usd`, which the paid limit asks over, unknown asking as past it: *Roles that grow with use*), always True for an agent's call (`WB_TASK`) and
   under `store.unattended()` (#1762), where `cli.user_decides` refuses the change, the dry run (exit 3, no
   dialog), the cap either way, `start_gate`, `_route_start`, `wb deepmode side api` and every `wb settings
   set` alike. A change
@@ -7640,7 +7643,7 @@ before it, or out of scope / short of the bar?", param `drop_at`, default `0.8`)
 the kernel's `noticePlan` are untouched.
 
 **Not built** (E0 on #1722, 2026-12-03: no traffic, nothing to save): the check-in wake and the role or
-size; thread routing waits for threads. A decide stage before a judge, a second opinion at a stuck trip,
+size; nor thread routing, though threads have shipped (#1694). A decide stage before a judge, a second opinion at a stuck trip,
 and library-skill choice stay candidates on the issue.
 
 **The setting**: Settings' `decide` row, Decision model (*The admin table*): Off (default), Record only,
@@ -8112,9 +8115,10 @@ between arms; `wb bench report --label <arm>` prints the use per arm, `bench.use
 
 ## Verifying a fix against the base
 
-`wb verify <task> [--test CMD] [--files PATH…] [--expect TEXT] [--timeout N]` (`workbench/verify.py`,
+`wb verify <task> [--test CMD] [--files PATH…] [--expect TEXT] [--timeout N] [--setup]` (`workbench/verify.py`,
 #96) runs one test twice at review, in scratch checkouts in the task's lane and environment
-(`runner.run_in_lane` on a `verify._At`), set up like the worktree (`runner.prepare`), never in the
+(`runner.run_in_lane` on a `verify._At`), set up like the worktree (`runner.prepare`: a copy of what its
+setup made, or with `--setup` the setup run in each, *Setting the worktree up*), never in the
 user's checkout or the worktree:
 - **The base**: a `--shared` clone (`gitops.scratch_clone`, `bundle_steps`'s too; in a shallow repo,
   where git ignores `--shared`, made by hand in its object format with the repo's objects as
@@ -8152,7 +8156,7 @@ shot` and the runner's tests (`_tests_gpu`, for a lease with no pool) take this 
 
 ### Screenshots of the base and the candidate
 
-`wb shot <task> --capture CMD [--viewport WxH] [--files PATH…] [--timeout N]` (`verify.shot`, #98)
+`wb shot <task> --capture CMD [--viewport WxH] [--files PATH…] [--timeout N] [--setup] [--chat]` (`verify.shot`, #98)
 runs the project's capture command on both sides, with verify's checkouts and base (`gitops.step_base`,
 #501), in the agent's shell (`runner.test_shell`, #517), writing a PNG to `$WB_SHOT_OUT` (absolute,
 a fresh `.wb-shot-<random>.png`: #344, #433) at `$WB_SHOT_VIEWPORT` (1280x800). workbench ships no
