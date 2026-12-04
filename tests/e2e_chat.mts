@@ -739,7 +739,7 @@ async function run(engine: string, device?: string) {
     writeFileSync(env.WB_SAVINGS, JSON.stringify({ kwh_price: 0.3 }))
     await page.reload()                                    // on #stats still: the hash is the view
     await goTo('stats')
-    await until(async () => (await page.textContent('#spend')).includes('The GPU used 600 Wh, cost 0.18.'))
+    await until(async () => (await page.textContent('#spend')).includes('The GPU used 600 Wh, 0.18 at your electricity price.'))
     if ((await page.textContent('#spend')).includes('$')) throw new Error('a currency sign: ' + await page.textContent('#spend'))
     // #1022: an API task's dollars carry a `$` (OpenCode's unit): History's This week says them, once
     // (#1339: they counted trials, 3 tasks against History's 2), while the energy's cost has none (#845)
@@ -750,18 +750,18 @@ async function run(engine: string, device?: string) {
     await page.reload()
     await goTo('stats')
     // one provider: no split, which said the total twice (#1339)
-    await until(async () => /API ≈\$0\.42$/.test(await week())).catch(async () => { throw new Error(await week()) })
+    await until(async () => /API spend ≈\$0\.42$/.test(await week())).catch(async () => { throw new Error(await week()) })
     // its model line: a mean of one round is `1 round`, never `1 rounds` (#1339)
     const lines = await page.evaluate(() => [...document.querySelectorAll('#stats-body .st-row dd')].map(d => d.textContent).join(' | '))
-    if (!/1 task · 100% landed · 1 round · /.test(lines) || /\b1 rounds\b/.test(lines)) throw new Error(lines)
+    if (!/1 task, 100% landed · a task averages 1 round\b/.test(lines) || /\b1 rounds\b/.test(lines)) throw new Error(lines)
     // #1135: at the catalog's prices a figure is an estimate (≈); at the user's own (wb model price) it isn't
     appendFileSync(join(home, 'state/results.jsonl'), JSON.stringify({ ts: Date.now() / 1000, outcome: 'accepted', kind: 'api', provider: 'deepinfra',
         model: 'deepinfra/acme-flash', api: { cost: 0.1, source: 'metered', prices: 'yours' } }) + '\n')
     await page.reload()
     await goTo('stats')
-    await until(async () => /API ≈\$0\.52 \(.+ ≈\$0\.42 · .+ \$0\.10\)$/.test(await week())).catch(async () => { throw new Error(await week()) })
+    await until(async () => /API spend ≈\$0\.52 \(.+ ≈\$0\.42, .+ \$0\.10\)$/.test(await week())).catch(async () => { throw new Error(await week()) })
     // the API task's Claude tokens join the card's (none recorded here), its dollars stay History's
-    if ((await page.textContent('#spend')) !== 'Claude Code used 56K tokens on the week\'s tasks. The GPU used 600 Wh, cost 0.18.') throw new Error(await page.textContent('#spend'))
+    if ((await page.textContent('#spend')) !== 'Claude Code used 56K tokens on the week\'s tasks. The GPU used 600 Wh, 0.18 at your electricity price.') throw new Error(await page.textContent('#spend'))
     writeFileSync(env.WB_SAVINGS, '{}')  // no price again, for the next engine
     await goTo('chat')
     await until(async () => await page.locator('#spend').isHidden())

@@ -1,5 +1,5 @@
 // The Stats view (#1285): Now, live from /api/top, and the history, from /api/stats. The pane's
-// Stats tab ported (register.tsx liveLines and statsLines), label for label and in its order,
+// Stats tab ported (register.tsx liveLines and statsLines), in its order (its words the page's own since the unslop pass, 2026-12-04),
 // then drawn as cards with the charts a terminal couldn't: inline SVG built here, no library, so
 // the CSP holds, coloured by the page's tokens (stats.css). Built against window.WB (app.js).
 (() => {
@@ -13,7 +13,9 @@
   const SVG = 'http://www.w3.org/2000/svg'
   // the words a model or provider goes by (names()), and one row of the history (statsRows)
   interface Names { models: Record<string, string>; providers: Record<string, string>; apis: Record<string, string> }
-  interface StatRow { label: string; text: string; trend?: number[] | null; retry?: boolean; stale?: boolean; empty?: boolean }
+  // `lines`: one model or role a line, under the text (the unslop pass, 2026-12-04: Bench and
+  // Optimized chained two long model names with ` · ` and read as one riddle)
+  interface StatRow { label: string; text: string; lines?: string[]; trend?: number[] | null; retry?: boolean; stale?: boolean; empty?: boolean }
   const NB = ' '
 
   // ---- words: the pane's (its Names), so the terminal and the page agree ----
@@ -26,9 +28,10 @@
     handovers: t('handovers without finishing'),
     spend: t('the API day cap'), // Settings' and the Tasks view's words for it
   }
-  // a rack model's state in the page's words (top.py's; another as it comes)
-  const RACK_WORDS: Record<string, string> = { resident: t('resident'), cpu: t('cpu'), split: t('split'), idle: t('idle'),
-    "can't run": t("can't run"), remote: t('remote') }
+  // a rack model's state in the page's words (top.py's; another as it comes): `resident`, `cpu`,
+  // `split` and `idle` were wb top's own terms; where it sits follows a loaded one's word
+  const RACK_WORDS: Record<string, string> = { resident: t('loaded'), cpu: t('loaded'), split: t('loaded'), idle: t('not loaded'),
+    "can't run": t("can't run"), remote: t('on another machine') }
   const RACK_MARK: Record<string, string> = { resident: '●', cpu: '●', split: '◑', idle: '○', "can't run": '✗', remote: '⇢' }
   const RACK_TONE: Record<string, string> = { resident: 'ok', cpu: 'ok', split: 'warn', "can't run": 'bad' }
   const gib = (n: number) => (n / 2 ** 30).toFixed(1)
@@ -41,14 +44,16 @@
     if (n.endsWith(']')) { const all = [...n.matchAll(/\[([^\]]+)\]/g)]; return all.length ? all[all.length - 1][1] : n }
     return n.slice(n.lastIndexOf(']') + 1).trim() || n
   }
-  // API dollars, meter.usd's rule (#1322): $0.42, `<$0.01` under a cent, a free model's $0
+  // API dollars, meter.usd's rule (#1322) in words: $0.42, `under $0.01` under a cent, a free
+  // model's $0 (the page said `≈<$0.01`: the unslop pass, 2026-12-04)
   function usd(x: number) {
     if (x === 0) return '$0'
-    return Math.abs(x) < 0.01 ? '<$0.01' : `$${x.toFixed(2)}`
+    return Math.abs(x) < 0.01 ? t('under {amount}', { amount: '$0.01' }) : `$${x.toFixed(2)}`
   }
-  // the `≈` alone says a figure is at the catalog's prices: a "(catalog prices)" note said it twice (#1322)
+  // the `≈` alone says a figure is at the catalog's prices: a "(catalog prices)" note said it twice
+  // (#1322); `under $0.01` is approximate already, never `≈under`
   const isEst = (prices?: string) => prices !== 'yours' && prices !== 'provider'
-  const estUsd = (x: number, prices?: string) => (x && isEst(prices) ? '≈' : '') + usd(x)
+  const estUsd = (x: number, prices?: string) => (Math.abs(x) >= 0.01 && isEst(prices) ? '≈' : '') + usd(x)
   function apiMoney(a: Json) {
     if (!a || !a.tasks) return ''
     const known = a.tasks - (a.unknown ?? 0) - (a.plan ?? 0)
@@ -72,47 +77,51 @@
     if (!money) return ''
     const provs = Object.entries<Json>(a.by_provider ?? {}).filter(([, v]) => v.tasks > (v.unknown ?? 0) + (v.plan ?? 0))
       .sort((x, y) => y[1].cost - x[1].cost).map(([p, v]) => `${providerWord(p, n)} ${estUsd(v.cost, v.prices)}`)
-    const inside = provs.length > 1 ? provs.join(' · ') : ''  // one provider's split said the total twice (#1339)
-    return `API ${money}${inside ? ` (${inside})` : ''}${a.unknown && money !== t('no known cost') ? ' + ' + t('{n} with no known cost', { n: a.unknown }) : ''}`
+    const inside = provs.length > 1 ? provs.join(', ') : ''  // one provider's split said the total twice (#1339)
+    return t('API spend {money}', { money }) + (inside ? ` (${inside})` : '')
+      + (a.unknown && money !== t('no known cost') ? ', ' + tn('{count} task with no known cost|{count} tasks with no known cost', a.unknown) : '')
   }
   // Today's API spend against the day cap, the ledger's (`wb route --json`'s spend_today and
-  // day_usd): `API today ≈$0.60 of $5`. It decides whether API tasks stop, and sat 3.4k px down
-  // Settings (#1339's UX review, 2026-11-26). '' with no role on API and nothing spent.
+  // day_usd): `API spend today: ≈$0.60 of the $5 day cap`, Settings' name for it. It decides
+  // whether API tasks stop, and sat 3.4k px down Settings (#1339's UX review, 2026-11-26). '' with
+  // no role on API and nothing spent.
   const capMoney = (v: number) => (Number.isInteger(v) ? `$${v}` : `$${v.toFixed(2)}`)  // routes.money
   function apiToday(r: Json) {
     if (!r || typeof r.roles !== 'object' || !r.roles) return ''
     const spent = typeof r.spend_today?.usd === 'number' ? r.spend_today.usd : 0
     const use = r.use === 'gpu' || r.use === 'api' ? r.use : ''  // routes.effective_via
     if (!spent && !Object.values<Json>(r.roles).some(x => (use || x?.via) === 'api')) return ''
-    return t('API today {spent}', { spent: estUsd(spent, r.spend_today?.prices) })
-      + (typeof r.day_usd === 'number' ? ' ' + t('of {budget}', { budget: capMoney(r.day_usd) }) : ' · ' + t('no day cap'))
+    const money = estUsd(spent, r.spend_today?.prices)
+    return typeof r.day_usd === 'number' ? t('API spend today: {spent} of the {budget} day cap', { spent: money, budget: capMoney(r.day_usd) })
+      : t('API spend today: {spent}, no day cap', { spent: money })
   }
   function apiParts(r: Json) {
     if (r.via !== 'api') return []
     // a plan's quota is no dollars: its row once said nothing where wb top said $0 (#1522)
-    return [typeof r.spend === 'number' ? estUsd(r.spend, r.prices) : r.plan ? t('plan usage') : '', r.waits ? t('waits for {what}', { what: r.waits }) : '']
+    return [typeof r.spend === 'number' ? t('{amount} so far', { amount: estUsd(r.spend, r.prices) }) : r.plan ? t('plan usage') : '',
+      r.waits ? t('waiting for {what}', { what: r.waits }) : '']
   }
 
-  // ---- the history: statsLines, label for label; a row may carry a chart's numbers too ----
+  // ---- the history: statsLines in its order; a row may carry a chart's numbers too ----
   // A model line's write trend (`trend`) is drawn, not spelled in block characters; every other
   // row is its text. The score, the savings estimate (gone since #1618), spec-gap discards, the energy and its cost,
   // the streak, the work absorbed, the questions, Claude's tokens a task, the 30 days, the bests and
   // the milestones were here too, as on the pane: precision nobody acted on, gone from the feed (#1322).
   function statsRows(f: Json, why: string, n: Names, roles: Record<string, string> = ROLE_LABELS): StatRow[] {
-    if (!f) return [{ label: '', text: why ? t('History unavailable: {why}', { why }) + ' (wb stats --json)' : t('Reading the history…'), retry: !!why }]
-    if (why) return [{ label: '', text: t('Not updated: {why}', { why }) + ' (wb stats --json)', stale: true, retry: true }, ...statsRows(f, '', n, roles)]
+    // no `(wb stats --json)` after a failure: a command is no way to read what the page couldn't
+    // (the unslop pass, 2026-12-04)
+    if (!f) return [{ label: '', text: why ? t("Couldn't read the history: {why}", { why }) : t('Reading the history…'), retry: !!why }]
+    if (why) return [{ label: '', text: t('Not updated: {why}', { why }), stale: true, retry: true }, ...statsRows(f, '', n, roles)]
     if (!f.tasks && !Object.keys(f).some(k => !['ts', 'until', 'settings', 'tasks'].includes(k)))
-      return [{ label: '', text: t('No finished tasks yet: delegate one with /workbench, and how it went shows here.'), empty: true }]
+      return [{ label: '', text: t('Results show here once a subagent finishes its first task.'), empty: true }]
     const out: StatRow[] = []
+    // `46 landed (92%)`; none landed is `none landed`, never `0 landed (0%)`
+    const landed = (k: number, pct?: number) => !k ? t('none landed') : t('{n} landed', { n: k }) + (pct !== undefined ? ` (${pct}%)` : '')
     const period = (name: string, label: string) => {
       const p = f.periods?.[name]
       if (!p) return
-      const parts = [
-        tasksWord(p.tasks),
-        t('{n} landed', { n: p.landed }) + (p.accepted_pct !== undefined ? ` (${p.accepted_pct}%)` : ''),
-        apiPeriod(p.api, n),
-      ]
-      out.push({ label, text: parts.filter(Boolean).join(' · ') })
+      const head = p.tasks ? `${tasksWord(p.tasks)}, ${landed(p.landed, p.accepted_pct)}` : ''
+      out.push({ label, text: [head, apiPeriod(p.api, n)].filter(Boolean).join(' · ') })
     }
     period('week', t('This week'))
     period('all', t('All time'))
@@ -124,52 +133,60 @@
     const word = (model: string) => modelWord(model, apiIds.has(model), n)
     for (const [model, m] of shown) {
       const trend: number[] = (m.write_trend ?? []).map((p: Json) => p[1]).filter((v: unknown) => typeof v === 'number')
-      const speed = m.kind === 'api' ? (typeof m.paid === 'number' ? ' · ' + t('paid ~{amount}/task', { amount: usd(m.paid) }) : '')
-        : m.speed?.write ? ' · ' + t('writes ~{n} tok/s', { n: Math.round(m.speed.write) }).replace(' tok/s', `${NB}tok/s`) : ''
       const change = typeof m.write_change_pct === 'number' && m.write_change_pct
-        ? ` (${m.write_change_pct > 0 ? '+' : ''}${m.write_change_pct}%)` : ''
-      const windows = (m.windows ?? []).length > 1 ? ` (${m.windows.map((w: number) => `${Math.round(w / 1024)}K`).join(', ')})` : ''
+        ? ', ' + (m.write_change_pct > 0 ? t('{pct}% faster lately', { pct: m.write_change_pct }) : t('{pct}% slower lately', { pct: -m.write_change_pct })) : ''
+      const speed = m.kind === 'api' ? (typeof m.paid === 'number' ? t('{amount} a task', { amount: usd(m.paid) }) : '')
+        : m.speed?.write ? t('writes ~{n} tok/s', { n: Math.round(m.speed.write) }).replace(' tok/s', `${NB}tok/s`) + change : ''
+      // the means, said as a task's: `1.6 rounds · 9.8 min` read as totals (the unslop pass, 2026-12-04);
       // rounds is a mean, said `1 round`: `1 rounds` read wrong (#1339's UX review, 2026-11-26)
+      const rounds = m.rounds != null ? tn('{count} round|{count} rounds', m.rounds) : ''
+      const mins = m.minutes != null ? t('{n} min', { n: m.minutes }) : ''
+      const mean = rounds || mins ? t('a task averages {what}', { what: [rounds, mins].filter(Boolean).join(', ') }) : ''
+      const windows = (m.windows ?? []).length > 1 ? ` (${m.windows.map((w: number) => `${Math.round(w / 1024)}K`).join(', ')})` : ''
       out.push({ label: word(model) + windows, trend: trend.length > 1 && Math.max(...trend) > 0 ? trend : null,
-        text: `${tasksWord(m.tasks)} · ` + t('{pct}% landed', { pct: m.accepted_pct }) +
-          (m.rounds != null ? ' · ' + tn('{count} round|{count} rounds', m.rounds) : '') + (m.minutes != null ? ' · ' + t('{n} min', { n: m.minutes }) : '') +
-          speed + change })
+        text: [`${tasksWord(m.tasks)}, ` + t('{pct}% landed', { pct: m.accepted_pct }), mean, speed].filter(Boolean).join(' · ') })
     }
+    // the models past the lines, said: `wb stats --all` was the way to see them, a command in a page
+    // that can't run one (the unslop pass, 2026-12-04)
     const older = f.model_lines?.older
     const moreModels = (f.model_lines?.more?.models ?? 0) + past.length
     const moreTasks = (f.model_lines?.more?.tasks ?? 0) + past.reduce((s, [, m]) => s + (Number(m.tasks) || 0), 0)
-    const others = moreModels + (older?.models ?? 0), otherTasks = moreTasks + (older?.tasks ?? 0)
-    if (others) out.push({ label: t('Other models'),
-      text: [moreModels ? t('{n} more', { n: moreModels }) : '', older?.models ? t('{n} older', { n: older.models }) : ''].filter(Boolean).join(' · ') +
-        ' ' + tn('model: {tasks}|models: {tasks}', others, { tasks: tasksWord(otherTasks) }) + ' (wb stats --all)' })
+    const oldModels = older?.models ?? 0, otherTasks = moreTasks + (older?.tasks ?? 0)
+    if (moreModels || oldModels) out.push({ label: t('Other models'),
+      text: (moreModels && oldModels ? tn('{count} more model and {old} older|{count} more models and {old} older', moreModels, { old: oldModels })
+        : moreModels ? tn('{count} more model|{count} more models', moreModels) : tn('{count} older model|{count} older models', oldModels))
+        + ', ' + t('{tasks} in all', { tasks: tasksWord(otherTasks) }) })
     const ids = shown.length ? new Set<string>(shown.flatMap(([model, m]) => [model, ...(m.variants ?? [])])) : null
     const pick = (entries: [string, Json][]): [[string, Json][], number] => {
       const kept = entries.filter(([m], i) => (ids ? ids.has(m) : i < STATS_SHOWN))
       return [kept, entries.length - kept.length]
     }
-    const counted = (kept: string[], rest: number, report: string) => kept.length
-      ? kept.join(' · ') + (rest ? ' · ' + t('{n} more', { n: rest }) + ` (${report})` : '') : tn('{count} model|{count} models', rest) + ` (${report})`
+    // the models a row names, one a line, and the rest counted: `2 more (wb optimize report)` sent
+    // the reader to a terminal (the unslop pass, 2026-12-04)
+    const listed = (label: string, kept: string[], rest: number) => out.push({ label, text: '',
+      lines: [...kept, ...(rest ? [kept.length ? tn('{count} more model|{count} more models', rest) : tn('{count} model|{count} models', rest)] : [])] })
     const sized = Object.entries<Json>(f.sizes ?? {})
-    if (sized.length) out.push({ label: t('By size'), text: sized.map(([k, v]) => `${roles[k] ?? k} ${v.tasks} (${v.accepted_pct}%)`).join(' · ') })
+    if (sized.length) out.push({ label: t('By role'), text: '', lines: sized.map(([k, v]) => t('{role}: {tasks}, {pct}% landed',
+      { role: roles[k] ?? k, tasks: tasksWord(v.tasks), pct: v.accepted_pct })) })
     const guards = Object.entries<number>(f.guards ?? {})
-    if (guards.length) out.push({ label: t('What stopped agents'), text: guards.sort((a, b) => b[1] - a[1])
-      .map(([g, k]) => `${GUARD_WORDS[g] ?? g} ${k}`).join(' · ') })
+    if (guards.length) out.push({ label: t('What stopped subagents'), text: guards.sort((a, b) => b[1] - a[1])
+      .map(([g, k]) => tn('{what}: once|{what}: {count} times', k, { what: GUARD_WORDS[g] ?? g })).join(' · ') })
     const [helps, helpsRest] = pick(Object.entries(f.helps ?? {}))
     const helped: [string, string[]][] = helps.map(([model, h]): [string, string[]] => [model, Object.entries<Json>(h).filter(([, v]) => v[1])
       .map(([k, v]) => k === 'smaller' ? t('a smaller step helped {n} of {of}', { n: v[0], of: v[1] })
-        : t('a {what} helped {n} of {of}', { what: k, n: v[0], of: v[1] }))]).filter(([, said]) => said.length)
-    helped.forEach(([model, said]) => out.push({ label: t('What helps ({model})', { model: word(model) }), text: said.join(' · ') }))
-    if (helpsRest) out.push({ label: t('What helps'), text: (helped.length ? tn('{count} more model|{count} more models', helpsRest)
-      : tn('{count} model|{count} models', helpsRest)) + ' (wb stats --json)' })
+        : k === 'hint' ? t('a hint helped {n} of {of}', { n: v[0], of: v[1] }) : t('a {what} helped {n} of {of}', { what: k, n: v[0], of: v[1] }))])
+      .filter(([, said]) => said.length)
+    if (helped.length || helpsRest) listed(t('What helps a stuck subagent'), helped.map(([model, said]) => `${word(model)}: ${said.join(', ')}`), helpsRest)
     const [bench, benchRest] = pick(Object.entries(f.bench ?? {}))
-    const sofar = (p: Json) => (p.running ? t('{n} of {of} so far', { n: p.of, of: p.planned }) : t('{n} of {of} before it stopped', { n: p.of, of: p.planned }))
-      + (p.of ? ', ' + t('{n} passed', { n: p.passed }) : '')
-    if (bench.length || benchRest) out.push({ label: t('Bench'), text: counted(bench.map(([m, b]) => `${word(m)} ` +
-      [b.run !== undefined ? `${b.passed}/${b.of} (${b.day})` : '', b.partial ? t('newer run {how}', { how: sofar(b.partial) }) : '']
-        .filter(Boolean).join(', ')), benchRest, 'wb bench report') })
+    // `1/1 (2026-11-21), newer run 1 of 6 before it stopped, 1 passed` (the unslop pass, 2026-12-04)
+    const sofar = (p: Json) => (p.running ? t('a newer run has {n} of {of} cases done, {passed} passed', { n: p.of, of: p.planned, passed: p.passed })
+      : t('a newer run stopped after {n} of {of} cases, {passed} passed', { n: p.of, of: p.planned, passed: p.passed }))
+    if (bench.length || benchRest) listed(t('Bench'), bench.map(([m, b]) => `${word(m)}: ` +
+      [b.run !== undefined ? t('{passed} of {of} cases passed on {day}', { passed: b.passed, of: b.of, day: b.day }) : '', b.partial ? sofar(b.partial) : '']
+        .filter(Boolean).join('; ')), benchRest)
     const [opt, optRest] = pick(Object.entries(f.optimized ?? {}))
-    if (opt.length || optRest) out.push({ label: t('Optimized'), text: counted(opt.map(([m, o]) => `${word(m)} ${Math.round(o.window / 1024)}K` +
-      (o.spill ? ' ' + t('({pct}% on the CPU)', { pct: o.spill }) : ' ' + t('all on the GPU'))), optRest, 'wb optimize report') })
+    if (opt.length || optRest) listed(t('Optimized'), opt.map(([m, o]) => `${word(m)}: ` + t('{n}K context', { n: Math.round(o.window / 1024) }) + ', ' +
+      (o.spill ? t('{pct}% of the model on the CPU', { pct: o.spill }) : t('all on the GPU'))), optRest)
     return out
   }
 
@@ -204,6 +221,10 @@
     track.setAttribute('aria-valuemin', '0'); track.setAttribute('aria-valuemax', '100'); track.setAttribute('aria-valuenow', String(Math.round(frac * 100)))
     return el('div', 'st-meter', el('span', 'st-meter-l', label), track, el('span', 'st-meter-n', said))
   }
+  // a row in the meters' grid with no bar: the watts sat alone under the card, `18 W` with no word
+  // (the unslop pass, 2026-12-04); with `spark`, the busy line under the busy bar, in its column
+  const meterRow = (label: string, mid: Element | null, said: string) =>
+    el('div', `st-meter${mid ? ' st-meter-spark' : ''}`, el('span', 'st-meter-l', label), mid ?? el('span', ''), el('span', 'st-meter-n', said))
   // A Running row is a button that opens the task sheet on its task: its ▶ read as a disclosure
   // and did nothing, so a task was 3 taps from Stats, not 1 (#1339's UX review, 2026-11-26). It
   // says so to the shell (`wb:open-task`, {task}), which opens the sheet as the strip's tap does.
@@ -223,7 +244,7 @@
 
   // Now: liveLines, as cards: a card per GPU (and RAM), Running, Models (the rack), Queue
   function nowCards(top: Json, why: string, n: Names) {
-    if (!top) return [card('st-now-wait', '', el('p', 'small', why ? t("This machine can't be read: {why}", { why }) + ' (wb top --json)' : t('Reading this machine…')))]
+    if (!top) return [card('st-now-wait', '', el('p', 'small', why ? t("Couldn't read this machine: {why}", { why }) : t('Reading this machine…')))]
     const out: HTMLElement[] = []
     for (const g of top.gpus ?? []) {
       const title = el('span', '', g.ram ? 'RAM' : `GPU ${g.index ?? ''}`.trim())
@@ -235,45 +256,51 @@
         const f = g.used / g.total
         body.push(meter(t('Memory'), f, `${gib(g.used)}/${gib(g.total)} GiB`, f > 0.95 ? 'bad' : f > 0.8 ? 'warn' : 'ok'))
       } else if (g.total) body.push(el('p', 'small', g.unified ? t('{n} GiB unified', { n: gib(g.total) }) : `${gib(g.total)} GiB`))
-      const facts = [
-        typeof g.limit === 'number' && g.limit ? t('GPU may wire {n} GiB', { n: gib(g.limit) }) : '',
-        typeof g.watts === 'number' ? `${Math.round(g.watts)} W` : '',
-      ].filter(Boolean)
       if (typeof g.busy === 'number') body.push(meter(t('Busy'), g.busy / 100, `${g.busy}%`, g.busy > 80 ? 'warn' : 'ok'))
       const samples = typeof g.busy === 'number' ? top.busy[busyKey(g)] ?? [] : []
-      if (samples.length > 1) body.push(sparkline(samples, 100, t('Busy over the last {n} readings', { n: samples.length })))
-      if (facts.length) body.push(el('p', 'small st-facts', facts.join(' · ')))
+      if (samples.length > 1) body.push(meterRow('', sparkline(samples, 100, t('Busy over the last {n} readings', { n: samples.length })), ''))
+      if (typeof g.watts === 'number') body.push(meterRow(t('Power'), null, `${Math.round(g.watts)} W`))
+      if (typeof g.limit === 'number' && g.limit) body.push(el('p', 'small st-facts', t('GPU may wire {n} GiB', { n: gib(g.limit) })))
       out.push(el('div', 'card st-gpu', ...body))
     }
     const running = top.running ?? []
+    // a row: the task, then its model and where it is on a line of its own; `running` under a
+    // Running title said it twice, and the empty state said the title again (`Nothing running.`)
+    // (the unslop pass, 2026-12-04)
     out.push(card('st-running', t('Running'), running.length ? el('ul', 'st-list', ...running.map((r: Json) => {
-      const parts = [r.phase ? t(String(r.phase)) : '', r.round ? t('round {n}', { n: r.round }) : '', typeof r.round_s === 'number' ? secs(r.round_s) : '',
-        typeof r.tok_s === 'number' ? `${Math.round(r.tok_s)} tok/s${r.tok_s_from === 'live' ? '' : ' ' + t('(last call)')}` : '',
-        typeof r.context_pct === 'number' ? t('context {pct}%', { pct: r.context_pct }) : '', ...apiParts(r)].filter(Boolean)
+      const round = r.round ? t('round {n}', { n: r.round }) + (typeof r.round_s === 'number' ? ', ' + t('{time} in', { time: secs(r.round_s) }) : '') : ''
+      const parts = [r.phase && r.phase !== 'running' ? t(String(r.phase)) : '', round,
+        typeof r.tok_s === 'number' ? `${Math.round(r.tok_s)}${NB}tok/s${r.tok_s_from === 'live' ? '' : ' ' + t('(last call)')}` : '',
+        typeof r.context_pct === 'number' ? t('{pct}% of the context used', { pct: r.context_pct }) : '', ...apiParts(r)].filter(Boolean)
       const model = r.via === 'api' ? modelWord(String(r.model ?? ''), true, n) : r.label || r.model
       return el('li', 'st-run', openTask(String(r.task ?? ''), el('span', 'st-mark claude', '▶'), el('b', '', String(r.task ?? '')),
-        el('span', 'st-dim', ` ${model} · ${parts.join(' · ')}`)))
-    })) : el('p', 'small', t('Nothing running.'))))
+        el('span', 'st-sub st-dim', [model, ...parts].filter(Boolean).join(' · '))))
+    })) : el('p', 'small', t('A task shows here while a subagent works on it.'))))
     const rack = top.rack ?? []
     const folds = rack.filter((m: Json) => RACK_FOLD.has(m.state) && !(m.tasks ?? []).length)
     const fold = folds.length > RACK_FOLD_MIN ? folds.length : 0
     const rows: HTMLElement[] = (fold ? rack.filter((m: Json) => !folds.includes(m)) : rack).map((m: Json) => {
-      const where = m.state === 'cpu' && typeof m.cpu_bytes === 'number' ? ' ' + t('{n} GiB in RAM', { n: gib(m.cpu_bytes) })
-        : typeof m.gpu_bytes === 'number' ? ' ' + t('{n} GiB on the GPU', { n: gib(m.gpu_bytes) }) + (m.cpu_bytes ? ' + ' + t('{n} on the CPU', { n: gib(m.cpu_bytes) }) : '') : ''
+      const where = m.state === 'cpu' && typeof m.cpu_bytes === 'number' ? ', ' + t('{n} GiB in RAM', { n: gib(m.cpu_bytes) })
+        : typeof m.gpu_bytes === 'number' ? ', ' + t('{n} GiB on the GPU', { n: gib(m.gpu_bytes) }) + (m.cpu_bytes ? ', ' + t('{n} GiB on the CPU', { n: gib(m.cpu_bytes) }) : '') : ''
+      const num = (x: number) => Math.round(x).toLocaleString()
       const nb = (s: string) => s.replace(' tok/s', `${NB}tok/s`)  // the number and its unit kept on one line
-      const facts = [m.write_tok_s ? nb(t('writes ~{n} tok/s', { n: Math.round(m.write_tok_s) })) : '', m.read_tok_s ? nb(t('reads ~{n} tok/s', { n: Math.round(m.read_tok_s) })) : '',
-        m.load_s ? t('loads ~{time}', { time: secs(m.load_s) }) : '', m.why ? t(String(m.why)) : ''].filter(Boolean)
+      // the measures on a line of their own under the name and state: five facts chained with ` · `
+      // wrapped mid-phrase (the unslop pass, 2026-12-04)
+      const facts = [m.write_tok_s ? nb(t('writes ~{n} tok/s', { n: num(m.write_tok_s) })) : '', m.read_tok_s ? nb(t('reads ~{n} tok/s', { n: num(m.read_tok_s) })) : '',
+        m.load_s ? t('loads in ~{time}', { time: secs(m.load_s) }) : '', m.why ? t(String(m.why)) : ''].filter(Boolean)
       const tone = RACK_TONE[m.state] || 'dim'
       return el('li', 'st-model', el('span', `st-mark ${tone}`, RACK_MARK[m.state] ?? '•'), el('span', '', `${m.label || m.model} `),
-        el('span', tone, `${RACK_WORDS[m.state] ?? m.state}${where}`), facts.length ? el('span', 'st-dim', ` · ${facts.join(' · ')}`) : null,
-        (m.tasks ?? []).length ? el('span', 'claude', ` ← ${m.tasks.join(', ')}`) : null)
+        el('span', tone, `${RACK_WORDS[m.state] ?? m.state}${where}`),
+        (m.tasks ?? []).length ? el('span', 'claude', ' · ' + t('running {tasks}', { tasks: m.tasks.join(', ') })) : null,
+        facts.length ? el('span', 'st-sub st-dim', facts.join(' · ')) : null)
     })
-    if (fold) rows.push(el('li', 'st-model st-fold st-dim', t('+{n} more', { n: fold }) + ' (wb top)'))
+    // the rest counted, not sent to `wb top` (the unslop pass, 2026-12-04)
+    if (fold) rows.push(el('li', 'st-model st-fold st-dim', tn('{count} more model, not loaded|{count} more models, not loaded', fold)))
     if (rows.length) out.push(card('st-rack', t('Models'), el('ul', 'st-list', ...rows)))
     const queue = top.queue ?? []
     if (queue.length) out.push(card('st-queue', t('Queue'), el('ul', 'st-list', ...queue.map((q: Json) => el('li', 'st-wait',
       el('span', 'st-mark warn', '◌'), el('span', '', `${q.task} `),
-      el('span', 'st-dim', t('waits for the GPU') + (typeof q.waited_s === 'number' ? ` (${secs(q.waited_s)})` : '')))))))
+      el('span', 'st-dim', typeof q.waited_s === 'number' ? t('waiting for the GPU, {time} so far', { time: secs(q.waited_s) }) : t('waiting for the GPU')))))))
     return out
   }
 
@@ -294,7 +321,8 @@
         continue
       }
       const dd = el('dd', '')
-      dd.append(r.text)
+      if (r.text) dd.append(r.text)
+      for (const line of r.lines ?? []) dd.append(el('span', 'st-line', line))
       if (r.trend) dd.append(sparkline(r.trend, 0, t('{label}: its writing speed over its last tasks', { label: r.label })))
       dl.append(el('div', 'st-row', el('dt', '', r.label), dd))
     }
@@ -418,7 +446,7 @@
           else if (event === 'down') {
             // the server's child died: it says why and tries again itself after `retry` seconds
             snap = null; busy = {}
-            topWhy = (d && d.why ? t(String(d.why)) : t('wb top ended')) + (d && typeof d.retry === 'number' ? '; ' + t('trying again in {n}s', { n: Math.round(d.retry) }) : '')
+            topWhy = (d && d.why ? t(String(d.why)) : t('the readings stopped')) + (d && typeof d.retry === 'number' ? '; ' + t('trying again in {n}s', { n: Math.round(d.retry) }) : '')
             drawNow()
           }
         }

@@ -1,8 +1,14 @@
 /* The Stats view (#1285): Now and the history, after app.css. Every colour is a page token, so
    the charts follow light and dark with the rest */
 #stats-body { min-width: 0; }
-.st-h { margin: 4px 2px 8px; font: 600 12px/1.3 var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
-.st-hist-box .st-h { margin-top: 16px; }
+/* Now and History: the serif of the other views' titles, in sentence case (the unslop pass,
+   2026-12-04: uppercase tracked labels, NOW and HISTORY) */
+.st-h { margin: 4px 2px 8px; font: 600 18px/1.25 var(--serif); letter-spacing: .01em; color: var(--fg); }
+.st-hist-box .st-h { margin-top: 24px; }
+/* card titles in the serif Settings, Studio and Connect use: Stats' were the page's one sans */
+#view-stats .card h3 { margin-bottom: 8px; font: 600 16px/1.3 var(--serif); letter-spacing: .01em; }
+#view-stats .card h3 .st-dim { font-weight: 400; }
+.view-in .st-today { margin: 0 2px 12px; }
 .view-in .st-retry { margin: 0 0 8px; }
 .st-now-box[hidden] + .st-hist-box .st-h { margin-top: 4px; }
 .st-dim, .view-in .dim { color: var(--dim); }
@@ -11,7 +17,9 @@
 .view-in .bad { color: var(--bad); }
 .view-in .claude { color: var(--accent-text); }
 
-/* Now: a card per GPU (and RAM), Running, Models, Queue */
+/* Now: a card per GPU (and RAM), Running, Models, Queue; the cards of a row the same height, so
+   Running isn't a stub beside the GPU's */
+.st-now { align-items: stretch; }
 .st-gpu-h { overflow-wrap: anywhere; }
 .st-meter { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) 7.5em; align-items: center; gap: 10px;
   margin: 8px 0; font-size: 13.5px; }
@@ -22,31 +30,41 @@
 .st-fill.warn { background: var(--warn); }
 .st-fill.bad { background: var(--bad); }
 .st-spark { display: block; width: 100%; height: 32px; margin: 6px 0 2px; overflow: visible; }
+/* the busy line under the busy bar, in its column; Power's row has no bar */
+.st-meter-spark { margin: -6px 0 4px; }
+.st-meter-spark .st-spark { height: 20px; margin: 0; }
 .st-spark-line { fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round;
   vector-effect: non-scaling-stroke; }
 .st-spark-fill { fill: var(--accent-soft); stroke: none; opacity: .7; }
 .view-in .card p.st-facts { margin: 4px 0 0; }
 .st-list { list-style: none; margin: 0; padding: 0; font-size: 14px; line-height: 1.45; }
-.st-list li { display: block; padding: 5px 0 5px 1.4em; text-indent: -1.4em; overflow-wrap: anywhere; }
+.st-list li { display: block; padding: 8px 0 8px 1.4em; text-indent: -1.4em; overflow-wrap: anywhere; }
+.st-list li:first-child { padding-top: 0; }
+.st-list li:last-child { padding-bottom: 0; }
+/* a row's measures on their own line under its name */
+.st-sub { display: block; text-indent: 0; font-size: 13px; }
 .st-list li + li { border-top: 1px solid var(--line); }
 .st-mark { display: inline-block; width: 1.4em; text-indent: 0; }
 .st-mark.dim { color: var(--dim); }
 .st-run b { font-weight: 600; }
-.st-fold { font-size: 13px; }
+.st-fold { font-size: 13px; text-indent: 0; }
 
 /* the history: label and text a row, the label above on a phone, beside from 601px */
 .st-rows { margin: 0; }
-.st-row { padding: 8px 0; }
+.st-row { padding: 10px 0; }
 .st-row + .st-row { border-top: 1px solid var(--line); }
 .st-row:first-child { padding-top: 0; }
 .st-row:last-child { padding-bottom: 0; }
-.st-rows dt { font: 600 13px/1.35 var(--sans); }
+.st-rows dt { font: 400 14px/1.45 var(--sans); color: var(--dim); overflow-wrap: anywhere; }
 .st-rows dd { margin: 2px 0 0; font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.st-rows dd .st-line { display: block; }
 .st-rows dd .st-spark { height: 22px; max-width: 160px; margin: 4px 0 0; }
 .view-in .card p.st-note { margin-bottom: 10px; color: var(--warn-text); }
 @media (min-width: 601px) {
-  .st-row { display: grid; grid-template-columns: minmax(9em, 13em) minmax(0, 1fr); gap: 14px; align-items: start; }
+  .st-row { display: grid; grid-template-columns: minmax(9em, 14em) minmax(0, 1fr); gap: 16px; align-items: start; }
   .st-rows dd { margin: 0; }
 }
 /* the history card spans both columns: its rows are the length of the pane's lines */
 @media (min-width: 1100px) { .st-hist .st-history { grid-column: 1 / -1; } }
+/* Spend this week (app.ts's, index.html's card) below it the same width, not half a row */
+@media (min-width: 1100px) { #view-stats #spend-card { grid-column: 1 / -1; } }
