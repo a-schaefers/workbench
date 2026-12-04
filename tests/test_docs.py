@@ -444,7 +444,7 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertIn("Never change a setting unasked", skill)  # the rule for every other setting stands
         self.assertIn("It keeps How you work up to date as it learns you, and tells you each change.",
                       story.text("skill.asks", "claude-code"))
-        self.assertIn("adds what it learns about how you work and tells you each change; edit anything", view)
+        self.assertIn("reads this before media work and adds what it learns, telling you each change", view)
         # the old words, nowhere the user or the driver reads them (Settings' own rule, "changes one
         # only when you ask and say yes", stands: the Settings tab holds no Studio row)
         old = re.compile(r"only you change it|changes it only when you ask|edits How you work unless you ask|"

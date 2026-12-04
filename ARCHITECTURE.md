@@ -10619,8 +10619,8 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   panel, 2026-12-02). *shared* ends with `studio-pointer`, an info row (`STUDIO_POINTER_TEXT`, `view: "studio"`).
 - *studio*, **the studio rows** (`studio_rows`, drawn by the Studio view alone): `studio.page` (`page`: `value` the
   text, `version`, `lines`, `max` `studio.PAGE_MAX`, `ts` the file's mtime, `edited` its newest log row `{ts, by}` at
-  any age, and the view's `intro`, `precedence`, `who` and `pointer`, `ASKING_POINTER`, "Asking first is in
-  Settings: its lines are kept in How you work's Asking section."; a value is JSON `{text, base}`, `base` the version it was edited from, 0-64 hex, the text at most
+  any age, and the view's `intro`, `precedence`, `who` and `pointer`, `ASKING_POINTER`, "When to ask you before
+  acting is set in Settings › Asking first, and saved here under Asking."; a value is JSON `{text, base}`, `base` the version it was edited from, 0-64 hex, the text at most
   `PAGE_MAX` bytes, written to a temp file `page-*.md` in `studio.state_dir()`, removed after the call →
   `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.found` (`found`: found.json as `wb studio` wrote it,
   `age`, and `defaults`, `settings.media_defaults`: `[{kind, label, name, key}]`, each media kind's default engine as
@@ -11035,29 +11035,30 @@ look or a note changes no setting, so moves no rev), on the window's `focus`, an
 Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), each dispatching
 `wb-settings-wrote` on `document` (true while it waits) so Settings doesn't toast it as another's change.
 
-- **The page**: the `h1` "Studio", `intro` (the `studio.page` row's, story.py's `studio.intro`: "Pictures, sound,
-  video and 3D, made by <who> with the tools on this computer and the services you choose, and what <who> has
-  learned about how you work.", widened by the owner-approved Studio vs Settings review, 2026-12-04), the cards,
+- **The page**: the `h1` "Studio", `intro` (the `studio.page` row's, story.py's `studio.intro`: "The tools <who> uses
+  for pictures, sound, video and 3D, and how you like that work done.", the owner's unslop pass, 2026-12-04), the cards,
   and `precedence` under them. Studio holds what the driver finds and learns; every choice from a set or a
   number is Settings' (the same review: Asking first and the paid limit moved there, *The Settings view*). The
   driver is named as the state's `driver.who`
   names it, else (no one driver: `Claude or OpenCode`) the `studio.page` row's `who`, else the story's `any`; the rows' own sentences
   come from the same fact (`settings._driver_key`), and a new `driver.who` reads them again.
 - **Cards** (`details.card.set-fold.sd-card[data-card]`, each `<summary>` its name and one line of its
-  state): *How <who> will choose* (`choose`: hidden with no lines; `Written by <who> in the terminal · <age>`,
-  `· before your last change to How you work` when `stale`; each line with its source dim; Ask "Change how it
-  chooses"), *How you work* (`page`; under a rule its pointer, the row's `pointer`, "Asking first is in Settings:
-  its lines are kept in How you work's Asking section.", and Open Asking first, which goes to Settings with
+  state): *How <who> will choose* (`choose`: hidden with no lines; `Written by <who> · <age>`,
+  `, before your last change to How you work` when `stale`; each line with its source dim; Ask "Tell <who> how to
+  choose"), *How you work* (`page`; under a rule its pointer, the row's `pointer`, "When to ask you before acting is
+  set in Settings › Asking first, and saved here under Asking.", and Open Asking first, which goes to Settings with
   `wb-settings-group` `asking`, that card opened and brought into view; its folded line the page's lines),
   *What <who> can use* (`found`: who found it
-  and when, each age refreshed in place; Look again and Ask; the counts; a legend; one `details.sd-group`
-  per kind made, the first `GROUP_SHOWN` 5 rows then `and N more in <group>`, each row the name and its dim
+  and when (`Found by <who> · <age>`, the place named only when it isn't the terminal), each age refreshed in
+  place; Ask <who> to look again; the counts; a legend; the line on what subagents get (ffmpeg, ffprobe and magick,
+  plus a connected app the driver allows); one `details.sd-group`
+  per kind made, its name in sentence case and its count dim, the first `GROUP_SHOWN` 5 rows then `and N more in <group>`, each row the name and its dim
   tags, `new` in the accent text; each media kind's default engine (the row's `defaults`, #1751) a `default <kind>
   engine` tag on its item, read-only, a link (`.sd-default`) that opens Settings at that `media-<kind>` row (`wb-settings-row`),
-  and one this look didn't find said in a line with the same link; the other how-tos and Recipes lines; an empty state per case: not looked
-  yet, nothing found, only ffmpeg), *<who>'s notes* (`learned`: under `Sessions in workbench mode read` the user's standing
+  and one this look didn't find said in a line with the same link; the other how-tos (`N how-tos go with no tool listed here`) and Recipes lines; an empty state per case: not looked
+  yet, nothing found, only ffmpeg), *<who>'s notes* (`learned`: under `From you` the user's standing
   notes, wb notes (the mod and the OpenCode plugin hand them only to a session in workbench mode) (`user_notes`: Asking's answers to offers, the declined ones too, #1751), each a number and a Drop
-  sent at once by its id as `studio.user-drop`; then, under `About tools` when both are there, the driver's own,
+  sent at once by its id as `studio.user-drop`; then, under `From <who>` when both are there, the driver's own,
   the newest `NOTES_SHOWN` 5, each with its number, day and a Drop sent at once by its id, then `and N more`; Ask
   about them). From 1100 px two
   columns (`.sd-two`, How you work and the notes left, How it will choose and what it can use right), else

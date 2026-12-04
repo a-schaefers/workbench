@@ -32,7 +32,7 @@
     const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe']); // the lane's two: enough for cuts, not for drawing
     // who changed How you work, as settings-changes.jsonl's `by` says it, in the page's second person
     // what goes to the driver (ASK, the asks' texts) stays in English: the page's words alone are translated
-    const BY = { web: t('you'), terminal: t('you in the terminal'), claude: 'Claude', opencode: 'OpenCode', agent: t('an agent'), other: t('another driver') };
+    const BY = { web: t('you'), terminal: t('you in the terminal'), claude: 'Claude', opencode: 'OpenCode', agent: t('a subagent'), other: t('another AI tool') };
     // the Ask links' requests: each one a [web chat] prompt the user sends; the write and the merge ask
     // for a change, which the driver makes and says in a line, as it keeps How you work (2026-12-02)
     const ASK = {
@@ -310,7 +310,7 @@
         draw(out);
         c.body.replaceChildren(out);
     };
-    // an age said in a line ("Found by Claude in the terminal · 2 h ago"): its words kept fresh in place
+    // an age said in a line ("Found by Claude · 2 h ago"): its words kept fresh in place
     // at each read (refreshAges), so a card isn't drawn again only because a minute went by
     const aged = (tag, cls, ts, words) => {
         const e = el(tag, cls, words(ago(ts)));
@@ -444,7 +444,7 @@
         askPointer.textContent = p?.pointer ? t(String(p.pointer)) : '';
         // yours and the driver's: it adds what it learns and says each change (the owner, 2026-12-02:
         // "the workbench is automatically molded to him"; the user alone changing it was too rigid)
-        hint.textContent = t("In your words: what you make, the apps you like, what you'll pay for and when to ask first, and anything never to do. {who} reads this before media work. Yours and {who}'s: {who} adds what it learns about how you work and tells you each change; edit anything.", { who: w });
+        hint.textContent = t('What you make and how you like it done, in your words. {who} reads this before media work and adds what it learns, telling you each change.', { who: w });
         writeAsk.textContent = ver ? t('Ask {who} to bring it up to date', { who: w }) : t('Ask {who} to write it', { who: w });
         // the inline box: the draft, else the page (its caret kept when the text is the same)
         const want = draft ? draft.text : text;
@@ -635,10 +635,11 @@
                 body.append(para('small', t("{who} hasn't looked yet. It looks the first time you ask for a picture, a sound or a video edit.", { who: w })), askLink(t('Ask {who} to look now', { who: w }), () => ASK.look));
                 return;
             }
+            // where it looked said only when it wasn't the terminal, where a look always runs today
             body.append(aged('p', 'small sd-found sd-aged', f.ts, a => (f.where && f.where !== 'terminal' ? t('Found by {who} in the {where}', { who: f.who, where: t(f.where) })
-                : t('Found by {who} in the terminal', { who: f.who })) + ` · ${a}`), askLink(t('Look again'), () => ASK.look));
+                : t('Found by {who}', { who: f.who })) + ` · ${a}`), askLink(t('Ask {who} to look again', { who: w }), () => ASK.look));
             if (!f.items.length) {
-                body.append(para('small', t("Nothing for pictures, sound or video on this computer. That's fine for code work: ask when you need something.")));
+                body.append(para('small', t('No tools for pictures, sound or video on this computer. {who} can suggest some when you need them.', { who: w })));
                 return;
             }
             const c = f.counts;
@@ -652,14 +653,15 @@
             const dl = el('ul', 'small sd-legend-list');
             for (const [tag, d] of [[t('connected'), t('{who} drives it directly', { who: w })], [t('command'), t('{who} runs it', { who: w })],
                 [t('how-to'), t('instructions {who} follows', { who: w })],
-                [t('generator'), t('makes files, on this computer or online')], [t('app'), t('installed: you work in it')],
-                [t('online') + ' · ' + t('files go to {where}', { where: '…' }), t('your files go to that service')], [t('new'), t('found in this look')]]) {
+                [t('generator'), t('makes files, on this computer or online')], [t('app'), t('installed for you to work in')],
+                [t('online') + ' · ' + t('files go to {where}', { where: '…' }), t('runs on that service, which gets your files')], [t('new'), t('found in the latest look')]]) {
                 const li = el('li');
                 li.append(el('b', '', tag), `: ${d}`);
                 dl.append(li);
             }
             legend.append(dl);
-            body.append(legend, el('p', 'small sd-dim', t('{who} uses these itself; coding agents get only ffmpeg, ffprobe, magick and a connected app you name for them in commands.json.', { who: w })));
+            // the lane's tools (context.py); a connected app for subagents is the driver's to grant, never a file the user edits
+            body.append(legend, el('p', 'small sd-dim', t('Subagents can use only ffmpeg, ffprobe and magick, plus a connected app if you ask {who} to allow one.', { who: w })));
             let first = true;
             for (const [g, name] of GROUPS) {
                 const items = f.items.filter(it => it.group === g);
@@ -687,15 +689,15 @@
             // a default this look didn't find (an engine added since): said with its link all the same
             const unseen = defaults.filter(d => !f.items.some(it => it.name === d.name));
             if (unseen.length) {
-                const p = el('p', 'small sd-dim sd-defaults');
+                const p = el('p', 'small sd-dim sd-defaults sd-after');
                 unseen.forEach((d, i) => { if (i)
                     p.append(' · '); p.append(`${d.name}: `, defaultMark(d)); });
                 body.append(p);
             }
             if (f.howtos_other)
-                body.append(el('p', 'small sd-dim', t('Other how-tos') + ` · ${f.howtos_other}: ` + t('instructions that pair with no tool here')));
+                body.append(el('p', 'small sd-dim sd-after', tn('{count} how-to goes with no tool listed here|{count} how-tos go with no tool listed here', f.howtos_other)));
             if (f.items.every(it => COMMAND_ONLY.has(it.name))) {
-                body.append(para('small', t('Enough for cuts, conversions, captions and loudness. For drawing or generating, tell {who} what you make and ask what to add.', { who: w })), askLink(t('Ask {who} what to add', { who: w }), () => ASK.add));
+                body.append(para('small', t('Enough for cuts, conversions, captions and loudness. Drawing or generating needs more.')), askLink(t('Ask {who} what to add', { who: w }), () => ASK.add));
             }
             if (f.sees_images === false)
                 body.append(para('small', t("This model can't look at pictures, so {who} checks them by measuring: size, colours, loudness.", { who: w })));
@@ -717,10 +719,10 @@
         const r = row('studio.learned'), notes = r?.notes || [], yours = r?.user_notes || [], w = who();
         const n = notes.length + yours.length;
         notesCard.title.textContent = t("{who}'s notes", { who: w });
-        notesCard.sum.textContent = !n ? t('none') : notes.length ? `${n} · ` + t('newest {day}', { day: dayWord(notes[0].ts) }) : String(n);
+        notesCard.sum.textContent = !n ? t('none') : tn('{count} note|{count} notes', n) + (notes.length ? ' · ' + t('newest {day}', { day: dayWord(notes[0].ts) }) : '');
         fill(notesCard, JSON.stringify([notes, yours, w, dropping, notesRefusal]), body => {
             if (!n) {
-                body.append(para('small', t("None yet. When a tool surprises {who}, it notes it here and tells you; your answers to its offers are kept here too.", { who: w })));
+                body.append(para('small', t('What {who} learns about tools as it works, and your answers to its offers, will show here.', { who: w })));
                 return;
             }
             const line = (key, x, i, label) => {
@@ -752,13 +754,13 @@
             // wb notes (#1751): what sessions in workbench mode read (the mod and the OpenCode plugin hand them to no
             // other session), Asking's answers to offers and the declined ones among them, which wb studio prints too
             if (yours.length) {
-                body.append(el('h4', 'sd-notes-head', t('Sessions in workbench mode read')), el('p', 'small sd-dim', t("Your answers to {who}'s offers, and how you want work handed out: kept so {who} doesn't ask again.", { who: w })));
+                body.append(el('h4', 'sd-notes-head', t('From you')), el('p', 'small sd-dim', t("Your answers to {who}'s offers and how you want work handed out, kept so it doesn't ask again.", { who: w })));
                 list('sd-yours', yours, USER_DROP, (n, note) => t('Drop standing note {n}: {note}', { n, note }));
             }
             if (notes.length) {
                 if (yours.length)
-                    body.append(el('h4', 'sd-notes-head', t('About tools')));
-                body.append(el('p', 'small sd-dim', t('Notes about tools only. What you like goes in How you work.')));
+                    body.append(el('h4', 'sd-notes-head', t('From {who}', { who: w })));
+                body.append(el('p', 'small sd-dim', t('What {who} has learned about tools. What you like goes in How you work.', { who: w })));
                 list('sd-tools', notes, DROP, (n, note) => t('Drop note {n}: {note}', { n, note }));
             }
             if (notesRefusal)
@@ -772,10 +774,10 @@
         chooseCard.box.hidden = !lines.length; // none yet: the card isn't shown
         chooseCard.title.textContent = t('How {who} will choose', { who: w });
         const ts = typeof r?.ts === 'number' ? r.ts : null;
-        chooseCard.sum.textContent = `${lines.length}${ts != null ? ` · ${ago(ts)}` : ''}`;
+        chooseCard.sum.textContent = tn('{count} line|{count} lines', lines.length) + (ts != null ? ` · ${ago(ts)}` : '');
         fill(chooseCard, JSON.stringify([lines, ts, r?.stale, by, w]), body => {
             if (ts != null)
-                body.append(aged('p', 'small sd-found sd-aged', ts, a => t('Written by {who} in the terminal', { who: by }) + ` · ${a}${r?.stale ? ' · ' + t('before your last change to How you work') : ''}`));
+                body.append(aged('p', 'small sd-found sd-aged', ts, a => t('Written by {who}', { who: by }) + ` · ${a}${r?.stale ? ', ' + t('before your last change to How you work') : ''}`));
             const list = el('ul', 'sd-choose');
             for (const l of lines) {
                 const m = /^(.*?)\s*(\([^()]+\))$/.exec(l);
@@ -785,7 +787,7 @@
                     li.append(' ', el('span', 'small sd-src', m[2]));
                 list.append(li);
             }
-            body.append(list, askLink(t('Change how it chooses'), () => ASK.choose));
+            body.append(list, askLink(t('Tell {who} how to choose', { who: w }), () => ASK.choose));
         });
     }
     function fillHead() {
