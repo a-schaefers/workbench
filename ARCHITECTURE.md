@@ -2657,7 +2657,10 @@ deliberately hostile process.
   them (`GNUPGHOME`, `DOCKER_CONFIG`, `KUBECONFIG`, `HISTFILE`, `SEMGREP_SETTINGS_FILE`…), and
   Claude's directory (`secret_paths`); and workbench's own files (`private_paths`): `$WB_HOME` and
   its config wherever the `WB_*` variables move it (the audit read the chat token from a lane,
-  enough to post to Claude as the user). Of `$WB_HOME`, the task's directory, `rules/<task>/` and
+  enough to post to Claude as the user), and `~/.workbench-tokens` (`chat.tokens_dir`, where the
+  Connect page has the user keep a client's token, one speaking as them; a file
+  `WORKBENCH_TOKEN_FILE` names elsewhere is in `SECRET_VARS`, and the clients' variables are
+  `SECRET_ENV`'s, never in the agent's environment: #1765). Of `$WB_HOME`, the task's directory, `rules/<task>/` and
   a repo with its git directory lying there (a bench replay's clone, #858) stay readable.
   Readable on purpose (an unreadable one ends the install): the files a build reads its
   repositories and logins from (`.npmrc`, `.yarnrc.yml`, `.m2/settings.xml`,

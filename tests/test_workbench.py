@@ -16518,6 +16518,30 @@ class Lane(Base):
         Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"paths": ["*"]}))
         self.assertIsNone(context.read_rules(task))
 
+    def test_the_connect_pages_token_files_are_hidden_from_every_lane_landlock_and_seatbelt_alike(self):
+        # #1765 (#1737's scan, 2026-12-04): the Connect page has the user keep a client's token,
+        # one speaking as them, in ~/.workbench-tokens/<name>; the lane hid chat-token but read
+        # that dotfile directory, so an agent could `cat` it and post to the driver as the user
+        home = self.fake_home()
+        moved = home / ".dotfiles" / "hermes-token"      # where WORKBENCH_TOKEN_FILE moved one
+        files = [home / ".workbench-tokens" / "hermes", moved, home / ".dotfiles" / "vimrc"]
+        for f in files:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("wbu-x")
+        patcher = mock.patch.dict(os.environ, {"WORKBENCH_TOKEN_FILE": str(moved)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        task = self.bare_task("t-1765", self.repo)
+        task.worktree.mkdir()
+        rules, readable, writable = context.read_rules(task), context.readable(task), context.writable(task)
+        self.assertEqual([self.seatbelt_reads(rules, writable, f) for f in files], [False, False, True])
+        self.assertEqual([self.landlock_reads(readable, writable, f) for f in files], [False, False, True])
+        for f in files[:2]:
+            self.assertIsNotNone(context.lane_refusal(str(f)))  # nor granted back by `wb allow --path`
+        # and the clients' variables never reach an agent's environment
+        for k in ("WORKBENCH_TOKEN", "WORKBENCH_TOKEN_FILE", "CLAUDE_WB_TOKEN"):
+            self.assertFalse(runner.env_kept(k, str(moved), set()), k)
+
     # #1194's review (2026-11-24): with Library readable, each of these tools' macOS logins was
     # read while its Linux twin was hidden: each row is (macOS, Linux)
     MAC_TWINS = [("Library/Application Support/sops/age/keys.txt", ".config/sops/age/keys.txt"),

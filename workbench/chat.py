@@ -4765,6 +4765,12 @@ def tokens_view() -> list[dict]:
 TOKEN_FILE_HINT = "~/.workbench-tokens/{name}"  # where the page suggests a token be kept (0600)
 
 
+def tokens_dir() -> Path:
+    """TOKEN_FILE_HINT's directory, where the Connect page has the user keep clients' tokens: out
+    of every agent's lane (context.private_paths, #1765)."""
+    return Path(os.path.expanduser(TOKEN_FILE_HINT)).parent
+
+
 def connect_blocks(url: str, mcp: str, skill: str) -> dict:
     """The Connect page's copy-paste setup for this machine (#1724): {key: text}, `{name}` standing
     for the token's name the page fills in. Each client reads the token from WORKBENCH_TOKEN_FILE,
