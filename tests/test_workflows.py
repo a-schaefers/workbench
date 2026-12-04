@@ -211,6 +211,14 @@ class ReleaseGates(unittest.TestCase):
                 got = job(workflow, name)
                 secs = int(re.search(r"SUITE_DEADLINE: '(\d+)'", got)[1])
                 self.assertLess(secs, int(re.search(r"timeout-minutes: (\d+)", got)[1]) * 60)
+        # macOS's is the unittest process's own (tests/__init__.py), and fails what it reaches: at
+        # 2700 it would have failed green shards, which ran up to 54.6 minutes (run 47361350863,
+        # 2026-12-04, its review). Past the slowest green one with room for the suite to grow, and
+        # short of the timeout by the job's setup and the dump
+        mac = job("nightly.yml", "macos")
+        secs = int(re.search(r"SUITE_DEADLINE: '(\d+)'", mac)[1])
+        self.assertGreaterEqual(secs, (55 + 15) * 60)
+        self.assertGreaterEqual(int(re.search(r"timeout-minutes: (\d+)", mac)[1]) * 60 - secs, 10 * 60)
         self.assertIn("SUITE_DEADLINE", job("nightly.yml", "wsl").split("WSLENV:")[1].split("\n")[0])
         script = (ROOT / "scripts" / "ci-wsl.sh").read_text()
         self.assertIn("SUITE_DEADLINE", script.split("--preserve-env=")[1].split(" ")[0])

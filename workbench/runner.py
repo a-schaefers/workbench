@@ -79,7 +79,8 @@ def _on_term(signum, frame):
 # it started its round and ran it for good, the task never stuck (nightly 46097721995, check (1),
 # 2026-11-28: the shutdown test's t-s2 left `running`, its agent started as the signal came).
 # Raised again at the next safe point (stop_if_lost): before the agent starts, each pass of the
-# round's and the tests' wait, each round, every Watcher.wait (the lease's and slots' queues).
+# round's and the tests' wait, each round, every Watcher.wait (the lease's and slots' queues),
+# all in the main thread: a daemon thread's wait (the steer bell's) leaves it for the main one.
 LOST: list = []
 
 
@@ -90,7 +91,12 @@ def _unraisable(u, _before=sys.unraisablehook) -> None:
 
 
 def stop_if_lost() -> None:
-    """Raise the Stopped a finalizer swallowed, once: at a point where it unwinds as any other."""
+    """Raise the Stopped a finalizer swallowed, once: at a point where it unwinds as any other.
+    In the main thread only, where the signal's own Stopped would have been: raised in another
+    (the steer bell's Watcher.wait) it ended that thread alone and cleared LOST, and the round ran
+    on (its review, 2026-12-04). Elsewhere it returns, LOST kept for the main thread's next check."""
+    if threading.current_thread() is not threading.main_thread():
+        return
     if LOST:
         LOST.clear()
         raise Stopped()

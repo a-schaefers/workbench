@@ -171,7 +171,8 @@ class Watcher:
                 changed.append(path)
 
     # Run before every wait, so it raises before blocking: the runner's stop_if_lost, a SIGTERM's
-    # stop that a finalizer swallowed while a runner queued for the GPU or a provider's slot
+    # stop that a finalizer swallowed while a runner queued for the GPU or a provider's slot (in
+    # the main thread only: another thread's wait, the steer bell's, returns from it at once)
     CHECKS: list = []
 
     def wait(self, timeout: float | None = None, settle: float = 0.02) -> list[Path]:

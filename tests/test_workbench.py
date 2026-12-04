@@ -10224,6 +10224,26 @@ class Steering(Base):
         self.assertIn("resumed t-s1", out)
         self.assertIn("resumed t-s2", out)
 
+    def lose_a_stop(self):
+        """A SIGTERM under the runner's _on_term, raised inside a finalizer (Popen.__del__'s
+        place): Python drops the Stopped and runner._unraisable records it in LOST."""
+        class Finalized:
+            def __del__(self):
+                signal.raise_signal(signal.SIGTERM)  # _on_term runs here, inside the finalizer
+
+        if not getattr(self, "_lost_cleanups", False):
+            self._lost_cleanups = True
+            self.addCleanup(runner.LOST.clear)
+            self.addCleanup(runner.SIGNALLED.clear)
+            self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        self.assertIs(sys.unraisablehook, runner._unraisable)  # a runner's, from its import
+        signal.signal(signal.SIGTERM, runner._on_term)  # as main() does
+        said = io.StringIO()
+        with mock.patch.dict(runner.CURRENT, clear=True), redirect_stderr(said):
+            Finalized()  # dropped at once: the Stopped never reaches this frame
+        self.assertIn("runner.Stopped", said.getvalue())  # still said, in runner.log
+        self.assertEqual(len(runner.LOST), 1)
+
     def test_a_stop_python_drops_in_a_finalizer_still_stops_the_runner_at_its_next_safe_point(self):
         # nightly 46097721995, check (1), 2026-11-28: the shutdown's SIGTERM reached t-s2's runner
         # inside Popen.__del__ after a git call; Python printed _on_term's Stopped as "Exception
@@ -10232,22 +10252,7 @@ class Steering(Base):
         self.start("t-lost", "ok", "--no-base-check")
         wait_phase("t-lost", {"review"})
         task = store.Task("t-lost")
-        self.addCleanup(runner.LOST.clear)
-        self.addCleanup(runner.SIGNALLED.clear)
-        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
-        self.assertIs(sys.unraisablehook, runner._unraisable)  # a runner's, from its import
-
-        class Finalized:  # Popen.__del__'s place
-            def __del__(self):
-                signal.raise_signal(signal.SIGTERM)  # _on_term runs here, inside the finalizer
-
-        def lose_a_stop():
-            signal.signal(signal.SIGTERM, runner._on_term)  # as main() does
-            said = io.StringIO()
-            with mock.patch.dict(runner.CURRENT, clear=True), redirect_stderr(said):
-                Finalized()  # dropped at once: the Stopped never reaches this frame
-            self.assertIn("runner.Stopped", said.getvalue())  # still said, in runner.log
-            self.assertEqual(len(runner.LOST), 1)
+        lose_a_stop = self.lose_a_stop
 
         lose_a_stop()
         with self.assertRaises(runner.Stopped):
@@ -10282,6 +10287,82 @@ class Steering(Base):
         with watch.Watcher(task.dir) as w, self.assertRaises(runner.Stopped):
             w.wait(30)
         self.assertLess(time.monotonic() - began, 15)
+
+    def test_a_lost_stop_is_raised_in_the_main_thread_only_never_in_a_thread_that_would_die_alone(self):
+        # its review, 2026-12-04: the steer bell (a daemon thread) waits in Watcher.wait, whose
+        # CHECKS run stop_if_lost; raised there, the Stopped ended the bell alone and cleared LOST,
+        # and the main thread never stopped: the agent ran on
+        from workbench import watch
+        self.lose_a_stop()
+        got = []
+
+        def bell():
+            try:
+                runner.stop_if_lost()
+                with watch.Watcher(store.home()) as w:
+                    w.wait(0)
+                got.append("returned")
+            except runner.Stopped:
+                got.append("raised")
+        t = threading.Thread(target=bell, daemon=True)
+        t.start()
+        t.join(10)
+        self.assertEqual(got, ["returned"])
+        self.assertEqual(len(runner.LOST), 1)  # kept for the main thread
+        with self.assertRaises(runner.Stopped):
+            runner.stop_if_lost()
+        self.assertEqual(runner.LOST, [])
+
+    def test_a_stop_lost_as_the_agent_starts_or_between_rounds_ends_the_round_or_starts_none(self):
+        # nightly 46097721995's t-s2: its agent started as the signal came. Lost just after the
+        # agent's Popen, the round's loop raises it on its first pass (the steer bell's thread
+        # leaves it to the main one), and the agent is stopped with the runner
+        self.start("t-lost2", "ok", "--no-base-check")
+        wait_phase("t-lost2", {"review"})
+        task = store.Task("t-lost2")
+        real = subprocess.Popen
+        agents = []
+
+        def spy(argv, *a, **kw):
+            proc = real(argv, *a, **kw)
+            if isinstance(argv, (list, tuple)) and context.AGENT in argv:
+                agents.append(proc)
+                self.addCleanup(proc.wait, 10)
+                self.addCleanup(proc.kill)
+                self.lose_a_stop()  # as the agent starts
+            return proc
+        with mock.patch.object(runner.subprocess, "Popen", spy), self.assertRaises(runner.Stopped):
+            runner.run_round(task, 1)
+        self.assertEqual(len(agents), 1)
+        self.assertEqual(runner.LOST, [])
+
+        # Lost between rounds (a git call after the tests): the head of the next round raises it,
+        # before the round's load, status or agent
+        from workbench import models
+        m = models.Model(id="fake/m", provider="fake", name="m", base_url="http://127.0.0.1:9/v1",
+                         engine="ollama", label="fake/m")
+        rounds = []
+
+        def a_round(*a, **kw):
+            rounds.append(a)
+            raise AssertionError("a round started after the lost stop")
+
+        def lost_before_the_loop(*a):  # _cap_wait: no spend stop to wait behind
+            self.lose_a_stop()
+            return False
+        with mock.patch.object(runner, "_credit_move", return_value=None), \
+                mock.patch.object(runner.models, "lease_for", return_value=nullcontext(object())), \
+                mock.patch.object(runner, "cards_now", return_value={}), \
+                mock.patch.object(runner, "_load", return_value=0), \
+                mock.patch.object(runner, "_loaded"), mock.patch.object(runner.tuning, "tune"), \
+                mock.patch.object(runner, "_agents_gpu", return_value=False), \
+                mock.patch.object(runner, "_cap_wait", side_effect=lost_before_the_loop), \
+                mock.patch.object(runner, "_end_agent"), \
+                mock.patch.object(runner, "run_round", side_effect=a_round), \
+                self.assertRaises(runner.Stopped):
+            runner._leased(task, m, lambda msg: None)
+        self.assertEqual(rounds, [], "a round started")
+        self.assertEqual(runner.LOST, [])
 
     def test_a_task_the_quit_stopped_is_parked_out_of_wb_status_until_it_is_picked_up(self):
         # #541: /workbench-quit left t1 stuck, "awaiting review" in the status line and offered to

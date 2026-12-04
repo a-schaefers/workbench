@@ -1435,7 +1435,9 @@ round for good (nightly 46097721995, 2026-11-28): `sys.unraisablehook` (`runner.
 at import) records it in `runner.LOST`, and `stop_if_lost` raises it again, once, at the next safe
 point: before the agent's `Popen`, each pass of the round's loop and of the tests' wait, the head
 of each round, and every `watch.Watcher.wait` (`Watcher.CHECKS`: the GPU lease's and the provider
-slots' queues). wb's own stops mark status `stopping`
+slots' queues), in the main thread only: raised in the steer bell's thread (its `Watcher.wait`) it
+ended that thread alone and the round ran on (its review, 2026-12-04), so there it returns, `LOST`
+kept for the main thread's next check. wb's own stops mark status `stopping`
 first (`cli._stop_runner`: a `stopped` event `by: reviewer`). A SIGTERM without the mark (shutdown,
 logout, `kill`) while the phase is live logs `by: signal` and sets `stuck` with `SIGNAL_STOP` ("the
 runner was stopped by a signal (…), not by wb stop"; `SIGNAL_STOPS` also reads the old ", not by Claude"; status `signalled`, `infra` `signal`, #1260) and a `stuck` notice, so the
@@ -15153,7 +15155,7 @@ then removes them; the worker's notification in the language the page left it, E
 **CI.** `check.yml` on every push to main and pull request: `suite` in six shards (`WB_TEST_SHARD=K/6`, `fail-fast`
 off) on Python 3.11, the floor, each run by `scripts/suite.sh K/6 4` as four `python3 -m unittest` processes at once,
 one per runner CPU (process j runs `WB_TEST_SHARD=K+6(j-1)/24`, so every test of the shard once; each log printed whole,
-headed by its `WB_TEST_SHARD`, as its process ends; every log on a cancel, which reaches it because the step `exec`s it (the step's shell passes no signal on: unexec'd, a cancel SIGKILLed it with no log printed, its review, 2026-11-25); exit 1 if any failed, 64 on bad arguments or a bash older than 5.1, `wait -n -p`: macOS's 3.2, where its `tests/test_workflows.py` tests skip). A failed test gets one more run, alone, in a fresh `python3 -m unittest <ids>` (at most `SUITE_RETRY_MAX`, 5; never a hung test, one that failed to load, or a process that failed with no test named): passing there, the shard passes and each is named in a `::warning title=Flaky test::` and the job's summary, so a flake is seen and fixed but never holds a pull request (the owner, 2026-12-04: a flaky `test_portable.ServerAway` held the README's; "make it robust, keep it fast"); a green run costs nothing. `SUITE_DEADLINE` (check 1200 s, opencode 2100, the nightly 2700: under each job's timeout) sends every process SIGUSR1 (`tests/__init__.py` registers `faulthandler` on it: every thread's stack into its log), prints the process tree and every log, and fails, so a hang the per-test alarm never sees (a teardown, a thread) is named before the job's cancel (fixes-r1's shard 4 ran 35 minutes, cancelled with nothing said, 2026-12-04):
+headed by its `WB_TEST_SHARD`, as its process ends; every log on a cancel, which reaches it because the step `exec`s it (the step's shell passes no signal on: unexec'd, a cancel SIGKILLed it with no log printed, its review, 2026-11-25); exit 1 if any failed, 64 on bad arguments or a bash older than 5.1, `wait -n -p`: macOS's 3.2, where its `tests/test_workflows.py` tests skip). A failed test gets one more run, alone, in a fresh `python3 -m unittest <ids>` (at most `SUITE_RETRY_MAX`, 5; never a hung test, one that failed to load, or a process that failed with no test named): passing there, the shard passes and each is named in a `::warning title=Flaky test::` and the job's summary, so a flake is seen and fixed but never holds a pull request (the owner, 2026-12-04: a flaky `test_portable.ServerAway` held the README's; "make it robust, keep it fast"); a green run costs nothing. `SUITE_DEADLINE` (check 1200 s, opencode 2100, the nightly's Linux and WSL 2700: under each job's timeout) sends every process SIGUSR1 (`tests/__init__.py` registers `faulthandler` on it: every thread's stack into its log), prints the process tree and every log, and fails, so a hang the per-test alarm never sees (a teardown, a thread) is named before the job's cancel (fixes-r1's shard 4 ran 35 minutes, cancelled with nothing said, 2026-12-04):
 one process left the CPUs half idle (a local shard 1/6, 404 s wall for 221 s of CPU; 142 s in four), and the slowest
 shard, 6.5 to 10 minutes, was the 9.5 to 10.5 minute check (40 runs to 2026-11-25); `mod` with `CLAUDE_CODE_VERSION`; `kernel` (*The kernel*: OpenCode for its Bun,
 `actions/cache` of `~/.cache/workbench/kernel` keyed on `toolchain.json` and `spago.lock`, `kernel.py fetch`, `kernel.py
@@ -15184,9 +15186,11 @@ cleanups (a `p.wait()` on what the hang left sat unnamed to the job's timeout, 2
 raises `Hung` again, `… hung past WB_TEST_HANG_SECS (N s) again, after its Hung …`. Beside
 `WB_TEST_HANG_SECS`, `SUITE_DEADLINE` makes a `python3 -m unittest` stop itself past that many seconds
 (`faulthandler.dump_traceback_later`, every thread's stack, exit 1): a hang no test's alarm sees (an import,
-a `tearDownModule`, a thread joined at exit) is named on the macOS nightly, which runs no `scripts/suite.sh`.
+a `tearDownModule`, a thread joined at exit) is named on the macOS nightly, which runs no `scripts/suite.sh`:
+4500 there, 20 minutes past the slowest green shard (54.6 minutes, 2026-12-04; 2700 would have failed
+green ones), and its job's timeout 90 minutes (`tests/test_workflows.py` holds both).
 `suite.sh` keeps the deadline to itself (its test processes run without `SUITE_DEADLINE`), and `WSLENV` and
-`scripts/ci-wsl.sh` carry it into WSL. Job limits 60 min, `check.yml`'s shards 30. Linux jobs install `OPENCODE_VERSION` via
+`scripts/ci-wsl.sh` carry it into WSL. Job limits 60 min (macOS 90), `check.yml`'s shards 30. Linux jobs install `OPENCODE_VERSION` via
 `scripts/install-opencode.sh` against `OPENCODE_SHA256` (2.x isn't on npm), print the Landlock ABI (the macOS job its lane's kind, `seatbelt`), and `check.yml`'s
 `Git LFS` step installs git-lfs. Credential-hiding tests skip when the home is in a temp root (`home_outside_the_lane`);
 a profile without a git identity gets a scratch one. Credential-read enforcement needs Landlock (Seatbelt's real test,
