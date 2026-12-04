@@ -8,6 +8,7 @@ import http.client
 import io
 import json
 import os
+import subprocess
 import sys
 import textwrap
 import threading
@@ -516,9 +517,50 @@ class ServiceAsks(FakeDrivers):
             (self.svc / "sessions.json").write_text(json.dumps(st))
             headless.service_up()
         row, t = self.turn(answer=restart, wait=30)
+        self.assertEqual((row["outcome"], row.get("why")), ("ran", None))         # the restart ridden out
         self.assertEqual(row["asks"], [{"tool": "shell", "how": "gone"}])
         self.assertEqual(self.replies(), [])                                       # nothing answered it
         self.assertEqual(next(c for c in chat.asks_view() if c.get("headless"))["how"], "gone")
+
+    def test_a_look_the_service_refuses_mid_turn_is_a_restart_ridden_out_never_the_turns_end(self):
+        # #1824's CI (run 47383170017): a restart between session.active and session.message.list
+        # ended the turn on that read's refusal while the restart's start was still under way, and
+        # the service it then started outlived the test
+        os.environ.update(FAKE_SERVICE_OUTCOME="ok", FAKE_SERVICE_TURN="0.6")
+        real, refused = headless.service_outcome, []
+
+        def restarting(sid, since):
+            if not refused:
+                refused.append(sid)
+                raise headless.ServiceError("OpenCode's service refused session.message.list: Error: Unable to "
+                                            "connect. Is the computer able to access the url?")
+            return real(sid, since)
+        with mock.patch.object(headless, "service_outcome", restarting):
+            row, t = self.turn()
+        self.assertEqual(refused, [t["session"]])
+        self.assertEqual((row["outcome"], row.get("why")), ("ran", None))
+        self.assertEqual(self.replies(), [])
+
+    def test_an_ask_is_gone_once_its_service_died_even_before_a_new_one_records_itself(self):
+        # #1824's CI: a restart's turn ended on the dead service while service.json still named its
+        # pid, so finish() read the dropped ask as cancelled
+        state = Path(os.environ["XDG_STATE_HOME"]) / "opencode"
+        state.mkdir(parents=True, exist_ok=True)
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        (state / "service.json").write_text(json.dumps({"pid": dead.pid}))
+        self.assertTrue(headless.service_gone(dead.pid))                  # recorded, but dead
+        (state / "service.json").write_text(json.dumps({"pid": os.getpid()}))
+        self.assertFalse(headless.service_gone(os.getpid()))              # recorded and running
+        self.assertTrue(headless.service_gone(dead.pid))                  # another one recorded
+        zombie = subprocess.Popen([sys.executable, "-c", "pass"])
+        self.addCleanup(zombie.wait)
+        stat, deadline = Path(f"/proc/{zombie.pid}/stat"), time.monotonic() + 10
+        while stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z" and time.monotonic() < deadline:
+            time.sleep(0.02)                                              # its exit, unreaped
+        (state / "service.json").write_text(json.dumps({"pid": zombie.pid}))
+        if stat.exists():
+            self.assertTrue(headless.service_gone(zombie.pid))            # exited, not yet reaped
 
     def test_with_answers_off_a_session_still_under_ask_rules_has_its_ask_refused_at_once(self):
         # #1710's review: session.update applies from the next turn on, so a turn begun after the

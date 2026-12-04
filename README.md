@@ -2,8 +2,9 @@
 
 # Workbench
 
-Workbench is a harness and creative studio for OpenCode and Claude Code. An orchestrator agent
-plans and reviews the work and makes media; OpenCode subagents via API or GPU write the code.
+Workbench turns OpenCode and Claude Code into an orchestrated creative studio. The lead agent
+plans, reviews, and makes media while OpenCode subagents (local GPU or API) write, test, and execute
+the work.
 
 <p align="center"><a href="https://github.com/sponsors/a-schaefers"><img alt="Sponsor me on GitHub" src="https://img.shields.io/badge/Sponsor%20me-on%20GitHub-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white"></a></p>
 

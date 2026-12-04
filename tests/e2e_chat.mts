@@ -127,12 +127,27 @@ async function run(engine: string, device?: string) {
   const page = await ctx.newPage()
   // the server's thread held back 1.5 s while this tab's sessionStorage says `e2e-hold`, by the
   // page's own fetch: Playwright's routes saw these requests but no longer held them once the
-  // service worker was registered, in Chromium as in WebKit (#1223)
+  // service worker was registered, in Chromium as in WebKit (#1223). And `e2e-lose` (a path): its
+  // next POST reaches the server, whose whole answer the page then never hears, once. A route
+  // did that for New chat's check (#1796), and in WebKit, the page under its service worker, never
+  // saw the POST: the start was answered, and the check waited on "didn't answer" (2026-12-04).
+  // And the page's /api/active posts counted, made and still in flight, for the #959 check to start
+  // from none in flight and judge by its own count, never by page.json's time after a sleep
   await page.addInitScript(() => {
     const real = window.fetch
+    window._activePosts = 0; window._activeOpen = 0
     window.fetch = (u, o) => {
-      let hold = false
-      try { hold = !!sessionStorage.getItem('e2e-hold') && /\/api\/(state|stream)$/.test(String(u)) } catch {}
+      if (/\/api\/active$/.test(String(u))) {
+        window._activePosts++; window._activeOpen++
+        return real(u, o).finally(() => { window._activeOpen-- })
+      }
+      let hold = false, lose = false
+      try {
+        hold = !!sessionStorage.getItem('e2e-hold') && /\/api\/(state|stream)$/.test(String(u))
+        lose = o?.method === 'POST' && sessionStorage.getItem('e2e-lose') === String(u)
+        if (lose) sessionStorage.removeItem('e2e-lose')
+      } catch {}
+      if (lose) return real(u, o).then(r => r.text()).then(() => { throw new TypeError('the answer lost') })
       return hold ? new Promise(r => setTimeout(r, 1500)).then(() => real(u, o)) : real(u, o)
     }
   })
@@ -574,19 +589,28 @@ async function run(engine: string, device?: string) {
       Object.defineProperty(document, 'hidden', { value: h, configurable: true })
       document.dispatchEvent(new Event('visibilitychange'))
     }, h)
-    await until(() => at() > 0)                                  // opened: in use
+    // What the page posts, counted from here, and none of its posts in flight before it starts
+    // (the server writes page.json before it answers): page.json's time alone, read 1.5 s apart,
+    // also moved for the last check's post landing during this one, and failed it on Chromium at
+    // random (runs 47267962971 and 47338502469, 2026-12-04: the Chromium-only slow-state reload
+    // refused the page's post, so the 30 s clock was off, and the back to Chat that ended the last
+    // check posted again). A post is made in the event's own listener, fetch called before
+    // post()'s first await, so the count is final once the event's evaluate returns: no sleep
+    const posts = () => page.evaluate(() => window._activePosts)
+    await until(async () => at() > 0 && await page.evaluate(() => window._activeOpen === 0))  // opened: in use
     const sw = join(home, 'state/chat/switch.json')
     const swWas = existsSync(sw) ? readFileSync(sw, 'utf8') : JSON.stringify({ on: true, v: 2 })
     writeFileSync(sw, JSON.stringify({ on: true, v: 2 }))
     try {
       let was = at()
+      const sent = await posts()
       await page.evaluate(() => { document._hasFocus = document.hasFocus; document.hasFocus = () => false })
       await show(true); await show(false)                        // on screen, but the terminal has the focus
       await page.evaluate(() => dispatchEvent(new Event('focus')))
-      await sleep(1500)
-      if (at() !== was) throw new Error('an unfocused page said it was in use')
+      if (await posts() !== sent || at() !== was) throw new Error('an unfocused page said it was in use')
       await page.evaluate(() => { document.hasFocus = document._hasFocus })
       await show(true); await show(false)                        // back on screen, in use
+      if (await posts() !== sent + 1) throw new Error(`back on screen posted ${await posts() - sent} times`)
       await until(() => at() > was)
       // this page is the computer's own (its Host is localhost): in use, never away (#1374); a
       // phone's Host is another, the server's tests' (WebChat)
@@ -596,11 +620,11 @@ async function run(engine: string, device?: string) {
       await show(true)
       await page.evaluate(() => { Object.defineProperty(document, 'hidden', { value: false, configurable: true }) })
       await page.evaluate(() => dispatchEvent(new Event('focus')))   // focused again
+      if (await posts() !== sent + 2) throw new Error(`focused again posted ${await posts() - sent - 1} times`)
       await until(() => at() > was)
       was = at()
       await page.locator('.thread').click({ position: { x: 5, y: 5 } })  // a tap within 30 s of that: no more
-      await sleep(1500)
-      if (at() !== was) throw new Error('reported again within 30 s')
+      if (await posts() !== sent + 2 || at() !== was) throw new Error('reported again within 30 s')
     } finally {
       // as the checks before left it, on by default (#1281): left off, every listener the checks
       // after it write listens to nobody, as the chat off says now (#1537, 2026-11-26)
@@ -2160,6 +2184,21 @@ async function run(engine: string, device?: string) {
     wb('chat', 'reply', '--text', 'Addressed done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Addressed done.')
   })
+  // this page on a conversation's view, once the server's list shows it able to take a message:
+  // an address set before that state went with the list the page didn't have yet (drawThreads), the
+  // tab showed All, and the file picked "in Alpha's tab" went to All's tray. The last check's chips
+  // stay in the DOM, hidden with the list, so the wait is on the chip shown (#1819's checks,
+  // failing in CI from their merge, 2026-12-04)
+  const showThread = async (id: string) => {
+    const chip = page.locator(`#th-list .th[data-thread="${id}"]`)
+    await until(async () => await chip.isVisible() && !(await chip.getAttribute('class'))!.includes('st-gone'))
+    await page.evaluate((h: string) => { location.hash = h }, 't/' + id)
+    await until(async () => (await chip.getAttribute('aria-selected')) === 'true')
+  }
+  // this page's outbox empty, as before a reload: a send the server took, its answer not yet read
+  // here, went again from the next load before the held state, and that answer's state drew the
+  // list first (WebKit, 1 run in 5, 2026-12-04)
+  const outboxEmpty = () => until(() => page.evaluate(() => !Object.keys(localStorage).some(k => k.startsWith('wb-chat-out-'))))
   await check("a file picked in one conversation's tab stays that conversation's: another tab's Send never takes it (#1793)", async () => {
     // #1793 (2026-12-04): every tab shared one list of the draft's files, synced on each change, so
     // Beta's tab sent the file just picked in Alpha's, and Alpha's draft lost it
@@ -2172,7 +2211,7 @@ async function run(engine: string, device?: string) {
     const beta = await ctx.newPage()
     try {
       open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
-      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await showThread('claude:e2e-alpha')
       await beta.goto(base + '#t/claude:e2e-beta')
       for (const p of [page, beta]) await until(async () => (await p.locator('#th-list .th').count()) === 3 && await p.locator('#composer').isVisible())
       await beta.fill('#input', 'status, Beta?')
@@ -2212,13 +2251,15 @@ async function run(engine: string, device?: string) {
     const two = await ctx.newPage()
     try {
       open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
-      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await showThread('claude:e2e-alpha')
       await two.goto(base + '#t/claude:e2e-alpha')
       for (const p of [page, two]) await until(async () => (await p.locator('#th-list .th').count()) === 3 && await p.locator('#composer').isVisible())
       await page.setInputFiles('#pick', { name: 'alpha-shared.txt', mimeType: 'text/plain', buffer: Buffer.from('alpha') })
       await until(async () => (await two.locator('#tray .att').count()) === 1)  // Alpha's one list, in both of its tabs
       await two.click('#th-list .th[data-thread="claude:e2e-beta"]')
-      await until(async () => (await two.evaluate(() => location.hash)) === '#t/claude:e2e-beta')
+      // Beta's chip selected, not the address alone: the address changes at the click, and the view
+      // (its tray) at the hashchange event after it, so the tray was read before it moved (2026-12-04)
+      await until(async () => (await two.getAttribute('#th-list .th[data-thread="claude:e2e-beta"]', 'aria-selected')) === 'true')
       if (await two.locator('#tray .att').count()) throw new Error("the file the other tab picked came along to Beta")
       await sleep(300)  // the old list's removal would have reached Alpha's tab by now
       if ((await page.locator('#tray .att').count()) !== 1) throw new Error("Alpha's tray lost its file")
@@ -2262,14 +2303,14 @@ async function run(engine: string, device?: string) {
     }, text)
     try {
       open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
-      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
-      await until(async () => (await page.locator('#th-list .th').count()) === 3)
+      await showThread('claude:e2e-alpha')
       await page.evaluate(() => sessionStorage.setItem('e2e-hold', '1'))
       await page.reload({ waitUntil: 'domcontentloaded' })
       const said = await early('early, for Alpha')
       if (said) throw new Error(said)
       await until(() => mine('early, for Alpha')).catch(() => { throw new Error('never sent') })
       if (mine('early, for Alpha')!.thread !== 'claude:e2e-alpha') throw new Error(JSON.stringify(mine('early, for Alpha')))
+      await outboxEmpty()
       // from All: held in the outbox until the list comes, then "To which conversation?"
       await page.evaluate(() => { history.replaceState(null, '', '#chat') })
       await page.reload({ waitUntil: 'domcontentloaded' })
@@ -2306,7 +2347,7 @@ async function run(engine: string, device?: string) {
     })
     try {
       open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
-      await page.evaluate(() => { location.hash = 't/claude:e2e-beta' })
+      await showThread('claude:e2e-beta')
       await until(async () => (await page.locator('#th-list .th').count()) === 3 && await page.locator('#composer').isVisible())
       await slow.goto(base + '#chat', { waitUntil: 'domcontentloaded' })
       const said = await slow.evaluate((t: string) => {  // typed and sent at once, before the list
@@ -2347,7 +2388,7 @@ async function run(engine: string, device?: string) {
     const two = await ctx.newPage()
     try {
       open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
-      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await showThread('claude:e2e-alpha')
       await two.goto(base + '#t/claude:e2e-alpha')
       for (const p of [page, two]) await until(async () => (await p.locator('#th-list .th').count()) === 3 && await p.locator('#composer').isVisible())
       await page.setInputFiles('#pick', { name: 'report-reloaded.txt', mimeType: 'text/plain', buffer: Buffer.from('reloaded') })
@@ -2411,6 +2452,7 @@ async function run(engine: string, device?: string) {
       if (mine('old link, to whoever listens')!.thread) throw new Error('addressed to ' + mine('old link, to whoever listens')!.thread)
       // two that can take one, Alpha listed but not one of them: the picker, nothing sent till chosen
       open('e2e-gamma', 'Gamma work')
+      await outboxEmpty()
       await page.evaluate(() => { sessionStorage.removeItem('e2e-hold'); location.hash = 'chat' })
       await until(async () => (await page.locator('#th-list .th').count()) === 4)
       await oldLink()
@@ -2475,11 +2517,8 @@ async function run(engine: string, device?: string) {
       mkdirSync(join(repo2, '.git'), { recursive: true }); mkdirSync(t2, { recursive: true })
       writeFileSync(join(t2, 'task.json'), JSON.stringify({ name: 'nc-two', repo: repo2, created_at: Date.now() / 1000 }))
       writeFileSync(join(t2, 'status.json'), JSON.stringify({ phase: 'accepted', updated_at: Date.now() / 1000 }))
-      let posts = 0
-      await page.route('**/api/thread/new', async (route: any) => {
-        if (route.request().method() !== 'POST' || posts++) return route.fallback()
-        await route.fetch(); await route.abort('connectionreset')  // the server has it; the page never hears
-      })
+      const lose = () => page.evaluate(() => sessionStorage.setItem('e2e-lose', '/api/thread/new'))  // the server has it; the page never hears
+      await lose()
       await page.click('#newchat')
       await until(async () => await page.locator('#nc').isVisible())
       await page.selectOption('#nc-repo', repo)
@@ -2497,18 +2536,13 @@ async function run(engine: string, device?: string) {
       const two = messages().find(m => m.text === 'Beta, instead.')!.thread
       if (two === messages().find(m => m.text === 'Alpha, first.')!.thread) throw new Error('the first conversation reopened')
       await until(async () => (await page.evaluate(() => location.hash)) === '#t/' + two)
-      await page.unroute('**/api/thread/new')
       // its review (2026-12-04): the answer lost for a start in a project not first in the list,
       // Cancel and New chat again set the Project select back with no `change`, and Start sent the
       // kept id with the first project: "that cid was another request's". The dialog keeps the
       // project chosen, and Start again is the retry, answered with the conversation it opened
       const first = await page.$eval('#nc-repo option', (x: HTMLOptionElement) => x.value)
       const other = first === repo ? repo2 : repo
-      posts = 0
-      await page.route('**/api/thread/new', async (route: any) => {
-        if (route.request().method() !== 'POST' || posts++) return route.fallback()
-        await route.fetch(); await route.abort('connectionreset')
-      })
+      await lose()
       await page.click('#newchat')
       await until(async () => await page.locator('#nc').isVisible())
       await page.selectOption('#nc-repo', other)
@@ -2527,9 +2561,8 @@ async function run(engine: string, device?: string) {
       const sent = messages().filter(m => m.text === 'Reopened, then Start.')
       if (sent.length !== 1 || sent[0].repo !== other) throw new Error(JSON.stringify(sent))
       await until(async () => (await page.evaluate(() => location.hash)) === '#t/' + sent[0].thread)
-      await page.unroute('**/api/thread/new')
     } finally {
-      await page.unroute('**/api/thread/new').catch(() => {})
+      await page.evaluate(() => sessionStorage.removeItem('e2e-lose'))
       await page.evaluate(async () => { await WB.post('/api/settings', { key: 'newchat', value: 'off' }) })
       for (const d of [t, repo, t2, repo2, bin, join(home, 'state/chat/headless')]) rmSync(d, { recursive: true, force: true })
       rmSync(threadsFile, { force: true })

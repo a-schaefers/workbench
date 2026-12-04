@@ -3,8 +3,8 @@
 # checkout on the Windows drive (the 2026-11-19 audit: nothing ran WSL at all). It installs what
 # the suite needs, then runs it as a user who isn't root (root reads what the lane and the tests'
 # unreadable directories refuse), from a clone in WSL's own file system, as people run it.
-# OPENCODE_VERSION, OPENCODE_SHA256, WB_TEST_SHARD and WB_TEST_HANG_SECS come from the job
-# (WSLENV): the job's shard, as four processes (scripts/suite.sh: one process ran past the job's
+# OPENCODE_VERSION, OPENCODE_SHA256, WB_TEST_SHARD, WB_TEST_HANG_SECS and SUITE_DEADLINE come from
+# the job (WSLENV): the job's shard, as four processes (scripts/suite.sh: one process ran past the job's
 # 60 minutes, 2026-11-25).
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
@@ -12,7 +12,7 @@ apt-get update -qq
 apt-get install -y -qq git python3 curl ca-certificates sudo >/dev/null
 id ci >/dev/null 2>&1 || useradd -m ci
 src=$PWD
-sudo -u ci -H --preserve-env=OPENCODE_VERSION,OPENCODE_SHA256,WB_TEST_SHARD,WB_TEST_HANG_SECS bash -euo pipefail -s "$src" <<'EOF'
+sudo -u ci -H --preserve-env=OPENCODE_VERSION,OPENCODE_SHA256,WB_TEST_SHARD,WB_TEST_HANG_SECS,SUITE_DEADLINE bash -euo pipefail -s "$src" <<'EOF'
 git config --global --add safe.directory '*'   # the checkout belongs to Windows' user
 git config --global user.name "workbench CI"
 git config --global user.email "ci@invalid"

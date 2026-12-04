@@ -3698,8 +3698,8 @@ class ServerAway(Base):
         super().setUp()
         os.environ.pop("WB_FAKE_MODELS")
         self.down = Path(self.tmp.name) / "down"
-        self.posts, self.tags = [], ["m"]
-        srv, port = fake_ollama([], self.tags, self.posts, down=self.down)
+        self.posts, self.tags, self.loaded = [], ["m"], []
+        srv, port = fake_ollama(self.loaded, self.tags, self.posts, down=self.down)
         self.addCleanup(srv.server_close)
         self.addCleanup(srv.shutdown)
         Path(os.environ["WB_OPENCODE_CONFIG"]).write_text(json.dumps({"provider": {"o": {
@@ -3708,19 +3708,26 @@ class ServerAway(Base):
         # down, it can't say it is Ollama: models.json does
         Path(os.environ["WB_MODELS"]).write_text(json.dumps({"o": {"engine": "ollama"}}))
 
-    def back_up(self, after: float, once_down: bool = False):
-        """Bring the server back ``after`` seconds from now, or with ``once_down`` each time it
-        goes down, ``after`` seconds later."""
+    def back_up(self, after: float = 0, seen_by: str | None = None):
+        """Bring the server back ``after`` seconds from now, or with ``seen_by`` each time it goes
+        down, as soon as task ``seen_by``'s runner has logged that it found it down (a new
+        waits() event), and with nothing loaded (a restart). A fixed 3 s away raced the runner:
+        on a loaded CI runner its next request came after the server was back, found the model
+        still listed (the fake forgot it only when a request met it down) and loaded nothing
+        (check.yml run 47364233899, PR #1803, 2026-12-04: ['m'] != ['m', 'm'])."""
         def run():
-            if not once_down:
+            if seen_by is None:
                 time.sleep(after)
                 return self.down.unlink(missing_ok=True)
-            deadline = time.monotonic() + 90
+            deadline, before = time.monotonic() + 90, 0
             while time.monotonic() < deadline:
-                if self.down.exists():
-                    time.sleep(after)
-                    self.down.unlink(missing_ok=True)
-                time.sleep(0.1)
+                if not self.down.exists():
+                    before = len(self.waits(seen_by))   # counted before the next spell begins
+                else:
+                    self.loaded.clear()                 # gone: its model with it
+                    if len(self.waits(seen_by)) > before:
+                        self.down.unlink(missing_ok=True)
+                time.sleep(0.05)
         threading.Thread(target=run, daemon=True).start()
 
     def waits(self, name):
@@ -3747,7 +3754,7 @@ class ServerAway(Base):
 
     def test_a_round_lost_with_its_server_runs_again_once_the_server_is_back(self):
         os.environ["FAKE_DOWN"] = str(self.down)                      # the round takes it down
-        self.back_up(3, once_down=True)
+        self.back_up(seen_by="t-crash")
         self.start("t-crash", "crash", "--test", TEST_CMD, "--model", "o/m")
         st = wait_phase("t-crash", {"review", "stuck", "failed"}, timeout=90)
         self.assertEqual(st["phase"], "review", st.get("last"))
@@ -3757,10 +3764,13 @@ class ServerAway(Base):
         self.assertEqual(st["round"], 1)
 
     def test_a_server_gone_between_rounds_is_waited_for_and_the_model_loaded_again(self):
-        # the tests take it down after round 1 (an Ollama restart while they ran)
-        self.back_up(3, once_down=True)
+        # the tests take it down after round 1 (an Ollama restart while they ran), and only then:
+        # the base check runs them too, before round 1 (no answer.txt yet), and that wait met the
+        # waits() check below even when the one between rounds was missed (run 47364233899)
+        self.back_up(seen_by="t-fix")
         self.start("t-fix", "fix", "--model", "o/m", "--auto-fix", "1", "--no-self-review",
-                   "--test", f"grep -qx 42 answer.txt || {{ touch {self.down}; exit 1; }}")
+                   "--test", f"grep -qx 42 answer.txt || {{ [ ! -e answer.txt ] || touch {self.down}; "
+                   "exit 1; }")
         st = wait_phase("t-fix", {"review", "stuck", "failed"}, timeout=90)
         self.assertEqual(st["phase"], "review", st.get("last"))
         self.assertTrue(st["tests"]["ok"])
