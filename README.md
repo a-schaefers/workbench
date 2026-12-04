@@ -133,8 +133,15 @@ model. The three most common setups:
   GPU must hold both models at once.
 - **All API:** a premium model as the orchestrator agent, such as Claude Opus in Claude Code, and a
   low-cost API model for the subagents. No GPU needed.
-- **Hybrid:** a premium orchestrator agent, your GPU for the small steps and writing, and a low-cost
-  API model for the large steps, which can also take the small ones when the GPU is busy.
+- **Hybrid:** a premium orchestrator agent, with the subagents' work split between your GPU and an
+  API model. Users split two ways:
+  - **The GPU takes the large steps,** where most of the API spend would otherwise go. A strong
+    local model such as Qwen 3.8 27B or larger suits it.
+  - **A fast API model takes the large steps,** such as DeepSeek V4.1 Flash or better, and the GPU
+    keeps the small steps and writing.
+
+  Either way, if you allow it (Settings, *When the GPU is busy*; off by default), the API model takes
+  the GPU's steps while it's busy instead of making them wait.
 
 On a GPU, Workbench [detects your hardware](ARCHITECTURE.md#models-found-loaded-chosen) and learns
 from your results which local model suits each kind of work. Once a week it checks for better ones.
