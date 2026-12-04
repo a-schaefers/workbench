@@ -1434,6 +1434,26 @@ class KeepWarm(unittest.TestCase):
 
 
 
+def slots_let_go(provider: str, timeout: float = 10) -> bool:
+    """True once no process holds ``provider``'s slots: a blocking shared flock on each, which the
+    kernel grants the instant the last fd on a held slot's open file closes, so no poll and no
+    sleep; False past ``timeout``, a holder that never lets go (an fd a child kept)."""
+    free = threading.Event()
+
+    def take():
+        for path in models._slot_paths(provider):
+            fd = models._slot_fd(path)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+        free.set()
+
+    threading.Thread(target=take, daemon=True).start()
+    return free.wait(timeout)
+
+
 class ApiLease(_ApiTask, Base):
     """API tasks take no GPU lease (#1015): a slot of their provider's (models.API_PARALLEL) in
     its place, never in gpu.json, and never refused for, nor refusing, a GPU task."""
@@ -1545,12 +1565,11 @@ class ApiLease(_ApiTask, Base):
         except ChildProcessError:
             self.assertTrue(wait_gone(st["pid"]))
         # the flock goes with the last fd on its open file, and a child the runner forked the
-        # instant before (a git diff, macOS's ps lstart) holds a copy until its exec closes it
-        # (O_CLOEXEC): a moment past the runner's exit on macOS, whose fork closes every fd by
-        # hand first (2026-12-02, nightly run 46800555461, macos (5): 2 != 3)
-        deadline = time.time() + 10
-        while models.api_slots_free("deepinfra") < models.API_PARALLEL and time.time() < deadline:
-            time.sleep(0.05)
+        # instant before (its progress check's git diff, macOS's ps lstart) holds a copy until its
+        # exec closes it (O_CLOEXEC): a moment past the runner's exit (nightly runs 46050441034,
+        # wsl (3), 2026-11-27, and 46800555461, macos (5), 2026-12-02: 2 != 3). Waited for as the
+        # kernel grants the flock, never polled: a 50 ms sleep loop took its place on 12-02
+        self.assertTrue(slots_let_go("deepinfra"), models.api_holders("deepinfra"))
         self.assertEqual(models.api_slots_free("deepinfra"), models.API_PARALLEL)
         self.assertEqual(models.api_holders("deepinfra"), [])
 

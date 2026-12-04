@@ -46078,6 +46078,8 @@ class ApiTasks(_ApiTask, _KeyholeTest):
         told.set_status(phase="stuck", infra="provider", guard="outage")
         told.notify("stuck", "STOPPED: deepinfra didn't answer", cause="provider")
         self.models.note_api("deepinfra", "unreachable", "503", until=time.time() - 1)
+        went = threading.Event()
+        self.addCleanup(went.wait, 10)                                # gone before tearDown's rmtree
         self.addCleanup(self.models.note_api, "deepinfra", "ok")     # lets the wait go
         probe = self.models.api_dir() / f"{self.models._slot_name('deepinfra')}.probe.lock"
         probe.parent.mkdir(parents=True, exist_ok=True)
@@ -46088,12 +46090,28 @@ class ApiTasks(_ApiTask, _KeyholeTest):
         p = mock.patch.object(self.models, "credit_recheck", lambda *a, **k: (looks.append(1), real(*a, **k))[1])
         p.start()
         self.addCleanup(p.stop)
+        # each wait asks for API_WAIT's 2 s and none is woken: counting looks in 3 s of wall clock
+        # failed on macOS (nightly runs 46030275617, macos (2), 2026-11-27, and 47177633260,
+        # macos (3), 2026-12-03: 4 not <= 3), whose polled Watcher returns within a second by
+        # design, so a slow runner's 4th look landed before the count: no loop. The wait is asked,
+        # not waited out, and a wake the bug queued still returns at once with its paths
+        waits, real_wait, three = [], self.models.Watcher.wait, threading.Event()
+
+        def wait(w, timeout=None, settle=0.02):
+            got = real_wait(w, min(timeout, 0.05) if timeout else timeout, settle)
+            waits.append((timeout, got, len(looks)))
+            if len(waits) == 3:
+                three.set()
+            return got
+        q = mock.patch.object(self.models.Watcher, "wait", wait)
+        q.start()
+        self.addCleanup(q.stop)
         behind = self.models.NoLease(m, "t-wait", say=lambda msg: None)
         self.addCleanup(behind.__exit__, None, None, None)
-        went = threading.Event()
         threading.Thread(target=lambda: (behind.load(), went.set()), daemon=True).start()
-        self.assertFalse(went.wait(3))
-        self.assertLessEqual(len(looks), 3, len(looks))               # the first look, then one each 2 s
+        self.assertTrue(three.wait(30))
+        self.assertFalse(went.is_set())
+        self.assertEqual(waits[:3], [(self.models.API_WAIT[0], [], n) for n in (1, 2, 3)])  # a look, then a 2 s wait
 
     def test_with_unload_for_tests_an_api_tasks_tests_run_under_this_machines_pool(self):
         from workbench import verify
