@@ -2031,6 +2031,7 @@ const mem = {
   thread: '', // this process's conversation as the web chat's thread (`wb chat thread`, #1702): '' none yet, or an older wb
   threadKey: '', // what it last registered ("<session id>|<events pid>"), '' while not in workbench mode
   threadRetry: 0, // a registration that failed (not an older wb's refusal) is tried again from this time
+  forkTid: '', // a conversation wb's headless turn still wrote when this terminal took it (#1748): typing refused until it ends
   waitSaid: null as Waiting | null, // the wait the claim last said (listen): a change wakes the poll (#1355)
   tick: 0, // the apprentice's frame count
   // the opening animation while it plays (#963): its plan once the pane drew it, the frame on
@@ -2078,11 +2079,15 @@ const pidKey = (t: { claude_pid?: number; claude_start?: string }) =>
 // listener from it too (#922; the runners' own pids got the same fix in #849).
 const elsewhere = (machine: unknown) => typeof machine === 'string' && !!machine && !!mem.machine && machine !== mem.machine
 
-async function noteClaude($: any, t: { session?: string; claude_pid?: number; claude_start?: string; claude_machine?: string },
-  now: number): Promise<void> {
+async function noteClaude($: any, t: { session?: string; claude_pid?: number; claude_start?: string; claude_machine?: string;
+  headless_thread?: unknown }, now: number): Promise<void> {
   const pid = Number(t.claude_pid ?? 0)
   const key = pidKey(t)
   if (!pid || !t.session || mem.deadPids.has(key) || elsewhere(t.claude_machine)) return
+  // a task a headless conversation wb runs started (#1748): its `claude -p` ends with each turn,
+  // and the conversation's next turn needs its tasks, so no session near it claims them by their
+  // dead pid (wb adopt refuses it too); the conversation's own id, resumed here, owns them by id
+  if (t.headless_thread) return
   // this session's own, unless stamped by an older process of it (`claude --resume`): that one's
   // death is what lets this process claim it back from the others (#687)
   if (mem.ids.has(t.session) && (!mem.claudePid || ownPid(t))) return
@@ -2163,6 +2168,59 @@ async function keepThread($: any) {
   if (!r.ok && !olderWb(r.out)) { mem.threadRetry = now + THREAD_RETRY_MS; return } // the key stays: tried again
   mem.threadKey = key
   if (key) mem.thread = said ? said[1] : ''
+  // the fork guard (#1748): wb's headless turn still writes the conversation this terminal took
+  const fork = key && r.ok ? r.out.split('\n').find(l => l.startsWith(FORK_SAID)) : undefined
+  if (fork && said) {
+    mem.forkTid = said[1]
+    warnOnce($, `fork:${said[1]}`, fork.replace(/^--\s+/, ''))
+  }
+}
+
+// The fork guard (#1748, E15, E18): a conversation wb runs for an agent, opened here by hand
+// (`claude --resume`, not `wb attach`, which waits for wb's turn first) while that turn still
+// runs. Two processes writing one conversation fork it without a word, and a prompt can only be
+// refused, never held (the hook's `drop`), so a typed prompt is refused while the turn's
+// turn.json says it runs: its pid alive where /proc tells, else younger than the turn's limit.
+const FORK_SAID = '--  a headless turn still runs here'
+const TURN_LIMIT_S = 12 * 3600 // headless.TURN_HOURS (schedule.FIRE_HOURS)
+export const FORK_DROP = 'a headless turn of this conversation still runs: what you type now would fork it. ' +
+  'Wait for it to end, or run `wb attach --stop` in another terminal.'
+async function forkHeld($: any): Promise<boolean> {
+  if (!mem.forkTid) return false
+  const cur = await readJson<{ pid?: number; ts?: number }>($, `${mem.root}/chat/headless/${mem.forkTid.replace(':', '-')}/turn.json`)
+  const proc = await $.fs.stat('/proc/self').then(() => true).catch(() => false)
+  const live = typeof cur.pid === 'number' && (proc
+    ? await $.fs.stat(`/proc/${cur.pid}`).then(() => true).catch(() => false)
+    : (await $.clock.now()) / 1000 - Number(cur.ts ?? 0) < TURN_LIMIT_S)
+  if (!live) mem.forkTid = '' // it ended: this terminal's alone from now
+  return live
+}
+
+// A conversation wb runs for an agent (#1748): chat/headless/index.json names every session wb
+// runs, read here without a wb call. A session it names, resumed in this process (`wb attach`, a
+// `claude --resume`), starts in workbench mode, so its tasks, the web chat and the pane are its
+// own as they were; `headlessOthers`, the ones in this project that aren't this session's, for
+// /workbench's line saying `wb attach` takes it over.
+type HeadlessEntry = { thread?: string; repo?: string; by?: string; title?: string }
+async function headlessIndex($: any): Promise<Record<string, HeadlessEntry>> {
+  const got = await readJson<Record<string, HeadlessEntry>>($, `${mem.root}/chat/headless/index.json`)
+  return got && typeof got === 'object' ? got as Record<string, HeadlessEntry> : {}
+}
+async function headlessHere($: any): Promise<boolean> {
+  const id = await $.session.id().catch(() => '')
+  return !!id && !!(await headlessIndex($))[id]
+}
+export const HEADLESS_HINT = (by: string) => `A conversation from ${by} runs here: \`wb attach\` takes it over.`
+async function headlessOthers($: any): Promise<string[]> {
+  const id = await $.session.id().catch(() => '')
+  const index = await headlessIndex($)
+  const mine = index[id]?.thread
+  const here = (repo?: string) => !!repo && !!mem.cwd && (mem.cwd === repo || mem.cwd.startsWith(repo.replace(/\/$/, '') + '/'))
+  const by = new Set<string>()
+  for (const [sid, e] of Object.entries(index)) {
+    if (sid !== id && e && e.thread !== mine && here(e.repo)) by.add(String(e.by ?? 'an agent'))
+  }
+  return [...by].sort().map(HEADLESS_HINT)
 }
 // `--thread <id>` for the rows this mod writes (receipts, turn ends, notices, its own replies),
 // once wb has named the thread: none from an older wb, which wouldn't know the flag
@@ -4048,6 +4106,7 @@ export const register: Register = (on, options) => {
       mem.delegated = true
       await keepMode($, true)
     } else if (await modeKept($)) await workbenchMode($, true) // a resume (#689)
+    else if (await headlessHere($)) await workbenchMode($, true) // a conversation wb ran for an agent, resumed here (#1748)
     // A `claude -p` run or an SDK session has no person at it until a surface attaches: it took
     // other sessions' wakes, the weekly check and a `wb status` before every prompt (the
     // 2026-11-16 audit). It stays quiet until then.
@@ -4178,8 +4237,9 @@ export const register: Register = (on, options) => {
     const again = (await read($, chat)).delegating
     // what the context block doesn't carry yet goes with the skill's text: before the poll the
     // mode starts, which would say it as a row of its own (#540)
-    const extra = await unsaid($, true)
-    if (extra.length) mem.skillTurn = true
+    const said = await unsaid($, true)
+    if (said.length) mem.skillTurn = true
+    const extra = [...said, ...await headlessOthers($)] // and a conversation wb runs here for an agent (#1748)
     const add = (text: string) => extra.length ? `${text}\n\n${extra.join('\n\n')}` : text
     mem.paneOpened = true // before the poll workbenchMode starts, which would open it too
     // the /workbench that turns the mode on opens with the animation, before the pane's first draw (#963)
@@ -4203,6 +4263,7 @@ export const register: Register = (on, options) => {
   // Typed in the terminal: the user is back, so answers go here again
   on('prompt.submit', async ($, e, next) => {
     const typed = byUser(e) && !e.text.startsWith(WEB) && !e.text.startsWith(AGENT) && !e.text.startsWith('[workbench]')
+    if (typed && !e.command && await forkHeld($)) return { drop: FORK_DROP } // #1748: refused, never held
     if (typed) {
       await back($)
       userOwedClear() // back at the terminal: an answer there reaches them (#767), never an agent (#1273)

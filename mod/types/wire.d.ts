@@ -33,6 +33,8 @@ export type TaskFile = {
    * monorepo package (#695), the Claude Code session and process, or the OpenCode driver */
   repo?: string; cwd?: string; subdir?: string; session?: string; driver?: TaskDriver | null
   claude_pid?: number; claude_start?: string; claude_machine?: string
+  /** the headless conversation wb runs that started it (#1748): no other session claims it */
+  headless_thread?: string
   backlog?: string
   /** a replay of wb bench's: no one's task */
   bench?: unknown

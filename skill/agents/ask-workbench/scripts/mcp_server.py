@@ -109,6 +109,14 @@ TOOLS = [
     {"name": "list_requests",
      "description": "This agent's recent requests to the driver: id, how far each got, its replies.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "thread_state",
+     "description": (
+         "Where a conversation Workbench runs for you stands (its id from ask_workbench's "
+         "answer): running, waiting, interrupted, terminal (the user took it over) or done, its "
+         "tasks, and `say`: one sentence for the user, with how to open it at their computer. "
+         "Relay `say` as written."),
+     "inputSchema": {"type": "object", "properties": {
+         "thread": {"type": "string", "description": "the conversation's id"}}, "required": ["thread"]}},
     {"name": "workbench_settings",
      "description": (
          "Read Workbench's settings (no arguments), or change one (key and value) as the user's "
@@ -126,6 +134,7 @@ MAX_TOOLS = 5
 TOOL_ROUTES = {"ask_workbench": (("GET", "/api/health"), ("POST", "/api/send")),
                "get_reply": (("GET", "/api/wait"), ("GET", "/api/state")),
                "list_requests": (("GET", "/api/health"), ("GET", "/api/state")),
+               "thread_state": (("GET", "/api/thread/state"),),
                "workbench_settings": (("GET", "/api/settings"), ("POST", "/api/settings"))}
 SETTING_CHOICES = 12  # a setting's choices listed, then "…"
 # the tool's name before 2.2 (#1366): a client that kept it still reaches it, though only the new
@@ -248,7 +257,9 @@ def ask(text: str, key: str = "", repo: str = "", thread: str = "") -> dict:
                     "replayed": answered.get("idempotent-replayed") == "true",
                     # where it went (#1709): a conversation, or whichever driver listens
                     "thread": got.get("thread"), "routed": got.get("routed") or "listener",
-                    "resume": got.get("resume")}
+                    "resume": got.get("resume"),
+                    # a conversation wb runs for this token (#1748): its state and the sentence to relay
+                    **{k: got[k] for k in ("attach", "say", "thread_state") if k in got}}
         if got.get("code") == "idempotency_key_reused":
             raise Refusal(f"key {key} went with another request in the last 24 hours: nothing was "
                           "sent. Ask without a key (or a new one) for a new request")
@@ -480,7 +491,8 @@ def run_tool(name: str, args: dict) -> tuple[str, dict]:
         where = f"{got['driver'] or 'the driver'} is listening" if got["listening"] else "it waits in the queue"
         if got["thread"]:  # #1709: the conversation the chat routed it to
             where = (f"to conversation {got['thread']}" + (" (headless)" if got["routed"] == "headless" else "")
-                     + (f"; the user opens it with {got['resume']}" if got["resume"] else ""))
+                     + (f"; the user opens it with {got['resume']}" if got["resume"] else "")
+                     + (f". Tell the user, as written: {got['say']}" if got.get("say") else ""))
         if got["replayed"]:
             where = f"once: key {got['key']} had sent it already, and it was not sent again"
         return (f"request {got['id']}: sent ({where}). Call get_reply with id {got['id']} for "
@@ -502,6 +514,16 @@ def run_tool(name: str, args: dict) -> tuple[str, dict]:
         lines = [f"{got['driver'] or 'The driver'} is listening." if got["listening"] else "No driver is listening."]
         lines += [f"{r['id']}  {r['status']}  {r['text']}" for r in got["requests"]] or ["No requests yet."]
         return "\n".join(lines), got
+    if name == "thread_state":
+        tid = str(args.get("thread") or "").strip()
+        if not tid or len(tid) > 128:
+            raise Refusal("thread is a conversation's id, from ask_workbench's answer")
+        code, got = client.call("GET", f"{API}/thread/state?" + urlencode({"thread": tid}))
+        if code == 404:
+            raise Refusal(f"no conversation {tid} of this token's")
+        if code != 200:
+            raise Refusal(f"the chat answered {code}: {got.get('error') or got}")
+        return f"{got['thread']}: {got['state']}\n\n{got.get('say') or ''}", got
     if name == "workbench_settings":
         got = settings(args.get("key"), args.get("value"))
         if "rows" in got:

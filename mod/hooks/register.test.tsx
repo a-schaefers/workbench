@@ -886,6 +886,59 @@ test('a session resumed in a new process comes back in workbench mode, and a qui
   await clock.advance(3000)                                     // the quit's poll ends inside the test
 })
 
+test('#1748: a session wb ran for an agent resumes in workbench mode, refuses typing while wb\'s turn still runs, and /workbench names another agent\'s conversation here', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  const ui: string[] = []
+  fakeTasks(on, files, [], true, ui, false)
+  on('process.spawn', async function* () {     // `wb events`: its parent is this Claude Code, pid 9000
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+    return { code: 0, signal: null }
+  })
+  chatOn(files)
+  files['/wb/chat/headless/index.json'] = JSON.stringify({
+    'sess-1': { thread: 'claude:sess-1', repo: '/home/u/a', by: 'hermes' },    // this one, resumed here
+    'sess-9': { thread: 'claude:sess-9', repo: '/home/u/a', by: 'zed' },       // another agent's, in this project
+    'sess-8': { thread: 'claude:sess-8', repo: '/home/u/other', by: 'far' },   // another project's: never named
+  })
+  files['/wb/chat/headless/claude-sess-1/turn.json'] = JSON.stringify({ pid: 777, ts: 1_800_000_000 - 60 })
+  on('session.id', () => ({ value: 'sess-1' }))
+  const threads: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    const a = e.argv.slice(1)
+    if (a[0] === 'chat' && a[1] === 'thread') {
+      threads.push(a)
+      return { value: { exitCode: 0, stdout: '--  a headless turn still runs here (since 10:00): typing now forks the conversation; wait, or wb attach --stop\nclaude:sess-1 attach\n', stderr: '' } }
+    }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  const toasts: string[] = []
+  on('ui.toast', (_: any, e: any) => { toasts.push(e.text ?? e.message ?? JSON.stringify(e)); return { value: undefined } })
+  const asked: string[] = []
+  on('prompt.submit', (_: any, e: any) => { asked.push(e.text); return { text: e.text } })
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  await $.session.start({ cwd: '/home/u/a', surface: 'terminal', isInteractive: true })
+  await clock.advance(3000)
+  await clock.advance(3000)
+  await clock.advance(31_000)
+  expect(ui).toContain('status ⚒ wb · workbench mode')                  // no /workbench typed: the index named it
+  expect(threads.length).toBe(1)                                         // registered once: the terminal hosts it now
+  expect(toasts.filter(t => t.includes('a headless turn still runs here')).length).toBe(1)
+  const refused = await $.prompt.submit({ text: 'what are you doing?' } as any)
+  expect((refused as any).drop).toContain('wb attach --stop')            // refused, never held
+  expect(asked).toEqual([])
+  delete files['/wb/chat/headless/claude-sess-1/turn.json']              // wb's turn ended
+  await $.prompt.submit({ text: 'what did you do?' } as any)
+  expect(asked).toEqual(['what did you do?'])
+  const r = await $.skill.prompt({ skill: 'workbench', text: 'x', frontmatter: {}, source: 'userSettings' })
+  expect(r.text).toContain('A conversation from zed runs here: `wb attach` takes it over.')
+  expect(r.text).not.toContain('from hermes runs here')
+  expect(r.text).not.toContain('from far')
+  await $.command.run({ command: 'workbench-quit', args: '' })
+  await clock.advance(3000)
+})
+
 test('after a reload in workbench mode, a /clear\'s new session id is kept in the mode too (#840)', async ($, on) => {
   // #840: a reload started mem.delegated false while the chat atom kept the mode, so a /clear's
   // id was never saved, and `claude --continue` into it came back with the mode off

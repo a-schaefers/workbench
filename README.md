@@ -85,6 +85,9 @@ default ladder. It shows how it will choose on the Studio page. As it learns you
   model with tool calls and a 32K context window (at least 16K). If you have neither, the
   orchestrator agent suggests a model for your GPU and can install Ollama and pull it for you.
 - To use it in [Claude Code](https://claude.com/claude-code), a Claude subscription or an API key.
+- Optional: [tmux](https://github.com/tmux/tmux). With it, you can join a Claude Code conversation
+  that Workbench runs in the background while it is still working (`wb chat live on`), not only after
+  it stops.
 
 ## Install
 
@@ -205,9 +208,16 @@ can revoke it there at any time. A token is one of two kinds:
 
 With `--dispatch`, a token's request to a project with no session open starts a conversation
 there with no terminal: the orchestrator agent works on it, refuses anything that needs your yes,
-and replies to the program. You can take that conversation over in a terminal later (`wb chat
-thread attach`). Only you can
+and replies to the program, with a sentence for it to pass on: what is happening and the command
+that opens the conversation at your computer. To take it over, run `wb attach` in that project:
+it shows what the orchestrator agent is doing, waits for it to finish (or `--stop` ends it), then
+opens the conversation in your terminal. Once you close it, the program's next request carries
+it on. Only you can
 allow this, and it never starts when the orchestrator agent runs on your GPU.
+
+`wb chat token add <name> --dispatch --new-under ~/repos` sets this up in one step: the web app
+starts with the machine from then on, a program's request can start a new project under
+`~/repos`, and a conversation a restart cut off says so and goes on at the next request.
 
 The ways in:
 - **AI tools such as Hermes Agent:** the [ask-workbench skill](skill/agents/ask-workbench/SKILL.md)

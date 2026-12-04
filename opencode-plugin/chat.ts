@@ -424,12 +424,23 @@ export class ChatLane {
   // only, as the claim: wb's calls are the driver's tokens' cost too, so never one per poll.
   async thread(root: string, prev: string) {
     const was = this.threads.get(root)
-    if (!this.on || was === 'on' || was === 'refused') return
+    // a conversation wb runs for an agent (#1748, chat/headless/index.json) is registered at each
+    // typed prompt: wb takes it back once no TUI shows it, and each registration hands it to the
+    // user again (on the background service, its rules the Workbench agent's own from then on)
+    if (!this.on || was === 'refused' || (was === 'on' && !this.headless(root))) return
     const made = !was && prev && prev !== root
       ? (await this.sessions?.get({ sessionID: root }).catch(() => undefined))?.time?.created : undefined
     const follows = typeof made === 'number' && this.deps.now() - made < FOLLOWS_MS ? ['--follows', prev] : []
     const { ok } = await this.deps.run(['chat', 'thread', '--pid', String(this.deps.pid), ...follows], { session: root })
     this.threads.set(root, ok ? 'on' : 'refused')
+  }
+
+  // Whether wb runs ``sid`` for an agent: chat/headless/index.json names it (#1748)
+  headless(sid: string): boolean {
+    try {
+      const index = JSON.parse(this.deps.read(this.path('headless/index.json')) ?? '{}')
+      return !!index && typeof index === 'object' && !!index[sid]
+    } catch { return false }
   }
 
   // The session's agent switched (`session.agent.selected`): the listening one leaving Workbench

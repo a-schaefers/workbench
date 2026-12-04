@@ -263,6 +263,200 @@ if os.environ.get("FAKE_CATALOG_FAIL") and (args[:2] == ["api", "model.list"]
                                             or args[:1] in (["models"], ["serve"])):
     print("Error: Unable to connect. Is the computer able to access the url?", file=sys.stderr)
     sys.exit(1)
+# OpenCode's background service (#1748's PR 4), only under FAKE_SERVICE (a test's directory) with
+# XDG_STATE_HOME set: never a real home's service.json. `service start` detaches `serve --service`
+# (the environment it was given, for a test to read from /proc), which writes
+# $XDG_STATE_HOME/opencode/service.json {url, pid} and lives while that file and FAKE_SERVICE do;
+# `service status` prints its URL or `stopped` (exit 0, as E10); `service stop`. `api session.*`
+# against it, on FAKE_SERVICE/sessions.json: create (wb's id, agent, model, location, title,
+# metadata, permissions), get, update (permissions: null stored as []), prompt (a user message,
+# then an assistant one finished FAKE_SERVICE_TURN seconds later, 0.6; each prompt logged to
+# FAKE_SERVICE/prompts.jsonl with the session's rules then), active ({sid: {type: running}} until
+# then), message.list (order desc, type assistant), permission.list and form.list (an ask pending
+# while FAKE_SERVICE_OUTCOME=ask runs), interrupt (the turn ends `aborted`). FAKE_SERVICE_OUTCOME:
+# ok (an answer, `cost` 0.0012), aborted, error, ask. FAKE_SERVICE_FAIL=<op>: that op exits 1.
+SVC = os.environ.get("FAKE_SERVICE") or ""
+
+
+def svc_json() -> str:
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or "", "opencode", "service.json")
+
+
+def svc_running() -> dict | None:
+    try:
+        with open(svc_json()) as fh:
+            doc = json.load(fh)
+        os.kill(doc["pid"], 0)
+        return doc
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def svc_state(change=None):
+    import fcntl
+    path = os.path.join(SVC, "sessions.json")
+    with open(path + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            with open(path) as fh:
+                st = json.load(fh)
+        except (OSError, ValueError):
+            st = {}
+        if change is not None:
+            out = change(st)
+            with open(path + ".tmp", "w") as fh:
+                json.dump(st, fh)
+            os.replace(path + ".tmp", path)
+            return out
+        return st
+
+
+def svc_view(sess: dict) -> dict:
+    """A session's messages as they stand now: the running turn's answer only once it's done."""
+    now = time.time() * 1000
+    out = []
+    for m in sess.get("messages", []):
+        m = dict(m)
+        if m["type"] == "assistant" and m.get("done_at", 0) > now and not m.get("interrupted"):
+            m.pop("error", None)
+            m["content"] = []
+        elif m["type"] == "assistant":
+            m["time"] = {**m["time"], "completed": m.get("done_at")}
+        m.pop("done_at", None), m.pop("interrupted", None)
+        out.append(m)
+    return {**sess, "messages": out}
+
+
+def svc_api(op: str, params: dict, data) -> None:
+    if os.environ.get("FAKE_SERVICE_FAIL") == op:
+        sys.exit(f"Error: Unable to connect. Is the computer able to access the url? ({op})")
+    now = time.time() * 1000
+    sid = params.get("sessionID", "")
+    if op == "session.create":
+        def make(st):
+            st[data["id"]] = {"id": data["id"], "agent": data.get("agent"), "model": data.get("model"),
+                              "location": data.get("location"), "title": data.get("title"),
+                              "metadata": data.get("metadata"), "permissions": data.get("permissions") or [],
+                              "messages": []}
+            return st[data["id"]]
+        got = svc_state(make)
+        print(json.dumps({"data": {k: v for k, v in got.items() if k != "messages"}}))
+        return
+    st = svc_state()
+    if op == "session.active":
+        print(json.dumps({"data": {k: {"type": "running"} for k, v in st.items()
+                                   if any(m.get("done_at", 0) > now and not m.get("interrupted")
+                                          for m in v["messages"])}}))
+        return
+    if sid not in st:
+        sys.exit(f"Error: NotFoundError: session {sid} not found")
+    if op == "session.get":
+        print(json.dumps({"data": {k: v for k, v in st[sid].items() if k != "messages"}}))
+    elif op == "session.update":
+        def upd(st):
+            if "permissions" in data:
+                st[sid]["permissions"] = data["permissions"] or []
+            return st[sid]
+        svc_state(upd)                         # a 204: OpenCode 2.4.1 prints nothing (the private run, 2026-12-03)
+    elif op == "session.prompt":
+        outcome = os.environ.get("FAKE_SERVICE_OUTCOME", "ok")
+        done = now + 1000 * float(os.environ.get("FAKE_SERVICE_TURN") or 0.6)
+        def prompt(st):
+            sess = st[sid]
+            sess["messages"].append({"id": f"msg_u{len(sess['messages'])}", "type": "user", "text": data.get("text"),
+                                     "metadata": data.get("metadata") or {}, "time": {"created": now}})
+            said = (data.get("text") or "").strip().splitlines()[-1:] or [""]
+            m = {"id": f"msg_a{len(sess['messages'])}", "type": "assistant", "agent": sess.get("agent"),
+                 "time": {"created": now + 1}, "done_at": done, "finish": "stop", "cost": 0.0012,
+                 "tokens": {"input": 120, "output": 30, "reasoning": 5, "cache": {"read": 7000, "write": 0}},
+                 "content": [{"type": "tool", "name": "shell", "state": {"status": "completed"}},
+                             {"type": "text", "text": f"answered: {said[0][:80]}"}]}
+            if outcome == "aborted":
+                m.update(finish="error", error={"type": "aborted", "message": "Step interrupted"})
+            elif outcome == "error":
+                m.update(finish="error", error={"type": "provider.http", "message": "the fake provider failed"})
+            elif outcome == "ask":
+                m["asks"] = True
+            sess["messages"].append(m)
+            return sess
+        sess = svc_state(prompt)
+        with open(os.path.join(SVC, "prompts.jsonl"), "a") as fh:
+            fh.write(json.dumps({"session": sid, "text": data.get("text"), "metadata": data.get("metadata"),
+                                 "permissions": sess["permissions"], "agent": sess.get("agent"),
+                                 "model": sess.get("model")}) + "\n")
+        print(json.dumps({"data": {"id": sid}}))
+    elif op == "session.interrupt":
+        def stop(st):
+            for m in st[sid]["messages"]:
+                if m.get("done_at", 0) > now and not m.get("interrupted"):
+                    m.update(interrupted=True, done_at=now, finish="error",
+                             error={"type": "aborted", "message": "Step interrupted"})
+        svc_state(stop)
+        print(json.dumps({"interrupted": True}))
+    elif op == "session.message.list":
+        msgs = svc_view(st[sid])["messages"]
+        if params.get("type"):
+            msgs = [m for m in msgs if m["type"] == params["type"]]
+        if params.get("order", "desc") == "desc":
+            msgs = msgs[::-1]
+        print(json.dumps({"data": [{k: v for k, v in m.items() if k != "asks"} for m in msgs]}))
+    elif op in ("session.permission.list", "session.form.list"):
+        asks = [m for m in st[sid]["messages"] if m.get("asks") and m.get("done_at", 0) > now
+                and not m.get("interrupted")] if op == "session.permission.list" else []
+        print(json.dumps({"data": [{"id": f"per_{m['id']}", "sessionID": sid, "action": "shell",
+                                    "resources": ["git push"]} for m in asks]}))
+    else:
+        sys.exit(f"Error: no operation {op} in the fake")
+
+
+if args[:2] == ["serve", "--service"] and SVC:
+    os.makedirs(os.path.dirname(svc_json()), exist_ok=True)
+    with open(svc_json(), "w") as fh:
+        json.dump({"url": "http://127.0.0.1:49999", "pid": os.getpid(), "password": "fake", "version": "fake"}, fh)
+    while os.path.isdir(SVC) and os.path.exists(svc_json()):
+        time.sleep(0.2)
+    sys.exit(0)
+if args[:1] == ["service"]:
+    if not (SVC and os.environ.get("XDG_STATE_HOME")):  # never a real home's service
+        print("stopped" if args[1:2] == ["status"] else "Error: no FAKE_SERVICE here")
+        sys.exit(0 if args[1:2] == ["status"] else 1)
+    up = svc_running()
+    if args[1:2] == ["status"]:
+        print(up["url"] if up else "stopped")
+        sys.exit(0)
+    if args[1:2] == ["start"]:
+        if os.environ.get("FAKE_SERVICE_DOWN"):
+            sys.exit("Error: Managed service port 49999 on 127.0.0.1 is already in use by PID 1")
+        if not up:
+            import subprocess
+            subprocess.Popen([sys.executable, os.path.abspath(__file__), "serve", "--service"], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            for _ in range(100):
+                if (up := svc_running()):
+                    break
+                time.sleep(0.05)
+        print(up["url"] if up else "Error: the service didn't start")
+        sys.exit(0 if up else 1)
+    if args[1:2] == ["stop"]:
+        if up:
+            os.kill(up["pid"], 15)
+            os.unlink(svc_json())
+        print("stopped")
+        sys.exit(0)
+if args[:1] == ["api"] and args[1:2] and args[1].startswith("session.") and "--standalone" not in args:
+    if not (SVC and svc_running()):
+        sys.exit("Error: Unable to connect. Is the computer able to access the url?")
+    params, data, i = {}, None, 2
+    while i < len(args):
+        if args[i].startswith("--param="):
+            k, _, v = args[i][len("--param="):].partition("=")
+            params[k] = v
+        elif args[i] in ("-d", "--data"):
+            i += 1
+            data = json.loads(args[i])
+        i += 1
+    svc_api(args[1], params, data)
+    sys.exit(0)
 if args[:2] == ["serve", "--stdio"]:
     import base64
     import threading

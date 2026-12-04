@@ -104,7 +104,7 @@ runs the new scripts.
     and `-`). It can check health, send, upload, wait for replies, and read its own conversation
     (*An agent's view*): never the user's messages or the user's settings.
     - It works on an allow-list: `GET /api/health`, `/api/wait`, `/api/state`, `/api/stream`,
-      `/api/upload/<id>` and `/api/file/<id>`; `PUT /api/upload/<id>`; `POST /api/send` (each
+      `/api/thread/state`, `/api/upload/<id>` and `/api/file/<id>`; `PUT /api/upload/<id>`; `POST /api/send` (each
       at `/api/v1/` too). Every other path and method is `403 {"error": "agent tokens can't …",
       "code": "agent_forbidden"}`: `use <path>` for most, the older wording where there was one
       (`change notifications` for `/api/push`, `mark the user away` for `/api/active`, `mark
@@ -199,9 +199,13 @@ too (an unsupported method, a malformed request line):
 | 403 | `foreign_origin` | a web page that isn't the chat's own (its `Origin` or `Sec-Fetch-Site`): a script sends neither |
 | 403 | `not_yours` | a send naming a conversation the agent's token neither opened nor was lent (*Where a send goes*) |
 | 403 | `out_of_scope` | a send naming a project (or a conversation in one) outside its token's repositories |
+| 403 | `not_allowed_here` | a send naming a project that doesn't exist, where its token may make none (`--new-under`) |
 | 403 | `forbidden` | refused otherwise |
 | 404 | `not_found` | no such path, message, upload, file, screenshot, take, open task, setting's listener or conversation (for an agent, also one not in its view) |
 | 409 | `conflict` | another sender's `cid` or upload id, something else where an upload goes, wb refusing a setting, or the GPU busy with a task (a transcription) |
+| 400 | `bad_name` | a new project's name wb doesn't make: letters, digits, `.`, `_` and `-`, at most 64, not starting with `.` or `-` |
+| 400 | `name_the_project` | a send naming no project from a token that may make them and reaches no one repository |
+| 409 | `cannot_create` | a new project git won't make (no git identity, or `wb init`'s refusal): nothing was made |
 | 409 | `no_thread` | a scoped token's project where no conversation can take its message now, nor does the listener work there: try later |
 | 403 | `new_chat_off` | `POST /api/thread/new` while Settings' New chat is off (the default) |
 | 400 | `unknown_project` | `POST /api/thread/new` naming a project Workbench doesn't know (*GET /api/thread/new*) |
@@ -358,6 +362,8 @@ is said so, nothing sent). It listens on nothing but stdio. It refuses a `WORKBE
   `done`).
 - **`list_requests {}`**: the agent's 20 newest requests, how far each got, and which driver
   listens, if any (a delegate's: its own, by `via`).
+- **`thread_state {thread}`**: a conversation Workbench runs for the agent, as `GET
+  /api/thread/state` answers it (*A conversation's state*), its `say` first.
 - **`workbench_settings {key?, value?}`** (a delegate's token only, `wbu-…`; an agent's never
   lists it): the Settings rows, or with `key` and `value` one row changed as the page's click
   changes it (`POST /api/settings`).
@@ -457,8 +463,8 @@ The whole state the page draws (an agent's token gets its own view: *An agent's 
   `api` (a task of its own is queued for the GPU or an API slot), `you`, or `gone` (it can't take
   a message now). `listens`: the listener is this conversation (an unaddressed message goes to
   it), never one `gone`; `muted`: muted with `POST /api/thread`; `resume`: the command that
-  continues it in a terminal (2.6.3, every one's; `wb chat thread attach <thread>` takes a headless
-  one over first); `headless`, `spend_usd`: a headless conversation wb runs (below), and what wb's
+  continues it in a terminal (2.6.3, every one's; for a headless one, `cd <project> && wb attach`,
+  which takes it over first); `headless`, `spend_usd`: a headless conversation wb runs (below), and what wb's
   turns in it cost (spend, outside the day cap). A user's or agent's message belongs to the
   conversation its receipt names (`received.thread`).
 - `asks?` (workbench 2.6.3): OpenCode's permission asks and question forms, and a Claude Code
@@ -541,8 +547,8 @@ list of up to 10 upload ids`, `agent messages can't carry about`, and `bad_idemp
 for another sender's `cid`; 413 `too much for one message: …`; 422 `idempotency_key_reused`; 429
 for an agent over its limit; and for `repo` or `thread`: 400 `a send names repo or thread, not
 both`, `repo is an absolute path …`, `thread is a conversation's id …`, `this token reaches several
-repositories: name one with repo`; 403 `not_yours`, `out_of_scope`; 404 `no conversation <id>`;
-409 `no_thread`.
+repositories: name one with repo`, `bad_name`, `name_the_project`; 403 `not_yours`, `out_of_scope`,
+`not_allowed_here`; 404 `no conversation <id>`; 409 `no_thread`, `cannot_create`.
 
 #### Where a send goes
 
@@ -558,17 +564,46 @@ A message names its project or conversation, or neither (#1709). Decided when it
   (`routed: "headless"`): wb runs the driver (Claude Code's `claude -p`, or OpenCode's `opencode
   run`) one turn at a time in that project, a message sent mid-turn waits for the next, and the
   turn's last words come back as its reply, then `done`. Its asks are refused, never approved; it
-  never merges. Its next sends to that project go on in it, and no other agent joins it. Not when
-  the orchestrator model is local, nor when its driver isn't on the machine: the queue, as before.
+  never merges. Its next sends to that project go on in it, however long after, and no other agent
+  joins it; when the user took it over in a terminal and closed it, wb runs it again (workbench
+  2.6.3, #1748). A turn a restart cut is answered once, `(wb) Cut off by a restart: …`, and goes on
+  at the next send (or at once, when the user turned that on). Not when the orchestrator model is
+  local, nor when its driver isn't on the machine: the queue, as before.
+- **A new project**: a dispatching token the user let make projects (`--new-under <dir>`) may name
+  one that doesn't exist directly under that directory. wb makes it (git and a first commit), opens
+  its conversation, whose first turn writes its CLAUDE.md, and says `created: true`. Elsewhere it is
+  `403 not_allowed_here`; a name with anything but letters, digits, `.`, `_` and `-` is `400
+  bad_name`.
 - **Neither**: whichever session listens, as before.
 - **A token scoped to repositories** (`--repo`): naming none sends to its one (`400` when it has
   several), a project outside them is `403 out_of_scope`, and with nothing in its project to take
   the message it is `409 no_thread`, never queued for a session at work in another project.
 
+#### A conversation's state
+
+A conversation Workbench runs for an agent (one its send opened) is described the same way in
+three places: the send's answer (`attach` and `say` on it, the rest as its `thread_state`: its
+own `state` stays the chat's), `thread_state` on `GET /api/wait`'s answer for a message to it,
+and `GET /api/thread/state?thread=<id>` (workbench 2.6.3, #1748; an agent's token reads only its
+own or one lent to it, any other is `404`). The fields:
+- `state`: `running` (a turn runs or is about to, or one of its tasks runs), `waiting` (a question
+  is up at the computer), `interrupted` (a restart cut its last turn: the next send carries on),
+  `terminal` (the user took it over: messages go to that terminal) or `done`.
+- `host`: `wb` or `terminal`; `live`: whether it can take a message now; `created: true` for a
+  project made for it.
+- `tmux`: the tmux session Workbench runs a Claude Code conversation in, when the user turned that on
+  (`wb chat live on`): `wb attach` joins it even mid-turn.
+- `attach`: `cd <project> && wb attach`, how the user opens it at their computer.
+- `say`: one sentence for the user, naming that command, e.g. `Working on it in ~/repos/x (2 tasks
+  running). At your computer: cd ~/repos/x && wb attach`. Relay it as written.
+- `since`, `tasks` (`[{name, phase}]`, not on the send's answer) and `spend_usd`.
+
 The answer says where: `thread` (the conversation's id, `null` for whichever listens), `routed`
 (`thread`, `listener` or `headless`) and `resume` (the command that opens that conversation in a
-terminal, `cd <its project> && claude --resume <id>` or `opencode -s <id>`, for the user; `null`
-without one). A retried send (its `cid` or `Idempotency-Key`) answers where the first one went.
+terminal, `cd <its project> && claude --resume <id>` or `opencode -s <id>`, for the user, and `cd
+<its project> && wb attach` for one Workbench runs for an agent; `null` without one), and
+`created: true` for a conversation in a project wb made for it; for one Workbench runs for an
+agent, also `attach`, `say` and `thread_state` (*A conversation's state*). A retried send (its `cid` or `Idempotency-Key`) answers where the first one went.
 The message names it too: `thread` and `repo` on its row, so the page shows it in that
 conversation, from the agent. The page's own send without `repo` or `thread` answers as before,
 with none of the three.

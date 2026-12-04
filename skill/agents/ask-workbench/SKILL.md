@@ -57,7 +57,11 @@ Do small, local edits yourself: a round trip costs more than they do.
    listens]`. `--thread <id>` names one conversation instead: one the user lent your token (`wb
    chat token lend`). A token the user scoped to projects (`wb chat token add <name> --repo
    <path>`) reaches only those: with no `--repo` it goes to its one, and outside them, or with
-   nothing open there, it is refused (`out_of_scope`, `no_thread`: try later).
+   nothing open there, it is refused (`out_of_scope`, `no_thread`: try later). A token the user
+   lets make projects (`--new-under <dir>`) may name a new one directly under that directory
+   (`--repo ~/repos/new_tool`): Workbench makes it and starts its conversation; elsewhere it is
+   refused (`not_allowed_here`), and a name with more than letters, digits, `.`, `_` and `-` too
+   (`bad_name`).
 
    It checks health (with `--repo` or `--thread` it sends anyway: the chat routes it), uploads
    each `--file`, sends, prints the driver's replies as they come, and exits. On stderr it names which driver answered, `[answered by Claude Code]` or `[answered by
@@ -89,7 +93,7 @@ Do small, local edits yourself: a round trip costs more than they do.
 5. **Follow up** with a new message: a new `ask_workbench.py "<request>"`.
 
 **Over MCP instead.** If you take tools from an MCP client, the user can add
-`scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives an agent's token three tools (a token that speaks as the user, a fourth, `workbench_settings`):
+`scripts/mcp_server.py` (stdio, the same two variables in its environment). It gives an agent's token four tools (a token that speaks as the user, a fifth, `workbench_settings`):
 - `ask_workbench(text, repo?, thread?)`: sends one request and returns its id at once, and with
   `repo` (the project's absolute path) or `thread`, the conversation it went to (`thread`,
   `routed`, `resume`).
@@ -100,6 +104,13 @@ Do small, local edits yourself: a round trip costs more than they do.
   its reply comes. It holds up to `wait` seconds (20 by
   default).
 - `list_requests()`: your recent requests.
+- `thread_state(thread)`: where a conversation Workbench runs for you stands (`running`,
+  `waiting`, `interrupted`, `terminal`: the user took it over, or `done`), its tasks, and `say`.
+
+**Relay `say` as written.** A request that opened a conversation Workbench runs for you (or went
+on in one) answers with `state`, `attach` (the command that opens it at the user's computer, `cd
+<project> && wb attach`) and `say`: one sentence for the user, which names that command. Pass it
+on word for word; `ask_workbench.py --state <thread>` and `thread_state` give it again later.
 
 Pass the same `key` again only to retry a send you aren't sure landed: it lands once, and the
 answer says it was not sent again. It works only with a chat on this machine (`localhost`,

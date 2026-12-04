@@ -86,6 +86,9 @@ OPENCODE_CONFIG = {"provider": {
 }}
 
 
+REAL_BOOT_SETUP, REAL_BOOT_OFF = cli.boot_setup, cli.boot_off  # Base keeps every test off them; ChatBoot runs them over fakes
+
+
 def run_wb(*argv) -> str:
     buf = io.StringIO()
     with redirect_stdout(buf):
@@ -462,6 +465,15 @@ class Base(unittest.TestCase):
         cgroup = mock.patch.object(cli, "SELF_CGROUP", tmp / "no-cgroup")
         cgroup.start()
         self.addCleanup(cgroup.stop)
+        # never the user's own service manager (#1748): `wb chat token add --dispatch` and `wb chat
+        # on --boot` make the web app start at boot (cli.boot_setup: wb-chat linked, enabled and
+        # restarted, linger on), and a test's run rewrote the user's wb-chat drop-in with its temp
+        # WB_* paths. ChatBoot runs the real ones (REAL_BOOT_SETUP) over a fake systemctl and loginctl
+        for name, stub in (("boot_setup", lambda: ["--  start at boot: left alone in tests"]),
+                           ("boot_off", lambda: "start at boot: left alone in tests")):
+            boot = mock.patch.object(cli, name, stub)
+            boot.start()
+            self.addCleanup(boot.stop)
         cli.runner_scope.cache_clear()
         self.addCleanup(cli.runner_scope.cache_clear)
         runner.models._AUTH.clear()  # OpenCode's stored keys, per process (models.auth_key)
@@ -35067,7 +35079,7 @@ class AgentMcp(Base):
         self.assertIn("tools", init["capabilities"])
         rpc("notifications/initialized", notify=True)                    # no reply to a notification
         tools = {t["name"]: t for t in rpc("tools/list")["result"]["tools"]}
-        self.assertEqual(set(tools), {"ask_workbench", "get_reply", "list_requests"})
+        self.assertEqual(set(tools), {"ask_workbench", "get_reply", "list_requests", "thread_state"})  # #1748
         self.assertEqual(tools["ask_workbench"]["inputSchema"]["required"], ["text"])
         self.assertEqual(tools["get_reply"]["inputSchema"]["required"], ["id"])
         self.assertEqual(rpc("ping")["result"], {})
@@ -35081,12 +35093,13 @@ class AgentMcp(Base):
         def names(rpc):
             return {t["name"] for t in rpc("tools/list")["result"]["tools"]}
         agent = self._server()
-        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests"})
+        self.assertEqual(names(agent), {"ask_workbench", "get_reply", "list_requests", "thread_state"})
         self.assertEqual(agent("tools/call", {"name": "workbench_settings"})["error"]["code"], -32602)
         f = Path(self.tmp.name) / "hermes.token"
         f.write_text(self.chat.agent_add("hermes", as_user=True) + "\n")
         user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
-        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "workbench_settings"})
+        self.assertEqual(names(user), {"ask_workbench", "get_reply", "list_requests", "thread_state",
+                                       "workbench_settings"})
         got = user.tool("workbench_settings")
         self.assertFalse(got["isError"], got)
         self.assertIn("cap", {r["key"] for r in got["structuredContent"]["rows"]})
@@ -55331,6 +55344,126 @@ class NeverNaggier(Base):
         self.assertFalse(cli.merge_on_accept(store.Task("t-three")))
         Path(os.environ["WB_COMMANDS"]).write_text(json.dumps({"repos": {str(self.repo): {"merge_on_accept": True}}}))
         self.assertTrue(cli.merge_on_accept(store.Task("t-three")))
+
+
+class InitClaudeMd(Base):
+    """`wb init <dir> --claude-md -` (#1748): a new project's first headless turn writes its
+    CLAUDE.md through wb (Bash(wb:*) and the heredoc pass, E16), once."""
+
+    def test_claude_md_from_stdin_is_written_linked_and_committed_once(self):
+        d = Path(self.tmp.name) / "projects" / "greeter"
+        text = "# greeter\nA CLI that greets: python3 -m greeter > out.txt\n"
+        with mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(text.encode()))):
+            said = run_wb("init", str(d), "--claude-md", "-", "--no-sign")
+        self.assertIn("CLAUDE.md written and committed, AGENTS.md → CLAUDE.md", said)
+        self.assertEqual((d / "CLAUDE.md").read_text(), text)
+        self.assertEqual(os.readlink(d / "AGENTS.md"), "CLAUDE.md")
+        log = subprocess.run(["git", "-C", str(d), "log", "--format=%s", "--name-only"], capture_output=True, text=True).stdout
+        self.assertEqual([x for x in log.splitlines() if x], ["Add CLAUDE.md", "AGENTS.md", "CLAUDE.md", "Initial commit"])
+        self.assertEqual(subprocess.run(["git", "-C", str(d), "status", "--porcelain"], capture_output=True, text=True).stdout, "")
+        f = Path(self.tmp.name) / "again.md"
+        f.write_text("# twice\n")
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit):
+            run_wb("init", str(d), "--claude-md", str(f))
+        self.assertIn("has its CLAUDE.md already: change it through a task", err.getvalue())
+        self.assertEqual((d / "CLAUDE.md").read_text(), text)
+        f.write_text("x" * (cli.CLAUDE_MD_MAX + 1))
+        with redirect_stderr(err), self.assertRaises(SystemExit):
+            run_wb("init", str(Path(self.tmp.name) / "projects" / "big"), "--claude-md", str(f))
+        self.assertIn("more than 64 KB", err.getvalue())
+
+    def test_init_repo_refuses_without_changing_anything(self):
+        with self.assertRaises(cli.InitRefused):
+            cli.init_repo(Path.home())
+        inner = self.repo / "sub"
+        with self.assertRaises(cli.InitRefused) as e:
+            cli.init_repo(inner, sign=False)
+        self.assertIn(f"inside the git repo {self.repo}", str(e.exception))
+        made, did, note = cli.init_repo(Path(self.tmp.name) / "fresh", sign=False)
+        self.assertEqual((made.name, did[-1], note), ("fresh", "initial commit", ""))
+
+
+class ChatBoot(Base):
+    """Always on in one step (#1748): `wb chat on --boot`, `wb chat boot on|off`, and `wb chat token
+    add --dispatch` make the web app start with the machine, over a systemctl, loginctl and sudo
+    that only log here: never the user's own manager, never sudo."""
+
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.tmp.name)
+        self.bin, self.calls, self.linger = tmp / "boot-bin", tmp / "boot-calls", tmp / "linger"
+        self.bin.mkdir()
+        self.linger.write_text("no")
+        for name, body in (
+                ("systemctl", '[ "$2" = is-enabled ] && { echo enabled; exit 0; }\nexit 0'),
+                ("loginctl", '[ "$1" = show-user ] && { cat "$FAKE_LINGER"; exit 0; }\n'
+                             '[ "$1" = enable-linger ] && [ -n "$FAKE_LINGER_REFUSE" ] && '
+                             '{ echo "Could not enable linger: Access denied" >&2; exit 1; }\n'
+                             '[ "$1" = enable-linger ] && echo yes > "$FAKE_LINGER"\nexit 0'),
+                ("sudo", "exit 1")):
+            (self.bin / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "$FAKE_BOOT_CALLS"\n{body}\n')
+            (self.bin / name).chmod(0o755)
+        os.environ.update(PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}", FAKE_BOOT_CALLS=str(self.calls),
+                          FAKE_LINGER=str(self.linger), USER="someone")
+        for name, real in (("boot_setup", REAL_BOOT_SETUP), ("boot_off", REAL_BOOT_OFF),
+                           ("install_service", lambda force=False: "ok  web app kept up by systemd's wb-chat (test)")):
+            patch = mock.patch.object(cli, name, real)
+            patch.start()
+            self.addCleanup(patch.stop)
+        macos = mock.patch.object(cli.chat, "_macos", lambda: False)
+        macos.start()
+        self.addCleanup(macos.stop)
+
+    def ran(self) -> list[str]:
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def test_boot_on_turns_linger_on_once_and_doctor_says_it_starts_at_boot(self):
+        self.assertEqual(cli.boot_lines(), [])                                  # GPU-only: doctor says nothing new
+        said = run_wb("chat", "boot", "on")
+        self.assertIn("ok  web app kept up by systemd's wb-chat (test)", said)
+        self.assertIn("ok  linger on for someone: your user services start at boot, before anyone logs in", said)
+        self.assertEqual([c for c in self.ran() if "enable-linger" in c], ["loginctl enable-linger someone"])
+        self.assertIn("ok  linger on for someone: your user services start at boot\n", run_wb("chat", "boot", "on"))
+        self.assertEqual([c for c in self.ran() if "enable-linger" in c], ["loginctl enable-linger someone"])  # once
+        self.assertTrue(cli.chat.is_on())
+        self.assertEqual(cli.boot_lines(), [(True, "starts at boot (linger on, wb-chat enabled)")])
+        self.linger.write_text("no")
+        self.assertEqual(cli.boot_lines(), [(False, "doesn't start at boot (linger off): wb chat on --boot")])
+
+    def test_a_refused_linger_prints_the_sudo_line_and_runs_no_sudo(self):
+        os.environ["FAKE_LINGER_REFUSE"] = "1"
+        said = run_wb("chat", "boot", "on")
+        self.assertIn("--  loginctl enable-linger someone was refused (Could not enable linger: Access denied): "
+                      "run sudo loginctl enable-linger someone yourself, once", said)
+        self.assertFalse([c for c in self.ran() if c.startswith("sudo")])
+
+    def test_boot_off_only_disables_the_unit_and_leaves_linger(self):
+        run_wb("chat", "boot", "on")
+        before = len(self.ran())
+        self.assertEqual(run_wb("chat", "boot", "off").strip(),
+                         "web app: no longer started at boot (still up now; linger left as it is)")
+        self.assertEqual(self.ran()[before:], ["systemctl --user disable wb-chat"])
+        self.assertEqual(self.linger.read_text().strip(), "yes")
+
+    def test_a_dispatch_token_turns_boot_on_unless_no_boot_and_a_models_shell_is_refused(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            run_wb("chat", "token", "add", "hermes", "--dispatch", "--driver", "claude")
+        self.assertIn("ok  linger on for someone", err.getvalue())
+        self.assertEqual(json.loads(Path(os.environ["WB_CHAT_CONFIG"]).read_text())["boot"], True)
+        Path(os.environ["WB_CHAT_CONFIG"]).write_text("{}")
+        with redirect_stderr(io.StringIO()):
+            run_wb("chat", "token", "add", "quiet", "--dispatch", "--driver", "claude", "--no-boot")
+        self.assertNotIn("boot", json.loads(Path(os.environ["WB_CHAT_CONFIG"]).read_text()))
+        calls = len(self.ran())
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            for argv in (("chat", "boot", "on"), ("chat", "boot", "off"), ("chat", "on", "--boot")):
+                err = io.StringIO()
+                with redirect_stderr(err), self.assertRaises(SystemExit):
+                    run_wb(*argv)
+                self.assertIn("only the user makes the web app start with the machine", err.getvalue())
+        self.assertEqual(len(self.ran()), calls)
 
 
 if __name__ == "__main__":

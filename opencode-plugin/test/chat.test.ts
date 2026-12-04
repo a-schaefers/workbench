@@ -624,6 +624,16 @@ test('a Workbench-agent root session registers its thread once, stands by when i
   expect(threads().slice(4)).toEqual([['--pid 4242 --follows ses_two', 'ses_new']])  // failed: not again
 })
 
+test('a session wb runs for an agent registers again at each typed prompt, so each visit hands it to the user (#1748)', async () => {
+  const w = world({ 'headless/index.json': JSON.stringify({ ses_two: { thread: 'opencode:ses_two', by: 'hermes' } }) })
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'go' } })
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'more' } })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'mine' } })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'mine again' } })
+  const threads = w.calls.filter(c => c.args[1] === 'thread').map(c => c.session)
+  expect(threads).toEqual(['ses_two', 'ses_two', 'ses_root'])               // wb's: each prompt; the user's: once
+})
+
 test('the beat\'s shown is what a TUI shows now: one TUI leaving a session takes it off at once, another still on it keeps it, and none from before a sleep (#1702)', () => {
   // the review of #1702 (2026-12-03): #1696's window (the claim's) read a session the TUI had left
   // as shown 30 s more, and every session for 30 s after a wake: two live threads for one screen

@@ -1980,6 +1980,9 @@ def _owner_keys() -> dict:
         # (shells run in OpenCode's long-lived service), and `driver` saying whose it is
         **({"session": oc, "driver": {**store.driver_record(oc), **_headless_fire()}}
            if not sid and (oc := store.opencode_session()) else {}),
+        # a headless conversation wb runs (#1748): its tasks stay its own, whoever is near them,
+        # until a terminal takes the conversation over (_fenced)
+        **({"headless_thread": ht["thread"]} if (ht := _headless_caller()) else {}),
     }
 
 
@@ -1994,6 +1997,28 @@ def _chat_asked() -> dict:
         return {}
     agents = [o["from"] for o in got if o["from"] != "user"]
     return {"chat": [o["id"] for o in got], **({"asked_by": agents[-1]} if agents else {})} if got else {}
+
+
+def _headless_caller() -> dict | None:
+    from . import headless
+    return headless.caller_thread()
+
+
+def _fenced(name: str, spec: dict, sessions=()) -> str:
+    """Why task ``name`` (its task.json ``spec``) is no other session's to take, else "": a
+    headless conversation wb runs started it (task.json `headless_thread`, #1748) and still runs it
+    (chat.dispatched), and none of ``sessions`` is that conversation's. A Claude turn's process
+    ends with each turn, so the directory rule would have handed its tasks to any session near
+    them, and the conversation's next turn found them gone."""
+    tid = spec.get("headless_thread")
+    if not isinstance(tid, str) or not tid:
+        return ""
+    t = chat.thread_record(tid)
+    if not chat.dispatched(t) or set(sessions or ()) & set(t.get("sessions") or []):
+        return ""
+    who = t.get("dispatch") or t.get("by") or "an agent"
+    return (f"{name} belongs to the conversation from {who} wb runs headless ({tid}): "
+            f"{chat.attach_command(t) or 'wb attach ' + tid} takes it over")
 
 
 # A scheduled fire's OpenCode session (#1699, 2026-12-03): `opencode run --standalone` exits with
@@ -3178,6 +3203,8 @@ def cmd_adopt(a):
             return
         if not spec.get("session"):
             die(f"{a.name} records no session: it goes by directory")
+        if why := _fenced(a.name, spec, a.session):
+            die(why)
         if store.driver_of(spec) == "opencode":  # an OpenCode session's: by its heartbeat (#1309)
             if not _owner_gone(spec):
                 die(f"{a.name} belongs to an OpenCode session ({spec['session']}) not known to be gone")
@@ -3212,6 +3239,8 @@ def _adopt_opencode(a):
             return
         if not spec.get("session"):
             die(f"{a.name} records no session: it goes by directory")
+        if why := _fenced(a.name, spec, [sid]):
+            die(why)
         if not _owner_gone(spec):
             if store.driver_of(spec) == "opencode":
                 die(f"{a.name} belongs to an OpenCode session ({spec['session']}) not known to be gone")
@@ -3437,6 +3466,8 @@ def _owner_gone(spec: dict) -> bool:
     (store.driver_state: only `gone`, never `unknown`, #1309), or a scheduled fire's session
     (`driver.headless`, #1699) once that fire's process has exited: a beat lists every session of
     its store, the fire's too, so `live` says nothing of one nobody drives (_headless_fire)."""
+    if _fenced("", spec):  # a headless conversation wb still runs is its owner (#1748)
+        return False
     if store.driver_of(spec) == "opencode":  # against the store it recorded, never another's
         d = spec.get("driver")
         fire = d.get("headless") if isinstance(d, dict) else None
@@ -3644,6 +3675,7 @@ def cmd_status(a):
         _say(_elsewhere_line(others, caller[2]))
         if not a.name:
             _run_lines(a)
+            _say(_headless_here_line())
         _say(owed)
         return
     print(f"{'task':22} {'phase':9} {'rnd':>3} {'via':3} {'model':24} {'age':>5} {'idle':>5}  last")
@@ -3668,6 +3700,26 @@ def cmd_status(a):
         print(line)
     _say(parked_line)
     _say(_elsewhere_line(others, caller[2]))
+    if not a.name:
+        _say(_headless_here_line())
+
+
+def _headless_here_line() -> str | None:
+    """wb status's line for a conversation wb runs (or a terminal took) in this directory's project
+    for an agent (#1748), never the caller's own: `A conversation from <token> runs here (<state>):
+    wb attach takes it over.`"""
+    if not (chat.chat_dir() / "threads.jsonl").exists() or _headless_caller():
+        return None
+    from . import headless
+    mine = {os.environ.get("CLAUDE_CODE_SESSION_ID"), store.opencode_session()} - {None, ""}
+    repo = chat._repo(os.getcwd()) or os.path.realpath(os.getcwd())
+    for t in chat.threads(live=False):
+        if t.get("dispatch") and t.get("state") != "closed" and chat._where(t) == repo \
+                and not mine & set(t.get("sessions") or [t.get("session")]) \
+                and (chat.dispatched(t) or headless.running(t["thread"]) or headless.tmux_hosted(t)):
+            return (f"A conversation from {t['dispatch']} runs here ({chat.thread_state(t)['state']}): "
+                    "wb attach takes it over.")
+    return None
 
 
 def _run_lines(a) -> None:
@@ -5984,8 +6036,10 @@ def cmd_accept(a):
     if a.merge and os.environ.get("WB_SCHEDULE"):  # a scheduled run's headless driver (#1204)
         die(f"a scheduled run ({os.environ['WB_SCHEDULE']}) never merges: accept without --merge, "
             "and the user merges the branch when they are back")
-    if a.merge and os.environ.get("WB_HEADLESS"):  # an agent's headless conversation (#1710): never the user's yes
-        die(f"a headless conversation ({os.environ['WB_HEADLESS']}) never merges: accept without --merge, "
+    # an agent's headless conversation (#1710): never the user's yes; on OpenCode's service, where
+    # WB_HEADLESS can't reach, known by its session (headless.caller_thread, #1748)
+    if a.merge and (ht := _headless_caller()):
+        die(f"a headless conversation ({ht['thread']}) never merges: accept without --merge, "
             "and the user merges the branch")
     task = need(a.name)
     # the user's standing word (#1720, Asking first's `merge`: "never ask: merge" in How you work, or
@@ -8955,30 +9009,101 @@ def _unfit_for_commit(d: Path) -> tuple[list[str], list[str]]:
     return secrets, sorted(vendored)
 
 
+class InitRefused(Exception):
+    """Why wb init won't set a directory up (init_repo): the home or above, inside another repo,
+    no git identity, files that mustn't be committed, a commit git refused."""
+
+
 def cmd_init(a):
     """Set a project up as Claude keeps every project: a git repo (on git's init.defaultBranch)
-    with an initial commit, AGENTS.md a symlink to CLAUDE.md. Safe to run again; no remote is ever added."""
-    d = Path(a.dir).expanduser().resolve()
+    with an initial commit, AGENTS.md a symlink to CLAUDE.md. Safe to run again; no remote is ever
+    added. ``--claude-md -`` (or a file): then its CLAUDE.md, written once (#1748: a new project's
+    first headless turn writes it)."""
+    sign = not a.no_sign
+    text = None
+    if getattr(a, "claude_md", None) is not None:  # wb try's own call names none
+        text = _claude_md_text(a.claude_md)
+        sign = sign and not _headless_caller()  # a headless turn: no key to unlock, as the project's first commit (#1226)
+    try:
+        d, did, note = init_repo(Path(a.dir), sign)
+        if text is not None:
+            did.append(_write_claude_md(d, text, sign))
+    except InitRefused as e:
+        die(str(e))
+    if note:
+        print(note)
+    local = _local_claude_md(d, ("CLAUDE.md",))
+    claude = d / "CLAUDE.md"
+    status = claude_md_status(d)
+    print(f"{d}: " + (", ".join(did) if did else "already set up") + f"; {status}"
+          + (" (AGENTS.md not linked)" if local else "")
+          + ("\nnote: CLAUDE.md is a link to a missing file" if claude.is_symlink() and not claude.exists() else "")
+          + ("\nnext: write CLAUDE.md (what the project is, how to build and test it, its "
+             "conventions), commit it, then wb init again to link AGENTS.md"
+             if status == "no CLAUDE.md" else ""))
+
+
+CLAUDE_MD_MAX = 64 * 1024  # wb init --claude-md: a project's instructions, never a dump
+
+
+def _claude_md_text(src: str) -> str:
+    """wb init --claude-md's text: stdin for `-`, else the file; at most CLAUDE_MD_MAX bytes."""
+    try:
+        raw = sys.stdin.buffer.read(CLAUDE_MD_MAX + 1) if src == "-" else Path(src).expanduser().read_bytes()
+    except OSError as e:
+        die(f"wb init --claude-md {src}: {e.strerror or e}")
+    if len(raw) > CLAUDE_MD_MAX:
+        die(f"wb init --claude-md: more than {CLAUDE_MD_MAX // 1024} KB: keep CLAUDE.md to what every session needs")
+    text = raw.decode("utf-8", "replace").strip()
+    if not text:
+        die("wb init --claude-md: the text is empty")
+    return text + "\n"
+
+
+def _write_claude_md(d: Path, text: str, sign: bool) -> str:
+    """A new project's CLAUDE.md (wb init --claude-md, #1748), AGENTS.md linked to it, committed
+    alone without hooks. Once: a project that has either already changes it through a task."""
+    claude, agents = d / "CLAUDE.md", d / "AGENTS.md"
+    if claude.exists() or claude.is_symlink() or (agents.exists() and not agents.is_symlink()):
+        raise InitRefused(f"{d} has its CLAUDE.md already: change it through a task (wb start)")
+    claude.write_text(text)
+    if not agents.is_symlink():
+        agents.symlink_to("CLAUDE.md")
+    gitops.git(d, "add", "--", "CLAUDE.md", "AGENTS.md")
+    try:
+        gitops.commit(d, *gitops.NO_HOOKS, "commit", "-q", "-m", "Add CLAUDE.md", "--", "CLAUDE.md", "AGENTS.md",
+                      sign=sign)
+    except gitops.GitError as e:
+        raise InitRefused(f"{d}: {e}") from None
+    return "CLAUDE.md written and committed, AGENTS.md → CLAUDE.md"
+
+
+def init_repo(d: Path, sign: bool = True) -> tuple[Path, list[str], str]:
+    """wb init's work on directory ``d`` (made if missing): (the project's real path, what was done,
+    a note to print or ""). InitRefused, and nothing changed, for the home directory or above, a
+    directory inside another repo, no git identity, or files that mustn't be committed. The chat
+    server makes a new project with it (#1748: chat.route), unsigned, as a locked key could hang it."""
+    d = d.expanduser().resolve()
     if Path.home().resolve().is_relative_to(d):  # the home directory, or above it (/ included)
-        die(f"wb init takes a project's own directory, not {d}: make one (e.g. ~/projects/<name>)")
+        raise InitRefused(f"wb init takes a project's own directory, not {d}: make one (e.g. ~/projects/<name>)")
     d.mkdir(parents=True, exist_ok=True)
     try:
         inside = str(gitops.toplevel(d))
     except gitops.NotARepo:
         inside = ""
     except gitops.GitError as e:  # a repo git refuses (dubious ownership) is no place to git init
-        die(f"{d}: {str(e).split(': ', 1)[-1]}")
+        raise InitRefused(f"{d}: {str(e).split(': ', 1)[-1]}") from None
     if inside and Path(inside) != d and Path.home().resolve().is_relative_to(inside):
         # a home kept as a git repo (dotfiles, `git init` in ~) is no project: a repo of its own
         # nested in it is. Refused, wb try could never run there and the advice didn't apply (#684)
         inside = ""
     if inside and Path(inside) != d:
-        die(f"{d} is inside the git repo {inside}; init the project in a directory of its own, "
-            "outside that repo")
+        raise InitRefused(f"{d} is inside the git repo {inside}; init the project in a directory of its own, "
+                          "outside that repo")
     if not _identity(d):
-        die("git has no user.name/user.email: the user's identity signs the commits "
-            "(git config --global user.name/user.email)")
-    did = []
+        raise InitRefused("git has no user.name/user.email: the user's identity signs the commits "
+                          "(git config --global user.name/user.email)")
+    did, note = [], ""
     if not inside:
         gitops.git(d, "init", "-q")  # on the user's init.defaultBranch
         did.append("git repo on " + (gitops.git(d, "symbolic-ref", "--short", "HEAD",
@@ -8992,7 +9117,7 @@ def cmd_init(a):
     if not has_commits:  # before anything is changed: a run after the fix starts clean
         secrets, vendored = _unfit_for_commit(d)
         if secrets or vendored:
-            die(f"not committing {d} as it is: "
+            raise InitRefused(f"not committing {d} as it is: "
                 + (f"these look like secrets, which never go in git: {', '.join(secrets[:10])}"
                    + (f" (+{len(secrets) - 10})" if len(secrets) > 10 else "") + "; " if secrets else "")
                 + (f"these are installed or generated: {', '.join(vendored[:10])}; " if vendored else "")
@@ -9015,8 +9140,7 @@ def cmd_init(a):
         if not os.path.samefile(claude, agents) and agents.read_bytes() == claude.read_bytes():
             agents.unlink()
         else:
-            print("AGENTS.md and CLAUDE.md differ: merge them into CLAUDE.md, delete AGENTS.md, "
-                  "and run wb init again")
+            note = "AGENTS.md and CLAUDE.md differ: merge them into CLAUDE.md, delete AGENTS.md, and run wb init again"
     local = _local_claude_md(d, ("CLAUDE.md",))  # kept out of git: a link to it would dangle in every clone
     if claude.is_file() and not local and not agents.exists() and not agents.is_symlink():
         agents.symlink_to("CLAUDE.md")
@@ -9029,23 +9153,17 @@ def cmd_init(a):
         # try on every retry, and a hook reading /dev/tty could hang it (#1254, 2026-11-24)
         try:
             gitops.commit(d, *gitops.NO_HOOKS, "commit", "-q", "--allow-empty", "-m",
-                          "Initial commit", sign=not a.no_sign)
+                          "Initial commit", sign=sign)
         except gitops.GitError as e:  # left staged: wb init again, once unlocked, commits it
-            die(f"{d}: {e}")
+            raise InitRefused(f"{d}: {e}") from None
         did.append(f"initial commit of the {n} file(s) here (git show --stat to check)" if n
                    else "initial commit")
     elif any("AGENTS.md" in x for x in did) or not local and "AGENTS.md" not in head \
             and agents.is_symlink() and os.readlink(agents) == "CLAUDE.md":
         # or the link an earlier run made and couldn't commit: a key that needed unlocking, which
         # "or --no-sign" sends back here (#1226)
-        did.append(_commit_link(d, head, index, moved, not a.no_sign))
-    status = claude_md_status(d)
-    print(f"{d}: " + (", ".join(did) if did else "already set up") + f"; {status}"
-          + (" (AGENTS.md not linked)" if local else "")
-          + ("\nnote: CLAUDE.md is a link to a missing file" if claude.is_symlink() and not claude.exists() else "")
-          + ("\nnext: write CLAUDE.md (what the project is, how to build and test it, its "
-             "conventions), commit it, then wb init again to link AGENTS.md"
-             if status == "no CLAUDE.md" else ""))
+        did.append(_commit_link(d, head, index, moved, sign))
+    return d, did, note
 
 
 def _md_entries(d: Path, *ls) -> dict:
@@ -9369,6 +9487,8 @@ def cmd_chat(a):
             die("wb chat mirror [on|off]")
         return chat_mirror(a)
     asked = a.port
+    if a.boot and (a.action != "on" or store.under_model()):
+        die(BOOT_REFUSED if a.action == "on" else "--boot goes with wb chat on")
     if a.action == "on" and a.id is not None:  # wb chat on <port>: the user's from now on (#1616)
         try:
             asked = int(a.id)
@@ -9418,6 +9538,10 @@ def cmd_chat(a):
         link = _chat_link_shown(got["url"])  # a model's shell: no token (#1707)
         print(f"web chat on: {link}" if got["state"] == "up" else
               f"web chat on: started its server ({_chat_started()}): {link}")
+        if a.boot:  # and with the machine (#1748): boot_setup's lines say what linger needs
+            for said in boot_setup():
+                print(said)
+            return
         for why in logout_stops():  # its unit is a user service: a logout stops it (#351)
             print(f"--  {why}")
     elif a.action == "off":
@@ -9451,7 +9575,44 @@ def cmd_chat(a):
             die(f"wb chat reply: {e}")
         print("sent to the web chat" + (f": {' '.join(to)}" if a.if_owed else ""))
     elif a.action == "token":  # other agents' tokens (#1042)
-        chat_token(a.id, a.verdict, a.as_user, a.repo, a.thread, a.dispatch, a.driver)
+        chat_token(a.id, a.verdict, a.as_user, a.repo, a.thread, a.dispatch, a.driver, a.new_under,
+                   a.no_new_under, a.no_boot)
+    elif a.action == "boot":  # always on (#1748): Settings' Start at boot runs it too
+        if a.verdict is not None or a.id not in (None, "on", "off"):
+            die("wb chat boot [on|off]")
+        if a.id is not None and store.under_model():
+            die(BOOT_REFUSED)
+        if a.id == "on":
+            for said in boot_setup():
+                print(said)
+        elif a.id == "off":
+            print(boot_off())
+        else:
+            for good, said in boot_lines() or [(None, "the web app isn't set to start at boot (wb chat boot on)")]:
+                print(said)
+    elif a.action == "carry-on":  # after a restart (#1748): Settings' Carry on after a restart runs it
+        if a.verdict is not None or a.id not in (None, "on", "off"):
+            die("wb chat carry-on [on|off]")
+        from . import headless
+        if a.id is not None:
+            try:
+                chat._set_conf("resume_after_restart", a.id == "on", "carry on after a restart")
+            except chat.ConfigError as e:
+                die(str(e))
+        print("a headless conversation a restart cut: " + ("carried on at once" if headless.carry_on()
+                                                            else "carried on at the next message (default)"))
+    elif a.action == "live":  # Claude live in tmux (#1748's PR 5): Settings' Live Claude conversations runs it
+        if a.verdict is not None or a.id not in (None, "on", "off"):
+            die("wb chat live [on|off]")
+        from . import headless
+        if a.id is not None:
+            try:
+                chat._set_conf("claude_host", "tmux" if a.id == "on" else "print", "live Claude conversations")
+            except chat.ConfigError as e:
+                die(str(e))
+        print(LIVE_ON if headless.live_on() else LIVE_OFF)
+        if headless.live_on() and not headless.tmux_bin():
+            print(f"--  {LIVE_NO_TMUX}")
     elif a.action == "ended":  # the mod: a turn of Claude's ended, having taken these messages (#1042)
         chat.turn_ended([i for i in (a.id, a.verdict, *a.more) if i], a.by, a.thread)
     elif a.action == "listen":  # the takes the user picks from by ear (#397), or images by eye
@@ -9566,7 +9727,7 @@ def chat_thread(a) -> None:
         from . import headless
         for t in chat.threads():
             # every one's way back into it (#1711); a headless one's spend (#1710)
-            print(json.dumps({**t, "resume": chat.resume_command(t), **headless.extra(t)}))
+            print(json.dumps({**t, "resume": chat.attach_command(t), **headless.extra(t)}))
         return
     if store.caller_kind() == "agent":
         die("wb chat thread: an agent has no conversation of the chat's")
@@ -9593,7 +9754,31 @@ def chat_thread(a) -> None:
                                          by="schedule" if os.environ.get("WB_SCHEDULE") else None)
     except ValueError as e:
         die(f"wb chat thread: {e}")
+    # a TUI on OpenCode's background service took wb's conversation over (#1748's PR 4): its rules
+    # the user's from its next turn; one server writes it, so no fork to warn of
+    if what in ("open", "attach", "alias") and not (driver == "opencode" and _service_took(tid, pid)):
+        _say(_fork_line(tid))
     print(f"{tid} {what}")
+
+
+def _service_took(tid: str, pid: int) -> bool:
+    from . import headless
+    return headless.took_over(tid, pid)
+
+
+def _fork_line(tid: str) -> str | None:
+    """The fork guard (#1748): a terminal registering a conversation wb's turn still writes (a
+    `claude --resume` by hand, past `wb attach`), its one line; the registration already holds wb's
+    next turns. Typing now would write the conversation from two processes, which forks it (E15).
+    None for the tmux host wb's driver is starting (turn.json `host: tmux`): that host is the one
+    registering, and no -p turn runs."""
+    from . import headless
+    if (began := headless.turn_began(tid)) is None:
+        return None
+    if (store.read_json(headless.thread_dir(tid) / "turn.json", {}) or {}).get("host") == "tmux":
+        return None
+    return (f"--  a headless turn still runs here (since {time.strftime('%H:%M', time.localtime(began))}): "
+            "typing now forks the conversation; wait, or wb attach --stop")
 
 
 def chat_attach(tid: str | None, wait: float | None) -> None:
@@ -9611,20 +9796,211 @@ def chat_attach(tid: str | None, wait: float | None) -> None:
     cmd = chat.resume_command(t)
     if not cmd:
         die(f"wb chat thread attach: {tid} has no session id a command line carries")
-    if (t.get("headless") and not t.get("pid")) or headless.running(tid):  # one wb runs, or ran (stood by)
-        if (began := headless.stop(tid, headless.ATTACH_WAIT if wait is None else wait)) is not None:
-            by = time.strftime("%H:%M", time.localtime(began + headless.TURN_HOURS * 3600))
-            die(f"wb chat thread attach: wb starts no more turns in {tid}, but its turn has run "
-                f"{_ago(time.time() - began)} (stopped by {by} at the latest): run this again once it ends")
-        print(f"{tid}: wb runs no more turns in it; a message to it now waits for this terminal")
-    elif t.get("machine") in (None, store.machine()) and (
+    if name := headless.tmux_hosted(t):  # live in tmux (#1748's PR 5): that session, never a second writer
+        print(TMUX_DETACH)
+        print(shlex.join(headless.tmux_attach_argv(name)))
+        return
+    if not _attach_take_over(t, headless.ATTACH_WAIT if wait is None else wait, "wb chat thread attach",
+                      "run this again once it ends"):
+        _other_host_note(t)
+    print(cmd)
+
+
+def _wb_side(t: dict) -> bool:
+    """Whether wb runs thread ``t`` (or did until a stand-by): its turns are what a terminal takes over."""
+    from . import headless
+    return chat.dispatched(t) or headless.running(t["thread"]) or (t.get("headless") and not t.get("pid")) \
+        or (bool(t.get("dispatch")) and t.get("state") == "standby" and not t.get("pid"))
+
+
+def _attach_take_over(t: dict, wait: float | None, who: str, then: str, stop: bool = False, follow: bool = False) -> bool:
+    """Stand wb's turns in thread ``t`` by for a terminal (#1711, #1748): none starts after this,
+    what waits goes to the terminal, and the running one is stopped (``stop``) or waited for up to
+    ``wait`` seconds (None: until it ends), its steps shown (``follow``). Still running: dies,
+    saying since when, with ``then``. False for a thread wb doesn't run (nothing done)."""
+    from . import headless
+    if not _wb_side(t):
+        return False
+    tid = t["thread"]
+    headless.stop(tid, 0)
+    if headless.running(tid):
+        if stop:
+            headless.kill(tid)
+            print(f"{tid}: its turn is stopped; what it was asked waits here")
+        else:
+            try:
+                if follow:
+                    headless.follow(tid, wait)
+                else:
+                    deadline = None if wait is None else time.monotonic() + max(0.0, wait)
+                    while headless.running(tid) and (deadline is None or time.monotonic() < deadline):
+                        time.sleep(0.1)
+            except KeyboardInterrupt:
+                die(f"{who}: its turn runs on; wb attach --stop ends it now")
+    if (began := headless.turn_began(tid)) is not None:
+        by = time.strftime("%H:%M", time.localtime(began + headless.TURN_HOURS * 3600))
+        die(f"{who}: wb starts no more turns in {tid}, but its turn has run {_ago(time.time() - began)} "
+            f"(stopped by {by} at the latest): {then}")
+    print(f"{tid}: wb runs no more turns in it; a message to it now waits for this terminal")
+    return True
+
+
+def _other_host_note(t: dict) -> None:
+    """A `--` note while another process still runs thread ``t`` (its Claude Code, an OpenCode
+    server showing it, a scheduled run): two writers fork it."""
+    if t.get("machine") in (None, store.machine()) and (
             # a Claude Code process runs its conversation, in workbench mode or not; an OpenCode
             # server hosts many sessions, so only one a TUI shows (or that listens) is held there
             chat._alive(t.get("pid"), t.get("start")) if t["driver"] == "claude" or t.get("by") == "schedule"
             else chat._thread_live(t, chat.listener())):
         who = "a scheduled run" if t.get("by") == "schedule" else story.who(t["driver"], "the driver")
         print(f"--  {who} (pid {t['pid']}) still runs it: close it there first, or two write one conversation")
-    print(cmd)
+
+
+# `wb chat live` (#1748's PR 5): where Claude's headless conversations run
+LIVE_ON = ("Claude's headless conversations: live in tmux where it is found and Claude Code trusts the "
+           "project (wb attach joins them mid-turn; a dialog waits for you)")
+LIVE_OFF = "Claude's headless conversations: claude -p, joined between turns (default)"
+LIVE_NO_TMUX = "tmux isn't on this PATH: they run as claude -p until it is"
+
+
+TRUST_NOTE = ("--  Claude Code asks whether you trust this folder: answer Yes (its \"No, exit\" is "
+              "preselected; wb never answers it for you)")
+
+
+def cmd_attach(a):
+    """`wb attach [THREAD] [--stop] [--wait S] [--print]` (#1748): open a conversation in this
+    terminal, the one wb runs for an agent above all. With no THREAD, the one of this directory's
+    project (headless.pick_here; none or several: the list, exit 2). wb's turns are stood by first
+    and a running one is followed to its end (its steps shown; Ctrl-C leaves it running) or ended
+    now (`--stop`). Then, on a terminal and never in a model's shell, it becomes the conversation's
+    Claude Code (`claude --permission-mode default --resume <id>`) or OpenCode (`opencode -s <id>`),
+    in this process, registered as the thread's host first, so wb runs it again once it exits; else
+    (or `--print`) the command is the last line. Without tmux, Claude Code's conversation is joined
+    between turns, OpenCode's (`--standalone`) too."""
+    from . import headless
+    if store.caller_kind() == "agent":
+        die("wb attach: an agent has no terminal to open a conversation in")
+    if a.thread:
+        t = chat.thread_record(a.thread) if store.THREAD_RE.fullmatch(a.thread) else None
+        if t is None:
+            die(f"wb attach: no conversation {a.thread[:80]} (wb chat thread list)")
+    else:
+        t, among = headless.pick_here(os.getcwd())
+        if t is None:
+            if not among:
+                print("wb attach: no conversation in this project (cd into one, or wb attach <thread>)",
+                      file=sys.stderr)
+            else:
+                print("wb attach: several conversations here; name one:", file=sys.stderr)
+                for n, x in enumerate(among[:20], 1):
+                    print(f"  {n}. wb attach {x['thread']}  ({headless.status_line(x)})", file=sys.stderr)
+            sys.exit(2)
+    if (own := _headless_caller()) and own.get("thread") == t["thread"]:
+        die("wb attach: this is the conversation's own turn; the user attaches at their terminal")
+    how = headless.resume_argv(t)
+    if how is None:
+        die(f"wb attach: {t['thread']} has no session id a command line carries")
+    here = not a.print and sys.stdin.isatty() and sys.stdout.isatty() and not store.under_model()
+    print(headless.status_line(t))
+    # per driver and host (#1748): OpenCode on the background service opens live; Claude in tmux is
+    # joined there (or its session ended and opened here); any other is taken over as PR 3's
+    if t.get("dispatch") and headless.on_service(t):  # OpenCode's background service: live (PR 4)
+        return _attach_live(t, how, here, a.stop)
+    if name := headless.tmux_hosted(t):
+        if _attach_tmux(t, name, a, here):
+            return
+        t = chat.thread_record(t["thread"]) or t  # its tmux host ended: wb's again, opened here
+    elif a.live:
+        die(f"wb attach --live: {t['thread']} doesn't run in tmux (wb chat live on runs Claude's there)")
+    wait = a.wait if a.wait is not None else (None if here else headless.ATTACH_WAIT)
+    taken = _attach_take_over(t, wait, "wb attach", "wb attach --stop ends it now, or run this again once it ends",
+                       stop=a.stop, follow=True)
+    if not taken:
+        _other_host_note(t)
+    cwd, argv = how
+    # a project wb made, or any Claude Code hasn't been told to trust (E19: one under a trusted
+    # directory still asks), opens at its trust dialog
+    if t["driver"] == "claude" and (t.get("created") or not headless.trusted(cwd)):
+        print(TRUST_NOTE)
+    if not here:
+        print(f"cd {shlex.quote(cwd)} && {shlex.join(argv)}")
+        return
+    try:
+        # this process becomes the conversation's: registered as its host first (exec keeps the pid
+        # and its start), so wb runs no turn while it is open and runs it again once it exits
+        chat.thread_register(t["driver"], t["session"] if t["driver"] == "claude" else t["thread"].partition(":")[2],
+                             os.getpid(), cwd=cwd, title=t.get("title"))
+        os.chdir(cwd)
+        os.environ["PWD"] = cwd  # OpenCode's project is $PWD's
+        sys.stdout.flush()
+        os.execvp(argv[0], argv)
+    except (OSError, ValueError) as e:
+        if taken or t.get("dispatch"):  # what waits is wb's again: its next turn takes it
+            if headless.redispatch(t["thread"]) and headless.waiting(t["thread"]):
+                with contextlib.suppress(OSError, ValueError):
+                    headless.start(t["thread"])
+        die(f"wb attach: {argv[0]}: {getattr(e, 'strerror', None) or e}")
+
+
+def _attach_live(t: dict, how: tuple[str, list[str]], here: bool, stop: bool) -> None:
+    """`wb attach` on OpenCode's background service (#1748's PR 4): no stand-by and no wait. One
+    server writes the session, so `opencode -s <id>` shows wb's running turn live, and wb runs its
+    next ones there until the user types (the plugin's `wb chat thread`: theirs from then on, until
+    the TUI stops showing it). `--stop` ends the running turn first."""
+    from . import headless
+    tid = t["thread"]
+    if stop and headless.kill(tid):
+        print(f"{tid}: its turn is stopped; what it was asked waits here")
+    cwd, argv = how
+    if not here:
+        print(f"cd {shlex.quote(cwd)} && {shlex.join(argv)}")
+        return
+    print(f"{tid}: live on OpenCode's background service: wb's turns show here as they run; "
+          "what you type takes the conversation over")
+    try:
+        os.chdir(cwd)
+        os.environ["PWD"] = cwd
+        sys.stdout.flush()
+        os.execvp(argv[0], argv)
+    except OSError as e:
+        die(f"wb attach: {argv[0]}: {e.strerror or e}")
+
+
+# Claude live in tmux (#1748's PR 5). A conversation wb runs in tmux is joined where it runs while a
+# turn or a dialog is up there, or someone is attached already (`--live` always): `tmux attach`, the
+# same session, detaching leaves it running. Idle (`--own` always), its session is ended and the
+# conversation opened in this terminal as any other, so the user's own terminal is theirs.
+TMUX_NESTED = ("--  this terminal runs in tmux already: wb's session opens inside it (press your prefix "
+               "twice to reach it; detach it with prefix prefix d)")
+TMUX_DETACH = "--  detaching (prefix d) leaves it running; wb attach joins it again"
+
+
+def _attach_tmux(t: dict, name: str, a, here: bool) -> bool:
+    """`wb attach` on a conversation its tmux host runs: True once joined there (or its command
+    printed); False once that host is ended (`--own`, `--stop`, or idle with nobody attached), the
+    conversation the caller's to open in this terminal."""
+    from . import headless
+    view, users = headless.screen(headless.pane_text(name)), headless.attached(name)
+    if a.live or (not a.own and not a.stop and (view in ("running", "waiting") or users)):
+        argv = headless.tmux_attach_argv(name)
+        if not here:
+            print(shlex.join(argv))
+            return True
+        print(TMUX_DETACH)
+        if os.environ.get("TMUX"):
+            print(TMUX_NESTED)
+        sys.stdout.flush()
+        try:  # its own server (-L): $TMUX names the user's, and tmux refuses to nest under it
+            os.execvpe(argv[0], argv, {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")})
+        except OSError as e:
+            die(f"wb attach: {argv[0]}: {e.strerror or e}")
+        return True
+    if users:
+        die(f"wb attach: {users} terminal(s) are attached to its tmux session: detach there first, or wb attach --live")
+    headless.tmux_stop(t, "taken over in a terminal" if a.stop else "")
+    print(f"{t['thread']}: its tmux session ended; it opens in this terminal")
+    return False
 
 
 def _ago(secs: float) -> str:
@@ -9655,28 +10031,50 @@ AS_USER_SAID = ("its holder's words count as yours, a model's included; give it 
 # lends one, as only the user makes a delegate's token.
 LEND_REFUSED = ("wb chat token lend: a conversation is lent to another agent only by the user, in "
                 "their own terminal")
-TOKEN_USAGE = ("wb chat token add <name> [--as-user] [--repo <path>]... [--dispatch [--driver claude|opencode]] | "
+TOKEN_USAGE = ("wb chat token add <name> [--as-user] [--repo <path>]... [--dispatch [--driver claude|opencode] "
+               "[--new-under <dir>]... [--no-boot]] | set <name> --new-under <dir>... | --no-new-under | "
                "list | revoke <name> | lend|unlend <name> --thread <id>")
 # A token whose sends may open a headless conversation (#1710): each turn is a driver run at the
 # user's cost, so only the user lets one, as only the user makes a delegate's token.
 DISPATCH_REFUSED = ("wb chat token add --dispatch: only the user lets an agent open headless conversations, "
                     "in their own terminal")
+# where a dispatch may make a new project (#1748): only the user names it
+NEW_UNDER_REFUSED = ("wb chat token --new-under: only the user lets an agent's conversation make projects, "
+                     "in their own terminal")
 
 
 def chat_token(what: str | None, name: str | None, as_user: bool = False, repos: list | None = None,
-               thread: str | None = None, dispatch: bool = False, driver: str | None = None) -> None:
+               thread: str | None = None, dispatch: bool = False, driver: str | None = None,
+               new_under: list | None = None, no_new_under: bool = False, no_boot: bool = False) -> None:
     """`wb chat token add|list|revoke <name>`: another agent's token for the web chat's API
     (#1042), or with --as-user a delegate's, which speaks as the user (#1724); printed once by
     add, only its sha256 kept. ``repos`` (add's --repo): the projects its sends reach (#1709).
     ``dispatch`` (add's --dispatch, ``driver`` its --driver): its sends may open a headless
-    conversation where none can take them (#1710).
+    conversation where none can take them (#1710); with it ``new_under`` (--new-under), where its
+    sends may have wb make a new project, and the web app made to start at boot unless ``no_boot``
+    (#1748). `set <name> --new-under DIR... | --no-new-under` changes where.
     `lend|unlend <name> --thread <id>`: a conversation its sends may name (#1709)."""
     if as_user and what != "add":
         die("--as-user goes with wb chat token add <name>")
     if repos and what != "add":
         die("--repo goes with wb chat token add <name>")
-    if (dispatch and what != "add") or (driver and not dispatch):
-        die("--dispatch [--driver claude|opencode] goes with wb chat token add <name>")
+    if (dispatch and what != "add") or (driver and not dispatch) or (no_boot and not dispatch):
+        die("--dispatch [--driver claude|opencode] [--no-boot] goes with wb chat token add <name>")
+    if (new_under or no_new_under) and store.under_model():
+        die(NEW_UNDER_REFUSED)
+    if (new_under and what not in ("add", "set")) or (no_new_under and what != "set") or (new_under and no_new_under):
+        die("--new-under <dir> goes with wb chat token add|set <name>, --no-new-under with set")
+    if what == "set":
+        if not name or not (new_under or no_new_under):
+            die("wb chat token set <name> --new-under <dir>... | --no-new-under")
+        try:
+            if not chat.token_new_under(name, None if no_new_under else new_under):
+                die(f"no token named {name}")
+        except ValueError as e:
+            die(f"wb chat token set: {e}")
+        roots = chat.token_roots(chat.agent_tokens()[name])
+        print(f"{name} may make new projects under {', '.join(roots)}" if roots else f"{name} makes no new projects")
+        return
     if what in ("lend", "unlend"):
         if not (name and thread):
             die(f"wb chat token {what} <name> --thread <id> (wb chat thread list names them)")
@@ -9697,10 +10095,15 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
         from . import headless
         try:
             secret = chat.agent_add(name, as_user=as_user, repos=repos,
-                                    dispatch=headless.pick_driver(driver) if dispatch else None)
+                                    dispatch=headless.pick_driver(driver) if dispatch else None, new_under=new_under)
         except ValueError as e:
             die(f"wb chat token add: {e}")
         print(secret)
+        if dispatch and not no_boot:  # always on in one step (#1748): a dispatch from the road finds the chat up
+            for said in boot_setup():
+                print(said, file=sys.stderr)
+        if roots := chat.token_roots(chat.agent_tokens()[name]):
+            print(f"--  {name} may make new projects directly under {', '.join(roots)}", file=sys.stderr)
         if dispatch and (why := headless.unavailable(chat.agent_tokens()[name]["driver"])):
             print(f"--  note: its headless conversations can't start here now: {why}", file=sys.stderr)
         said = AS_USER_SAID if as_user else ("give it to that agent as WORKBENCH_TOKEN (or WORKBENCH_TOKEN_FILE), "
@@ -9724,6 +10127,77 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False, repos:
         print(f"revoked {name}'s token")
     else:
         die(TOKEN_USAGE)
+
+
+# Always on (#1748, 2026-12-03): a dispatch from the road needs the web app up with nobody logged in,
+# as Hermes's own service is. One step: `wb chat on --boot`, or `wb chat token add <name> --dispatch`
+# (unless --no-boot): the chat on, its service installed (install_service: linked, enabled,
+# started), and on Linux the user's linger, so the user manager starts it at boot before any login
+# (loginctl enable-linger, which polkit lets a user do for themselves on most desktops; never sudo:
+# refused, the line to run is printed). `wb chat boot off` disables the unit only: linger may keep
+# other services up (Hermes's). Only the user's own terminal: never a model's shell.
+BOOT_REFUSED = ("wb chat on --boot, wb chat boot: only the user makes the web app start with the machine, "
+                "in their own terminal")
+
+
+def boot_setup() -> list[str]:
+    """Make the web app start with the machine (chat.json `boot`): its lines, `ok  …` or `--  …`."""
+    chat._set_conf("boot", True, "start at boot")
+    if not chat.is_on():
+        chat.set_on(True)  # a dispatch needs the chat up to reach it
+    out = [x for x in [install_service()] if x]
+    if chat._macos():
+        return out + ["--  macOS starts the web app when you log in: turn on automatic login for a start at boot"]
+    if not out:
+        return [schedule.wsl_idle_note() or "--  no systemd user manager here: the web app starts with the next "
+                "wb chat url (a session's /workbench), not at boot"]
+    user = os.environ.get("USER") or str(os.getuid())
+    lingers = _loginctl("show-user", user, "-p", "Linger", "--value")
+    if lingers == "no":
+        good, said = _service_run(["loginctl", "enable-linger", user])
+        out.append(f"ok  linger on for {user}: your user services start at boot, before anyone logs in" if good else
+                   f"--  loginctl enable-linger {user} was refused ({(said.splitlines() or ['no reason'])[-1]}): "
+                   f"run sudo loginctl enable-linger {user} yourself, once")
+    elif lingers == "yes":
+        out.append(f"ok  linger on for {user}: your user services start at boot")
+    if note := schedule.wsl_idle_note():
+        out.append(f"--  {note}")
+    return out
+
+
+def boot_off() -> str:
+    """`wb chat boot off`: the web app no longer starts with the machine (its unit disabled, still up
+    now; linger left as it is, which other services may need)."""
+    chat._set_conf("boot", False, "start at boot")
+    if chat._macos():
+        good, said = _service_run(["launchctl", "disable", f"gui/{os.getuid()}/{chat.LAUNCHD_LABEL}"])
+    elif shutil.which("systemctl"):
+        good, said = _service_run(["systemctl", "--user", "disable", "wb-chat"])
+    else:
+        return "web app: no longer started at boot (no service manager here)"
+    return ("web app: no longer started at boot (still up now; linger left as it is)" if good
+            else f"--  web app: no longer marked to start at boot, but the service manager said: "
+                 f"{(said.splitlines() or ['nothing'])[-1]}")
+
+
+def boot_lines() -> list[tuple[bool | None, str]]:
+    """wb doctor's, only once chat.json `boot` is set or a token dispatches: whether the web app
+    starts at boot (Linux: linger on and wb-chat enabled), else the one command that makes it."""
+    conf = store.read_json(chat.config_path(), {})
+    if not (isinstance(conf, dict) and conf.get("boot") is True) and \
+            not any(r.get("dispatch") is True for r in chat.agent_tokens().values()):
+        return []
+    if chat._macos():
+        return [(None, "the web app starts when you log in (launchd): turn on automatic login for a start at boot")]
+    if not shutil.which("systemctl") or not shutil.which("loginctl"):
+        return [(None, schedule.wsl_idle_note() or "the web app can't start at boot here (no systemd user manager)")]
+    user = os.environ.get("USER") or str(os.getuid())
+    linger = _loginctl("show-user", user, "-p", "Linger", "--value") == "yes"
+    enabled = _service_run(["systemctl", "--user", "is-enabled", "wb-chat"])[1].strip().splitlines()[-1:] == ["enabled"]
+    if linger and enabled:
+        return [(True, "starts at boot (linger on, wb-chat enabled)")]
+    missing = ", ".join(x for x, ok in (("linger off", linger), ("wb-chat not enabled", enabled)) if not ok)
+    return [(False, f"doesn't start at boot ({missing}): wb chat on --boot")]
 
 
 def chat_line() -> tuple[bool | None, str]:
@@ -11252,6 +11726,10 @@ def cmd_doctor(a):
     from . import headless
     for good, said in headless.doctor_lines():  # a token that may dispatch (#1710)
         line(good, said)
+    for good, said in boot_lines():  # starts at boot, once asked or a token dispatches (#1748)
+        print(f"--  {said}") if good is None else line(good, said)
+    if said := headless.tmux_line():  # Claude live in tmux, found and never required (#1748's PR 5)
+        print(f"--  {said[1]}") if said[0] is None else line(*said)
     # #516: a warning, not BAD: a server or a desktop that never sleeps is fine. Its own name: once
     # it reassigned `ok`, forgetting every BAD above it and failing a healthy WSL2 install (#653)
     awake, said = awake_line()
@@ -12412,14 +12890,16 @@ def parser() -> argparse.ArgumentParser:
                        "the thread (log), receipts (ack, claim), what waits (pending), what this conversation still owes "
                        "an answer (owed), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
-                       "(token add|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
+                       "(token add|set|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
                        "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the web app's New chat "
                        "(newchat on|off), the hosts' conversations (thread; thread list; thread attach <id>: continue one in a terminal), whether it answers "
                        "prompts (answers on|off) and the plugin's cards for them (ask; ask list), whether each turn's answer shows "
-                       "there too (mirror on|off)")
+                       "there too (mirror on|off), whether it starts with the machine (boot on|off) and carries on a conversation a "
+                       "restart cut (carry-on on|off), whether Claude's headless conversations run live in tmux (live on|off)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
-                                      "away", "back", "theme", "newchat", "thread", "answers", "ask", "owed", "mirror"], nargs="?",
+                                      "away", "back", "theme", "newchat", "thread", "answers", "ask", "owed", "mirror", "boot", "carry-on",
+                                      "live"], nargs="?",
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
@@ -12435,6 +12915,13 @@ def parser() -> argparse.ArgumentParser:
                    "conversation where none can take them (only you let one; off with a local orchestrator model)")
     s.add_argument("--driver", choices=["claude", "opencode"], help="token add --dispatch: the driver its "
                    "headless conversations run (default: the one on this PATH, Claude Code when both are)")
+    s.add_argument("--new-under", action="append", metavar="DIR", help="token add --dispatch, token set: a "
+                   "directory its sends may have wb make a new project directly under (again for more)")
+    s.add_argument("--no-new-under", action="store_true", help="token set: it makes no new projects")
+    s.add_argument("--no-boot", action="store_true", help="token add --dispatch: leave the web app's start "
+                   "at boot as it is (by default it is turned on: wb chat boot on)")
+    s.add_argument("--boot", action="store_true", help="on: and start it with the machine (its service enabled; "
+                   "on Linux, your linger on)")
     s.add_argument("more", nargs="*", help=argparse.SUPPRESS)  # listen's further clips
     s.add_argument("--check", action="append", metavar="LINE", help="listen: the next file's check "
                    "line (again for each file, in order; at most "
@@ -12517,11 +13004,26 @@ def parser() -> argparse.ArgumentParser:
                    "doesn't say (its OLLAMA_CONTEXT_LENGTH)")
     s.add_argument("--remove", action="store_true", help="retire its models and drop the provider")
     s.set_defaults(f=cmd_remote)
+    s = sub.add_parser("attach", help="open a conversation in this terminal: the one wb runs for an agent in "
+                                      "this project, its turn followed to its end or stopped first")
+    s.add_argument("thread", nargs="?", help="its id (wb chat thread list); none: this project's")
+    s.add_argument("--stop", action="store_true", help="end its running turn now (what it was asked waits here)")
+    s.add_argument("--wait", type=float, metavar="S",
+                   help="follow a running turn at most S seconds (default: to its end on a terminal, else 90)")
+    s.add_argument("--print", action="store_true", help="print the command that opens it instead of running it")
+    way = s.add_mutually_exclusive_group()
+    way.add_argument("--live", action="store_true", help="one that runs in tmux (wb chat live): join that session, "
+                     "even idle")
+    way.add_argument("--own", action="store_true", help="one that runs in tmux: end that session and open the "
+                     "conversation in this terminal, even mid-turn")
+    s.set_defaults(f=cmd_attach)
     s = sub.add_parser("init", help="set a project up: git with an initial commit, "
                                     "AGENTS.md → CLAUDE.md")
     s.add_argument("dir")
     s.add_argument("--no-sign", action="store_true",
                    help="make its commits unsigned, whatever commit.gpgsign says (a key that needs unlocking)")
+    s.add_argument("--claude-md", metavar="FILE", help="then write its CLAUDE.md from FILE (- for stdin, at most "
+                   "64 KB) and commit it, AGENTS.md linked; refused once it has one")
     s.set_defaults(f=cmd_init)
     s = sub.add_parser("bench", help="replay accepted tasks on any model, graded by the tests they "
                                      "were accepted with")

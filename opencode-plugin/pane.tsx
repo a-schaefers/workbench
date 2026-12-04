@@ -399,9 +399,12 @@ export function mountPane(host: Host, home: string): () => void {
   // already on Workbench, its panel closed with Escape, publishes none (#1517). After SETTLE_MS, so
   // the selection's own open (a session switching to Workbench) comes first and this one is moot.
   try {
-    const events = (rpc as unknown as { events?: { on(name: 'open', h: (e: { data?: { sessionID?: string } }) => void): () => void } }).events
+    const events = (rpc as unknown as { events?: { on(name: 'open', h: (e: { data?: { sessionID?: string; hints?: unknown } }) => void): () => void } }).events
     const off = events?.on('open', e => {
       const sessionID = String(e?.data?.sessionID ?? '')
+      // a conversation wb runs for an agent here (#1748): `wb attach` takes it over
+      const hints = Array.isArray(e?.data?.hints) ? e.data.hints.map(String).filter(Boolean) : []
+      if (hints.length) host.ui.toast.show({ title: 'Workbench', message: hints.join(' '), variant: 'info' })
       setTimeout(() => {
         const route = host.ui.router.current()
         if (sessionID && route.type === 'session' && route.sessionID === sessionID && !panelOpen()) open('', true)
