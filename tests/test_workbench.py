@@ -27882,6 +27882,41 @@ class LocalPatches(Base):
                 if case == "branch":
                     self.g(self.copy, "branch", "-q", "-D", "side")
 
+    def test_a_merge_commit_no_remote_has_is_reported_and_saved_whole_on_another_branch_or_on_head(self):
+        # #1791 (Astra's review, 2026-12-04): the scan read history --no-merges, so a branch (or
+        # HEAD) whose only commit of its own is a merge, both parents on the remote and a file in
+        # the merge alone, counted as nothing: wb update let Claude Code's re-clone erase it
+        self.g(self.origin, "switch", "-q", "-c", "feature", self.base)
+        self.commit(self.origin, "feature.txt", "feature\n", "a feature")
+        self.g(self.origin, "switch", "-q", "main")
+        self.g(self.copy, "fetch", "-q", "origin")
+        here = self.g(self.copy, "branch", "--show-current")
+        for case, theirs, saved_as, said in (
+                ("branch", "origin/feature", "branch-side.bundle", "1 commit(s) on other local branches (side)"),
+                ("head", "origin/main", "head.bundle", "1 local merge commit(s)")):
+            with self.subTest(case):
+                if case == "branch":
+                    self.g(self.copy, "switch", "-q", "-c", "side", self.base)
+                self.g(self.copy, "merge", "-q", "--no-ff", "--no-commit", theirs)
+                (self.copy / "merged-only.txt").write_text(f"resolved on {case}\n")
+                self.g(self.copy, "add", "merged-only.txt")
+                self.g(self.copy, "commit", "-qm", "integrate")
+                tip = self.g(self.copy, "rev-parse", "HEAD")
+                if case == "branch":
+                    self.g(self.copy, "switch", "-q", here)
+                self.assertEqual(self.g(self.copy, "status", "--porcelain"), "")
+                out = self.wb("update")
+                self.assertIn("Claude Code's update re-clones it and would wipe them", out)
+                self.assertIn(said, out)
+                self.assertFalse(self.calls.exists())                                 # nothing updated
+                saved = Path(re.search(r"Saved in (\S+);", out).group(1))
+                fresh = Path(self.tmp.name) / f"fresh-{case}"                         # what a re-clone leaves
+                self.g(self.tmp.name, "clone", "-q", str(self.origin), str(fresh))
+                self.g(fresh, "fetch", "-q", str(saved / saved_as), f"{tip}:refs/heads/back")
+                self.assertEqual(self.g(fresh, "show", "back:merged-only.txt"), f"resolved on {case}")
+                self.g(self.copy, "reset", "-q", "--hard", self.base)
+                self.g(self.copy, "branch", "-q", "-D", "side") if case == "branch" else None
+
     def test_the_check_on_a_marketplace_clone_with_local_changes_says_wb_update_would_refuse(self):
         # #1005: --check said "up to date" (or only the news) of a clone Claude Code would wipe
         (self.copy / "README.md").write_text("edited\n")

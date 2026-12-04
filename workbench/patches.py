@@ -139,19 +139,25 @@ class Changes(NamedTuple):
     commits no remote has ({branch: [(sha, subject)]}). Claude Code's re-clone deletes stashes
     and branches as well: a check of HEAD's commits alone let wb update wipe them (#1005).
     ``staged``: the paths whose index holds a version of its own, neither HEAD's nor the
-    worktree's, which uncommitted.diff (the worktree's) can't carry (#1790)."""
+    worktree's, which uncommitted.diff (the worktree's) can't carry (#1790). ``merges``: HEAD's
+    merge commits beside ``commits`` (format-patch skips merges); a branch's rows count its
+    merges too: a merge holds work of its own (a conflict resolved, a file added in it), and
+    one read past erased it (#1791)."""
     commits: list
     dirty: list
     base: str
     stashes: list
     branches: dict
     staged: tuple = ()
+    merges: tuple = ()
 
     def __bool__(self):
-        return bool(self.commits or self.dirty or self.stashes or self.branches)
+        return bool(self.commits or self.dirty or self.stashes or self.branches or self.merges)
 
     def say(self) -> str:
         parts = [f"{len(self.commits)} local commit(s)"] if self.commits else []
+        if self.merges:
+            parts.append(f"{len(self.merges)} local merge commit(s)")
         if self.dirty:
             parts.append(f"{len(self.dirty)} uncommitted change(s)")
         if self.stashes:
@@ -162,14 +168,20 @@ class Changes(NamedTuple):
         return ", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else "".join(parts)
 
 
-def _commits(root, *span) -> list:
-    rows = _out(root, "log", "--reverse", "--no-merges", "--format=%H%x00%s", *span, "--")
+def _commits(root, *span, merges="--no-merges") -> list:
+    """(sha, subject) of ``span``'s commits, oldest first: ``merges`` "--no-merges" (the patches
+    format-patch writes), "--merges" (the merges alone) or "" (every one)."""
+    rows = _out(root, "log", "--reverse", *([merges] if merges else []), "--format=%H%x00%s", *span, "--")
     return [tuple(r.split("\0", 1)) for r in rows.splitlines() if r]
 
 
 def local_changes(root) -> Changes:
     up = _upstream(root)
-    commits = _commits(root, *([f"{up}..HEAD"] if up else ["HEAD", "--not", "--remotes"]))  # no upstream: what no remote has
+    span = [f"{up}..HEAD"] if up else ["HEAD", "--not", "--remotes"]  # no upstream: what no remote has
+    commits = _commits(root, *span)
+    # a merge no remote has is work too: --no-merges alone read a merge-only branch, or HEAD, as
+    # nothing, and the re-clone erased it (#1791, Astra's review, 2026-12-04)
+    merges = _commits(root, *span, merges="--merges")
     if up:  # HEAD's own base: a fetch (wb update --check's) moves the upstream ahead of it
         base = _out(root, "merge-base", "HEAD", up)
     else:
@@ -179,12 +191,12 @@ def local_changes(root) -> Changes:
     here, others = branch(root), {}
     for b in _out(root, "for-each-ref", "--format=%(refname:short)", "refs/heads/").splitlines():
         if b and b != here:  # HEAD's own are `commits` above
-            if rows := _commits(root, f"refs/heads/{b}", "--not", "--remotes", "HEAD"):
+            if rows := _commits(root, f"refs/heads/{b}", "--not", "--remotes", "HEAD", merges=""):
                 others[b] = rows
     # an edit staged and then undone on disk is in the index alone: the rescue's diff, the
     # worktree's, lost it (#1790, Astra's review, 2026-12-04)
     staged = _names(root, "diff", "--cached", "HEAD") & _names(root, "diff")
-    return Changes(commits, [d for d in dirty if d], base, stashes, others, tuple(sorted(staged)))
+    return Changes(commits, [d for d in dirty if d], base, stashes, others, tuple(sorted(staged)), tuple(merges))
 
 
 def _names(root, *diff) -> set:
@@ -207,10 +219,12 @@ def uncommitted_diff(root) -> bytes:
 
 
 def rescue(root, found: Changes) -> Path:
-    """Save ``found`` under $WB_HOME/rescued/<UTC time>/: a format-patch file per commit,
-    uncommitted.diff (the worktree's), staged.diff (the index's, when it holds versions of its
-    own: `Changes.staged`), and `base` (the commit they apply to); stash-<n>.diff for each stash
-    (its untracked files too), and branch-<name>/ with each other branch's commits."""
+    """Save ``found`` under $WB_HOME/rescued/<UTC time>/: a format-patch file per commit, and
+    head.bundle when HEAD has merges of its own; uncommitted.diff (the worktree's), staged.diff
+    (the index's, when it holds versions of its own: `Changes.staged`), and `base` (the commit
+    they apply to); stash-<n>.diff for each stash
+    (its untracked files too), and branch-<name>/ with each other branch's commits (every one,
+    merges too, in branch-<name>.bundle)."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     parent = store.home() / "rescued"
     parent.mkdir(parents=True, exist_ok=True)
@@ -236,11 +250,18 @@ def rescue(root, found: Changes) -> Path:
         if r.returncode:  # a git before 2.32 has no --include-untracked: the tracked part at least
             r = _git(root, *show, f"stash@{{{n}}}")
         (d / f"stash-{n}.diff").write_bytes(r.stdout)
-    for b, rows in found.branches.items():
+    # a bundle holds every commit no remote has, merges too, which format-patch skips (#1791):
+    # git fetch <bundle> <sha>:refs/heads/<name> takes it back into any clone of the remote
+    if found.merges:  # the span local_changes read them in, so the bundle is never empty
+        up = _upstream(root)
+        _git(root, "bundle", "create", "-q", str(d / "head.bundle"),
+             *([f"{up}..HEAD"] if up else ["HEAD", "--not", "--remotes"]))
+    for b in found.branches:
         out = d / ("branch-" + b.replace("/", "-"))
-        for i, (sha, _) in enumerate(rows, 1):
-            _git(root, *DIFF_PLAIN, "format-patch", "-q", "--no-signature", "-1", f"--start-number={i}",
-                 "-o", str(out), sha)
+        out.mkdir(exist_ok=True)
+        _git(root, *DIFF_PLAIN, "format-patch", "-q", "--no-signature", "-o", str(out),
+             f"refs/heads/{b}", "--not", "--remotes", "HEAD")
+        _git(root, "bundle", "create", "-q", f"{out}.bundle", f"refs/heads/{b}", "--not", "--remotes")
     (d / "base").write_text(found.base + "\n")
     return d
 
@@ -535,6 +556,8 @@ def list_patches(root, kind) -> None:
         print("the marketplace clone can't keep patches: Claude Code re-clones it on update")
         for sha, subject in found.commits:
             print(f"  local commit {sha[:7]}  {subject}")
+        for sha, subject in found.merges:
+            print(f"  local merge {sha[:7]}  {subject}")
         for line in found.dirty:
             print(f"  uncommitted {line}")
         for line in found.stashes:
@@ -2148,10 +2171,11 @@ def init(root: Path, dest: Path) -> None:
     note_install(dest)
     print(f"workbench runs from {dest} now, branch {PATCH_BRANCH} tracking origin/{track}; "
           f"{carried} patch(es) carried over from the marketplace clone{keep}")
-    if found.stashes or found.branches or found.staged:  # the marketplace clone is gone: rescued/ is their only copy
-        what = [f"the index's own version of {len(found.staged)} file(s) (staged.diff)"] if found.staged else []
+    if found.stashes or found.branches or found.staged or found.merges:  # the marketplace clone is gone: rescued/ is their only copy
+        what = [f"{len(found.merges)} merge commit(s) (head.bundle)"] if found.merges else []
+        what += [f"the index's own version of {len(found.staged)} file(s) (staged.diff)"] if found.staged else []
         what += [f"{len(found.stashes)} stash(es) (stash-<n>.diff)"] if found.stashes else []
-        what += [f"branch {b} (branch-{b.replace('/', '-')}/)" for b in found.branches]
+        what += [f"branch {b} (branch-{(n := b.replace('/', '-'))}/, branch-{n}.bundle)" for b in found.branches]
         print(f"not carried over, kept only in {saved}: {', '.join(what)}")
     print("patches are commits on it (wb patch list); wb update rebases them onto upstream's news. "
           "/reload-plugins (or a restart) loads the mod from it"
