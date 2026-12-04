@@ -5,8 +5,10 @@
 // and Reject (Reject rejects the session's other waiting asks too, as OpenCode does) or the
 // question's options, and once it settles, how (answered here, at the terminal, cancelled by
 // OpenCode, refused, gone). Always is never offered: it saves a rule for the project, the
-// terminal's to make. The answer is POST /api/ask; the OpenCode plugin hands it on. A thread's view
-// (#t/<id>) shows its own cards; All shows every one. Without `asks` nothing here is made.
+// terminal's to make. The answer is POST /api/ask; the OpenCode plugin hands it on. A Claude Code
+// permission prompt is a card too (`driver: 'claude'`, #1712): the mod's PermissionRequest hook waits
+// for the answer while the terminal's dialog stays live (probe E1), and its Reject rejects only it.
+// A thread's view (#t/<id>) shows its own cards; All shows every one. Without `asks` nothing here is made.
 (() => {
   'use strict'
   const box = document.getElementById('asks')
@@ -20,13 +22,14 @@
   const button = (cls: string, text: string) => { const b = el('button', cls, text); b.type = 'button'; return b }
 
   // How a card ended, in a line (chat.ASK_HOW)
+  const who = (c: AskCard) => c.driver === 'claude' ? 'Claude Code' : 'OpenCode'
   const ENDED: Record<string, (c: AskCard) => string> = {
     web: c => c.ask === 'question' ? (c.reply === 'reject' ? 'Dismissed from here.' : 'Answered from here.')
       : c.reply === 'reject' ? 'Rejected from here.' : 'Allowed once from here.',
     terminal: () => 'Answered at the terminal.',
-    cancelled: () => 'Cancelled by OpenCode (dismissed, or its turn ended).',
-    refused: () => "OpenCode didn't take the answer from here: answer it in the terminal.",
-    gone: () => 'Gone: OpenCode stopped or restarted, so it no longer waits.',
+    cancelled: c => `Cancelled by ${who(c)} (dismissed, or its turn ended).`,
+    refused: c => `${who(c)} didn't take the answer from here: answer it in the terminal.`,
+    gone: c => `Gone: ${who(c)} stopped or restarted, so it no longer waits.`,
   }
 
   let cards: AskCard[] = []
@@ -61,9 +64,9 @@
 
   function card(c: AskCard): HTMLElement {
     const node = el('section', `ask ${c.state}`)
-    node.setAttribute('aria-label', c.ask === 'question' ? 'A question from OpenCode' : 'A permission OpenCode asks')
+    node.setAttribute('aria-label', c.ask === 'question' ? `A question from ${who(c)}` : `A permission ${who(c)} asks`)
     const head = el('p', 'ask-head')
-    head.append(el('b', '', c.ask === 'question' ? 'OpenCode asks you' : 'OpenCode asks permission: '))
+    head.append(el('b', '', c.ask === 'question' ? `${who(c)} asks you` : `${who(c)} asks permission: `))
     if (c.ask !== 'question') head.append(el('code', '', c.tool))
     node.append(head)
     if (c.ask !== 'question' && c.text) node.append(el('pre', 'ask-what', c.text))
@@ -81,10 +84,10 @@
       reject.onclick = () => send(c, { reply: 'reject' }, node)
       allow.disabled = reject.disabled = busy
       row.append(allow, reject)
-      node.append(row, el('p', 'ask-note', "Reject also rejects this session's other waiting asks. " +
+      node.append(row, el('p', 'ask-note', (c.driver === 'claude' ? '' : "Reject also rejects this session's other waiting asks. ") +
         'Always is only in the terminal: it saves a rule for the project.'))
     }
-    if (busy) node.append(el('p', 'ask-ended', 'Sending your answer to OpenCode…'))
+    if (busy) node.append(el('p', 'ask-ended', `Sending your answer to ${who(c)}…`))
     return node
   }
 

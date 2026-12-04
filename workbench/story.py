@@ -37,7 +37,7 @@ import re
 # Bash, the OpenCode plugin's tool: opencode-plugin/chat.ts's REPLY_ID); `prompts` the kinds of
 # prompt it raises in its terminal (OpenCode has no plan dialog: Plan is an agent); `answered`
 # and `raised` where they are answered (OpenCode's permissions and questions on their cards too, with
-# Settings' Web app row on, #1708).
+# Settings' Web app row on, #1708; Claude Code's permissions, #1712).
 # `orchestrator` the role's name in the web app's tour, the program by name and "your orchestrator"
 # when none is known, never a bare "Claude": the orchestrator may be anything (the owner's rule,
 # 2026-12-02); `orchestrator_intro` the same, said the first time, with what it is.
@@ -45,11 +45,13 @@ DRIVERS: dict[str, dict[str, str]] = {
     "claude-code": {"who": "Claude", "app": "Claude Code", "listen": "and run /workbench",
                     "grant": "claude --permission-mode auto", "reply": "`wb chat reply`",
                     "prompts": "a permission, an AskUserQuestion question, a plan, an MCP server's form",
-                    "answered": "only in the terminal, never in the chat", "raised": "here, never in the chat",
+                    "answered": "in the terminal; with the user's Settings row Answer prompts here on, a "
+                                "permission is a card in the chat too, the first answer wins (never Always)",
+                    "raised": "here (or a permission on its card in the chat, when the user turned that on in Settings)",
                     "orchestrator": "Claude Code", "orchestrator_intro": "Claude Code, your orchestrator in the terminal,"},
     "opencode": {"who": "OpenCode", "app": "OpenCode", "listen": "and type in a session on the Workbench agent (/workbench)", "grant": "opencode --auto",
                  "reply": "the workbench_chat_reply tool", "prompts": "a permission, a question, an MCP server's form",
-                 "answered": "in the terminal; with the user's Settings row Answer OpenCode's prompts here on, a "
+                 "answered": "in the terminal; with the user's Settings row Answer prompts here on, a "
                              "permission or a question is a card in the chat too, the first answer wins (never Always)",
                  "raised": "here (or on its card in the chat, when the user turned that on in Settings)",
                  "orchestrator": "OpenCode", "orchestrator_intro": "OpenCode, your orchestrator in the terminal,"},

@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -65,14 +66,14 @@ class Home(Base):
 
 class Cards(Home):
     def test_with_answers_off_by_default_wb_chat_ask_writes_nothing_and_the_state_has_no_asks_1708(self):
-        self.assertEqual(run_wb("chat", "answers").strip(), "answering OpenCode's prompts from the web app: off (default)")
+        self.assertEqual(run_wb("chat", "answers").strip(), "answering prompts from the web app: off (default)")
         self.assertEqual(self.card(), "off")
         self.assertFalse(chat.asks_path().exists())
         self.assertNotIn("asks", chat.snapshot())                    # the GPU-only guarantee: no key at all
 
     def test_wb_chat_answers_on_keeps_chat_jsons_other_keys_and_the_state_then_carries_the_card_1708(self):
         self.conf().write_text(json.dumps({"hosts": ["box.example.org"], "theme": "claude-dark"}))
-        self.assertEqual(run_wb("chat", "answers", "on").strip(), "answering OpenCode's prompts from the web app: on")
+        self.assertEqual(run_wb("chat", "answers", "on").strip(), "answering prompts from the web app: on")
         self.assertEqual(json.loads(self.conf().read_text()), {"hosts": ["box.example.org"], "theme": "claude-dark", "answers": True})
         self.assertEqual(chat.snapshot()["asks"], [])
         cid = self.card()
@@ -135,12 +136,13 @@ class Cards(Home):
         with mock.patch.object(store, "now", lambda: now + chat.ASK_SHOWN_FOR + 1):
             self.assertEqual(chat.asks_view(), [])
 
-    def test_wb_chat_ask_is_an_opencode_sessions_alone_with_its_own_servers_pid_1708(self):
+    def test_wb_chat_ask_is_a_drivers_session_never_an_agents_with_its_own_servers_pid_1708(self):
         chat.set_answers(True)
-        self.assertIn("the OpenCode plugin's, as its session",
+        self.assertIn("as its session",                                # no session named (#1712: the mod names its own)
                       fails("chat", "ask", "--ask=permission", "--tool=shell", "--pid", str(ME)))
         with mock.patch.dict(os.environ, {**OC, "WB_TASK": "t1"}):    # an agent's shell
-            self.assertIn("the OpenCode plugin's", fails("chat", "ask", "--ask=permission", "--tool=shell", "--pid", str(ME)))
+            self.assertIn("never an agent's", fails("chat", "ask", "--ask=permission", "--tool=shell", "--pid", str(ME)))
+            self.assertIn("never an agent's", fails("chat", "ask", "--wait=1-a"))
         with mock.patch.dict(os.environ, OC):
             self.assertIn("isn't a process this wb runs under",
                           fails("chat", "ask", "--ask=permission", "--tool=shell", "--pid", str(self.dead())))
@@ -154,6 +156,60 @@ class Cards(Home):
         card, = chat.asks_view()
         self.assertEqual((card["thread"], card["where"]), ("opencode:ses_root", "proj"))
         self.assertTrue(card["title"].startswith("proj · "), card["title"])
+
+
+class ClaudeCard(Home):
+    """A Claude Code permission prompt on a card (#1712, on probe E1: its terminal dialog races a
+    waiting PermissionRequest hook, the first answer wins): the mod's hook posts it as its session
+    and waits in `wb chat ask --wait` for the web's answer, which it takes only signed by the server."""
+
+    def claude_card(self) -> str:
+        return run_wb("chat", "ask", "--ask=permission", "--tool=Bash", "--text=make deploy",
+                      "--pid", str(ME), "--session", "sess-1").strip()
+
+    def test_a_claude_code_permission_is_a_card_named_so_and_only_a_permission_1712(self):
+        chat.set_answers(True)
+        cid = self.claude_card()
+        card, = chat.asks_view()
+        self.assertEqual((card["id"], card["driver"], card["title"], card["tool"], card["state"]),
+                         (cid, "claude", "Claude Code", "Bash", "open"))
+        row = json.loads(chat.asks_path().read_text().splitlines()[0])
+        self.assertEqual((row["session"], row["pid"]), ("sess-1", ME))
+        self.assertIn("a Claude Code card is a permission",
+                      fails("chat", "ask", "--ask=question", "--tool=AskUserQuestion", "--questions=[{}]",
+                            "--pid", str(ME), "--session", "sess-1"))
+        self.card()                                                    # an OpenCode one's carries no driver
+        self.assertNotIn("driver", chat.asks_view()[1])
+        self.assertEqual(chat.asks_view()[1]["title"], "OpenCode")
+
+    def test_the_hooks_wait_takes_the_webs_signed_answer_and_never_a_row_written_by_hand_1712(self):
+        chat.set_answers(True)
+        cid = self.claude_card()
+        self.assertEqual(chat.ask_wait(cid, 0.2), "waiting")
+        self.assertEqual(chat.ask_answer({"id": cid, "reply": "reject"})[0], 200)
+        self.assertEqual(run_wb("chat", "ask", f"--wait={cid}").strip(), "reject")
+        # a model's shell can append to asks.jsonl, but not sign: no mark, a made-up one, another card's
+        for sig in (None, "0" * 64, chat.answer_sig(cid, "once")):
+            with self.subTest(sig=sig):
+                other = self.claude_card()
+                store.append_jsonl(chat.asks_path(), {"kind": "answer", "id": other, "reply": "once", "by": "web",
+                                                      **({"sig": sig} if sig else {}), "ts": store.now()})
+                self.assertEqual(chat.ask_wait(other, 0.2), "unsigned")
+        done = self.claude_card()
+        self.assertTrue(chat.ask_settle(done, "terminal"))
+        self.assertEqual(chat.ask_wait(done, 0.2), "settled")
+        self.assertIn("no ask", fails("chat", "ask", "--wait=1-nope"))
+        open_one = self.claude_card()
+        chat.set_answers(False)
+        self.assertEqual(chat.ask_wait(open_one, 0.2), "off")
+
+    def test_the_hooks_wait_wakes_when_the_web_answers_not_at_its_end_1712(self):
+        chat.set_answers(True)
+        cid = self.claude_card()
+        threading.Timer(0.3, lambda: chat.ask_answer({"id": cid, "reply": "once"})).start()
+        t0 = time.monotonic()
+        self.assertEqual(chat.ask_wait(cid, 8), "once")
+        self.assertLess(time.monotonic() - t0, 4)
 
 
 class Route(Home):
@@ -203,12 +259,14 @@ class Route(Home):
 class Row(Home):
     """Settings' Web app row (settings.py `web-answers`): `wb chat answers on|off`."""
 
-    def test_the_web_answers_row_reads_back_from_its_command_line_and_shows_with_the_opencode_plugin_1708(self):
+    def test_the_web_answers_row_reads_back_from_its_command_line_and_shows_on_either_drivers_path_1708_1712(self):
+        # #1712: Claude Code's permission prompts are cards too, so the row shows without the OpenCode plugin
         self.assertEqual(settings.key_for(["chat", "answers", "on"]), ("web-answers", "on"))
         with mock.patch.object(settings, "_opencode_path", lambda: False):
             settings.drop()
             row = {r["key"]: r for r in settings.rows(fresh=True)}["web-answers"]
-            self.assertEqual((row["group"], row["value"], row.get("hidden")), ("web", "off", True))
+            self.assertEqual((row["group"], row["value"], row.get("hidden"), row["label"]),
+                             ("web", "off", None, "Answer prompts here"))
         with mock.patch.object(settings, "_opencode_path", lambda: True):
             settings.drop()
             row = {r["key"]: r for r in settings.rows(fresh=True)}["web-answers"]

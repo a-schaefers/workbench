@@ -3005,6 +3005,130 @@ test('#1350: a dialog in the terminal is one waiting line on the web chat, never
   await clock.settle()
 })
 
+test('#1712: with web answers on, a permission up two seconds is a card too, and the first answer wins: the page\'s once is the hook\'s allow and a reject its deny, settled as the web\'s only when the call went that way; the terminal\'s answer settles it as the terminal\'s', async ($, on) => {
+  // probe E1 (#1701): the terminal's dialog stays live while the hook waits, and whichever answers
+  // first wins; a hook's answer after the terminal's is ignored, so the card says what took
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  on('process.spawn', async function* () {     // `wb events`: its parent is this Claude Code, pid 9000
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+    return { code: 0, signal: null }
+  })
+  chatOn(files)
+  files['/home/u/.config/workbench/chat.json'] = JSON.stringify({ answers: true })
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.cwd', () => ({ value: '/home/u/project' }))
+  const SESSION = 'sess-web'                                      // the card names it: Claude Code's, not OpenCode's
+  on('session.id', () => ({ value: SESSION }))
+  on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  let denies = false                                              // how the engine's call ends
+  on('tool.call', () => denies ? { deny: 'The user said no' } : { result: { stdout: '' }, text: '' })
+  const runs: string[][] = []
+  let card = 0, waits: ((said: string) => void)[] = []          // `wb chat ask --wait`s held, until the test answers them
+  const release = (said: string) => { const w = waits; waits = []; for (const f of w) f(said) }
+  on('process.run', (_: any, e: any) => {
+    runs.push(e.argv)
+    const [, cmd, act] = e.argv
+    if (cmd === 'chat' && act === 'url') return chatUrl(files)
+    if (cmd === 'chat' && act === 'ask' && String(e.argv[3]).startsWith('--wait='))
+      return new Promise(r => waits.push(said => r({ value: { exitCode: 0, stdout: said + '\n', stderr: '' } })))
+    if (cmd === 'chat' && act === 'ask' && e.argv[3] === '--done') return { value: { exitCode: 0, stdout: 'settled\n', stderr: '' } }
+    if (cmd === 'chat' && act === 'ask') return { value: { exitCode: 0, stdout: `1800000000000-cafe0${++card}\n`, stderr: '' } }
+    if (cmd === 'chat' && act === 'notice') return { value: { exitCode: 0, stdout: e.argv[3] === '--done' ? 'answered\n' : '1800000000000-abc121\n', stderr: '' } }
+    return { value: { exitCode: 0, stdout: 'no open tasks', stderr: '' } }
+  })
+  on('classic.PermissionRequest', () => ({}))                    // no settings hook decides: the dialog
+  const ask = (tool_name: string, tool_input: unknown) => $.classic.PermissionRequest({ tool_name, tool_input } as any) as Promise<any>
+  const answered = (tool: string, input: Record<string, unknown> = {}) => $.tool.call({ tool, ...input } as any)
+  const of = (act: string, from = 0) => runs.slice(from).filter(a => a[1] === 'chat' && a[2] === act)
+  const until = async (ok: () => boolean) => { for (let i = 0; i < 400 && !ok(); i++) await new Promise(r => setTimeout(r, 5)) }
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  await $.skill.prompt({ skill: 'workbench', text: 'x', frontmatter: {}, source: 'userSettings' })
+  await clock.advance(3000)
+  const away = () => { files['/wb/chat/away.json'] = JSON.stringify({ at: clock.now() / 1000, by: 'page' }) }
+
+  // up two seconds: a card (Allow once or Reject), and the page's once is the hook's allow; the
+  // call going on settles it as the web's, and the user, away, stays away (no input here)
+  away()
+  let n = runs.length
+  let hook = ask('Bash', { command: 'make deploy' })
+  await until(() => of('notice', n).length > 0)                   // away: its waiting line at once, as ever
+  expect(of('ask', n)).toEqual([])                                // no card before two seconds
+  await clock.advance(2000)
+  await until(() => waits.length > 0)
+  expect(of('ask', n)[0]).toEqual(['wb', 'chat', 'ask', '--ask=permission', '--tool=Bash', '--text=make deploy', '--pid', '9000', '--session', SESSION])
+  expect(of('ask', n)[1]).toEqual(['wb', 'chat', 'ask', '--wait=1800000000000-cafe01'])
+  release('waiting')                                              // a wait that ends with no answer is asked again
+  await until(() => waits.length > 0)
+  expect(of('ask', n)).toHaveLength(3)
+  release('once')
+  expect((await hook).decision).toEqual({ behavior: 'allow' })   // once: no updatedPermissions, never always
+  expect(of('notice', n).at(-1)).toEqual(['wb', 'chat', 'notice', '--done', '1800000000000-abc121'])  // the line clears now
+  await answered('Bash', { command: 'make deploy' })
+  await until(() => of('ask', n).some(a => a[3] === '--done'))
+  expect(of('ask', n).at(-1)).toEqual(['wb', 'chat', 'ask', '--done', '1800000000000-cafe01', '--ended', 'web', '--reply', 'once'])
+  expect(JSON.parse(files['/wb/chat/away.json']).at).toBeGreaterThan(0)  // still away
+
+  // the page's reject is the hook's deny, with the words for Claude; a call the engine still ran
+  // (the terminal's yes came first) is the terminal's, never a reject the page could claim
+  n = runs.length
+  hook = ask('Bash', { command: 'rm -rf build' })
+  await clock.advance(2000)
+  await until(() => waits.length > 0)
+  release('reject')
+  const denied = (await hook).decision
+  expect(denied.behavior).toBe('deny')
+  expect(denied.message).toContain('from the web chat')
+  await answered('Bash', { command: 'rm -rf build' })               // it ran all the same
+  await until(() => of('ask', n).some(a => a[3] === '--done'))
+  expect(of('ask', n).at(-1)).toEqual(['wb', 'chat', 'ask', '--done', '1800000000000-cafe02', '--ended', 'terminal'])
+  expect(JSON.parse(files['/wb/chat/away.json']).at).toBe(0)     // the terminal's answer: back
+
+  // answered at the terminal while the card waits: settled as the terminal's, and the page's
+  // answer after it gives the hook no answer of its own
+  n = runs.length
+  hook = ask('Bash', { command: 'npm publish' })
+  await clock.advance(2000)
+  await until(() => waits.length > 0)
+  denies = true
+  await answered('Bash', { command: 'npm publish' })
+  release('once')                                                 // the page's, too late
+  expect((await hook).decision).toBeUndefined()
+  await until(() => of('ask', n).some(a => a[3] === '--done'))
+  expect(of('ask', n).at(-1)).toEqual(['wb', 'chat', 'ask', '--done', '1800000000000-cafe03', '--ended', 'terminal'])
+  denies = false
+
+  // answered within two seconds: never a card
+  n = runs.length
+  hook = ask('Bash', { command: 'ls' })
+  await clock.settle()                                            // its dialog up, then answered
+  await answered('Bash', { command: 'ls' })
+  await clock.advance(2000)
+  expect((await hook).decision).toBeUndefined()
+  expect(of('ask', n)).toEqual([])
+
+  // a plan or a question waits in the terminal alone
+  n = runs.length
+  hook = ask('ExitPlanMode', { plan: 'step 1' })
+  await clock.advance(2000)
+  expect((await hook).decision).toBeUndefined()
+  await answered('ExitPlanMode')
+  expect(of('ask', n)).toEqual([])
+
+  // web answers off (the user's Settings): no card, the dialog the terminal's alone
+  files['/home/u/.config/workbench/chat.json'] = JSON.stringify({ answers: false })
+  n = runs.length
+  hook = ask('Bash', { command: 'make' })
+  await clock.advance(2000)
+  expect((await hook).decision).toBeUndefined()
+  await answered('Bash', { command: 'make' })
+  expect(of('ask', n)).toEqual([])
+  await clock.settle()
+})
+
 test('#1355: a dialog up two seconds is in the listener claim within a tick, the oldest named, and its settling takes it out; a quicker one never is', async ($, on) => {
   // the web app's state line reads it (chat.driver_state): "Claude is waiting for you in the
   // terminal: a permission for Bash." The idle poll is 30 s apart, so the tick writes it

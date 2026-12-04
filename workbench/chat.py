@@ -2097,6 +2097,13 @@ def notice_done(msg_id: str, thread: str | None = None) -> bool:
 # chat/asks.jsonl, appended through store.append_jsonl: `open` (the plugin's card), `answer` (the
 # web's, first one wins under the file's lock), `settled` (how it ended: web, terminal, cancelled,
 # refused, gone).
+# Claude Code's permission prompts too (#1712, on probe E1: its terminal dialog races a waiting
+# PermissionRequest hook, the first answer wins): the mod's hook posts the card as its session
+# (`driver: "claude"` on the open row, so the page names Claude Code), waits for the web's answer
+# (`wb chat ask --wait`, ask_wait) and hands it to Claude Code as its decision, then settles the
+# card as web or terminal by how the call went. The web's answer row carries `sig`, an HMAC of its
+# id and reply under the user's web app key (answer_sig), which no orchestrator reads (#1707): the
+# hook takes an answer only with it, so a row a model's shell appended by hand answers nothing.
 ASKS = "asks.jsonl"
 ASK_KINDS = ("permission", "question")
 ASK_REPLIES = ("once", "reject")  # never "always": it saves a project rule, the terminal's to make
@@ -2107,12 +2114,15 @@ ASK_QUESTIONS_MAX = 8     # a question form's questions, and each one's options,
 ASK_OPTIONS_MAX = 16
 ASK_LABEL_MAX = 300
 ASK_ANSWER_MAX = 2000     # one answer's text (a typed-in one too)
+ASK_WAIT_S = 10           # one `wb chat ask --wait`: the mod's hook asks again, seeing its dialog settled between
+ASK_DRIVERS = {"opencode": "OpenCode", "claude": "Claude Code"}  # whose card, by the open row's `driver`
 ALWAYS_WITHHELD = ("Always isn't offered from the web: it saves a rule for the project. "
                    "Allow once here, or answer it in the terminal")
 
 
 def answers_on() -> bool:
-    """Whether the web answers OpenCode's prompts (chat.json `answers`, off by default, #1708)."""
+    """Whether the web answers OpenCode's prompts and Claude Code's permissions (chat.json `answers`,
+    off by default, #1708, #1712)."""
     conf = store.read_json(config_path(), {})
     return isinstance(conf, dict) and conf.get("answers") is True
 
@@ -2145,20 +2155,61 @@ def _ask_questions(raw) -> list[dict]:
 
 
 def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=None,
-             thread: str | None = None) -> dict | None:
+             thread: str | None = None, driver: str = "opencode") -> dict | None:
     """The OpenCode plugin's card for a prompt waiting in ``session``'s terminal (`wb chat ask`):
     the `open` row as written, or None with the web's answers off (nothing written). ``pid``: its
-    server, whose end makes the card gone (a restarted service drops its asks with no event, E6)."""
+    server, whose end makes the card gone (a restarted service drops its asks with no event, E6).
+    ``driver`` "claude": the mod's, a Claude Code permission (#1712), ``pid`` its Claude Code."""
     if kind not in ASK_KINDS:
         raise ValueError(f"kind: one of {', '.join(ASK_KINDS)}")
+    if driver not in ASK_DRIVERS or driver == "claude" and kind != "permission":
+        raise ValueError("a Claude Code card is a permission")
     if not answers_on():
         return None
     qs = _ask_questions(questions) if kind == "question" else None
     row = {"kind": "open", "id": f"{int(time.time() * 1000)}-{secrets.token_hex(3)}", "ask": kind,
            "tool": tool[:200], "text": text[:ASK_TEXT], **({"questions": qs} if qs else {}),
            "session": session, "pid": pid, "start": _started(pid), "machine": store.machine(),
-           **stamp(thread), "ts": store.now()}
+           **({"driver": driver} if driver != "opencode" else {}), **stamp(thread), "ts": store.now()}
     return store.append_jsonl(asks_path(), row)
+
+
+def answer_sig(ask_id: str, reply: str) -> str:
+    """The web's answer's mark (#1712): HMAC-SHA256 of the card's id and the reply under the user's
+    web app key, which only the server and the user hold."""
+    return hmac.new(token().encode(), f"{ask_id}\n{reply}".encode(), hashlib.sha256).hexdigest()
+
+
+def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
+    """The mod's hook, waiting on its card (`wb chat ask --wait=<id>`, #1712): the web's answer,
+    `once` or `reject`, while the card isn't settled; `settled` once it is (or gone: its Claude Code
+    ended); `unsigned` for an answer row without the server's mark (answer_sig: not the user's);
+    `off` with web answers off; `waiting` after ``timeout`` seconds with none of these. Woken by
+    the chat directory's changes. KeyError: no such card."""
+    deadline = time.monotonic() + timeout
+    w = Watcher(chat_dir())  # before the first look, so an answer between the two isn't missed
+    try:
+        while True:
+            rows = store.read_jsonl_tail(asks_path(), ASK_TAIL)
+            c = _asks(rows).get(ask_id)
+            if c is None:
+                raise KeyError(ask_id)
+            if "settled" in c or _ask_gone(c, store.now()):
+                return "settled"
+            if "answer" in c:
+                got = next(r for r in rows if isinstance(r, dict) and r.get("id") == ask_id and r.get("kind") == "answer")
+                reply = got.get("reply")
+                ok = reply in ASK_REPLIES and isinstance(got.get("sig"), str) \
+                    and hmac.compare_digest(got["sig"], answer_sig(ask_id, reply))
+                return reply if ok else "unsigned"
+            if not answers_on():
+                return "off"
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return "waiting"
+            w.wait(min(left, 5))
+    finally:
+        w.close()
 
 
 def _asks(rows: list[dict]) -> dict[str, dict]:
@@ -2210,7 +2261,7 @@ def ask_answer(body: dict) -> tuple[int, dict]:
     reject}` for a question form. The first answer wins, the terminal's included: a card answered
     or settled is 409, saying how. (status, body)."""
     if not answers_on():
-        return 409, {"error": "answering OpenCode's prompts from the web is off: Settings, Web app"}
+        return 409, {"error": "answering prompts from the web is off: Settings, Web app"}
     ask_id, reply, answers = body.get("id"), body.get("reply"), body.get("answers")
     if reply == "always":
         return 400, {"error": ALWAYS_WITHHELD}
@@ -2236,7 +2287,8 @@ def ask_answer(body: dict) -> tuple[int, dict]:
         elif c.get("ask") == "question" and reply == "once":
             return 400, {"error": "a question is answered with answers, or reject to dismiss it"}
         row = {"kind": "answer", "id": ask_id, "reply": reply or "answer",
-               **({"answers": answers} if answers is not None else {}), "by": "web", "ts": store.now()}
+               **({"answers": answers} if answers is not None else {}), "by": "web",
+               "sig": answer_sig(ask_id, reply or "answer"), "ts": store.now()}  # the mod takes it only signed (#1712)
         store.append_locked(path, row)
     return 200, {"id": ask_id, "state": "answering"}
 
@@ -2244,8 +2296,8 @@ def ask_answer(body: dict) -> tuple[int, dict]:
 def asks_view() -> list[dict] | None:
     """The state's `asks` (#1708): None while the web's answers are off (no key: the GPU-only
     guarantee), else each card still open and each settled within ASK_SHOWN_FOR, oldest first:
-    `{id, ask, tool, text, questions?, thread?, title, where, state: open|answering|settled,
-    answer?, how?, reply?, ts}`. A card whose ask can't be waiting any more is settled `gone` here,
+    `{id, ask, tool, text, questions?, thread?, driver?, title, where, state: open|answering|settled,
+    answer?, how?, reply?, ts}` (`driver: "claude"` on a Claude Code permission's, #1712). A card whose ask can't be waiting any more is settled `gone` here,
     once, so it says so a while and then leaves."""
     if not answers_on():
         return None
@@ -2263,8 +2315,8 @@ def asks_view() -> list[dict] | None:
         if done and now - float(done.get("ts") or 0) > ASK_SHOWN_FOR:
             continue
         t = roster.get(c.get("thread") or "")
-        out.append({k: c[k] for k in ("id", "ask", "tool", "text", "questions", "thread", "ts") if k in c}
-                   | {"title": thread_title(t) if t else "OpenCode",
+        out.append({k: c[k] for k in ("id", "ask", "tool", "text", "questions", "thread", "driver", "ts") if k in c}
+                   | {"title": thread_title(t) if t else ASK_DRIVERS.get(c.get("driver") or "opencode", "OpenCode"),
                       "where": Path((t or {}).get("repo") or (t or {}).get("cwd") or "").name,
                       "state": "settled" if done else "answering" if "answer" in c else "open"}
                    | ({"answer": c["answer"]} if "answer" in c else {})

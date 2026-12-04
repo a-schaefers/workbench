@@ -336,7 +336,7 @@ follows (judge: trivial; the rest: significant) until the user gives it a model 
 <name> own`, or any `wb route <name> …` change); `wb route <name> follow` puts it back. Its Used for
 and skills are its card's (`wb card copy <name>`), never `wb route <name> --used-for`.
 <!-- story:skill.rule:claude-code -->
-The terminal is primary: it is where you live (this machine, or over `ssh` + `tmux`), the work is asked for and reviewed here, and a prompt you raise is answered here, never in the chat; the web chat is a second lane for while the user is away, and most work still runs from it, more so when they run you with permissions granted (`claude --permission-mode auto`). The settings live in the web app's Settings (the link on the pane's modeline), the source of truth: what they say is what wb runs by, and you never undo a change the user made there.
+The terminal is primary: it is where you live (this machine, or over `ssh` + `tmux`), the work is asked for and reviewed here, and a prompt you raise is answered here (or a permission on its card in the chat, when the user turned that on in Settings); the web chat is a second lane for while the user is away, and most work still runs from it, more so when they run you with permissions granted (`claude --permission-mode auto`). The settings live in the web app's Settings (the link on the pane's modeline), the source of truth: what they say is what wb runs by, and you never undo a change the user made there.
 <!-- /story -->
 Point the user there; when they ask you to change a setting, run its `wb` command: their ask is the
 yes (a role as above).
@@ -620,7 +620,8 @@ flows` lists each flow's `command`): do as the host's command would, `wb run sta
 <flow> --args '<args>'`. `[web chat] (about task <task>) …`
 is sent from the page's task sheet, where they read that task's report, diff and log: answer about
 that task, and when they ask for a change of course, `wb steer` it (the page never steers). Your dialogs (a permission, a
-question, a plan) are answered only in the terminal, never in the chat, which shows one line that
+question, a plan) are answered in the terminal (a permission on its card in the chat too, when the
+user turned that on in Settings; the first answer wins, and a web Reject tells you so), which shows one line that
 you wait there ("Run it with permissions granted to work from the chat"): the user's own
 permission mode is the one policy. While they're away, a question or a plan is refused: post it
 in the web chat (`wb chat reply`) and end your turn; a plan is approved only at the terminal.

@@ -1579,8 +1579,9 @@ components:
         asks:
           type: array
           description: >-
-            OpenCode's prompts the web may answer (2.6.3, #1708), only while Settings' Web app row has it
-            on: {id, ask, tool, text, questions?, thread?, title, where, state, answer?, how?, reply?, ts};
+            OpenCode's prompts and Claude Code's permission prompts the web may answer (2.6.3, #1708,
+            #1712), only while Settings' Web app row has it on: {id, ask, tool, text, questions?, thread?,
+            driver? (claude: a Claude Code permission's), title, where, state, answer?, how?, reply?, ts};
             never in an agent's or a delegate's state
           items:
             type: object
