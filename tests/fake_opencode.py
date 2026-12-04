@@ -18,8 +18,8 @@
   loop   run the same failing command over and over (the stuck detector should stop it)
   flip   reads answer.txt, edits it 41 -> 43, runs the test, reads, edits it 43 -> 41, runs the
          test, 200 times, then an hour's wait: a line flipped back and forth, each edit a real
-         change and no block CYCLE sees (#1584); each flip waits for the runner to count the
-         calls before it (status.json's tools), as a model turn would
+         change and no block CYCLE sees (#1584); each flip waits for the runner to count its
+         calls (status.json's tools), as a model turn would, and never goes on without that
   hang   print one event, then go silent (the silence timeout should stop it)
   crash  exit 1 with no events; with FAKE_DOWN (a file) it takes the model server down with it
          (creates the file) the first time, and behaves like ok after
@@ -44,10 +44,9 @@
   think  a step at 40% of a 32K window whose 8192 output is a think OpenCode never sends back,
          then writes "41", a step whose prompt grew (5.2K), and writes "42" like ok (#1219)
   refill every session changes a file, then fills 76% and works on for an hour
-  explore  FAKE_READS (41) reads of different files, each a small step, then FAKE_EXPLORE_PAUSE
-         seconds (2: the runner sees the last read before the edit; a runner slower than that
-         finds the file changed and lifts the guard) and writes "42" like ok: a one-shot still
-         exploring. FAKE_EXPLORE_ONCE: the reads, then an hour's wait; a continued session
+  explore  FAKE_READS (41) reads of different files, each a small step, then, once the runner
+         has counted every read (status.json's tools: a guard that trips at one has stopped it
+         by then), writes "42" like ok: a one-shot still exploring. FAKE_EXPLORE_ONCE: the reads, then an hour's wait; a continued session
          (--session) behaves like ok: an agent the runner's explore nudge set to work (#1134)
   selfreads  behaves like ok; a run whose prompt is the self-review's (runner.SELF_REVIEW, in
          a continued session, a fresh one's handoff or a carry-on) breaks answer.txt ("41") and
@@ -809,6 +808,30 @@ def tool(name, inp, status="completed", error=None, output=None, metadata=None):
     emit("tool_use", tool=name, state=state)
 
 
+def counted():
+    """The runner's count of this task's tool calls (status.json's `tools`), each written as it
+    reads a call's line; None with no status to read."""
+    status = os.path.join(os.environ.get("WB_HOME", ""), "tasks", os.environ.get("WB_TASK", ""),
+                          "status.json")
+    try:
+        with open(status) as fh:
+            return int(json.load(fh).get("tools") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def await_count(target: int, what: str) -> None:
+    """Wait until the runner has counted `target` calls: it has read them and judged each, as a
+    model turn away. Never a guess at how long that takes; a runner that stops counting and never
+    stops this process fails here by name after 120 s, never reached in a passing run."""
+    until = time.time() + 120
+    while (counted() or 0) < target:
+        if time.time() > until:
+            sys.stderr.write(f"fake_opencode: the runner never counted {what}\n")
+            sys.exit(1)
+        time.sleep(0.005)
+
+
 def finish(reason="stop"):  # FAKE_STEP_IN: the step's input tokens (what it costs, #1019)
     emit("step_finish", reason=reason, tokens={"input": int(os.environ.get("FAKE_STEP_IN") or 120),
                                                "output": 30, "cache": {"read": 0}})
@@ -1254,34 +1277,27 @@ elif scenario == "loop":
     finish()
 elif scenario == "flip":
     path = os.path.abspath("answer.txt")
-    # Each flip waits until the runner has counted the calls before it: the runner judges an edit
-    # by the tree it finds when it reads the edit's line (gitops.mark, three git calls), and a
-    # flip every 20 ms had moved the tree on by then under load. Consecutive marks then matched
-    # at random, each match read as an edit git can't see (by its text, a change), the count never
-    # reached 40, all 400 flips ran, and the think nudge 420 s on made a second nudge (nightly
-    # run 46496435375, 2026-11-30; 16 of 16 hung with 16 copies at once, 2026-12-02). A real
-    # agent's next call is a model turn away. No status to read: 0.2 s a flip, a quick turn.
-    status = os.path.join(os.environ.get("WB_HOME", ""), "tasks", os.environ.get("WB_TASK", ""),
-                          "status.json")
-
-    def counted():
-        try:
-            with open(status) as fh:
-                return int(json.load(fh).get("tools") or 0)
-        except (OSError, ValueError, TypeError, AttributeError):
-            return None
-    base = counted() or 0  # a later round's: the count runs on from the rounds before
+    # Each flip waits until the runner has counted its three calls: the runner judges an edit by
+    # the tree it finds when it reads the edit's line (gitops.mark, three git calls), and counts
+    # the flip's last call (the test run) only after that. A flip every 20 ms had moved the tree
+    # on by then under load: consecutive marks matched at random, each match read as an edit git
+    # can't see (by its text, a change), the count never reached 40, and all 400 flips ran into
+    # the round's wall (opencode.yml run 46097724868, 2026-11-28) or a second nudge (nightly run
+    # 46496435375, 2026-11-30). A wait that gave up after 2 s left that race to a runner more than
+    # 2 s behind (2026-12-04: 692 calls and no stop with the runner 2.5 s behind every 4th edit),
+    # so a flip never goes on unsynced. No status to read: 0.2 s a flip, a quick turn.
     for i in range(400):
         a, b = ("41", "43") if i % 2 == 0 else ("43", "41")
+        before = counted()  # every call before this flip is counted (the wait below): it holds still
         tool("read", {"filePath": path})
         with open(path, "w") as fh:
             fh.write(b + "\n")
         tool("edit", {"filePath": path, "oldString": a, "newString": b})
         tool("bash", {"command": "grep -qx 42 answer.txt"})
-        until = time.time() + 2
-        while (n := counted()) is not None and n < base + 3 * (i + 1) and time.time() < until:
-            time.sleep(0.005)
-        time.sleep(0.02 if n is not None else 0.2)
+        if before is None:
+            time.sleep(0.2)
+        else:
+            await_count(before + 3, f"flip {i}'s calls")
     time.sleep(3600)
 elif scenario == "hang":
     time.sleep(3600)
@@ -1386,10 +1402,21 @@ elif scenario == "donefull":  # #1151: done, its last step past fresh_at
     emit("step_finish", reason="stop", tokens={"input": 2000, "output": 200,
                                                 "cache": {"read": 18000}})  # 20200: 61%
 elif scenario == "explore":  # #1087: many small reads before the first edit
-    for i in range(int(os.environ.get("FAKE_READS", 41))):
+    base, reads = counted(), int(os.environ.get("FAKE_READS", 41))
+    for i in range(reads):
         tool("read", {"filePath": os.path.abspath(f"src/f{i}.py")})
         emit("step_finish", reason="tool-calls", tokens={"input": 1000 + 100 * i, "output": 50})
-    time.sleep(3600 if os.environ.get("FAKE_EXPLORE_ONCE") else float(os.environ.get("FAKE_EXPLORE_PAUSE", 2)))
+    if os.environ.get("FAKE_EXPLORE_ONCE"):
+        time.sleep(3600)
+    # The edit waits until the runner has read every read: a guard that trips at one has stopped
+    # this process by then, so it never sees the edit. A fixed 2 s pause was too short for a
+    # loaded macOS runner, which found the file changed at the 40th read and lifted the guard
+    # for it, as for an edit made through the shell (nightly run 45362198509, 2026-11-24), and a
+    # 20 s one only a longer guess. No status to read: 2 s, as before.
+    if base is None:
+        time.sleep(2)
+    else:
+        await_count(base + reads, "the reads")
     with open("answer.txt", "w") as fh:
         fh.write("42\n")
     tool("write", {"filePath": os.path.abspath("answer.txt"), "content": "42"})

@@ -3863,12 +3863,15 @@ class Lifecycle(Base):
         runner._hands_on(t)
         self.assertEqual(t.status.get("hand_left"), [])
         self.assertLess(len((t.dir / "status.json").read_bytes()), before + 200)
-        # _hands_on stands for a runner's start, so accept's _stop_runner marks hands_off_at
-        # anew: what changed within CLOCK_SLACK before it is scanned again. Nightly run
-        # 45577067512 (2026-11-25) wrote the packages slower than that, so only the last 7 fell
-        # in the window, under BUILD_FILES, and were named as left out; a real runner's rounds
-        # outlast the slack
-        time.sleep(gitops.CLOCK_SLACK * 2)
+        # _hands_on stands for a runner's start; that runner's stop is marked here, past the
+        # install's newest file time and CLOCK_SLACK, as a real runner's rounds outlast the slack
+        # (hands_off keeps a mark it finds). Left to accept's _stop_runner, the mark fell within
+        # CLOCK_SLACK of the last packages: the scan caught a tail of them under BUILD_FILES and
+        # named it as left out (opencode.yml run 45458106354, 29 files, and nightly run
+        # 45577067512, 7, 2026-11-24/25); a 2 x CLOCK_SLACK sleep only made that unlikely
+        newest = max(max(st.st_mtime, st.st_ctime) for st in
+                     (p.stat() for p in (t.worktree / "node_modules").rglob("index.js")))
+        t.set_status(hands_off_at=round(newest + gitops.CLOCK_SLACK + 0.002, 3))
         out = run_wb("accept", "t-pyc", "-m", "feat: one", "--merge")
         self.assertIn("accepted t-pyc", out)
         self.assertNotIn("note: git ignores", out)
@@ -46740,6 +46743,8 @@ class ApiTasks(_ApiTask, _KeyholeTest):
         told.set_status(phase="stuck", infra="provider", guard="outage")
         told.notify("stuck", "STOPPED: deepinfra didn't answer", cause="provider")
         self.models.note_api("deepinfra", "unreachable", "503", until=time.time() - 1)
+        went = threading.Event()
+        self.addCleanup(went.wait, 10)                                # gone before tearDown's rmtree
         self.addCleanup(self.models.note_api, "deepinfra", "ok")     # lets the wait go
         probe = self.models.api_dir() / f"{self.models._slot_name('deepinfra')}.probe.lock"
         probe.parent.mkdir(parents=True, exist_ok=True)
@@ -46750,12 +46755,28 @@ class ApiTasks(_ApiTask, _KeyholeTest):
         p = mock.patch.object(self.models, "credit_recheck", lambda *a, **k: (looks.append(1), real(*a, **k))[1])
         p.start()
         self.addCleanup(p.stop)
+        # each wait asks for API_WAIT's 2 s and none is woken: counting looks in 3 s of wall clock
+        # failed on macOS (nightly runs 46030275617, macos (2), 2026-11-27, and 47177633260,
+        # macos (3), 2026-12-03: 4 not <= 3), whose polled Watcher returns within a second by
+        # design, so a slow runner's 4th look landed before the count: no loop. The wait is asked,
+        # not waited out, and a wake the bug queued still returns at once with its paths
+        waits, real_wait, three = [], self.models.Watcher.wait, threading.Event()
+
+        def wait(w, timeout=None, settle=0.02):
+            got = real_wait(w, min(timeout, 0.05) if timeout else timeout, settle)
+            waits.append((timeout, got, len(looks)))
+            if len(waits) == 3:
+                three.set()
+            return got
+        q = mock.patch.object(self.models.Watcher, "wait", wait)
+        q.start()
+        self.addCleanup(q.stop)
         behind = self.models.NoLease(m, "t-wait", say=lambda msg: None)
         self.addCleanup(behind.__exit__, None, None, None)
-        went = threading.Event()
         threading.Thread(target=lambda: (behind.load(), went.set()), daemon=True).start()
-        self.assertFalse(went.wait(3))
-        self.assertLessEqual(len(looks), 3, len(looks))               # the first look, then one each 2 s
+        self.assertTrue(three.wait(30))
+        self.assertFalse(went.is_set())
+        self.assertEqual(waits[:3], [(self.models.API_WAIT[0], [], n) for n in (1, 2, 3)])  # a look, then a 2 s wait
 
     def test_with_unload_for_tests_an_api_tasks_tests_run_under_this_machines_pool(self):
         from workbench import verify
@@ -46884,11 +46905,11 @@ class ApiTasks(_ApiTask, _KeyholeTest):
         self.drive_here("t-explore")
         st = store.Task("t-explore").status
         self.assertEqual((st["window"], st["phase"]), (262144, "review"), st.get("last"))
-        # the GPU tasks are stopped at the 40th read, so the fake waits as long as it takes: its
-        # 2 s were too short for a loaded macOS runner, which read the 40th read after the write
-        # and lifted the guard for the edit (as it should, for an edit made through the shell),
-        # so t-explore-gpu64 went to review (nightly run 45362198509, 2026-11-24)
-        os.environ["FAKE_EXPLORE_PAUSE"] = "20"
+        # the GPU tasks are stopped at the 40th read, and the fake edits only once the runner has
+        # counted every read: a 2 s pause was too short for a loaded macOS runner, which read the
+        # 40th read after the write and lifted the guard for the edit (as it should, for an edit
+        # made through the shell), so t-explore-gpu64 went to review (nightly run 45362198509,
+        # 2026-11-24); a 20 s one was a longer guess
         self.start("t-explore-gpu", "explore")
         st = wait_phase("t-explore-gpu", {"stuck"})
         self.assertEqual(st["window"], 32768)
