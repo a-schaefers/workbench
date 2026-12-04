@@ -414,11 +414,13 @@ def lines(kind: str, marked: set[str] = frozenset()) -> list[str]:
         svc = have.get(e["service"]) or {}
         why = why_of.get(e["service"], "")
         nokey = svc.get("key") and not key_set(svc)
-        # never "ready" beside a missing key in one line (the review, 2026-12-04)
+        # never "ready" beside a missing key in one line (the review, 2026-12-04); a variable, not a
+        # nested f-string reusing its quotes, which Python 3.11 (CI's floor) can't parse
+        state = why or ("needs " + svc["key"] + ", not set in this shell" if nokey else "ready")
         out.append(f"  {name} ({(e['kind'] + ', ') if kind == 'audio' else ''}online, paid"
                    f"{', default' if name in marked else ''}): {e['label'][:60]}"
                    + (f" · {e['price']}" if e.get("price") else "")
-                   + f" · {why or (f'needs {svc['key']}, not set in this shell' if nokey else 'ready')}")
+                   + f" · {state}")
     return out
 
 
