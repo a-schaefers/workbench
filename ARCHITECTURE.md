@@ -1660,7 +1660,11 @@ more files changed in the worktree, which the commit leaves out as build or test
 (…)" (`gitops.left_out_line`, `cli._left_out`): `wb next`'s with `git -C <worktree> add -f <file>`,
 which has the next commit keep one; `wb accept`'s with "a copy is in `tasks/<task>/left-out`",
 copied before the worktree goes (`cli._keep_left`; past `NEW_FILES_MAX` files or
-`LEFT_KEPT_MAX` (64 MiB) bytes, an install's worth, "too many to keep a copy").
+`LEFT_KEPT_MAX` (64 MiB) bytes, an install's worth, "too many to keep a copy"). A copy that fails (a
+read-only `left-out/`, a full disk) keeps the worktree, its only copy, and says so in place of "a copy is
+in": "couldn't copy <files> to <left-out> (<why>), so the worktree stays, with them in it: <worktree>"
+(`closing`'s `keep_worktree`, which a retry honours too; the error was passed over, "a copy is in" said,
+and the worktree removed with the file, #1787).
 A run's caches that git doesn't ignore, untracked and none of the files written (`gitops.run_caches`:
 a path with a part in `RUN_CACHES`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.tox`,
 `.cache`… but not an editor's `.idea`/`.vscode`, or a `.pyc`/`.pyo`), are in no commit, `--include`
@@ -14144,7 +14148,7 @@ $WB_HOME (~/.local/state/workbench)
     prepared.json                for scratch checkouts (runner.PREPARED): {paths (ignored paths copied instead of rerunning the setup, unless a virtualenv
                                  or rebuilt), marks ({path: fingerprint}, runner.prepared_mark), bytes (checked against free space)}
     steps.bundle                 an accepted task's base..tip (gitops.bundle_steps, STEPS_BUNDLE), kept with the task for wb bench add
-    left-out/                    wb accept's copy of the ignored files changed since the agent stopped, or by its shell, that the commit left out (cli._keep_left, #1179's review, #1210)
+    left-out/                    wb accept's copy of the ignored files changed since the agent stopped, or by its shell, that the commit left out (cli._keep_left, #1179's review, #1210); a copy that failed keeps the worktree instead (#1787)
     brief.md  candidates/        a generator role's task (#1652): the spec, its engine's brief (runner.BRIEF); the files it made, each
                                  with its .json sidecar (a clip's .png spectrogram too), runner.GENERATED, what wb accept --pick takes
     images/<k>-<name>.<ext>      --image's copies (wb start, feedback, next; #1199): out of the worktree and the diff, read by the agent's
@@ -14408,7 +14412,7 @@ off), not `wb start`'s.
 | `leased` | the pid of the runner that entered its lease (`drive`): alive and not in gpu.json, it stepped aside (its tests, a server's wait) and `cli._gpu_holders` doesn't count it |
 | `remote_gpu` | its model runs elsewhere; energy not measured |
 | `unrecorded` | `{outcome, step, extra}` until the results row is written: what a retried accept/discard writes |
-| `closing` | `wb accept` after its commit: `{commit, step, merge, merge_into, merge_as, sign, message?, merge_from?, merge_git?, merged_head?}`, with `tip`; `message`, accept's own when it made no commit (the tip a step's or Claude's): a squash commits with it in place of the tip's (`gitops.merge`'s `message`, `gitops.squashed` matches it; #1393); `sign` false keeps a retry's merge unsigned; `merge_git`, `[pid, start]` of the merge's signing git, which a retry ends first (#1246); a retry uses that object and destination (`gitops.squashed` from `merge_from`), a recovered refusal still exits 5 (#246, #432); while it stands, discard, feedback, next, resume, takeover refuse (`cli._accepting`) |
+| `closing` | `wb accept` after its commit: `{commit, step, merge, merge_into, merge_as, sign, message?, merge_from?, merge_git?, merged_head?, keep_worktree?}`, with `tip`; `keep_worktree`, a left-out file `cli._keep_left` couldn't copy: the worktree isn't removed (#1787); `message`, accept's own when it made no commit (the tip a step's or Claude's): a squash commits with it in place of the tip's (`gitops.merge`'s `message`, `gitops.squashed` matches it; #1393); `sign` false keeps a retry's merge unsigned; `merge_git`, `[pid, start]` of the merge's signing git, which a retry ends first (#1246); a retry uses that object and destination (`gitops.squashed` from `merge_from`), a recovered refusal still exits 5 (#246, #432); while it stands, discard, feedback, next, resume, takeover refuse (`cli._accepting`) |
 | `grants_kept` | `{allow, paths}` at close, for `context.grants` afterwards (`wb bench add`) |
 | `session`, `sessions`, `session_mark`, `session_floor` | the session; earlier ones; `gitops.mark` at its start; its prompt (input and cache) at its first change |
 | `mcp_left_out` | `{round, why: [lines]}`: the user's MCP servers task.json `mcp` names that the round's layer left out, as they hold a credential now or are gone from their OpenCode config (`runner.users_servers_off`, #1202): that round's report adds a `note:` for each |

@@ -3787,6 +3787,30 @@ class Lifecycle(Base):
         self.assertFalse(t.worktree.exists())
         self.assertEqual((t.dir / "left-out" / "lib" / "answers.csv").read_text(), "42\n")
 
+    def test_a_left_out_file_accept_couldnt_copy_keeps_the_worktree_and_is_named(self):
+        # #1787 (Astra's review, 2026-12-04): with left-out/ read-only, the copy's OSError was
+        # passed over, accept said "a copy is in", and removed the worktree with the only copy
+        self.ignore_lib()
+        self.start("t-ro", "ok", "--test", TEST_CMD)
+        wait_phase("t-ro", {"review"})
+        t = store.Task("t-ro")
+        run_wb("takeover", "t-ro")
+        (t.worktree / "lib").mkdir()
+        (t.worktree / "lib" / "measurements.csv").write_text("42\n")
+        (t.worktree / "main.py").write_text("print(42)\n")
+        kept = t.dir / "left-out"
+        kept.mkdir()
+        kept.chmod(0o555)
+        self.addCleanup(kept.chmod, 0o755)
+        out = run_wb("accept", "t-ro", "-m", "feat: one", "--merge")
+        self.assertIn("accepted t-ro", out)
+        self.assertIn(f"(lib/measurements.csv): couldn't copy lib/measurements.csv to {kept} (Permission "
+                      f"denied), so the worktree stays, with them in it: {t.worktree}", out)
+        self.assertNotIn("a copy is in", out)
+        self.assertEqual((t.worktree / "lib" / "measurements.csv").read_text(), "42\n")
+        self.assertEqual(t.status["phase"], "accepted")
+        self.assertFalse((kept / "lib").exists())
+
     def test_a_test_runs_bytecode_and_an_installs_files_are_not_named_at_accept(self):
         # #1179's review (2026-11-24): hand_left had no filter: after Claude imported the repo's
         # module at review (bytecode on), every accept named __pycache__/mod.cpython-311.pyc and

@@ -4134,10 +4134,12 @@ def _left_out(task: store.Task, wrote: list[str], include: bool) -> list[str]:
 LEFT_KEPT_MAX = 64 << 20  # bytes of left-out files wb accept copies before the worktree goes
 
 
-def _keep_left(task: store.Task, left: list[str]) -> str:
+def _keep_left(task: store.Task, left: list[str]) -> tuple[str, bool]:
     """wb accept's note for the files the commit leaves out (_left_out), a copy of them kept in
     the task's `left-out/` first, as the worktree goes next; an install's worth (past
-    NEW_FILES_MAX files or LEFT_KEPT_MAX bytes) isn't copied, and the note says so."""
+    NEW_FILES_MAX files or LEFT_KEPT_MAX bytes) isn't copied, and the note says so. With it,
+    whether the worktree must stay: a copy that failed (a read-only left-out/, a full disk) was
+    passed over, "a copy is in" said, and the worktree removed with the only one (#1787, 2026-12-04)."""
     root, dest = Path(task.worktree), task.dir / "left-out"
     sizes = {}
     for p in left:
@@ -4145,14 +4147,18 @@ def _keep_left(task: store.Task, left: list[str]) -> str:
             if stat.S_ISREG((st := os.lstat(root / p)).st_mode):
                 sizes[p] = st.st_size
     if not sizes:
-        return gitops.left_out_line(left, task.worktree)
+        return gitops.left_out_line(left, task.worktree), False
     if len(sizes) > gitops.NEW_FILES_MAX or sum(sizes.values()) > LEFT_KEPT_MAX:
-        return gitops.left_out_line(left, task.worktree, gone=True)
+        return gitops.left_out_line(left, task.worktree, gone=True), False
+    unsaved, why = [], ""
     for p in sizes:
-        with contextlib.suppress(OSError):
+        try:
             (dest / p).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / p, dest / p, follow_symlinks=False)
-    return gitops.left_out_line(left, task.worktree, kept=dest)
+        except OSError as e:
+            unsaved.append(p)
+            why = why or (e.strerror or str(e))
+    return gitops.left_out_line(left, task.worktree, kept=dest, unsaved=unsaved, why=why), bool(unsaved)
 
 
 def _resume_prompt(asks: list[str], notes: str) -> str:
@@ -6495,6 +6501,7 @@ def cmd_accept(a):
         if pick:  # into the worktree before anything reads it (#1652)
             _place_pick(task, *pick)
         measured = results.step(task, landed=True, gaps=a.spec_gap)  # recorded below (#904)
+        keep_tree = False  # _keep_left's
         try:
             commit, reused = _landed(task), False
             if not commit:
@@ -6517,7 +6524,8 @@ def cmd_accept(a):
                         commit = gitops.git(task.worktree, "rev-parse", "--short", "HEAD").strip()
                         reused = True
                     if left:  # kept before the worktree goes (#1179's review)
-                        print(_keep_left(task, left))
+                        line, keep_tree = _keep_left(task, left)
+                        print(line)
             # the branch must hold it before the worktree goes: on a detached HEAD the commit was
             # left in no branch at all (#417, the audit of 1.8)
             gitops.put_on_branch(repo, spec["branch"], commit, task.worktree)
@@ -6536,6 +6544,8 @@ def cmd_accept(a):
             into = gitops.current_branch(repo)
         close = {"commit": commit, "step": measured, "merge": bool(a.merge), "merge_into": into,
                  "merge_as": a.merge_as or "merge", "sign": _signed(spec, a)}
+        if keep_tree:  # a left-out file it couldn't copy: the worktree is its only copy (#1787)
+            close["keep_worktree"] = True
         if reused:  # no commit of accept's: its message for a squash, and said unused otherwise (#1393)
             close["message"] = msg
         task.set_status(closing=close, tip=tip,  # before anything is removed
@@ -6549,7 +6559,9 @@ def cmd_accept(a):
         task.set_status(accepted_ref_gone=True)
     else:
         gitops.keep_accepted(repo, a.name, tip)
-    if warn := gitops.remove_worktree(repo, task.worktree):  # committed: the rest is cleanup
+    if close.get("keep_worktree"):  # said in the left-out line, a retry's too (#1787)
+        pass
+    elif warn := gitops.remove_worktree(repo, task.worktree):  # committed: the rest is cleanup
         print(f"wb: {warn}", file=sys.stderr)
     context.drop_runtime_dir(task)
     context.drop_opencode_scratch(task)  # its OpenCode's snapshots; the sessions stay (#1010)
