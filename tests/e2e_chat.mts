@@ -573,7 +573,7 @@ async function run(engine: string, device?: string) {
     const how = (await page.textContent('#how')).replace(/\s+/g, ' ')
     for (const want of ['This chat is a second lane to Claude', 'The terminal is where Claude lives',
                         'a prompt Claude raises (a permission, a question, a plan) is answered there, never here, and the line at the top of the chat says while one waits',
-                        'more so with Claude run with permissions granted', "Settings are the source of truth: Claude changes one"])
+                        'more so with Claude run with permissions granted', "Settings are the source of truth: Claude changes them when you ask, and tunes them as it learns how you work"])
       if (!how.includes(want)) throw new Error(how)
     // #1720 (2026-12-03): the user's ask is the yes, Settings' rule never promises a second one
     if (/say yes/.test(how)) throw new Error('Settings still wait on a yes: ' + how)
