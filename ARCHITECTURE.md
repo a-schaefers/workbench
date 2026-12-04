@@ -7766,7 +7766,7 @@ owner: "offer to set that up for the person"; the turn ends "install or change n
   case twin counts as the tracked file only on the same inode, `gitops._same_file`, #470, #640).
   Those paths come from the merge done first (`git merge-tree --write-tree`, 2.38+; else
   `gitops._trial_merge` in a `--no-checkout` scratch worktree with `NO_SMUDGE`, #469, whose failure
-  refuses the merge), compared as raw bytes (#241, #320). `--commit --no-squash` outrank `mergeOptions` (#430), the squash passes
+  refuses the merge), compared as raw bytes (#241, #320). `--no-squash` outranks `mergeOptions` and the commit is made apart, so its `--no-commit` changes nothing (#430, #190), the squash passes
   `--ff` (#429) and commits with the tip's message (`-C`), or accept's when it made no commit (#1393). Success is the branch in HEAD and no `MERGE_HEAD`; a conflict, a signature past
   `COMMIT_SECS`, or SIGTERM/SIGHUP (`cli._ends_cleanly`) is backed out (`gitops._back_out`, only its
   own merge: `_made_by`; #420, #190). The merge and the squash are staged first, their tree written
@@ -7775,7 +7775,14 @@ owner: "offer to set that up for the person"; the turn ends "install or change n
   work tree still hold what it staged there (`gitops._ours_left`, then `git restore` of those
   paths and `merge --quit` or the squash's `SQUASH_MSG` removed): a path of it the user changed
   since refuses the backout, naming it, with nothing undone, and whatever else the user staged or
-  edited stays. `reset --merge` and `merge --abort` reset the whole index, and a file the user
+  edited stays. A gitlink is compared in the index alone (git's merge never checks the submodule
+  out at the new commit, so status always calls it changed; its checkout stays where it was), and
+  a file the merge made a directory (`d` to `d/f`) still counts as deleted while that directory
+  holds the merge's own files alone (`gitops._only_ours`; a file of the user's there refuses),
+  restored by `d`'s pathspec alone, which takes `d/f` with it (git calls `d/f` unmatched once `d`
+  is back): both once refused a backout that `reset --merge` had made (#1802's review). A signing
+  failure's hint names the merge to run by hand (`git merge --no-ff delegate/<task>`, a squash's
+  `git merge --squash … && git commit`), never the backed-out commit's command. `reset --merge` and `merge --abort` reset the whole index, and a file the user
   staged while the signer waited (git commit holds no index lock then) was gone (#1802). A SIGKILL
   runs no backout: a retry with `closing`'s `merge_from` first clears what that merge of the tip
   left (`gitops.clear_killed_merge`: `MERGE_HEAD` at the tip is quit when HEAD holds it, else

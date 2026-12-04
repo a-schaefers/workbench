@@ -27,6 +27,9 @@ class GitError(RuntimeError):
     pass
 
 
+GITLINK = b"160000"  # a submodule's entry in a tree or the index
+
+
 class NotARepo(GitError):
     """The path is in no git repository (toplevel), in whatever language git said it."""
 
@@ -2510,17 +2513,25 @@ def merge(repo: Path, task: str, into: str | None = None, base: str | None = Non
                  started=started if signed else None)
         if r.returncode:
             said = (r.stderr or r.stdout).decode("utf-8", "replace").strip()
-            raise GitError(f"git {' '.join(args)}: {said}")
+            e = GitError(f"git {' '.join(args)}: {said}")
+            e.said = said
+            raise e
 
     def failed(what, e):
         why = str(e)
         if signed and any(w in why for w in ("no answer in", "failed to sign", "failed to write commit")):
-            why = (f"the commit is signed and {unlock_how(repo)}; then "
-                   f"merge it by hand ({why.splitlines()[0]})")
+            # the by-hand step is the merge's own command, not the commit that failed: the merge
+            # is backed out by now, and `git commit` there commits nothing (#1802's review)
+            b = branch_name(task)
+            by_hand = {"squash": f"git merge --squash {b} && git commit",
+                       "ff": f"git merge --ff-only {b}"}.get(how, f"git merge --no-ff {b}")
+            said = (getattr(e, "said", "") or why).splitlines()[0]
+            why = f"the commit is signed and {unlock_how(repo)}; then merge it by hand ({by_hand}): {said}"
         return GitError(f"{what} {branch_name(task)} failed and was backed out: {why}")
 
-    # --commit and --no-squash outrank a branch.<name>.mergeOptions of --no-commit or --squash,
-    # which left the merge pending while accept said merged (#190, the 2026-11-19 audit); a
+    # A branch.<name>.mergeOptions of --no-commit or --squash left the merge pending while accept
+    # said merged (#190, the 2026-11-19 audit): the merge says --no-squash and is committed apart,
+    # so --no-commit there changes nothing (and the squash's own --no-commit is git's default); a
     # fast-forward needs --no-squash too: --ff-only under mergeOptions=--squash staged a squash
     # and left HEAD (#430, the audit of 1.8). The squash says --ff: merge.ff=only refused it once
     # the branch had moved, merge.ff=false every time ("cannot be used together", #429)
@@ -2686,6 +2697,10 @@ def _back_out(repo: Path, before: str, source: str | None = None, how: str = "me
                        "it, or take its files back out by hand")
     if made:
         git(repo, "reset", "-q", "--soft", before)
+    # a path under another of the list goes with it: restoring file d over the merge's d/f
+    # drops d/f from the index first, and git called the pathspec d/f unmatched (#1802's review)
+    named = set(paths)
+    paths = [p for p in paths if not any(p[:i] in named for i, c in enumerate(p) if c == 0x2F)]
     if paths:  # literal paths, through stdin: as many as the merge wrote
         _run(repo, ("restore", f"--source={to}", "--staged", "--worktree", "--pathspec-from-file=-",
                     "--pathspec-file-nul"), {"GIT_LITERAL_PATHSPECS": "1"},
@@ -2713,14 +2728,18 @@ def _ours_left(repo: Path, to: str, before: str,
         return sorted({p for p in cached.split(b"\0") if p} | unmerged), []
     raw = _run(repo, ("diff-tree", "-r", "-z", "--no-renames", before, ours)).stdout.split(b"\0")
     want = {}  # path: (mode, object) the merge staged, None where it deleted the path
+    links = set()  # gitlinks, before or after: git's merge never moves a submodule's checkout
     for meta, path in zip(raw[0::2], raw[1::2]):
         if meta.startswith(b":"):
-            _, mode, _, obj, _ = meta[1:].split(b" ")
+            was, mode, _, obj, _ = meta[1:].split(b" ")
             want[path] = None if mode == b"000000" else (mode, obj)
-    index = {}
+            if GITLINK in (was, mode):
+                links.add(path)
+    index, staged = {}, []
     for row in _run(repo, ("ls-files", "-s", "-z")).stdout.split(b"\0"):
         if b"\t" in row:
             meta, path = row.split(b"\t", 1)
+            staged.append(path)
             if path in want:
                 mode, obj, stage = meta.split(b" ")
                 if stage == b"0":
@@ -2739,18 +2758,41 @@ def _ours_left(repo: Path, to: str, before: str,
     changed = []
     for path, w in want.items():
         name = path.decode("utf-8", "replace")
-        if path in unmerged:  # a conflict: still unmerged, its file as git's merge wrote it
-            file = os.path.join(repo, os.fsdecode(path))
+        file = os.path.join(repo, os.fsdecode(path))
+        if path in links:  # the index alone: a gitlink's checkout is the submodule's, never the
+            # merge's, and stays at the old commit, which status calls a change (#1802's review)
+            same = path in unmerged or index.get(path) == w
+        elif path in unmerged:  # a conflict: still unmerged, its file as git's merge wrote it
             same = w is not None and os.path.isfile(file) and _run(
                 repo, ("hash-object", f"--path={name}", "--", file), check=False
             ).stdout.strip() == w[1]
-        elif w is None:  # deleted by the merge: still gone from the index and the work tree
-            same = path not in index and not os.path.lexists(os.path.join(repo, os.fsdecode(path)))
+        elif w is None:  # deleted by the merge: still gone from the index and the work tree,
+            # or a directory of the merge's own files alone (a file it made a directory, #343)
+            same = path not in index and (not os.path.lexists(file) or _only_ours(
+                file, path, want, staged))
         else:
             same = index.get(path) == w and path not in worktree
         if not same:
             changed.append(name)
     return sorted(want), changed
+
+
+def _only_ours(top: str, path: bytes, want: dict, staged: list[bytes]) -> bool:
+    """Whether directory ``top`` (``path`` in the repo) holds nothing but files the merge staged
+    there, each checked on its own: the merge replaced file ``path`` with it. A file of the
+    user's there, in the work tree or only in the index (``staged``), is a change the backout
+    would take."""
+    if os.path.islink(top) or not os.path.isdir(top):
+        return False
+    under = path + b"/"
+    if any(p.startswith(under) and want.get(p) is None for p in staged):
+        return False
+    for root, _, files in os.walk(top):
+        for f in files:
+            rel = path + b"/" + os.fsencode(os.path.relpath(os.path.join(root, f), top))
+            if want.get(rel) is None:
+                return False
+    return True
 
 
 def _predicted(repo: Path, before: str, tip: str) -> str | None:

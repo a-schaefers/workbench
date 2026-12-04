@@ -5957,8 +5957,9 @@ class Lifecycle(Base):
                                        task=task, ignore={})
             before = g("rev-parse", "main").decode().strip()
             tip = g("rev-parse", "delegate/t").decode().strip()
-            subprocess.run(["git", "-C", str(repo), "merge", "-q", "--no-commit", "--no-ff",
-                            *(("--squash",) if how == "squash" else ()), tip], capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "merge", "-q", "--no-commit",  # --squash refuses --no-ff
+                            *(("--squash",) if how == "squash" else ("--no-ff",)), tip], capture_output=True)
+            self.assertTrue((repo / "b.txt").exists(), how)                    # staged, to back out
             if how == "merge":
                 self.assertIn(b"c.txt", g("ls-files", "-u"))                  # a conflict, mid-merge
             (repo / "mine.txt").write_bytes(b"MINE\n")
@@ -5966,6 +5967,74 @@ class Lifecycle(Base):
             gitops.clear_killed_merge(repo, before, tip, how)
             self.assertEqual(g("status", "--porcelain", "--untracked-files=no").decode(), "A  mine.txt\n", how)
             self.assertEqual((repo / "c.txt").read_bytes(), b"c\n", how)
+            self.assertFalse((repo / "b.txt").exists(), how)
+            self.assertNotEqual(subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify",
+                                                "MERGE_HEAD"], capture_output=True).returncode, 0, how)
+
+    def test_a_merge_that_made_a_file_a_directory_is_backed_out_when_its_signing_fails(self):
+        # #1802's review (reproduced, 2026-12-04): the task replaced file d with d/f, the
+        # signature failed, and the backout took d, deleted by the merge, for a change of the
+        # user's because d was there again, as the merge's own directory: the merge stayed staged
+        # ("d changed after it was"), MERGE_HEAD too. A file of the user's put in that directory
+        # still refuses it, kept; and the hint names the merge to run by hand, not the commit
+        for how, by_hand in (("squash", "git merge --squash delegate/t && git commit"),
+                             ("merge", "git merge --no-ff delegate/t")):
+            for theirs in (None, "d/mine.txt"):
+                repo, g = self._merge_case(base={b"a.txt": b"a\n", b"d": b"file\n"},
+                                           main={b"c.txt": b"c\n"},
+                                           task={b"d": None, b"d/f": b"f\n"}, ignore={})
+                g("config", "commit.gpgsign", "true")
+                g("config", "gpg.program", str(self._staging_signer(repo, path=theirs, data=b"MINE\n"))
+                  if theirs else "false")
+                before = g("rev-parse", "main")
+                with self.assertRaises(gitops.GitError) as e:
+                    gitops.merge(repo, "t", "main", how=how)
+                self.assertEqual(g("rev-parse", "main"), before, how)
+                if theirs:
+                    self.assertIn("d changed after it was: nothing was undone", str(e.exception), how)
+                    self.assertEqual((repo / theirs).read_bytes(), b"MINE\n", how)
+                    continue
+                self.assertIn("backed out: the commit is signed and", str(e.exception), how)
+                self.assertIn(f"then merge it by hand ({by_hand}): ", str(e.exception), how)
+                self.assertNotIn("commit --no-verify", str(e.exception), how)
+                self.assertEqual(g("status", "--porcelain", "--untracked-files=no"), b"", how)
+                self.assertEqual((repo / "d").read_bytes(), b"file\n", how)
+                self.assertNotEqual(subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify",
+                                                    "MERGE_HEAD"], capture_output=True).returncode, 0, how)
+                # killed instead, the retry's clear_killed_merge backs it out the same way
+                g("config", "commit.gpgsign", "false")
+                subprocess.run(["git", "-C", str(repo), "merge", "-q", "--no-commit",
+                                *(("--squash",) if how == "squash" else ("--no-ff",)), "delegate/t"],
+                               capture_output=True)
+                self.assertTrue((repo / "d" / "f").is_file(), how)
+                gitops.clear_killed_merge(repo, before.decode().strip(),
+                                          g("rev-parse", "delegate/t").decode().strip(), how)
+                self.assertEqual(g("status", "--porcelain", "--untracked-files=no"), b"", how)
+                self.assertEqual((repo / "d").read_bytes(), b"file\n", how)
+
+    def test_a_merge_that_moves_a_submodule_is_backed_out_when_its_signing_fails(self):
+        # #1802's review (reproduced, 2026-12-04): git's merge stages the task's new gitlink but
+        # never checks the submodule out at it, so status always calls lib changed in the work
+        # tree, and the backout read that as the user's change: "lib changed after it was", the
+        # merge left staged. The submodule's own checkout stays where it was throughout (#505)
+        for how in ("squash", "merge"):
+            repo, g = self._submodule_case()
+            at = g("-C", "lib", "rev-parse", "HEAD")
+            g("switch", "-q", "delegate/t")
+            g("-C", "lib", "commit", "-q", "--allow-empty", "-m", "the task's")
+            g("add", "lib")
+            g("commit", "-qm", "the task moves lib")
+            g("switch", "-q", "main")
+            g("-C", "lib", "checkout", "-q", at.strip())  # back at main's gitlink: not moved
+            g("config", "commit.gpgsign", "true")
+            g("config", "gpg.program", "false")
+            before = g("rev-parse", "main")
+            with self.assertRaisesRegex(gitops.GitError, "backed out"):
+                gitops.merge(repo, "t", "main", how=how)
+            self.assertEqual(g("rev-parse", "main"), before, how)
+            self.assertEqual(g("status", "--porcelain", "--untracked-files=no",
+                               "--ignore-submodules=none"), "", how)
+            self.assertEqual(g("-C", "lib", "rev-parse", "HEAD"), at, how)
             self.assertFalse((repo / "b.txt").exists(), how)
             self.assertNotEqual(subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify",
                                                 "MERGE_HEAD"], capture_output=True).returncode, 0, how)
