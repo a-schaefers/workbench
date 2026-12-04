@@ -9391,7 +9391,10 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     (wb failed) is a deny too (`HEADLESS_REFUSED`), so every ask ends; it never allows on its own and
     never presses a key. The dialog stays live meanwhile: answered in the pane by someone who
     attached, the call's end stops the steps and settles the card `terminal` (E1, `termDialogDone`,
-    which brings nobody `back` for a headless one).
+    which brings nobody `back` for a headless one). Answered there, or the turn ended, while wb was
+    still posting the card, `termDialogDone` had no card yet and keeps how it ended (`ended`), so
+    `headlessGone` settles the card when it comes (`terminal` or `cancelled`), once, never left
+    open; an abort before either is `cancelled`.
   - **Who sets `unattended`**: a dispatching token (`wb chat token add <name> --dispatch
     --unattended fail`, `wb chat token set <name> --unattended refuse|fail`: chat-agents.json
     `unattended`, `chat.token_unattended`; the user's alone, `cli.UNATTENDED_REFUSED` in a model's
@@ -11247,7 +11250,9 @@ answer first settling it as the terminal's and a late page answer giving none, n
 the setting off; #1710, a headless conversation live in tmux (`WB_HEADLESS`): every ask carded at once
 with `wb chat ask --headless`, stepped until wb decides, wb's deny (its `interrupt` kept) or allow (a
 question's answers in `updatedInput`) the hook's, a wb that fails a deny (`HEADLESS_REFUSED`), never a
-`send-keys`, and the pane's answer first settling it `terminal`). Not covered: the race itself in a real Claude Code (probe E1), check-in
+`send-keys`, and the pane's answer first settling it `terminal`; #1710's review: answered in the pane,
+or the turn ended, while wb still posts the card, that card settled once all the same, `terminal` or
+`cancelled`). Not covered: the race itself in a real Claude Code (probe E1), check-in
 wakes, the one-hour cutoff, scrolling, `WB_COMPACT_AT`.
 
 **Troubleshooting.** With `wb` missing from Claude Code's PATH (and no `~/.local/bin/wb`, `findWb`)

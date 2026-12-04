@@ -2843,7 +2843,8 @@ const DIALOG_KIND: Record<string, string> = { ExitPlanMode: 'plan', AskUserQuest
 // `card`: a permission's card on the page, its id, once posted (webAnswer, #1712); `web`: the page's
 // answer to it, given to Claude Code, until the call ends and says whether it took
 // `headless`: a live headless conversation's ask (headlessAnswer, #1710), no line and no person behind it
-type TermDialog = { tool: string; agent: string; input: Record<string, unknown>; at: number; due: number; kind: string; text: string; id: string; sending: boolean; done: boolean; card?: string; web?: WebReply; headless?: boolean }
+// `ended`: how termDialogDone ended it with no card yet, for the card posted after (headlessAnswer, #1710's review)
+type TermDialog = { tool: string; agent: string; input: Record<string, unknown>; at: number; due: number; kind: string; text: string; id: string; sending: boolean; done: boolean; card?: string; web?: WebReply; headless?: boolean; ended?: 'web' | 'terminal' | 'cancelled' }
 
 // Whether the tool.call input `e` is the call the dialog's `input` asked about: every argument both
 // carry is the same, and they share one unless the call has none of its own (the engine adds some
@@ -3006,13 +3007,16 @@ async function headlessAnswer($: any, tool: string, agent: string, kind: string,
   const qs = tool === 'AskUserQuestion' && Array.isArray(input.questions) ? [`--questions=${JSON.stringify(input.questions)}`] : []
   const posted = await runWb($, ['chat', 'ask', '--headless', `--tool=${tool}`, `--text=${d.text}`, ...qs,
     '--pid', String(mem.claudePid || 0), ...(session ? ['--session', session] : [])], 30_000)
-  if (posted.aborted || d.done || signal?.aborted) return undefined // interrupted, or answered here
   const first = (posted.out.split('\n').pop() || '').trim()
-  if (!posted.ok || !CARD_ID.test(first)) return headlessDecision(posted.ok ? first : '', input)
-  d.card = first
+  // the card first, even when answered here or interrupted while wb posted it: termDialogDone ran
+  // with no card to settle then, and one left open stayed on the page and in its thread as unanswered
+  // until its Claude Code exited (#1710's review: #1712's webAnswer had the check, this hadn't)
+  if (posted.ok && CARD_ID.test(first)) d.card = first
+  if (posted.aborted || d.done || signal?.aborted) return headlessGone($, d)
+  if (!d.card) return headlessDecision(posted.ok ? first : '', input)
   while (!d.done && !signal?.aborted) {
     const w = await runWb($, ['chat', 'ask', '--headless', `--wait=${first}`], (ASK_WAIT_S + 20) * 1000)
-    if (w.aborted || d.done || signal?.aborted) return undefined
+    if (w.aborted || d.done || signal?.aborted) return headlessGone($, d)
     const got = (w.out.split('\n').pop() || '').trim()
     if (w.ok && got === 'waiting') continue
     const decision = headlessDecision(w.ok ? got : '', input)
@@ -3020,6 +3024,15 @@ async function headlessAnswer($: any, tool: string, agent: string, kind: string,
     else if (w.ok) d.web = 'reject'
     return decision
   }
+  return undefined
+}
+
+// The hook ends with no decision of wb's (answered in the pane, or interrupted): the card is settled
+// all the same, as termDialogDone said if it ran before the card was posted (it settles one it
+// saw itself), else `cancelled` now
+async function headlessGone($: any, d: TermDialog): Promise<undefined> {
+  if (!d.done) await termDialogDone($, d)
+  else if (d.card && d.ended) void settleCard($, d, d.ended)
   return undefined
 }
 
@@ -3075,7 +3088,9 @@ async function termDialogDone($: any, d: TermDialog, denied?: boolean) {
   d.done = true
   mem.termDialogs = mem.termDialogs.filter(x => x !== d)
   const webs = !!d.web && denied !== undefined && denied === (d.web === 'reject')
-  if (d.card) void settleCard($, d, webs ? 'web' : denied === undefined ? 'cancelled' : 'terminal')
+  const how = webs ? 'web' : denied === undefined ? 'cancelled' : 'terminal'
+  if (d.card) void settleCard($, d, how)
+  else d.ended = how // a card wb was still posting (headlessAnswer) is settled so when it comes
   if (!webs && !d.headless) await back($) // a headless conversation's pane: nobody came back (#1710)
   if (!d.sending) void noticeDone($, d)
 }

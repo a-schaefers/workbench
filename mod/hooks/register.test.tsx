@@ -3274,6 +3274,92 @@ test('#1710: in a headless conversation live in tmux every ask is wb\'s and has 
   }
 })
 
+test('#1710 review: a headless ask answered in the pane, or ended with its turn, while wb still posts its card has that card settled once all the same, never left open on the page', async ($, on) => {
+  // the second review: someone attached answers the dialog in the ~0.3-1 s wb takes to post; the
+  // settling ran with no card yet, and the hook returned without one, so the card and its thread's
+  // row stayed open (a tap TOO_LATE) until its Claude Code exited. #1712's webAnswer had the check
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  engine.env = { WB_HEADLESS: 'claude:t1' }
+  try {
+    fakeTasks(on, files, [], true, [], false)
+    on('process.spawn', async function* () {
+      yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+      await new Promise(() => {})
+      return { code: 0, signal: null }
+    })
+    chatOn(files)
+    on('ui.toast', () => ({ value: undefined }))
+    on('session.cwd', () => ({ value: '/home/u/project' }))
+    on('session.id', () => ({ value: 'sess-live' }))
+    on('skill.prompt', (_: any, e: any) => ({ text: e.text }))
+    on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+    on('tool.call', () => ({ result: { stdout: '' }, text: '' }))
+    const runs: string[][] = []
+    let posts: ((id: string) => void)[] = [], waits: ((said: string) => void)[] = []
+    const post = (id: string) => { const w = posts; posts = []; for (const f of w) f(id) }
+    const release = (said: string) => { const w = waits; waits = []; for (const f of w) f(said) }
+    on('process.run', (_: any, e: any) => {
+      runs.push(e.argv)
+      const [, cmd, act] = e.argv
+      if (cmd === 'chat' && act === 'url') return chatUrl(files)
+      if (cmd === 'chat' && act === 'ask' && String(e.argv[4]).startsWith('--wait='))
+        return new Promise(r => waits.push(said => r({ value: { exitCode: 0, stdout: said + '\n', stderr: '' } })))
+      if (cmd === 'chat' && act === 'ask' && e.argv[3] === '--headless')  // wb posting: held until the test says
+        return new Promise(r => posts.push(id => r({ value: { exitCode: 0, stdout: id + '\n', stderr: '' } })))
+      if (cmd === 'chat' && act === 'ask') return { value: { exitCode: 0, stdout: 'settled\n', stderr: '' } }
+      return { value: { exitCode: 0, stdout: 'no open tasks', stderr: '' } }
+    })
+    on('classic.PermissionRequest', () => ({}))
+    const ask = (tool_name: string, tool_input: unknown) => $.classic.PermissionRequest({ tool_name, tool_input } as any) as Promise<any>
+    const dones = (from: number) => runs.slice(from).filter(a => a[1] === 'chat' && a[2] === 'ask' && a[3] === '--done')
+    const until = async (ok: () => boolean) => { for (let i = 0; i < 400 && !ok(); i++) await new Promise(r => setTimeout(r, 5)) }
+    const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 5)) }
+    await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+    await $.skill.prompt({ skill: 'workbench', text: 'x', frontmatter: {}, source: 'userSettings' })
+    await clock.advance(3000)
+
+    // answered in the pane while wb posts: the card it posted is the terminal's, settled once, no wait on it
+    let n = runs.length
+    let hook = ask('Bash', { command: 'npm publish' })
+    await until(() => posts.length > 0)
+    await $.tool.call({ tool: 'Bash', command: 'npm publish' } as any)
+    post('1800000000000-cafe01')
+    expect((await hook).decision).toBeUndefined()
+    await until(() => dones(n).length > 0)
+    await settle()
+    expect(dones(n)).toEqual([['wb', 'chat', 'ask', '--done', '1800000000000-cafe01', '--ended', 'terminal']])
+    expect(runs.slice(n).some(a => String(a[4]).startsWith('--wait='))).toBe(false)
+
+    // the turn ended under it while wb posts (an interrupt): the card is cancelled, once
+    n = runs.length
+    hook = ask('Bash', { command: 'make deploy' })
+    await until(() => posts.length > 0)
+    await $.turn.complete(endTurn('t1'))
+    post('1800000000000-cafe02')
+    expect((await hook).decision).toBeUndefined()
+    await until(() => dones(n).length > 0)
+    await settle()
+    expect(dones(n)).toEqual([['wb', 'chat', 'ask', '--done', '1800000000000-cafe02', '--ended', 'cancelled']])
+
+    // answered in the pane once the card is up: the settling's own, not a second one when the wait returns
+    n = runs.length
+    hook = ask('Bash', { command: 'rm -rf dist' })
+    await until(() => posts.length > 0)
+    post('1800000000000-cafe03')
+    await until(() => waits.length > 0)
+    await $.tool.call({ tool: 'Bash', command: 'rm -rf dist' } as any)
+    release('waiting')
+    expect((await hook).decision).toBeUndefined()
+    await until(() => dones(n).length > 0)
+    await settle()
+    expect(dones(n)).toEqual([['wb', 'chat', 'ask', '--done', '1800000000000-cafe03', '--ended', 'terminal']])
+    await clock.settle()
+  } finally {
+    engine.env = undefined
+  }
+})
+
 test('#1355: a dialog up two seconds is in the listener claim within a tick, the oldest named, and its settling takes it out; a quicker one never is', async ($, on) => {
   // the web app's state line reads it (chat.driver_state): "Claude is waiting for you in the
   // terminal: a permission for Bash." The idle poll is 30 s apart, so the tick writes it
