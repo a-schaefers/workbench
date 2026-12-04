@@ -3361,16 +3361,39 @@ def dry_run(name: str, flow: dict, params: dict, exists: dict, ctx: str, base: s
     return out
 
 
+def _run_near(sp: dict, where) -> bool:
+    """Whether a run is in directory `where`'s scope, as cli._scope's directory rule takes a
+    task's: its `cwd` or `repo` is `where` or inside it, or `where` is inside its repo (real
+    paths, case folded where the file system ignores case). From ~ or /, only a run started in
+    that very directory. A run recording neither is everyone's."""
+    cwd, repo = sp.get("cwd"), sp.get("repo")
+    if not cwd and not repo:
+        return True
+    fold = store.folds_case(where)
+    real = lambda p: Path(os.path.realpath(p).lower() if fold else os.path.realpath(p))  # noqa: E731
+    here = real(where)
+    if here in (real(Path.home()), Path("/")):
+        return bool(cwd) and real(cwd) == here
+    cwd, repo = cwd and real(cwd), repo and real(repo)
+    return bool(cwd and cwd.is_relative_to(here)
+                or repo and (repo.is_relative_to(here) or here.is_relative_to(repo)))
+
+
 def _runs_in_scope(a) -> list[Run]:
+    """The runs of the caller's scope (cli._caller): a run a session recorded is that session's;
+    any other, or every run when no session is given (`--repo` alone, from a terminal), goes by
+    directory. `--repo` without a session id scoped nothing, so `wb stop --all --repo alpha`
+    stopped beta's run too (#1792, 2026-12-04)."""
     from . import cli
     where, sessions, _ = cli._caller(a)
     out = []
     for n in all_runs():
         run = Run(n)
         sp = run.spec
-        if sessions and sp.get("session") and sp["session"] not in sessions:
-            continue
-        if sessions and not sp.get("session") and where and sp.get("cwd") != where:
+        if sessions and sp.get("session"):
+            if sp["session"] not in sessions:
+                continue
+        elif where and not _run_near(sp, where):
             continue
         out.append(run)
     return out

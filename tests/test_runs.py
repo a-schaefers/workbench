@@ -3245,6 +3245,22 @@ class Wiring(Base):
         self.assertEqual(run.status["phase"], "stopped")
         self.assertFalse(runs.driver_alive(run))
 
+    def test_wb_stop_all_with_repo_alone_stops_that_repos_run_and_leaves_another_repos(self):
+        # #1792 (2026-12-04): --repo without a session id scoped no run, so stopping alpha's
+        # agents stopped beta's deep workflow too
+        tmp = Path(self.tmp.name)
+        for name in ("alpha", "beta"):
+            (tmp / name / "sub").mkdir(parents=True)
+            run = self.open_run(name)
+            store.write_json(run.dir / "run.json", run.spec | {"repo": str(tmp / name), "cwd": str(tmp / name / "sub")})
+        env = {"CLAUDE_CODE_SESSION_ID": "", "OPENCODE_SESSION_ID": "", "WB_TASK": ""}
+        with mock.patch.dict(os.environ, env):
+            out = run_wb("stop", "--all", "--repo", str(tmp / "alpha"))
+        self.assertIn("wb run alpha", out)
+        self.assertNotIn("wb run beta", out)
+        self.assertEqual(runs.Run("alpha").status["phase"], "stopped")
+        self.assertEqual(runs.Run("beta").status["phase"], "running")
+
     def test_an_opencode_sessions_wb_stop_all_takes_its_own_run_and_leaves_another_sessions(self):
         # 2.2's merge: cli._caller gained the driver kind and _runs_in_scope crashed unpacking it;
         # a run an OpenCode session started records that session (#1309), as a task does
