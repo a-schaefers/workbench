@@ -123,7 +123,8 @@ class ChatAdmin(Base):
         from workbench import studio
         code, got = self.call("/api/settings?group=studio", token=self.user)
         self.assertEqual(code, 200, got)
-        self.assertEqual({r["group"] for r in got["rows"]}, {"studio"})
+        # the studio's rows alone, with Asking first's level, which studio_rows serves under Agents and roles (#1720)
+        self.assertEqual({r["key"] for r in got["rows"] if r["group"] != "studio"}, {settings.STUDIO_LEVEL})
         self.assertEqual(self.row(got["rows"], "studio.page")["version"], "")
         self.assertEqual(self.call("/api/settings?group=coding", token=self.user)[0], 400)
         studio.studio_dir().mkdir(parents=True, exist_ok=True)
