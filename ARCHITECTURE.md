@@ -7294,7 +7294,9 @@ ladder (`story.py` `studio.precedence`).
     mcp, server, app, studio, tool, pro, lite, cli, skill), an exact match first: `krita-mcp` joins Krita,
     `godot` Godot Engine, `sound-design` nothing (its own row in `other`). A name made only of kind words
     (`KIND_WORDS`: sfx, sound, image, video, 3d, sprite …) pairs only exactly: the owner's `sfx` server once read as
-    the moss-sfx generator, connected (the live trial, 2026-12-03). A guessed pairing would be a
+    the moss-sfx generator, connected (the live trial, 2026-12-03). An engine (an item only `generator`) is joined on
+    its exact name only: it is the user's own entry, named as they like, and `vidlab-grok` (another maker's model
+    run on a service) took that service's how-to in as one row (the owner, 2026-12-04). A guessed pairing would be a
     false fact, so never on a part of a word. Each item's `how` is sorted most direct first (`HOW_RANK`:
     connected, command, howto, service, generator, app), and so are a group's rows.
   - **`sees_images`**: Claude Code's driver true; an OpenCode driver's by its heartbeat's model

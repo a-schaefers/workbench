@@ -1573,7 +1573,10 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
     def pair(name: str) -> dict | None:
         t = tokens(name)
         exact = next((it for tk, it in by_tokens if tk == t and t), None)
-        return exact or next((it for tk, it in by_tokens if pairs(t, tk)), None)
+        # an engine is the user's own entry, named as they like: a how-to or a server joins it on its
+        # exact name only. On a shared word a service's how-to merged into an engine running another
+        # maker's model on it (the owner, 2026-12-04: "vidlab-grok … its two different companies")
+        return exact or next((it for tk, it in by_tokens if pairs(t, tk) and it["how"] != ["generator"]), None)
 
     def add(it: dict) -> dict:
         items.append(it)

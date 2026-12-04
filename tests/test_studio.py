@@ -250,6 +250,20 @@ class Studio(tw.Base):
         self.assertEqual(studio._tags(svc), "service")
         self.assertIn("· 1 services", studio.report(doc, True)[1])
 
+    def test_an_engine_sharing_a_word_with_a_service_stays_its_own_and_only_its_exact_name_joins_it(self):
+        # the owner, 2026-12-04: an engine named "vidlab-grok" (another maker's model run on a
+        # service) took that service's how-to in as one Studio item: "its two different companies"
+        images = Path(self.tmp.name) / "images.json"
+        images.write_text(json.dumps({"pixelforge-grok": {"command": "true {out}", "online": True, "paid": True}}))
+        self.skill("pixelforge", self.PIXELFORGE)
+        with mock.patch.dict(os.environ, WB_IMAGES=str(images), PIXELFORGE_API_KEY="set"):
+            items = {it["name"]: it for it in self.look()["items"]}
+            self.assertEqual(items["pixelforge-grok"]["how"], ["generator"])
+            self.assertEqual(items["pixelforge"]["how"], ["service"])
+            images.write_text(json.dumps({"pixelforge": {"command": "true {out}"}}))
+            items = {it["name"]: it for it in self.look()["items"]}
+        self.assertEqual(items["pixelforge"]["how"], ["howto", "generator"])   # its exact name: one tool
+
     def test_a_service_whose_key_this_shell_lacks_is_tagged_no_key_in_this_shell(self):
         self.skill("pixelforge", self.PIXELFORGE.replace("images and video", "sound effects"))
         with mock.patch.dict(os.environ, {"PIXELFORGE_API_KEY": ""}):
