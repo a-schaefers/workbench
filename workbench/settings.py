@@ -53,7 +53,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import chat, cli, context, driver, ocplugin, progress, routes, runs, savings, store, story, upstream
+from . import chat, cli, context, driver, models, ocplugin, progress, routes, runs, savings, store, story, upstream
 
 # display order. A card per role first (#1553, 2026-11-26): its
 # GPU or API, then its GPU model, API model and thinking under More (`more`), where one role's
@@ -351,6 +351,11 @@ LABELS = {"agents": "Subagents", "busy": "When the GPU is busy", "driver": "Orch
           "decide-via": "Decision model runs on",
           # the studio's settings (studio.py): the user's page, the paid limit and Asking first (#1720)
           "studio.page": "How you work", "studio.limit": "Ask before paid media over", "studio.level": "Asking first"}
+# Posting to GitHub's stops, upstream.STOPS' but Automatic's, which named a bare "orchestrator" and
+# `wb upstream` (the unslop judge, 2026-12-04): the driver by name, and the repos without the command
+UPSTREAM_AUTO = ("{who} posts issues, comments and pull requests to GitHub without asking, for Workbench and for "
+                 "the repos you've had it track.")
+UPSTREAM_STOPS = [(v, lab, UPSTREAM_AUTO if v == "auto" else says) for v, lab, says in upstream.STOPS]
 ROLE_LABELS = {"role": "{}", "gpu": "{} GPU model", "api": "{} API model", "think": "{} thinking",
                "review": "{} self-review thinking"}
 # a role's Used for, Skills and skill upload rows (#1652): read and written apart from ROLE_LABELS'
@@ -383,8 +388,8 @@ def label_of(key: str) -> str:
         return next((lab for kind, lab, _ in MEDIA if kind == rest), key)
     if head == "ocskill":
         return f"Skill {rest}"
-    if key.startswith(STUDIO_ASK):  # a topic's line in How you work's Asking section (#1720)
-        return f"Asking first: {key.removeprefix(STUDIO_ASK)}"
+    if key.startswith(STUDIO_ASK):  # a topic's line in How you work's Asking section (#1720), by its words' head
+        return f"Asking first: {_ask_about(key.removeprefix(STUDIO_ASK)).split(':')[0]}"
     if head == "mine" and rest.partition("-")[0] in ("card", "flow"):
         kind, _, name = rest.partition("-")
         return f"{kind.title()} {name}"
@@ -496,8 +501,9 @@ def _gpu_stops(label: str, gpu: list, pinned: str) -> list:
     for g in gpu:
         cards = f" · GPU {'+'.join(map(str, g['cards']))}" if g.get("cards") else ""
         name = g.get("label") or g["id"]
+        # "this role", not its name: the card's title says it (the unslop judge, 2026-12-04)
         out.append((g["id"], f"{name}{_window(g.get('window'), name)}{cards}",
-                    f"Every task of {label} runs on {name}."))
+                    "Every task of this role runs on this model."))
     if pinned != routes.AUTO and not any(g["id"] == pinned for g in gpu):
         out.append((pinned, f"{pinned} (not found)",
                     "Its tasks can't start until this model is found again or you pick another."))
@@ -518,13 +524,13 @@ def _api_stops(label: str, m: dict | None, current: str, others: list[str]) -> l
     def line(mid: str, group: str) -> tuple:
         x = listed.get(mid)
         if not x:
-            return mid, mid, f"On API, {label} uses {mid}.", group
+            return mid, mid, "On API, this role runs on this model.", group
         p = x.get("price") or {}
         price = f" · ${p['input']}/${p['output']} per M" \
             if all(isinstance(p.get(k), (int, float)) for k in ("input", "output")) else ""
         free = f" · {(m or {}).get('free_line') or 'free'}" if x.get("free") else ""
         return (mid, f"{x.get('name') or mid} · {who(x)}{_window(x.get('window'))}{price}{free}",
-                f"On API, {label} sends your code to {who(x)}.", group)
+                f"On API, your code goes to {who(x)}.", group)  # the role's name is its card's title
     ids: list[str] = []
     for mid in [current, *others, *[u for u in (m or {}).get("used") or [] if u in listed]]:
         if mid and mid not in ids:
@@ -584,10 +590,26 @@ def _spent_today(r: dict) -> str | None:
     return _money(total, s.get("prices") or "catalog")
 
 
+# a provider whose key runs tasks, said by its name alone (the unslop judge, 2026-12-04): "(key
+# stored)", "(key from $XAI_API_KEY)" and Zen's "(no key: its free models need none; /connect in
+# OpenCode adds one for the rest)" were how, not whether; only a provider that can't run says why
+RUNS_KEYS = ("stored", "ollama", "copilot")
+ZEN_FREE = "free models only"
+
+
+def _runs(p: dict) -> bool:
+    return p.get("key") in RUNS_KEYS or p.get("runs") is True
+
+
+def _zen_free(pid: str, p: dict) -> bool:
+    return pid == models.ZEN and p.get("key") == "none" and not str(p.get("why") or "").startswith("can't")
+
+
 def _connected_line(r: dict) -> str:
+    provs = {k: p for k, p in (r.get("providers") or {}).items() if isinstance(p, dict)}
     return "Connected: " + " · ".join(
-        f"{p.get('name')} (key stored)" if p.get("key") == "stored" else f"{p.get('name')} ({p.get('why') or p.get('key')})"
-        for p in (r.get("providers") or {}).values())
+        str(p.get("name")) if _runs(p) else f"{p.get('name')} ({ZEN_FREE})" if _zen_free(k, p)
+        else f"{p.get('name')} ({p.get('why') or p.get('key')})" for k, p in provs.items())
 
 
 def _progress_stops(after) -> list:
@@ -1041,7 +1063,7 @@ def _build() -> dict:
                        "on" if prog.get("on") is True else "off"))
     # Posting to GitHub (upstream.py, the owner, 2026-11-27): the user's click is their yes, as
     # their terminal is (the child isn't Claude); Claude's `wb settings set` of it is refused
-    out.append(_choice("upstream", "asking", LABELS["upstream"], upstream.STOPS, upstream.mode()))
+    out.append(_choice("upstream", "asking", LABELS["upstream"], _named(UPSTREAM_STOPS, who), upstream.mode()))
     if waiting := upstream.items():
         out.append(_outbox_row(waiting))
     # Keep tools up to date (toolupdates.py; the owner, 2026-12-02: "keeping them up to date
@@ -1070,7 +1092,10 @@ def _build() -> dict:
                                more=row.get("via") == "api"))
         for g in m["gpu"]:  # every discovered model: the pane's six-row cap went with the pane
             sizes = g.get("sizes") or []
-            out.append(_choice(f"size-{g['id']}", "gpu", f"{g.get('label') or g['id']} tasks", SIZES,
+            # each with its window, as the role's GPU list names it: only a model whose own name
+            # ended "(40K)" said one (the unslop judge, 2026-12-04)
+            name = g.get("label") or g["id"]
+            out.append(_choice(f"size-{g['id']}", "gpu", f"{name}{_window(g.get('window'), name)} tasks", SIZES,
                                sizes[0] if len(sizes) == 1 else "all", brief=""))
         out.append(_optimize_row(m))
     out.extend(_media_rows(m))
@@ -1093,9 +1118,9 @@ def _build() -> dict:
                      "brief": " · ".join(x for x in (", ".join(str(p.get("name")) for p in provs.values()
                                                                if isinstance(p, dict) and p.get("name")),
                                                      _spend_brief(r)) if x)}
-                if any(isinstance(p, dict) and p.get("key") not in ("stored", "ollama", "copilot") and p.get("runs") is not True
-                       for p in provs.values()):
-                    c["ask"] = True  # a provider with no key it can run on
+                # a provider with no key it can run on; Zen with none runs its free models, nothing to ask
+                if any(isinstance(p, dict) and not _runs(p) and not _zen_free(k, p) for k, p in provs.items()):
+                    c["ask"] = True
                 out.append(c)
             out.append(cap_row)
             for name, label, row in roles:
@@ -1239,9 +1264,39 @@ STUDIO_USER_DROP = "studio.user-drop"  # a wb note's Drop, by its id (#1751)
 ASK_LEVEL_LABELS = {"never": "Never", "normal": "Normal (default)", "careful": "Careful", "custom": "Custom"}
 
 
-def _ask_levels() -> list:
+# the levels' words in the page's voice, the driver by name: studio.LEVEL_SAYS is the owner's, in the
+# driver's first person ("I ask only before…"), under a line that names it ("How often Claude stops to
+# ask"), so the card changed voice from one line to the next (the unslop judge, 2026-12-04)
+ASK_LEVEL_SAYS = {"never": "{who} never stops to ask: it tells you what it did.",
+                  "normal": "{who} asks only before posting to GitHub, merging, using a real person's likeness, "
+                            "or erasing something for good.",
+                  "careful": "{who} also asks before anything that spends, installs, changes a setting or runs "
+                             "long on the GPU."}
+# a topic's words on the card, where studio.TOPICS' (`wb studio asks`, the driver's) name commands,
+# flags and rows the page renamed ("wb patch send", "--model", "Agents", "the driver pin"; the unslop
+# judge, 2026-12-04); a topic not here is said as studio.TOPICS says it
+ASK_ABOUT = {
+    "github": "Posting to GitHub for you: issues, pull requests, comments, pushes, your local fixes, the outbox, "
+              "publishing media",
+    "spend": "Spending money: a role or a task on an API model, raising the API day cap or turning it off, deep "
+             "workflows on the API, paid services and media",
+    "roles": "Changing a role's model, thinking or fallback, Subagents, When the GPU is busy, or the orchestrator model",
+    "installs": "Installing or downloading tools, media engines or models",
+    "settings": "Changing a setting: a row on this page, Optimize's findings, deep workflows on or off",
+    "updates": "Updating the tools the orchestrator agent uses"}
+# a topic's line as Recent changes says it (the page's switch words, not How you work's keys)
+ASK_MODE_WORDS = {"never": "Don't ask", "always": "Ask", "default": "as the level sets"}
+
+
+def _ask_about(topic: str) -> str:
     from . import studio
-    return [(v, ASK_LEVEL_LABELS[v], studio.LEVEL_SAYS[v]) for v in studio.CHOICES]
+    return ASK_ABOUT.get(topic) or (studio.TOPICS.get(topic) or (topic,))[0]
+
+
+def _ask_levels(who: str = "Claude or OpenCode") -> list:
+    from . import studio
+    return [(v, ASK_LEVEL_LABELS[v], story.fill(ASK_LEVEL_SAYS[v], {"who": who}) if v in ASK_LEVEL_SAYS
+             else studio.LEVEL_SAYS[v]) for v in studio.CHOICES]
 
 
 def _ask_said(level: str, custom: bool) -> str:
@@ -1385,7 +1440,7 @@ def asking_rows(driver: str | None = None) -> list[dict]:
     level, custom = studio.ask_level(), studio.is_custom(text)
     chosen = studio.CUSTOM if custom else level
     said = _ask_said(level, custom)
-    out = [_choice(STUDIO_LEVEL, "asking", label_of(STUDIO_LEVEL), _ask_levels(), chosen,
+    out = [_choice(STUDIO_LEVEL, "asking", label_of(STUDIO_LEVEL), _ask_levels(who), chosen,
                    about=ASK_LEVEL_ABOUT.format(who=who), brief=f"{label_of(STUDIO_LEVEL)}: {said}")]
     verdicts = studio.asks_all(text)
     on = [k for k, v in verdicts.items() if v["before"]]
@@ -1393,7 +1448,7 @@ def asking_rows(driver: str | None = None) -> list[dict]:
                         f"{studio.LEVEL_LABEL}: {said}. Asks before: {', '.join(on) or 'nothing'}."),
                 "kind": "asking", "value": None, "level": level, "custom": custom,
                 "drops": {lv: studio.preset_drops(lv, text) for lv in studio.LEVELS},
-                "levels": out[0]["choices"], "topics": [{"topic": k, **v} for k, v in verdicts.items()],
+                "levels": out[0]["choices"], "topics": [{"topic": k, **v, "about": _ask_about(k)} for k, v in verdicts.items()],
                 "unknown": studio.unknown_lines(text), "version": version,
                 "mirror": dict(ASK_MIRROR), "under": {k: list(v) for k, v in ASK_UNDER.items()},
                 "brief": f"{said} · asks before {len(on) or 'nothing'}", "who": who})
@@ -2094,7 +2149,20 @@ def changes(n: int = CHANGES_SHOWN) -> list[dict]:
     for r in reversed(store.read_jsonl_tail(chat.changes_path(), CHANGES_TAIL)):
         if not isinstance(r, dict) or not isinstance(r.get("ts"), (int, float)) or not isinstance(r.get("key"), str):
             continue
-        out.append({k: r.get(k) for k in ("ts", "key", "label", "from", "to", "by")})
+        c = {k: r.get(k) for k in ("ts", "key", "label", "from", "to", "by")}
+        # in the page's words (the unslop judge, 2026-12-04): a level stored before 2026-12-04 by the
+        # one it reads as ("low → medium" named levels the page no longer has), a topic's line by
+        # its switch, and a row logged as changed to the value it had (an older wb's: "DeepSeek V4.1
+        # Flash 1017 → DeepSeek V4.1 Flash 1017") left out, as record() now never writes one
+        if c["key"] == STUDIO_LEVEL:
+            from . import studio
+            c["from"], c["to"] = (studio.OLD_LEVELS.get(v, v) if isinstance(v, str) else v for v in (c["from"], c["to"]))
+        elif c["key"].startswith(STUDIO_ASK):
+            c["label"] = label_of(c["key"])
+            c["from"], c["to"] = (ASK_MODE_WORDS.get(v, v) if isinstance(v, str) else v for v in (c["from"], c["to"]))
+        if c["key"] != STUDIO_PAGE and c["from"] is not None and _same(c["from"], c["to"]):
+            continue
+        out.append(c)
         if r["key"] == STUDIO_PAGE and isinstance(r.get("said"), str):
             out[-1]["said"] = r["said"]  # "How you work saved: +3 −1 lines": Recent changes says the counts
         if len(out) >= n:

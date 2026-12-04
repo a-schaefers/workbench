@@ -567,12 +567,20 @@
             }
             else {
                 // `lines`: a box that tall, its text shown whole where one line cut it (a role's Used for);
-                // still one line of text, Enter adding none
+                // still one line of text, as the input it replaced kept it: Enter adds none, and a pasted
+                // line break is a space (the unslop judge, 2026-12-04: a multi-line Used for reached routes.json)
                 const input = f.lines ? el('textarea', 'set-text set-area') : el('input', 'set-text');
                 if (input instanceof HTMLTextAreaElement) {
                     input.rows = f.lines;
                     input.addEventListener('keydown', e => { if (e.key === 'Enter')
                         e.preventDefault(); });
+                    input.addEventListener('input', () => {
+                        if (!input.value.includes('\n'))
+                            return;
+                        const at = input.selectionStart;
+                        input.value = input.value.replace(/\n/g, ' '); // one for one: the caret stays where it was
+                        input.setSelectionRange(at, at);
+                    });
                 }
                 else
                     input.type = 'text';
@@ -584,7 +592,7 @@
                 if (f.value)
                     input.value = f.value; // a role's Used for as it is (#1652)
                 lab.append(input);
-                got[f.name] = () => input.value.trim();
+                got[f.name] = () => input.value.replace(/[\r\n]+/g, ' ').trim();
             }
             line.append(lab);
         }
@@ -775,7 +783,7 @@
                 b.type = 'button';
                 b.setAttribute('role', 'switch');
                 b.setAttribute('aria-checked', String(tp.ask));
-                b.setAttribute('aria-label', t('{topic}: ask first', { topic: tp.topic }));
+                b.setAttribute('aria-label', t('{topic}: ask first', { topic: t(tp.about) }));
                 b.dataset.value = tp.topic;
                 if (locked)
                     b.title = t('{level} sets this: a click switches to Custom, from {level}', { level: levelName(level) });

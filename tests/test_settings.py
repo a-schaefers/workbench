@@ -408,6 +408,37 @@ class Settings(Rows):
         stops = settings._gpu_stops("Trivial coding", [{"id": "q", "label": "Qwen (Ollama) (40K)", "window": 40960}], "auto")
         self.assertEqual(stops[1][1], "Qwen (Ollama) (40K)")
 
+    def test_a_gpu_models_tasks_row_names_its_window_as_its_gpu_choice_does(self):
+        # the unslop judge (2026-12-04): "MiMo-V2.6 9B Q8 (Ollama) tasks" beside "Qwen3.8 … (Ollama) (40K)
+        # tasks": only the model whose own name ended in its window said one
+        gpu = [{"id": "m", "label": "MiMo (Ollama)", "window": 32768}, {"id": "q", "label": "Qwen (Ollama) (40K)", "window": 40960}]
+        real = settings._read_json
+        with mock.patch.object(settings, "_read_json", lambda argv: ({"gpu": gpu, "api": []}, "") if argv == ["models", "--json"]
+                               else real(argv)):
+            by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual((by["size-m"]["label"], by["size-q"]["label"]), ("MiMo (Ollama) (32K) tasks", "Qwen (Ollama) (40K) tasks"))
+
+    def test_the_connected_line_names_each_provider_that_runs_and_says_why_only_for_one_that_cant(self):
+        # the unslop judge (2026-12-04): "(key stored)", "(key from $XAI_API_KEY)" and Zen's "(no key: its
+        # free models need none; /connect …)" said how each was connected, and an Ask sat under a line with
+        # nothing wrong in it
+        provs = {"opencode": {"name": "opencode", "key": "none", "why": "no key: its free models need none"},
+                 "deepinfra": {"name": "Deep Infra", "key": "stored"},
+                 "xai": {"name": "xAI", "key": "env", "why": "key from $XAI_API_KEY", "runs": True}}
+        self.assertEqual(settings._connected_line({"providers": provs}),
+                         "Connected: opencode (free models only) · Deep Infra · xAI")
+        cant = {**provs, "google": {"name": "Google", "key": "none", "why": "can't run: no key wb can hold"}}
+        self.assertEqual(settings._connected_line({"providers": cant}),
+                         "Connected: opencode (free models only) · Deep Infra · xAI · Google (can't run: no key wb can hold)")
+        self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {}}))
+        r, _ = settings._read_json(["route", "--json"])
+        real = settings._read_json
+        for given, ask in ((provs, None), (cant, True)):
+            doc = {**r, "providers": given}
+            with mock.patch.object(settings, "_read_json", lambda argv: (doc, "") if argv == ["route", "--json"] else real(argv)):
+                row = next(x for x in settings.rows(fresh=True) if x["key"] == "api-connected")
+            self.assertEqual(row.get("ask"), ask, given)
+
     def test_a_spend_under_a_cent_reads_under_a_cent(self):
         # the unslop rules (2026-12-04): approximate money reads "under $0.01", never "≈<$0.01"
         self.assertEqual(settings._money(0.004, "catalog"), "under $0.01")
@@ -714,10 +745,10 @@ class ApiMenu(unittest.TestCase):
         self.assertEqual([s[0] for s in stops if s[3] == "xAI"], ["xai/grok-2", "xai/grok-4"])  # by name
         self.assertEqual([s[0] for s in stops if s[3] == "DeepInfra"], [f"deepinfra/m-{c}" for c in "abcdef"])
         self.assertEqual(stops[0][1:3], ("DS · DeepInfra (160K) · $0.1/$0.2 per M",  # the option's text as before
-                                        "On API, Complex coding sends your code to DeepInfra."))
+                                        "On API, your code goes to DeepInfra."))  # the card's title names the role
         row = settings._choice("api-significant", "significant", "API model", stops, "deepinfra/ds", other=True)
         self.assertEqual(row["choices"][-1], {"value": "xai/grok-4", "label": "Grok 4 · xAI (160K)",
-                                              "says": "On API, Complex coding sends your code to xAI.",
+                                              "says": "On API, your code goes to xAI.",
                                               "group": "xAI"})
         self.assertNotIn("group", settings._choice("x", "shared", "X", [("a", "A", "says a")], "a")["choices"][0])
 
@@ -1581,14 +1612,17 @@ class StudioRows(Rows):
         self.assertEqual((row["label"], row["kind"], row["group"], row["value"]), ("Asking first", "choice", "asking", "normal"))
         self.assertEqual([(c["value"], c["label"]) for c in row["choices"]],
                          [("never", "Never"), ("normal", "Normal (default)"), ("careful", "Careful"), ("custom", "Custom")])
+        # in the page's voice, the driver by name, as the row's `about` says it (the unslop judge,
+        # 2026-12-04: the owner's first-person words under "How often Claude stops to ask" switched voice)
+        who = row["about"].removeprefix("How often ").partition(" stops")[0]
         self.assertEqual([c["says"] for c in row["choices"]], [
-            "I never stop to ask; I tell you what I did.",
-            "I ask only before posting to GitHub, merging, using a real person's likeness, or erasing something for good.",
-            "I also ask before anything that spends, installs, changes a setting or runs long on the GPU.",
+            f"{who} never stops to ask: it tells you what it did.",
+            f"{who} asks only before posting to GitHub, merging, using a real person's likeness, or erasing something for good.",
+            f"{who} also asks before anything that spends, installs, changes a setting or runs long on the GPU.",
             "You set each topic yourself; one you haven't set follows the level you started from."])
         self.assertEqual(row["brief"], "Asking first: Normal")
-        self.assertEqual(row["says"], "I ask only before posting to GitHub, merging, using a real person's likeness, "
-                                      "or erasing something for good.")
+        self.assertEqual(row["says"], f"{who} asks only before posting to GitHub, merging, using a real person's "
+                                      "likeness, or erasing something for good.")
         got = settings.apply(settings.STUDIO_LEVEL, "careful")
         self.assertTrue(got["ok"], got)
         self.assertEqual(self.studio.ask_level(), "careful")
@@ -1622,7 +1656,10 @@ class StudioRows(Rows):
         self.assertTrue(github["why"].startswith("your line in How you work: never ask"))
         row = self.changes()[-1]
         self.assertEqual((row["key"], row["label"], row["from"], row["to"], row["by"]),
-                         ("studio.ask-github", "Asking first: github", "default", "never", "web"))
+                         ("studio.ask-github", "Asking first: Posting to GitHub for you", "default", "never", "web"))
+        # Recent changes says it in the switch's words, not How you work's keys (the unslop judge, 2026-12-04)
+        self.assertEqual({k: settings.changes()[0][k] for k in ("label", "from", "to")},
+                         {"label": "Asking first: Posting to GitHub for you", "from": "as the level sets", "to": "Don't ask"})
         self.assertEqual(self.by()[settings.STUDIO_PAGE]["edited"]["by"], "web")  # the page's own row says who
         # over a page changed since the card was read: refused, as a Save is
         stale = settings.apply(settings.STUDIO_ASKS, json.dumps({"topic": "spend", "mode": "always", "base": card["version"]}))
@@ -1636,6 +1673,33 @@ class StudioRows(Rows):
         lines = "\n".join(cli.settings_lines(settings.asking_rows()))
         self.assertIn("Asking first\n  studio.level: Asking first: custom", lines)
         self.assertIn("studio.asks: Asking first: Custom (from Normal). Asks before: delete, real-person.", lines)
+
+    def test_the_asking_cards_words_name_no_command_flag_or_row_the_page_renamed(self):
+        # the unslop judge (2026-12-04): "wb patch send", "--model", "wb optimize apply", "Agents" and
+        # "the driver pin" on the card, and Posting to GitHub's Automatic naming `wb upstream` and a bare
+        # "orchestrator"
+        card = self.by()[settings.STUDIO_ASKS]
+        upstream = next(r for r in settings.rows(fresh=True) if r["key"] == "upstream")
+        said = [t["about"] for t in card["topics"]] + [c["says"] for c in upstream["choices"]]
+        for line in said:
+            with self.subTest(line=line):
+                self.assertNotRegex(line, r"\bwb |--|\bAgents\b|\bdriver\b|\bYour orchestrator\b")
+        self.assertEqual(card["topics"][0]["about"], settings.ASK_ABOUT["github"])
+        self.assertTrue(upstream["choices"][0]["says"].startswith(f"{card['who']} posts issues"), upstream["choices"][0])
+
+    def test_recent_changes_leave_out_a_row_that_changed_nothing_and_name_an_old_level_as_it_reads_now(self):
+        # the unslop judge (2026-12-04): "Complex coding API model: DeepSeek → DeepSeek" from an older wb,
+        # and "Asking first: low → medium", levels the page no longer has (both read as Normal)
+        from workbench import chat
+        rows = [{"ts": 1.0, "key": "api-significant", "label": "Complex coding API model", "from": "x/a", "to": "x/a", "by": "web"},
+                {"ts": 2.0, "key": "studio.level", "label": "Asking first", "from": "medium", "to": "low", "by": "web"},
+                {"ts": 3.0, "key": "studio.level", "label": "Asking first", "from": "high", "to": "never", "by": "web"},
+                {"ts": 4.0, "key": "studio.page", "label": "How you work", "from": "6 lines", "to": "6 lines",
+                 "said": "How you work saved: +1 −1 lines", "by": "web"}]
+        for r in rows:
+            store.append_jsonl(chat.changes_path(), r)
+        self.assertEqual([(c["key"], c["from"], c["to"]) for c in settings.changes()],
+                         [("studio.page", "6 lines", "6 lines"), ("studio.level", "careful", "never")])
 
     def test_custom_on_the_card_is_the_base_level_unlocked_and_a_level_again_names_what_it_drops(self):
         # #1747 (the owner, 2026-12-04): a grayed switch clicked under a level is Custom from it and

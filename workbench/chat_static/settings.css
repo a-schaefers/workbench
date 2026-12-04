@@ -87,6 +87,8 @@
 .set-field .set-text, .set-field .set-select { width: 100%; box-sizing: border-box; }
 /* a field with `lines` (a role's Used for): its whole text shown, grown to fit where the browser can */
 .set-text.set-area { display: block; padding: 10px 12px; line-height: 1.4; resize: vertical; field-sizing: content; }
+/* its Save beside the box's top, as it sat beside the one-line field it replaced */
+.set-form:has(.set-area) { align-items: flex-start; }
 
 /* Asking first's card (#1720; Custom, #1747; in Settings since the owner-approved review, 2026-12-04): the
    level, then a row per topic, its switch or the Settings row that mirrors it, and why. Under a level

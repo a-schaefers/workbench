@@ -7409,7 +7409,8 @@ ladder (`story.py` `studio.precedence`).
   or `(YYYY-MM-DD: <where>)`, so `GPU (the router picks)` keeps its own (it was once read as `GPU`, #1733's second
   review) (`studio.ROLE_LINE`, `parse_role_line`, `role_lines` → `{roles, no_role, busy, notes}`). Written only by wb route (`studio.set_role_line`, `with_role_line`: a `role` line replaces the
   name's `no role` line and back, the section made and dropped as Asking's, CRLF kept); its rules count in
-  `studio._rules`, so a driver's whole-page write that changes one is refused too. Logged as `studio.ask-<topic>` (`Asking first: <topic>`, from and to
+  `studio._rules`, so a driver's whole-page write that changes one is refused too. Logged as `studio.ask-<topic>` (`Asking first: <topic's words>`,
+  the head of the card's words for it, `Asking first: Spending money`; from and to
   `default`/`never`/`always`, with the page's new `version`), which the page row's `edited` counts too.
   `studio.view_texts` is the view's opening line (`studio.intro`) and footer (`studio.precedence`);
   `story.py`'s `skill.asks` (creative.md's quote) is what asks at normal, the default. The driver's side
@@ -10486,7 +10487,11 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   with no stamp, and no open page heard of it. `cli._setting_write` imports this module only for
   the commands `LOGGED` names.
 - `changes(n)`, `changed()`, `rev()`: the newest changes (`{ts, key, label, from, to, by}`, newest
-  first, never `said` but How you work's, its line counts, which Recent changes and the toast say), each key's newest within `CHANGED_FOR` (7 days; `rows()` puts it on its row as
+  first, never `said` but How you work's, its line counts, which Recent changes and the toast say; in the
+  page's words: a `studio.level` stored before 2026-12-04 as the level it reads as, `low`/`medium` `normal`,
+  `high` `careful`, a topic's line `as the level sets`/`Don't ask`/`Ask` (`ASK_MODE_WORDS`) under its
+  `label_of`, and a row whose from and to are one value left out, How you work's aside: an older wb logged
+  `DeepSeek → DeepSeek`, the unslop judge, 2026-12-04), each key's newest within `CHANGED_FOR` (7 days; `rows()` puts it on its row as
   `changed`), and the stamp (*The Settings view (settings.ts)*, who changed what).
 
 **A row** is JSON-safe: `key`, `group`, `label`, `kind` (`choice`, `number`, `info`, `action`, `note`, `form`:
@@ -10495,7 +10500,7 @@ title, the role's label), `more` (true: drawn under its card's More, a role's
 model for the side it isn't on, and thinking, #1553; the side it runs on has its model on the card, #1626), `hidden` (true: the page doesn't draw it while it can do nothing; `wb
 settings` lists it still), `fixed` (true: a choice the page draws as its `says` alone), `ask` (a row with a
 problem or a request: true, or a string, the request itself; the page gives it an Ask link: a role that can't
-run, `api-connected` with a provider that has no key it can run on, `flows`), `brief` (what a folded card's
+run, `api-connected` with a provider that has no key it can run on, Zen with none aside as it runs its free models, `flows`), `brief` (what a folded card's
 one-line summary says of it, `""` nothing: `api-connected` its providers and `today ≈$0.07 of $5`,
 `api-none`, `gpu-none`, `optimize` `N models, <state>`, a run, `flows`, `setup-size`; the `size-<id>` rows
 `""`; without it, a choice's `<label>: <its choice>`) and by kind: `choice` (`value`, `choices`
@@ -10588,15 +10593,18 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
 - *asking*, **Asking first**'s card (the owner-approved Studio vs Settings review, 2026-12-04: it was Studio's,
   its level a row in *shared*, the limit in How you work's card, and Posting to GitHub, Orchestrator coding and
   Keep tools up to date rows in *shared* beside it, the same facts twice): `coding` → `wb coding
-  only|ask|decide`; `upstream`, Posting to GitHub → `wb upstream mode auto|daily|never`, and `outbox` while a post
+  only|ask|decide`; `upstream`, Posting to GitHub (`settings.UPSTREAM_STOPS`: upstream.STOPS but Automatic's,
+  `UPSTREAM_AUTO`, "<Who> posts issues, comments and pull requests to GitHub without asking, for Workbench and for
+  the repos you've had it track.", which named a bare orchestrator and `wb upstream`) → `wb upstream mode auto|daily|never`, and `outbox` while a post
   waits; `tool-updates`, *Keep tools up to date*
   (`settings._updates_stops`, each `says` naming the driver: Automatically (default), Tell me first, Off) → `wb studio
   updates auto|ask|off`, studio.json's (*Keeping tools up to date*); `studio.level`, **Asking first** (#1720, the
-  owner's three stops and words, 2026-12-04, `settings._ask_levels` from `studio.LEVEL_SAYS`: Never, "I never stop
-  to ask; I tell you what I did."; Normal (default), "I ask only before posting to GitHub, merging, using a real
-  person's likeness, or erasing something for good."; Careful, "I also ask before anything that spends, installs,
-  changes a setting or runs long on the GPU."; `about` "How often <Who> stops to ask you before it
-  acts.") and Custom (#1747, "You set each topic yourself; one you haven't set follows the level you started
+  owner's three stops and words, 2026-12-04, `settings._ask_levels(who)`, `ASK_LEVEL_SAYS`: `studio.LEVEL_SAYS` in the
+  page's voice, the driver by name, as the first person under a line naming it switched voice, the unslop judge,
+  2026-12-04: Never, "<Who> never stops to ask: it tells you what it did."; Normal (default), "<Who> asks only before
+  posting to GitHub, merging, using a real person's likeness, or erasing something for good."; Careful, "<Who> also
+  asks before anything that spends, installs, changes a setting or runs long on the GPU."; `about` "How often <Who>
+  stops to ask you before it acts.") and Custom (#1747, "You set each topic yourself; one you haven't set follows the level you started
   from.", the row's value `custom` whenever `studio.is_custom`, its `brief` `Asking first: Custom (from Normal)`,
   `settings._ask_said`) → `wb studio level never|normal|careful|custom` (an old stored `low` or `medium` shown as `normal`, `high` as `careful`),
   studio.json's `ask_level` and `ask_custom`, its `about` `ASK_LEVEL_ABOUT`; then `studio.asks` and `studio.limit`
@@ -10607,13 +10615,17 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   (`github` ↔ `upstream`, `coding` ↔ `coding`, `updates` ↔ `tool-updates`: one control per fact, as the
   `MAPPED` choices already decide those topics), and the rows `ASK_UNDER` names under it (`outbox` under
   `github`, `studio.limit` under `spend`); the row carries both maps (`mirror`, `under`).
-- *gpu*: `size-<id>` for every discovered model
+- *gpu*: `size-<id>` for every discovered model, `<name> (<window>) tasks` as the GPU model rows name it
+  (only a model whose own name ended in its window said one, the unslop judge, 2026-12-04)
   (no six-row cap) → `wb model sizes <id> [size]`; `optimize`, an action (`start`) beside its
   status line → `wb optimize start`; `media-image|speech|sfx|music|video`, each only with two or more
   engines → `wb image|audio|video --default <name>` (`settings.MEDIA`; video #1652).
 - *api* (one `api-none` note, `NO_PROVIDER`, with no stored key and no role's API model; with
   `wb route --json`'s `catalog_error` set, `CATALOG_FAILED` naming it instead, #1342):
-  `api-connected` (info; its `brief` today's spend too, `_spend_brief`, the API card's folded line).
+  `api-connected` (info, `_connected_line`: `Connected: opencode (free models only) · Deep Infra · xAI`, a provider
+  that runs by its name alone, Zen with no key `(free models only)`, one that can't run with its why: "(key
+  stored)" and "(key from $XAI_API_KEY)" said how, not whether, the unslop judge, 2026-12-04; its `brief` today's
+  spend too, `_spend_brief`, the API card's folded line).
 - *setup*, "What subagents get" (#1295 P1, `setup_rows`): read-only `info` rows from
   `context.agent_setup()` and `setup_said`: `setup-instructions`, `setup-skills` (with the
   library's line), `setup-plugins` (each plugin and its tools: allowed, the user's own),
@@ -10647,13 +10659,15 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   in place of 2026-12-02's fixed "What always asks" block: `text` `Asking first: Normal. Asks before: github, …`
   (`Asking first: Custom (from Normal). …` under Custom), `level` (under Custom its base), `custom` (`studio.is_custom`,
   #1747), `drops` (`{never, normal, careful}`: `studio.preset_drops` for each, what choosing it would drop now, the
-  card's inline confirm), `levels` the three stops and Custom, `topics` `[{topic, ask, why, how, before, line, about}]` from `studio.asks_all`
+  card's inline confirm), `levels` the three stops and Custom, `topics` `[{topic, ask, why, how, before, line, about}]` from `studio.asks_all`, `about` the card's words
+  (`settings._ask_about`: `ASK_ABOUT`'s where `studio.TOPICS`' named a command, a flag or a row the page renamed,
+  `wb patch send`, `--model`, `wb optimize apply`, Agents, the driver pin; the unslop judge, 2026-12-04)
   (the text and the card's summary count `before`), `unknown` the Asking section's lines naming no topic, as written
   (`studio.unknown_lines`), `version` the page's, `brief` (`Custom (from Normal) · asks before 3`, the card's
   folded line), `who`, and `mirror` and `under`, *asking*'s maps); a topic's toggle is JSON `{topic, mode, base}` (`settings._ask_argv`: a known topic, `default|never|always`,
   `base` 0-64 hex) → `wb studio ask <topic> <mode> --base <base>`, refused over a newer page as a Save is, logged
   `studio.ask-<topic>` (`key_for` reads it with `--said` and `--base` skipped, `current` is `studio.line_mode`,
-  `label_of` `Asking first: <topic>`; its row carries the page's new `version`, and `studio.page`'s `edited`
+  `label_of` `Asking first: <topic's words>`; its row carries the page's new `version`, and `studio.page`'s `edited`
   counts it). `found`, `learned` and `choose` run nothing (`STUDIO_READ_ONLY`). A file that can't be read is
   one `studio-why` note. `<Who>` (and `setup-kept`'s) is the page's driver, `_driver_key`: `chat.driver_state`'s (the
   live listener, else the thread's newest driver), with none known the driver that last looked (found.json's `who`:
@@ -15104,7 +15118,8 @@ files (`UPSTREAM_OWN`; the mod's `upstreamFileRefusal`, `upstreamWriteRefusal`; 
 The Settings page lists the outbox (the `outbox` row, while a post waits: `Send all`, `Drop all`), its click the user's
 yes as a terminal command is. A post's body is copied in when it is queued, so the file may change or go; a failed post
 stays with its `error`, and the rest go on. `auto`'s stop says what it covers: `…to GitHub without asking: Workbench, and
-repos you've tracked (wb upstream).`
+repos you've tracked (wb upstream).` (`wb upstream`'s; Settings' says it in the page's words, `settings.UPSTREAM_AUTO`:
+`…without asking, for Workbench and for the repos you've had it track.`)
 
 #### Pull requests to other repos
 
