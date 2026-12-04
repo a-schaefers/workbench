@@ -23964,24 +23964,24 @@ class ScheduledRuns(Base):
         out = self.add("night", "Sun 02:00", "--max-turns", "50")
         self.assertIn("scheduled night: Sun 02:00", out)
         units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
-        timer = (units / "wb-schedule-night.timer").read_text()
+        timer = (units / f"wb-schedule-night-{schedule.profile_tag()}.timer").read_text()
         self.assertIn("OnCalendar=Sun *-*-* 02:00:00\n", timer)
         self.assertIn("Persistent=true\n", timer)
-        service = (units / "wb-schedule-night.service").read_text()
+        service = (units / f"wb-schedule-night-{schedule.profile_tag()}.service").read_text()
         self.assertIn('"schedule" "fire" "night"', service)
         self.assertIn(f'"{ROOT / "bin" / "wb"}"', service)
         self.assertIn(f'Environment="PATH={os.environ["PATH"]}"', service)  # where claude was found
         self.assertIn(f'Environment="WB_HOME={store.home()}"', service)
         self.assertIn("KillMode=process", service)
         self.assertEqual(self.calls.read_text().splitlines(),
-                         ["--user daemon-reload", "--user enable --now wb-schedule-night.timer"])
+                         ["--user daemon-reload", f"--user enable --now wb-schedule-night-{schedule.profile_tag()}.timer"])
         self.assertEqual(schedule.read("night")["max_turns"], 50)
         self.assertEqual(run_wb("schedule", "list").splitlines()[1], "  never fired yet")
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             self.add("night")  # a name is one schedule
         self.assertIn("removed schedule night", run_wb("schedule", "rm", "night"))
-        self.assertFalse((units / "wb-schedule-night.timer").exists())
-        self.assertIn("--user disable --now wb-schedule-night.timer", self.calls.read_text())
+        self.assertFalse((units / f"wb-schedule-night-{schedule.profile_tag()}.timer").exists())
+        self.assertIn(f"--user disable --now wb-schedule-night-{schedule.profile_tag()}.timer", self.calls.read_text())
         self.assertIn("no schedules", run_wb("schedule", "list"))
 
     def test_a_user_manager_that_refuses_the_timer_leaves_nothing_behind(self):
@@ -24002,13 +24002,13 @@ class ScheduledRuns(Base):
         with mock.patch.object(schedule, "_macos", return_value=True), \
                 mock.patch.object(Path, "home", return_value=home):
             self.add("night", "Sat,Sun 02:00")
-            plist = plistlib.loads((home / "Library/LaunchAgents/workbench.schedule.night.plist").read_bytes())
+            plist = plistlib.loads((home / f"Library/LaunchAgents/workbench.schedule.night-{schedule.profile_tag()}.plist").read_bytes())
             self.assertEqual(plist["StartCalendarInterval"], [{"Hour": 2, "Minute": 0, "Weekday": 6},
                                                               {"Hour": 2, "Minute": 0, "Weekday": 0}])
             self.assertEqual(plist["ProgramArguments"][-3:], ["schedule", "fire", "night"])
             self.assertIn(f"launchctl bootstrap gui/{os.getuid()} ", self.calls.read_text())
             run_wb("schedule", "rm", "night")
-            self.assertFalse((home / "Library/LaunchAgents/workbench.schedule.night.plist").exists())
+            self.assertFalse((home / f"Library/LaunchAgents/workbench.schedule.night-{schedule.profile_tag()}.plist").exists())
 
     def test_on_macos_a_repo_in_documents_is_noted_at_add_and_in_doctor_until_a_fire_runs(self):
         # #1539, 2026-11-26: macOS privacy keeps a launchd job out of ~/Documents (GitHub Desktop's
@@ -24439,10 +24439,83 @@ class ScheduledRuns(Base):
     def test_doctor_says_when_a_schedules_unit_is_gone(self):
         from workbench import schedule
         self.add()
-        (Path(os.environ["XDG_CONFIG_HOME"]) / "systemd/user/wb-schedule-night.timer").unlink()
+        (Path(os.environ["XDG_CONFIG_HOME"]) / f"systemd/user/wb-schedule-night-{schedule.profile_tag()}.timer").unlink()
         [(ok, said)] = schedule.doctor_lines()
         self.assertFalse(ok)
         self.assertIn("its unit is gone", said)
+
+    def test_two_profiles_schedules_of_one_name_get_a_timer_each_and_removing_one_leaves_the_other(self):
+        # #1797 (2026-12-04): the unit was named after the schedule alone, so a second WB_HOME's
+        # nightly overwrote the first's timer, and removing the first's deleted the one both listed
+        from workbench import schedule
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        other = Path(self.tmp.name) / "other-home"
+        self.add("nightly", "01:00")
+        mine = schedule.profile_tag()
+        with mock.patch.dict(os.environ, {"WB_HOME": str(other)}):
+            self.add("nightly", "04:00")
+            theirs = schedule.profile_tag()
+        self.assertNotEqual(mine, theirs)
+        self.assertIn("01:00:00", (units / f"wb-schedule-nightly-{mine}.timer").read_text())
+        self.assertIn("04:00:00", (units / f"wb-schedule-nightly-{theirs}.timer").read_text())
+        self.assertIn(f'Environment="WB_HOME={other}"', (units / f"wb-schedule-nightly-{theirs}.service").read_text())
+        run_wb("schedule", "rm", "nightly")
+        self.assertFalse((units / f"wb-schedule-nightly-{mine}.timer").exists())
+        self.assertTrue((units / f"wb-schedule-nightly-{theirs}.timer").exists())
+        self.assertNotIn(f"disable --now wb-schedule-nightly-{theirs}.timer", self.calls.read_text())
+        with mock.patch.dict(os.environ, {"WB_HOME": str(other)}):
+            [(ok, said)] = schedule.doctor_lines()
+        self.assertTrue(ok, said)
+
+    def test_a_schedule_from_before_1797_keeps_its_old_unit_and_rm_removes_it_only_when_this_profiles(self):
+        # #1797: a schedule.json without `unit` names its unit by the schedule alone; that unit may
+        # since have been overwritten by another profile's schedule of the same name, which rm and
+        # doctor read from the unit's WB_HOME
+        from workbench import schedule
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        other = Path(self.tmp.name) / "other-home"
+
+        def legacy(home):
+            self.add("nightly", "01:00")
+            s = schedule.read("nightly")
+            for p in schedule.unit_files(s["unit"]):
+                p.unlink()
+            del s["unit"]
+            store.write_json(schedule.sched_dir("nightly") / "schedule.json", s)
+            for file, text in schedule.systemd_units("nightly", {**s, "env": {**s["env"], "WB_HOME": str(home)}}).items():
+                (units / file).write_text(text)
+
+        legacy(store.home())
+        [(ok, said)] = schedule.doctor_lines()
+        self.assertTrue(ok, said)
+        self.assertIn("removed schedule nightly (its timer too", run_wb("schedule", "rm", "nightly"))
+        self.assertFalse((units / "wb-schedule-nightly.timer").exists())
+        self.assertIn("disable --now wb-schedule-nightly.timer", self.calls.read_text())
+        legacy(other)  # another profile's nightly took the old unit over
+        [(ok, said)] = schedule.doctor_lines()
+        self.assertFalse(ok)
+        self.assertIn("its unit fires another profile's nightly", said)
+        self.calls.write_text("")
+        self.assertIn("its timer was another profile's nightly by then, left", run_wb("schedule", "rm", "nightly"))
+        self.assertTrue((units / "wb-schedule-nightly.timer").exists())
+        self.assertEqual(self.calls.read_text(), "")
+
+    def test_writing_a_schedule_moves_this_profiles_unit_off_its_old_name_and_leaves_another_profiles(self):
+        # #1797: a unit under the schedule's name alone is this profile's to remove once the
+        # schedule is written under its own name, but never another WB_HOME's
+        from workbench import schedule
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        units.mkdir(parents=True)
+        old = units / "wb-schedule-nightly.service"
+        for home, gone in ((Path(self.tmp.name) / "other-home", False), (store.home(), True)):
+            old.write_text(f'[Service]\nEnvironment="WB_HOME={home}"\n')
+            (units / "wb-schedule-nightly.timer").write_text("[Timer]\n")
+            self.calls.write_text("")
+            self.add("nightly", "01:00")
+            self.assertTrue((units / f"wb-schedule-nightly-{schedule.profile_tag()}.timer").exists())
+            self.assertEqual(old.exists(), not gone)
+            self.assertEqual("disable --now wb-schedule-nightly.timer" in self.calls.read_text(), gone)
+            run_wb("schedule", "rm", "nightly")
 
     def test_on_wsl_add_says_the_distro_stops_once_no_terminal_is_open_and_how_to_keep_it_running(self):
         # #1511: WSL stops the distro about 15 s after the last terminal closes, its timers with it,
@@ -24472,7 +24545,7 @@ class ScheduledRuns(Base):
         first = generation("1")
         with mock.patch.object(schedule, "PKG_ROOT", first):
             self.add()
-        unit = (Path(os.environ["XDG_CONFIG_HOME"]) / "systemd/user/wb-schedule-night.service").read_text()
+        unit = (Path(os.environ["XDG_CONFIG_HOME"]) / f"systemd/user/wb-schedule-night-{schedule.profile_tag()}.service").read_text()
         argv = shlex.split(re.search(r"^ExecStart=(.*)$", unit, re.M)[1])
         shutil.rmtree(key / "1")                       # OpenCode updated twice and collected the first
         for n in ("2", "10"):

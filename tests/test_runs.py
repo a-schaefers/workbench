@@ -826,7 +826,7 @@ class ScheduledFlows(Base):
         self.assertIn("each fire: wb run start nightly-YYMMDD --flow night --overnight --budget-usd 2", out)
         s = schedule.read("nightly")
         self.assertEqual((s["flow"], s["budget_usd"], "file" in s, "max_turns" in s), ("night", 2, False, False))
-        self.assertIn("a run of flow night", (Path(os.environ["XDG_CONFIG_HOME"]) / "systemd/user/wb-schedule-nightly.service").read_text())
+        self.assertIn("a run of flow night", (Path(os.environ["XDG_CONFIG_HOME"]) / f"systemd/user/wb-schedule-nightly-{schedule.profile_tag()}.service").read_text())
         with mock.patch.object(schedule.shutil, "which", side_effect=lambda p, path=None: None if p == "claude" else "/x"):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(schedule.fire("nightly"), 0)
