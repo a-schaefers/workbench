@@ -1245,7 +1245,9 @@ spec or review, outside the runner and so outside the lane and the keyhole.
   schedule of one name overwrote the first's timer and removing either deleted it (#1797). A
   schedule.json without `unit` (written before) keeps its old unit, `<name>`; `wb schedule rm`
   removes that one only when its own `WB_HOME` (the service's `Environment=`, the plist's
-  `EnvironmentVariables`; unset, the default) is this profile's (`schedule._ours`), and wb doctor
+  `EnvironmentVariables`; unset, the default; `~` expanded and a relative one taken from the unit's
+  `WorkingDirectory`, as the fire resolves it: `schedule._unit_home`, #1797's review) is this
+  profile's (`schedule._ours`), and wb doctor
   says `its unit fires another profile's <name>` when it isn't; writing a schedule (add) removes
   this profile's unit of the same name under the old name (`schedule._drop_old`). `--at` is
   `[DAYS] HH:MM` for both (`schedule.parse_at`: `Mon..Fri`, `Sat,Sun`, `daily`; a day is its

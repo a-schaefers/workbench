@@ -24500,6 +24500,42 @@ class ScheduledRuns(Base):
         self.assertTrue((units / "wb-schedule-nightly.timer").exists())
         self.assertEqual(self.calls.read_text(), "")
 
+    def test_a_pre_1797_unit_whose_wb_home_was_written_with_a_tilde_or_relative_is_still_this_profiles(self):
+        # #1797's review (2026-12-04): unit_env copies WB_HOME as set (`~/wbA`, or relative, which
+        # the fire resolves against the unit's WorkingDirectory), and _ours compared that raw text
+        # with the real path: rm left this profile's own timer firing a schedule gone ("another
+        # profile's nightly by then, left"), doctor said BAD, and an add never moved it
+        from workbench import schedule
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        home = store.home()
+        for written, workdir, mine in ((f"~/{home.name}", "/", True), (home.name, str(home.parent), True),
+                                       (home.name, self.tmp.name + "/elsewhere", False)):
+            self.add("nightly", "01:00")
+            s = schedule.read("nightly")
+            for p in schedule.unit_files(s["unit"]):
+                p.unlink()
+            del s["unit"]
+            store.write_json(schedule.sched_dir("nightly") / "schedule.json", s)
+            for file, text in schedule.systemd_units(
+                    "nightly", {**s, "repo": workdir, "env": {**s["env"], "WB_HOME": written}}).items():
+                (units / file).write_text(text)
+            with mock.patch.dict(os.environ, {"HOME": str(home.parent)}):
+                [(ok, said)] = schedule.doctor_lines()
+                self.assertEqual(ok, mine, (written, said))
+                out = run_wb("schedule", "rm", "nightly")
+            self.assertEqual((units / "wb-schedule-nightly.timer").exists(), not mine, (written, out))
+            self.assertEqual("by then, left" in out, not mine, out)
+            for p in schedule.unit_files("nightly"):
+                p.unlink(missing_ok=True)
+        import plistlib
+        plist = Path(self.tmp.name) / "macos-home"
+        with mock.patch.object(schedule, "_macos", return_value=True), \
+                mock.patch.object(Path, "home", return_value=plist):
+            schedule.plist_path("nightly").parent.mkdir(parents=True)
+            schedule.plist_path("nightly").write_bytes(plistlib.dumps(
+                {"EnvironmentVariables": {"WB_HOME": home.name}, "WorkingDirectory": str(home.parent)}))
+            self.assertTrue(schedule._ours("nightly"))
+
     def test_writing_a_schedule_moves_this_profiles_unit_off_its_old_name_and_leaves_another_profiles(self):
         # #1797: a unit under the schedule's name alone is this profile's to remove once the
         # schedule is written under its own name, but never another WB_HOME's

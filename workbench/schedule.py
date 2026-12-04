@@ -259,20 +259,31 @@ def unit_files(unit: str) -> list[Path]:
 
 
 def _unit_home(unit: str) -> str | None:
-    """The WB_HOME a unit fires in, as its own environment says (the default when it names none);
-    None when there is no such unit."""
+    """The WB_HOME a unit fires in, as its own environment says (the default when it names none),
+    resolved as the fired wb's store.home() resolves it: `~` expanded, a relative one against the
+    unit's WorkingDirectory, where the fire runs. None when there is no such unit. unit_env copies
+    WB_HOME as it was set, `~/wbA` or relative (store.PATH_VARS), and the raw text against the
+    real path called this profile's own pre-#1797 unit another's: rm left its timer firing a
+    schedule gone, doctor said BAD, an add never moved it (#1797's review, 2026-12-04)."""
     try:
         if _macos():
-            env = plistlib.loads(plist_path(unit).read_bytes()).get("EnvironmentVariables") or {}
-            home = env.get("WB_HOME")
+            plist = plistlib.loads(plist_path(unit).read_bytes())
+            home = (plist.get("EnvironmentVariables") or {}).get("WB_HOME")
+            cwd = plist.get("WorkingDirectory")
         else:
-            text = unit_files(unit)[1].read_text(encoding="utf-8")
-            line = next((l for l in text.splitlines() if l.startswith('Environment="WB_HOME=')), None)
+            lines = unit_files(unit)[1].read_text(encoding="utf-8").splitlines()
+            line = next((l for l in lines if l.startswith('Environment="WB_HOME=')), None)
             # _sd_quote's escapes undone: %% and a backslash before any character
             home = line and re.sub(r"\\(.)", r"\1", line[len('Environment="WB_HOME='):-1].replace("%%", "%"))
+            # written unquoted, only % doubled (systemd_units)
+            cwd = next((l[len("WorkingDirectory="):].replace("%%", "%") for l in lines
+                        if l.startswith("WorkingDirectory=")), None)
     except (OSError, ValueError, plistlib.InvalidFileException, AttributeError):
         return None
-    return home or str(Path.home() / ".local/state/workbench")
+    if not home:
+        return str(Path.home() / ".local/state/workbench")
+    home = os.path.expanduser(home)
+    return os.path.join(cwd, home) if cwd and not os.path.isabs(home) else home
 
 
 def _ours(unit: str) -> bool:
