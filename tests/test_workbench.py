@@ -28193,6 +28193,27 @@ class LocalPatches(Base):
         self.assertEqual(store.read_json(store.home() / "patches.json"),  # for the mod (#1005)
                          {"source": str(dest), "upstream": None})
 
+    def test_patch_init_saves_an_edit_only_in_the_index_and_says_it_was_not_carried(self):
+        # #1790 (Astra's review, 2026-12-04): an edit staged and then restored in the worktree
+        # lived only in the index; the rescue's git add -A replaced it with the worktree's version,
+        # so init carried 0 patches, wrote an empty uncommitted.diff and the edit was gone
+        (self.copy / "README.md").write_text("staged\n")
+        self.g(self.copy, "add", "README.md")
+        self.g(self.copy, "restore", "--source=HEAD", "README.md")  # the worktree back at HEAD
+        (self.copy / "notes.txt").write_text("on disk\n")          # and a change that is on disk
+        dest = Path(self.tmp.name) / "source"
+        out = self.wb("patch", "init", "--dir", str(dest))
+        self.assertIn("1 patch(es) carried over", out)            # what was on disk, as before
+        self.assertEqual((dest / "notes.txt").read_text(), "on disk\n")
+        saved = Path(re.search(r"kept only in (\S+): the index's own version of 1 file\(s\) \(staged\.diff\)",
+                               out).group(1))
+        self.assertIn("+staged", (saved / "staged.diff").read_text())
+        self.g(dest, "apply", "--check", str(saved / "staged.diff"))   # and it applies there
+        # an index the worktree agrees with is in uncommitted.diff already: nothing staged apart
+        (dest / "README.md").write_text("both\n")
+        self.g(dest, "add", "README.md")
+        self.assertEqual(patches.local_changes(dest).staged, ())
+
     def test_patch_init_moves_opencodes_plugin_to_the_new_clone_too(self):
         # #1321's finding N2: init re-linked Claude Code's side alone, so an OpenCode plugin set up
         # from the marketplace clone ran its wb from the directory Claude Code deletes at the

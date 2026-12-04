@@ -137,12 +137,15 @@ class Changes(NamedTuple):
     porcelain lines of uncommitted changes (untracked files too, never ignored ones); the commit
     they all stand on; its stashes ("stash@{n}: <message>"); and each other local branch's
     commits no remote has ({branch: [(sha, subject)]}). Claude Code's re-clone deletes stashes
-    and branches as well: a check of HEAD's commits alone let wb update wipe them (#1005)."""
+    and branches as well: a check of HEAD's commits alone let wb update wipe them (#1005).
+    ``staged``: the paths whose index holds a version of its own, neither HEAD's nor the
+    worktree's, which uncommitted.diff (the worktree's) can't carry (#1790)."""
     commits: list
     dirty: list
     base: str
     stashes: list
     branches: dict
+    staged: tuple = ()
 
     def __bool__(self):
         return bool(self.commits or self.dirty or self.stashes or self.branches)
@@ -178,7 +181,14 @@ def local_changes(root) -> Changes:
         if b and b != here:  # HEAD's own are `commits` above
             if rows := _commits(root, f"refs/heads/{b}", "--not", "--remotes", "HEAD"):
                 others[b] = rows
-    return Changes(commits, [d for d in dirty if d], base, stashes, others)
+    # an edit staged and then undone on disk is in the index alone: the rescue's diff, the
+    # worktree's, lost it (#1790, Astra's review, 2026-12-04)
+    staged = _names(root, "diff", "--cached", "HEAD") & _names(root, "diff")
+    return Changes(commits, [d for d in dirty if d], base, stashes, others, tuple(sorted(staged)))
+
+
+def _names(root, *diff) -> set:
+    return {os.fsdecode(p) for p in _git(root, *diff, "--name-only", "-z", "--no-renames", "--").stdout.split(b"\0") if p}
 
 
 def uncommitted_diff(root) -> bytes:
@@ -198,7 +208,8 @@ def uncommitted_diff(root) -> bytes:
 
 def rescue(root, found: Changes) -> Path:
     """Save ``found`` under $WB_HOME/rescued/<UTC time>/: a format-patch file per commit,
-    uncommitted.diff, and `base` (the commit they apply to); stash-<n>.diff for each stash
+    uncommitted.diff (the worktree's), staged.diff (the index's, when it holds versions of its
+    own: `Changes.staged`), and `base` (the commit they apply to); stash-<n>.diff for each stash
     (its untracked files too), and branch-<name>/ with each other branch's commits."""
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     parent = store.home() / "rescued"
@@ -216,6 +227,9 @@ def rescue(root, found: Changes) -> Path:
              "-o", str(d), sha)
     if found.dirty:
         (d / "uncommitted.diff").write_bytes(uncommitted_diff(root))
+    if found.staged:  # the index against HEAD, the user's own index read, never written
+        (d / "staged.diff").write_bytes(_git(root, *DIFF_PLAIN, "diff", "--cached", "--binary", "--no-ext-diff",
+                                             "--no-textconv", "HEAD", "--").stdout)
     for n in range(len(found.stashes)):
         show = (*DIFF_PLAIN, "stash", "show", "-p", "--binary", "--no-ext-diff", "--no-textconv")
         r = _git(root, *show, "--include-untracked", f"stash@{{{n}}}", check=False)
@@ -2134,8 +2148,9 @@ def init(root: Path, dest: Path) -> None:
     note_install(dest)
     print(f"workbench runs from {dest} now, branch {PATCH_BRANCH} tracking origin/{track}; "
           f"{carried} patch(es) carried over from the marketplace clone{keep}")
-    if found.stashes or found.branches:  # the marketplace clone is gone: rescued/ is their only copy
-        what = [f"{len(found.stashes)} stash(es) (stash-<n>.diff)"] if found.stashes else []
+    if found.stashes or found.branches or found.staged:  # the marketplace clone is gone: rescued/ is their only copy
+        what = [f"the index's own version of {len(found.staged)} file(s) (staged.diff)"] if found.staged else []
+        what += [f"{len(found.stashes)} stash(es) (stash-<n>.diff)"] if found.stashes else []
         what += [f"branch {b} (branch-{b.replace('/', '-')}/)" for b in found.branches]
         print(f"not carried over, kept only in {saved}: {', '.join(what)}")
     print("patches are commits on it (wb patch list); wb update rebases them onto upstream's news. "
