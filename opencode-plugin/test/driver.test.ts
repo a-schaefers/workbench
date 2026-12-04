@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
-  BEAT_MS, WorkbenchDriver, applyPin, beatOf, beatOnce, listAll, parseRef, startDriver, storePath,
+  BEAT_MS, SHOWN_CHECK_MS, WorkbenchDriver, applyPin, beatOf, beatOnce, listAll, parseRef, startDriver, storePath,
   type DriverHost, type Ran, type Used,
 } from '../driver.ts'
 
@@ -42,6 +42,43 @@ test('a model id is parsed as OpenCode parses provider/id#variant', () => {
 test('a subagent session\'s row in the beat names its parent, a lead\'s none', () => {
   const beat = beatOf(1, undefined, 0, [{ id: 'kid', parentID: 'lead' }, { id: 'lead' }, { id: 'odd', parentID: '' }], new Map())
   expect(beat.sessions).toEqual({ kid: { parent: 'lead' }, lead: {}, odd: {} })
+})
+
+// #1702 (2026-12-03): wb reads an OpenCode thread as able to take a message while a TUI shows its session now
+test('a session a TUI on this server shows now is `shown` in the beat, any other not', () => {
+  const beat = beatOf(1, undefined, 0, [{ id: 'seen' }, { id: 'kid', parentID: 'seen' }, { id: 'away' }], new Map(), ['seen', 'gone'])
+  expect(beat.sessions).toEqual({ seen: { shown: true }, kid: { parent: 'seen' }, away: {} })
+})
+
+test('a change to the sessions a TUI shows now beats at once, and no change waits for the next beat (#1702)', async () => {
+  // the review of #1702 (2026-12-03): a beat every 30 s kept a session the TUI had left `shown`
+  // for up to 30 s more, two threads that can take a message for one screen
+  const g = globalThis as Record<string, unknown>
+  const onScreen = new Set<string>()
+  const lane = { shownAt: new Map([['ses_a', 0], ['ses_b', 0]]), onScreen: (sid: string) => onScreen.has(sid) }
+  g.__workbenchChatLane = { lane, users: 1, apis: [], feeds: [] }
+  const host: DriverHost = {
+    options: {}, rpc: { register: async () => ({ dispose: async () => {} }) },
+    session: { list: async () => ({ data: [{ id: 'ses_a' }, { id: 'ses_b' }] }) as never },
+  }
+  const wb = fakeWb()
+  const stop = await startDriver(host, wb.run, 31)
+  try {
+    const shown = () => wb.calls.filter(c => c.args.join(' ') === 'driver beat')
+      .map(c => Object.entries(JSON.parse(c.input!).sessions).filter(([, r]) => (r as { shown?: true }).shown).map(([k]) => k))
+    onScreen.add('ses_a')
+    await new Promise<void>((r) => setTimeout(() => r(), SHOWN_CHECK_MS + 400))
+    expect(shown()).toEqual([['ses_a']])                                   // the first beat
+    onScreen.delete('ses_a')
+    onScreen.add('ses_b')                                                  // the TUI moved
+    await new Promise<void>((r) => setTimeout(() => r(), SHOWN_CHECK_MS + 400))
+    expect(shown()).toEqual([['ses_a'], ['ses_b']])                        // at once, not BEAT_MS later
+    await new Promise<void>((r) => setTimeout(() => r(), SHOWN_CHECK_MS + 400))
+    expect(shown().length).toBe(2)                                         // nothing changed: no wb call
+  } finally {
+    await stop()
+    delete g.__workbenchChatLane
+  }
 })
 
 test('a beat holds every session listed, its last primary request over its selection', () => {

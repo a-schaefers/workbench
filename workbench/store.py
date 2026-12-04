@@ -304,14 +304,16 @@ def loads(text):
     return scrub(json.loads(text))
 
 
-def note_claude_session() -> None:
+def note_claude_session(sid: str | None = None, pid: str | None = None) -> None:
     """Record the Claude Code session a `wb` call runs in under its process
     (claude-sessions/<CLAUDE_PID>: "<ts> <session id>" lines), once per id. /clear starts a new
     session id and transcript in the same process, and spend.usage read only the one `wb start`
     recorded: the review turns after a /clear went uncounted (#451). Each process's lines follow
     a "start <its start>" line (claude_word): a new process with an old one's pid (a container,
-    a WSL restart) was handed the old one's sessions, and with them its tasks (#787)."""
-    sid, pid = os.environ.get("CLAUDE_CODE_SESSION_ID", ""), os.environ.get("CLAUDE_PID", "")
+    a WSL restart) was handed the old one's sessions, and with them its tasks (#787). ``sid`` and
+    ``pid``: the mod's `wb chat thread`, whose own process has neither variable (#1702)."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "") if sid is None else sid
+    pid = os.environ.get("CLAUDE_PID", "") if pid is None else str(pid)
     if not sid or not pid.isdigit() or not re.fullmatch(r"[\w-]{1,128}", sid):
         return
     from . import models  # here: models imports store
@@ -405,6 +407,34 @@ def claude_sessions(pid, since: float = 0, start=None) -> list[str]:
         for ts, sid in rows:
             if ts >= since and sid not in out and (word_ is not None or born is None or ts >= born - 1):
                 out.append(sid)
+    return out
+
+
+# The web chat's threads (#1702, 2026-12-03): chat/threads.jsonl, one row per change to an
+# orchestrator conversation (`open`, `alias`, `attach`, `standby`, `close`), which chat.threads
+# folds. Here only what a task's notice needs without importing the chat (Task.notify): the
+# thread a session belongs to.
+THREAD_RE = re.compile(r"(claude|opencode):[\w-]{1,128}")
+THREAD_KINDS = ("open", "alias", "attach", "standby", "close")
+
+
+def thread_rows() -> list[dict]:
+    """chat/threads.jsonl's whole rows, oldest first: `kind` one of THREAD_KINDS, `thread` an id,
+    `session` a string; anything else is skipped."""
+    return [r for r in read_jsonl(home() / "chat" / "threads.jsonl")[0]
+            if isinstance(r, dict) and r.get("kind") in THREAD_KINDS and isinstance(r.get("thread"), str)
+            and THREAD_RE.fullmatch(r["thread"]) and isinstance(r.get("session"), str)]
+
+
+def thread_of(session, rows: list[dict] | None = None) -> str:
+    """The thread whose conversation has had session ``session`` (the newest row naming it; a
+    thread's own id names its first session), "" for none."""
+    if not isinstance(session, str) or not session:
+        return ""
+    out = ""
+    for r in thread_rows() if rows is None else rows:
+        if r["session"] == session or r["thread"].partition(":")[2] == session:
+            out = r["thread"]
     return out
 
 
@@ -531,7 +561,7 @@ def beat_path(pid: int) -> Path:
 def heartbeats() -> list[dict]:
     """This machine's OpenCode servers' heartbeats, `$WB_HOME/drivers/opencode-<machine_tag>-<pid>.json`,
     each as the plugin's server part writes its own: {tool: "opencode", pid, machine?, store?, ts,
-    sessions: {<id>: {model?, variant?, dir?, parent?}}}, `pid` the file name's; with `store` (the server's
+    sessions: {<id>: {model?, variant?, dir?, parent?, shown?}}}, `pid` the file name's; with `store` (the server's
     database), `sessions` every session in it when the listing began, at `ts` (ARCHITECTURE.md,
     *The heartbeat*). A file of another machine's (its tag, or its `machine`) is left out: its
     pids aren't this one's to judge (#922), and so is one not of that shape. A file of this
@@ -1399,6 +1429,10 @@ class Task:
             from . import runs  # only here: runs imports store
             if runs.item_open(self.spec):  # #1278: an open run's item wakes its live driver, never Claude
                 path = runs.run_dir(self.spec["run"]) / "notify.jsonl"
+        # the thread of the session that started it (#1702, 2026-12-03): whose conversation the
+        # notice is news for, once the chat has more than one
+        if "thread" not in extra and (tid := thread_of(self.spec.get("session"))):
+            extra = {**extra, "thread": tid}
         row = append_jsonl(path, {"ts": now(), "task": self.name, "kind": kind, "text": text, **extra},
                            after=acked if math.isfinite(acked) else 0.0)
         # each named task's newest notice, in its own directory: the mod's idle net read it from

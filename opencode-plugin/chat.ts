@@ -51,6 +51,16 @@ export const SHOWN_AGAIN_MS = 10_000
 export const SHOWN_FOR_MS = 3 * SHOWN_AGAIN_MS
 export const SHOWN_WAIT_MS = 30_000
 export const SHOWN_KEEP = 200
+// A session a TUI shows *now*, for the beat's `shown` (wb's thread liveness, #1702): its say no
+// older than one repeat (SHOWN_AGAIN_MS) and the poll's slack, never from before a sleep, and none
+// older than the newest arrival (a say of a session no TUI showed now): one TUI moving from A to B
+// leaves A at once, where #1696's window (SHOWN_FOR_MS, the claim's, kept through a slow beat) read
+// A as shown up to 30 s more, and every session for 30 s after a wake (the review of #1702,
+// 2026-12-03). Another TUI still on A says it again within SHOWN_AGAIN_MS.
+export const SHOWN_NOW_MS = SHOWN_AGAIN_MS + 2_500
+// A Workbench session first typed in this soon after it was made is a /new (the TUI makes a new
+// session at its first prompt): its thread follows the one the listener left
+export const FOLLOWS_MS = 60_000
 export const WEB = '[web chat]'
 // The tool's id as the model sees it: OpenCode names a namespaced tool `<namespace>_<name>`
 // (core/src/tool/runtime.ts `effectiveName`), so every text names REPLY_ID, never the bare name
@@ -77,7 +87,8 @@ export type Run = (args: string[], opts?: { session?: string; cwd?: string }) =>
 // The part of OpenCode's server plugin context the chat uses (plugin/src/promise/plugin.ts
 // `Context`; session.ts, tool.ts, event.ts there; the client's generated types for the inputs).
 export interface ChatSessions {
-  get(input: { sessionID: string }): Promise<{ id: string; parentID?: string; agent?: string; revert?: unknown; location?: { directory?: string } }>
+  get(input: { sessionID: string }): Promise<{ id: string; parentID?: string; agent?: string; revert?: unknown; location?: { directory?: string }
+    time?: { created?: number } }>
   // client/src/promise/generated/client.ts `session.prompt`: `id` the inbox id (idempotent)
   prompt(input: { sessionID: string; id?: string; text: string; metadata?: Row; delivery?: 'steer' | 'queue' }): Promise<unknown>
   hook(name: 'prompt', cb: (e: { sessionID: string; prompt: { text: string }; metadata?: Row }) => unknown): Promise<unknown>
@@ -214,6 +225,10 @@ export class ChatLane {
   shownWaitMs = SHOWN_WAIT_MS
   polledAt: number | undefined  // the last poll's time, and the first after a sleep (wokeAt): a
   wokeAt = -Infinity            // suspended machine's TUIs beat again only after it wakes
+  arrivedAt = -Infinity         // the newest say of a session no TUI showed now (onScreen)
+  // the root sessions this server registered as the chat's threads (`wb chat thread`, #1702): on,
+  // standby (left the Workbench agent), or failed (an older wb: not asked again)
+  readonly threads = new Map<string, 'on' | 'standby' | 'refused'>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -285,6 +300,7 @@ export class ChatLane {
   // A TUI shows ``sid`` (the `shown` RPC): a prompt waiting on it goes on (#1492)
   shown(sid: string) {
     if (!sid) return
+    if (!this.recent(sid)) this.arrivedAt = this.deps.now()
     this.shownAt.delete(sid)
     this.shownAt.set(sid, this.deps.now())
     if (this.shownAt.size > SHOWN_KEEP) this.shownAt.delete(this.shownAt.keys().next().value!)
@@ -310,6 +326,16 @@ export class ChatLane {
   showing(sid: string): boolean {
     const at = this.shownAt.get(sid)
     return at !== undefined && this.deps.now() - Math.max(at, this.wokeAt) < SHOWN_FOR_MS
+  }
+
+  // Whether a TUI shows ``sid`` now (SHOWN_NOW_MS): the beat's `shown`, wb's thread liveness (#1702).
+  // An arrival is judged by `recent` alone: by onScreen, two TUIs' says each took the other's off
+  onScreen(sid: string): boolean {
+    return this.recent(sid) && this.shownAt.get(sid)! >= this.arrivedAt
+  }
+  recent(sid: string): boolean {
+    const at = this.shownAt.get(sid)
+    return at !== undefined && at >= this.wokeAt && this.deps.now() - at < SHOWN_NOW_MS
   }
 
   // Whether the listening session may hold the claim: in Workbench mode (#1695) and on a screen (#1696)
@@ -360,9 +386,27 @@ export class ChatLane {
       if (root === this.listening) this.mode = false // left the mode: the poll lets the claim go
       return
     }
+    const prev = this.listening
     const moved = root !== this.listening || !this.mode
     this.mode = true
     if (moved || !this.holding) await this.hold(root) // off: held once it's on
+    await this.thread(root, prev)
+  }
+
+  // The chat's thread for a Workbench-agent root session the user typed in (#1702, 2026-12-03):
+  // registered once (`wb chat thread`, as the session, with this server's pid), again only once it
+  // came back from standby; a /new the listener moved to from another follows it (a new thread
+  // linked to the old): one made at this, its first prompt (FOLLOWS_MS), never an older session
+  // picked from the list or one begun in Build (the review of #1702, 2026-12-03). With the chat on
+  // only, as the claim: wb's calls are the driver's tokens' cost too, so never one per poll.
+  async thread(root: string, prev: string) {
+    const was = this.threads.get(root)
+    if (!this.on || was === 'on' || was === 'refused') return
+    const made = !was && prev && prev !== root
+      ? (await this.sessions?.get({ sessionID: root }).catch(() => undefined))?.time?.created : undefined
+    const follows = typeof made === 'number' && this.deps.now() - made < FOLLOWS_MS ? ['--follows', prev] : []
+    const { ok } = await this.deps.run(['chat', 'thread', '--pid', String(this.deps.pid), ...follows], { session: root })
+    this.threads.set(root, ok ? 'on' : 'refused')
   }
 
   // The session's agent switched (`session.agent.selected`): the listening one leaving Workbench
@@ -371,6 +415,11 @@ export class ChatLane {
   // sent (tui prompt/index.tsx `prepareAgent`), so a Tab alone releases nothing
   selected(sid: string, agent: string) {
     if (sid && sid === this.listening) this.mode = agent === AGENT
+    // a registered thread left the agent: it can't take a message (#1702); back, typed() registers it again
+    if (sid && agent !== AGENT && this.threads.get(sid) === 'on') {
+      this.threads.set(sid, 'standby')
+      void this.deps.run(['chat', 'thread', '--standby', '--pid', String(this.deps.pid)], { session: sid })
+    }
   }
 
   // The poll: messages that wait, delivered into the listening session; dialogs' lines due.
@@ -684,6 +733,15 @@ export function whenShownHere(sid: string, ms?: number): Promise<boolean> {
 export function shownHere(sid: string): boolean {
   const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
   return s ? s.lane.shownAt.has(sid) : true
+}
+
+// The sessions a TUI on this server shows now (`onScreen`, SHOWN_NOW_MS), sorted, for the beat
+// (driver.ts beatOnce: a session's `shown`, and a beat at once when they change): wb reads an
+// OpenCode thread as able to take a message by it (chat._thread_live, #1702); none with no chat
+// lane here
+export function showingHere(): string[] {
+  const s = (globalThis as Record<string, unknown>)[KEY] as Shared | undefined
+  return s ? [...s.lane.shownAt.keys()].filter(sid => s.lane.onScreen(sid)).sort() : []
 }
 
 // The TUI part's half (tui.ts): the session its route shows, said to the server part when it

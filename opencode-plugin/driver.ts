@@ -17,9 +17,15 @@ import { spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import type { Registration, RpcDefinition, RpcHandlers } from './host.d.ts'
 import { findWb, wbEnv, type Options } from './wb.ts'
+import { showingHere } from './chat.ts'
 
 export const BEAT_MS = 30_000       // store.HEARTBEAT_FRESH (120 s) is four beats
 export const FIRST_BEAT_MS = 1_000  // the first soon after setup: a session's wb start can record it
+// The sessions a TUI shows now (chat.ts showingHere) looked at this often, and a change beats at
+// once: wb reads an OpenCode thread as able to take a message by its beat's `shown`, and a beat
+// every BEAT_MS kept a session the TUI left `shown` up to 30 s more, two live threads for one
+// screen (the review of #1702, 2026-12-03). In memory only: a wb call only on a change.
+export const SHOWN_CHECK_MS = 1_000
 export const WB_TIMEOUT_MS = 30_000
 
 // OpenCode 2.4.1's shapes this module uses, structurally (host.d.ts's rule: no @opencode import):
@@ -59,7 +65,7 @@ export interface DriverHost {
   }
 }
 
-export interface Row { model?: string; variant?: string; dir?: string; used?: number; parent?: string }
+export interface Row { model?: string; variant?: string; dir?: string; used?: number; parent?: string; shown?: true }
 export interface Beat { readonly pid: number; readonly store?: string; readonly ts: number; readonly sessions: Record<string, Row> }
 export interface Used { model: string; variant?: string; used: number }
 
@@ -140,9 +146,10 @@ export async function listAll(list: NonNullable<DriverHost['session']>['list'],
 }
 
 // The beat for one listing begun at ``ts`` (seconds): each session's selection, directory and
-// parent, its last primary request's model and time over it
+// parent, its last primary request's model and time over it, and `shown` for one a TUI on this
+// server shows now (``shown``, chat.ts showingHere: its thread can take a message, #1702)
 export function beatOf(pid: number, store: string | undefined, ts: number, rows: readonly SessionInfo[],
-                       used: ReadonlyMap<string, Used>): Beat {
+                       used: ReadonlyMap<string, Used>, shown: readonly string[] = []): Beat {
   const sessions: Record<string, Row> = {}
   for (const info of rows) {
     if (!info || typeof info.id !== 'string') continue
@@ -156,6 +163,7 @@ export function beatOf(pid: number, store: string | undefined, ts: number, rows:
     // a subagent's session names its lead: wb takes its calls for the lead's (store.opencode_root,
     // #1477, 2026-11-26), as the wakes go to the root (notices.ts `root`)
     if (typeof info.parentID === 'string' && info.parentID) row.parent = info.parentID
+    if (shown.includes(info.id)) row.shown = true
     const u = used.get(info.id)
     if (u) {
       row.model = u.model
@@ -261,14 +269,15 @@ export async function applyPin(host: DriverHost, sessionID: string, run: Run, us
 // instance feeds the one Map (globalThis, as chat.ts `lane()` and notices.ts `lanes()`); the
 // first to start beats, listing through any instance still set up, and the last cleanup stops it.
 type Shared = { used: Map<string, Used>; users: number; hosts: DriverHost[]; run: Run; pid: number
-  timer?: ReturnType<typeof setTimeout>; beating: boolean; stopped: boolean }
+  timer?: ReturnType<typeof setTimeout>; beating: boolean; stopped: boolean
+  watch?: ReturnType<typeof setTimeout>; inflight: boolean; shown: string }
 const KEY = '__workbenchDriver'
 
 // ``used``: the Map the piece starts with when it is the process's first (a test's, to read)
 export function driverLane(run: Run, pid: number, used: Map<string, Used>): Shared {
   const g = globalThis as Record<string, unknown>
   let s = g[KEY] as Shared | undefined
-  if (!s) g[KEY] = s = { used, users: 0, hosts: [], run, pid, beating: false, stopped: false }
+  if (!s) g[KEY] = s = { used, users: 0, hosts: [], run, pid, beating: false, stopped: false, inflight: false, shown: '' }
   s.users++
   return s
 }
@@ -329,15 +338,29 @@ export async function startDriver(host: DriverHost, run: Run = wbRunner(host.opt
   const beat = async () => {
     const lister = s.hosts.find(h => h.session?.list)
     if (s.stopped || !lister) { s.beating = false; return }
+    s.inflight = true
     try {
-      await beatOnce(lister, s.run, used, s.pid)
+      const shown = showingHere()
+      s.shown = shown.join(' ')
+      await beatOnce(lister, s.run, used, s.pid, shown)
     } finally {
+      s.inflight = false
       if (!s.stopped) s.timer = setTimeout(beat, BEAT_MS)
     }
+  }
+  // a change to the sessions shown now: the beat at once, never two at a time
+  const watch = () => {
+    if (s.stopped) return
+    if (s.beating && !s.inflight && showingHere().join(' ') !== s.shown) {
+      if (s.timer) clearTimeout(s.timer)
+      void beat()
+    }
+    s.watch = setTimeout(watch, SHOWN_CHECK_MS)
   }
   if (host.session?.list && !s.beating) {
     s.beating = true
     s.timer = setTimeout(beat, FIRST_BEAT_MS)
+    s.watch = setTimeout(watch, SHOWN_CHECK_MS)
   }
   return async () => {
     stop.abort()
@@ -347,6 +370,7 @@ export async function startDriver(host: DriverHost, run: Run = wbRunner(host.opt
     if (--s.users > 0) return
     s.stopped = true
     if (s.timer) clearTimeout(s.timer)
+    if (s.watch) clearTimeout(s.watch)
     if ((globalThis as Record<string, unknown>)[KEY] === s) delete (globalThis as Record<string, unknown>)[KEY]
   }
 }
@@ -354,11 +378,11 @@ export async function startDriver(host: DriverHost, run: Run = wbRunner(host.opt
 // One beat: list, then `wb driver beat` with it on stdin. Its exit is wb's to explain: a beat
 // that failed is simply missing, and store.HEARTBEAT_FRESH reads it as unknown, never gone
 export async function beatOnce(host: DriverHost, run: Run, used: ReadonlyMap<string, Used>,
-                               pid: number = process.pid): Promise<Ran | undefined> {
+                               pid: number = process.pid, shown: readonly string[] = showingHere()): Promise<Ran | undefined> {
   const began = Date.now()
   const ts = began / 1000
   const { rows, whole } = await listAll(host.session?.list, began)
   if (!whole && rows.length === 0) return undefined
   const store = whole ? storePath(process.env, host.app?.channel) : undefined
-  return run(['driver', 'beat'], JSON.stringify(beatOf(pid, store, ts, rows, used)))
+  return run(['driver', 'beat'], JSON.stringify(beatOf(pid, store, ts, rows, used, shown)))
 }

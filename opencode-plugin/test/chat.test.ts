@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
-  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, ChatLane, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS, SOURCE, WEB_NOTE,
+  AGENT_NOTE, AWAY_QUESTION, BACK_AFTER_MS, ChatLane, FOLLOWS_MS, NOTICE_AFTER_MS, REPLY_ID, RETRY_MS, SHOWN_AGAIN_MS, SHOWN_FOR_MS,
+  SOURCE, WEB_NOTE,
   WorkbenchChat, chat, chatPrompt, chatTui, inboxId, replyTool,
 } from '../chat.ts'
 import { readFileSync } from 'node:fs'
@@ -26,7 +27,7 @@ function world(files: Record<string, string> = {}) {
     'chat away': { ok: true, out: 'here' },
   }
   // on the Workbench agent (#1695): a prompt typed in a session on another one moves nothing
-  const sessions: Record<string, { id: string; parentID?: string; agent?: string; revert?: unknown }> = {
+  const sessions: Record<string, { id: string; parentID?: string; agent?: string; revert?: unknown; time?: { created?: number } }> = {
     ses_root: { id: 'ses_root', agent: 'workbench' }, ses_child: { id: 'ses_child', parentID: 'ses_root' },
     ses_two: { id: 'ses_two', agent: 'workbench' },
   }
@@ -59,7 +60,7 @@ function world(files: Record<string, string> = {}) {
   for (const sid of screens) lane.shown(sid)
   const mine = () => { files['listener.json'] = JSON.stringify({ session: lane.listening, tool: 'opencode', pid: 4242 }) }
   return {
-    lane, calls, prompts, answers, files, sessions, mine, screens,
+    lane, calls, prompts, answers, files, sessions, mine, screens, now: () => clock,
     tick: (ms: number) => {
       for (let left = ms; left > 0; left -= SHOWN_AGAIN_MS) {
         clock += Math.min(left, SHOWN_AGAIN_MS)
@@ -119,7 +120,8 @@ test('a prompt typed in a root session takes the chat; a child\'s, a marked one 
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: '[web chat] hi' }, metadata: {} })
   expect(w.lane.listening).toBe('')
   await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
-  expect(w.said()).toEqual(['chat url --json', 'chat back', 'chat listener ses_root --pid 4242'])
+  // and its conversation is the chat's thread (#1702)
+  expect(w.said()).toEqual(['chat url --json', 'chat back', 'chat listener ses_root --pid 4242', 'chat thread --pid 4242'])
   expect(w.calls.at(-1)?.session).toBe('ses_root')
   expect([w.lane.listening, w.lane.holding]).toEqual(['ses_root', true])
 })
@@ -137,13 +139,13 @@ test('a prompt in a session no TUI shows, a script\'s opencode run, neither take
   expect(w.lane.listening).toBe('ses_root')
   // the TUI moves to a new session after its first prompt: once it says it shows it, it is the user's
   w.lane.shownWaitMs = 5_000
-  w.sessions.ses_new = { id: 'ses_new', agent: 'workbench' }
+  w.sessions.ses_new = { id: 'ses_new', agent: 'workbench', time: { created: w.now() } }  // made at its first prompt: a /new
   const typing = w.lane.typed({ sessionID: 'ses_new', prompt: { text: 'hi' } })
   await new Promise(r => setTimeout(() => r(undefined), 10))
   expect(w.said()).toEqual([])
   w.lane.shown('ses_new')
   await typing
-  expect(w.said()).toEqual(['chat back', 'chat listener ses_new --pid 4242'])
+  expect(w.said()).toEqual(['chat back', 'chat listener ses_new --pid 4242', 'chat thread --pid 4242 --follows ses_root'])
   expect(w.lane.listening).toBe('ses_new')
 })
 
@@ -184,7 +186,8 @@ test('a prompt typed in a Build-agent session neither takes nor moves the chat, 
   w.calls.length = 0
   await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_two', agent: 'build' } })
   await w.lane.poll()
-  expect(w.said()).toEqual(['chat listener --drop --pid 4242'])       // /workbench-quit, or a prompt sent after Tab
+  // /workbench-quit, or a prompt sent after Tab: its thread stands by (#1702) and the claim goes
+  expect(w.said()).toEqual(['chat thread --standby --pid 4242', 'chat listener --drop --pid 4242'])
   w.files['listener.json'] = '{}'
   w.calls.length = 0
   await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_two', agent: 'workbench' } })
@@ -250,7 +253,7 @@ test('a prompt typed in a session the TUI left a while ago waits for its say bef
   expect(w.said()).toEqual([])                                         // waiting for the TUI's say
   w.lane.shown('ses_two')
   await typing
-  expect(w.said()).toEqual(['chat url --json', 'chat back', 'chat listener ses_two --pid 4242'])
+  expect(w.said()).toEqual(['chat url --json', 'chat back', 'chat listener ses_two --pid 4242', 'chat thread --pid 4242'])
 })
 
 test('a server waking from a sleep keeps the claim a window for the TUIs\' first beat (#1696)', async () => {
@@ -576,4 +579,61 @@ test('setup adds the tool and the hooks, and starts no poll or feed until a sess
     await stop?.()
   }
   expect((globalThis as Record<string, unknown>).__workbenchChatLane).toBeUndefined()
+})
+
+test('a Workbench-agent root session registers its thread once, stands by when it leaves the agent and comes back (#1702)', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'more' } })
+  const threads = () => w.calls.filter(c => c.args[1] === 'thread').map(c => [c.args.slice(2).join(' '), c.session])
+  expect(threads()).toEqual([['--pid 4242', 'ses_root']])                  // once, as the session: never per prompt
+  await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_root', agent: 'build' } })
+  w.sessions.ses_root!.agent = 'build'
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'in Build' } })
+  expect(threads().slice(1)).toEqual([['--standby --pid 4242', 'ses_root']])
+  w.sessions.ses_root!.agent = 'workbench'
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'back' } })
+  expect(threads().slice(2)).toEqual([['--pid 4242', 'ses_root']])         // attached again
+  // an older session picked from the list (or one begun in Build): no /new, so it follows nothing
+  // (the review of #1702, 2026-12-03); a session made at its first prompt, a /new, follows
+  w.sessions.ses_two!.time = { created: w.now() - FOLLOWS_MS }
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'hi' } })
+  expect(threads().slice(3)).toEqual([['--pid 4242', 'ses_two']])
+  w.answers['chat thread'] = { ok: false, out: "wb chat: invalid choice: 'thread'" }  // an older wb
+  w.sessions.ses_new = { id: 'ses_new', agent: 'workbench', time: { created: w.now() } }
+  w.screens.add('ses_new')
+  w.lane.shown('ses_new')
+  await w.lane.typed({ sessionID: 'ses_new', prompt: { text: 'new' } })
+  await w.lane.typed({ sessionID: 'ses_new', prompt: { text: 'again' } })
+  expect(threads().slice(4)).toEqual([['--pid 4242 --follows ses_two', 'ses_new']])  // failed: not again
+})
+
+test('the beat\'s shown is what a TUI shows now: one TUI leaving a session takes it off at once, another still on it keeps it, and none from before a sleep (#1702)', () => {
+  // the review of #1702 (2026-12-03): #1696's window (the claim's) read a session the TUI had left
+  // as shown 30 s more, and every session for 30 s after a wake: two live threads for one screen
+  const w = world()
+  w.screens.clear()
+  w.lane.shownAt.clear()
+  w.lane.shown('ses_root')
+  w.tick(SHOWN_AGAIN_MS)                                                 // its TUI says it again
+  w.lane.shown('ses_root')
+  w.tick(500)
+  w.lane.shown('ses_two')                                                 // one TUI: /new, or a switch
+  expect([w.lane.onScreen('ses_root'), w.lane.onScreen('ses_two')]).toEqual([false, true])
+  expect(w.lane.showing('ses_root')).toBe(true)                           // the claim's window, as #1696 had it
+  for (let i = 0; i < 4; i++) {                                         // two TUIs, each on its own, saying in turn
+    w.tick(SHOWN_AGAIN_MS / 2)
+    w.lane.shown('ses_root')
+    expect([w.lane.onScreen('ses_root'), w.lane.onScreen('ses_two')]).toEqual([true, true])
+    w.tick(SHOWN_AGAIN_MS / 2)
+    w.lane.shown('ses_two')
+    expect([w.lane.onScreen('ses_root'), w.lane.onScreen('ses_two')]).toEqual([true, true])  // never each other off
+  }
+  for (let i = 0; i < 3; i++) {                                         // a TUI closed: ses_root unsaid
+    w.tick(SHOWN_AGAIN_MS / 2)
+    w.lane.shown('ses_two')
+  }
+  expect([w.lane.onScreen('ses_root'), w.lane.onScreen('ses_two')]).toEqual([false, true])
+  w.lane.wokeAt = w.now() + 1                                             // a wake: every say before it is stale
+  expect(w.lane.onScreen('ses_two')).toBe(false)
 })
