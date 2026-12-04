@@ -38,6 +38,9 @@
   const SEG_MAX = 4                     // a segmented control up to this many choices, a <select> past it
   const OTHER = '\u0000other'           // the select's "Other model…" (never a model id: a NUL)
   const FILTER_AT = 12                  // a select of more choices gets a filter box above it (#1617)
+  // an engine list with online services' models gets it sooner: a service lists hundreds, and its own
+  // few engines plus a handful of a service's were already a scroll (the services review, 2026-12-04)
+  const ENGINE_FILTER_AT = 8
   const UNITS: Record<string, string[]> = { usd: ['$', t('/day')], 'usd-request': ['$', t('a request')] }
   // groups another view draws: Studio's rows (studio.ts), one table and one write path with these
   const ELSEWHERE = new Set(['studio'])
@@ -263,15 +266,18 @@
   // Every API model, a group per provider (the choices' `group`, each an <optgroup>), the ones in use
   // first, and past FILTER_AT a box above that narrows them by name, id or provider, the chosen one
   // kept: a cap of 12 cut the user's 111 to Anthropic's (#1617, 2026-11-27). The box's text is kept
-  // by row (`filters`) through a redraw, until a pick
+  // by row (`filters`) through a redraw, until a pick. An engine list (a role's Engine, Add a role's) has the
+  // user's own engines, then each online service's models under it (the choices' `service`), filtered by
+  // name or service past ENGINE_FILTER_AT (2026-12-04)
   function selectOf(row: SettingRow, value: unknown, at: string, pick: (v: string) => void, label = row.label) {
     const choices = Array.isArray(row.choices) ? row.choices : [], lit = choices.find(c => c.value === value)
+    const engines = choices.some(c => c.service)
     const sel = el('select', 'set-select')
     sel.setAttribute('aria-label', t(label))
     const fill = (q: string) => {
       const words = q.toLowerCase().split(/\s+/).filter(Boolean)
       const hit = (c: SettingChoice) => c.value === value ||
-        words.every(w => `${c.label} ${c.value} ${c.group || ''}`.toLowerCase().includes(w))
+        words.every(w => `${c.label} ${c.value} ${c.group || ''} ${c.service || ''}`.toLowerCase().includes(w))
       sel.replaceChildren()
       if (!lit) {                      // none chosen (an API role with no model), or one off the list
         const o = el('option', '', value == null || value === '' ? t('None') : value)
@@ -295,12 +301,13 @@
       sel.value = value == null ? '' : String(value)
     }
     let filter: HTMLInputElement | null = null
-    if (choices.length > FILTER_AT) {
+    if (choices.length > (engines ? ENGINE_FILTER_AT : FILTER_AT)) {
       filter = el('input', 'set-text set-filter')
       filter.type = 'search'
       filter.dataset.key = at
       filter.dataset.filter = '1'
-      filter.placeholder = t('Filter {n} models by name or provider', { n: choices.length })
+      filter.placeholder = engines ? t('Filter {n} models by name or service', { n: choices.length })
+        : t('Filter {n} models by name or provider', { n: choices.length })
       filter.setAttribute('aria-label', t('{label}: filter the list', { label: t(label) }))
       filter.autocapitalize = 'off'; filter.autocomplete = 'off'; filter.spellcheck = false
       filter.value = filters.get(at) || ''
@@ -393,7 +400,8 @@
         box.append(pick)
       }
     } else if (choices.length || row.other) {
-      box.append(selectOf(row, value, row.key, v => send(row.key, v)))
+      // `only`'s choices, not the row's every kind: a role that makes images listed the audio engines too
+      box.append(selectOf(row.only ? { ...row, choices } : row, value, row.key, v => send(row.key, v)))
     }
     const says = lit && pending(row.key) ? lit.says : row.says
     if (says) box.append(para('small set-says', t(says)))
@@ -833,41 +841,10 @@
     }
     return card
   }
-  // The section bar: the view scrolls under it, so a jump puts its target just below it, and the
-  // section in view is the lit one (aria-current), on a phone scrolled into the bar's row too
-  // index.html's bar (#settings-bar), beside #settings-rows: its sticky box is the whole view's, the
-  // device cards' under Web app too
-  let bar: HTMLElement | null = null
-  // a jump's section, lit while the view stays where it left it: a short last section, which can't reach
-  // the top, lit its neighbour below by the rule for the bottom
-  let here = '', hereTop = -1
-  const scroller = () => root && root.closest<HTMLElement>('.view')
-  const barHeight = () => bar && !bar.hidden ? bar.offsetHeight : 0
-  function scrollTo(at: HTMLElement) {
-    const view = scroller()
-    if (!view) { at.scrollIntoView({ block: 'start' }); return }
-    view.scrollTop += at.getBoundingClientRect().top - view.getBoundingClientRect().top - barHeight() - 8
-  }
-  function mark() {
-    const view = scroller()
-    if (!view || !bar || bar.hidden) return
-    const heads = [...root!.querySelectorAll<HTMLElement>('.set-h2')]
-    const line = view.getBoundingClientRect().top + barHeight() + 24
-    let now = heads.length ? heads[0].id.replace(/^settings-/, '') : ''
-    for (const h of heads) if (h.getBoundingClientRect().top <= line) now = h.id.replace(/^settings-/, '')
-    // the last section, short, can't reach the top: at the bottom, it is the one in view
-    if (heads.length && view.scrollTop + view.clientHeight >= view.scrollHeight - 2) now = heads[heads.length - 1].id.replace(/^settings-/, '')
-    if (here && Math.abs(view.scrollTop - hereTop) < 2 && heads.some(h => h.id === `settings-${here}`)) now = here
-    else here = ''
-    for (const b of bar.querySelectorAll<HTMLElement>('.set-jump')) {
-      const lit = b.dataset.section === now
-      if (lit) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current')
-      if (lit && bar.scrollWidth > bar.clientWidth) {  // a phone's row: the lit one in sight
-        const l = b.offsetLeft - bar.offsetLeft, r = l + b.offsetWidth
-        if (l < bar.scrollLeft || r > bar.scrollLeft + bar.clientWidth) bar.scrollLeft = l - 16
-      }
-    }
-  }
+  // The section bar (sections.ts, shared with Stats, Studio and Connect since 2026-12-04): index.html's
+  // #settings-bar, beside #settings-rows, so its sticky box is the whole view's, the device cards'
+  // under Web app too; made at mount
+  let bar: WbSections | null = null
   let refocus: { key?: string; tag: string; value?: string; field?: string; at?: number | null } | null = null  // a control the last redraw couldn't focus (disabled while it waits)
   function draw() {
     if (!root) return
@@ -903,7 +880,6 @@
       const titled = (g: string) => all.find(r => r.group === g && r.card)
       const titleOf = (g: string) => GROUPS.find(x => x[0] === g)?.[1] ?? titled(g)?.card ?? g
       const home = (g: string) => titled(g)?.section || (titled(g) ? 'roles' : 'experimental')
-      const jumps: HTMLElement[] = []
       if (changes.length) {              // closed until opened: who changed what, above every section
         const c0 = changes[0]
         const card = foldCard('changes', t('Recent changes'), `${changes.length} · ` + t('newest {name}, {ago}', { name: c0.label ? t(c0.label) : c0.key, ago: ago(c0.ts) }), false)
@@ -913,6 +889,7 @@
         card.append(list)
         out.append(card)
       }
+      const listed: WbSection[] = []
       for (const [id, name, base] of SECTIONS) {
         const groups = [...base.slice(0, id === 'roles' ? BUILT_IN : base.length), ...extra.filter(g => home(g) === id),
           ...(id === 'roles' ? base.slice(BUILT_IN) : [])]
@@ -921,31 +898,16 @@
         const made = drawn.map(g => groupCard(g, titleOf(g), drawn.length === 1 && titleOf(g) === name)).filter(c => c) as HTMLElement[]
         cards.prepend(...made)
         if (!cards.children.length && id !== 'web') continue  // Web app has the device cards after it
-        const sec = el('section', 'set-section')
-        sec.dataset.section = id
-        const h = el('h2', 'set-h2', t(name))
-        h.id = `settings-${id}`
-        sec.setAttribute('aria-labelledby', h.id)
-        sec.append(h, cards)
-        out.append(sec)
-        const jump = el('button', 'set-jump', t(name))
-        jump.type = 'button'
-        jump.dataset.section = id
-        jump.addEventListener('click', () => {
-          const at = root && root.querySelector<HTMLElement>(`#settings-${id}`)
-          if (!at) return
-          scrollTo(at)
-          here = id; hereTop = scroller()?.scrollTop ?? -1  // lit while the view stays where the jump left it
-          mark()
-        })
-        jumps.push(jump)
+        const s = { id, title: t(name) }
+        out.append(bar!.section(s, cards))
+        listed.push(s)
       }
-      if (bar) { bar.replaceChildren(...jumps); bar.hidden = false }
+      bar?.list(listed)
     }
-    if (!rows && bar) { bar.replaceChildren(); bar.hidden = true }
+    if (!rows) bar?.list([])
     drawing = true
     try { root.replaceChildren(out) } finally { drawing = false }
-    mark()
+    bar?.mark()
     if (typing && typing.key) {
       let input = root.querySelector<HTMLInputElement>(`.set-row[data-key="${CSS.escape(typing.key)}"] input${typing.other ? '[data-other]' : typing.filter ? '[data-filter]' : ''}`)
       if (!input && typing.other) {
@@ -963,7 +925,7 @@
       const card = root.querySelector<HTMLElement>(`.set-card[data-group="${CSS.escape(focusGroup)}"]`)
       if (card) {
         if (card instanceof HTMLDetailsElement && !card.open) { card.open = true; setOpen(focusGroup, true) }
-        focusGroup = ''; scrollTo(card)
+        focusGroup = ''; bar?.scrollTo(card)
       }
     }
     if (focusRow) {
@@ -1023,13 +985,7 @@
   WB.view('settings', {
     mount(r: HTMLElement) {
       root = r
-      bar = document.getElementById('settings-bar')
-      let queued = false                 // one mark a frame while it scrolls
-      scroller()?.addEventListener('scroll', () => {
-        if (queued) return
-        queued = true
-        requestAnimationFrame(() => { queued = false; mark() })
-      }, { passive: true })
+      bar = wbSections('settings', t('Settings sections'), document.getElementById('settings-bar'))
     },
     show() { showing = true; readOpen(); load() },
     hide() { showing = false },

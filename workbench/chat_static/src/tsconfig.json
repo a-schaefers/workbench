@@ -11,5 +11,5 @@
     "rootDir": ".",
     "outDir": ".."
   },
-  "files": ["types.d.ts", "i18n.ts", "story.ts", "app.ts", "stats.ts", "studio.ts", "connect.ts", "settings.ts", "tour.ts", "asks.ts"]
+  "files": ["types.d.ts", "i18n.ts", "story.ts", "app.ts", "sections.ts", "stats.ts", "studio.ts", "connect.ts", "settings.ts", "tour.ts", "asks.ts"]
 }

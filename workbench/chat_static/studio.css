@@ -8,10 +8,9 @@
 .view-in .sd-asking { margin: 0 0 4px; }
 .view-in .sd-foot { margin: 14px 2px 0; max-width: 46em; }
 
-/* the cards: one column in the phone's order, two from 1100 px (How you work and the notes left) */
-.sd-cols { display: grid; gap: 12px; align-items: start; }
-.sd-col { display: grid; gap: 12px; align-items: start; min-width: 0; }
-@media (min-width: 1100px) { .sd-cols.sd-two { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } }
+/* the cards under their sections' headings (sections.ts, 2026-12-04), one column at every width: a
+   section's two cards side by side left the found list half the view, and a hidden one an empty half */
+#studio-body .sd-cards { grid-template-columns: minmax(0, 1fr); }
 #studio-body details.sd-card { display: block; }
 .sd-card > summary .sd-what { display: inline; }
 @media (max-width: 600px) { .sd-card > summary .sd-what, .sd-card > summary .sd-sum-age { display: none; } }  /* the summary truncates: the answer first, the age inside */

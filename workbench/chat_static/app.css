@@ -121,6 +121,31 @@ body[data-view="settings"] #view-settings {
   color: var(--fg); font: inherit; font-size: 14.5px; cursor: pointer; }
 .switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
 
+/* A card view's sections and their bar (sections.ts: Settings', and Stats', Studio's and Connect's since
+   the owner, 2026-12-04: "just unify it so everything has a menu naturally on desktop in the topbar with
+   heading descriptions and natural divisions"): the bar stays at the top of the scrolled view, under the
+   page's header, the section in view lit as a thread's pill is (.th), one row that scrolls sideways on a
+   phone; each section a divider, a heading and a line saying what it is for */
+.set-bar[hidden] { display: none; }
+.set-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px;
+  padding: 8px 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+.view-in .set-jump { flex: none; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); color: var(--fg); font: 600 13.5px/1.2 var(--sans); cursor: pointer; white-space: nowrap; }
+.view-in .set-jump[aria-current="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.view-in .set-jump:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+@media (max-width: 600px) {
+  .set-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .set-bar::-webkit-scrollbar { display: none; }
+  .view-in .set-jump { min-height: 40px; }
+}
+.set-section { min-width: 0; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+/* the first section's own line under the bar's made two, 13 px apart (the UX review, 2026-12-04); a first
+   one hidden (Stats' Now with Live view off) passes that to the next */
+.set-section:first-of-type, .set-section[hidden]:first-of-type + .set-section { margin-top: 0; border-top: 0; padding-top: 0; }
+.view-in .set-h2 { margin: 0 0 12px; font: 600 20px/1.25 var(--serif); letter-spacing: .01em; }
+.view-in .set-h2:has(+ .set-blurb) { margin-bottom: 4px; }
+.view-in .set-blurb { margin: 0 0 12px; max-width: 72ch; color: var(--dim); font-size: 14.5px; line-height: 1.45; overflow-wrap: anywhere; }
+
 #tabbar { display: flex; flex: none; height: calc(56px + env(safe-area-inset-bottom));
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--panel); border-top: 1px solid var(--line); z-index: 2; }

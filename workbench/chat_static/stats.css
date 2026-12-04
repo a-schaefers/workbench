@@ -1,16 +1,12 @@
 /* The Stats view (#1285): Now and the history, after app.css. Every colour is a page token, so
    the charts follow light and dark with the rest */
 #stats-body { min-width: 0; }
-/* Now and History: the serif of the other views' titles, in sentence case (the unslop pass,
-   2026-12-04: uppercase tracked labels, NOW and HISTORY) */
-.st-h { margin: 4px 2px 8px; font: 600 18px/1.25 var(--serif); letter-spacing: .01em; color: var(--fg); }
-.st-hist-box .st-h { margin-top: 24px; }
+/* Now, Results and Spend: sections.ts's headings, each with its line (app.css's .set-section, 2026-12-04) */
 /* card titles in the serif Settings, Studio and Connect use: Stats' were the page's one sans */
 #view-stats .card h3 { margin-bottom: 8px; font: 600 16px/1.3 var(--serif); letter-spacing: .01em; }
 #view-stats .card h3 .st-dim { font-weight: 400; }
 .view-in .st-today { margin: 0 2px 12px; }
 .view-in .st-retry { margin: 0 0 8px; }
-.st-now-box[hidden] + .st-hist-box .st-h { margin-top: 4px; }
 .st-dim, .view-in .dim { color: var(--dim); }
 .view-in .ok { color: var(--ok-text); }
 .view-in .warn { color: var(--warn-text); }

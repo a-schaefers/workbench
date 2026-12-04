@@ -749,18 +749,26 @@ def _probe_row() -> dict:
 
 
 def _media_rows(m: dict | None) -> list[dict]:
+    """Studio and media's default engine rows: each kind's own engines (the user's files), and an online
+    service's model only while it is that kind's default, its value the real default, never the first
+    engine in its place. The services review (2026-12-04): a service's hundreds of models listed here,
+    and a paid one shown as the default video engine when none was named; a kind with fewer than two
+    choices has no row (one alone is no choice)."""
     out = []
     for kind, label, cmd in MEDIA:
-        k = ((m or {}).get("media") or {}).get(kind)
-        engines = (k or {}).get("engines") or []
+        k = ((m or {}).get("media") or {}).get(kind) or {}
+        default = k.get("default") if isinstance(k.get("default"), str) else None
+        engines = [e for e in k.get("engines") or [] if isinstance(e, dict) and isinstance(e.get("name"), str)
+                   and (not e.get("service") or e["name"] == default)]
         if len(engines) < 2:
             continue
-        # by its label and marks as a role's Engine row has it (_engines): "vidlab-grok · off this GPU"
+        # by its label and marks as a role's Engine row has it (_engine_label): "vidlab-grok · off this GPU"
         # here was "Grok Imagine (VidLab) · online" there, one engine with two names (the UX review,
         # 2026-12-04); "off this GPU" only for a local engine on another GPU
-        stops = [(e["name"], f"{_engine_name(e)}{_engine_mark(e) or ('' if e.get('gpu') else ' · off this GPU')}",
+        stops = [(e["name"], _engine_label(e) if e.get("service")
+                  else f"{_engine_name(e)}{_engine_mark(e) or ('' if e.get('gpu') else ' · off this GPU')}",
                   f"{_engine_name(e)} makes {_MEDIA_WORDS[kind]} unless a request names another engine.") for e in engines]
-        out.append(_choice(f"media-{kind}", "media", label, stops, k.get("default") or engines[0]["name"]))
+        out.append(_choice(f"media-{kind}", "media", label, stops, default))
     return out
 
 
@@ -772,7 +780,7 @@ def media_defaults(media: dict | None = None) -> list[dict]:
     media = cli._media_json() if media is None else media
     rows = {r["key"]: r for r in _media_rows({"media": media})}
     return [{"kind": kind, "label": label, "name": rows[key]["value"], "key": key}
-            for kind, label, _ in MEDIA if (key := f"media-{kind}") in rows]
+            for kind, label, _ in MEDIA if (key := f"media-{kind}") in rows and rows[key]["value"]]
 
 
 def _outbox_row(waiting: list[dict]) -> dict:
@@ -839,7 +847,9 @@ def _add_role_row(m: dict | None = None, gpu_only: bool = False, taken=()) -> di
                        "choices": [{"value": v, "label": lab, "group": g} for v, lab, _, g in _api_stops("", m, "", [])]})
     for kind, have in engines.items():
         fields.append({"name": f"engine-{kind}", "label": "Engine", "kind": "select", "when": {"does": [kind]},
-                       "value": _default_engine(m, kind, have), "choices": [{"value": v, "label": lab} for v, lab in have]})
+                       "value": _default_engine(m, kind, have),
+                       "choices": [{"value": v, "label": lab, **({"group": svc, "service": svc} if svc else {})}
+                                   for v, lab, svc in have]})
     return {"key": "add-role", "group": "addrole", "label": LABELS["add-role"], "kind": "form",
             "text": "The orchestrator agent gives it the tasks its Used for describes.",
             "fields": fields, "choices": [{"value": "add", "label": "Add", "says": "Adds the role."}]}
@@ -907,27 +917,46 @@ def _engine_mark(e: dict) -> str:
     return " · paid, online" if e.get("paid") else " · online" if e.get("online") else ""
 
 
-def _engines(m: dict | None) -> dict[str, list[tuple[str, str]]]:
-    """Each generator kind's engines as a role's engine picker lists them: {kind: [(engine, label)]},
-    an online one marked (`· paid, online`, or `· online`: media.listed), an audio one by what it
-    makes; a kind with none left out."""
+def _engine_label(e: dict, what: str = "") -> str:
+    """An engine as a picker lists it: the user's own by `_engine_name` and its mark; an online
+    service's model (media.choice's `service`, 2026-12-04) as "<label> · <service> · <price>", its
+    service said once (its label often ends with it) and "paid" where the service lists no price."""
+    if not e.get("service"):
+        return f"{_engine_name(e)}{what}{_engine_mark(e)}"
+    svc, name = str(e["service"]), _engine_name(e)
+    said = name if svc.casefold() in name.casefold() else f"{name} · {svc}"
+    return f"{said}{what} · {e['price'] if e.get('price') else 'paid'}"
+
+
+def _engines(m: dict | None) -> dict[str, list[tuple[str, str, str]]]:
+    """Each generator kind's engines as a role's engine picker lists them: {kind: [(engine, label,
+    service)]}, the user's own first (service ""), an online one marked (`· paid, online`, or `·
+    online`: media.listed), then each online service's models under it (media.choice's `service`;
+    a service lists hundreds, which the page filters), an audio one by what it makes; a kind with
+    none left out."""
     media = (m or {}).get("media") or {}
-    out: dict[str, list[tuple[str, str]]] = {}
+    out: dict[str, list[tuple[str, str, str]]] = {}
     for kind, subs in _GEN_KINDS.items():
+        own, svc = [], []
         for sub in subs:
             for e in (media.get(sub) or {}).get("engines") or []:
                 if not isinstance(e, dict) or not isinstance(e.get("name"), str):
                     continue
                 what = f" ({_MEDIA_WORDS[sub]})" if kind == "audio" else ""
-                out.setdefault(kind, []).append((e["name"], f"{_engine_name(e)}{what}{_engine_mark(e)}"))
+                s = str(e["service"]) if e.get("service") else ""
+                (svc if s else own).append((e["name"], _engine_label(e, what), s))
+        # a service's models together, the services in the order first met (audio's kinds had split them)
+        order = list(dict.fromkeys(s for *_, s in svc))
+        if have := own + sorted(svc, key=lambda x: order.index(x[2])):
+            out[kind] = have
     return out
 
 
-def _default_engine(m: dict | None, kind: str, have: list[tuple[str, str]]) -> str:
+def _default_engine(m: dict | None, kind: str, have: list[tuple[str, str, str]]) -> str:
     """The engine Makes <kind> starts a role on: its kind's default (Settings' default engine rows),
     else the first listed."""
     media = (m or {}).get("media") or {}
-    names = [n for n, _ in have]
+    names = [n for n, *_ in have]
     for sub in _GEN_KINDS[kind]:
         if (d := (media.get(sub) or {}).get("default")) in names:
             return d
@@ -943,9 +972,10 @@ def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
     stops = [(routes.GENERATOR_NONE, "Chat model (GPU or API)", "Runs as a subagent on its GPU or API model.")]
     kinds = {routes.GENERATOR_NONE: None}
     for kind, have in engines.items():
-        for engine, shown in have:
-            # the whole name: split at " (" cut "Grok Imagine (VidLab)" to "Grok Imagine" (the UX review, 2026-12-04)
-            stops.append((f"{kind}:{engine}", shown, f"Makes {routes.MAKES[kind]} with {shown}."))
+        for engine, shown, svc in have:
+            # the whole name: split at " (" cut "Grok Imagine (VidLab)" to "Grok Imagine" (the UX review, 2026-12-04);
+            # a service's model under its service (the page's <optgroup>, filtered past a few: 2026-12-04)
+            stops.append((f"{kind}:{engine}", shown, f"Makes {routes.MAKES[kind]} with {shown}.", *([svc] if svc else [])))
             kinds[f"{kind}:{engine}"] = kind
     now = row.get("generator") or routes.GENERATOR_NONE
     if len(stops) == 1 and now == routes.GENERATOR_NONE:
@@ -957,6 +987,8 @@ def _gen_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
     for ch in c["choices"]:
         if kinds.get(ch["value"]):
             ch["kind"] = kinds[ch["value"]]
+        if ch.get("group"):
+            ch["service"] = ch["group"]
     if now == routes.GENERATOR_NONE:
         c["hidden"] = True  # writes: What it does stands for it (wb settings still lists it)
     else:
@@ -984,7 +1016,7 @@ def _does_row(name: str, label: str, row: dict, m: dict | None) -> dict | None:
     c = _choice(f"does-{name}", name, label_of(f"does-{name}"), [d for d in DOES if d[0] in ("write", *kinds)],
                 gen[0] if gen else "write", caption="What it does", pick=pick)
     if gen:
-        shown = dict(engines.get(gen[0]) or []).get(gen[1], gen[1])
+        shown = {n: lab for n, lab, _ in engines.get(gen[0]) or []}.get(gen[1], gen[1])
         c["says"] = f"Makes {routes.MAKES[gen[0]]} with {shown}."
     return c
 
@@ -2283,7 +2315,9 @@ def _runs_on(a: list[str]) -> tuple[str, str] | None:
 def _audio_kind(engine: str) -> str | None:
     from . import audio
     try:
-        e = audio.engines().get(engine)
+        # a service's model too (the services review, 2026-12-04): engines() is the user's own, and
+        # `wb audio --default <service>/<model>` went unlogged
+        e = audio.pickable().get(engine)
     except (RuntimeError, OSError):
         return None
     kind = audio.kind_of(e) if e else None

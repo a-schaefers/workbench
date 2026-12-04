@@ -433,6 +433,80 @@ class Settings(Rows):
         self.assertEqual(next(c["says"] for c in by["gen-art"]["choices"] if c["value"] == "image:grok"),
                          "Makes images with Grok art (Hosted) · paid, online.")   # a pick's own, whole
 
+    def services(self) -> None:
+        """pixelforge, a made-up online service (test_services.py's adapter), its models listed: two image
+        models (one with a label and a price, one with neither), a video one and a music one."""
+        from tests.test_services import ADAPTER
+        from workbench import services
+        tmp = Path(self.tmp.name)
+        adapter = tmp / "pixelforge.py"
+        adapter.write_text(ADAPTER)
+        py = sys.executable
+        Path(os.environ["WB_SERVICES"]).write_text(json.dumps({"pixelforge": {
+            "label": "PixelForge", "key": "PIXELFORGE_API_KEY", "models": f"{py} {adapter} models",
+            "command": f"{py} {adapter} gen {{model}} {{out}} {{prompt}}"}}))
+        os.environ["PF_MODELS"] = json.dumps([{"id": "flux-x", "kind": "image", "label": "Flux X", "price": "$0.04"},
+                                              {"id": "pixel-2", "kind": "image"}, {"id": "clip-1", "kind": "video"},
+                                              {"id": "tune", "kind": "music"}])
+        self.addCleanup(os.environ.pop, "PF_MODELS", None)
+        services.refresh()
+
+    def test_a_roles_engine_picker_lists_each_services_models_under_it_with_label_and_price(self):
+        # 2026-12-04: a service's models are engines ("<service>/<model>"), and a generator role could pick
+        # none of them in Settings; they come after the user's own, under their service, with its price
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd}))
+        self.services()
+        doc = json.loads(self.routes.read_text())
+        doc["roles"]["art"] = {"custom": True, "label": "Art", "about": "art", "generator": "image:sketch"}
+        self.routes.write_text(json.dumps(doc))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        images = [c for c in by["gen-art"]["choices"] if c.get("kind") == "image"]
+        self.assertEqual([(c["value"], c["label"], c.get("group"), c.get("service")) for c in images],
+                         [("image:sketch", "sketch", None, None), ("image:paint", "paint", None, None),
+                          ("image:pixelforge/flux-x", "Flux X · PixelForge · $0.04", "pixelforge", "pixelforge"),
+                          ("image:pixelforge/pixel-2", "pixel-2 · PixelForge · paid", "pixelforge", "pixelforge")])
+        self.assertEqual(settings._argv(by["gen-art"], "image:pixelforge/flux-x"),
+                         ["route", "art", "--generator", "image:pixelforge/flux-x"])
+        # Add a role's Engine, the same list
+        add = next(f for f in by["add-role"]["fields"] if f["name"] == "engine-image")
+        self.assertEqual([(c["value"], c["label"], c.get("service")) for c in add["choices"]],
+                         [("sketch", "sketch", None), ("paint", "paint", None),
+                          ("pixelforge/flux-x", "Flux X · PixelForge · $0.04", "pixelforge"),
+                          ("pixelforge/pixel-2", "pixel-2 · PixelForge · paid", "pixelforge")])
+
+    def test_the_default_engine_rows_list_a_services_model_only_while_it_is_the_default(self):
+        # the services review (2026-12-04): a paid service model showed as the default video engine when it
+        # wasn't (the first engine stood in for none), and a service's hundreds of models filled the row
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd}))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": cmd}))
+        self.services()
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        image = by["media-image"]
+        self.assertEqual(([c["value"] for c in image["choices"]], image["value"]), (["sketch", "paint"], "sketch"))
+        # one engine of the user's and a service's video model, not the default: no choice, no row
+        self.assertNotIn("media-video", by)
+        from workbench import images
+        images.set_default("pixelforge/flux-x")
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        image = by["media-image"]
+        self.assertEqual(([(c["value"], c["label"]) for c in image["choices"]], image["value"]),
+                         ([("sketch", "sketch"), ("paint", "paint"), ("pixelforge/flux-x", "Flux X · PixelForge · $0.04")],
+                          "pixelforge/flux-x"))
+        self.assertEqual(settings.media_defaults()[0], {"kind": "image", "label": "Image engine",
+                                                        "name": "pixelforge/flux-x", "key": "media-image"})
+
+    def test_a_services_audio_model_set_as_a_default_is_logged_as_its_kinds_row(self):
+        # the services review (2026-12-04): _audio_kind read the user's own engines alone, so `wb audio
+        # --default <service>/<model>` was no Settings row's change and went unlogged
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        self.services()
+        self.assertEqual(settings._audio_kind("pixelforge/tune"), "music")
+        self.assertEqual(settings.key_for(["audio", "--default", "pixelforge/tune"]), ("media-music", "pixelforge/tune"))
+
     def test_every_role_on_one_side_draws_the_pickers_of_the_side_a_role_really_runs_on(self):
         # the correctness review (2026-12-04): Runs on is the role's own choice, but Every role on GPU
         # ran a role-on-API on the GPU with its GPU model's picker not drawn, and API only the reverse

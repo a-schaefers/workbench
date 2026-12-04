@@ -24,6 +24,8 @@
     "e2e_stats.mts",
     "e2e_settings.mts",
     "e2e_studio.mts",
+    "e2e_connect.mts",
+    "e2e_sections.mts",
     "e2e_tour.mts",
     "e2e_live.mts"
   ]

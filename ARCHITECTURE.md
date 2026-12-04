@@ -728,7 +728,7 @@ view has a **Spend this week** card (`chat.week_spend`, the state's `spend`; `dr
 Code used 56K tokens on the week's tasks. The GPU used 600 Wh, 0.18 at your electricity price.`, Claude's tokens every
 task's, GPU and API, said only with a figure, and `OpenCode's own tokens aren't measured.` when
 `opencode` counts any (with nothing else: `No orchestrator agent tokens or GPU energy recorded this week.`; with no task,
-`No tasks have run this week.`); the API dollars are History's This week's, said once (#1339).
+`No tasks have run this week.`); the API dollars are Results' This week's, said once (#1339).
 
 The energy: the runner's `_Power` thread samples `hardware.gpu_power_w()` every `POWER_EVERY`
 (10) s of a round into status `gpu_wh` (`runner.measures_power`: not a remote model, `remote_gpu`;
@@ -8798,7 +8798,11 @@ client; the server needs no browser.
   click. Read at each show and at the stream's `changed` (a token made or used, a message, who
   listens: `liveView`); a read that brings what is drawn draws nothing, one asked for while one is
   out goes after it (`again`), and a redraw keeps each card's open sections and a half-typed token
-  name (the owner, 2026-12-04). Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
+  name (the owner, 2026-12-04). Under its intro and links the section bar (*The section bar*, ids `connect-<id>`; the
+  owner, 2026-12-04: "The connect tab also needs a top bar menu and natural headings with divisions"), then three
+  sections, each a heading and a line saying what it is for: Programs connected (`tokens`: Tokens, then Check a token),
+  Connect a program (`ways`: the HTTP API, MCP, A2A and the skill) and The orchestrator agent (`agent`: the wb CLI, the
+  Claude Code plugin and the OpenCode plugin), each its cards in `.cn-cols`. Its data is GET `/api/connect` (`chat.connect_data`), built from what runs: `ROUTES`
   with `agent_may` and `owner_only` per route (`chat.route_table`, its line from `ROUTE_SAYS`,
   which a test holds to `ROUTES`, with no issue numbers), and the MCP server's own `TOOLS`, `TIER` and `TOOL_ROUTES`
   (`chat.mcp_tools`, the script loaded by its path; each tool's line the page's own, `chat.TOOL_SAYS`,
@@ -9422,7 +9426,7 @@ waiting for their words in `wb-chat-dictate`, bytes in IndexedDB beside the draf
 so after a reload or an outage too); the words join the box's end; a refusal shows on the banner (`note`) and drops the clip. The receipt texts
 (`receipt.blocked` while the driver waits on a prompt), the state line (`drawState`, *The driver's state line*: a notice is no thread row since
 #1355, and no dialog cards since #1350) and the Settings and Stats cards (*How the chat works*: the story's `lane`, `rule.terminal` (a prompt is answered in the terminal and
-the line at the top says while one waits); *While away*, `#away-when`, the away rule alone; `drawSpend` shows no currency sign, as `wb spend`, #845, and no API dollars, #1339 (History's This week has them); no score or saving, #1618) are in `app.ts`. Over plain HTTP
+the line at the top says while one waits); *While away*, `#away-when`, the away rule alone; `drawSpend` shows no currency sign, as `wb spend`, #845, and no API dollars, #1339 (Results' This week has them); no score or saving, #1618) are in `app.ts`. Over plain HTTP
 off localhost the page isn't a secure context: own ids, `copyText` (#745), no install or push.
 
 **The shell** (#1284; the owner, 2026-11-24: merecatholicity.com's three buttons at the foot; Studio the
@@ -9463,7 +9467,7 @@ the ids are as they were, and `drawShown` draws the cards of the view shown (`dr
 The manifest has no shortcuts to the views: the keyed one is built in `chat.py`, and a shortcut without the key
 would open an iPhone app keyless.
 
-**The views' API** (`window.WB`, frozen, set by `app.ts` before `stats.ts`, `studio.ts`, `connect.ts`, `settings.ts`, `tour.ts` and `asks.ts` (OpenCode's prompts' cards, #1708) run:
+**The views' API** (`window.WB`, frozen, set by `app.ts` before `sections.ts` (*The section bar*), `stats.ts`, `studio.ts`, `connect.ts`, `settings.ts`, `tour.ts` and `asks.ts` (OpenCode's prompts' cards, #1708) run:
 `defer`, after it; `stats.css`, `settings.css`, `studio.css`, `connect.css` after `app.css`; no `token()`: the page
 holds no token past its first answer, #1707), `api(path, init?)` (`keyedFetch`, the key's header, and `cache: 'no-store'`; a plain-object body is
 sent as JSON, and a JSON or string body gets `Content-Type: application/json`), `post(path, body)`
@@ -9529,6 +9533,24 @@ Stats' state words were drawn in the fills, 2.8 to 4:1 in light (#1556); fills, 
 icons keep `--ok`, `--warn`, `--accent`. Secondary text is `--dim`; `--faint` is a border or
 decoration only, never text (2.35:1 in Claude light, 3.29:1 in Claude dark, 3.18:1 in OpenCode dark:
 the day divider, the about tag, captions, "Changed by", #1560).
+
+**The section bar** (`sections.ts`; Settings' first, then Stats', Studio's and Connect's, the owner, 2026-12-04: "just
+unify it so everything has a menu naturally on desktop in the topbar with heading descriptions and natural
+divisions"; Chat has none). `wbSections(prefix, label, bar?)`, a page global (a plain script loaded after `app.js` and
+before the views), gives a view `{bar, section, list, blurb, mark, scrollTo}`: `bar` is the `nav.set-bar` (index.html's
+`#settings-bar`, or one it makes, which the view places above its sections); `section({id, title, blurb?}, ...kids)`
+a `section.set-section[data-section]` with a divider (the first none: the bar's line is its; a hidden first one, Stats'
+Now with Live view off, passes that to the next), its `h2.set-h2#<prefix>-<id>` and, given one, a `p.set-blurb` line
+under it saying what the section is for in plain words; `list(sections)` the bar's `.set-jump` buttons
+(`#<prefix>-go-<id>`), kept while the list is the same so a redraw never takes a focused one away, and the bar hidden
+with fewer than two; `blurb(id, text)` a line said again (Studio's name the driver). The bar is sticky at the top of
+the scrolled view (`.view`, under the page's header), wrapping on a desktop, one row that scrolls sideways at 600 px
+and narrower (no new colours: a thread pill's look, `.th`); a click scrolls its heading to just under the bar
+(`scrollTo`, the bar's height taken off), and the section in view is `aria-current` (`mark`, on the view's scroll, a
+frame at a time, and after each draw; a jump's section stays lit while the view stays where it left it, as a short
+last section can't reach the top; on a phone the lit one is scrolled into the bar's row; a hidden section's heading
+is passed over). Its CSS is `app.css`'s. `tests/e2e_sections.mts` holds Stats', Studio's and Connect's bars to it
+(*The tests*).
 
 **The page's language** (the owner, 2026-12-03, an idea from a friend's app, our own code;
 `docs/translations.md`). English is the source; a language is a catalog,
@@ -9600,8 +9622,11 @@ never uses (`web.PLURALS`, CLDR's); a string not translated yet or no longer sai
 (`coverage`), never failed, so a page change never waits on a translator.
 
 **The Stats view** (#1285; `stats.ts`, `stats.css`; it took over the pane's Stats tab, *Seeing
-what the agent does*). `WB.view('stats', …)`: `mount` puts two sections in `#stats-body`, Now
-(`.st-now-box`) and the history (`.st-hist-box`), drawn apart so a tick redraws Now alone. `show`
+what the agent does*). `WB.view('stats', …)`: `mount` puts its section bar and three sections in `#stats-body`
+(`sections.ts`, *The section bar*; ids `stats-<id>`): Now (`now`, `.st-now-box`, hidden with Live view off and then
+not in the bar), Results (`results`, `.st-hist-box`, the history) and Spend (`spend`, index.html's `#spend-card`
+moved under it at mount; `app.ts`'s `drawSpend` fills it by id), each a heading and its line; Now and the history
+drawn apart so a tick redraws Now alone. `show`
 fetches `GET /api/stats` (`{feed, routes, models}`, the feed `wb stats --json`'s), again at the
 stream's `changed` (a task accepted, an API step's spend: `liveView`; it read every 60 s, `REFETCH_MS`,
 until 2026-12-04) and once `feed.until` (the next local midnight) passes; a failure says `Couldn't
@@ -9650,8 +9675,9 @@ task sheet's note, `taskNote`, says it, the catalog name the strip's too, else t
 work absorbed, questions, Claude's tokens a task, 30 days' bars, bests or milestone: #1322 took
 them from the feed and the pane. The charts are inline SVG built in `stats.ts` (no library, so the CSP holds),
 coloured by the page's tokens (`--accent`, `--accent-soft`, `--line`, `--ok`, `--warn`, `--bad`) in
-each theme; its words in a state's colour take the text shades (`--ok-text`, `--warn-text`, `--accent-text`, #1556). Now and History
-are serif headings in sentence case, the cards' titles the serif the other views use. Spend this week (`#spend-card`) stays below, the history's width, drawn by `app.ts`.
+each theme; its words in a state's colour take the text shades (`--ok-text`, `--warn-text`, `--accent-text`, #1556). Now, Results
+and Spend are the section bar's serif headings, the cards' titles the serif the other views use. Spend this week (`#spend-card`) is
+under Spend, the history's width, drawn by `app.ts`.
 
 
 **The task sheet** (#1201, `app.ts`'s `showTaskSheet`): away, the strip's one line was all the
@@ -9725,7 +9751,7 @@ A change to `chat.py` or `chat_static/` also gets the browser test, in CI (*The 
 output the page draws: `settings.py`, `runs.py`, `stats.py`, `top.py`, `savings.py`, `story.py`, `mod/types/wire.d.ts` (#1528).
 
 **The page's TypeScript** (#1323, the owner, 2026-11-24: "either typescript or purescript, no more
-javascript"). `chat_static/src/` holds the sources: `app.ts`, `stats.ts`, `settings.ts`, `studio.ts`, `connect.ts`, `tour.ts`, `asks.ts` (the pages,
+javascript"). `chat_static/src/` holds the sources: `app.ts`, `sections.ts`, `stats.ts`, `settings.ts`, `studio.ts`, `connect.ts`, `tour.ts`, `asks.ts` (the pages,
 `src/tsconfig.json`: lib dom) and `sw.ts` (the service worker, `src/tsconfig.sw.json`: lib
 webworker, its `sw.d.ts` giving lib.webworker's `WorkerGlobalScope` the `ServiceWorkerGlobalScope`
 members it uses). Each is still a plain script, an IIFE (the worker's at its top), never a module: the pages share
@@ -10701,7 +10727,8 @@ setting touches only Python. The chat server draws from it (#1280); nothing in i
   significant api --api x --thinking on` is None; `--api=x` reads as `--api x`; a role's side with `--api`, `--gpu`
   or `--busy` is its Runs on, `role-<role>` `api`, `both` (`--busy api`) or `gpu` (`_runs_on`, 2026-12-04), and
   `wb route <role> fallback X` its `fallback-<role>`;
-  an audio engine's row by the engine's kind, `_audio_kind`; the studio's `studio.page`, How you work's
+  an audio engine's row by the engine's kind, `_audio_kind` (from `audio.pickable()`, so a service's model set as a
+  default is its kind's row's change too: the services review, 2026-12-04); the studio's `studio.page`, How you work's
   `wb studio page --set-file …` whatever its flags, and `studio.limit`, `wb studio limit <value>`, *The
   studio*); `current(key)`, the row's value read
   in-process from the files its command writes (routes.json, coding.json, …, chat.json; never the
@@ -10769,7 +10796,8 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   makes none; its `rule` what a value its pattern refuses is told); `does`, What it does (a `choice` field, while an
   engine is set up: Writes or Makes images, audio or video); for Writes `via`, Runs on GPU | API | Both (optional, the
   GPU), `gpu`, its GPU model (optional, Auto), `api`, its API model (needed on API or Both; without an API provider no
-  Runs on and no API model); for a kind, `engine-<kind>`, its engine (needed, its default first). A field's `when`
+  Runs on and no API model); for a kind, `engine-<kind>`, its engine (needed, its default first; the same list as a
+  role's Engine, an online service's models with their `group` and `service`). A field's `when`
   (`{field: [values]}`) shows it only for those values of the others; one not shown is neither needed nor sent. Its
   button waits, dimmed, until every needed field shown has a value, and a line under it names them, `Needed first:
   Label, Used for.` (a form of one field, a role's Used for, only dims). `settings._add_argvs` checks the fields (`routes.custom_why`,
@@ -10802,7 +10830,11 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   caption Engine): its chat model (`none`) or each engine, `image:<name>`, `audio:<name>` and `video:<name>` by kind, each
   choice its `kind`, labelled by the engine's `label` (an audio one by what it makes) and marked `· paid, online` or
   `· online` (`media.listed`'s `online` and `paid`: an online engine with `"paid": true`, or with a `key` and no
-  `"paid": false`) → `wb route <role> --generator <value>`, each choice's `says` `Makes <kind> with <its label, whole>.`;
+  `"paid": false`); the user's own first, then each online service's models (`media.choice`'s `service`, 2026-12-04:
+  `<service>/<model>`, a service lists hundreds) under their service, each choice's `group` and `service` the
+  service's name (the page's `<optgroup>`, and its filter past `ENGINE_FILTER_AT` 8, `Filter N models by name or
+  service`), labelled `<label> · <service> · <price>` (`_engine_label`: the service said once, its label often ending
+  with it; `paid` where it lists no price) → `wb route <role> --generator <value>`, each choice's `says` `Makes <kind> with <its label, whole>.`;
   on the card while set, only its kind's (`only`), its own `says` empty (What it does, above it, says the engine), `hidden` while the role writes; an engine since taken out of its file is listed as `(gone)`.
   `does-<role>`, What it does (`settings._does_row`, 2026-12-04: on a role of the user's own, and on a built-in only while
   it makes something, the built-ins being Writes): Writes or Makes images|audio|video (a kind with an engine) →
@@ -10887,9 +10919,12 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   (no six-row cap) → `wb model sizes <id> [size]`; `optimize`, an action (`start`) beside its
   status line → `wb optimize start`.
 - *media* (2026-12-04, from *shared* and *gpu*): `studio-pointer`, an info row (`STUDIO_POINTER_TEXT`, `view:
-  "studio"`); `media-image|speech|sfx|music|video`, each only with two or more engines → `wb image|audio|video
+  "studio"`); `media-image|speech|sfx|music|video` (`_media_rows`), each the kind's own engines (the user's files) and an
+  online service's model only while it is the kind's default, only with two such choices or more, its value the real
+  default and never the first engine in its place (the services review, 2026-12-04: a paid service model showed as the
+  default video engine when it wasn't) → `wb image|audio|video
   --default <name>` (`settings.MEDIA`; video #1652), each engine named as a role's Engine row names it (its `label`,
-  `· paid, online` or `· online`), `· off this GPU` only for a local engine on another GPU (the UX review, 2026-12-04:
+  `· paid, online` or `· online`; a service's model `_engine_label`'s), `· off this GPU` only for a local engine on another GPU (the UX review, 2026-12-04:
   one engine had two names on the page).
 - *api* (one `api-none` note, `NO_PROVIDER`, with no stored key and no role's API model; with
   `wb route --json`'s `catalog_error` set, `CATALOG_FAILED` naming it instead, #1342):
@@ -10914,7 +10949,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `PAGE_MAX` bytes, written to a temp file `page-*.md` in `studio.state_dir()`, removed after the call →
   `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.found` (`found`: found.json as `wb studio` wrote it,
   `age`, and `defaults`, `settings.media_defaults`: `[{kind, label, name, key}]`, each media kind's default engine as
-  its `media-<kind>` row in *media* has it, a kind only while that row is drawn, two engines or more, read in-process
+  its `media-<kind>` row in *media* has it, a kind only while that row is drawn with a default, two choices or more, read in-process
   through `cli._media_json`, #1751); `studio.learned` (`learned`: `notes`, newest first, and `user_notes`, wb notes
   as `[{id, text}]` in their order, `cli.user_notes`, #1751) and, with any, `studio.drop` (an action, a `Drop`
   choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting) and `studio.user-drop`
@@ -11214,12 +11249,8 @@ alone, and a generic renderer: a new setting touches only Python.
   Deep workflows…) draws that card open and untitled, its heading the section's; Asking first keeps its fold, whose
   line says its level. Above them index.html's
   `nav#settings-bar.set-bar` (beside `#settings-rows`, so its sticky box is the whole view's; `hidden` until rows
-  are drawn), a `.set-jump` button per section drawn, sticky at the top of the scrolled view (`#view-settings`), wrapping on a
-  desktop, one row that scrolls sideways at 600 px and narrower (no new colours: a thread pill's look, `.th`); a
-  click scrolls its heading to just under the bar (`scrollTo`, the bar's height taken off), and the section in view
-  is `aria-current` (`mark`, on the view's scroll, a frame at a time, and after each draw; a jump's section stays lit
-  while the view stays where it left it, `here`, as a short last section can't reach the top; on a phone the lit one
-  is scrolled into the bar's row). No `#settings/<section>` hash: the router knows only its views and `#t/`.
+  are drawn), *The section bar* (`sections.ts`, `wbSections('settings', …)`; Settings' headings have no line under
+  them). No `#settings/<section>` hash: the router knows only its views and `#t/`.
 - **Groups** are `.card`s (`.set-card[data-group]`, an `h3` each) in a section's `.cards` box (from 1100 px two CSS
   columns, `columns: 2`, each card `break-inside: avoid`, the device cards' too: a grid row as tall as its
   taller card left about 1,000 px empty beside Orchestrator and subagents, the web app's review, 2026-11-26), in `GROUPS`
@@ -11374,8 +11405,15 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
 `wb-settings-wrote` on `document` (true while it waits) so Settings doesn't toast it as another's change.
 
 - **The page**: the `h1` "Studio", `intro` (the `studio.page` row's, story.py's `studio.intro`: "The tools <who> uses
-  for pictures, sound, video and 3D, and how you like that work done.", the owner's unslop pass, 2026-12-04), the cards,
-  and `precedence` under them. Studio holds what the driver finds and learns; every choice from a set or a
+  for pictures, sound, video and 3D, and how you like that work done.", the owner's unslop pass, 2026-12-04), the section
+  bar (*The section bar*, ids `studio-<id>`), the sections, and `precedence` under them. **Sections** (the owner,
+  2026-12-04: "same with studio"), each a heading and a line naming the driver (said again at each fill, `S.blurb`):
+  Your preferences (`you`: How you work and the notes; "What <who> knows about the pictures, sound and video you make:
+  your own words, and the notes it keeps as it learns."), Tools on this computer (`tools`: How <who> will choose and What
+  <who> can use; "The apps, commands and generators <who> found here, and how it picks one for a job.") and Online services
+  (`services`: found.json's `services` items, a card of their own, `section.card.sd-card.sd-services`, not folded, a line
+  each as What <who> can use draws one; "Services on the internet <who> can make pictures, sound and video with. They
+  charge for what they make."; hidden, and not in the bar, with none found). Studio holds what the driver finds and learns; every choice from a set or a
   number is Settings' (the same review: Asking first and the paid limit moved there, *The Settings view*). The
   driver is named as the state's `driver.who`
   names it, else (no one driver: `Claude or OpenCode`) the `studio.page` row's `who`, else the story's `any`; the rows' own sentences
@@ -11392,11 +11430,11 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   place; Ask <who> to look again; the counts; a legend; the line on what subagents get (ffmpeg, ffprobe and magick,
   plus any connected app the user has given them); one `details.sd-group`
   per kind made, its name in sentence case and its count dim, the first `GROUP_SHOWN` 5 rows then `and N more in <group>`, each row the name and its dim
-  tags, `new` in the accent text; each media kind's default engine (the row's `defaults`, #1751) a `default <kind>
+  tags, `new` in the accent text (every kind but the online services, which are their own section's); each media kind's default engine (the row's `defaults`, #1751) a `default <kind>
   engine` tag on its item, read-only, a link (`.sd-default`) that opens Settings at that `media-<kind>` row (`wb-settings-row`),
   and one this look didn't find said in a line with the same link; a service's row tagged `service` (and `no key in this
-  shell` when `key_set` is false), `N services` in the counts line; the Online services group last, apart from the local
-  tools (2026-12-04): a service's label as its name (the name in its title; the closed group's summary names labels
+  shell` when `key_set` is false), `N services` in the counts line; the online services under Online services, apart from the local
+  tools (2026-12-04; its folded line names the local kinds alone): a service's label as its name (the name in its title; the closed group's summary names labels
   too), `N image models` and the like, `role <r> uses <model>` in the accent text (`role <r> uses <model>, no longer
   listed` in the warning text, `.sd-warn`, once the service dropped it), `its last model list failed`, `no models
   listed yet: wb services refresh` (or `no models in its list`), a how-to alone's `not set up as an engine yet: ask
@@ -11406,9 +11444,8 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   notes, wb notes (the mod and the OpenCode plugin hand them only to a session in workbench mode) (`user_notes`: Asking's answers to offers, the declined ones too, #1751), each a number and a Drop
   sent at once by its id as `studio.user-drop`; then, under `From <who>` when both are there, the driver's own,
   the newest `NOTES_SHOWN` 5, each with its number, day and a Drop sent at once by its id, then `and N more`; Ask
-  about them). From 1100 px two
-  columns (`.sd-two`, How you work and the notes left, How it will choose and what it can use right), else
-  one in the phone's order: How it will choose, How you work, What it can use, the notes. Open from 601 px
+  about them). One column at every width under the sections (`.sd-cards`; the two columns, `.sd-two`, went with the
+  sections, 2026-12-04): How you work, the notes, How it will choose, What it can use, the services. Open from 601 px
   and closed on a phone until the user folds one: localStorage `wb-studio-open` (`{<card>: bool}`, the
   user's toggles alone, read inside try/catch). A card is filled again only when what it shows changed,
   so a click isn't lost to a poll.
@@ -11432,7 +11469,7 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   says in a line, as it keeps How you work. The card's hint says whose the page is: `Yours and <who>'s: <who>
   adds what it learns about how you work and tells you each change; edit anything.`
 
-`tests/e2e_studio.mts` checks it once per device: the layout (no Asking first card, no switch or number box; the widened opening line) and who keeps How you work, the pointer and its button opening Settings' Asking first card, a Save, typing kept while a Save is out, a clash, Claude's own write toasted, a standing note (wb notes) listed and dropped, and the default image engine's mark opening Settings at its row with its control focused (#1751) (*The tests*).
+`tests/e2e_studio.mts` checks it once per device: the layout (one column, each card in its section; no Asking first card, no switch or number box; the widened opening line), the section bar (`e2e_sections.mts`), the online services a section of their own, and who keeps How you work, the pointer and its button opening Settings' Asking first card, a Save, typing kept while a Save is out, a clash, Claude's own write toasted, a standing note (wb notes) listed and dropped, and the default image engine's mark opening Settings at its row with its control focused (#1751) (*The tests*).
 
 ### The tour (tour.ts)
 
@@ -16277,7 +16314,8 @@ shell has its own session, `AI_AGENT=opencode` and `WB_TASK` (`DRIVER_ENV`, `sto
 whose roles, OpenCode config and OpenCode are its own too (`WB_ROUTES`, `WB_OPENCODE_CONFIG`, `WB_OPENCODE_BIN`
 `false`: the Settings rows read `wb route --json` and `wb models --json`, and the user's catalog, read into its
 hosted.json, renamed the Stats check's providers, #1286), and its media engines its own (`WB_AUDIO`,
-`WB_IMAGES`, `WB_VIDEOS`: an engine of the user's gave each role a generator row under More, #1720), WebKit as an iPhone 13
+`WB_IMAGES`, `WB_VIDEOS`: an engine of the user's gave each role a generator row under More, #1720; `WB_SERVICES`, whose
+models are engines too, 2026-12-04), WebKit as an iPhone 13
 and Chromium (`$CHROMIUM`, `/usr/bin/chromium`, else Playwright's) as a Pixel 7, then at a desktop's 1280×800
 (`DESKTOP`: the checks through Settings', then the shell's alone). The key (#1707): gone from the address and
 never stored, the session's proof kept and sent on a reload with no `Authorization`, an older page's stored
@@ -16290,8 +16328,11 @@ only (#1707's reviews). The shell (`shell`, #1284): the bar at the foot
 on a phone and the rail on the desktop (and with an iPhone's sideways insets, app.css with them written in for
 `env()`, each tab 44 px or wider, #1413), the hash and Back, the Chat tab's badge, the bar hidden with the keyboard
 (a visual viewport made short by hand; on the Pixel the whole page too, #1414), the cards' styles kept out of the chat (the intro's `<code>`), `window.WB`, and the gear's old checks from Settings and Stats (`goTo`);
-then each view's own, `e2e_stats.mts`, `e2e_settings.mts` and `e2e_studio.mts` (`check(page, ctx)`, `E2eCtx`, once
-per device; Studio's: the cards' places, a Save of How you work through the server, what is typed while a Save's
+then each view's own, `e2e_stats.mts`, `e2e_settings.mts`, `e2e_studio.mts` and `e2e_connect.mts` (`check(page, ctx)`, `E2eCtx`, once
+per device; Stats', Studio's and Connect's section bars through `e2e_sections.mts`'s `sections(page, ctx, view, ids)`
+(*The section bar*: the bar lists each section shown, in order, by its heading; every heading has its line; a click on
+each, last to first, brings its heading into view under the bar and lights it; the bar stays at the view's top; no
+sideways scroll, and a phone's bar one row); Connect's: its cards each in its section; Studio's: the cards' places, a Save of How you work through the server, what is typed while a Save's
 answer is held back (the page's own `fetch` wrapped: a route sees no service worker's request) kept as a draft and
 saved next, a clash made with `wb studio page` under `CLAUDECODE` and won with Save yours over it, the
 card's hint saying Claude keeps How you work and tells each change, no Asking first there but its pointer, whose
@@ -16311,7 +16352,7 @@ route cap` and routes.json written by hand show in Settings, `wb notes add` and 
 task accepted in Stats' history and Spend, a token made (`chat.agent_add`) in Connect with a half-typed name and
 an opened section kept, a run in the runs strip and `wb settings set theme` worn, and a note made while the server
 was down once the page is back on the line; each never reloaded (`window.sameLoad`).
-The six are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
+The eight are TypeScript, ES modules (`.mts`: Node and tsc both read them as such) run by Node with
 their types stripped; `tests/tsconfig.json` checks them strict, against `@types/node`, lib dom (the code
 `page.evaluate` runs) and `tests/e2e_page.d.ts` (what a check leaves on the page's `window` and `document`,
 and the page's own `types.d.ts`); Playwright stays `any`, loaded from `$PLAYWRIGHT` at run time. `e2e_stats.mts` (#1285): a fixture
@@ -16321,7 +16362,8 @@ read came, #1418), the labels in `statsLines`' order and none of the rows
 #1322 took (Streak, Last 30 days, Bests, Milestone, Questions, a score or estimate); `/api/top` opened on showing Stats with Live view on, let go on leaving it, never opened
 with Live view off; Now from fixed ticks (the GPU and RAM cards, the running rows, the rack folded,
 the queue); shown out of reach, `Not updated` with Try again, read again at the `online` event with no tab switch
-(#1412); no sideways scroll at a phone's width and at 1280 px (two columns); the empty state.
+(#1412); no sideways scroll at a phone's width and at 1280 px (two columns); the section bar, Spend this week under
+Spend; the empty state.
 Where the server answers neither `/api/stats` nor `/api/top`, the page's `fetch` stands in (the
 real `wb stats --json` of the run's `WB_HOME`; a held stream): Playwright's routes stop holding
 requests once the worker registers (#1223). The Settings
@@ -16341,7 +16383,10 @@ open them all through `wb-settings-open`); a radio group one Tab
 stop, its arrows moving the focus and picking nothing; a role's API choice with
 no model opening its API model list under the row, a pick sending the model, then the role's API (#1558); an API model
 list of 16 in four groups, its filter box narrowing it by name and by provider and id, the chosen one kept, through a
-redraw, cleared by Escape and by a pick (#1617), and none over one model; "Other model…": Escape closes
+redraw, cleared by Escape and by a pick (#1617), and none over one model; a generator role's Engine with an online
+service's nine models: its own two engines, then the nine under the service's `<optgroup>`, no other kind's engine,
+`Filter 11 models by name or service`, the filter narrowing it and a pick sending `image:<service>/<model>`
+(2026-12-04); "Other model…": Escape closes
 the input, the select back on the row's value, and Enter sends the typed id; a note drawn beside a choice in its
 group; a row's `` `…` `` drawn as `<code>`; a number's Enter and Off; `help`'s toast; the layout at the phone's width, and on the desktop at 1280 px
 (two columns) and 390 px (one), nothing past the view's edge. Its calls to `/api/settings` go through a page-side
@@ -17032,7 +17077,12 @@ doc needs its own `!/` line).
   lowest effort, still cheaper than On); **`settings.GROUPS` and `KINDS`** ↔ `settings.ts`'s `GROUPS` (order and
   names) and `SECTIONS` (which section each group is in, 2026-12-04) and its kinds; **a row's `caption`, `on`, `aside`,
   `only`, `pick`, `gpu_busy`, `section` and a form field's `when`, `from`, `taken` and `choice` kind** ↔ wire.d.ts's
-  `SettingRow`/`SettingField` and settings.ts's `groupCard`, `drawRow` and `form`; **`routes.name_from`** ↔ settings.ts's
+  `SettingRow`/`SettingField` and settings.ts's `groupCard`, `drawRow` and `form`; **an engine choice's `service`** (`settings._gen_row`,
+  `_add_role_row`, 2026-12-04) ↔ wire.d.ts's `SettingChoice` and settings.ts's `selectOf` (its filter's wording and
+  `ENGINE_FILTER_AT`); **a view's section ids** (`sections.ts`: `<prefix>-<id>` headings, `<prefix>-go-<id>` buttons;
+  Stats' `now`, `results`, `spend`, Studio's `you`, `tools`, `services`, Connect's `tokens`, `ways`, `agent`) ↔
+  `e2e_sections.mts`' callers (e2e_stats, e2e_studio, e2e_connect); index.html's `#spend-card` ↔ stats.ts's mount,
+  which moves it under Spend; **`routes.name_from`** ↔ settings.ts's
   `nameFrom` (the name Add a role shows is the one wb makes; e2e_settings' `docs-fr-2`); and #1280's `/api/settings` shapes ↔ its `load` and `pump` and `e2e_settings.mts`'s
   stand-in; **the change line**
   (`routes.change`, `cli.start_line`) → the mod's dialog, which shows what `wb route --dry-run --json` prints (an API

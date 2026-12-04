@@ -82,7 +82,6 @@
   const bytes = (t: string) => new TextEncoder().encode(t).length
   const lineCount = (t: string) => t ? t.replace(/\n$/, '').split('\n').length : 0
   const wide = () => matchMedia('(min-width: 601px)').matches
-  const columns = matchMedia('(min-width: 1100px)')
   const store = {
     get<T>(k: string): T | null { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) as T : null } catch { return null } },
     set(k: string, v: unknown) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)) } catch {} },
@@ -229,8 +228,6 @@
   const head = el('div', 'sd-head')
   const intro = el('p', 'sd-intro')
   const failBox = el('div', 'card sd-fail')
-  const cols = el('div', 'sd-cols')
-  const left = el('div', 'sd-col'), right = el('div', 'sd-col')
   const foot = el('p', 'small sd-foot')
   head.append(intro)
 
@@ -249,6 +246,28 @@
   }
   const chooseCard = card('choose'), pageCard = card('page'), foundCard = card('found'), notesCard = card('notes')
   const CARDS: [string, Card][] = [['choose', chooseCard], ['page', pageCard], ['found', foundCard], ['notes', notesCard]]
+  // the online services, a card of their own under their own heading (the owner, 2026-12-04: "Online
+  // services" a category apart from the local tools): not folded, the heading names it, a line a service
+  const servicesBox = el('section', 'card sd-card sd-services')
+  servicesBox.dataset.card = 'services'
+  servicesBox.setAttribute('aria-labelledby', 'studio-services')
+  let servicesSig = ''
+  // The sections (sections.ts; the owner, 2026-12-04: "same with studio … natural headings with
+  // divisions"): what the driver knows of how you work, the tools on this computer, the online
+  // services; each a heading and a line saying what it is for, its driver named (said again at each fill)
+  const S = wbSections('studio', t('Studio sections'))
+  const cardsOf = (...cs: HTMLElement[]) => { const d = el('div', 'cards sd-cards'); d.append(...cs); return d }
+  const SECTIONS = {
+    you: () => ({ id: 'you', title: t('Your preferences'),
+      blurb: t('What {who} knows about the pictures, sound and video you make: your own words, and the notes it keeps as it learns.', { who: who() }) }),
+    tools: () => ({ id: 'tools', title: t('Tools on this computer'),
+      blurb: t('The apps, commands and generators {who} found here, and how it picks one for a job.', { who: who() }) }),
+    services: () => ({ id: 'services', title: t('Online services'),
+      blurb: t('Services on the internet {who} can make pictures, sound and video with. They charge for what they make.', { who: who() }) }),
+  }
+  const youSec = S.section({ ...SECTIONS.you(), blurb: '' }, cardsOf(pageCard.box, notesCard.box))
+  const toolsSec = S.section({ ...SECTIONS.tools(), blurb: '' }, cardsOf(chooseCard.box, foundCard.box))
+  const servicesSec = S.section({ ...SECTIONS.services(), blurb: '' }, cardsOf(servicesBox))
   // a card's body drawn again only when what it shows changed: a background read never swaps a button
   // out from under a press
   const fill = (c: Card, sig: string, draw: (body: DocumentFragment) => void) => {
@@ -543,7 +562,7 @@
     foundCard.title.replaceChildren(el('span', 'sd-what', t('What') + ' '), t('{who} can use', { who: w }))
     // what it can make, Other aside, then the age: a phone's summary fits about 30 characters, so there
     // the age (said again inside, Found by) folds away rather than end cut ("1 d a…", the unslop judge, 2026-12-04)
-    const present = f ? GROUPS.filter(([g]) => g !== 'other' && f.items.some(it => it.group === g)).map(([, , short]) => short) : []
+    const present = f ? GROUPS.filter(([g]) => g !== 'other' && g !== 'services' && f.items.some(it => it.group === g)).map(([, , short]) => short) : []
     if (!f) foundCard.sum.textContent = t('not looked yet')
     else if (!present.length) foundCard.sum.textContent = ago(f.ts)
     else foundCard.sum.replaceChildren(present.join(', '), el('span', 'sd-sum-age', ' · ' + ago(f.ts)))
@@ -582,6 +601,7 @@
       body.append(legend, el('p', 'small sd-dim', t("Subagents can use only ffmpeg, ffprobe and magick, plus any connected app you've given them.")))
       let first = true
       for (const [g, name] of GROUPS) {
+        if (g === 'services') continue   // their own section's card (fillServices)
         const items = f.items.filter(it => it.group === g)
         if (!items.length) continue
         const box = el('details', 'sd-group')
@@ -629,6 +649,19 @@
         body.append(p)
       }
     })
+  }
+  // the online services found (found.json's `services` group), a line each as What <who> can use draws one,
+  // a default engine that is one of a service's models marked on its line; none: the section isn't shown
+  function fillServices() {
+    const r = row('studio.found'), f = r?.found || null, defaults = r?.defaults || []
+    const items = f ? f.items.filter(it => it.group === 'services') : []
+    servicesSec.hidden = !items.length
+    const sig = JSON.stringify([items, defaults, who()])
+    if (sig === servicesSig) return
+    servicesSig = sig
+    const list = el('ul', 'sd-items')
+    items.forEach(it => list.append(itemRow(it, defaults)))
+    servicesBox.replaceChildren(list)
   }
   function fillNotes() {
     const r = row('studio.learned'), notes = r?.notes || [], yours = r?.user_notes || [], w = who()
@@ -708,21 +741,6 @@
     intro.textContent = a?.intro ? t(a.intro) : ''
     foot.textContent = a?.precedence ? t(a.precedence) : ''
   }
-  // the cards' places: two columns from 1100 px (How you work and the notes on the left), else one
-  // in the phone's order, the answer first
-  function layout() {
-    const want = columns.matches ? [[pageCard, notesCard], [chooseCard, foundCard]] : [[chooseCard, pageCard, foundCard, notesCard]]
-    const holders = columns.matches ? [left, right] : [left]
-    const same = holders.every((h, i) => h.childElementCount === want[i].length && want[i].every((c, j) => h.children[j] === c.box))
-      && cols.childElementCount === holders.length
-    if (same) return
-    const focus = document.activeElement as HTMLElement | null
-    want.forEach((cs, i) => holders[i].replaceChildren(...cs.map(c => c.box)))
-    cols.replaceChildren(...holders)
-    cols.classList.toggle('sd-two', columns.matches)
-    if (focus && focus !== document.activeElement && document.contains(focus)) focus.focus({ preventScroll: true })
-  }
-
   function update() {
     if (!root) return
     if (!rows) {
@@ -732,12 +750,15 @@
       root.replaceChildren(...(why ? [failBox] : []))
       return
     }
-    if (!root.contains(cols)) {
-      root.replaceChildren(head, cols, foot)
+    if (!root.contains(youSec)) {
+      root.replaceChildren(head, S.bar, youSec, toolsSec, servicesSec, foot)
       for (const [k, c] of CARDS) c.box.open = isOpen(k)
     }
-    layout()
-    fillHead(); fillChoose(); fillPage(); fillFound(); fillNotes()
+    fillHead(); fillChoose(); fillPage(); fillFound(); fillServices(); fillNotes()
+    const listed = [SECTIONS.you(), SECTIONS.tools(), ...(servicesSec.hidden ? [] : [SECTIONS.services()])]
+    for (const x of listed) S.blurb(x.id, x.blurb)
+    S.list(listed)
+    S.mark()
     refreshAges()
   }
 
@@ -745,7 +766,6 @@
   let shown = false, timer = 0
   const poll = () => { clearInterval(timer); timer = shown ? setInterval(refreshAges, POLL_MS) : 0 }
   addEventListener('focus', () => { if (shown) load() })
-  columns.addEventListener('change', () => { if (rows) update() })
   matchMedia('(min-width: 601px)').addEventListener('change', () => { if (wide()) closeSheet(); if (rows) update() })
   let rev: number | null = null
   WB.on('state', (s: ChatState) => {

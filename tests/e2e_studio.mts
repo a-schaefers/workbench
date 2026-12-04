@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { sections } from './e2e_sections.mts'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -38,14 +39,15 @@ export async function check(page: any, ctx: E2eCtx) {
     await page.keyboard.type(more)
   }
 
-  await check(desktop ? 'Studio: How you work and the notes left, what Claude can use right; Asking first is a pointer to Settings'
-                      : 'Studio on a phone: one column of folded cards, How you work before what Claude can use; Asking first is a pointer to Settings', async () => {
+  await check(desktop ? 'Studio: one column of cards under their sections, How you work and the notes under Your preferences, what Claude can use under Tools; Asking first is a pointer to Settings'
+                      : 'Studio on a phone: one column of folded cards under their sections, How you work before what Claude can use; Asking first is a pointer to Settings', async () => {
     await page.evaluate(() => { try { localStorage.removeItem('wb-studio-draft'); localStorage.removeItem('wb-studio-open') } catch {} })
     await goTo('studio')
     await until(async () => await page.locator(pageCard).isVisible())
     const got = await page.evaluate(() => {
-      const cards = [...document.querySelectorAll<HTMLElement>('#studio-body .sd-card')].filter(c => !c.hidden)
+      const cards = [...document.querySelectorAll<HTMLElement>('#studio-body .sd-card')].filter(c => c.getClientRects().length)  // shown: a card or its section hidden is none
       return { cards: cards.map(c => c.dataset.card), lefts: cards.map(c => Math.round(c.getBoundingClientRect().left)),
+        homes: cards.map(c => c.closest<HTMLElement>('.set-section')?.dataset.section),
         open: cards.map(c => (c as HTMLDetailsElement).open), w: innerWidth, scroll: document.documentElement.scrollWidth,
         fixed: !!document.querySelector('#studio-body .sd-asks'), intro: document.querySelector('#studio-body .sd-intro')?.textContent || '' }
     })
@@ -59,13 +61,15 @@ export async function check(page: any, ctx: E2eCtx) {
     if (!hint.includes('adds what it learns, telling you each change') || /only you change it|unless you ask/.test(hint))
       throw new Error('who keeps How you work: ' + JSON.stringify({ hint }))
     if (got.scroll > got.w) throw new Error('the page scrolls sideways: ' + JSON.stringify(got))
-    const at = (c: string) => got.lefts[got.cards.indexOf(c)]
-    if (desktop) {
-      if (!(at('page') < at('found')) || at('page') !== at('notes')) throw new Error('the columns: ' + JSON.stringify(got))
-    } else {
-      if (new Set(got.lefts).size !== 1 || got.cards.indexOf('page') > got.cards.indexOf('found')) throw new Error('the column: ' + JSON.stringify(got))
-      if (got.open.some(Boolean)) throw new Error('a card open on a phone\'s first look: ' + JSON.stringify(got))
-    }
+    // the sections (sections.ts, the owner, 2026-12-04): one column at every width, a card's section by what it is
+    const home = (c: string) => got.homes[got.cards.indexOf(c)]
+    if (new Set(got.lefts).size !== 1 || got.cards.indexOf('page') > got.cards.indexOf('found')) throw new Error('the column: ' + JSON.stringify(got))
+    if (home('page') !== 'you' || home('notes') !== 'you' || home('found') !== 'tools') throw new Error('the sections: ' + JSON.stringify(got))
+    if (!desktop && got.open.some(Boolean)) throw new Error('a card open on a phone\'s first look: ' + JSON.stringify(got))
+  })
+
+  await check('Studio: the bar lists Your preferences and Tools on this computer, each heading with its line, and a click brings it into view (2026-12-04)', async () => {
+    await sections(page, ctx, 'studio', ['you', 'tools'])
   })
 
   await check('How you work points at Asking first in Settings, and its button opens that card there', async () => {
@@ -197,6 +201,25 @@ export async function check(page: any, ctx: E2eCtx) {
       rmSync(images, { force: true })
       if (before === null) rmSync(found, { force: true }); else writeFileSync(found, before)
     }
+  })
+
+  await check('Studio: the online services found are a section of their own, listed in the bar, never a group of what Claude can use (2026-12-04)', async () => {
+    // the owner, 2026-12-04: the online services a category apart from the local tools
+    const found = join(env.WB_HOME!, 'studio', 'found.json')
+    const before = existsSync(found) ? readFileSync(found, 'utf8') : null
+    py(`from workbench import store, studio; studio.state_dir().mkdir(parents=True, exist_ok=True); store.write_json(studio.found_path(), {"v": 1, "ts": store.now(), "who": "Claude", "where": "terminal", "cwd": "/p", "sees_images": True, "counts": {"apps": 0, "connected": 0, "commands": 1, "generators": 0, "howtos": 0, "services": 1}, "items": [{"name": "ffmpeg", "group": "video", "how": ["command"], "new": False}, {"name": "pixelforge", "label": "PixelForge", "group": "services", "how": ["service"], "online": True, "paid": True, "models": {"image": 3}, "new": False}], "howtos_other": 0, "recipes": []})`)
+    try {
+      await goTo('chat'); await goTo('studio')
+      const sec = '#studio-body .set-section[data-section="services"]'
+      await until(async () => await page.locator(`${sec} .sd-item`).count() === 1)
+      if (await page.locator(`${sec} .sd-name`).textContent() !== 'PixelForge') throw new Error('the service: ' + await page.locator(sec).textContent())
+      if (await page.locator(`${foundCard} .sd-gname`, { hasText: 'Online services' }).count()) throw new Error('the services a group of what Claude can use too')
+      await sections(page, ctx, 'studio', ['you', 'tools', 'services'])
+    } finally {
+      if (before === null) rmSync(found, { force: true }); else writeFileSync(found, before)
+    }
+    await goTo('chat'); await goTo('studio')
+    await until(async () => await page.locator('#studio-body .set-section[data-section="services"]').isHidden())
   })
 
   await check('Settings points to Studio and draws none of its rows; Recent changes says the paid limit first set as off → $N, never started', async () => {

@@ -12,6 +12,7 @@
 // always fed fixed ticks.
 import { writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { sections } from './e2e_sections.mts'
 
 // The history's labels in statsLines' order: a row's place is checked against this
 // (#1322 took the streak, the work absorbed, the questions, the 30 days, the bests and the milestone)
@@ -29,7 +30,8 @@ const tickOf = (busy: number) => ({ ts: 1, every: 2,
     ...['a', 'b', 'c'].map(x => ({ model: `ollama/idle-${x}:7b`, label: `idle-${x} 7B`, state: x === 'c' ? "can't run" : 'idle' }))],
   queue: [{ task: 'fix-later', waited_s: 75 }] })
 
-export async function check(page: any, { desktop, home, wb, until, check, sleep, goTo }: E2eCtx) {
+export async function check(page: any, ctx: E2eCtx) {
+  const { desktop, home, wb, until, check, sleep, goTo } = ctx
   const was = await page.evaluate(() => WB.current())
   const results = join(home, 'state', 'results.jsonl')
   const real = await page.evaluate(async () => (await WB.api('/api/stats')).status === 200)
@@ -230,6 +232,11 @@ export async function check(page: any, { desktop, home, wb, until, check, sleep,
       })
       if (got.page > got.w || got.view > 0 || got.out || got.cards < 5) throw new Error(JSON.stringify(got))
       if (desktop ? got.w !== 1280 || got.cols !== 2 : got.w > 600 || got.cols !== 1) throw new Error(JSON.stringify(got))
+    })
+
+    await check('Stats: the bar lists Now, Results and Spend, each heading with its line, and a click brings it into view; Spend holds the week\'s card (2026-12-04)', async () => {
+      await sections(page, ctx, 'stats', ['now', 'results', 'spend'])
+      if (!(await page.evaluate(() => !!document.querySelector('#stats-body .set-section[data-section="spend"] #spend-card')))) throw new Error('Spend this week not under Spend')
     })
 
     await check('Stats: with no results, the empty state', async () => {

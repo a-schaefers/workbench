@@ -840,6 +840,46 @@ export async function check(page: any, ctx: E2eCtx) {
           || got.engines !== 'sketch,Cloud art · paid, online' || /GPU|No API model/.test(got.text!)) throw new Error(JSON.stringify(got))
     })
 
+    await ctx.check('a generator role\'s Engine lists an online service\'s models under the service, filtered by name or service past eight, and a pick sends it (2026-12-04)', async () => {
+      // 2026-12-04: a service's models are engines ("<service>/<model>"), hundreds of them: the user's own
+      // engines first, then each service's under its name, with a filter box as the API model list has
+      const svc = Array.from({ length: 9 }, (_, i) => ({ value: `image:pixelforge/m${i + 1}`, label: `Model ${i + 1} · PixelForge · $0.0${i + 1}`,
+        kind: 'image', group: 'pixelforge', service: 'pixelforge' }))
+      const rows: SettingRow[] = [
+        ...MOCK_ROWS,
+        { key: 'does-art', group: 'art', label: 'Art does', caption: 'What it does', kind: 'choice', value: 'image', other: false,
+          says: 'Makes images with sketch.', pick: { image: 'sketch' }, choices: [{ value: 'write', label: 'Writes' }, { value: 'image', label: 'Makes images' }] },
+        { key: 'gen-art', group: 'art', label: 'Art generator', caption: 'Engine', kind: 'choice', value: 'image:sketch', other: false, only: 'image',
+          choices: [{ value: 'none', label: 'Chat model (GPU or API)' }, { value: 'image:sketch', label: 'sketch', kind: 'image' },
+            { value: 'image:paint', label: 'paint', kind: 'image' }, ...svc, { value: 'audio:boom', label: 'boom (sound effects)', kind: 'audio' }] },
+        { key: 'role-art', group: 'art', label: 'Art', card: 'Art', kind: 'choice', value: 'gpu', other: false, hidden: true,
+          choices: [{ value: 'gpu', label: 'GPU' }, { value: 'api', label: 'API' }] }]
+      const posts: any[] = []
+      unmock()
+      mock(async (method: string, body: any) => {
+        if (method !== 'POST') return answer(200, { rows, ts: 1 })
+        posts.push(body)
+        return answer(200, { ok: true, said: 'changed', rows })
+      })
+      await reshow()
+      await until(async () => (await row('gen-art').count()) === 1)
+      const look = () => row('gen-art').evaluate((r: HTMLElement) => ({
+        filter: (r.querySelector('input.set-filter') as HTMLInputElement | null)?.placeholder ?? null,
+        own: [...r.querySelectorAll('select > option')].map(o => o.textContent),
+        groups: [...r.querySelectorAll('select > optgroup')].map(g => `${(g as HTMLOptGroupElement).label}:${g.querySelectorAll('option').length}`),
+        first: r.querySelector('optgroup option')?.textContent }))
+      const got = await look()
+      // the role's kind alone (no audio engine), its own two, then the service's nine under its name
+      if (got.filter !== 'Filter 11 models by name or service' || got.own.join() !== 'sketch,paint' || got.groups.join() !== 'pixelforge:9'
+          || got.first !== 'Model 1 · PixelForge · $0.01') throw new Error(JSON.stringify(got))
+      await row('gen-art').locator('input.set-filter').fill('model 7')
+      await until(async () => (await look()).groups.join() === 'pixelforge:1').catch(async () => { throw new Error('the filter: ' + JSON.stringify(await look())) })
+      await row('gen-art').locator('select').selectOption('image:pixelforge/m7')
+      await until(() => posts.length === 1)
+      if (posts[0].key !== 'gen-art' || posts[0].value !== 'image:pixelforge/m7') throw new Error(JSON.stringify(posts))
+      unmock()
+    })
+
     await ctx.check('a role of the user\'s own has its card after the built-ins\', by its label; Add a role waits for its required fields, makes the name from the label and posts the fields shown as one JSON string (#1625, 2026-12-04)', async () => {
       const rows: SettingRow[] = [
         ...MOCK_ROWS,
