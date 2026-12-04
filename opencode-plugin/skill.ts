@@ -207,7 +207,7 @@ export const HOST_LINES: readonly Rule[] = [
   line("(`~/.claude/CLAUDE.md`, `wb notes`, the repo's CLAUDE.md)", "(`~/.config/opencode/AGENTS.md`, `wb notes`, the repo's CLAUDE.md)", ['reference/driving.md']),
   line('offer to add it to `~/.claude/CLAUDE.md`, which every session reads', 'offer to add it to `~/.config/opencode/AGENTS.md`, which every OpenCode session reads', ['reference/driving.md']),
   line("a browser tool (Claude in Chrome, the desktop app's browser, a browser MCP server)", 'a browser tool (a browser MCP server, say)', ['reference/driving.md']),
-  line("(settings: SKILL.md, *Settings are the user's*)", "(settings: your Workbench instructions, *Settings are the user's*)", ['reference/driving.md']),
+  line("(settings: SKILL.md, *Settings and the Studio are the user's*)", "(settings: your Workbench instructions, *Settings and the Studio are the user's*)", ['reference/driving.md']),
   line("While they're away, AskUserQuestion and ExitPlanMode are refused (the mod does it):", "While they're away, ask nothing with the question tool:", ['reference/driving.md']),
   line('a question (AskUserQuestion) or a plan (ExitPlanMode) is refused instead, so ask in the chat (`wb chat reply`) and end your turn',
     'a question or a plan goes in the chat instead (`wb chat reply`), and you end your turn', ['reference/driving.md']),

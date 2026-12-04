@@ -7551,7 +7551,7 @@ ladder (`story.py` `studio.precedence`).
   `default`/`never`/`always`, with the page's new `version`), which the page row's `edited` counts too.
   `studio.view_texts` is the view's opening line (`studio.intro`) and footer (`studio.precedence`);
   `story.py`'s `skill.asks` (creative.md's quote) is what asks at normal, the default. The driver's side
-  (SKILL.md's *Asking first*, under *Settings are the user's*): it reads `wb studio asks` before the
+  (SKILL.md's *Asking first*, under *Settings and the Studio are the user's*): it reads `wb studio asks` before the
   first ask or offer of a session; what the user asked for and no topic asks about it does and says in
   one line (a role, a setting, `wb optimize apply`, `wb deepmode on|off`, spend, an install, a long GPU
   job; their words are the yes, never a second one); their "don't ask me about X" / "always ask me
@@ -16518,7 +16518,7 @@ doc needs its own `!/` line).
   story block, its sentences `_ASKS`: Asking first at normal) → **the consult triggers** there, creative.md's consult
   rule, and `TOPICS`' normal column; **who keeps How you work**
   (the driver, unasked, each change said: `_ASKS["never"]`) → creative.md's *Remembering*, SKILL.md's
-  exception under *Settings are the user's*, studio.ts's hint and Ask requests, and `tests/test_docs.py`'s pins. **The page's and the limit's commands**
+  exception under *Settings and the Studio are the user's*, studio.ts's hint and Ask requests, and `tests/test_docs.py`'s pins. **The page's and the limit's commands**
   (`wb studio page --set-file … --base …`, `wb studio limit`, `wb studio level`, `wb studio ask`) → `settings.key_for`, `current` and
   `_page_logged` (the log's line counts), `cli._setting_write`'s first words, and the Settings rows that
   write through them; **exit 3, the clash** → `settings.CLASH`, the web app's 409 and its `clash`, and the skill's

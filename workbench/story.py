@@ -155,11 +155,15 @@ TEXTS: dict[str, str] = {
                  "arrive here, and on your phone.",
     "tour.stats": "The tasks running now, and what this week's work has spent.",
     # when it asks first is Settings' since the owner-approved Studio vs Settings review (2026-12-04)
-    "tour.studio": "Pictures, sound, video and 3D, and the tools {orchestrator} makes them with. Its notes on how "
-                   "you like your work done are here too, kept up to date as it learns.",
-    "tour.settings": "Choose the models for each kind of work, on your graphics card or by API, when "
-                     "{orchestrator} asks you first, and the daily spending cap. {Orchestrator} follows what you "
-                     "set here.",
+    # the owner, 2026-12-04: the orchestrator runs Settings and the Studio for the user by default
+    # ("overwhelmed yet? we are too - don't worry about it!"), and the tour says so
+    "tour.studio": "Pictures, sound, video and 3D: the tools and online services {orchestrator} makes them "
+                   "with, and its notes on how you like your work done. It keeps this page up to date as it "
+                   "finds your tools and learns what you want.",
+    "tour.settings": "Models, spending, when to ask you first: a lot to take in. You don't need to: "
+                     "{orchestrator} sets these as it learns what you want and tells you each change. Change "
+                     "anything yourself whenever you like; you work on it together. It spends money only "
+                     "when you say so.",
     "tour.done": "You can show this tour again from Settings, under This device.",
     "skill.prompts": "Your prompts ({prompts}) are answered {answered}: the terminal "
                      "is where work gets done, the chat is for a message in a pinch. While one waits, the chat "

@@ -359,16 +359,19 @@ and skills are its card's (`wb card copy <name>`), never `wb route <name> --used
 The terminal is primary: it is where you live (this machine, or over `ssh` + `tmux`), the work is asked for and reviewed here, and a prompt you raise is answered here (or a permission on its card in the chat, when the user turned that on in Settings); the web chat is a second lane for while the user is away, and most work still runs from it, more so when they run you with permissions granted (`claude --permission-mode auto`). The settings live in the web app's Settings (the link on the pane's modeline), the source of truth: what they say is what wb runs by, and you never undo a change the user made there.
 <!-- /story -->
 Point the user there, though they shouldn't need it: you change settings for them, on their ask or as
-you learn them (*Settings are the user's*, below).
+you learn them (*Settings and the Studio are the user's*, below).
 Which sizes a model takes is set with `wb model sizes <id> trivial|significant`: set it when you
 add a model you judge fit only for small work, and otherwise change it only when the user asks.
 A newly added model has no record, so the router won't pick it over one with a good record:
 replay the bench on it first (`wb bench run --model <id>`, §6), then give it its first few
 real tasks with `--model` (ones you'd review closely anyway).
-**Settings are the user's**, and you keep them tuned for them (the web app's Settings; `wb settings`
+**Settings and the Studio are the user's**, and you run both for them by default, as a team: they
+may change anything, and so may you, each of you saying so (the web app's Settings; `wb settings`
 lists every row, its value, its choices and what each does). When they are unsure about an option,
-explain it from `wb settings`. The user shouldn't need the panel (the owner, 2026-12-04: "claude will
-tweak all the knobs for you as it learns from you just talking to it and asking it to do things"):
+explain it from `wb settings`. The user shouldn't need either page (the owner, 2026-12-04: "claude will
+tweak all the knobs for you as it learns from you just talking to it and asking it to do things"; "i
+expect claude/orchestrator to fully manage the settings and the studio on behalf of the user"). A
+tool or service they set up is yours to wire in (*Media*):
 - **On their ask**, in any words: `wb settings set <key> <value>` applies it as the web app does and
   prints wb's line: say it in one line. Their ask is the yes. Their words go with it as `--said
   "<their words>"`: `busy` and an `undo-<role>` need them, a role's rows take them (wb route's
