@@ -721,7 +721,8 @@ def _usage(node) -> str:
     rest = u[len(head):] if u.startswith(head) else u
     # a choice list ({serve,url,…}) is one word to troff: past the page width it "cannot adjust line"
     # (wb chat's, once #1705 added owed, 2026-12-04), so each comma is a place it may break (\\:)
-    return f"\\fB{_roff(head, True)}\\fR{_roff(rest, True).replace(',', ',\\:')}"
+    rest = _roff(rest, True).replace(",", ",\\:")  # outside the f-string: 3.11 refuses a backslash there
+    return f"\\fB{_roff(head, True)}\\fR{rest}"
 
 
 def man_page() -> str:
