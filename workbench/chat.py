@@ -16,6 +16,7 @@ device reaches it through a tunnel or proxy of the user's own pointed at localho
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import hmac
@@ -1566,7 +1567,14 @@ def wait_state(after: str, caller: str) -> dict | None:
     # reply that says this message waits for a terminal (`handed`: wb attach --stop's, #1771)
     # answers it nothing: its wait goes on to that terminal's turn, never done by the stop's end
     mine = [r for r in replies if after not in (r.get("handed") or ())]
-    return {"replies": replies, "done": turn_done((mine or rows[at:at + 1])[-1], _turns())}
+    turns = _turns()
+    done = turn_done((mine or rows[at:at + 1])[-1], turns)
+    if done and mine and _inbound(rows[at]) and dispatched(thread_record(rows[at].get("thread"))):
+        # a headless conversation's (#1710): the turn before it answered the same agent, its reply
+        # after this message and its end after that, so a wait on a message still held for the next
+        # turn, or still mid-turn, read done (#1802, 2026-12-04): only a turn that took it ends it
+        done = turn_done(rows[at], turns)
+    return {"replies": replies, "done": done}
 
 
 def turn_done(me: dict, turns: list[dict]) -> bool:
@@ -3820,6 +3828,13 @@ def thread_state(t: dict) -> dict:
     began = headless.turn_began(tid)
     # a message waiting for wb's turn, or for the tmux host's mod; one that host took and hasn't ended
     held = ((not hosted and dispatched(t)) or bool(name)) and bool(headless.waiting(tid))
+    if held and not name and began is None:
+        # held with no driver to take it (one killed before its ack, a start that failed): it read
+        # `running` with nothing running (#1802, 2026-12-04); a turn starts now (headless.start,
+        # recover first), else it is no turn's
+        with contextlib.suppress(OSError, ValueError):
+            headless.start(tid)
+        held = headless.running(tid) or (headless.thread_dir(tid) / "turn.json").exists()
     taken = bool(name) and bool(headless._taken_open(tid, float(headless.host_record(tid).get("ts") or 0)))
     now = store.now()
     asking = (hosted or bool(name)) and any(r.get("from") == "notice" and r.get("thread") == tid
