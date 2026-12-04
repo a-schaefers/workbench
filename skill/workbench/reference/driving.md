@@ -237,7 +237,8 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
   any Asking first level, so say in your answer that the user decides it, and nothing merges here: `wb accept --merge` is refused, and a plain accept leaves
   the branch, whatever Asking first says. Accept without it; the user merges.
 - Start and drive the tasks within your turn, as *Headless: a scheduled run* does (a spec on
-  stdin, `wb wait` until each needs you), and review and accept them before you end it.
+  stdin, `wb wait` until each needs you), and review and accept them before you end it. Only this
+  conversation's tasks and runs are yours (`wb adopt` takes no other): leave every other alone.
 - Your last words go back to whoever wrote, as your reply to their messages; `wb chat reply --to
   <id> --text "…"` is for what they should know sooner. Their next messages are later turns of
   this same conversation, which the user can take over in a terminal (`cd <project> && wb
@@ -255,7 +256,7 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
   answers in time, so don't reach for one. A restart's cut shows in your own history, not quoted.
 
 In a session of your own, `wb status` (and /workbench) may say `A conversation from <agent> runs
-here`: wb runs that one for the agent, and its tasks are its own (`wb adopt` refuses them). Leave
+here`: wb runs that one for the agent, and its tasks and runs are its own (`wb adopt` refuses them). Leave
 them to it; to step into that conversation the user runs `wb attach` in a terminal of their own.
 - When the prompt says the user started it from the web app (New chat), the messages are the
   user's own, read on the page; the rest holds: no dialog can be answered, so a gate still fails
