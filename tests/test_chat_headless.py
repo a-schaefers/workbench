@@ -368,7 +368,7 @@ class Headless(FakeDrivers):
         self.assertEqual((turn["outcome"], turn["why"]), ("error", "claude (Claude Code) isn't on this PATH"))
         said = chat.wait_state(mid, "hermes")
         self.assertEqual(said["done"], True)
-        self.assertIn("turn didn't run: claude (Claude Code) isn't on this PATH", said["replies"][-1]["text"])
+        self.assertIn("Workbench couldn't run the turn: claude (Claude Code) isn't on this PATH", said["replies"][-1]["text"])
         self.assertFalse(headless.doctor_lines()[0][0])
 
 
@@ -889,7 +889,7 @@ class Recover(FakeDrivers):
         self.assertEqual(len(self.calls()), 1)
         self.assertIn("[agent hermes] build the parser", self.calls()[0]["argv"][-1])
         texts = [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
-        self.assertIn("It carries on now", texts[0])
+        self.assertIn("A new turn carries on now", texts[0])
         self.assertEqual(texts[-1], "Done: added --json.")
 
 
@@ -1413,7 +1413,7 @@ class OpenCodeService(FakeDrivers):
         self.assertEqual((row["outcome"], row["host"]), ("error", "service"))
         replies = [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
         self.assertEqual(len(replies), 1)
-        self.assertTrue(replies[0].startswith("Workbench: the turn didn't run ("
+        self.assertTrue(replies[0].startswith("Workbench couldn't run the turn: "
                                               "OpenCode's service refused session.prompt"), replies[0])
 
     def test_recover_answers_a_turn_the_service_finished_and_says_a_cut_ones_question_was_lost(self):

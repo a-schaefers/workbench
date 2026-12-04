@@ -459,9 +459,9 @@
     // one short line, one time: the receipt's once the driver has it (#103)
     const who = driverName()
     if (m.received) meta.append(tick('✓✓'), span('', receipt(m) + ' · ' + clock(m.received.ts)))
-    else if (m.expired) {  // unread too long: no session is given it, so never "Delivered" (#536)
-      const h = Math.round((state.expire || 21600) / 3600)
-      meta.append(span('', t('Not passed to {who} (over {hours} h old)', { who, hours: h }) + ' · ' + clock(m.ts) + ' · '))
+    else if (m.expired) {  // unread too long: no session is given it, so never "Delivered" (#536);
+      // the addressed row's words (one state, one wording: the unslop review, 2026-12-04)
+      meta.append(span('', t('Expired before {to} read it', { to: who }) + ' · ' + clock(m.ts) + ' · '))
       const b = document.createElement('button'); b.textContent = t('Send again')
       b.onclick = () => { b.disabled = true; b.dataset.cid = newId(); resend(m, b.dataset.cid) }
       meta.append(b)
@@ -469,8 +469,8 @@
     return meta
   }
   // A message sent to one conversation (#1704) and not read yet: where it waits, with Withdraw
-  // while no conversation has it; past MESSAGE_EXPIRE, "Expired, resend?". Each an end state the
-  // page shows, so nothing sent with the user's authority waits unseen
+  // while no conversation has it; past MESSAGE_EXPIRE, "Expired before {to} read it · Send again".
+  // Each an end state the page shows, so nothing sent with the user's authority waits unseen
   function addressedMeta(meta: HTMLElement, m: Msg) {
     const to = threadOf(m.thread!) ? threadLabel(m.thread!) : t('its conversation')
     if (m.expired) {
@@ -509,7 +509,7 @@
     const who = driverName()
     meta.append(span('agent-name', m.from), span('', ' · ' + (m.received
       ? receipt(m) + ' · ' + clock(m.received.ts)
-      : m.expired ? t('Not passed to {who}', { who }) + ' · ' + clock(m.ts)
+      : m.expired ? t('Expired before {to} read it', { to: who }) + ' · ' + clock(m.ts)
       : delivered(who) + clock(m.ts))))
     return meta
   }
@@ -1409,8 +1409,10 @@
     // unslop request, 2026-12-04)
     const who = l ? driverName() : ''
     presenceText.textContent = !keyed() ? t('Not connected') : !live ? t('Connecting…')
-      : !reachable ? t("Can't reach the computer: messages wait until it's back")
-      : !l ? t('No session is listening: messages wait for one')
+      // short enough for a phone's header, which cuts the line with an ellipsis; the none state
+      // in the server's own words (story.py state.none)
+      : !reachable ? t("Can't reach the computer: messages wait")
+      : !l ? t('No session is listening: messages wait')
       : waits ? t('{who} is waiting for you in the terminal', { who }) : l.busy ? t('{who} is working in {where}', { who, where })
       : t('{who} is listening in {where}', { who, where })
     drawState()

@@ -8223,8 +8223,8 @@ default after 2.0 turned it on.
 - **`workbench/story.py`**: `DRIVERS` (`claude-code`, `opencode`, `any`, no driver known, naming both:
   `Claude or OpenCode`, `Claude Code or OpenCode`, #1339; each one's `who`, `app`,
   `listen`, `grant`, `reply`: how it answers in the chat, `prompts`: the prompts it raises,
-  `orchestrator` and `orchestrator_intro`: the role's name in the tour, the program by name, `your
-  orchestrator` when none is known, never a bare "Claude", the owner's rule of 2026-12-02), `TEXTS`
+  `orchestrator` and `orchestrator_intro`: the role's name in the tour, the program by name, `the
+  orchestrator agent` when none is known, never a bare "Claude", the owner's rule of 2026-12-02), `TEXTS`
   (each sentence once, a template: `{field}` from the driver and the
   caller, `{Field}` capitalized), `ONLY` (the drivers a key is said for: `next.grant` names a
   command only Claude Code and OpenCode have; a `refusal.*`, `skill.*`, `tasks.pickup` or `firstrun.note` is a host's, `HOSTS`, and
@@ -9173,12 +9173,12 @@ the composer until the server has it (#245). A 4xx but 401 marks it not sent, ex
 reader (WebKit keeps the socket); back on screen after `AWAY_MS` 3 s, or from the bfcache silent for
 `STALE_MS` 20 s, or on the worker's `{kind: "push"}`, it dials at once (2026-11-20); a new `build`
 reloads (`reloadOnce`, once a minute). While the stream fails past its first two tries (the banner's `Can't reach
-the computer`) or the page is offline, the header says `Can't reach the computer: messages wait until it's back` with a grey dot
+the computer`) or the page is offline, the header says `Can't reach the computer: messages wait` with a grey dot
 (`reachable`, set again by the next state), never the last listener's green `listening` (#1415). The page names
 the driver (#1319, `driverName`, `DRIVER_NAMES` in `app.ts`: `Claude` or `OpenCode`): a reply's meta by its row's
 `driver` (`writerOf`; none: `Claude` for Claude Code's row before 2.2, its `claude_pid` or `session`, else
 `The driver`), a receipt (`Read by`, `Queued for`) by its `by` (`readBy`: OpenCode's `ses_…` session
-ids, else Claude Code's), and the header (`OpenCode is listening in …`; with none, `No session is listening: messages wait for one`), `Not passed to`, `Waiting for a Claude
+ids, else Claude Code's), and the header (`OpenCode is listening in …`; with none, `No session is listening: messages wait`, story.py's `state.none`), `Expired before <driver> read it`, `Waiting for a Claude
 session`/`an OpenCode session` and `… is on it` by the listener's `driver` (an
 OpenCode claim's `tool`), with none listening by the newest reply or waiting line that names one, else the story's `any`
 (`Claude or OpenCode`; it was `Claude`, 2026-12-03); `sw.ts` titles a push by the row's `driver`, else
@@ -9744,8 +9744,8 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
 - **Its answer and end.** A reply the turn writes (`wb chat reply`, its thread by its session) takes
   `re` from what the turn took (`chat.taken(session)`) and `turn_by` its session, whoever listens.
   After the turn, what it left unanswered (`headless._owed`) gets the turn's final text (Claude's
-  `result`; OpenCode's text after its last tool call), or why it didn't run (`Workbench: the turn
-  didn't run (…).`), as an `auto` reply with `driver: {tool}`; then `chat.turn_ended(ids,
+  `result`; OpenCode's text after its last tool call), or why it didn't run (`Workbench couldn't
+  run the turn: ….`), as an `auto` reply with `driver: {tool}`; then `chat.turn_ended(ids,
   by: <session>)`, so an agent's `GET /api/wait` gets its replies and `done`.
 - **Spend** outside `day_usd`: each turn's row in `chat/headless/<thread>/turns.jsonl` (`usd`, the
   driver's own figure: Claude's `total_cost_usd`, OpenCode's priced steps), `headless.spend(tid)`;
@@ -9766,8 +9766,8 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     as `ask_mcp`'s) whose one tool, `ask`, takes Claude's `{tool_name, input}`
     (`permit.decide`): a card (`chat.ask_open(…, headless=True, closes=…)`: asks.jsonl `headless`,
     `closes`; a Claude Code card may be a question then, AskUserQuestion's `questions`), a row in the
-    thread `Claude asks to use <tool> (<what>). Answer on its card here by HH:MM, or it is declined.`
-    (a question: `Claude asks: “<question>”`; `permit.OPEN_ROW`, `Ask.asks`: `from: claude`, `to: [user]`, `auto`, `ask: <card>`, so it pushes the phone,
+    thread `Permission to use <tool> (<what>)? Answer on its card here by HH:MM, or it is declined.`
+    (a question: `Question: “<question>”`; neither names the driver, whose name the row's own line shows; `permit.OPEN_ROW`, `Ask.asks`: `from: claude`, `to: [user]`, `auto`, `ask: <card>`, so it pushes the phone,
     `chat.news`, and answers none of the turn's messages, `headless._owed`), then `chat.ask_wait`
     in `PROGRESS_S` (60 s) steps up to `permit.ASK_WAIT` (600 s, a constant), an MCP
     `notifications/progress` after each when the call carried a `progressToken` (E4: a 30-minute
@@ -9780,11 +9780,11 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     turn); a row without the server's mark is no answer (#1776): the wait goes on, the user's own
     answer still the one taken. Any failure in the tool is a deny, never an allow.
   - **Unanswered**: at `ASK_WAIT` the card settles `unanswered` (`chat.ASK_HOW`), the thread says
-    `Nobody answered Claude's request to use <tool> (<what>) by HH:MM, so it was declined.`
-    (`permit.CLOSED_ROW`, `Ask.line`; a question's `Claude's question “<question>”`: plain sentences
+    `Nobody answered the request to use <tool> (<what>) by HH:MM, so it was declined.`
+    (`permit.CLOSED_ROW`, `Ask.line`; a question's `the question “<question>”`: plain sentences
     since the owner's unslop request, 2026-12-04, as all of wb's lines in the thread), and the ask is
     a refusal. A late answer is `409 too_late`, `Too late: nobody answered this by HH:MM, so it was
-    declined. Nothing was allowed.` (`permit.TOO_LATE`, `chat.ERRORS_SAID`), which the page toasts:
+    declined.` (`permit.TOO_LATE`, `chat.ERRORS_SAID`), which the page toasts:
     `chat.ask_answer` refuses one once the card's `closes` has passed (`chat._ask_late`), before the
     driver's next look settles it, and at the deadline the card settles under asks.jsonl's lock
     unless an answer came first (`chat.ask_expire`, `permit.Ask.expire`): one taken before the
@@ -9796,7 +9796,7 @@ it holds the other agent's words). `wb doctor` adds a line per dispatching token
     `failed.json` names why, the thread's open row adds ` and the turn ends` and its close row ` and the turn ended`,
     and Claude Code, the server's parent, gets `FAIL_GRACE` (5 s) to end the turn, then SIGTERM;
     `headless.turn` reads failed.json: the row's `outcome: error`, `unattended: fail`, `why: nobody
-    answered Claude's request to use <tool> (<what>) by HH:MM`, and the reply `Workbench ended the
+    answered the request to use <tool> (<what>) by HH:MM`, and the reply `Workbench ended the
     turn: <why>.` (`headless.FAIL_REPLY`). Each ask's end is
     a row of the thread's `asked.jsonl` (`{ts, tool, what, how: web|unanswered|unsigned|off|gone|terminal|cancelled,
     reply?, card?, mode}`), and the turn's turns.jsonl row lists them (`asks: [{tool, how, reply?}]`).
@@ -9994,7 +9994,7 @@ tmux (*Live in tmux*, below, is the optional extra).
   `session` as far as its steps were priced: `service_outcome(..., final=True)` sums a cut service
   turn's steps, #1801), `interrupted.json` `{why, ts,
   ids, doing, tasks, messages}`, one `auto` reply to what it owed (`CUT_REPLY`: `Workbench: a
-  restart cut off the turn that began at HH:MM…. Nothing ran it again.`, then `CARRY_LATER`,
+  restart cut off the turn that began at HH:MM….`, then `CARRY_LATER`,
   `Send anything to carry on.`, or `CARRY_ON`, and `At the computer, cd <repo> && wb attach continues it.`), `chat.turn_ended`, and removes turn.json. Nothing
   re-runs: the next turn's prompt opens with `headless.CUT` quoting what it had been asked (read and
   removed once). With `wb chat carry-on on` (chat.json `resume_after_restart`, off by default;
@@ -15883,8 +15883,8 @@ no rail column (#1339). The starter chips and the hint's ✕ are 44 px, and a ta
 beside the thread and the box, and a tap in the chat leaves it open (#1554). Sends land exactly once through
 outages, reloads and a SIGSTOP past the 40 s watchdog; settings (no away setting, its old endpoint 404), install over https, `/api/seen` and
 `/api/active` only while in use and on the Chat view (none from a click in Settings or Stats, #1374), the header's
-`computer unreachable` while the server is down, `listening` once it is back (#1415), the thread
-in no live region (a presence change re-adds no row's line, and a focused `copy` keeps the focus; a reply said once,
+`Can't reach the computer: messages wait` while the server is down, `listening` once it is back (#1415), the thread
+in no live region (a presence change re-adds no row's line, and a focused `Copy` keeps the focus; a reply said once,
 whole, in `#say`, #1408, #1409; *send again* pressable again once its copy landed), the message box's focus ring at 3:1 on the page (#1411), text in the green, amber and accent, and secondary text, at 4.5:1 or more on what is under it in each theme, OpenCode dark, Claude light and Claude dark (`textContrast`, #1556, #1560, #1719), the page opening in OpenCode dark (its `data-theme`, background and one theme-color meta, as served) and Settings' Theme row worn at once on the click, before wb answers, chat.json written and the next page served in it (#1719), a lead-in line and its bullets as a paragraph and a list
 (#1416), the waiting line (one line, no buttons, no answer card, cleared once settled, #1350), shot pairs, listen's shortlist (a take kept reads `Kept` after a reload too), the image shortlist (numbered tiles, 2 across on a phone, pixel art at a whole-number scale, a 200 px sprite a whole row at 1x, Keep, Reply about these), the keyboard, uploads (an upload check that never answers given up, #1390), an agent's message
 shown with its name and its reply through `/api/wait`, that reply named `Claude to <agent>` and

@@ -131,8 +131,8 @@ class Asks(FakeDrivers):
         self.assertEqual((card["headless"], card["driver"], card["thread"], card["settled"]["how"]),
                          (True, "claude", t["thread"], "unanswered"))
         opened, closed = self.rows(t)                                            # the thread says which
-        self.assertRegex(opened, r"^Claude asks to use Bash \(rm -rf build\)\. Answer on its card here by \d\d:\d\d, or it is declined\.$")
-        self.assertRegex(closed, r"^Nobody answered Claude's request to use Bash \(rm -rf build\) by \d\d:\d\d, so it was declined\.$")
+        self.assertRegex(opened, r"^Permission to use Bash \(rm -rf build\)\? Answer on its card here by \d\d:\d\d, or it is declined\.$")
+        self.assertRegex(closed, r"^Nobody answered the request to use Bash \(rm -rf build\) by \d\d:\d\d, so it was declined\.$")
         replies = [r for r in chat.thread_rows(t["thread"]) if r.get("from") == "claude" and not r.get("ask")]
         self.assertEqual([r["text"] for r in replies], ["asked: deny"])         # the turn's own answer, still owed
         code, body = chat.ask_answer({"id": card["id"], "reply": "once"})       # a late answer
@@ -147,7 +147,7 @@ class Asks(FakeDrivers):
         self.assertLess(time.time() - began, 30)                                # the fake would hang 60 s
         self.assertEqual((got["behavior"], got["interrupt"]), ("deny", True))
         self.assertEqual((row["outcome"], row["unattended"]), ("error", "fail"))
-        self.assertRegex(row["why"], r"^nobody answered Claude's request to use Bash \(rm -rf build\) by \d\d:\d\d$")
+        self.assertRegex(row["why"], r"^nobody answered the request to use Bash \(rm -rf build\) by \d\d:\d\d$")
         self.assertTrue(self.rows(t)[-1].endswith(", so it was declined and the turn ended."))
         said = [r["text"] for r in chat.thread_rows(t["thread"]) if r.get("from") == "claude" and not r.get("ask")]
         self.assertEqual(said, [f"Workbench ended the turn: {row['why']}."])
@@ -288,8 +288,8 @@ class Asks(FakeDrivers):
         self.assertEqual((c["headless"], c["driver"], c["thread"], c["settled"]["how"], c["pid"]),
                          (True, "claude", t["thread"], "unanswered", os.getpid()))
         opened, closed = self.rows(t)                                            # the thread says which, as -p's
-        self.assertRegex(opened, r"^Claude asks to use Bash \(rm -rf build\)\. Answer on its card here by \d\d:\d\d, or it is declined\.$")
-        self.assertRegex(closed, r"^Nobody answered Claude's request to use Bash \(rm -rf build\) by \d\d:\d\d, so it was declined\.$")
+        self.assertRegex(opened, r"^Permission to use Bash \(rm -rf build\)\? Answer on its card here by \d\d:\d\d, or it is declined\.$")
+        self.assertRegex(closed, r"^Nobody answered the request to use Bash \(rm -rf build\) by \d\d:\d\d, so it was declined\.$")
         self.assertEqual(permit.asked_since(headless.thread_dir(t["thread"]), began)[-1]["how"], "unanswered")
         code, body = chat.ask_answer({"id": card, "reply": "once"})             # a late answer
         self.assertEqual((code, body["code"]), (409, "too_late"))
@@ -440,14 +440,14 @@ class AskRows(unittest.TestCase):
         a = permit.Ask(Path("/nonexistent"), "refuse", 600, "", "AskUserQuestion", "", "question",
                        [{"question": "Which colour?"}], driver="opencode")
         self.assertEqual(permit.OPEN_ROW.format(asks=a.asks, by="09:30", fail=""),
-                         "OpenCode asks: “Which colour?” Answer on its card here by 09:30, or it is declined.")
+                         "Question: “Which colour?” Answer on its card here by 09:30, or it is declined.")
         self.assertEqual(permit.CLOSED_ROW.format(what=a.line, by="09:30", fail=permit.FAIL_TAIL),
-                         "Nobody answered OpenCode's question “Which colour?” by 09:30, so it was declined and the "
+                         "Nobody answered the question “Which colour?” by 09:30, so it was declined and the "
                          "turn ended.")
         a = permit.Ask(Path("/nonexistent"), "refuse", 600, "", "AskUserQuestion", "", "question",
                        [{"question": "Pick a colour"}, {"question": "Pick a size"}], driver="claude")
-        self.assertEqual(a.asks, "Claude asks: “Pick a colour” “Pick a size”.")
-        self.assertEqual(a.line, "Claude's questions “Pick a colour” “Pick a size”")
+        self.assertEqual(a.asks, "Questions: “Pick a colour” “Pick a size”.")
+        self.assertEqual(a.line, "the questions “Pick a colour” “Pick a size”")
 
 
 class ServiceAsks(FakeDrivers):
@@ -515,11 +515,11 @@ class ServiceAsks(FakeDrivers):
         self.assertEqual(r["data"]["decision"], "reject")                            # never an approval
         self.assertIn("Nobody answered this on the web app", r["data"]["message"])
         self.assertRegex([x["text"] for x in chat.thread_rows(t["thread"]) if x.get("ask")][-1],
-                         r"^Nobody answered OpenCode's request to use shell \(git push\) by \d\d:\d\d, so it was declined\.$")
+                         r"^Nobody answered the request to use shell \(git push\) by \d\d:\d\d, so it was declined\.$")
         (self.svc / "replies.jsonl").unlink()
         row, t = self.turn(unattended="fail", name="strict")
         self.assertEqual((row["outcome"], row["unattended"]), ("error", "fail"))
-        self.assertTrue(row["why"].startswith("nobody answered OpenCode's request to use shell"), row["why"])
+        self.assertTrue(row["why"].startswith("nobody answered the request to use shell"), row["why"])
 
     def test_an_ask_a_service_restart_dropped_is_gone(self):
         def restart(c):  # E6: pending asks live in the server's memory

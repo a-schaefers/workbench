@@ -809,7 +809,7 @@ OpenCode plugin hands it to OpenCode (a Claude Code card's, the workbench mod's 
 Code), and the card's `how` says how it ended. The first answer
 wins, the terminal's too: `409 {error, how}` for a card answered, settled or gone (a headless
 conversation's ask past its `closes`, settled or not yet: `409 too_late`, `Too late: nobody answered this by HH:MM, so it
-was declined. Nothing was allowed.`), `409 too_long` for `reply: "once"` on a card marked `cut` (its
+was declined.`), `409 too_long` for `reply: "once"` on a card marked `cut` (its
 text ran past 2,000 characters, cut there ending `…`: a yes from here covers only what the card
 showed, #1813; Reject still goes through), and `409` while
 the Web app row has answering off; `400` for `reply: "always"` (it saves a rule for the project:

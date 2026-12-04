@@ -1245,7 +1245,7 @@ def _close(t: dict, row: dict, answers: list[dict], began: float, journal: bool 
         row.update(outcome="error", why=failed.get("why") or "an ask nobody answered", unattended="fail")
         text = ""
     said = text.strip() if row["outcome"] == "ran" else FAIL_REPLY.format(why=row["why"]) if failed else \
-        f"Workbench: the turn didn't run ({row.get('why') or 'no answer'})."
+        f"Workbench couldn't run the turn: {row.get('why') or 'no answer'}."
     end = {"row": {**row, "end": store.now()}, "said": said, "answers": [m["id"] for m in answers],
            "ended": row["ids"] or [m["id"] for m in answers]}
     if journal:
@@ -1949,9 +1949,9 @@ def _take(d: Path, cur: dict, t: dict, msgs: list[dict]) -> None:
 # the turn's end; nothing re-runs by itself, unless chat.json `resume_after_restart` (Settings'
 # "Carry on after a restart") starts the next turn, which quotes the cut one (interrupted.json).
 RECOVER_S = 60  # the chat server looks this often (chat.serve's thread)
-CUT_REPLY = ("Workbench: a {what} cut off the turn that began at {at}{doing}. Nothing ran it again. {next} "
+CUT_REPLY = ("Workbench: a {what} cut off the turn that began at {at}{doing}. {next} "
              "At the computer, {attach} continues it.")
-CARRY_ON = "It carries on now with what it was asked."
+CARRY_ON = "A new turn carries on now with what it was asked."
 CARRY_LATER = "Send anything to carry on."
 
 

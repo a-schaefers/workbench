@@ -338,7 +338,7 @@ async function run(engine: string, device?: string) {
       await button.click()
       await until(async () => (await p.evaluate(() => window.said)).length === 1)
       const said = await p.evaluate(() => window.said)
-      if (said[0] !== 'copied') throw new Error('the button said ' + said[0])
+      if (said[0] !== 'Copied') throw new Error('the button said ' + said[0])
       const got = await p.evaluate(() => window.copied)
       if (got.length !== 1 || !got[0].includes('`make test` passes')) throw new Error('copied ' + JSON.stringify(got))
       // the copy's own, put on the body: Studio's How you work boxes are textareas too (2026-12-02)
@@ -369,7 +369,7 @@ async function run(engine: string, device?: string) {
     const said = () => page.evaluate(() => ({ text: document.getElementById('presence-text')!.textContent, cls: document.getElementById('presence')!.className }))
     await stopServer()
     try {
-      await until(async () => { const s = await said(); return s.text === "Can't reach the computer: messages wait until it's back" && !/listening|working/.test(s.cls) })
+      await until(async () => { const s = await said(); return s.text === "Can't reach the computer: messages wait" && !/listening|working/.test(s.cls) })
         .catch(async () => { throw new Error(JSON.stringify(await said())) })
     } finally { startServer() }
     await until(async () => (await said()).text.includes('is listening in ~/project'), 40000)
@@ -487,7 +487,7 @@ async function run(engine: string, device?: string) {
     await ctx.route('**/api/**', (r: any) => r.abort())
     await page.reload()
     await until(async () => (await page.locator('.row').count()) === 4)
-    if (!(await page.textContent('#presence-text')).includes('connecting')) throw new Error(await page.textContent('#presence-text'))
+    if (!(await page.textContent('#presence-text')).includes('Connecting')) throw new Error(await page.textContent('#presence-text'))
     await ctx.unroute('**/api/**')
     await until(async () => (await page.textContent('#presence-text')).includes('listening'), 40000)
   })
@@ -1571,7 +1571,7 @@ async function run(engine: string, device?: string) {
       proxy.close()
     }
   })
-  await check('a message over 6 h unread says it was not passed to Claude, never Delivered, and sends again', async () => {
+  await check('a message over 6 h unread says it expired before Claude read it, never Delivered, and sends again', async () => {
     // #536 (the 2026-11-20 audit): the mod skipped it, and the page said "Delivered" for good
     listen(false)
     // #843: about a pair of screenshots, sent again without it: Claude got the words, no task
@@ -1579,7 +1579,7 @@ async function run(engine: string, device?: string) {
     appendFileSync(join(home, 'state/chat/messages.jsonl'), JSON.stringify({ id: 'old-1', ts: Date.now() / 1000 - 7 * 3600,
       from: 'user', text: 'run the backlog overnight', about }) + '\n')
     const row = page.locator('.row.user', { hasText: 'run the backlog overnight' })
-    await until(async () => (await row.locator('.meta').textContent()).includes('Not passed to Claude (over 6 h old)'))
+    await until(async () => (await row.locator('.meta').textContent()).includes('Expired before Claude read it'))
     if ((await row.locator('.meta').textContent()).includes('Delivered')) throw new Error('says Delivered')
     await row.locator('.meta button', { hasText: 'Send again' }).click()
     await until(() => messages().filter(m => m.text === 'run the backlog overnight').length === 2)
@@ -2509,7 +2509,7 @@ async function run(engine: string, device?: string) {
         .catch(async () => { throw new Error('said: ' + (await said()).join()) })
       if ((await page.locator('#thread .row.user .bubble').textContent()) !== 'Start the e2e work.') throw new Error('no first message')
       const id = decodeURIComponent((await page.evaluate(() => location.hash)).slice(3))
-      await until(async () => /headless · \$0\.02/.test(await page.textContent(`#th-list .th[data-thread="${id}"] .th-sub`)))
+      await until(async () => /in the background · \$0\.02/.test(await page.textContent(`#th-list .th[data-thread="${id}"] .th-sub`)))
         .catch(async () => { throw new Error(await page.textContent(`#th-list .th[data-thread="${id}"] .th-sub`)) })
       // #1796 (2026-12-04): a start the server took, its answer lost, then another project and
       // other words: a new request, its own conversation and words, named where it really opened

@@ -44,7 +44,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import __version__, chat, store, story
+from . import __version__, chat, store
 
 ASK_WAIT = 600            # seconds an ask waits for the user on the page; then it is refused
 MODES = ("refuse", "fail")
@@ -63,12 +63,13 @@ PROTOCOL = "2025-06-18"
 # the thread's rows: the open one is a reply the phone is pushed (chat.news), the close one says how.
 # Plain sentences (the owner's unslop request, 2026-12-04): they read "Asked at 09:20: a question:
 # Which colour?. Nobody answered, refused." The ask's own words end the open one's first sentence
-# (`Ask.asks`, its punctuation kept), the close one names it mid-sentence (`Ask.line`)
+# (`Ask.asks`, its punctuation kept), the close one names it mid-sentence (`Ask.line`); neither
+# names the driver, as the row's own line under it already does
 OPEN_ROW = "{asks} Answer on its card here by {by}, or it is declined{fail}."
 OPEN_FAIL = " and the turn ends"
 CLOSED_ROW = "Nobody answered {what} by {by}, so it was declined{fail}."
 FAIL_TAIL = " and the turn ended"
-TOO_LATE = "Too late: nobody answered this by {at}, so it was declined. Nothing was allowed."
+TOO_LATE = "Too late: nobody answered this by {at}, so it was declined."
 DENY = {
     "unanswered": ("Nobody answered this on the web app within {mins} min (asked at {at}): refused. Carry on "
                    "without it, and say in your reply what you skipped."),
@@ -212,30 +213,28 @@ class Ask:
 
     @property
     def line(self) -> str:
-        """The ask named mid-sentence: `Claude's request to use Bash (rm -rf build)`, `OpenCode's
-        question “Which colour?”`."""
-        whose = story.who(self.driver) + "'s"
+        """The ask named mid-sentence: `the request to use Bash (rm -rf build)`, `the question
+        “Which colour?”`."""
         if self.kind == "permission":
             what = self.what.strip()[:300]
-            return f"{whose} request to use {self.tool}" + (f" ({what})" if what else "")
+            return f"the request to use {self.tool}" + (f" ({what})" if what else "")
         said = self._said()
         if not said:
-            return f"{whose} question"
-        return f"{whose} question{'s' if len(said) > 1 else ''} " + " ".join(f"“{q[:300]}”" for q in said)
+            return "the question"
+        return f"the question{'s' if len(said) > 1 else ''} " + " ".join(f"“{q[:300]}”" for q in said)
 
     @property
     def asks(self) -> str:
-        """The ask as a sentence of its own: `Claude asks to use Bash (rm -rf build).`, `OpenCode
-        asks: “Which colour?”`."""
-        who = story.who(self.driver)
-        who = who[:1].upper() + who[1:]
+        """The ask as a sentence of its own: `Permission to use Bash (rm -rf build)?`, `Question:
+        “Which colour?”`."""
         if self.kind == "permission":
             what = self.what.strip()[:300]
-            return f"{who} asks to use {self.tool}" + (f" ({what})." if what else ".")
-        said = " ".join(f"“{q[:300]}”" for q in self._said())
+            return f"Permission to use {self.tool}" + (f" ({what})?" if what else "?")
+        said = self._said()
         if not said:
-            return f"{who} asks you a question."
-        return f"{who} asks: {said}" + ("" if said[-2:-1] in ("?", ".", "!") else ".")
+            return "A question for you."
+        quoted = " ".join(f"“{q[:300]}”" for q in said)
+        return f"Question{'s' if len(said) > 1 else ''}: {quoted}" + ("" if quoted[-2:-1] in ("?", ".", "!") else ".")
 
     def post(self) -> bool:
         """The card and the thread's row; False with the web's answers off (nothing written)."""
