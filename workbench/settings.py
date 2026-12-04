@@ -63,7 +63,8 @@ from . import chat, cli, context, driver, ocplugin, progress, routes, runs, savi
 # `web`: the web app's own look, one choice for every device (#1719)
 GROUPS = (*routes.ROLES, "shared", "gpu", "api", "setup", "studio", "workflows", "web", "terminal", "experimental")
 # form: Add a role's fields, #1625; page, found, learned, choose: the studio's (studio_rows)
-KINDS = ("choice", "number", "info", "action", "note", "form", "page", "found", "learned", "choose")
+# asking: Studio's Asking first card (#1720), its topics' lines written through it
+KINDS = ("choice", "number", "info", "action", "note", "form", "page", "found", "learned", "choose", "asking")
 ACTOR = "WB_ACTOR"  # env var; "web" stamps a role change by="web" (cli._route_apply)
 ROWS_CACHE_S = 10  # the pane's ROLES_CACHE_MS
 READ_TIMEOUT_S = 15  # wb route --json, wb models --json (the pane's 15 s)
@@ -204,8 +205,8 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date",
-          # the studio's two settings (studio.py): the user's page and the paid limit
-          "studio.page": "How you work", "studio.limit": "Ask before paid media over"}
+          # the studio's settings (studio.py): the user's page, the paid limit and Asking first (#1720)
+          "studio.page": "How you work", "studio.limit": "Ask before paid media over", "studio.level": "Asking first"}
 ROLE_LABELS = {"role": "{}", "gpu": "{} GPU model", "api": "{} API model", "think": "{} thinking",
                "review": "{} self-review thinking"}
 # a role's Used for, Skills and skill upload rows (#1652): read and written apart from ROLE_LABELS'
@@ -236,6 +237,8 @@ def label_of(key: str) -> str:
         return next((lab for kind, lab, _ in MEDIA if kind == rest), key)
     if head == "ocskill":
         return f"Skill {rest}"
+    if key.startswith(STUDIO_ASK):  # a topic's line in How you work's Asking section (#1720)
+        return f"Asking first: {key.removeprefix(STUDIO_ASK)}"
     if head == "mine" and rest.partition("-")[0] in ("card", "flow"):
         kind, _, name = rest.partition("-")
         return f"{kind.title()} {name}"
@@ -938,10 +941,22 @@ def setup_rows() -> list[dict]:
 # can use (`found`: found.json as `wb studio` wrote it from the driver's own shell, never probed
 # here), its notes (`learned`; each one's Drop the `studio.drop` action's choice: the click is the
 # yes, `wb studio learn --drop <id>`), How it will choose (`choose`, and whether the page changed
-# after it was written) and what always asks (`studio.asks`, story.py's words with the live limit).
+# after it was written) and Asking first (`studio.asks`, kind `asking`: the level and every topic's
+# verdict, each topic's toggle writing its line in How you work; the level's row `studio.level`, in
+# Agents and roles: #1720).
 # Read from small files in-process, never a child: GET /api/settings?group=studio is this alone
 STUDIO_FOUND, STUDIO_NOTES, STUDIO_CHOOSE = "studio.found", "studio.learned", "studio.choose"
 STUDIO_DROP, STUDIO_ASKS, STUDIO_POINTER = "studio.drop", "studio.asks", "studio-pointer"
+# Asking first's three stops (#1720): the owner's words, studio.LEVEL_SAYS
+ASK_LEVEL_LABELS = {"low": "Low", "medium": "Medium (default)", "high": "High"}
+
+
+def _ask_levels() -> list:
+    from . import studio
+    return [(v, ASK_LEVEL_LABELS[v], studio.LEVEL_SAYS[v]) for v in studio.LEVELS]
+
+
+ASK_LEVEL_ABOUT = "How often the orchestrator stops to ask you before it acts."
 STUDIO_UNIT = "usd-request"  # the paid limit's unit: dollars a request ($ … a request), never a day
 STUDIO_POINTER_TEXT = "Pictures, sound and video: see Studio."
 STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write: the page's are its own
@@ -975,7 +990,10 @@ def _newest_change(key: str) -> dict | None:
     """``key``'s newest settings-changes.jsonl row, whatever its age (`changed` stops at a week):
     {ts, by}, None for none in the tail."""
     for r in reversed(store.read_jsonl_tail(chat.changes_path(), CHANGES_TAIL)):
-        if isinstance(r, dict) and r.get("key") == key and isinstance(r.get("ts"), (int, float)):
+        k = r.get("key") if isinstance(r, dict) else None
+        # a topic's Asking line is a write of How you work too (#1720): its clash names who made it
+        hit = k == key or (key == STUDIO_PAGE and isinstance(k, str) and k.startswith(STUDIO_ASK))
+        if hit and isinstance(r.get("ts"), (int, float)):
             return {"ts": r["ts"], "by": str(r.get("by") or "")}
     return None
 
@@ -983,7 +1001,7 @@ def _newest_change(key: str) -> dict | None:
 def _limit_says(v: float | None, who: str) -> str:
     from . import studio
     if v is None:
-        return f"Off: {who} asks before any paid call."
+        return f"Off: no limit. Whether {who} asks before spending is Asking first's (asked at High)."
     return f"{who} pays without asking up to {studio.money(v)} a request, on a service you named."
 
 
@@ -1030,11 +1048,23 @@ def studio_rows(driver: str | None = None) -> list[dict]:
                 # the page changed after the lines were written: the view says so beside their age
                 "stale": bool(version and isinstance(choose_ts, (int, float)) and changed_at is not None
                               and changed_at > choose_ts + 1)})
-    block = studio.asks_block(driver, lim, read=False)
+    # Asking first (#1720): the level, a Settings row of its own (Agents and roles, beside Posting to
+    # GitHub), and Studio's card, every topic's verdict from studio.asks with its toggle (default,
+    # never, always), which writes the topic's line in How you work through `wb studio ask`
+    level = studio.ask_level()
+    out.append(_choice(STUDIO_LEVEL, "shared", label_of(STUDIO_LEVEL), _ask_levels(), level,
+                       about=ASK_LEVEL_ABOUT))
     view = studio.view_texts(driver)
-    out.append({**_info(STUDIO_ASKS, "studio", "What always asks",
-                        f"{block['head']} {'; '.join(block['items'])}. {block['never']}"),
-                "asks": block, "intro": view["intro"], "precedence": view["precedence"], "who": who})
+    verdicts = studio.asks_all(text)
+    asking = [{"topic": k, **v} for k, v in verdicts.items()]
+    on = [k for k, v in verdicts.items() if v["before"]]
+    odd = studio.unknown_lines(text)
+    out.append({**_info(STUDIO_ASKS, "studio", studio.LEVEL_LABEL,
+                        f"{studio.LEVEL_LABEL}: {level}. Asks before: {', '.join(on) or 'nothing'}."),
+                "kind": "asking", "value": None, "level": level,
+                "levels": _choice(STUDIO_LEVEL, "shared", "", _ask_levels(), level)["choices"],
+                "topics": asking, "unknown": odd, "version": version, "brief": f"{level} · {len(on)} asked",
+                "intro": view["intro"], "precedence": view["precedence"], "who": who})
     return out
 
 
@@ -1117,6 +1147,8 @@ def _argv(row: dict, value) -> list[str]:
         raise ValueError(f"{key} is read-only")
     if kind == "page":  # How you work's Save: {text, base} as one JSON string (studio_rows)
         return _page_argv(value)
+    if kind == "asking":  # a topic's toggle on Studio's Asking first card: {topic, mode, base} (#1720)
+        return _ask_argv(value)
     if kind == "form":  # Add a role (#1625), a role's Used for and skill upload (#1652): fields as one JSON string
         try:
             got = json.loads(value) if isinstance(value, str) else None
@@ -1175,6 +1207,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["chat", "theme", value]
     if key == "tool-updates":
         return ["studio", "updates", value]
+    if key == STUDIO_LEVEL:
+        return ["studio", "level", value]
     if key == "outbox":
         return ["upstream", "send" if value == "send" else "drop"]
     if key == "driver":
@@ -1237,6 +1271,22 @@ def _page_argv(value) -> list[str]:
     return ["studio", "page", "--set-file", tmp, "--base", base, *([] if text.strip() else ["--allow-empty"])]
 
 
+def _ask_argv(value) -> list[str]:
+    """A topic's toggle on the Asking first card, ``value`` {"topic", "mode", "base"} as one JSON
+    string: `wb studio ask <topic> never|always|default --base <base>`, the click the user's own
+    words (the web's child is no model: no --said needed). ValueError for any other shape."""
+    from . import studio
+    try:
+        got = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        got = None
+    if not isinstance(got, dict) or got.get("topic") not in studio.TOPICS or got.get("mode") not in studio.ASK_MODES \
+            or not isinstance(got.get("base"), str) or not re.fullmatch(r"[0-9a-f]{0,64}", got["base"].strip()):
+        raise ValueError(f"{STUDIO_ASKS} takes {{topic, mode, base}} as one JSON object: a topic, "
+                         f"{'|'.join(studio.ASK_MODES)}, the page version read")
+    return ["studio", "ask", got["topic"], got["mode"], "--base", got["base"].strip()]
+
+
 def _page_file(argv: list[str]) -> Path | None:
     """The file _page_argv wrote for ``argv``, None for any other call."""
     return Path(argv[3]) if argv[:3] == ["studio", "page", "--set-file"] else None
@@ -1245,6 +1295,14 @@ def _page_file(argv: list[str]) -> Path | None:
 def _said(argv: list[str], ok: bool, out: str, err: str) -> str:
     said = _last(out) if ok else (_last(err) or _last(out))
     return said or ("done" if ok else "wb refused, and said nothing")
+
+
+def studio_only(key: str) -> bool:
+    """Whether a write of ``key`` is answered with studio_rows alone (the Studio view's, read
+    in-process): a `studio.` row in the studio group. Asking first's level is in Agents and roles,
+    and Settings draws the answer's rows whole: studio_rows alone emptied its table (the core's
+    review, 2026-12-03)."""
+    return key.startswith("studio.") and key != STUDIO_LEVEL
 
 
 def _row(key: str) -> dict:
@@ -1398,8 +1456,10 @@ DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "sk
                   "--generator": "gen"}
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
           "image", "audio", "video", "chat", "skill", "upstream", "studio")  # the commands key_for reads: cli.main imports this module only for them
-# the studio's settings (studio.py): How you work, written whole with its flags, and the paid limit
-STUDIO_PAGE, STUDIO_LIMIT = "studio.page", "studio.limit"
+# the studio's settings (studio.py): How you work, written whole with its flags, the paid limit,
+# Asking first's level and a topic's line in How you work (`studio.ask-<topic>`, logged as its own
+# row: "Asking first: spend", default → never; #1720)
+STUDIO_PAGE, STUDIO_LIMIT, STUDIO_LEVEL, STUDIO_ASK = "studio.page", "studio.limit", "studio.level", "studio.ask-"
 
 
 def key_for(argv: list[str]) -> tuple[str, str] | None:
@@ -1423,6 +1483,17 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
             return STUDIO_LIMIT, s[2]
         if len(s) == 3 and s[:2] == ["studio", "updates"] and not s[2].startswith("-"):
             return "tool-updates", s[2]
+        if len(s) == 3 and s[:2] == ["studio", "level"] and not s[2].startswith("-"):
+            return STUDIO_LEVEL, s[2]
+        if s[:2] == ["studio", "ask"]:  # #1720: --said and --base are its flags, the topic's line its value
+            pos, i = [], 2
+            while i < len(s):
+                if s[i] in ("--said", "--base"):
+                    i += 2
+                    continue
+                pos.append(s[i])
+                i += 1
+            return (f"{STUDIO_ASK}{pos[0]}", pos[1]) if len(pos) == 2 and not any(x.startswith("-") for x in pos) else None
         return None
     if a[:2] == ["route", "add"] and len(a) > 2 and "--dry-run" not in a and "--json" not in a:
         return "add-role", a[2]  # Add a role's form (#1625): its flags are its fields
@@ -1491,10 +1562,12 @@ def current(key: str):
     each write); None for none, an action, or a file that can't be read."""
     head, _, rest = key.partition("-")
     try:
-        if key in (STUDIO_PAGE, STUDIO_LIMIT, "tool-updates"):
+        if key in (STUDIO_PAGE, STUDIO_LIMIT, STUDIO_LEVEL, "tool-updates") or key.startswith(STUDIO_ASK):
             from . import studio
+            if key.startswith(STUDIO_ASK):
+                return studio.line_mode(key.removeprefix(STUDIO_ASK))
             return studio.page_facts() if key == STUDIO_PAGE else studio.limit() if key == STUDIO_LIMIT \
-                else studio.updates_mode()
+                else studio.ask_level() if key == STUDIO_LEVEL else studio.updates_mode()
         if key == "add-role":  # the user's own roles as they stand (#1625): an add moves it
             # the user's own (a deep workflow's with a model of its own isn't one, #1652)
             return ", ".join(r for r in routes.all_roles() if r not in routes.ROLES and not routes.is_workflow(r)) or "none"
@@ -1572,6 +1645,10 @@ def logged(key: str, value: str, before, said: str, by: str | None = None) -> di
     to = value if kind == "action" or after is None else after
     said = said or "done"
     done = {"said": said, **({"help": h} if key in HELP and (h := HELP[key](value, said)) else {})}
+    if key.startswith(STUDIO_ASK):  # How you work's new version, as a page write's: a draft checks against it
+        from . import studio
+        if facts := studio.page_facts():
+            done["version"] = facts["version"]
     return record({"key": key, "label": label_of(key), "kind": kind, "value": before}, key, to, done,
                   by or actor())
 

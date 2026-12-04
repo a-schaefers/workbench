@@ -27,6 +27,7 @@ def expected(key: str, value) -> list[str]:
              "cap": ["route", "cap", value], "driver": ["route", "driver", value],
              "upstream": ["upstream", "mode", value], "outbox": ["upstream", value],  # Posting to GitHub
              "studio.limit": ["studio", "limit", value],  # Studio's paid limit
+             "studio.level": ["studio", "level", value],  # Asking first (#1720)
              "tool-updates": ["studio", "updates", value],  # Keep tools up to date (studio.json)
              "theme": ["chat", "theme", value]}  # the web app's theme (#1719)
     if head == "remove":  # a role of the user's own (#1625)
@@ -977,6 +978,12 @@ class OneWriter(Rows):
         for r in rows:
             if r["kind"] in ("form", "page"):  # its value is its fields as JSON: ..._agents_and_roles_adds_one_1625
                 continue
+            if r["kind"] == "asking":  # Asking first's card: a topic's toggle, {topic, mode, base} as JSON (#1720)
+                for mode in ("never", "always", "default"):
+                    with self.subTest(key=r["key"], mode=mode):
+                        self.assertEqual(settings.key_for(["studio", "ask", "github", mode, "--base", "v"]),
+                                         ("studio.ask-github", mode))
+                continue
             if r["key"] == settings.STUDIO_DROP:  # a note dropped: no setting, never logged (StudioRows)
                 continue
             values = ["6"] if r["kind"] == "number" else [c["value"] for c in r["choices"]]
@@ -1065,7 +1072,7 @@ class StudioRows(Rows):
         p = chat.changes_path()
         return [json.loads(ln) for ln in p.read_text().splitlines()] if p.exists() else []
 
-    def test_the_studio_group_has_the_page_the_limit_what_was_found_the_notes_and_what_always_asks(self):
+    def test_the_studio_group_has_the_page_the_limit_what_was_found_the_notes_and_asking_first(self):
         st = self.studio
         st.write_page("I make sprites.\nKeep my originals.\n", "")
         st.set_limit(2.0)
@@ -1089,11 +1096,13 @@ class StudioRows(Rows):
         self.assertEqual(choose["choose"], ["Sprites → the paint app (your page)"])
         self.assertTrue(choose["stale"])  # the page was written after the lines were
         asks = by[settings.STUDIO_ASKS]
-        self.assertIn("$2 for one request", asks["asks"]["items"][0])   # story.py's words, the live limit in them
+        self.assertEqual((asks["kind"], asks["level"]), ("asking", "medium"))  # Asking first's card (#1720)
         self.assertTrue(asks["intro"].startswith("Pictures, sound, video and 3D"))
-        # every row of the table carries the group, after What your agents get, with Agents and roles' pointer
+        # every row of the table carries the group, after What your agents get, with Agents and roles' pointer;
+        # Asking first's level is a Settings row of its own (Agents and roles), its card Studio's
         rows = settings.rows(fresh=True)
-        self.assertEqual({r["key"] for r in rows if r["group"] == "studio"}, set(by))
+        self.assertEqual({r["key"] for r in rows if r["group"] == "studio"}, set(by) - {settings.STUDIO_LEVEL})
+        self.assertEqual(next(r for r in rows if r["key"] == settings.STUDIO_LEVEL)["group"], "shared")
         point = next(r for r in rows if r["key"] == settings.STUDIO_POINTER)
         self.assertEqual((point["group"], point["view"], point["text"]), ("shared", "studio", "Pictures, sound and video: see Studio."))
         # `wb settings` says each in words: never the page's text
@@ -1132,7 +1141,8 @@ class StudioRows(Rows):
         self.assertEqual(list(self.studio.state_dir().glob("page-*")), [])
         status, body = chat.admin_set(settings.STUDIO_PAGE, json.dumps({"text": "Mine.\n", "base": ""}))
         self.assertEqual((status, body["clash"]["version"]), (409, ver))
-        self.assertEqual({r["group"] for r in body["rows"]}, {"studio"})  # the studio's rows alone
+        # the studio's rows alone, with Asking first's level, which studio_rows serves under Agents and roles (#1720)
+        self.assertEqual({r["key"] for r in body["rows"] if r["group"] != "studio"}, {settings.STUDIO_LEVEL})
         # the user's "Save yours over it": the version now as the base
         status, body = chat.admin_set(settings.STUDIO_PAGE, json.dumps({"text": "Mine.\n", "base": ver}))
         self.assertEqual(status, 200, body)
@@ -1196,7 +1206,7 @@ class StudioRows(Rows):
                                  f"{who} pays without asking up to $2 a request, on a service you named.")
                 self.assertEqual((by[settings.STUDIO_FOUND]["label"], by[settings.STUDIO_ASKS]["who"]),
                                  (f"What {who} can use", who))
-                self.assertTrue(by[settings.STUDIO_ASKS]["asks"]["head"].startswith(who + " "))
+                self.assertTrue(by[settings.STUDIO_ASKS]["precedence"].endswith(f"then {who}'s notes."))
         # no driver known (nothing listening, none in the thread): the one host installed, else
         # both named, never Claude by default (the owner, 2026-12-02: "opencode is first class"),
         # the page's too
@@ -1218,12 +1228,74 @@ class StudioRows(Rows):
                 mock.patch.object(chat, "driver_state", return_value=state):
             self.assertEqual(self.by()[settings.STUDIO_FOUND]["label"], "What Claude can use")
 
+    def test_the_asking_first_row_has_the_owners_three_levels_and_writes_wb_studio_level(self):
+        # #1720 (the owner, 2026-12-03): "Asking first", low / medium / high, medium the default
+        row = self.by()[settings.STUDIO_LEVEL]
+        self.assertEqual((row["label"], row["kind"], row["group"], row["value"]), ("Asking first", "choice", "shared", "medium"))
+        self.assertEqual([(c["value"], c["label"]) for c in row["choices"]],
+                         [("low", "Low"), ("medium", "Medium (default)"), ("high", "High")])
+        self.assertEqual([c["says"] for c in row["choices"]], [
+            "I ask only when I can't go on without you: a choice only you can make, or something you told me to always "
+            "ask about.",
+            "I ask as little as I can: only where Claude Code itself would ask, and never twice about the same thing "
+            "unless something changed.",
+            "I ask before anything that spends money, touches privacy or security, installs or updates something, or "
+            "changes a setting."])
+        got = settings.apply(settings.STUDIO_LEVEL, "high")
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(self.studio.ask_level(), "high")
+        self.assertEqual([(r["key"], r["from"], r["to"], r["by"]) for r in self.changes()],
+                         [("studio.level", "medium", "high", "web")])
+        with self.assertRaises(ValueError):
+            settings.apply(settings.STUDIO_LEVEL, "loud")
+
+    def test_the_asking_first_card_serves_each_topics_verdict_and_its_toggle_writes_the_users_line(self):
+        st = self.studio
+        st.write_page("I make sprites.\n", "")
+        card = self.by()[settings.STUDIO_ASKS]
+        self.assertEqual([t["topic"] for t in card["topics"]], list(st.TOPICS))
+        github = card["topics"][0]
+        self.assertEqual((github["ask"], github["why"], github["line"]), (True, "asked at every level", "default"))
+        self.assertEqual([c["value"] for c in card["levels"]], ["low", "medium", "high"])
+        self.assertEqual(card["version"], st.page()[1])
+        # offers and merge are no stop before acting: out of "asks before" (#1720's line; the core's review)
+        self.assertEqual(card["text"], "Asking first: medium. Asks before: github, delete, real-person.")
+        # a toggle is {topic, mode, base}: `wb studio ask`, the click the user's words
+        got = settings.apply(settings.STUDIO_ASKS, json.dumps({"topic": "github", "mode": "never", "base": card["version"]}))
+        self.assertTrue(got["ok"], got)
+        # github's row is written through, so the daily dialog agrees with the card (the core's review)
+        self.assertEqual(got["said"], "Added to How you work: never ask about github "
+                                      "(Settings › Posting to GitHub: Automatic)")
+        self.assertIn("\n## Asking\n- never ask: github (", st.page()[0])
+        github = self.by()[settings.STUDIO_ASKS]["topics"][0]
+        self.assertEqual((github["ask"], github["line"]), (False, "never"))
+        self.assertTrue(github["why"].startswith("your line in How you work: never ask"))
+        row = self.changes()[-1]
+        self.assertEqual((row["key"], row["label"], row["from"], row["to"], row["by"]),
+                         ("studio.ask-github", "Asking first: github", "default", "never", "web"))
+        self.assertEqual(self.by()[settings.STUDIO_PAGE]["edited"]["by"], "web")  # the page's own row says who
+        # over a page changed since the card was read: refused, as a Save is
+        stale = settings.apply(settings.STUDIO_ASKS, json.dumps({"topic": "spend", "mode": "always", "base": card["version"]}))
+        self.assertFalse(stale["ok"])
+        self.assertEqual(st.line_mode("spend"), "default")
+        for bad in ("x", json.dumps({"topic": "nope", "mode": "never", "base": ""}),
+                    json.dumps({"topic": "spend", "mode": "sometimes", "base": ""}),
+                    json.dumps({"topic": "spend", "mode": "never", "base": "--said"})):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                settings._argv(card, bad)
+        lines = "\n".join(cli.settings_lines(settings.studio_rows()))
+        self.assertIn("studio.asks: Asking first: medium. Asks before: delete, real-person.", lines)
+
     def test_a_studio_write_with_json_first_or_equals_flags_is_still_logged_as_its_row(self):
         # `wb studio --json limit 5` and `--base=` wrote unlogged (the integrated review, 2026-12-02)
         for argv, want in ((["studio", "--json", "limit", "5"], ("studio.limit", "5")),
                            (["studio", "limit", "5"], ("studio.limit", "5")),
                            (["studio", "page", "--base=", "--set-file=F"], ("studio.page", "edit")),
                            (["studio", "--json", "page", "--set-file", "F", "--base", "abc"], ("studio.page", "edit")),
+                           (["studio", "level", "high"], ("studio.level", "high")),
+                           (["studio", "ask", "--said", "x", "spend", "never"], ("studio.ask-spend", "never")),
+                           (["studio", "ask", "spend", "always", "--base=abc"], ("studio.ask-spend", "always")),
+                           (["studio", "asks", "spend"], None), (["studio", "level"], None),
                            (["studio", "limit"], None), (["studio", "page"], None), (["studio", "learn", "x"], None)):
             with self.subTest(argv=argv):
                 self.assertEqual(settings.key_for(argv), want)

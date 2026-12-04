@@ -39,6 +39,7 @@ type SettingChange = import('../../../mod/types/wire.js').SettingChange
 type StudioFound = import('../../../mod/types/wire.js').StudioFound
 type StudioItem = import('../../../mod/types/wire.js').StudioItem
 type StudioNote = import('../../../mod/types/wire.js').StudioNote
+type AskTopic = import('../../../mod/types/wire.js').AskTopic
 
 // ---- the views' API (app.ts's window.WB, frozen) ----
 // a POST under app.ts's deadline (`post`): the reply read whole, its JSON on asking

@@ -36,31 +36,49 @@ export async function check(page: any, ctx: E2eCtx) {
     await page.keyboard.type(more)
   }
 
-  await check(desktop ? 'Studio: what always asks over the cards, How you work and the notes left, what Claude can use right'
-                      : 'Studio on a phone: one column of folded cards, How you work before what Claude can use', async () => {
+  const askCard = '#studio-body .sd-card[data-card="asking"]'
+  await check(desktop ? 'Studio: How you work, Asking first and the notes left, what Claude can use right'
+                      : 'Studio on a phone: one column of folded cards, How you work and Asking first before what Claude can use', async () => {
     await page.evaluate(() => { try { localStorage.removeItem('wb-studio-draft'); localStorage.removeItem('wb-studio-open') } catch {} })
     await goTo('studio')
     await until(async () => await page.locator(pageCard).isVisible())
     const got = await page.evaluate(() => {
       const cards = [...document.querySelectorAll<HTMLElement>('#studio-body .sd-card')].filter(c => !c.hidden)
-      return { asks: document.querySelector('#studio-body .sd-asks')?.textContent || '',
-        cards: cards.map(c => c.dataset.card), lefts: cards.map(c => Math.round(c.getBoundingClientRect().left)),
-        open: cards.map(c => (c as HTMLDetailsElement).open), w: innerWidth, scroll: document.documentElement.scrollWidth }
+      return { cards: cards.map(c => c.dataset.card), lefts: cards.map(c => Math.round(c.getBoundingClientRect().left)),
+        open: cards.map(c => (c as HTMLDetailsElement).open), w: innerWidth, scroll: document.documentElement.scrollWidth,
+        fixed: !!document.querySelector('#studio-body .sd-asks') }
     })
-    if (!got.asks.includes('asks you first before')) throw new Error('no word on what always asks: ' + JSON.stringify(got))
+    // #1720 (2026-12-03): the fixed "What always asks" block went; Asking first's card says what asks
+    if (got.fixed || !got.cards.includes('asking')) throw new Error('Asking first: ' + JSON.stringify(got))
     // the owner, 2026-12-02: Claude keeps How you work as it learns the user, no yes asked, and says so
     const hint = await page.evaluate(() => document.querySelector('#studio-body .sd-hint')?.textContent || '')
-    if (!got.asks.includes('keeps How you work up to date as it learns you, and tells you each change') ||
-        !hint.includes('adds what it learns about how you work and tells you each change') || /only you change it|unless you ask/.test(hint + got.asks.replace('installs a tool unless you ask', '')))
-      throw new Error('who keeps How you work: ' + JSON.stringify({ asks: got.asks, hint }))
+    if (!hint.includes('adds what it learns about how you work and tells you each change') || /only you change it|unless you ask/.test(hint))
+      throw new Error('who keeps How you work: ' + JSON.stringify({ hint }))
     if (got.scroll > got.w) throw new Error('the page scrolls sideways: ' + JSON.stringify(got))
     const at = (c: string) => got.lefts[got.cards.indexOf(c)]
     if (desktop) {
-      if (!(at('page') < at('found')) || at('page') !== at('notes')) throw new Error('the columns: ' + JSON.stringify(got))
+      if (!(at('page') < at('found')) || at('page') !== at('notes') || at('asking') !== at('page')) throw new Error('the columns: ' + JSON.stringify(got))
     } else {
-      if (new Set(got.lefts).size !== 1 || got.cards.indexOf('page') > got.cards.indexOf('found')) throw new Error('the column: ' + JSON.stringify(got))
+      if (new Set(got.lefts).size !== 1 || got.cards.indexOf('page') > got.cards.indexOf('found')
+          || got.cards.indexOf('asking') !== got.cards.indexOf('page') + 1) throw new Error('the column: ' + JSON.stringify(got))
       if (got.open.some(Boolean)) throw new Error('a card open on a phone\'s first look: ' + JSON.stringify(got))
     }
+  })
+
+  await check('Asking first: each topic says whether it asks and why, and its Never is written as the user\'s line in How you work', async () => {
+    // #1720 (the owner, 2026-12-03): a toggle writes the same line `wb studio ask` does; Default takes it out
+    if (!(await page.locator(askCard).evaluate((d: HTMLDetailsElement) => d.open))) await page.click(`${askCard} > summary`)
+    const topic = `${askCard} .sd-topic[data-topic="gpu-time"]`
+    await until(async () => await page.locator(topic).isVisible())
+    const state = () => page.locator(`${topic} .sd-tstate`).textContent()
+    if ((await state()) !== "doesn't ask") throw new Error('gpu-time at medium: ' + await state())
+    if ((await page.locator(`${askCard} .sd-topic`).count()) !== 13) throw new Error('not every topic shown')
+    await page.locator(`${topic} [role=radio]`, { hasText: 'Always' }).click()
+    await until(async () => /^- always ask: gpu-time\b/m.test(saved()[0]))
+    await until(async () => (await state()) === 'asks')
+    await page.locator(`${topic} [role=radio]`, { hasText: 'Default' }).click()
+    await until(async () => !/ask: gpu-time\b/.test(saved()[0]))
+    await until(async () => (await state()) === "doesn't ask")
   })
 
   await check('a Save of How you work writes the page through wb studio page, and says so', async () => {

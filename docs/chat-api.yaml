@@ -1127,11 +1127,13 @@ components:
           type: string
         kind:
           type: string
-          enum: [choice, number, info, action, note, form, page, found, learned, choose]
+          enum: [choice, number, info, action, note, form, page, found, learned, choose, asking]
           description: >-
-            page, found, learned and choose are the Studio view's (group studio): How you work (value the
+            page, found, learned, choose and asking are the Studio view's (group studio): How you work (value the
             text, version, lines, max, ts, edited; set with {text, base} as one JSON string), found.json
-            (found, age), the driver's notes (notes), How it will choose (choose, ts, stale)
+            (found, age), the driver's notes (notes), How it will choose (choose, ts, stale), Asking first's
+            card (level, levels, topics, unknown, version; a topic's line set with {topic, mode, base} as one
+            JSON string, #1720)
         unit:
           type: string
           description: a number row's, usd (a day) or usd-request (the paid limit, dollars a request)
