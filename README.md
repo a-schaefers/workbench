@@ -156,6 +156,12 @@ such as sprite edits or sound effects goes there.
 Deep workflows have roles of their own (Finder, Verifier, Judge, Fixer, Reviewer, Builder, Chooser
 and Critic). Each uses a built-in role's model until you give it one.
 
+The roles also grow with use. When the orchestrator agent keeps getting work that no role fits, it
+adds a role for it. When a role's results show that another model gets more of its work accepted,
+it moves the role to that model. These changes go through Asking first like any role change you
+make, each one is announced with a way to undo it, and none is ever made to a role you set
+yourself. Undoing one records your choice, so it isn't made again.
+
 ### Setups
 
 - **All local:** a strong local model as the orchestrator agent in OpenCode, and local models for
