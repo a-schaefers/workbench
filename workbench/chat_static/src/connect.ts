@@ -279,6 +279,19 @@
   ]
 
   // ---- drawing ----
+  // The sections (sections.ts; the owner, 2026-12-04: "The connect tab also needs a top bar menu and
+  // natural headings with divisions to figure out what the hell is going on there"): the programs let in
+  // (the tokens and their check), the ways a program connects, and where the orchestrator agent itself
+  // runs; each a heading and a line saying what it is for
+  const S = wbSections('connect', t('Connect sections'))
+  const SECTIONS: { id: string; title: string; blurb: string; ways: string[] }[] = [
+    { id: 'tokens', title: t('Programs connected'), ways: [],
+      blurb: t('Each program that talks to the orchestrator agent gets a token of its own. Make one here, see when each was last used, check that one works, or revoke one to shut that program out.') },
+    { id: 'ways', title: t('Connect a program'), ways: ['http', 'mcp', 'a2a', 'skill'],
+      blurb: t('Pick the way that fits the program: each card says what it can do and how to set it up on this computer.') },
+    { id: 'agent', title: t('The orchestrator agent'), ways: ['cli', 'mod', 'opencode'],
+      blurb: t('It runs in Claude Code or OpenCode on this computer, through their plugins. The wb command works from your own shell, with no token.') },
+  ]
   function drawHead(at: HTMLElement, d: Data) {
     at.append(el('h1', 'cn-title', t('Connect')))
     const intro = para('cn-intro', t('Let scripts and AI tools talk to the orchestrator agent. The setup below is filled in for this machine, at `{url}`.', { url: d.url }))
@@ -449,21 +462,26 @@
     }
     at.textContent = ''
     if (!data) {
+      S.list([])
       at.append(el('h1', 'cn-title', t('Connect')), el('p', 'small', failed || t('Loading…')))
       if (failed) at.append(button('plain', t('Try again'), () => void load()))
       return
     }
     drawHead(at, data)
-    const cols = el('div', 'cn-cols')
-    drawCheck(cols)
-    drawTokens(cols, data)
-    for (const w of WAYS) cols.append(drawWay(w, data))
-    at.append(cols)
+    at.append(S.bar)
+    for (const sec of SECTIONS) {
+      const cols = el('div', 'cn-cols')
+      if (sec.id === 'tokens') { drawTokens(cols, data); drawCheck(cols) }
+      for (const w of WAYS) if (sec.ways.includes(w.key)) cols.append(drawWay(w, data))
+      at.append(S.section(sec, cols))
+    }
+    S.list(SECTIONS)
     for (const c of at.querySelectorAll<HTMLElement>('.cn-card[id]')) {
       c.querySelectorAll('details').forEach((d, i) => { const o = kept.get(`${c.id} ${i}`); if (typeof o === 'boolean') d.open = o })
       c.querySelectorAll<HTMLInputElement>('input.cn-name').forEach((n, i) => { const v = kept.get(`${c.id} name ${i}`); if (typeof v === 'string') n.value = v })
     }
     if (keep) document.getElementById(keep)?.focus()
+    S.mark()
   }
 
   // a read asked for while one is out goes after it (`again`): the one out may have left before the

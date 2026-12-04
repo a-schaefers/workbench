@@ -324,9 +324,12 @@ def entry(name: str, e: dict, m: dict) -> dict:
     """The engine entry of service ``name``'s model ``m``: a command engine, online, paid, off the GPU."""
     kind = kind_of(m)
     sub = m["kind"] if m["kind"] in AUDIO_KINDS else "speech" if kind == "audio" else ""
+    # its service said once: a model's own label often names it already ("… (PixelForge)"), and with it
+    # added again the picker read "… (PixelForge) · PixelForge" (the UX review, 2026-12-04)
+    own, svc = m.get("label") or m["id"], e.get("label") or name
     out = {"command": bind(e["command"], m["id"], kind, sub), "online": True, "paid": True, "gpu": False,
-           "service": name, "service_model": m["id"], "service_key": e.get("key") or "",
-           "label": f"{m.get('label') or m['id']} · {e.get('label') or name}"}
+           "service": name, "service_label": svc, "service_model": m["id"], "service_key": e.get("key") or "",
+           "label": own if svc.casefold() in own.casefold() else f"{own} · {svc}"}
     if m.get("price"):
         out["price"] = m["price"]
     out["notes"] = "; ".join(x for x in (f"price {m['price']}" if m.get("price") else "price not listed",

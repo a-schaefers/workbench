@@ -27,20 +27,27 @@
     // Experimental. Web app is last: index.html's device cards (#settings) follow #settings-rows, so they
     // end its section where they stand (moved into it, a view that emptied #settings-rows took them
     // out of the page, and app.ts's drawApp threw on its missing #app)
+    // Each with its line under the heading, as Stats', Studio's and Connect's have (the owner, 2026-12-04:
+    // "unify it so everything has a menu … with heading descriptions"; the UX review found Settings' bare)
     const SECTIONS = [
-        ['roles', i18nKey('Roles'), ['significant', 'trivial', 'writing', 'addrole', 'setup']],
-        ['models', i18nKey('Models and spending'), ['shared', 'gpu', 'api']],
-        ['asking', i18nKey('Asking first'), ['asking']],
-        ['media', i18nKey('Studio and media'), ['media']],
-        ['workflows', i18nKey('Deep workflows'), ['workflows']],
-        ['terminal', i18nKey('Terminal'), ['terminal']],
-        ['experimental', i18nKey('Experimental'), ['experimental']],
-        ['web', i18nKey('Web app'), ['web']]
+        ['roles', i18nKey('Roles'), ['significant', 'trivial', 'writing', 'addrole', 'setup'],
+            i18nKey('Who does which work: each role\'s model, on the GPU or an API, and what every subagent gets.')],
+        ['models', i18nKey('Models and spending'), ['shared', 'gpu', 'api'],
+            i18nKey('Where the orchestrator agent and subagents run, the GPU\'s models and the API\'s, and what a day may cost.')],
+        ['asking', i18nKey('Asking first'), ['asking'], i18nKey('What gets asked before it is done, and what just goes ahead.')],
+        ['media', i18nKey('Studio and media'), ['media'], i18nKey('The engine each kind of picture, sound and video is made with unless a request names another.')],
+        ['workflows', i18nKey('Deep workflows'), ['workflows'], i18nKey('Workflows that run many subagents in a row, and their roles.')],
+        ['terminal', i18nKey('Terminal'), ['terminal'], i18nKey('What Workbench shows in the terminal you work in.')],
+        ['experimental', i18nKey('Experimental'), ['experimental'], i18nKey('Settings still being tried out, and any this page doesn\'t know yet.')],
+        ['web', i18nKey('Web app'), ['web'], i18nKey('This page: its look and language, its chats, and the devices it is open on.')]
     ];
     const BUILT_IN = 3; // Roles' built-in role cards, before the user's own
     const SEG_MAX = 4; // a segmented control up to this many choices, a <select> past it
     const OTHER = '\u0000other'; // the select's "Other model…" (never a model id: a NUL)
     const FILTER_AT = 12; // a select of more choices gets a filter box above it (#1617)
+    // an engine list with online services' models gets it sooner: a service lists hundreds, and its own
+    // few engines plus a handful of a service's were already a scroll (the services review, 2026-12-04)
+    const ENGINE_FILTER_AT = 8;
     const UNITS = { usd: ['$', t('/day')], 'usd-request': ['$', t('a request')] };
     // groups another view draws: Studio's rows (studio.ts), one table and one write path with these
     const ELSEWHERE = new Set(['studio']);
@@ -315,15 +322,22 @@
     // Every API model, a group per provider (the choices' `group`, each an <optgroup>), the ones in use
     // first, and past FILTER_AT a box above that narrows them by name, id or provider, the chosen one
     // kept: a cap of 12 cut the user's 111 to Anthropic's (#1617, 2026-11-27). The box's text is kept
-    // by row (`filters`) through a redraw, until a pick
-    function selectOf(row, value, at, pick, label = row.label) {
+    // by row (`filters`) through a redraw, until a pick. An engine list (a role's Engine, Add a role's) has the
+    // user's own engines, then each online service's models under it (the choices' `service`), filtered by
+    // name or service past ENGINE_FILTER_AT (2026-12-04). ``field``: a form's field the list is drawn for,
+    // its box's text kept by row and field: Add a role's engine lists and API model list all keyed by the
+    // row, a filter typed in one was put in every one, and the focus went back to the first, hidden (the
+    // correctness review, 2026-12-04)
+    function selectOf(row, value, at, pick, label = row.label, field = '') {
+        const fkey = field ? `${at}\u0000${field}` : at;
         const choices = Array.isArray(row.choices) ? row.choices : [], lit = choices.find(c => c.value === value);
+        const engines = choices.some(c => c.service);
         const sel = el('select', 'set-select');
         sel.setAttribute('aria-label', t(label));
         const fill = (q) => {
             const words = q.toLowerCase().split(/\s+/).filter(Boolean);
             const hit = (c) => c.value === value ||
-                words.every(w => `${c.label} ${c.value} ${c.group || ''}`.toLowerCase().includes(w));
+                words.every(w => `${c.label} ${c.value} ${c.group || ''} ${c.service || ''}`.toLowerCase().includes(w));
             sel.replaceChildren();
             if (!lit) { // none chosen (an API role with no model), or one off the list
                 const o = el('option', '', value == null || value === '' ? t('None') : value);
@@ -363,24 +377,27 @@
             sel.value = value == null ? '' : String(value);
         };
         let filter = null;
-        if (choices.length > FILTER_AT) {
+        if (choices.length > (engines ? ENGINE_FILTER_AT : FILTER_AT)) {
             filter = el('input', 'set-text set-filter');
             filter.type = 'search';
             filter.dataset.key = at;
             filter.dataset.filter = '1';
-            filter.placeholder = t('Filter {n} models by name or provider', { n: choices.length });
+            if (field)
+                filter.dataset.field = field;
+            filter.placeholder = engines ? t('Filter {n} models by name or service', { n: choices.length })
+                : t('Filter {n} models by name or provider', { n: choices.length });
             filter.setAttribute('aria-label', t('{label}: filter the list', { label: t(label) }));
             filter.autocapitalize = 'off';
             filter.autocomplete = 'off';
             filter.spellcheck = false;
-            filter.value = filters.get(at) || '';
+            filter.value = filters.get(fkey) || '';
             const f = filter;
-            f.addEventListener('input', () => { filters.set(at, f.value); fill(f.value); });
+            f.addEventListener('input', () => { filters.set(fkey, f.value); fill(f.value); });
             f.addEventListener('keydown', e => {
                 if (e.key === 'Escape' && f.value) {
                     e.preventDefault();
                     f.value = '';
-                    filters.delete(at);
+                    filters.delete(fkey);
                     fill('');
                 }
                 else if (e.key === 'Enter') {
@@ -392,7 +409,7 @@
         fill(filter ? filter.value : '');
         sel.addEventListener('change', () => {
             if (sel.value !== OTHER) {
-                filters.delete(at);
+                filters.delete(fkey);
                 pick(sel.value);
                 return;
             }
@@ -504,7 +521,8 @@
             }
         }
         else if (choices.length || row.other) {
-            box.append(selectOf(row, value, row.key, v => send(row.key, v)));
+            // `only`'s choices, not the row's every kind: a role that makes images listed the audio engines too
+            box.append(selectOf(row.only ? { ...row, choices } : row, value, row.key, v => send(row.key, v)));
         }
         const says = lit && pending(row.key) ? lit.says : row.says;
         if (says)
@@ -684,7 +702,7 @@
             }
             else if (f.kind === 'select') { // a model or an engine: the rows' list, its filter past FILTER_AT
                 const list = { key: row.key, group: row.group, kind: 'choice', label: f.label, choices: f.choices ?? [] };
-                lab.append(selectOf(list, val(f.name) || null, row.key, v => set(f.name, v), f.label));
+                lab.append(selectOf(list, val(f.name) || null, row.key, v => set(f.name, v), f.label, f.name));
                 const sel = lab.querySelector('select');
                 if (sel)
                     sel.dataset.field = f.name;
@@ -1041,54 +1059,10 @@
         }
         return card;
     }
-    // The section bar: the view scrolls under it, so a jump puts its target just below it, and the
-    // section in view is the lit one (aria-current), on a phone scrolled into the bar's row too
-    // index.html's bar (#settings-bar), beside #settings-rows: its sticky box is the whole view's, the
-    // device cards' under Web app too
+    // The section bar (sections.ts, shared with Stats, Studio and Connect since 2026-12-04): index.html's
+    // #settings-bar, beside #settings-rows, so its sticky box is the whole view's, the device cards'
+    // under Web app too; made at mount
     let bar = null;
-    // a jump's section, lit while the view stays where it left it: a short last section, which can't reach
-    // the top, lit its neighbour below by the rule for the bottom
-    let here = '', hereTop = -1;
-    const scroller = () => root && root.closest('.view');
-    const barHeight = () => bar && !bar.hidden ? bar.offsetHeight : 0;
-    function scrollTo(at) {
-        const view = scroller();
-        if (!view) {
-            at.scrollIntoView({ block: 'start' });
-            return;
-        }
-        view.scrollTop += at.getBoundingClientRect().top - view.getBoundingClientRect().top - barHeight() - 8;
-    }
-    function mark() {
-        const view = scroller();
-        if (!view || !bar || bar.hidden)
-            return;
-        const heads = [...root.querySelectorAll('.set-h2')];
-        const line = view.getBoundingClientRect().top + barHeight() + 24;
-        let now = heads.length ? heads[0].id.replace(/^settings-/, '') : '';
-        for (const h of heads)
-            if (h.getBoundingClientRect().top <= line)
-                now = h.id.replace(/^settings-/, '');
-        // the last section, short, can't reach the top: at the bottom, it is the one in view
-        if (heads.length && view.scrollTop + view.clientHeight >= view.scrollHeight - 2)
-            now = heads[heads.length - 1].id.replace(/^settings-/, '');
-        if (here && Math.abs(view.scrollTop - hereTop) < 2 && heads.some(h => h.id === `settings-${here}`))
-            now = here;
-        else
-            here = '';
-        for (const b of bar.querySelectorAll('.set-jump')) {
-            const lit = b.dataset.section === now;
-            if (lit)
-                b.setAttribute('aria-current', 'true');
-            else
-                b.removeAttribute('aria-current');
-            if (lit && bar.scrollWidth > bar.clientWidth) { // a phone's row: the lit one in sight
-                const l = b.offsetLeft - bar.offsetLeft, r = l + b.offsetWidth;
-                if (l < bar.scrollLeft || r > bar.scrollLeft + bar.clientWidth)
-                    bar.scrollLeft = l - 16;
-            }
-        }
-    }
     let refocus = null; // a control the last redraw couldn't focus (disabled while it waits)
     function draw() {
         if (!root)
@@ -1096,7 +1070,7 @@
         // an id being typed elsewhere survives the redraw: only the row it was sent for is drawn anew
         const a = document.activeElement;
         const typing = a && root.contains(a) && a.tagName === 'INPUT' && a.dataset.key && !pending(a.dataset.key)
-            ? { key: a.dataset.key, other: a.dataset.other, filter: a.dataset.filter, value: a.value, at: a.selectionStart } : null;
+            ? { key: a.dataset.key, other: a.dataset.other, filter: a.dataset.filter, field: a.dataset.field, value: a.value, at: a.selectionStart } : null;
         // and any other control keeps the focus, found again by its row and value: the redraw took it,
         // a choice made by keyboard left the focus on the page, and the next Tab began again at the
         // first row (#1409, 2026-11-25)
@@ -1126,7 +1100,6 @@
             const titled = (g) => all.find(r => r.group === g && r.card);
             const titleOf = (g) => GROUPS.find(x => x[0] === g)?.[1] ?? titled(g)?.card ?? g;
             const home = (g) => titled(g)?.section || (titled(g) ? 'roles' : 'experimental');
-            const jumps = [];
             if (changes.length) { // closed until opened: who changed what, above every section
                 const c0 = changes[0];
                 const card = foldCard('changes', t('Recent changes'), `${changes.length} · ` + t('newest {name}, {ago}', { name: c0.label ? t(c0.label) : c0.key, ago: ago(c0.ts) }), false);
@@ -1137,7 +1110,8 @@
                 card.append(list);
                 out.append(card);
             }
-            for (const [id, name, base] of SECTIONS) {
+            const listed = [];
+            for (const [id, name, base, desc] of SECTIONS) {
                 const groups = [...base.slice(0, id === 'roles' ? BUILT_IN : base.length), ...extra.filter(g => home(g) === id),
                     ...(id === 'roles' ? base.slice(BUILT_IN) : [])];
                 const drawn = groups.filter(g => all.some(r => r && r.group === g && !r.hidden));
@@ -1146,36 +1120,14 @@
                 cards.prepend(...made);
                 if (!cards.children.length && id !== 'web')
                     continue; // Web app has the device cards after it
-                const sec = el('section', 'set-section');
-                sec.dataset.section = id;
-                const h = el('h2', 'set-h2', t(name));
-                h.id = `settings-${id}`;
-                sec.setAttribute('aria-labelledby', h.id);
-                sec.append(h, cards);
-                out.append(sec);
-                const jump = el('button', 'set-jump', t(name));
-                jump.type = 'button';
-                jump.dataset.section = id;
-                jump.addEventListener('click', () => {
-                    const at = root && root.querySelector(`#settings-${id}`);
-                    if (!at)
-                        return;
-                    scrollTo(at);
-                    here = id;
-                    hereTop = scroller()?.scrollTop ?? -1; // lit while the view stays where the jump left it
-                    mark();
-                });
-                jumps.push(jump);
+                const s = { id, title: t(name), blurb: t(desc) };
+                out.append(bar.section(s, cards));
+                listed.push(s);
             }
-            if (bar) {
-                bar.replaceChildren(...jumps);
-                bar.hidden = false;
-            }
+            bar?.list(listed);
         }
-        if (!rows && bar) {
-            bar.replaceChildren();
-            bar.hidden = true;
-        }
+        if (!rows)
+            bar?.list([]);
         drawing = true;
         try {
             root.replaceChildren(out);
@@ -1183,9 +1135,10 @@
         finally {
             drawing = false;
         }
-        mark();
+        bar?.mark();
         if (typing && typing.key) {
-            let input = root.querySelector(`.set-row[data-key="${CSS.escape(typing.key)}"] input${typing.other ? '[data-other]' : typing.filter ? '[data-filter]' : ''}`);
+            const field = typing.field ? `[data-field="${CSS.escape(typing.field)}"]` : '';
+            let input = root.querySelector(`.set-row[data-key="${CSS.escape(typing.key)}"] input${typing.other ? '[data-other]' : typing.filter ? `[data-filter]${field}` : ''}`);
             if (!input && typing.other) {
                 const sel = root.querySelector(`.set-row[data-key="${CSS.escape(typing.key)}"] select`);
                 if (sel) {
@@ -1218,7 +1171,7 @@
                     setOpen(focusGroup, true);
                 }
                 focusGroup = '';
-                scrollTo(card);
+                bar?.scrollTo(card);
             }
         }
         if (focusRow) {
@@ -1294,14 +1247,7 @@
     WB.view('settings', {
         mount(r) {
             root = r;
-            bar = document.getElementById('settings-bar');
-            let queued = false; // one mark a frame while it scrolls
-            scroller()?.addEventListener('scroll', () => {
-                if (queued)
-                    return;
-                queued = true;
-                requestAnimationFrame(() => { queued = false; mark(); });
-            }, { passive: true });
+            bar = wbSections('settings', t('Settings sections'), document.getElementById('settings-bar'));
         },
         show() { showing = true; readOpen(); load(); },
         hide() { showing = false; },

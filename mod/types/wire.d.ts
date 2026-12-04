@@ -251,7 +251,10 @@ export type TaskPart = {
  * `group`: an API model's provider, or "In use" (settings.IN_USE), drawn as an <optgroup> (#1617) */
 export type SettingChoice = { value: string; label: string; says?: string; needs?: string; group?: string
   /** a role's engine's kind (image, audio, video), which its row's `only` draws alone (2026-12-04) */
-  kind?: string }
+  kind?: string
+  /** an engine that is an online service's model: its service's name, which the page's filter matches with its
+   * `group`, the service's label (2026-12-04) */
+  service?: string }
 /** one of settings.rows() (GET /api/settings, `wb settings --json`): `kind` choice, number (`value`
  * a float or null for off, `unit` usd or per_kwh), info (`text`), action (its choices buttons) or
  * note (one line for the whole group); `other`: any model id is taken; `group` a role's name for its
@@ -392,9 +395,9 @@ export type RouteJson = {
 
 /** One media kind in `wb models --json`'s media (#1047): its default (null with no engine) and its
  * engines in file order, `gpu` false for one off this GPU (media.on_gpu); then each online service's
- * model ("<service>/<model>", media.choice, 2026-12-04) with its service, label, price, `online` and
- * `paid` (never the default unless named). */
-export type MediaJson = { default: string | null; engines: { name: string; gpu: boolean; service?: string; label?: string
+ * model ("<service>/<model>", media.choice, 2026-12-04) with its service (`service_label`, its label), label,
+ * price, `online` and `paid` (never the default unless named). */
+export type MediaJson = { default: string | null; engines: { name: string; gpu: boolean; service?: string; service_label?: string; label?: string
   online?: boolean; paid?: boolean; price?: string }[] }
 
 /** `wb models --json` (#1023): the GPU models (cards: the numbers its Ollama sees, null unknown),

@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import * as statsView from './e2e_stats.mts'
 import * as settingsView from './e2e_settings.mts'
 import * as studioView from './e2e_studio.mts'
+import * as connectView from './e2e_connect.mts'
 import * as tourView from './e2e_tour.mts'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -31,6 +32,7 @@ const home = mkdtempSync(join(tmpdir(), 'wbchat-'))
 const env = { ...process.env, WB_HOME: join(home, 'state'), WB_CHAT_TOKEN: join(home, 'token'),
   WB_CHAT_CONFIG: join(home, 'chat.json'), WB_SAVINGS: join(home, 'savings.json'), WB_AUDIO: join(home, 'audio.json'),
   WB_IMAGES: join(home, 'images.json'), WB_VIDEOS: join(home, 'videos.json'),
+  WB_SERVICES: join(home, 'services.json'),  // the online services' models are engines too (2026-12-04): never the user's
   WB_ROUTES: join(home, 'routes.json'), WB_OPENCODE_CONFIG: join(home, 'opencode.json'), WB_OPENCODE_BIN: 'false',
   // a GPU listener's turn (#1203): the lease here, never a shared GPU's, and no model of the
   // user's unloaded for it (WB_FAKE_MODELS: free_gpu does nothing; no config of theirs read)
@@ -2636,7 +2638,7 @@ async function run(engine: string, device?: string) {
   }
 
   // The shell (#1284): the nav, the views by the hash, the Chat tab's badge, the nav and the
-  // keyboard, window.WB; then each view's own checks (e2e_stats.mts, e2e_settings.mts, e2e_studio.mts), and the tour's (e2e_tour.mts)
+  // keyboard, window.WB; then each view's own checks (e2e_stats.mts, e2e_settings.mts, e2e_studio.mts, e2e_connect.mts), and the tour's (e2e_tour.mts)
   async function shell() {
     await check(desktop ? 'a left rail of Chat, Stats, Studio, Connect and Settings, the chat a centred column; no gear'
                         : 'five tabs at the foot, Chat, Stats, Studio, Connect and Settings, under the composer; no gear', async () => {
@@ -2894,6 +2896,7 @@ async function run(engine: string, device?: string) {
     await statsView.check(page, sh)
     await settingsView.check(page, sh)
     await studioView.check(page, sh)
+    await connectView.check(page, sh)
     await tourView.check(page, sh)
     await goTo('chat')
   }

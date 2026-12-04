@@ -12,6 +12,7 @@
 // always fed fixed ticks.
 import { writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { sections } from './e2e_sections.mts'
 
 // The history's labels in statsLines' order: a row's place is checked against this
 // (#1322 took the streak, the work absorbed, the questions, the 30 days, the bests and the milestone)
@@ -29,7 +30,8 @@ const tickOf = (busy: number) => ({ ts: 1, every: 2,
     ...['a', 'b', 'c'].map(x => ({ model: `ollama/idle-${x}:7b`, label: `idle-${x} 7B`, state: x === 'c' ? "can't run" : 'idle' }))],
   queue: [{ task: 'fix-later', waited_s: 75 }] })
 
-export async function check(page: any, { desktop, home, wb, until, check, sleep, goTo }: E2eCtx) {
+export async function check(page: any, ctx: E2eCtx) {
+  const { desktop, home, wb, until, check, sleep, goTo } = ctx
   const was = await page.evaluate(() => WB.current())
   const results = join(home, 'state', 'results.jsonl')
   const real = await page.evaluate(async () => (await WB.api('/api/stats')).status === 200)
@@ -232,11 +234,31 @@ export async function check(page: any, { desktop, home, wb, until, check, sleep,
       if (desktop ? got.w !== 1280 || got.cols !== 2 : got.w > 600 || got.cols !== 1) throw new Error(JSON.stringify(got))
     })
 
+    await check('Stats: the bar lists Now, Results and Spend, each heading with its line, and a click brings it into view; Spend holds the week\'s card (2026-12-04)', async () => {
+      await sections(page, ctx, 'stats', ['now', 'results', 'spend'])
+      if (!(await page.evaluate(() => !!document.querySelector('#stats-body .set-section[data-section="spend"] #spend-card')))) throw new Error('Spend this week not under Spend')
+      // its title and opening line over the bar, as Studio and Connect open (the UX review, 2026-12-04)
+      const head = await page.evaluate(() => {
+        const h = document.querySelector<HTMLElement>('#view-stats h1'), p = document.querySelector<HTMLElement>('#stats-body .st-intro')
+        return { h: h && h.getClientRects().length ? h.textContent : null, p: p?.textContent ?? '',
+          above: !!p && !!(p.compareDocumentPosition(document.querySelector('#view-stats .set-bar')!) & Node.DOCUMENT_POSITION_FOLLOWING) }
+      })
+      if (head.h !== 'Stats' || head.p.length < 20 || !head.above) throw new Error('the title: ' + JSON.stringify(head))
+    })
+
     await check('Stats: with no results, the empty state', async () => {
       rmSync(results, { force: true })
       await again()
       await until(async () => (await history()).includes('Results show here once a subagent finishes its first task.'))
         .catch(async () => { throw new Error(await history()) })
+      // a view too short to scroll lights its first section, not its last (the UX review, 2026-12-04: Spend
+      // lit with Now at the top, as the bottom's rule held on a page already at its bottom)
+      const lit = await page.evaluate(() => {
+        const v = document.getElementById('view-stats')!
+        return { can: v.scrollHeight > v.clientHeight, lit: document.querySelector<HTMLElement>('#view-stats .set-jump[aria-current="true"]')?.dataset.section,
+          first: [...document.querySelectorAll<HTMLElement>('#stats-body .set-section')].find(x => x.getClientRects().length)?.dataset.section }
+      })
+      if (!lit.can && lit.lit !== lit.first) throw new Error('lit on a page that cannot scroll: ' + JSON.stringify(lit))
     })
   } finally {
     rmSync(results, { force: true })

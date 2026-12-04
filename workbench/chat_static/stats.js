@@ -417,16 +417,27 @@
         catch { }
         return `HTTP ${r.status}`;
     }
-    // Now and the history in boxes of their own: a tick every 2 s redraws Now alone, so the history
-    // isn't rebuilt under a reader selecting its text
-    let nowBox = null, histBox = null;
+    // The sections (sections.ts; the owner, 2026-12-04: "stats is better, just unify it so everything has a
+    // menu"): Now (live, while Live view is on), the results of the subagents' tasks, and the week's spend
+    // (index.html's card, which app.ts fills, moved under its heading at mount); each a heading and a line
+    // saying what it is for. Now and the results in boxes of their own: a tick every 2 s redraws Now
+    // alone, so the history isn't rebuilt under a reader selecting its text
+    const S = wbSections('stats', t('Stats sections'));
+    const SECTIONS = {
+        now: { id: 'now', title: t('Now'), blurb: t('What this computer is doing at this moment: its GPU and memory, the tasks running and the models loaded.') },
+        results: { id: 'results', title: t('Results'), blurb: t("How the subagents' tasks went, this week and over all time: how many landed, on which models and roles, and what stopped them.") },
+        spend: { id: 'spend', title: t('Spend'), blurb: t("What this week's tasks used: the orchestrator agent's tokens and the GPU's energy. API dollars are under Results.") },
+    };
+    let nowSec = null, nowBox = null, histBox = null;
     function drawNow() {
-        if (!nowBox)
+        if (!nowSec || !nowBox)
             return;
-        nowBox.hidden = !live();
+        nowSec.hidden = !live();
         const today = apiToday(routes);
-        nowBox.replaceChildren(...(live() ? [el('h2', 'st-h', t('Now')), ...(today ? [el('p', 'small st-today', today)] : []),
+        nowBox.replaceChildren(...(live() ? [...(today ? [el('p', 'small st-today', today)] : []),
             el('div', 'cards st-now', ...nowCards(snap && { ...snap, busy }, topWhy, names()))] : []));
+        S.list([...(live() ? [SECTIONS.now] : []), SECTIONS.results, SECTIONS.spend]);
+        S.mark();
     }
     function drawHistory() {
         if (!histBox)
@@ -435,7 +446,7 @@
         for (const [k, r] of Object.entries((routes && routes.roles) || {}))
             if (r && typeof r.label === 'string' && r.label)
                 roles[k] = r.label;
-        histBox.replaceChildren(el('h2', 'st-h', t('History')), el('div', 'cards st-hist', ...historyCards(statsRows(feed, statsWhy, names(), roles))));
+        histBox.replaceChildren(el('div', 'cards st-hist', ...historyCards(statsRows(feed, statsWhy, names(), roles))));
     }
     function draw() { drawNow(); drawHistory(); }
     async function loadStats() {
@@ -585,11 +596,18 @@
     }
     WB.view('stats', {
         mount(at) {
-            nowBox = el('section', 'st-now-box');
-            nowBox.setAttribute('aria-label', t('Now'));
-            histBox = el('section', 'st-hist-box');
-            histBox.setAttribute('aria-label', t('History'));
-            at.replaceChildren(nowBox, histBox);
+            nowBox = el('div', 'st-now-in');
+            nowSec = S.section(SECTIONS.now, nowBox);
+            nowSec.classList.add('st-now-box');
+            histBox = el('div', 'st-hist-in');
+            const histSec = S.section(SECTIONS.results, histBox);
+            histSec.classList.add('st-hist-box');
+            // the week's spend: index.html's card (app.ts's drawSpend fills #spend by its id), under its heading
+            const spend = document.getElementById('spend-card')?.parentElement;
+            const spendSec = S.section(SECTIONS.spend, ...(spend ? [spend] : []));
+            // its opening line under index.html's title, as Studio and Connect open (the UX review, 2026-12-04)
+            const intro = el('p', 'st-intro', t('What this computer and its subagents are doing now, how their tasks went, and what they used.'));
+            at.replaceChildren(intro, S.bar, nowSec, histSec, spendSec);
             draw();
         },
         show() { shown = true; draw(); loadStats(); },

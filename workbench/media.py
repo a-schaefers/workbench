@@ -356,10 +356,12 @@ def is_service(e: dict | None) -> bool:
 
 def choice(name: str, e: dict) -> dict:
     """One engine of a kind's choices (`wb models --json`'s media, Settings' pickers): `listed`'s
-    name, GPU, label, online and paid; a service's model adds its service and price."""
+    name, GPU, label, online and paid; a service's model adds its service (its name, and its label,
+    the picker's group) and price."""
     out = listed(name, e)
     if is_service(e):
-        out.update(service=e["service"], label=e.get("label") or name, online=True, paid=True)
+        out.update(service=e["service"], service_label=e.get("service_label") or e["service"],
+                   label=e.get("label") or name, online=True, paid=True)
         if e.get("price"):
             out["price"] = e["price"]
     return out
