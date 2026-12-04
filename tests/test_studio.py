@@ -341,6 +341,26 @@ class Studio(tw.Base):
         self.assertEqual(studio._tags(svc), "how-to, service, no key in this shell, 1 image + 2 video models, "
                                             "role art uses flux-x, online, paid")
 
+    # The review, 2026-12-04: a how-to named otherwise than its services.json entry ("pixelforge-api")
+    # showed as a second service "not set up as an engine yet", and a service never listed said nothing
+    def test_a_howto_sharing_a_services_key_joins_it_and_a_service_never_listed_says_what_to_run(self):
+        Path(os.environ["WB_SERVICES"]).write_text(json.dumps({"pixelforge": {
+            "label": "PixelForge", "key": "PIXELFORGE_API_KEY", "models": "pf-adapter models",
+            "command": "pf-adapter gen {model} {out}"}}))
+        self.skill("pixelforge-api", self.PIXELFORGE)
+        tmp = Path(self.tmp.name)
+        with mock.patch.dict(os.environ, WB_IMAGES=str(tmp / "images.json"), WB_AUDIO=str(tmp / "audio.json"),
+                             PIXELFORGE_API_KEY=""):
+            doc = self.look("Pictures go through `pixelforge-api`.\n")
+        svcs = [it for it in doc["items"] if it["group"] == "services"]
+        self.assertEqual([it["name"] for it in svcs], ["pixelforge"])   # one service, set up already
+        svc = svcs[0]
+        self.assertEqual((svc["how"], svc["engine"], svc["listed"]), (["howto", "service"], True, False))
+        self.assertNotIn("pixelforge-api", [it["name"] for it in doc["items"]])  # nor "not found here"
+        self.assertEqual(studio._tags(svc), "how-to, service, no key in this shell, "
+                                            "no models listed yet: wb services refresh, online, paid")
+        self.assertEqual(doc["howtos_other"], 0)
+
     def test_a_services_key_value_is_never_in_found_json(self):
         self.skill("pixelforge", self.PIXELFORGE)
         sentinel = "sk-sentinel-4f9a1c"

@@ -252,8 +252,10 @@ def _command(e: dict, values: dict, log: Path) -> None:
     with open(log, "a") as f:
         r = media.run_group(argv, float(e.get("timeout", 3600)), stdin=subprocess.DEVNULL, stdout=f,
                             stderr=subprocess.STDOUT)
+    from . import services
+    text = services.scrub(e, log)  # a service's key never in the log or the error (2026-12-04)
     if r.returncode or not Path(values["out"]).is_file():
-        tail = "\n".join(log.read_text(errors="replace").strip().splitlines()[-8:])
+        tail = "\n".join(text.strip().splitlines()[-8:])  # one bad byte: #743
         raise RuntimeError(f"the engine exited {r.returncode} without a video:\n{tail}")
 
 

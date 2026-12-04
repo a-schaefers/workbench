@@ -6831,7 +6831,8 @@ shipped with a model (ComfyUI's custom nodes do).
   `{width}`, `{height}`, `{seed}` filled token by token in one pass, never through a shell (a prompt
   saying `{seed}` arrives as written; a whole float without its `.0`, #596); `--ref` images as
   `[ref_arg, path]` (refs need both `command` and `ref_arg`). stdin is /dev/null, output to
-  `<out_dir>/engine.log`; a nonzero exit or no file fails with its tail.
+  `<out_dir>/engine.log`; a nonzero exit or no file fails with its tail (an online service's model's
+  log scrubbed of keys first, `services.scrub`, *Online services*).
 - A url engine (`media.post`) speaks one of `images.APIS`: `openai` (`{prompt, n: 1, size,
   response_format: "b64_json", seed}`, `data[0].b64_json` or `.url`), `a1111` (A1111, Forge,
   SD.Next; implied by `/sdapi/`), or `comfyui` (implied by `workflow`: a graph saved with ComfyUI's
@@ -7136,15 +7137,19 @@ services*), and wb runs it as it runs a command engine.
   `{prompt}`/`{text}` the kind's brief (`services.bind`: one command serves every kind; a placeholder the
   kind lacks is ""; token by token, never a shell, and an id holds no brace, so nothing is filled twice),
   `online` and `paid` true, `gpu` false (no lease, no unload, beside the tasks), `service`,
-  `service_model`, `label` `<model label> · <service label>`, `price`, `notes` (its price), audio's
-  `kind`. So every rule an online engine has holds (*Images*: one candidate unless `--n`, refused in a
+  `service_model`, `service_key` (the variable's name, never its value), `label` `<model label> · <service
+  label>`, `price`, `notes` (its price), audio's `kind`. A generation runs the adapter with the key in its
+  environment, so after every run `services.scrub` replaces every key's value in its `engine.log` with
+  `[key]` (`_redact`, the same as the cache's) before the log's last lines become a failure's error, a
+  generator task's `last` and its notice (the review, 2026-12-04: an adapter echoing its request printed
+  the key). So every rule an online engine has holds (*Images*: one candidate unless `--n`, refused in a
   `local_only` repo, `media.online` says the service's name: `online: <service> made these, and wb spend
   doesn't count what it cost`).
 - **Where they appear**: wherever a user or the driver picks an engine, through `images.pickable`,
   `audio.pickable`, `videos.pickable` (the user's own, then the services', a local name winning): `wb
   image|audio|video --engine`, `--default`, `--role`, `--list` (after the user's own, under `online
-  services' models`: each one's kind for audio, its label, price, `ready` or why not, `<KEY> not set in
-  this shell`; `services.lines`), a role's generator (`cli._generator_why`, `cli._online_gen`,
+  services' models`: each one's kind for audio, its label, price, then `ready`, why not, or `needs <KEY>, not
+  set in this shell`, never `ready` beside a missing key; `services.lines`), a role's generator (`cli._generator_why`, `cli._online_gen`,
   `cli._start_generator`; `routes.GENERATOR_RE` takes the slash), the generator task's run, and `wb
   models --json`'s `media` (`images.choices`, `audio.choices`, `videos.choices`: each engine's
   `media.choice`, a service's with `service`, `label`, `online`, `paid`, `price`), which Settings' pickers
@@ -7361,8 +7366,14 @@ ladder (`story.py` `studio.precedence`).
     the how-to's `key` when the entry names none), `engine` true, `online`, `paid`, `label`, `key`,
     `key_set`, `models` (`{image, audio, video}` counts of its cached list), `makes` (their groups),
     `used` (each role whose generator is one of its models, `{role, kind, model, listed}`), `error` (its
-    last list's failure). `_tags` says `1 image + 2 video models`, `role art uses flux-x`, `its last model
-    list failed (wb services)`. Counted in `counts.services` with the how-to services; the report's
+    last list's failure), `listed` (its models command has succeeded once). `_tags` says `1 image + 2 video
+    models`, `role art uses flux-x` (`(not listed now)` after one the service dropped), `its last model
+    list failed (wb services)`, and with no models `no models listed yet: wb services refresh` (never
+    listed: a key the refreshing shell lacks is never refreshed in the background) or `no models in its
+    list` (`studio.NO_MODELS`). A how-to under another name whose key is an entry's (`pixelforge-api` for
+    `pixelforge`, the same `$PIXELFORGE_API_KEY`) joins that entry's item as `howto`, not a second service
+    `not set up as an engine yet`, and a How you work mention of the how-to's name goes with it (the
+    review, 2026-12-04). Counted in `counts.services` with the how-to services; the report's
     counts line says `· N online services <driver> can use`, and its group line comes last.
   - **Pairing**: a server, how-to or named command joins an item's row when one name's tokens are all among
     the other's (`studio.tokens`: lowercase, split on anything not a letter or digit, without `STOP`: ai,
@@ -11242,9 +11253,12 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   engine` tag on its item, read-only, a link (`.sd-default`) that opens Settings at that `media-<kind>` row (`wb-settings-row`),
   and one this look didn't find said in a line with the same link; a service's row tagged `service` (and `no key in this
   shell` when `key_set` is false), `N services` in the counts line; the Online services group last, apart from the local
-  tools (2026-12-04): a service's label as its name (the name in its title), `N image models` and the like, `role <r> uses
-  <model>` in the accent text, `its last model list failed`, and a how-to alone's `not set up as an engine yet: ask
-  <driver> to add it`; the other how-tos (`N how-tos go with no tool listed here`) and Recipes lines; an empty state per case: not looked
+  tools (2026-12-04): a service's label as its name (the name in its title; the closed group's summary names labels
+  too), `N image models` and the like, `role <r> uses <model>` in the accent text (`role <r> uses <model>, no longer
+  listed` in the warning text, `.sd-warn`, once the service dropped it), `its last model list failed`, `no models
+  listed yet: wb services refresh` (or `no models in its list`), a how-to alone's `not set up as an engine yet: ask
+  <driver> to add it`, and a service's model named a kind's default marked on its service's row as `<model>: default
+  <kind> engine`, never in the line of defaults this look didn't find; the other how-tos (`N how-tos go with no tool listed here`) and Recipes lines; an empty state per case: not looked
   yet, nothing found, only ffmpeg), *<who>'s notes* (`learned`: under `From you` the user's standing
   notes, wb notes (the mod and the OpenCode plugin hand them only to a session in workbench mode) (`user_notes`: Asking's answers to offers, the declined ones too, #1751), each a number and a Drop
   sent at once by its id as `studio.user-drop`; then, under `From <who>` when both are there, the driver's own,
@@ -16476,13 +16490,13 @@ doc needs its own `!/` line).
   list** → `services.problem`, `services.parse_models`, the skill's adapter steps (`skill/workbench/SKILL.md`,
   `reference/creative.md`'s *Paid and online services*) and *Files and formats*; **service-models.json's rows** →
   `services.refresh`, `services.due`, `wb services`' lines, `studio.service_items`; **a virtual engine's keys**
-  (`services.entry`: `service`, `service_model`, `label`, `price`) → `media.is_service`, `media.choice` (`wb models
-  --json`'s media, Settings' pickers), `media.online`; **a kind's placeholders** (`images|audio|videos.PLACEHOLDERS`) →
+  (`services.entry`: `service`, `service_model`, `service_key`, `label`, `price`) → `media.is_service`, `media.choice`
+  (`wb models --json`'s media, `MediaJson` in `mod/types/wire.d.ts`, Settings' pickers), `media.online`, `services.scrub`; **a kind's placeholders** (`images|audio|videos.PLACEHOLDERS`) →
   `services.bind`, `services.SLOTS`; **a new caller of an engine file**: a pick reads `pickable()`, a loop over every
   engine reads `engines()` (the user's own only); **routes.GENERATOR_RE** → `services.ID_RE` and `NAME_RE` (no `:`).
 - **The studio** (`workbench/studio.py`, *The studio*): **found.json's keys** (`studio.discover`: `who`,
   `counts`, `items[{name, group, how, online, paid, files_to, only_in, missing, key, key_set, engine, label, models,
-  makes, used, error, new}]`, `howtos_other`,
+  makes, used, error, listed, new}]`, `howtos_other`,
   `recipes`, `choose`, `choose_ts`) → the web app's Studio view and settings.py's `studio` group, which
   draw it without deciding anything, and *Files and formats*; **a group or a how** (`GROUPS`,
   `HOW_RANK`) → the view's names for them. **Asking first** (#1720): **a topic key** (`studio.TOPICS`: never

@@ -167,6 +167,21 @@ def kind_of(m: dict) -> str:
     return "audio" if m.get("kind") in AUDIO_KINDS else m.get("kind")
 
 
+def scrub(e: dict, log: Path) -> str:
+    """A generation's log, read after its run: for a service's model (media.is_service) every key's
+    value replaced in the file and the text returned. The adapter runs with the key in its
+    environment, and its stderr went into engine.log and, on a failure, its last lines into wb's
+    error, a generator task's status and its notice (the review, 2026-12-04)."""
+    from . import media
+    text = log.read_text(errors="replace")  # one bad byte: #743
+    if media.is_service(e):
+        clean = _redact(text, {"key": e.get("service_key") or ""})
+        if clean != text:
+            log.write_text(clean)
+        text = clean
+    return text
+
+
 def _redact(text: str, e: dict) -> str:
     """``text`` without any key's value: the service's own variable's, and every *_API_KEY,
     *_TOKEN or *_SECRET of this environment (an adapter that echoes its request on an error)."""
@@ -310,7 +325,7 @@ def entry(name: str, e: dict, m: dict) -> dict:
     kind = kind_of(m)
     sub = m["kind"] if m["kind"] in AUDIO_KINDS else "speech" if kind == "audio" else ""
     out = {"command": bind(e["command"], m["id"], kind, sub), "online": True, "paid": True, "gpu": False,
-           "service": name, "service_model": m["id"],
+           "service": name, "service_model": m["id"], "service_key": e.get("key") or "",
            "label": f"{m.get('label') or m['id']} · {e.get('label') or name}"}
     if m.get("price"):
         out["price"] = m["price"]
@@ -399,10 +414,11 @@ def lines(kind: str, marked: set[str] = frozenset()) -> list[str]:
         svc = have.get(e["service"]) or {}
         why = why_of.get(e["service"], "")
         nokey = svc.get("key") and not key_set(svc)
+        # never "ready" beside a missing key in one line (the review, 2026-12-04)
         out.append(f"  {name} ({(e['kind'] + ', ') if kind == 'audio' else ''}online, paid"
                    f"{', default' if name in marked else ''}): {e['label'][:60]}"
                    + (f" · {e['price']}" if e.get("price") else "")
-                   + f" · {why or 'ready'}" + (f" · {svc['key']} not set in this shell" if nokey else ""))
+                   + f" · {why or (f'needs {svc['key']}, not set in this shell' if nokey else 'ready')}")
     return out
 
 

@@ -593,10 +593,17 @@
             out.push({ t: tn('{count} audio model|{count} audio models', models.audio) });
         if (models.video)
             out.push({ t: tn('{count} video model|{count} video models', models.video) });
+        // a role whose model the service no longer lists can't run (wb route says so): a warning, never the
+        // working role's accent (the review, 2026-12-04)
         for (const u of it.used ?? [])
-            out.push({ t: t('role {role} uses {model}', { role: u.role, model: u.model }), cls: 'sd-new' });
+            out.push(u.listed === false
+                ? { t: t('role {role} uses {model}, no longer listed', { role: u.role, model: u.model }), cls: 'sd-warn' }
+                : { t: t('role {role} uses {model}', { role: u.role, model: u.model }), cls: 'sd-new' });
         if (it.error)
             out.push({ t: t('its last model list failed') });
+        // services.json's service with no models yet: what to run, not only in wb services (the review, 2026-12-04)
+        if (it.engine && !models.image && !models.audio && !models.video)
+            out.push({ t: it.listed ? t('no models in its list') : t('no models listed yet: wb services refresh') });
         if (it.engine === false)
             out.push({ t: t('not set up as an engine yet: ask {who} to add it', { who: who() }) });
         if (it.missing)
@@ -625,6 +632,7 @@
         b.title = t('Set in Settings › GPU › {row}', { row: t(d.label) });
         return b;
     };
+    const ofService = (it, d) => !!it.engine && d.name.startsWith(it.name + '/');
     function itemRow(it, defaults) {
         const li = el('li', 'sd-item');
         const name = el('span', 'sd-name', it.label || it.name);
@@ -634,12 +642,19 @@
         const said = el('span', 'small sd-tags');
         tags(it).forEach((x, i) => { if (i)
             said.append(' · '); said.append(x.cls ? el('span', x.cls, x.t) : x.t); });
-        for (const d of defaults)
+        for (const d of defaults) {
             if (d.name === it.name) {
                 if (said.childNodes.length)
                     said.append(' · ');
                 said.append(defaultMark(d));
             }
+            // a service's model the user named a default: on its service's row, the model before the mark (2026-12-04)
+            else if (ofService(it, d)) {
+                if (said.childNodes.length)
+                    said.append(' · ');
+                said.append(`${d.name.slice(it.name.length + 1)}: `, defaultMark(d));
+            }
+        }
         li.append(said);
         return li;
     }
@@ -700,7 +715,7 @@
                 box.open = wide() || first; // on a phone only the first group starts open
                 first = false;
                 const s = el('summary');
-                s.append(el('span', 'sd-gname', name), el('span', 'sd-gcount', String(items.length)), el('span', 'small sd-gnames', items.slice(0, 3).map(i => i.name).join(', ') + (items.length > 3 ? ' …' : '')));
+                s.append(el('span', 'sd-gname', name), el('span', 'sd-gcount', String(items.length)), el('span', 'small sd-gnames', items.slice(0, 3).map(i => i.label || i.name).join(', ') + (items.length > 3 ? ' …' : '')));
                 box.append(s);
                 const list = el('ul', 'sd-items');
                 items.slice(0, GROUP_SHOWN).forEach(it => list.append(itemRow(it, defaults)));
@@ -716,7 +731,7 @@
                 body.append(box);
             }
             // a default this look didn't find (an engine added since): said with its link all the same
-            const unseen = defaults.filter(d => !f.items.some(it => it.name === d.name));
+            const unseen = defaults.filter(d => !f.items.some(it => it.name === d.name || ofService(it, d)));
             if (unseen.length) {
                 const p = el('p', 'small sd-dim sd-defaults sd-after');
                 unseen.forEach((d, i) => { if (i)

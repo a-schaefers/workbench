@@ -23,6 +23,9 @@ if sys.argv[1] == "models":
     print(json.dumps(json.loads(os.environ.get("PF_MODELS") or "[]")))
     sys.exit(0)
 model, out = sys.argv[2], sys.argv[3]
+if os.environ.get("PF_GEN_FAIL"):  # an adapter that echoes its request on an error
+    sys.stderr.write("Authorization: Bearer " + os.environ.get("PIXELFORGE_API_KEY", "") + "\\n")
+    sys.exit(2)
 open(out, "wb").write(base64.b64decode("{PNG}"))
 open(out + ".argv", "w").write(json.dumps(sys.argv[1:]))
 '''
@@ -161,8 +164,12 @@ class Services(tw.Base):
         services.refresh()
         code, out, _ = self.wb("image", "--list")
         self.assertEqual(code, 0)
-        self.assertIn("pixelforge/flux-x (online, paid): Flux X · PixelForge · $0.04 · ready", out)
-        self.assertIn("PIXELFORGE_API_KEY not set in this shell", out)
+        # never "ready" beside a missing key (the review, 2026-12-04)
+        self.assertIn("pixelforge/flux-x (online, paid): Flux X · PixelForge · $0.04 · needs PIXELFORGE_API_KEY, "
+                      "not set in this shell\n", out)
+        self.assertNotIn("ready", out)
+        with mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
+            self.assertIn("Flux X · PixelForge · $0.04 · ready\n", self.wb("image", "--list")[1])
         self.assertEqual(cli._generator_why("image:pixelforge/flux-x"), "")
         self.assertTrue(cli._online_gen("image:pixelforge/flux-x"))
         self.assertIn("wb services", cli._generator_why("image:pixelforge/gone"))
@@ -173,6 +180,21 @@ class Services(tw.Base):
         self.assertEqual(len(made), 1)   # online: one candidate unless asked
         self.assertEqual(json.loads(made[0].with_suffix(".json").read_text())["engine"], "pixelforge/flux-x")
         self.assertIn("online: pixelforge made these", out)
+
+    # The review, 2026-12-04: only the models list's error was redacted; a generation runs the same
+    # adapter with the key in its environment, and its log's last lines went into wb's error
+    def test_a_failing_generation_says_no_key_in_its_error_or_its_log(self):
+        services.refresh()
+        sentinel = "sk-sentinel-7d2e0b"
+        outdir = Path(self.tmp.name) / "made"
+        with mock.patch.dict(os.environ, PF_GEN_FAIL="1", PIXELFORGE_API_KEY=sentinel):
+            code, out, err = self.wb("image", "a red fox", "--engine", "pixelforge/flux-x", "--out", str(outdir))
+        self.assertNotEqual(code, 0)
+        self.assertIn("Authorization: Bearer [key]", err)   # the adapter's line, said
+        logs = list(outdir.rglob("engine.log")) + list(Path(os.environ["WB_HOME"]).rglob("engine.log"))
+        self.assertTrue(logs)
+        for text in (out, err, *(f.read_text() for f in logs)):
+            self.assertNotIn(sentinel, text)
 
     def test_a_local_engine_of_the_same_name_wins_and_a_service_model_is_never_the_default_unnamed(self):
         services.refresh()

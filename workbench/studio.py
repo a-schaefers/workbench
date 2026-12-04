@@ -1533,7 +1533,8 @@ def service_items() -> list[dict]:
     group: `engine` true (its models are engines), its `label`, `key` and `key_set` (never the
     value), `models` (how many of each kind its cached list has), `makes` (the groups those kinds
     are), `used` (each role whose generator is one of its models: {role, kind, model, listed}) and
-    `error` (its last refresh's line, the key never in it)."""
+    `error` (its last refresh's line, the key never in it), `listed` (its models command has
+    succeeded once)."""
     from . import routes, services
     have, _ = services.load()
     if not have:
@@ -1565,6 +1566,9 @@ def service_items() -> list[dict]:
             it["used"] = [{**u, "listed": u["model"] in listed} for u in used[name]]
         if row.get("error"):
             it["error"] = row["error"]
+        # never listed (a key this shell lacks is never refreshed in the background, services._stale):
+        # said on the row, not only by wb services (the review, 2026-12-04)
+        it["listed"] = bool(row.get("ok_ts"))
         out.append(it)
     return out
 
@@ -1701,7 +1705,15 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
                 hit.update(key=svc["key"], key_set=svc["key_set"])
         elif hit and not named:
             _join(hit, "howto", {})
-        elif svc := service_of(where / "SKILL.md"):
+        elif (svc := service_of(where / "SKILL.md")) and (same := next(
+                (it for it in items if it.get("engine") and it.get("key") == svc["key"]), None)):
+            # a services.json service's how-to under another name ("pixelforge-api" for "pixelforge"):
+            # its key says it is that service, set up already, not a second one "not set up as an
+            # engine yet" (the review, 2026-12-04)
+            _join(same, "howto", {})
+            if named:
+                hit["_drop"] = True  # How you work named the how-to: the service it is, found
+        elif svc:
             # in the services group, apart from the local tools (2026-12-04); `makes` the group its
             # description points to, and `engine` false: its models aren't wb's engines yet
             it = _item(name, "services", ["service"], key=svc["key"], key_set=svc["key_set"],
@@ -1715,7 +1727,8 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
             _join(hit, "howto", {})
         else:
             other_howtos += 1
-    items = [it for it in items if not (it.pop("_shows_only", False) and it["how"] == ["app"])]
+    items = [it for it in items if not (it.pop("_drop", False) and not it["how"])
+             and not (it.pop("_shows_only", False) and it["how"] == ["app"])]
     prev = {it.get("name") for it in (before or {}).get("items") or [] if isinstance(it, dict)}
     for it in items:
         it["new"] = bool(before) and it["name"] not in prev
@@ -1757,6 +1770,9 @@ def look(cwd: Path | None = None) -> tuple[dict, bool]:
 # --- the report ------------------------------------------------------------------------------------
 
 NOT_ENGINE = "not set up as an engine yet: ask {who} to add it"  # a service's how-to without services.json's entry
+# a services.json service with no models: never listed yet (its key not in the shell that refreshes, or
+# just added), or its list had none of the kinds wb makes (the review, 2026-12-04)
+NO_MODELS = {False: "no models listed yet: wb services refresh", True: "no models in its list"}
 
 
 def _tags(it: dict) -> str:
@@ -1769,6 +1785,8 @@ def _tags(it: dict) -> str:
         bits.append(f"role {u['role']} uses {u['model']}" + ("" if u.get("listed", True) else " (not listed now)"))
     if it.get("error"):
         bits.append("its last model list failed (wb services)")
+    if it.get("engine") and not it.get("models"):
+        bits.append(NO_MODELS[bool(it.get("listed"))])
     if it.get("engine") is False:
         bits.append(NOT_ENGINE.format(who=driver_name()))
     if it.get("missing"):
