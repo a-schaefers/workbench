@@ -876,7 +876,7 @@ closed (its `text` the run's flow, phase, stage counts and spend; its choices `s
 `GET /api/settings?group=studio` is the Studio view's rows alone, read in-process (any other `group` is 400):
 `studio.page` (`kind: page`: `value` How you work's text, `version` (sha256 of its bytes, 12 hex; `""` for no page),
 `lines`, `max` (8,000 bytes), `ts` (the file's mtime), `edited: {ts, by}|null` (its newest recorded change), and
-the view's `intro`, `precedence`, `pointer` (Asking first is in Settings) and `who`: the driver they name, the
+the view's `intro`, `precedence`, `pointer` (where Asking first is set) and `who`: the driver they name, the
 state's `driver` when one is known); `studio.found` (`kind:
 found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds; `defaults: [{kind, label,
 name, key}]`, each media kind's default engine as Settings' row `key` (`media-<kind>`) has it, read-only, a kind

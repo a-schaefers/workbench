@@ -144,8 +144,7 @@ TEXTS: dict[str, str] = {
                   "wb runs by, and you never undo a change the user made there.",
     # what {who} finds and learns (the owner-approved Studio vs Settings review, 2026-12-04): the
     # choices from a set or a number, Asking first and the paid limit with them, are Settings'
-    "studio.intro": "Pictures, sound, video and 3D, made by {who} with the tools on this computer and the "
-                    "services you choose, and what {who} has learned about how you work.",
+    "studio.intro": "The tools {who} uses for pictures, sound, video and 3D, and how you like that work done.",
     "studio.precedence": "When these disagree: what you say in the chat wins, then the project's recipe, then "
                          "How you work, then {who}'s notes.",
     "tour.welcome": "In Workbench, {orchestrator_intro} hands work to subagents that run on your graphics card "
