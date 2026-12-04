@@ -90,6 +90,13 @@ runs the new scripts.
 - **Auth:** every `/api/` path wants `Authorization: Bearer <token>`. A missing or wrong token
   is `401 {"error": "bad or missing token: open the link from `wb chat url`", "code":
   "bad_token"}`; a revoked agent token is `401` with `"code": "token_revoked"`.
+- **The page's session:** the web app's own page, on its first request with the user's token
+  (the link's) from a browser, is answered with a cookie, `wb_session` (`HttpOnly`,
+  `SameSite=Strict`, `Path=/`, 30 days), which it may send in place of the bearer. It holds a
+  session secret, never the token. A request with an `Authorization` header is judged by that
+  header alone. A new user token (`chat-token` deleted and the server started again) ends every
+  session. A client never needs it: it is not sent to a request without a browser's
+  `Sec-Fetch-Site` or `Origin` header.
 - **Two kinds of token:**
   - **The user's** (`~/.config/workbench/chat-token`, or `$WB_CHAT_TOKEN`): everything here.
   - **An agent's** (`wb chat token add <name>`, printed once and kept only as its sha256 in
@@ -107,6 +114,11 @@ runs the new scripts.
       `read tasks` for `/api/task`, `transcribe the user's voice clips` for
       `/api/transcribe/<id>`, `mute a conversation` for `/api/thread`). An endpoint added later is the user's alone unless this list
       names it.
+    - It never answers for the user: a prompt, a form, a consent or a Settings change is
+      `403 {"error": "agent tokens can't answer for the user: …", "code": "agent_forbidden"}`,
+      checked apart from the allow-list. Today that is `POST /api/settings`, and any route whose
+      first segment after `/api/` (or `/api/v1/`) is `answer`, `ask`, `form`, `consent`,
+      `permission`, `question` or `approval` (singular or plural) or `replies`, when one is added.
     - It works only from this machine: a loopback peer with no proxy's forwarding header. A
       request with an agent token that comes through a tunnel or proxy (it carries
       `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, `X-Real-IP`, `Via`,
@@ -129,8 +141,9 @@ runs the new scripts.
   or is never passed on past 6 hours. `wb chat off` stops a server it started; one a service keeps
   up runs on until the service is stopped.
 - **CSRF and origin:** a web page in the user's browser can never act on the chat (#1724). The
-  token rides an `Authorization: Bearer` header, never a cookie, and the server sends no CORS
-  headers, so a page on another site can't send it; a JSON body (every `POST`) forces a
+  token rides an `Authorization: Bearer` header, and the page's session a `SameSite=Strict`
+  cookie that no other site's request carries; the server sends no CORS headers, so a page on
+  another site can't send either; a JSON body (every `POST`) forces a
   preflight, which the server never answers; the Origin check refuses another page's request
   even if a browser sent one; the Host check stops DNS rebinding. Only the page itself, its
   static files and its manifest answer without a token, and they hold nothing of the user's.

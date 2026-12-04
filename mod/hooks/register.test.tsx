@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { ELSEWHERE_NOTE, HANDOFF_MS, absolutePath, agentOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingSaid, splashTarget, taskOfPath, tasksNamed, usd, wrapWords } from './register.js'
+import { CHAT_KEY_OWN, ELSEWHERE_NOTE, HANDOFF_MS, absolutePath, agentOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingSaid, splashTarget, taskOfPath, tasksNamed, usd, wrapWords } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -4888,6 +4888,45 @@ test('upstream-repos.json is wb\'s record: no file tool, shell write, removal or
   expect(await call({ tool: 'Bash', command: `cp ${record} /tmp/backup.json` })).toBeUndefined()
   expect(await call({ tool: 'Bash', command: 'rm /home/u/notes/upstream-repos.json' })).toBeUndefined()
   expect(await call({ tool: 'Write', file_path: '/home/u/notes/upstream-repos.json', content: '{}' })).toBeUndefined()
+  await clock.advance(1000)
+})
+
+// The web app's key speaks for the user there: no orchestrator reads, prints or sends it (#1707,
+// 2026-12-03). A mistake and casual misuse, not a determined process (CHAT_KEY_OWN's comment)
+test('the web app\'s key is the user\'s: no file tool on it, and no command that reads, prints or sends it as a bearer', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const w = upstreamWorld(on, files)
+  w.cwd = '/home/u/project'
+  const key = '/home/u/.config/workbench/chat-token'
+  files[key] = 'k'.repeat(43)
+  files['/wb/chat/port.json'] = JSON.stringify({ port: 9123 })
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  const call = async (e: Record<string, unknown>) => ((await $.tool.call(e as any)) as any).deny as string | undefined
+  for (const e of [{ tool: 'Read', file_path: key }, { tool: 'Read', file_path: '~/.config/workbench/chat-token' },
+    { tool: 'Grep', pattern: 'x', path: '/home/u/.config/workbench' }, { tool: 'Write', file_path: key, content: 'x' }])
+    expect([e, await call(e)]).toEqual([e, CHAT_KEY_OWN])
+  for (const command of ['cat ~/.config/workbench/chat-token', 'cat "$HOME/.config/workbench/chat-token"', `cat ${key}`,
+    'cd ~/.config/workbench && cat chat-token', 'cat "$WB_CHAT_TOKEN"', 'wb chat url', '/home/u/bin/wb chat url --json',
+    'env X=1 wb chat on 9000', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state',
+    'curl --oauth2-bearer "$T" "$WORKBENCH_URL/api/send"',
+    `python3 -c "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:9123/api/settings', headers={'Authorization': 'Bearer ' + t}))"`])
+    expect([command, await call({ tool: 'Bash', command })]).toEqual([command, CHAT_KEY_OWN])
+  expect(['monitor', await call({ tool: 'Monitor', command: 'tail -f ~/.config/workbench/chat-token' })]).toEqual(['monitor', CHAT_KEY_OWN])
+  // a mention, another file, an agent's own token, another port: none is the key
+  for (const command of ['grep -n chat-token workbench/chat.py', 'wb chat log', 'git commit -m "wb chat url: the link"',
+    'curl -H "Authorization: Bearer wba-abc" http://localhost:9123/api/state', 'curl http://localhost:9123/api/health',
+    'curl -H "Authorization: Bearer $T" https://api.example.com:443/v1', 'cat ~/.config/workbench/routes.json'])
+    expect([command, await call({ tool: 'Bash', command })]).toEqual([command, undefined])
+  expect(await call({ tool: 'Read', file_path: '/home/u/.config/workbench/routes.json' })).toBeUndefined()
+  // $WB_CHAT_TOKEN moves it, as wb reads it (chat.token_path)
+  engine.env = { WB_CHAT_TOKEN: '/srv/keys/web-key' }
+  await $.session.start({ cwd: w.cwd, surface: 'terminal', isInteractive: true })
+  expect(['moved', await call({ tool: 'Read', file_path: '/srv/keys/web-key' })]).toEqual(['moved', CHAT_KEY_OWN])
+  expect(['moved, cd', await call({ tool: 'Bash', command: 'cd /srv/keys && cat web-key' })]).toEqual(['moved, cd', CHAT_KEY_OWN])
+  engine.env = undefined
   await clock.advance(1000)
 })
 

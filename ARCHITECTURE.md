@@ -7822,7 +7822,18 @@ client; the server needs no browser.
   named there (#1280: the deny-lists it replaced, `AGENT_DENIED` and `AGENT_UNREAD`, left every new
   one open to agents). Every other path is 403 `agent tokens can't use <path>` (`chat.agent_refusal`),
   or the old wording where there was one (`AGENT_CANT`, wording only: `/api/push`, `/api/active`,
-  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/transcribe/` (#1203), `/api/task` (#1201), `/api/thread` (#1703)); an unknown `/api/` path (off `chat.ROUTES`, #1138) is 401 without a token, 403 with an agent's, 404 with the user's. And 429 `{error, code: rate_limited, retry_after}` past
+  `/api/seen`, `/api/latest`, `/api/shot`, `/api/audio`, `/api/image`, `/api/transcribe/` (#1203), `/api/task` (#1201), `/api/thread` (#1703)).
+  **What only the user answers** (#1707, 2026-12-03): a prompt, a form, a consent and a Settings
+  change are 403 `agent_forbidden` ("agent tokens can't answer for the user: …") to an agent's
+  token, checked in `Handler._gate` before and apart from `AGENT_MAY` (`chat.user_only`, and
+  `chat.agent_may` is false on them), so an entry added there by mistake never opens one. They
+  are `chat.USER_ONLY`, today POST `/api/settings` (and `/api/v1/settings`), and every `/api/`
+  route whose first segment is one of `chat.ANSWER_WORDS` (`answer`, `ask`, `form`, `consent`,
+  `permission`, `question`, `approval`, singular or plural, and `replies`): no route answers a
+  prompt, a form or a consent yet (#1350 took the web's dialog answers out), and one added later
+  under those names is closed to agents from its first day (`ChatSession` checks every `ROUTES`
+  entry that is one). A message's `about` (what it answers: a shortlist's pick, a pair's side) is
+  400 to an agent, as before (`agent messages can't carry about`). An unknown `/api/` path (off `chat.ROUTES`, #1138) is 401 without a token, 403 with an agent's, 404 with the user's. And 429 `{error, code: rate_limited, retry_after}` past
   `AGENT_SENDS_PER_MIN` 30 sends in any 60 s (`chat.RateLimit`, per agent, in the server's memory).
   No switch of its own: answered while the server runs and a token exists. With the chat off no
   session listens, so `/api/health` says `listening: false` and a message waits, unread, until one
@@ -8095,7 +8106,9 @@ client; the server needs no browser.
   place, an empty or unparsable one replaced (`webpush.private_key`, #924).
 
 **Settings.** The token: `$WB_CHAT_TOKEN`, else `~/.config/workbench/chat-token` (`O_EXCL`, 600,
-`token_urlsafe(32)`; under 16 characters refused), read once at start. `$WB_CHAT_CONFIG`, else
+`token_urlsafe(32)`; under 16 characters refused), read once at start: a new one (the file
+deleted, the server started again) ends every page session too (*CSRF and origin*). No
+orchestrator reads it (*The web app's key*). `$WB_CHAT_CONFIG`, else
 `~/.config/workbench/chat.json`: `upload_mb`, `upload_message_mb` (read per request straight from
 the file, `chat.upload_limits`, so a broken `hosts` can't fail requests); `theme`, the web app's
 theme for every device (`opencode-dark`, the default, `claude-light` or `claude-dark`; missing or
@@ -8136,7 +8149,8 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   "/?token=<it>"`, any other `k` the plain `/`; its `theme_color` and `background_color`, and `index.html`'s
   `data-theme`, theme-color and color-scheme metas, are chat.json `theme`'s (`chat.themed`, #1719: *The web app*).
 - The API wants `Authorization: Bearer <token>` (constant time), the user's or an agent's
-  (*Other agents*), else 401 "bad or missing token: open the link from `wb chat url`".
+  (*Other agents*), or with no `Authorization` header the page's session cookie (*CSRF and
+  origin*), else 401 "bad or missing token: open the link from `wb chat url`".
 - `GET /api/health` → `{api, listening}`; `GET /api/wait` (*Other agents*).
 - `GET /api/latest` (`chat.latest`): for a push: Claude's last message or an open notice (from
   the last `LATEST_BYTES` 1 MiB; a settled notice skipped; with the page's list of threads, the
@@ -9003,8 +9017,8 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   backoff reset by a tick (the pane's `TOP_RETRY_MS`, `RETRY_MAX_MS`). Its viewers wait on its own
   condition, woken by the child's lines, never on the `Hub`; `wb top` also ends once its parent goes.
 - **CSRF and origin.** A web page in the user's browser can never act on Workbench (the owner,
-  #1724, 2026-12-03). The token rides an `Authorization: Bearer` header, with no cookies and no
-  CORS headers (`OPTIONS`, `HEAD` and every method without a `do_<method>` are http.server's 501,
+  #1724, 2026-12-03). The token rides an `Authorization: Bearer` header, the page's session a
+  `SameSite=Strict` cookie (below), with no CORS headers (`OPTIONS`, `HEAD` and every method without a `do_<method>` are http.server's 501,
   `send_error`, which adds none); a JSON body forces a preflight the server never answers; the
   Host check (`Handler._allowed`) stops DNS rebinding. And `Handler._foreign`, first in
   `Handler._gate` (every `/api/` request of any method, every PUT and POST), refuses 403
@@ -9025,7 +9039,7 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   or another app at a `hosts` name's port 3000 (which reached `/api/send` until the same
   review), nor `null`. Old browsers behind a local proxy that rewrites the Host and names none
   (nginx's default `proxy_pass`) are refused: pass the Host on, or set `X-Forwarded-Host`.
-  It holds once #1707's cookie carries the page's token. GETs too, not only writes: a
+  It holds for the page's session cookie as for the bearer. GETs too, not only writes: a
   wait retires an expired message, a stream evicts the oldest when full, `/api/top` starts `wb top`;
   the page's own fetches are same-origin. A script (curl, `mcp_server.py`, `ask_workbench.py`, the
   e2e test's node `fetch`) sends neither header and passes by its token. `ChatOrigin` tests every
@@ -9039,6 +9053,24 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
     it is the token already (constant time), so it tells a guesser nothing.
   - Every refusal (401, 403, 404, 501): a fixed line; and `X-Workbench-Chat` on every answer, an
     HMAC keyed by the token (`chat.identity`), which gives none of it away.
+- **The page's session** (#1707, 2026-12-03). The page's first request with the user's token
+  (the link's, which its scripts send as the bearer) from a browser (`Sec-Fetch-Site` or `Origin`
+  said, `Handler._browser`) without a live session is answered with `Set-Cookie: wb_session=<v>;
+  Path=/; HttpOnly; SameSite=Strict; Max-Age=` `SESSION_DAYS` 30 days (`chat.SESSION_COOKIE`,
+  `Handler.new_session`, sent once by `_security_headers`). `<v>` is a session secret, never the
+  token: `<issued>.<nonce>.<HMAC-SHA256 of "session <issued> <nonce>" keyed by the token>`
+  (`chat.session_value`), checked in constant time with its age (`chat.session_valid`), so the
+  server keeps no sessions, and a new token (the file deleted, the server started again: it reads
+  the token once) ends them all at once; there is no other logout. `Handler._authed` takes it as
+  the user only when no `Authorization` header is sent (a bearer decides alone, a wrong one 401),
+  after `_foreign`, so another site's page is refused with it as with the bearer (no other site's
+  request carries a Strict cookie anyway). A script, curl and the agents' clients send no browser
+  header and get no cookie; `GET /api/file/` varies on `Authorization, Cookie`. The page's
+  scripts still keep the token too (the service worker's push fetch and the installed app's keyed
+  `start_url` read it); dropping it from `localStorage` for the cookie alone is the next step, so
+  a GPU-only user sees no change. `ChatSession` tests the cookie set (HttpOnly, Strict, never the
+  token), taken without the bearer, refused cross-origin on every route, forged or stale refused,
+  and ended by a new token.
 
 ### The Settings view (settings.ts)
 
@@ -9782,6 +9814,21 @@ state directory in the code or the call run there. A mention is never a write: a
 the file was refused as writing it (2026-11-24, #1364), and a `grep` for the name passes; a word the mod can't resolve (another variable, a
 glob) lets the call through. A speed bump, not a wall: a command that builds the path gets past it (*Roles*, the gate).
 
+**The web app's key** (#1707, 2026-12-03). The user's web chat token (`$WB_CHAT_TOKEN`, else
+`~/.config/workbench/chat-token`, as `chat.token_path` reads it) speaks for them in the web app: Settings
+without the dialogs, and the answers to asks once a route takes them. No orchestrator reads, prints or sends
+it: the mod's `chatKeyRefusal`, on every tool call (anyone's: Claude's, a subagent's, another plugin's), denies
+with `CHAT_KEY_OWN` a file tool on it (`Read`'s, `Write`'s or `Edit`'s `file_path`, `Grep`'s `path` on it or
+its directory, by real path too), and a Bash or Monitor command (`chatKeyUse`) that names it (its path through
+`~`, `$HOME` or as written; its name with its directory in the line or run there; `$WB_CHAT_TOKEN`), prints it
+(`wb chat url` or `wb chat on`, by the words of each simple command, `runs`: a mention in a commit message passes;
+the mod's own `wb chat url --json` is no tool call), or sends an `Authorization` bearer (`--oauth2-bearer` too) to
+the web app's port (`chat/port.json`'s, else `switch.json`'s, else 8090) or `$WORKBENCH_URL`, but for an agent's
+own token (`wba-…`, no user authority). The OpenCode plugin's is the same rule (*The OpenCode plugin*). It stops
+a mistake and casual misuse, never a determined process: the file is the user's, their own shell reads it, and a
+command spelled to slip past these words (a path built in code) still can; wb holds no gate on it, as the user's
+own terminal must keep reading it.
+
 **The roles in the conversation.** `WbSaid.routes` (the `said-3` atom) is the roles' summary as the mod reads
 routes.json (`readRoutes`, `routesSummary`, which says what `routes.summary` says: Couplings) and the cap (`. Day cap
 $N`: in what is compared, so a cap changed alone is a row too; it once wasn't, 2026-11-23; an OpenRouter role's
@@ -9806,7 +9853,9 @@ it is the right call`, and it went back. The `/workbench` skill's text carries i
 whose stat comes back late; `SURFACES`, the four the kit mounts on: the empty pane, the Tasks tab's
 review, stuck and failed rows, Stats, Settings, both consent dialogs on each, a wake after
 `session.attach` on desktop and vscode, the unanswered-dialog toast for a desktop surface that
-attaches after a surfaceless start, and `findWb`, #1200). Not covered: check-in
+attaches after a surfaceless start, and `findWb`, #1200; the web app's key, #1707: each file tool and command
+that reads, prints or sends it denied, a mention, another port and an agent's own token not, `$WB_CHAT_TOKEN`
+followed). Not covered: check-in
 wakes, the one-hour cutoff, scrolling, `WB_COMPACT_AT`.
 
 **Troubleshooting.** With `wb` missing from Claude Code's PATH (and no `~/.local/bin/wb`, `findWb`)
@@ -10241,6 +10290,14 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       `only` refuses (`ONLY`). Without the kernel beside the plugin (a copy of
       `opencode-plugin/` alone) the shell gate is wb's alone and a closed coding gate stays
       closed (`NO_KERNEL`).
+    - **The web app's key** (#1707, `Gates.keyRefusal`, first in `refusal`): a `shell` line
+      (the call's own from `execute.before`, else the resources; one OpenCode couldn't scan too)
+      that reads, prints or sends it (gates.ts `chatKeyUse`, the mod's rule: *The web app's
+      key*), or any other permission's resource on its path (`chatKeyFile`: `Places.chatToken`,
+      `$WB_CHAT_TOKEN`; never `external_directory`, whose `<dir>/*` is routes.json's directory
+      too), is denied with `CHAT_KEY_OWN`; `execute.before` throws it too for the whole line, and
+      for a `read`, `edit` or `write` of it, or a `grep` on it or its directory (`path`, else 1.x's
+      `filePath`). The port is `chatPort`'s (as the mod reads it).
     - **local_only** (`ctx.tool.hook("execute.before")`, which sees the text): an `edit`,
       `write` (the file in `path`, 2.3.2's and 2.4.1's, or 1.x's `filePath`) or `patch` of commands.json (`$WB_COMMANDS`) that drops a repo's `"local_only":
       true` is thrown before it runs (`localOnlyRefusal`, `localOnlyPatchRefusal`: the mod's
@@ -10878,7 +10935,7 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   forms by the server's id with a yes, a no, a cancel, another session's reply and no TUI, each
   tool's dry run, form, approval file and call, the typed start's argv and its spec on stdin past
   the dry run, the coding gate's verdicts and its one form, the
-  local_only throws, the TUI half, the wiring), `tools.test.ts` (#1335: each tool's wb command and
+  local_only throws, the web app's key denied by both hooks (#1707), the TUI half, the wiring), `tools.test.ts` (#1335: each tool's wb command and
   flags, one argv word a value, the feedback on stdin, wb's refusal thrown and wait's exit 2 its
   answer, its minutes bounded, the typed start's argv and the `{args}` shape, every schema closed,
   the runner as the session without Claude Code's or an agent's marks, stdin fed, stopped on the
@@ -12144,7 +12201,8 @@ $WB_HOME (~/.local/state/workbench)
                                  "skills": [library skill names] (handed to every task there, after --skill; one not in the library a
                                  note at wb start, left out; names [a-z0-9-] or refused, #1295)}}
   chat.json ($WB_CHAT_CONFIG)    {"hosts": [...], "upload_mb": 25, "upload_message_mb": 50, "theme": "opencode-dark"}; an old `bind` is ignored (#1616); `theme` the web app's (opencode-dark, claude-light, claude-dark; else the first: #1719, `wb chat theme`)
-  chat-token ($WB_CHAT_TOKEN)    mode 600
+  chat-token ($WB_CHAT_TOKEN)    mode 600; the user's alone: no orchestrator reads, prints or sends it (#1707, *The web app's key*);
+                                 the page's `wb_session` cookie is an HMAC keyed by it, never it (*CSRF and origin*)
   chat-agents.json               beside chat-token, mode 600: {"agents": {"<name>": {"sha256", "ts"}}, "revoked"?: {"<sha256>": ts}}
                                  (wb chat token; *Other agents*, #1042; revoked: the newest 200, so a revoked token is told so, #1138)
   savings.json ($WB_SAVINGS)     {"kwh_price": N} (wb spend --price; off removes it; other keys kept)
@@ -13425,7 +13483,8 @@ let the page write under `hosts: ["*"]` and from a local https proxy, while anot
 `127.evil.com` at the chat's port are refused (the review of 2026-12-03,
 `test_a_proxy_that_rewrites_the_host_still_lets_the_page_write_and_no_other_port_or_127_name_gets_in`); a foreign
 Host is `unknown_host`; `OPTIONS`/`HEAD`/`DELETE` 501 with no `Access-Control-*`; the page, its files and the manifest
-alone answer without a token. `WebChat` runs the agents' client, `skill/agents/ask-workbench/scripts/ask_workbench.py`, against its server with a
+alone answer without a token. `ChatSession` (#1707): the page's session cookie (*CSRF and origin*) and the agents'
+403 on what only the user answers, `AGENT_MAY` patched to name those routes too. `WebChat` runs the agents' client, `skill/agents/ask-workbench/scripts/ask_workbench.py`, against its server with a
 listener played in the test (#1042), a Claude Code one and an OpenCode one (a heartbeat listing its session) each
 taking a request, its follow-up and a later report and named as the one that answered, and with both open a plain
 report threading to the agent only from the one that listens (#1366), and against a stub that cuts a send (one Idempotency-Key every try; cut for good,
@@ -13805,6 +13864,9 @@ doc needs its own `!/` line).
 - **An approval file's name** (`store.approval_name`: `<stem>.<session>.json` for an OpenCode driver) ↔ the plugin's
   `writeApproval` and `gates.ts` `APPROVAL` (the files every agent's edit and write is denied); **its keys** ↔ the plugin's
   `workbench_route`/`workbench_start`/`workbench_settings_set` (the dry run's `approval`) and `workbench_patch_send` (`send-ok`'s).
+- **The web app's key** (#1707): `chat.token_path` and `chat.port` (the token's file, the port) ↔ the mod's `chatKey`
+  and gates.ts `chatKeyFile`/`chatPort`; the mod's `chatKeyUse` ↔ gates.ts `chatKeyUse`, the same rule, and
+  `CHAT_KEY_OWN`'s words in both (gates.ts imports nothing of the mod's).
 - **A gate of the mod's** (`routeRefusal`, `sendRefusal`, `codingRefusal`, `routesFileRefusal`, `writesTo`, `localOnlyRefusal`) ↔
   the OpenCode plugin's (`gates.ts` `shellRefusal`, `guarded`, `localOnlyRefusal`; `consent.ts` `Gates`; `sendRefusal`'s
   `upstream.ts` `Upstream`, over the same `mod/hooks/shell.ts`): one rule, two hosts, each a test of its own (the mod's,

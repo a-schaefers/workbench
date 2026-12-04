@@ -34599,6 +34599,134 @@ class ChatOrigin(Base):
             self.assertEqual(self._ask(method, path)[0], 401, (method, path))
 
 
+class ChatSession(Base):
+    """#1707 (2026-12-03): the page's session is an HttpOnly, SameSite=Strict cookie set on its first
+    request with the user's token, holding a session secret (never the token), taken in place of
+    the bearer, refused from another site's page as the bearer is, and ended by a new token; agent
+    tokens get 403 on every route that answers for the user, apart from AGENT_MAY."""
+    def setUp(self):
+        super().setUp()
+        os.environ["WB_CHAT_TOKEN"] = str(Path(self.tmp.name) / "chat-token")
+        os.environ["WB_CHAT_CONFIG"] = str(Path(self.tmp.name) / "chat.json")  # not the user's
+        from workbench import chat
+        self.chat = chat
+        fqdn = mock.patch("socket.getfqdn", lambda name="": name or socket.gethostname())  # WebChat's why
+        fqdn.start()
+        self.addCleanup(fqdn.stop)
+        self.srv, self.port = self._serve()
+
+    def _serve(self):
+        srv = self.chat.make_servers(0)[0][0]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        def stop():
+            srv.shutdown()
+            srv.server_close()
+            srv.RequestHandlerClass.hub.close()
+        self.addCleanup(stop)
+        return srv, srv.server_address[1]
+
+    def _ask(self, method, path, token=None, headers=None, port=None):
+        """(status, its JSON or bytes, the response); a POST's body is JSON."""
+        port = port or self.port
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        h = {"Host": f"localhost:{port}", **({"Authorization": f"Bearer {token}"} if token else {})}
+        body = None
+        if method == "POST":
+            body, h["Content-Type"] = json.dumps({"ids": []}).encode(), "application/json"
+        h.update(headers or {})
+        c.request(method, path, body, h)
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, (json.loads(data) if data and r.getheader("Content-Type") == "application/json" else data), r
+
+    def _session(self):
+        """The cookie the page's first request with the token is answered with: (its value, the header)."""
+        page = {"Sec-Fetch-Site": "same-origin"}
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers=page)
+        self.assertEqual(code, 200)
+        said = r.getheader("Set-Cookie") or ""
+        self.assertTrue(said.startswith(f"{self.chat.SESSION_COOKIE}="), said)
+        return said.split(";")[0].split("=", 1)[1], said
+
+    def test_the_pages_first_request_with_the_token_sets_an_httponly_strict_session_it_uses_in_place_of_the_bearer(self):
+        value, said = self._session()
+        attrs = {a.strip().split("=")[0] for a in said.split(";")[1:]}
+        self.assertLessEqual({"Path", "HttpOnly", "SameSite", "Max-Age"}, attrs)
+        self.assertIn("SameSite=Strict", said)
+        self.assertIn("Path=/;", said)
+        self.assertNotIn(self.chat.token(), said)                                # a session secret, never the token
+        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}"}
+        own = {**jar, "Sec-Fetch-Site": "same-origin"}
+        code, state, r = self._ask("GET", "/api/state", headers=own)             # no bearer: the cookie alone
+        self.assertEqual(code, 200)
+        self.assertIn("messages", state)
+        self.assertIsNone(r.getheader("Set-Cookie"))                             # a live session: none again
+        code, _, _ = self._ask("POST", "/api/seen", headers={**jar, "Origin": f"http://localhost:{self.port}"})
+        self.assertEqual(code, 200)                                              # a write, from the page's own origin
+        # a script with the token gets no cookie; a bearer sent decides alone, a wrong one 401
+        self.assertIsNone(self._ask("GET", "/api/health", self.chat.token())[2].getheader("Set-Cookie"))
+        code, r, _ = self._ask("GET", "/api/state", "not-the-token", headers=own)
+        self.assertEqual((code, r["code"]), (401, "bad_token"))
+        issued, nonce, mac = value.split(".")
+        for forged in (f"{issued}.{nonce}.{'0' * len(mac)}", f"{int(issued) + 1}.{nonce}.{mac}", self.chat.token(), ""):
+            code, r, _ = self._ask("GET", "/api/state", headers={"Cookie": f"{self.chat.SESSION_COOKIE}={forged}"})
+            self.assertEqual((code, r["code"]), (401, "bad_token"), forged)
+        # older than SESSION_DAYS: refused, and the link makes a new one
+        old = self.chat.session_value(self.chat.token(), now=time.time() - self.chat.SESSION_DAYS * 86400 - 60)
+        self.assertFalse(self.chat.session_valid(self.chat.token(), old))
+
+    def test_the_session_is_refused_from_another_sites_page_on_every_route(self):
+        value, _ = self._session()
+        jar = f"{self.chat.SESSION_COOKIE}={value}"
+        for method, paths in self.chat.ROUTES.items():
+            for path in paths:
+                path += "abcdefgh-1" if path.endswith("/") else ""
+                for page in ({"Origin": "http://evil.example"}, {"Sec-Fetch-Site": "cross-site"},
+                             {"Origin": f"http://localhost:{self.port + 1}", "Sec-Fetch-Site": "same-site"}):
+                    code, r, _ = self._ask(method, path, headers={"Cookie": jar, **page})
+                    self.assertEqual((code, r.get("code")), (403, "foreign_origin"), (method, path, page))
+        self.assertEqual(self.chat.thread(), [])
+
+    def test_a_new_token_ends_every_session(self):
+        value, _ = self._session()
+        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}"}
+        self.assertEqual(self._ask("GET", "/api/state", headers=jar)[0], 200)
+        # rotation as it is today: chat-token deleted, the server started again on the new one
+        Path(os.environ["WB_CHAT_TOKEN"]).unlink()
+        _, port = self._serve()
+        code, r, _ = self._ask("GET", "/api/state", headers=jar, port=port)
+        self.assertEqual((code, r["code"]), (401, "bad_token"))
+        code, _, resp = self._ask("GET", "/api/state", self.chat.token(), headers={"Sec-Fetch-Site": "same-origin"},
+                                  port=port)
+        self.assertEqual(code, 200)                                              # the new link: a new session
+        self.assertIn(f"{self.chat.SESSION_COOKIE}=", resp.getheader("Set-Cookie") or "")
+
+    def test_agent_tokens_get_403_on_every_route_that_answers_for_the_user_even_if_agent_may_named_it(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            agent = run_wb("chat", "token", "add", "my-agent").strip()
+        answers = [("POST", "/api/settings"), ("POST", "/api/v1/settings"), ("POST", "/api/answer/a1"),
+                   ("POST", "/api/permission/p1"), ("POST", "/api/question"), ("POST", "/api/consent/c1"),
+                   ("POST", "/api/form/f1"), ("POST", "/api/approval"), ("POST", "/api/v1/replies/r1")]
+        opened = self.chat.AGENT_MAY | {(m, p.replace("/api/v1/", "/api/")) for m, p in answers}
+        for may in (self.chat.AGENT_MAY, opened):
+            with mock.patch.object(self.chat, "AGENT_MAY", may):
+                for method, path in answers:
+                    code, r, _ = self._ask(method, path, agent)
+                    self.assertEqual((code, r.get("code")), (403, "agent_forbidden"), (method, path))
+                    self.assertIn("can't answer for the user", r["error"])
+        # every route that answers for the user is user_only, so a new one is closed from its first day
+        for method, paths in self.chat.ROUTES.items():
+            for path in paths:
+                if (method, path) in self.chat.USER_ONLY or self.chat.ANSWER_WORDS.search(path):
+                    self.assertTrue(self.chat.user_only(method, path + "x" if path.endswith("/") else path))
+        self.assertFalse(self.chat.user_only("PUT", "/api/upload/answers"))       # an upload's id is no route
+        self.assertTrue(self.chat.agent_may("POST", "/api/send"))                 # a teammate's send, as ever
+        code, r, _ = self._ask("POST", "/api/settings", self.chat.token())        # the user's own: past the gate
+        self.assertNotEqual(r.get("code"), "agent_forbidden")
+
+
 class AgentMcp(Base):
     """The agents' MCP server (#1138): skill/agents/ask-workbench/scripts/mcp_server.py, run as
     an MCP client runs it, on stdio, against this test's chat server; no network."""
@@ -35310,7 +35438,7 @@ class ChatUploads(Base):
             c.close()
             return r.status, r.getheader("Cache-Control"), r.getheader("Vary")
         self.assertEqual(headers("/api/file/cccccccc-1"),
-                         (200, "private, max-age=31536000, immutable", "Authorization"))
+                         (200, "private, max-age=31536000, immutable", "Authorization, Cookie"))  # the page's session (#1707)
         for path in ("/api/upload/cccccccc-1", "/api/file/cccccccc-9", "/api/state", "/"):
             self.assertEqual(headers(path)[1], "no-store", path)
         self.assertEqual(headers("/api/file/cccccccc-1", token=False)[:2], (401, "no-store"))

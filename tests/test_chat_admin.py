@@ -176,8 +176,10 @@ class ChatAdmin(Base):
             agent = run_wb("chat", "token", "add", "my-agent").strip()
         for path in ("/api/settings", "/api/stats", "/api/top"):
             self.assertEqual(self.call(path, token=agent), (403, {"error": f"agent tokens can't use {path}", "code": "agent_forbidden"}))
+        # a Settings change answers for the user: refused apart from AGENT_MAY, in its own words (#1707)
         self.assertEqual(self.call("/api/settings", {"key": "coding", "value": "only"}, token=agent),
-                         (403, {"error": "agent tokens can't use /api/settings", "code": "agent_forbidden"}))
+                         (403, {"error": "agent tokens can't answer for the user: a prompt, a form, a consent or a "
+                                         "Settings change is the user's own", "code": "agent_forbidden"}))
         self.assertEqual(cli.coding_mode(), "decide")
         # every path the handler answers, by every method it takes: outside AGENT_MAY is 403
         paths = set(re.findall(r'"(/api/[a-z][a-z.-]*/?)', (ROOT / "workbench" / "chat.py").read_text()))

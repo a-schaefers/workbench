@@ -8,7 +8,8 @@ a prompt. The driver answers with `wb chat reply`, which the page shows. chat/li
 
 What a message can do is what typing in the terminal can do, so the API wants a secret token
 (~/.config/workbench/chat-token, made on first use; `wb chat url` prints a link carrying it in
-the fragment, which never leaves the browser) and answers only to the host names it serves,
+the fragment, which never leaves the browser; the page then holds a session cookie made from it,
+#1707) and answers only to the host names it serves,
 which stops other web pages and DNS rebinding. It listens on 127.0.0.1 only (#1616): another
 device reaches it through a tunnel or proxy of the user's own pointed at localhost, whose name
 ~/.config/workbench/chat.json's `hosts` adds (`*` for any). The link it prints is always localhost.
@@ -186,13 +187,27 @@ AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user
               "/api/thread": "mute a conversation"}  # #1703
 
 
+# What only the user answers (#1707, 2026-12-03): a prompt, a form, a consent, a Settings change.
+# Checked for an agent token before AGENT_MAY and apart from it, so an entry added there by mistake
+# never lets an agent approve for the user. USER_ONLY names the routes; a path with one of
+# ANSWER_WORDS as its first segment is the user's too, so an answer route added later is closed to agents
+# from its first day (a test holds every route that answers to this).
+USER_ONLY = {("POST", "/api/settings")}
+ANSWER_WORDS = re.compile(r"^/api/(?:answers?|asks?|forms?|consents?|permissions?|questions?|approvals?|replies)(?:/|$)")
+
+
+def user_only(method: str, path: str) -> bool:
+    """Whether ``method`` ``path`` answers for the user (USER_ONLY, ANSWER_WORDS): never an agent's."""
+    return any(m == method and _covers(p, path) for m, p in USER_ONLY) or bool(ANSWER_WORDS.search(path))
+
+
 def _covers(rule: str, path: str) -> bool:
     return path == rule or rule.endswith("/") and path.startswith(rule)
 
 
 def agent_may(method: str, path: str) -> bool:
-    """Whether an agent token may call ``method`` ``path`` (AGENT_MAY)."""
-    return any(m == method and _covers(p, path) for m, p in AGENT_MAY)
+    """Whether an agent token may call ``method`` ``path`` (AGENT_MAY; never a user_only one)."""
+    return not user_only(method, path) and any(m == method and _covers(p, path) for m, p in AGENT_MAY)
 
 
 def agent_refusal(path: str) -> str:
@@ -282,6 +297,46 @@ def agent_for(secret: str) -> str | None:
         if hmac.compare_digest(rec["sha256"], digest):
             found = name
     return found
+
+
+# ---- the page's session (#1707, 2026-12-03) ----
+# The page's first request with the user's token (the link's) is answered with an HttpOnly,
+# SameSite=Strict cookie that the page's own requests carry from then on, in place of the bearer.
+# It holds a session secret, never the token: `<issued>.<nonce>.<HMAC of both keyed by the token>`,
+# so it needs no store, and a new token (chat-token deleted, the server restarted: it reads the
+# token once, at start) ends every session at once. No page script can read it (HttpOnly), no
+# other site's request carries it (Strict), and _foreign still refuses a request from a page that
+# isn't the chat's own on every route. A script, curl and the agents send the bearer and get none.
+SESSION_COOKIE = "wb_session"
+SESSION_DAYS = 30  # a session older than this is refused: the link again makes a new one
+
+
+def session_value(secret: str, now: float | None = None) -> str:
+    """A new session's cookie value for the server keyed by ``secret`` (the user's token)."""
+    issued = str(int(time.time() if now is None else now))
+    nonce = secrets.token_urlsafe(18)
+    mac = hmac.new(secret.encode(), f"session {issued} {nonce}".encode(), "sha256").hexdigest()
+    return f"{issued}.{nonce}.{mac}"
+
+
+def session_valid(secret: str, value: str, now: float | None = None) -> bool:
+    """Whether ``value`` is a session this token made, under SESSION_DAYS old."""
+    issued, _, rest = (value or "").partition(".")
+    nonce, _, mac = rest.partition(".")
+    if not (secret and issued.isdigit() and nonce and mac):
+        return False
+    age = (time.time() if now is None else now) - int(issued)
+    want = hmac.new(secret.encode(), f"session {issued} {nonce}".encode(), "sha256").hexdigest()
+    return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= age <= SESSION_DAYS * 86400
+
+
+def cookie_of(header: str, name: str) -> str:
+    """The value of cookie ``name`` in a Cookie header, '' for none (the first, if sent twice)."""
+    for part in (header or "").split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == name:
+            return v.strip()
+    return ""
 
 
 class RateLimit:
@@ -3531,12 +3586,17 @@ class Handler(BaseHTTPRequestHandler):
     top: TopFeed  # GET /api/top's one child (#1280)
     agent: str | None = None  # the agent calling, by its token; None for the user's own
     agent_token = ""  # that token, so a held wait or stream ends once it is revoked (_revoked)
+    new_session = ""  # a session cookie this answer sets (_authed: the page's first request with the token)
 
     def log_message(self, *args):  # the journal needn't hold every poll
         pass
 
     def _security_headers(self, cache: str = "no-store") -> None:
         self.send_header(MARK, identity(self.secret))
+        if self.new_session:  # once: a keep-alive connection's next answer sets none
+            self.send_header("Set-Cookie", f"{SESSION_COOKIE}={self.new_session}; Path=/; HttpOnly; "
+                                           f"SameSite=Strict; Max-Age={SESSION_DAYS * 86400}")
+            self.new_session = ""
         self.send_header("Cache-Control", cache)
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -3685,8 +3745,8 @@ class Handler(BaseHTTPRequestHandler):
         no page can send a Sec- header: a tunnel that rewrites the Host under `hosts: ["*"]`, or a
         local https proxy on another port, was refused every write (the review of 2026-12-03).
         The owner's requirement (#1724, 2026-12-03): a page in the user's browser can never act
-        on Workbench. A header bearer token already kept it out; this holds once a cookie carries
-        the page's token too (#1707). A script, curl, the MCP server and ask_workbench.py send
+        on Workbench. A header bearer token already kept it out; this holds for the page's
+        session cookie too (#1707). A script, curl, the MCP server and ask_workbench.py send
         neither header and pass, by their token."""
         origins = self.headers.get_all("Origin") or []
         origin = origins[0].strip() if origins else ""
@@ -3724,14 +3784,24 @@ class Handler(BaseHTTPRequestHandler):
         peer = self._peer()
         return (peer == "::1" or peer.startswith("127.")) and not self._forwarded()
 
+    def _browser(self) -> bool:
+        """Whether a browser sent the request: it names Sec-Fetch-Site (every current one does)
+        or an Origin. A script, curl and the agents' clients send neither."""
+        return bool(self.headers.get("Sec-Fetch-Site") or self.headers.get("Origin"))
+
     def _authed(self) -> str | None:
-        """Who calls: "user" for the user's token, "agent <name>" for an agent's (and ``agent``
-        set, #1042); else None, answered 401."""
+        """Who calls: "user" for the user's token, or with none for the page's session cookie
+        (#1707); "agent <name>" for an agent's (and ``agent`` set, #1042); else None, answered 401.
+        The user's token from a browser without a live session is answered with a new one."""
         auth = self.headers.get("Authorization") or ""
         got = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
-        self.agent = None
+        self.agent, self.new_session = None, ""
         if self.secret and got and hmac.compare_digest(got.encode(), self.secret.encode()):
+            if self._browser() and not session_valid(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE)):
+                self.new_session = session_value(self.secret)
             return "user"
+        if not auth and session_valid(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE)):
+            return "user"  # the page's session: a bearer sent decides alone, a wrong one 401 as ever
         if got and (name := agent_for(got)):
             if not self._from_this_machine():
                 # agents are this machine's own (owner, 2026-11-23): an agent token sent from
@@ -3760,14 +3830,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _gate(self, method: str, path: str) -> bool:
         """Every /api/ request and every PUT and POST, before its path's own handler: a web page
-        not the chat's own (403 `foreign_origin`, _foreign), the token (401), then for an agent's
-        the allow-list (AGENT_MAY, else 403). True when the request may go on."""
+        not the chat's own (403 `foreign_origin`, _foreign), the token or the page's session
+        (401), then for an agent's what only the user answers (user_only, 403) and the allow-list
+        (AGENT_MAY, else 403). True when the request may go on."""
         # every method, not only the writes: a GET here changes state too (a wait retires an
         # expired message, a stream evicts the oldest when full, /api/top starts wb top) and
         # reads the user's thread; the page's own fetches are same-origin (#1724, 2026-12-03)
         if self._foreign():
             return False
         if not self._authed():
+            return False
+        if self.agent and user_only(method, path):  # apart from AGENT_MAY: never an agent's (#1707)
+            self._json(403, {"error": "agent tokens can't answer for the user: a prompt, a form, a consent "
+                                      "or a Settings change is the user's own", "code": "agent_forbidden"})
             return False
         if self.agent and not agent_may(method, path):
             self._json(403, {"error": agent_refusal(path), "code": "agent_forbidden"})
@@ -4080,7 +4155,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(m['name'])}")
             # an upload's bytes never change under its id: the browser may keep them, so the
             # thread's photos aren't all fetched whole again on every load (#754)
-            self.send_header("Vary", "Authorization")
+            self.send_header("Vary", "Authorization, Cookie")  # the page's session too (#1707)
             self._security_headers(FILE_CACHE)
             self.end_headers()
             shutil.copyfileobj(f, self.wfile, 1 << 16)

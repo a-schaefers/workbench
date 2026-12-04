@@ -862,6 +862,74 @@ async function consent($: any, question: string, yes: string, no: string, outcom
 const realPath = async ($: any, p: string): Promise<string> =>
   (await $.fs.stat(p, { resolve: true }).catch(() => undefined))?.realPath ?? p
 
+// --- the web app's key (#1707, 2026-12-03)
+// The user's web chat token (~/.config/workbench/chat-token, $WB_CHAT_TOKEN) speaks for them in
+// the web app: Settings without the dialogs, and soon the answers to asks. No orchestrator reads
+// it (a file tool on it, a command naming it or $WB_CHAT_TOKEN), prints it (`wb chat url`, `wb
+// chat on`: the mod's own call isn't a tool call) or sends a bearer to the web app's port with
+// it. This stops a mistake and casual misuse, never a determined process: the file is the user's,
+// and their own shell, or a command spelled to slip past these words, still reads it. The OpenCode
+// plugin's gates.ts (chatKeyUse) holds the same rule.
+export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) is the user's alone: no " +
+  'orchestrator reads it, prints it (wb chat url, wb chat on) or sends it as a bearer to the web app. Tell ' +
+  'the user what you wanted done there; they do it in the web app or their own terminal. Another agent ' +
+  'gets a token of its own, which the user makes (wb chat token add).'
+export interface ChatKey { file: string; home: string; cwd: string; port: number }
+const WRAPPERS = ['env', 'command', 'exec', 'nohup', 'sudo', 'time']
+
+// Whether a shell line (``commands``: its simple commands' words) reads, prints or sends the key
+export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<string>>, k: ChatKey): boolean {
+  const name = k.file.slice(k.file.lastIndexOf('/') + 1)
+  const dir = k.file.slice(0, k.file.lastIndexOf('/')) || '/'
+  const rel = k.home && dir.startsWith(`${k.home}/`) ? dir.slice(k.home.length + 1) : dir // ~, $HOME or the path
+  if (/\$\{?WB_CHAT_TOKEN\b/.test(line) || line.includes(`${rel}/${name}`)) return true
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (new RegExp(`(?:^|[\\s'"=<>(:/])${esc}(?![\\w.-])`).test(line) && (line.includes(rel) || k.cwd === dir)) return true
+  for (const w of commands) {
+    const i = w.findIndex(x => !/^[A-Za-z_]\w*=/.test(x) && !WRAPPERS.includes(x))
+    if (i >= 0 && w[i]!.split('/').pop() === 'wb' && w[i + 1] === 'chat' && ['url', 'on'].includes(w[i + 2] ?? '')) return true
+  }
+  // a bearer to the web app (its port, or $WORKBENCH_URL), but an agent's own token (wba-…)
+  const bearers = line.match(/authorization["']?\s*[:=,]\s*["']?\s*bearer\b|--oauth2-bearer\b/gi)?.length ?? 0
+  const agents = line.match(/(?:bearer\s+|--oauth2-bearer[=\s]+)["']?wba-/gi)?.length ?? 0
+  return bearers > agents && (new RegExp(`:${k.port}(?!\\d)`).test(line) || /\bWORKBENCH_URL\b/.test(line))
+}
+
+// The key's facts for the gate: its file as wb reads it (chat.token_path), the web app's port
+// (chat/port.json, else switch.json's, else 8090: chat.port)
+async function chatKey($: any): Promise<ChatKey> {
+  const home = await routesHome($)
+  const cwd = (await $.session.cwd().catch(() => '')) || mem.cwd
+  const env = await $.env.get('WB_CHAT_TOKEN').catch(() => '')
+  const file = env ? absolutePath(env, home, cwd) : `${home}/.config/workbench/chat-token`
+  const running = (await readJson<{ port: number }>($, `${mem.root}/chat/port.json`)).port
+  const kept = (await readJson<{ port: number }>($, `${mem.root}/chat/switch.json`)).port
+  const port = [running, kept].find(p => Number.isInteger(p) && p! > 0) ?? 8090
+  return { file, home, cwd, port }
+}
+
+// The deny for a file tool on the key (Read, Grep's path, an edit) or a Bash or Monitor command
+// that reads, prints or sends it, else ''
+async function chatKeyRefusal($: any, e: Row): Promise<string> {
+  const tool = String(e.tool ?? '')
+  if ((tool === 'Bash' || tool === 'Monitor') && typeof e.command === 'string') {
+    const moved = String((await $.env.get('WB_CHAT_TOKEN').catch(() => '')) ?? '').split('/').pop() || 'chat-token'
+    if (!/chat|token|bearer/i.test(e.command) && !e.command.includes(moved)) return '' // most calls: no parse
+    return chatKeyUse(e.command, runs(e.command).map(r => r.words.slice(r.gate.at)), await chatKey($)) ? CHAT_KEY_OWN : ''
+  }
+  const paths = ['file_path', 'path', 'notebook_path'].map(f => e[f]).filter((p): p is string => typeof p === 'string')
+  if (!paths.length) return ''
+  const k = await chatKey($)
+  const dir = k.file.slice(0, k.file.lastIndexOf('/')) || '/'
+  const real = await realPath($, k.file)
+  for (const p of paths) {
+    const abs = absolutePath(p, k.home, k.cwd)
+    // Grep on the key's directory reads it too
+    if (abs === k.file || (tool === 'Grep' && abs === dir) || (await realPath($, abs)) === real) return CHAT_KEY_OWN
+  }
+  return ''
+}
+
 // The deny for a Bash or Monitor command that would send to upstream without the user's yes now, else ''.
 // Workbench's pass, then the tracked clones' (trackedRefusal)
 async function upstreamRefusal($: any, command: string): Promise<string> {
@@ -3699,6 +3767,9 @@ export const register: Register = (on, options) => {
     // the user away: a question or a plan goes to the web chat instead of the terminal (#1351)
     const awayWhy = await awayRefusal($, String(e.tool))
     if (awayWhy) return { deny: awayWhy }
+    // the web app's key is the user's: anyone's call alike (#1707, chatKeyRefusal)
+    const keyWhy = await chatKeyRefusal($, e as Row)
+    if (keyWhy) return { deny: keyWhy }
     // Claude coding (#92): Claude's own edit in a task's worktree waits for the user's choice
     const field = EDIT_FIELDS[e.tool]
     const path = field ? (e as any)[field] : undefined

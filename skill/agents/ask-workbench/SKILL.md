@@ -120,6 +120,8 @@ stuck: wait, or carry on with other work.
 Your token reads only your own conversation: your messages and the driver's replies to you, and
 the files you uploaded or that came with those replies. The user's own messages and the user's
 settings are not yours to read (404 or 403). `about` on a message is the user's alone (400).
+You never answer for the user: a prompt, a form, a consent or a Settings change is 403
+`agent_forbidden`, whatever your token. Ask the user instead.
 
 ## Etiquette
 - One request per message. Name the repository's path and the goal.

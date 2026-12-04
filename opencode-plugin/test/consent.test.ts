@@ -9,7 +9,7 @@ import {
 } from '../consent.ts'
 import { consentTui } from '../consent-tui.ts'
 import {
-  APPROVAL_OWN, ONLY, ROUTES_EDIT, SEND_VIA_TOOL, VIA_TOOL, lineCommands, localOnlyPatchRefusal, localOnlyRefusal,
+  APPROVAL_OWN, CHAT_KEY_OWN, ONLY, ROUTES_EDIT, SEND_VIA_TOOL, VIA_TOOL, lineCommands, localOnlyPatchRefusal, localOnlyRefusal,
   places, shellRefusal, type Places,
 } from '../gates.ts'
 import { simpleWords } from '../words.ts'
@@ -274,6 +274,50 @@ test('every agent\'s edit of routes.json or an approval file is denied with the 
     const fine = ev('edit', ['src/a.ts'])
     await g.evaluate(fine)
     expect(fine.effect).toBe('ask')                                    // OpenCode's own rule stands
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// The web app's key speaks for the user there (#1707, 2026-12-03): no orchestrator reads, prints
+// or sends it, through the permission hook (a scanned line, one OpenCode couldn't scan, a path) or
+// execute.before (the whole line, a read's or a grep's path). A mistake and casual misuse, not a
+// determined process (gates.ts's CHAT_KEY_OWN)
+test('the web app\'s key is the user\'s: no tool reads it, and no shell line reads, prints or sends it as a bearer', async () => {
+  const home = scratch()
+  try {
+    mkdirSync(join(home, 'chat'), { recursive: true })
+    writeFileSync(join(home, 'chat', 'port.json'), JSON.stringify({ port: 9123 }))
+    const g = new Gates(gateDeps(home, 'yes'))
+    const key = '/u/.config/workbench/chat-token'
+    const perm = async (action: string, resources: string[], metadata?: Record<string, unknown>) => {
+      const e = { ...ev(action, resources), ...(metadata ? { metadata } : {}) }
+      await g.evaluate(e)
+      return e.effect === 'deny' ? e.message : ''
+    }
+    const before = (tool: string, input: Record<string, unknown>, gates = g) =>
+      gates.before({ tool, sessionID: 'ses_c', id: 'b1', input }).then(() => '', (err: Error) => err.message)
+    for (const [action, r] of [['read', key], ['read', '~/.config/workbench/chat-token'], ['edit', key],
+      ['shell', 'cat ~/.config/workbench/chat-token'], ['shell', 'cat "$WB_CHAT_TOKEN"'], ['shell', 'wb chat url --json'],
+      ['shell', 'env A=1 /opt/wb/bin/wb chat on 9000'], ['shell', 'curl -H "Authorization: Bearer $T" http://localhost:9123/api/state'],
+      ['shell', 'curl --oauth2-bearer "$T" "$WORKBENCH_URL/api/send"']] as const)
+      expect([action, r, await perm(action, [r])]).toEqual([action, r, CHAT_KEY_OWN])
+    expect(await perm('shell', ['x=$(cat ~/.config/workbench/chat-token)'], { reason: 'command-substitution' })).toBe(CHAT_KEY_OWN)
+    for (const [action, r] of [['read', '/u/.config/workbench/routes.json'], ['shell', 'grep -n chat-token src/chat.py'],
+      ['shell', 'curl -H "Authorization: Bearer wba-x" http://localhost:9123/api/state'], ['shell', 'wb chat log'],
+      ['shell', 'curl -H "Authorization: Bearer $T" https://api.example.com/v1'], ['external_directory', '/u/.config/workbench/*']] as const)
+      expect([action, r, await perm(action, [r])]).toEqual([action, r, ''])
+    expect(await before('shell', { command: 'cd ~/.config/workbench && cat chat-token' })).toBe(CHAT_KEY_OWN)
+    expect(await before('shell', { command: 'cat chat-token', workdir: '/u/.config/workbench' })).toBe(CHAT_KEY_OWN)
+    expect(await before('read', { path: key })).toBe(CHAT_KEY_OWN)
+    expect(await before('read', { filePath: key })).toBe(CHAT_KEY_OWN)
+    expect(await before('grep', { pattern: 'x', path: '/u/.config/workbench' })).toBe(CHAT_KEY_OWN)
+    expect(await before('shell', { command: 'git commit -m "wb chat url: the link"' })).toBe('')
+    expect(await before('read', { path: '/u/.config/workbench/routes.json' })).toBe('')
+    // $WB_CHAT_TOKEN moves it, as wb reads it (chat.token_path)
+    const moved = new Gates(gateDeps(home, 'yes', { places: () => ({ ...P(home), chatToken: '/srv/keys/web-key' }) }))
+    expect(await before('read', { path: '/srv/keys/web-key' }, moved)).toBe(CHAT_KEY_OWN)
+    expect(await before('shell', { command: 'cd /srv/keys && cat web-key' }, moved)).toBe(CHAT_KEY_OWN)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
