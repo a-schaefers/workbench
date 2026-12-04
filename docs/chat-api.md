@@ -141,6 +141,13 @@ runs the new scripts.
     local-only, the day cap or a paid limit: those are the user's settings, which hold for the user
     too. Only the user makes one: `--as-user` is refused in a model's shell (Claude Code's, an
     OpenCode driver's, an agent's). Revoked as an agent's is, at once.
+  - **A token's projects and conversations** (#1709). `wb chat token add <name> --repo <path>`
+    (again for more; `repos` in `POST /api/tokens`) scopes either kind to those repositories (a
+    directory covers the ones under it): its sends reach only them (*Where a send goes*), and one
+    that names no project goes to its only one. `wb chat token lend <name> --thread <id>` (the
+    user's alone: refused in a model's shell) lets an agent's token name that conversation
+    (`thread`); `wb chat token unlend` takes it back. `wb chat thread list` names the conversations,
+    `wb chat token list` each token's `repos` and the conversations lent to it.
   - Either kind can be read from a file: `WORKBENCH_TOKEN_FILE=<path>` (`~` expanded) in place of
     `WORKBENCH_TOKEN`, for `ask_workbench.py` and the MCP server, so a client's config names the
     file and never holds the token.
@@ -182,9 +189,12 @@ too (an unsupported method, a malformed request line):
 | 403 | `agent_forbidden` | the user's alone (*An agent's view*) |
 | 403 | `unknown_host` | a `Host` the chat doesn't answer to |
 | 403 | `foreign_origin` | a web page that isn't the chat's own (its `Origin` or `Sec-Fetch-Site`): a script sends neither |
+| 403 | `not_yours` | a send naming a conversation the agent's token neither opened nor was lent (*Where a send goes*) |
+| 403 | `out_of_scope` | a send naming a project (or a conversation in one) outside its token's repositories |
 | 403 | `forbidden` | refused otherwise |
-| 404 | `not_found` | no such path, message, upload, file, screenshot, take, open task or setting's listener (for an agent, also one not in its view) |
+| 404 | `not_found` | no such path, message, upload, file, screenshot, take, open task, setting's listener or conversation (for an agent, also one not in its view) |
 | 409 | `conflict` | another sender's `cid` or upload id, something else where an upload goes, wb refusing a setting, or the GPU busy with a task (a transcription) |
+| 409 | `no_thread` | a scoped token's project where no conversation can take its message now, nor does the listener work there: try later |
 | 410 | `expired` | a message never passed to the driver (unread past 6 hours: send it again), or a screenshot pruned with its task |
 | 411 | `length_required` | an upload without its `Content-Length` |
 | 413 | `too_large` | a body, file or message over its limit (or a request line or headers too long) |
@@ -235,11 +245,12 @@ curl -s "${auth[@]}" -T notes.txt -H "X-File-Name: notes.txt" -H "Content-Type: 
   "$WORKBENCH_URL/api/upload/$id"
 # {"upload": {"id": "…", "name": "notes.txt", "size": 812, "type": "text/plain", "path": "…"}, "new": true}
 
-# 3. Send one request: the repo, the goal, what "done" means.
+# 3. Send one request: the repo (as `repo` too, so its conversation takes it), the goal, what "done" means.
 curl -s "${auth[@]}" -H 'Content-Type: application/json' \
-  -d '{"text": "In ~/src/app: add a --json flag to `app list`. Done: tests pass, on a branch.", "files": ["'$id'"]}' \
+  -d '{"text": "In ~/src/app: add a --json flag to `app list`. Done: tests pass, on a branch.", "repo": "'$HOME'/src/app", "files": ["'$id'"]}' \
   "$WORKBENCH_URL/api/send"
-# {"message": {"id": "1795436900218-c2fe2e", "from": "my-agent", "role": "agent", …}, "listener": {…}, "state": {…}}
+# {"message": {"id": "1795436900218-c2fe2e", "from": "my-agent", "role": "agent", …}, "listener": {…}, "state": {…},
+#  "thread": "claude:5f0c…", "routed": "thread", "resume": "cd /home/u/src/app && claude --resume 5f0c…"}
 
 # 4. Wait for the driver's replies to it, until its turn is done.
 curl -s "${auth[@]}" "$WORKBENCH_URL/api/wait?after=1795436900218-c2fe2e&timeout=300"
@@ -255,6 +266,9 @@ curl -s "${auth[@]}" "$WORKBENCH_URL/api/wait?after=1795436900301-a1b2c3&timeout
 curl -s "${auth[@]}" "$WORKBENCH_URL/api/wait?after=1795436900301-a1b2c3&timeout=600&until=reply"
 ```
 
+- **Where it went** (`thread`, `routed`, `resume` on the send's answer, *Where a send goes*):
+  a conversation (`routed: "thread"`), which takes it whether or not it is the one listening, or
+  whichever session listens (`routed: "listener"`, `thread: null`), as below.
 - **`listener: null`** (from `/api/send` or `/api/wait`) means no session is listening: the
   message waits in the queue, and is read once a session in workbench mode with the chat on
   listens. An OpenCode session listens only while a terminal shows it: with every OpenCode
@@ -306,8 +320,11 @@ It calls only the `/api/v1/` paths, so it needs a chat from workbench 2.1 or lat
 is said so, nothing sent). It listens on nothing but stdio. It refuses a `WORKBENCH_URL` whose host isn't this machine's
 (`localhost`, `127.*` or `::1`): every tool says so, and nothing is sent. It follows no redirect.
 
-- **`ask_workbench {text, key?}`**: checks `/api/v1/health` (not listening: refused, nothing
-  sent), sends the request and returns its id at once, naming the driver that listens. `key` (optional, 1 to 64 of `A-Z a-z 0-9 . _ :
+- **`ask_workbench {text, repo?, thread?, key?}`**: checks `/api/v1/health` (not listening:
+  refused, nothing sent, unless it names `repo` or `thread`), sends the request and returns its id
+  at once, naming the driver that listens, or the conversation it went to (`thread`, `routed`,
+  `resume`: *Where a send goes*). `repo`: the project's absolute path; `thread`: a conversation
+  this token opened or the user lent it. `key` (optional, 1 to 64 of `A-Z a-z 0-9 . _ :
   -`; a new one per call by default) goes as the send's `cid` and its `Idempotency-Key` header, so
   a retry under the same key lands once: it answers `replayed: true` and says it was not sent
   again. A send cut off by a restart is sent again under it. The same key on another request is
@@ -473,6 +490,11 @@ long`):
   returns that message again, so a retry never lands twice; one that another sender used is `409
   {"error": "that cid is another sender's"}`.
 - `files`: optional, up to 10 upload ids (uploaded first; the same content twice is kept once).
+- `repo`: optional, the project, an absolute path (`~` allowed; a subdirectory names its
+  repository), up to 4,096 characters: *Where a send goes*. Kept on the message as `repo` (its
+  repository).
+- `thread`: optional, instead of `repo`, a conversation's id (`claude:…` or `opencode:…`, as `wb
+  chat thread list` prints them): *Where a send goes*.
 - `about`: optional, the user's only, what it answers: `{task, n}` (a pair of `wb shot`
   screenshots), `{audio: <batch>, n}` (a take of a `wb chat listen` shortlist), `{images: <batch>,
   n}` (an image of one: the page's Keep), `{images: <batch>}` (the whole image shortlist: Reply about
@@ -483,12 +505,40 @@ long`):
 
 Header: `Idempotency-Key`, optional (*Retry safety*).
 
-Response: `{"message": {...}, "listener": {...}|null, "state": {...}}`. Errors: 400 `a message is
+Response: `{"message": {...}, "listener": {...}|null, "state": {...}}`, and on a token's send or
+one that named `repo` or `thread`, `thread`, `routed` and `resume` (*Where a send goes*). Errors: 400 `a message is
 1 to 8000 characters`, `bad cid`, `bad json`, `no such screenshots`, `no such take`, `no such image`, `no such task`, `no upload
 <id>: it must be uploaded before the message` (for an agent, also another's upload), `files is a
 list of up to 10 upload ids`, `agent messages can't carry about`, and `bad_idempotency_key`; 409
 for another sender's `cid`; 413 `too much for one message: …`; 422 `idempotency_key_reused`; 429
-for an agent over its limit.
+for an agent over its limit; and for `repo` or `thread`: 400 `a send names repo or thread, not
+both`, `repo is an absolute path …`, `thread is a conversation's id …`, `this token reaches several
+repositories: name one with repo`; 403 `not_yours`, `out_of_scope`; 404 `no conversation <id>`;
+409 `no_thread`.
+
+#### Where a send goes
+
+A message names its project or conversation, or neither (#1709). Decided when it is sent:
+- **`thread`**: that conversation. The user's token, the page's and a delegate's may name any the
+  roster knows; an agent's only one its request opened (a headless conversation started for it)
+  or one the user lent it (`wb chat token lend <name> --thread <id>`), else `403 not_yours`. A
+  conversation that can't take a message now keeps it until it can (or it expires, as any message).
+- **`repo`**: the one conversation in that repository that can take a message now; of several,
+  the most recently active (its newest row, else when it last registered); none, whichever
+  session listens, as before (`routed: "listener"`). A token that may start a headless
+  conversation (a later version) gets one there instead (`routed: "headless"`).
+- **Neither**: whichever session listens, as before.
+- **A token scoped to repositories** (`--repo`): naming none sends to its one (`400` when it has
+  several), a project outside them is `403 out_of_scope`, and with nothing in its project to take
+  the message it is `409 no_thread`, never queued for a session at work in another project.
+
+The answer says where: `thread` (the conversation's id, `null` for whichever listens), `routed`
+(`thread`, `listener` or `headless`) and `resume` (the command that opens that conversation in a
+terminal, `cd <its project> && claude --resume <id>` or `opencode -s <id>`, for the user; `null`
+without one). A retried send (its `cid` or `Idempotency-Key`) answers where the first one went.
+The message names it too: `thread` and `repo` on its row, so the page shows it in that
+conversation, from the agent. The page's own send without `repo` or `thread` answers as before,
+with none of the three.
 
 ### `PUT /api/upload/<id>`
 Store a file under an id of yours (`[A-Za-z0-9-]{8,64}`), once: the same id again stores nothing
@@ -676,10 +726,12 @@ the mod and the OpenCode plugin are installed). 403 `agent_forbidden` to an agen
 token.
 
 ### `POST /api/tokens` (the user's own)
-`{name, authority: "agent"|"user"}` makes a token: 200 `{name, authority, token, tokens}`, the
-token shown this once (`wba-…` an agent's, `wbu-…` a delegate's). `{revoke: name}` ends one: 200
-`{revoked, tokens}`, 404 for no such token. 400 for a bad name, a name taken, or another
-`authority`. 403 `agent_forbidden` to an agent's or a delegate's token, so a leaked token can't
+`{name, authority: "agent"|"user", repos?: [absolute paths]}` makes a token: 200 `{name,
+authority, token, tokens}`, the token shown this once (`wba-…` an agent's, `wbu-…` a delegate's);
+`repos` scopes it to those projects (*Where a send goes*), and `tokens` lists each one's `repos`
+and lent `threads` when it has any. `{revoke: name}` ends one: 200
+`{revoked, tokens}`, 404 for no such token. 400 for a bad name, a name taken, another
+`authority`, or a `repos` path not absolute. 403 `agent_forbidden` to an agent's or a delegate's token, so a leaked token can't
 make a successor.
 
 ### `GET /api/stats` (user only)

@@ -26,6 +26,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import shutil
 import socket
 import socketserver
@@ -171,7 +172,9 @@ def token() -> str:
 # Its messages are stored `from: <name>, role: "agent"` and reach Claude as `[agent <name>] …`,
 # never with the user's authority. Revoked, it is 401 at once (the file is read per request).
 AGENT_NAME = re.compile(r"[a-z0-9-]{1,32}")
-AGENT_RESERVED = ("user", "claude", "notice", "agent", "wb")  # `from` values the thread already uses
+# `from` values the thread already uses, and `by`'s for a scheduled fire's conversation (#1709: a
+# token's request opens a conversation `by` its name, which may then address it)
+AGENT_RESERVED = ("user", "claude", "notice", "agent", "wb", "schedule")
 AGENT_PREFIX = "wba-"  # how an agent token looks, so a leaked one is recognised
 # A delegate's token (#1724, 2026-12-03): one the user made to speak as them (`wb chat token add
 # <name> --as-user`, or the web app's Connect page), for a client of their own (a script, Hermes,
@@ -268,23 +271,60 @@ def _agents_write(agents: dict, revoked: dict | None = None) -> None:
     store.write_json(agents_path(), {"agents": agents, **({"revoked": keep} if keep else {})}, mode=0o600)
 
 
-def agent_add(name: str, as_user: bool = False) -> str:
+def agent_add(name: str, as_user: bool = False, repos: list | None = None) -> str:
     """A new token for ``name``, returned once: only its sha256 is kept. ``as_user``: a
-    delegate's (`wbu-`, `authority: "user"`, #1724), else an agent's (`wba-`). ValueError for a bad
-    or reserved name, or one that has a token already (revoke it first: there is no promote)."""
+    delegate's (`wbu-`, `authority: "user"`, #1724), else an agent's (`wba-`). ``repos``: the
+    projects its sends may reach (#1709: `repos`, each a repository or a directory over some, kept
+    as named; none, every one). ValueError for a bad or reserved name, one that has a token already (revoke it
+    first: there is no promote), or a repository path not absolute."""
     if not (isinstance(name, str) and AGENT_NAME.fullmatch(name)):
         raise ValueError("a token's name is 1 to 32 of a-z, 0-9 and -")
     if name in AGENT_RESERVED:
         raise ValueError(f"{name} is a name the thread uses already: pick another")
+    scopes = []
+    for r in repos or []:
+        try:
+            named_repo(r)  # the same check as a send's
+        except RouteRefused as e:
+            raise ValueError(f"repo {str(r)[:80]}: {e}") from None
+        # the directory itself, never the repository above it: a home kept in git (dotfiles) made
+        # a scope of ~/src all of ~
+        if (p := os.path.realpath(Path(r).expanduser())) not in scopes:
+            scopes.append(p)
+    if len(scopes) > REPOS_MAX:
+        raise ValueError(f"at most {REPOS_MAX} repositories a token")
     with store.locked(agents_path().with_name("chat-agents.lock")):
         agents = agent_tokens()
         if name in agents:
             raise ValueError(f"{name} has a token already: wb chat token revoke {name} first")
         secret = (USER_PREFIX if as_user else AGENT_PREFIX) + secrets.token_urlsafe(32)
         agents[name] = {"sha256": hashlib.sha256(secret.encode()).hexdigest(), "ts": store.now(),
-                        **({"authority": "user"} if as_user else {})}
+                        **({"authority": "user"} if as_user else {}), **({"repos": scopes} if scopes else {})}
         _agents_write(agents)
     return secret
+
+
+def token_lend(name: str, tid: str, on: bool = True) -> bool:
+    """Lend conversation ``tid`` to token ``name`` (#1709: `threads` in its entry), so its sends may
+    name it (`thread`), or with ``on`` False take it back. False: no such token. ValueError for a
+    conversation the roster doesn't know, or one more than LENT_MAX."""
+    if on and not (isinstance(tid, str) and store.THREAD_RE.fullmatch(tid)
+                   and tid in {r["thread"] for r in store.thread_rows()}):
+        raise ValueError(f"no conversation {str(tid)[:80]}: wb chat thread list names them")
+    with store.locked(agents_path().with_name("chat-agents.lock")):
+        agents = agent_tokens()
+        if name not in agents:
+            return False
+        lent = [t for t in agents[name].get("threads") or [] if isinstance(t, str) and t != tid]
+        lent += [tid] if on else []
+        if len(lent) > LENT_MAX:
+            raise ValueError(f"at most {LENT_MAX} conversations lent to one token")
+        if lent:
+            agents[name]["threads"] = lent
+        else:
+            agents[name].pop("threads", None)
+        _agents_write(agents)
+    return True
 
 
 def token_tier(rec: dict) -> str:
@@ -2673,6 +2713,167 @@ def stamp(explicit: str | None = None) -> dict:
     return {"thread": tid} if tid else {}
 
 
+# ---- where a send that names a project or a conversation goes (#1709, 2026-12-03) ----
+# An outside agent (Hermes, a script, another driver used as a client) named its project only in
+# its words ("In ~/src/app: …"), and its request went to whichever session listened, in whatever
+# project. A send may now carry `repo` (an absolute path) or `thread` (a conversation's id), and
+# `route` decides, at send time, where it goes; the send's answer says so (`route_view`): `{thread,
+# routed: thread|listener|headless, resume}`, additive (the API stays 1). Delivering a row stamped
+# with a thread into that conversation alone is the hosts' (#1704); here only the choice.
+ROUTED = ("thread", "listener", "headless")
+REPO_MAX = 4096  # characters of a send's `repo`, and of a token's scope's
+REPOS_MAX = 20   # repositories one token's scope names
+LENT_MAX = 50    # conversations one token is lent
+
+
+class RouteRefused(ValueError):
+    """A send's `repo` or `thread` it may not have: the answer's status, its line and its code
+    (None: the status's own, ERROR_CODES)."""
+
+    def __init__(self, status: int, why: str, code: str | None = None):
+        super().__init__(why)
+        self.status, self.code = status, code
+
+
+def named_repo(path) -> str:
+    """The repository a send's or a scope's ``path`` names: the nearest one up from it (a
+    subdirectory names its repository), else the path itself, resolved. RouteRefused (400) for one
+    not absolute (`~` allowed)."""
+    if not (isinstance(path, str) and 0 < len(path) <= REPO_MAX and "\0" not in path):
+        raise RouteRefused(400, f"repo is an absolute path, at most {REPO_MAX} characters")
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        raise RouteRefused(400, "repo is an absolute path (the project's directory)")
+    return _repo(str(p)) or os.path.realpath(p)
+
+
+def _where(t: dict) -> str:
+    """The project a thread runs in: its repository, else its directory."""
+    return str(t.get("repo") or (os.path.realpath(t["cwd"]) if isinstance(t.get("cwd"), str) and t["cwd"] else ""))
+
+
+def _within(path: str, scopes) -> bool:
+    """Whether ``path`` is one of the directories ``scopes`` names, or under one."""
+    return bool(path) and any(path == s or path.startswith(s.rstrip("/") + "/") for s in scopes)
+
+
+def token_scopes(rec: dict | None) -> list[str]:
+    """The repositories a token reaches (`repos` in its chat-agents.json entry, `wb chat token add
+    --repo`); [] for every one."""
+    got = rec.get("repos") if isinstance(rec, dict) else None
+    return [s for s in got if isinstance(s, str) and s.startswith("/")] if isinstance(got, list) else []
+
+
+def _created(t: dict, name: str | None) -> bool:
+    """Whether token ``name``'s request opened thread ``t`` (`by`, the headless thread #1710 starts
+    for it). A reserved name (`schedule` among them) never matches: `by: "schedule"` is a fire's."""
+    return bool(name) and name not in AGENT_RESERVED and t.get("by") == name
+
+
+def _active_at(t: dict, idx: dict) -> tuple:
+    """How recently thread ``t`` was active, to pick the newest of several: its newest row's time,
+    else its roster's newest; then when it opened, then its id (one answer every time)."""
+    offs = idx["threads"].get(t["thread"]) or []
+    r = _row_at(offs[-1]) if offs else None
+    num = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0  # noqa: E731
+    return max(num((r or {}).get("ts")), num(t.get("ts"))), num(t.get("opened")), t["thread"]
+
+
+def resume_command(t: dict | None) -> str | None:
+    """The command that opens thread ``t`` in a terminal: `cd <its project> && claude --resume
+    <its newest session>`, or `opencode -s <its root session>`; None for none."""
+    if not t:
+        return None
+    sid = t.get("session") if t["driver"] == "claude" else t["thread"].partition(":")[2]
+    if not (isinstance(sid, str) and store.SESSION_RE.fullmatch(sid)):
+        return None
+    cmd = f"opencode -s {sid}" if t["driver"] == "opencode" else f"claude --resume {sid}"
+    where = _where(t)
+    return f"cd {shlex.quote(where)} && {cmd}" if where else cmd
+
+
+def headless_thread(repo: str, name: str, rec: dict) -> dict | None:
+    """A headless conversation started in ``repo`` for token ``name`` (one the user lets dispatch,
+    `dispatch` in its entry), as threads() folds it. #1710 starts one here; until then there is
+    none, and a send with no conversation in its project goes to the queue."""
+    return None
+
+
+def route(repo=None, thread=None, name: str | None = None, rec: dict | None = None) -> dict:
+    """Where a send that names ``repo`` or ``thread`` goes (#1709): `{thread, routed, resume,
+    repo}`, `thread` and `repo` what its row carries (None: nothing). ``name`` and ``rec``: the
+    token's name and its chat-agents.json entry; None for the user's own token (the page's).
+
+    - ``thread``: that conversation, any the roster knows for the user or a delegate; an agent's
+      only one its request opened (`by`) or the user lent it (`threads`, `wb chat token lend`).
+    - ``repo``: the one live conversation in that project; of several, the most recently active;
+      none, a headless one when the token may dispatch (#1710), else the queue as before
+      (`routed: "listener"`, whichever session listens). A token scoped to repositories (`repos`)
+      names one of them (its only one by default), and with nothing there to take it is refused
+      (409 `no_thread`) rather than queued for a session in another project.
+    - Neither, from a token with no scope: the queue as before.
+    RouteRefused for a malformed field, an unknown conversation (404), one not the agent's (403
+    `not_yours`) or a project outside its scope (403 `out_of_scope`)."""
+    scopes = token_scopes(rec)
+    agent = rec is not None and token_tier(rec) == "agent"
+    queue = {"thread": None, "routed": "listener", "resume": None, "repo": None}
+    if repo is not None and thread is not None:
+        raise RouteRefused(400, "a send names repo or thread, not both")
+    if thread is not None:
+        if not (isinstance(thread, str) and store.THREAD_RE.fullmatch(thread)):
+            raise RouteRefused(400, "thread is a conversation's id (claude:… or opencode:…)")
+        t = next((x for x in threads() if x["thread"] == thread), None)
+        if t is None:
+            raise RouteRefused(404, f"no conversation {thread[:80]}")
+        if agent and not (_created(t, name) or thread in (rec.get("threads") or [])):
+            raise RouteRefused(403, f"conversation {thread[:80]} isn't this token's: the user lends one with "
+                                    f"wb chat token lend {name} --thread <id>", "not_yours")
+        if scopes and not _within(_where(t), scopes):
+            raise RouteRefused(403, f"conversation {thread[:80]} is outside this token's repositories", "out_of_scope")
+        return {"thread": thread, "routed": "headless" if t.get("headless") else "thread",
+                "resume": resume_command(t), "repo": _where(t) or None}
+    if repo is None:
+        if not scopes:
+            return queue
+        if len(scopes) > 1:
+            raise RouteRefused(400, "this token reaches several repositories: name one with repo")
+        repo = scopes[0]
+    want = named_repo(repo)
+    if scopes and not _within(want, scopes):
+        raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
+    live = [t for t in threads() if t.get("live") and _where(t) == want]
+    if live:
+        idx = _offsets()
+        t = max(live, key=lambda x: _active_at(x, idx))
+        return {"thread": t["thread"], "routed": "thread", "resume": resume_command(t), "repo": want}
+    if rec and rec.get("dispatch") is True and (t := headless_thread(want, name or "", rec)):
+        return {"thread": t["thread"], "routed": "headless", "resume": resume_command(t), "repo": want}
+    if scopes and named_repo_or_none((listener() or {}).get("cwd")) != want:  # a listener in another project
+        raise RouteRefused(409, f"no conversation in {want} can take a message now: try later, or ask the "
+                                "user to open one there", "no_thread")
+    return {**queue, "repo": want}
+
+
+def named_repo_or_none(path) -> str | None:
+    """named_repo, or None for a path it refuses."""
+    try:
+        return named_repo(path)
+    except RouteRefused:
+        return None
+
+
+def route_view(msg: dict) -> dict:
+    """What a send's answer says of where message ``msg`` went (#1709): `{thread, routed,
+    resume}`, from its row (a retry's answer is its first send's): the conversation it carries,
+    `headless` for one #1710 started, else `listener` (the queue, whichever session listens)."""
+    tid = msg.get("thread") if isinstance(msg, dict) else None
+    if not (isinstance(tid, str) and store.THREAD_RE.fullmatch(tid)):
+        return {"thread": None, "routed": "listener", "resume": None}
+    t = next((x for x in threads(live=False) if x["thread"] == tid), None)
+    return {"thread": tid, "routed": "headless" if t and t.get("headless") else "thread",
+            "resume": resume_command(t)}
+
+
 # The drivers a listener or a reply names (`driver.tool`, as task.json's `driver` and
 # store.caller_kind name them). Another agent hands work to whichever listens, and the API said
 # only Claude: the agents' skill told it "Claude" when OpenCode answered (#1366, 2026-11-25).
@@ -3481,7 +3682,7 @@ def mcp_tools() -> list[dict]:
 
 
 def tokens_view() -> list[dict]:
-    """The tokens there are, never a secret: [{name, tier, made, used?, sent, last?: {ts, text}}],
+    """The tokens there are, never a secret: [{name, tier, made, used?, repos?, threads?, sent, last?: {ts, text}}],
     `sent` and `last` their messages in the thread's recent part (a delegate's by its `via`)."""
     rows = [r for r in store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES) if isinstance(r, dict)]
     out = []
@@ -3491,6 +3692,8 @@ def tokens_view() -> list[dict]:
                                     else (r.get("role") == "agent" and r.get("from") == name))]
         text = " ".join(str(mine[-1].get("text", "")).split()) if mine else ""
         out.append({"name": name, "tier": tier, "made": rec.get("ts"), **({"used": rec["used"]} if rec.get("used") else {}),
+                    **({"repos": token_scopes(rec)} if token_scopes(rec) else {}),  # #1709
+                    **({"threads": rec["threads"]} if rec.get("threads") else {}),
                     "sent": len(mine), **({"last": {"ts": mine[-1].get("ts"), "text": text[:TOKEN_ACTIVITY_CLIP]
                                                     + ("…" if len(text) > TOKEN_ACTIVITY_CLIP else "")}} if mine else {})})
     return out
@@ -3566,9 +3769,10 @@ def driver_pids(lst: dict | None) -> list[int]:
 
 
 def tokens_post(body) -> tuple[int, dict]:
-    """POST /api/tokens (#1724): {name, authority: "agent"|"user"} makes a token, shown this once
-    ({ok, name, authority, token, tokens}); {revoke: name} revokes one ({ok, revoked, tokens}). 400
-    for a bad name or one taken (revoke it first), 404 for no such token to revoke."""
+    """POST /api/tokens (#1724): {name, authority: "agent"|"user", repos?: [paths]} makes a token,
+    shown this once ({ok, name, authority, token, tokens}; `repos`, the projects it reaches, #1709);
+    {revoke: name} revokes one ({ok, revoked, tokens}). 400 for a bad name or one taken (revoke it
+    first) or a repository path not absolute, 404 for no such token to revoke."""
     if not isinstance(body, dict):
         return 400, {"error": "tokens is {name, authority} or {revoke: name}"}
     if "revoke" in body:
@@ -3576,11 +3780,13 @@ def tokens_post(body) -> tuple[int, dict]:
         if not (isinstance(name, str) and agent_revoke(name)):
             return 404, {"error": "no such token"}
         return 200, {"ok": True, "revoked": name, "tokens": tokens_view()}
-    tier = body.get("authority", "agent")
+    tier, repos = body.get("authority", "agent"), body.get("repos")
     if tier not in TIERS:
         return 400, {"error": "authority is agent or user"}
+    if repos is not None and not (isinstance(repos, list) and all(isinstance(r, str) for r in repos)):
+        return 400, {"error": "repos is a list of absolute paths"}
     try:
-        secret = agent_add(body.get("name"), as_user=tier == "user")
+        secret = agent_add(body.get("name"), as_user=tier == "user", repos=repos)
     except ValueError as e:
         return 400, {"error": str(e)}
     return 200, {"ok": True, "name": body["name"], "authority": tier, "token": secret, "tokens": tokens_view()}
@@ -3600,7 +3806,7 @@ ERROR_CODES = {400: "bad_request", 401: "bad_token", 403: "forbidden", 404: "not
                429: "rate_limited", 431: "too_large", 500: "server_error", 501: "not_implemented",
                502: "bad_gateway", 503: "busy", 507: "disk_full"}
 ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", "bad_idempotency_key",
-               "not_audio", "foreign_origin")
+               "not_audio", "foreign_origin", "not_yours", "out_of_scope", "no_thread")
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
 # and a test checks it both ways and that each is a branch of its do_<method>; a route ending in
@@ -4583,7 +4789,8 @@ class Handler(BaseHTTPRequestHandler):
             if had.get("req") != req:
                 return self._json(422, {"error": "that Idempotency-Key went with another request in the "
                                                  "last 24 hours: use a new key for a new request"})
-            data = json.dumps({"message": msg, "listener": listener_view(listener()), "state": self._snap()}).encode()
+            data = json.dumps({"message": msg, "listener": listener_view(listener()), "state": self._snap(),
+                               **self._routed(body, msg)}).encode()
             return self._send(200, data, "application/json", {"Idempotent-Replayed": "true"})
         sent = self._send_message(body, text, cid)
         if sent:
@@ -4635,13 +4842,27 @@ class Handler(BaseHTTPRequestHandler):
             if not pair:
                 return self._json(400, {"error": "no such screenshots"})
             about = {k: pair[k] for k in ("task", "n", "step", "round")}
+        name = self.agent or self.delegate
+        try:  # where it goes: the project or conversation it names, a scoped token's own (#1709)
+            to = route(body.get("repo"), body.get("thread"), name, agent_tokens().get(name) if name else None)
+        except RouteRefused as e:
+            return self._json(e.status, {"error": str(e), **({"code": e.code} if e.code else {})})
         try:
             msg = send(text, self.agent or "user", cid, about=about, files=files, role="agent" if self.agent else None,
-                       via=self.delegate)  # a delegate's: the user's row, saying which client (#1724)
+                       via=self.delegate,  # a delegate's: the user's row, saying which client (#1724)
+                       thread=to["thread"], repo=to["repo"])
         except ValueError as e:
             return self._json(409, {"error": str(e)})
-        self._json(200, {"message": msg, "listener": listener_view(listener()), "state": self._snap()})
+        self._json(200, {"message": msg, "listener": listener_view(listener()), "state": self._snap(),
+                         **self._routed(body, msg)})
         return msg
+
+    def _routed(self, body: dict, msg: dict) -> dict:
+        """A send's `{thread, routed, resume}` (#1709): to a token's send, or one that named a
+        project or a conversation; the page's plain send reads as before threads (the GPU-only
+        guarantee, #1694)."""
+        asked = self.agent or self.delegate or body.get("repo") is not None or body.get("thread") is not None
+        return route_view(msg) if asked else {}
 
 
 def _kept_take(path: str) -> None:

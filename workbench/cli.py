@@ -9119,7 +9119,7 @@ def cmd_chat(a):
             die(f"wb chat reply: {e}")
         print("sent to the web chat" + (f": {' '.join(to)}" if a.if_owed else ""))
     elif a.action == "token":  # other agents' tokens (#1042)
-        chat_token(a.id, a.verdict, a.as_user)
+        chat_token(a.id, a.verdict, a.as_user, a.repo, a.thread)
     elif a.action == "ended":  # the mod: a turn of Claude's ended, having taken these messages (#1042)
         chat.turn_ended([i for i in (a.id, a.verdict, *a.more) if i], a.by, a.thread)
     elif a.action == "listen":  # the takes the user picks from by ear (#397), or images by eye
@@ -9242,17 +9242,41 @@ AS_USER_SAID = ("its holder's words count as yours, a model's included; give it 
                 "(a 0600 file), with WORKBENCH_URL the chat's address")
 
 
-def chat_token(what: str | None, name: str | None, as_user: bool = False) -> None:
+# A conversation lent to a token (#1709) takes that token's requests as they come: only the user
+# lends one, as only the user makes a delegate's token.
+LEND_REFUSED = ("wb chat token lend: a conversation is lent to another agent only by the user, in "
+                "their own terminal")
+TOKEN_USAGE = ("wb chat token add <name> [--as-user] [--repo <path>]... | list | revoke <name> | "
+               "lend|unlend <name> --thread <id>")
+
+
+def chat_token(what: str | None, name: str | None, as_user: bool = False, repos: list | None = None,
+               thread: str | None = None) -> None:
     """`wb chat token add|list|revoke <name>`: another agent's token for the web chat's API
     (#1042), or with --as-user a delegate's, which speaks as the user (#1724); printed once by
-    add, only its sha256 kept."""
+    add, only its sha256 kept. ``repos`` (add's --repo): the projects its sends reach (#1709).
+    `lend|unlend <name> --thread <id>`: a conversation its sends may name (#1709)."""
     if as_user and what != "add":
         die("--as-user goes with wb chat token add <name>")
+    if repos and what != "add":
+        die("--repo goes with wb chat token add <name>")
+    if what in ("lend", "unlend"):
+        if not (name and thread):
+            die(f"wb chat token {what} <name> --thread <id> (wb chat thread list names them)")
+        if what == "lend" and store.under_model():
+            die(LEND_REFUSED)
+        try:
+            if not chat.token_lend(name, thread, on=what == "lend"):
+                die(f"no token named {name}")
+        except ValueError as e:
+            die(f"wb chat token lend: {e}")
+        print(f"lent {thread} to {name}" if what == "lend" else f"{name} no longer has {thread}")
+        return
     if what == "add" and name:
         if as_user and store.under_model():
             die(AS_USER_REFUSED)
         try:
-            secret = chat.agent_add(name, as_user=as_user)
+            secret = chat.agent_add(name, as_user=as_user, repos=repos)
         except ValueError as e:
             die(f"wb chat token add: {e}")
         print(secret)
@@ -9265,7 +9289,9 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False) -> Non
         for n, rec in sorted(agents.items()):
             tier = "user (speaks as you)" if chat.token_tier(rec) == "user" else "agent"
             print(f"{n}  {tier}  made {day(rec.get('ts'))}  "
-                  + (f"last used {day(rec['used'])}" if rec.get("used") else "never used"))
+                  + (f"last used {day(rec['used'])}" if rec.get("used") else "never used")
+                  + (f"  repos {' '.join(chat.token_scopes(rec))}" if chat.token_scopes(rec) else "")
+                  + (f"  lent {' '.join(rec['threads'])}" if rec.get("threads") else ""))
         if not agents:
             print("no tokens (wb chat token add <name>)")
     elif what == "revoke" and name:
@@ -9273,7 +9299,7 @@ def chat_token(what: str | None, name: str | None, as_user: bool = False) -> Non
             die(f"no token named {name}")
         print(f"revoked {name}'s token")
     else:
-        die("wb chat token add <name> [--as-user] | list | revoke <name>")
+        die(TOKEN_USAGE)
 
 
 def chat_line() -> tuple[bool | None, str]:
@@ -11910,7 +11936,7 @@ def parser() -> argparse.ArgumentParser:
                        "the user to pick by ear or eye (listen), "
                        "the thread (log), receipts (ack, claim), what waits (pending), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
-                       "(token add|list|revoke; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
+                       "(token add|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
                        "OpenCode plugin's claim on it (listener), away and back, its theme (theme), and the hosts' "
                        "conversations (thread; thread list)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
@@ -11919,11 +11945,13 @@ def parser() -> argparse.ArgumentParser:
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
-                   "list or revoke; theme: opencode-dark (default), claude-light or claude-dark; ended: the messages the "
+                   "list, revoke, lend or unlend; theme: opencode-dark (default), claude-light or claude-dark; ended: the messages the "
                    f"turn took; on: the port to keep (default {chat.PORT})")
     s.add_argument("verdict", nargs="?", help="token: the agent's name")
     s.add_argument("--as-user", action="store_true", help="token add: a token that speaks as you (wbu-), "
                    "for a client of your own; only you make one, here or in the web app's Connect page")
+    s.add_argument("--repo", action="append", metavar="PATH", help="token add: a project its sends may "
+                   "reach (again for more; default: any), the one it reaches when it names none")
     s.add_argument("more", nargs="*", help=argparse.SUPPRESS)  # listen's further clips
     s.add_argument("--check", action="append", metavar="LINE", help="listen: the next file's check "
                    "line (again for each file, in order; at most "
@@ -11953,7 +11981,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--away", action="store_true", help=argparse.SUPPRESS)  # ack: the user is away now
     s.add_argument("--if-owed", action="store_true", help=argparse.SUPPRESS)  # reply: owed ones only
     # the hosts' (#1702): their conversation's registration (thread), and its id on the rows they write
-    s.add_argument("--thread", help=argparse.SUPPRESS)  # reply, ack, ended, notice: the writer's thread
+    s.add_argument("--thread", help="token lend|unlend: the conversation (wb chat thread list); the hosts' "
+                   "reply, ack, ended and notice: the writer's")
     s.add_argument("--session", help=argparse.SUPPRESS)  # thread: the Claude Code session
     s.add_argument("--events", type=int, help=argparse.SUPPRESS)  # thread: the mod's `wb events` child
     s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory

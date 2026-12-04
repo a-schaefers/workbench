@@ -537,7 +537,8 @@ class DocsMatchTheCode(unittest.TestCase):
         key = follow(send["parameters"][0]["$ref"])
         self.assertEqual((key["name"], key["in"]), ("Idempotency-Key", "header"))
         self.assertIn("Idempotent-Replayed", send["responses"]["200"]["headers"])
-        self.assertEqual(sorted(send["responses"]), ["200", "400", "401", "403", "409", "413", "415", "422", "429"])
+        self.assertEqual(sorted(send["responses"]), ["200", "400", "401", "403", "404", "409", "413", "415", "422",
+                                                   "429"])  # 404: a conversation it names that the roster lacks (#1709)
         with self.assertRaises(ValueError):                              # off the subset: said, not misread
             read_yaml("a:\n  b: |\n    c\n")
 
