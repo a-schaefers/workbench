@@ -236,8 +236,23 @@ turn per batch of its messages: nobody is at the terminal, and nothing wakes you
   stdin, `wb wait` until each needs you), and review and accept them before you end it.
 - Your last words go back to whoever wrote, as your reply to their messages; `wb chat reply --to
   <id> --text "…"` is for what they should know sooner. Their next messages are later turns of
-  this same conversation, which the user can take over in a terminal (`wb chat thread attach
-  <thread>` stops wb's turns, then prints its command).
+  this same conversation, which the user can take over in a terminal (`cd <project> && wb
+  attach` waits for your turn, or `--stop` ends it; on OpenCode's background service it shows your
+  turn as it runs, and what the user types there takes it over); once that terminal closes, wb runs
+  it again.
+- A project wb made for this conversation is empty: write its CLAUDE.md first, once, with `wb init
+  . --claude-md - <<'EOF'` and the text, then `EOF` (later changes go through tasks). Merging stays
+  the user's there too.
+- A turn a restart cut is quoted at the start of the next one: see what its tasks did (`wb status`)
+  before you start them again.
+- Run live (the user's `wb chat live on`, with tmux): you are an interactive session in wb's own
+  tmux, each message delivered as the web chat's, and the user can join mid-turn (`wb attach`). The
+  same rules hold; a tool outside them raises a dialog that waits for someone at the computer, so
+  don't reach for one. A restart's cut shows in your own history, not quoted.
+
+In a session of your own, `wb status` (and /workbench) may say `A conversation from <agent> runs
+here`: wb runs that one for the agent, and its tasks are its own (`wb adopt` refuses them). Leave
+them to it; to step into that conversation the user runs `wb attach` in a terminal of their own.
 - When the prompt says the user started it from the web app (New chat), the messages are the
   user's own, read on the page; the rest holds: no dialog can be answered, so a gate still fails
   closed, and `--merge` is still refused.

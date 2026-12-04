@@ -288,8 +288,25 @@ export const freshAt = (home: string): Promise<boolean> => freshInstall({
 /** /workbench, run: the pin, the Workbench agent, then the request typed after it, if any; on a
  * fresh install, FIRSTRUN_NOTE, after the request when there is one (#1574, #1606).
  * ``opened`` tells the TUI it ran (the RPC's `open` event), for a session already on Workbench. */
+// A conversation wb runs for an agent in this project (#1748, chat/headless/index.json, the mod's
+// HEADLESS_HINT word for word): /workbench says `wb attach` takes it over, once a command, as a toast
+const HEADLESS_HINT = (by: string) => `A conversation from ${by} runs here: \`wb attach\` takes it over.`
+type HeadlessEntry = { thread?: string; repo?: string; by?: string }
+export function headlessHints(home: string, dir: string, sessionID: string): string[] {
+  let index: Record<string, HeadlessEntry> = {}
+  try { index = JSON.parse(readFileSync(join(home, 'chat', 'headless', 'index.json'), 'utf8')) ?? {} } catch { return [] }
+  const mine = index[sessionID]?.thread
+  const by = new Set<string>()
+  for (const [sid, e] of Object.entries(index)) {
+    const repo = typeof e?.repo === 'string' ? e.repo.replace(/\/$/, '') : ''
+    if (sid !== sessionID && e?.thread !== mine && repo && (dir === repo || dir.startsWith(repo + '/')))
+      by.add(String(e.by || 'an agent'))
+  }
+  return [...by].sort().map(HEADLESS_HINT)
+}
+
 export async function workbench(host: PaneHost, input: CommandInvocation, run: Run,
-                                opened?: (sessionID: string) => void): Promise<void> {
+                                opened?: (sessionID: string, hints?: string[]) => void): Promise<void> {
   const session = host.session
   if (!session?.switchAgent) throw new Error("this OpenCode can't switch a session's agent")
   // the pin before the agent: the agent's selection is what the TUI says the driver's notes at
@@ -304,7 +321,11 @@ export async function workbench(host: PaneHost, input: CommandInvocation, run: R
   }
   // a switch to the agent the session already has publishes no selection, so the TUI hears of
   // the command itself (#1517: /workbench after Escape opened nothing)
-  try { opened?.(input.sessionID) } catch { /* no TUI to tell */ }
+  const info = await host.session?.get?.({ sessionID: input.sessionID }).catch(() => undefined) as
+    { location?: { directory?: string } } | undefined
+  const dir = info?.location?.directory ?? ''
+  const hints = dir ? headlessHints(wbHome(wbEnv(host.options)), dir, input.sessionID) : []
+  try { opened?.(input.sessionID, hints) } catch { /* no TUI to tell */ }
   // the text as typed, untrimmed, so a mention's offsets into it still hold
   const prompt = input.prompt ?? {}, text = prompt.text ?? ''
   const attached = [prompt.files, prompt.agents, prompt.skills].some(x => x !== undefined && x.length > 0)
@@ -334,7 +355,7 @@ export async function startPane(host: PaneHost, run: Run = wbRunner(host.options
   })
   regs.push(reg)
   const emit = reg.events?.emit
-  const opened = emit ? (sessionID: string) => { void emit('open', { sessionID }).catch(() => {}) } : undefined
+  const opened = emit ? (sessionID: string, hints?: string[]) => { void emit('open', { sessionID, ...(hints?.length ? { hints } : {}) }).catch(() => {}) } : undefined
   if (host.command?.transform) {
     try {
       regs.push(await host.command.transform(editor => editor.add({

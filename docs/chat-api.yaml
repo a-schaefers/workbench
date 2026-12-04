@@ -142,6 +142,36 @@ paths:
           $ref: "#/components/responses/Expired"
         "503":
           $ref: "#/components/responses/Busy"
+  /api/v1/thread/state:
+    get:
+      operationId: threadState
+      tags: [agent, user]
+      summary: Where a conversation Workbench runs for an agent stands, and the sentence to relay.
+      description: >-
+        An agent's token reads only a conversation its send opened, or one the user lent it: any
+        other is 404, as an unknown one (workbench 2.6.3, #1748). The send's answer and the wait's
+        `thread_state` carry the same fields.
+      parameters:
+        - name: thread
+          in: query
+          required: true
+          description: the conversation's id
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        "200":
+          description: its state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreadState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/send:
     post:
       operationId: send
@@ -1147,7 +1177,7 @@ components:
             type: object
             maxProperties: 0
     BadRequest:
-      description: the request is malformed (bad_request), or its Idempotency-Key is (bad_idempotency_key)
+      description: the request is malformed (bad_request), or its Idempotency-Key is (bad_idempotency_key); a new project's name wb doesn't make (bad_name), or a send naming no project from a token that may make them (name_the_project)
       content:
         application/json:
           schema:
@@ -1163,7 +1193,8 @@ components:
         an agent token from another machine (not_local), the user's alone (agent_forbidden), a Host
         the chat doesn't answer to (unknown_host), a web page that isn't the chat's own, by its Origin
         or Sec-Fetch-Site, which a script never sends (foreign_origin), a conversation not the agent's
-        (not_yours), a project outside the token's repositories (out_of_scope), or refused otherwise (forbidden)
+        (not_yours), a project outside the token's repositories (out_of_scope), a new project where the
+        token may make none (not_allowed_here), or refused otherwise (forbidden)
       content:
         application/json:
           schema:
@@ -1179,7 +1210,7 @@ components:
         another sender's cid or upload id, something else where an upload goes, wb refusing a setting
         (with the rows, and for How you work's Save over a newer page its clash), or the GPU busy with a
         task (conflict); a scoped token's project with no conversation that can take its message
-        (no_thread)
+        (no_thread); a new project git won't make, nothing made (cannot_create)
       content:
         application/json:
           schema:
@@ -1264,7 +1295,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, no_thread, new_chat_off, unknown_project, driver_unavailable, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
@@ -1652,6 +1683,55 @@ components:
         waiting_on_user:
           type: boolean
           description: the driver is paused on the user's yes, not stuck
+        thread_state:
+          $ref: "#/components/schemas/ThreadState"
+    ThreadState:
+      type: object
+      description: a conversation Workbench runs for an agent (#1748); relay `say` as written
+      required: [thread, state, host, live, attach, say, since, spend_usd]
+      properties:
+        thread:
+          type: string
+        state:
+          type: string
+          enum: [running, waiting, interrupted, terminal, done]
+          description: >-
+            running (a turn runs or is about to, or a task of its runs), waiting (a question is up at
+            the computer), interrupted (a restart cut its last turn), terminal (the user took it
+            over), done
+        host:
+          type: string
+          enum: [wb, terminal]
+        live:
+          type: boolean
+          description: it can take a message now
+        created:
+          type: boolean
+          description: a project Workbench made for it
+        tmux:
+          type: string
+          description: the tmux session Workbench runs it in (wb chat live on), which wb attach joins mid-turn
+        attach:
+          type: string
+          description: how the user opens it at their computer, cd <project> && wb attach
+        say:
+          type: string
+          description: one sentence for the user, naming that command
+        since:
+          type: number
+          description: when its state began (seconds since the epoch)
+        tasks:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              phase:
+                type: string
+        spend_usd:
+          type: number
+          description: what Workbench's turns in it cost
     SendRequest:
       type: object
       properties:
@@ -1708,3 +1788,14 @@ components:
         resume:
           type: [string, "null"]
           description: the command that opens the conversation in a terminal, for the user
+        created:
+          type: boolean
+          description: true for a conversation in a project wb made for the send (a token's --new-under, #1748); absent otherwise
+        thread_state:
+          $ref: "#/components/schemas/ThreadState"
+        attach:
+          type: string
+          description: how the user opens it at their computer, cd <project> && wb attach
+        say:
+          type: string
+          description: one sentence for the user; relay it as written

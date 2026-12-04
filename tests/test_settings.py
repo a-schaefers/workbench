@@ -33,7 +33,9 @@ def expected(key: str, value) -> list[str]:
              "decide": ["decide", value], "decide-via": ["decide", "via", value],  # the decision model (#1722)
              "web-answers": ["chat", "answers", value],  # OpenCode's prompts answered from the web (#1708)
              "newchat": ["chat", "newchat", value],  # New chat from the web app (#1713)
-             "web-mirror": ["chat", "mirror", value]}  # each turn's answer in the chat (#1706)
+             "web-mirror": ["chat", "mirror", value],  # each turn's answer in the chat (#1706)
+             "web-boot": ["chat", "boot", value], "web-carry-on": ["chat", "carry-on", value],  # always on (#1748)
+             "web-live": ["chat", "live", value]}  # Claude live in tmux (#1748's PR 5)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if key in fixed:
@@ -1522,3 +1524,49 @@ class SettingsOffers(tw.Base):
     def test_with_nothing_changed_there_is_nothing_to_offer(self):
         self.assertEqual(self.offers("--if-due"), {"offers": [], "notes": []})
         self.assertEqual(tw.run_wb("settings", "offers"), "")
+
+
+class AlwaysOnRows(Rows):
+    """The Web app group's Start at boot, Carry on after a restart and Live Claude conversations (#1748): drawn once a token
+    dispatches, each read back from chat.json and its command line."""
+
+    def test_the_always_on_rows_show_with_a_dispatch_token_and_read_back_from_their_commands(self):
+        from workbench import chat
+        settings.drop()
+        rows = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual((rows["web-boot"].get("hidden"), rows["web-carry-on"].get("hidden")), (True, True))
+        chat.agent_add("hermes", dispatch="claude")
+        settings.drop()
+        rows = {r["key"]: r for r in settings.rows(fresh=True)}
+        for key, cmd in (("web-boot", "boot"), ("web-carry-on", "carry-on")):
+            row = rows[key]
+            self.assertEqual((row["group"], row["value"], row.get("hidden"), [c["value"] for c in row["choices"]]),
+                             ("web", "off", None, ["off", "on"]), key)
+            self.assertEqual(settings._argv(row, "on"), ["chat", cmd, "on"])
+            self.assertEqual(settings.key_for(["chat", cmd, "on"]), (key, "on"))
+        tw.run_wb("chat", "carry-on", "on")
+        settings.drop()
+        self.assertEqual({r["key"]: r.get("value") for r in settings.rows(fresh=True)}["web-carry-on"], "on")
+        settings.drop()
+
+    def test_live_claude_conversations_shows_with_tmux_and_a_claude_dispatch_token_and_reads_back(self):
+        from workbench import chat
+        bin_ = Path(self.tmp.name) / "tmux-bin"
+        bin_.mkdir()
+        (bin_ / "tmux").write_text("#!/bin/sh\nexit 1\n")                 # found, never run
+        (bin_ / "tmux").chmod(0o755)
+        chat.agent_add("hermes", dispatch="claude")
+        with mock.patch.dict(os.environ, {"PATH": "/nonexistent"}):         # no tmux: no row to show
+            settings.drop()
+            self.assertTrue({r["key"]: r for r in settings.rows(fresh=True)}["web-live"].get("hidden"))
+        with mock.patch.dict(os.environ, {"PATH": f"{bin_}{os.pathsep}{os.environ['PATH']}"}):
+            settings.drop()
+            row = {r["key"]: r for r in settings.rows(fresh=True)}["web-live"]
+            self.assertEqual((row["group"], row["value"], row.get("hidden"), [c["value"] for c in row["choices"]]),
+                             ("web", "off", None, ["off", "on"]))
+        self.assertEqual(settings._argv(row, "on"), ["chat", "live", "on"])
+        self.assertEqual(settings.key_for(["chat", "live", "on"]), ("web-live", "on"))
+        self.assertTrue(tw.run_wb("chat", "live", "on").startswith("Claude's headless conversations: live in tmux"))
+        settings.drop()
+        self.assertEqual({r["key"]: r for r in settings.rows(fresh=True)}["web-live"]["value"], "on")
+        settings.drop()

@@ -411,11 +411,11 @@ def claude_sessions(pid, since: float = 0, start=None) -> list[str]:
 
 
 # The web chat's threads (#1702, 2026-12-03): chat/threads.jsonl, one row per change to an
-# orchestrator conversation (`open`, `alias`, `attach`, `standby`, `close`), which chat.threads
+# orchestrator conversation (`open`, `alias`, `attach`, `standby`, `close`; `dispatch`: wb runs it again, #1748), which chat.threads
 # folds. Here only what a task's notice needs without importing the chat (Task.notify): the
 # thread a session belongs to.
 THREAD_RE = re.compile(r"(claude|opencode):[\w-]{1,128}")
-THREAD_KINDS = ("open", "alias", "attach", "standby", "close")
+THREAD_KINDS = ("open", "alias", "attach", "standby", "close", "dispatch")
 
 
 def thread_rows() -> list[dict]:

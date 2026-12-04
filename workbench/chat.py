@@ -187,6 +187,7 @@ TIERS = ("agent", "user")  # a token's `authority` in chat-agents.json: missing 
 USED_EVERY = 60  # seconds: a token's `used` is written at most this often (a stream polls)
 # (method, path) an agent token may call; a path ending in "/" covers what starts with it
 AGENT_MAY = {("GET", "/api/health"), ("GET", "/api/wait"), ("GET", "/api/state"), ("GET", "/api/stream"),
+             ("GET", "/api/thread/state"),
              ("GET", "/api/upload/"), ("PUT", "/api/upload/"), ("GET", "/api/file/"), ("POST", "/api/send")}
 # Only the wording of a refusal, kept from the deny-lists for the paths they named ("agent tokens
 # can't <this>"); any other path is "agent tokens can't use <path>". AGENT_MAY alone decides.
@@ -279,13 +280,15 @@ def _agents_write(agents: dict, revoked: dict | None = None) -> None:
     store.write_json(agents_path(), {"agents": agents, **({"revoked": keep} if keep else {})}, mode=0o600)
 
 
-def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispatch: str | None = None) -> str:
+def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispatch: str | None = None,
+              new_under: list | None = None) -> str:
     """A new token for ``name``, returned once: only its sha256 is kept. ``as_user``: a
     delegate's (`wbu-`, `authority: "user"`, #1724), else an agent's (`wba-`). ``repos``: the
     projects its sends may reach (#1709: `repos`, each a repository or a directory over some, kept
     as named; none, every one). ``dispatch``: the driver (claude, opencode) of the headless
     conversations its sends may open where none can take them (#1710: `dispatch: true`, `driver`).
-    ValueError for a bad or reserved name, one that has a token already (revoke it
+    ``new_under``: the directories it may make a new project directly under (#1748, `new_under`,
+    with ``dispatch`` only). ValueError for a bad or reserved name, one that has a token already (revoke it
     first: there is no promote), or a repository path not absolute."""
     if dispatch is not None and dispatch not in DRIVER_TOOLS:
         raise ValueError(f"the driver is {' or '.join(DRIVER_TOOLS)}")
@@ -305,6 +308,9 @@ def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispa
             scopes.append(p)
     if len(scopes) > REPOS_MAX:
         raise ValueError(f"at most {REPOS_MAX} repositories a token")
+    if new_under and not dispatch:
+        raise ValueError("--new-under goes with --dispatch: only a conversation wb runs makes a project")
+    roots = _new_under_roots(new_under or [])
     with store.locked(agents_path().with_name("chat-agents.lock")):
         agents = agent_tokens()
         if name in agents:
@@ -312,9 +318,74 @@ def agent_add(name: str, as_user: bool = False, repos: list | None = None, dispa
         secret = (USER_PREFIX if as_user else AGENT_PREFIX) + secrets.token_urlsafe(32)
         agents[name] = {"sha256": hashlib.sha256(secret.encode()).hexdigest(), "ts": store.now(),
                         **({"authority": "user"} if as_user else {}), **({"repos": scopes} if scopes else {}),
-                        **({"dispatch": True, "driver": dispatch} if dispatch else {})}
+                        **({"dispatch": True, "driver": dispatch} if dispatch else {}),
+                        **({"new_under": roots} if roots else {})}
         _agents_write(agents)
     return secret
+
+
+# A new project from a dispatch (#1748, 2026-12-03): a token the user lets dispatch may name a
+# project that doesn't exist yet, directly under a directory the user named for it (`wb chat token
+# add|set <name> --new-under DIR`, chat-agents.json `new_under`, real paths); the chat server makes
+# it (cli.init_repo, unsigned) and the conversation's first turn writes its CLAUDE.md.
+CREATE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # a new project's directory name
+NEW_UNDER_MAX = 20
+
+
+def _new_under_roots(dirs) -> list[str]:
+    """``dirs`` as `new_under` keeps them: each an existing directory, by its real path, never the
+    home directory or above it (a project directly in ~ is no project of its own: cli.init_repo)."""
+    out: list[str] = []
+    for d in dirs:
+        p = os.path.realpath(Path(str(d)).expanduser())
+        if not (os.path.isabs(str(Path(str(d)).expanduser())) and os.path.isdir(p)):
+            raise ValueError(f"--new-under {str(d)[:80]}: an existing directory, by its absolute path")
+        if Path.home().resolve().is_relative_to(p):
+            raise ValueError(f"--new-under {p}: a directory under your home, where projects live (e.g. ~/repos)")
+        if p not in out:
+            out.append(p)
+    if len(out) > NEW_UNDER_MAX:
+        raise ValueError(f"at most {NEW_UNDER_MAX} directories a token")
+    return out
+
+
+def token_new_under(name: str, dirs: list | None) -> bool:
+    """Set where token ``name`` may make projects (`wb chat token set <name> --new-under DIR...`;
+    None or [] clears it, --no-new-under). False: no such token. ValueError for a token that
+    doesn't dispatch, or a directory new_under refuses."""
+    roots = _new_under_roots(dirs or [])
+    with store.locked(agents_path().with_name("chat-agents.lock")):
+        agents = agent_tokens()
+        if name not in agents:
+            return False
+        if roots and agents[name].get("dispatch") is not True:
+            raise ValueError(f"{name} doesn't dispatch: only a conversation wb runs makes a project "
+                             f"(revoke it, then wb chat token add {name} --dispatch --new-under DIR)")
+        if roots:
+            agents[name]["new_under"] = roots
+        else:
+            agents[name].pop("new_under", None)
+        _agents_write(agents)
+    return True
+
+
+def token_roots(rec: dict | None) -> list[str]:
+    """Where a token may make a new project (`new_under`), [] for nowhere."""
+    got = rec.get("new_under") if isinstance(rec, dict) and rec.get("dispatch") is True else None
+    return [s for s in got if isinstance(s, str) and s.startswith("/")] if isinstance(got, list) else []
+
+
+def creatable(want: str, rec: dict | None) -> str:
+    """Whether a send's project ``want`` is one token ``rec`` may have wb make (#1748): "" when it
+    may (missing, or an empty directory that is no repository, directly under one of its
+    `new_under`, its name CREATE_NAME's), else the refusal's code: `exists` (a directory with
+    files: not a new project), `not_allowed_here`, `bad_name`."""
+    p = Path(want)
+    if p.exists() and not (p.is_dir() and not _repo(want) and not any(p.iterdir())):
+        return "exists"
+    if not CREATE_NAME.fullmatch(p.name) or p.name in (".", ".."):
+        return "bad_name"
+    return "" if os.path.realpath(p.parent) in token_roots(rec) else "not_allowed_here"
 
 
 def token_lend(name: str, tid: str, on: bool = True) -> bool:
@@ -1394,6 +1465,14 @@ def wait_state(after: str, caller: str) -> dict | None:
     done = (any(me["id"] in (t.get("ids") or []) for t in turns) if _inbound(me)
             else any(t.get("ended", 0) >= me.get("ts", 0) and (not by or t.get("by") == by) for t in turns))
     return {"replies": replies, "done": done}
+
+
+def _wait_thread_state(after: str) -> dict:
+    """GET /api/wait's `thread_state` (#1748): for a message to a conversation wb opened for an
+    agent, its state as GET /api/thread/state says it; {} for any other (before #1748's answer)."""
+    m = inbound_at(after)
+    t = thread_record(m.get("thread")) if isinstance(m, dict) else None
+    return {"thread_state": thread_state(t)} if t and t.get("dispatch") else {}
 
 
 # ---- an agent's view (#1042): its own conversation, nothing of the user's ----
@@ -3014,8 +3093,13 @@ def owed_note(task) -> str:
 # conversation's.
 THREADS = "threads.jsonl"
 THREAD_FIELDS = ("session", "pid", "start", "events", "events_start", "machine", "cwd", "repo", "follows",
-                 "title", "headless", "by")
+                 "title", "headless", "by", "dispatch", "created")
 PROCESS_FIELDS = ("events", "events_start", "headless", "by")  # the process's, not the conversation's
+# A host gone from a thread wb runs again (#1748): a `dispatch` row drops the last process's pid
+HOST_FIELDS = ("pid", "start", "events", "events_start")
+# A thread `wb chat thread attach` stood by (no pid: no terminal has registered yet) is held for
+# the terminal this long; after it, with no host, wb runs it again (#1748: the resume still launching)
+STANDBY_GRACE = 120
 
 
 def _repo(cwd: str) -> str:
@@ -3043,10 +3127,11 @@ def threads(live: bool = True) -> list[dict]:
                                      "sessions": [r["thread"].partition(":")[2]], "opened": r.get("ts")}
         if r["session"] not in t["sessions"]:
             t["sessions"].append(r["session"])
-        if r["kind"] in ("open", "attach"):
+        if r["kind"] in ("open", "attach", "dispatch"):
             # a process's own: an attach's process never inherits the last one's (a scheduled
-            # run's `by`, its `headless`, its `wb events` child: the review of #1702, 2026-12-03)
-            for k in PROCESS_FIELDS:
+            # run's `by`, its `headless`, its `wb events` child: the review of #1702, 2026-12-03);
+            # wb taking a thread back from a gone host (`dispatch`, #1748) drops that host too
+            for k in (*PROCESS_FIELDS, *(HOST_FIELDS if r["kind"] == "dispatch" else ())):
                 t.pop(k, None)
         t.update({k: r[k] for k in THREAD_FIELDS if k in r})
         t["state"] = {"standby": "standby", "close": "closed"}.get(r["kind"], "on")
@@ -3088,10 +3173,16 @@ def _thread_live(t: dict, lst: dict | None) -> bool:
         return False
     if t["driver"] == "claude":
         return bool(t.get("events")) and _alive(t["events"], t.get("events_start"))
-    sid = t.get("session")
-    if lst and lst.get("tool") == "opencode" and lst.get("pid") == t.get("pid") and lst.get("session") in t["sessions"]:
+    return _opencode_shown(t, lst)
+
+
+def _opencode_shown(t: dict, lst: dict | None) -> bool:
+    """Whether OpenCode thread ``t``'s server holds the listener's claim for its session, or its
+    fresh beat says a TUI shows the session now (`shown`, #1696)."""
+    if lst and lst.get("tool") == "opencode" and lst.get("pid") == t.get("pid") \
+            and lst.get("session") in (t.get("sessions") or [t.get("session")]):
         return True
-    row = (store.beat_of(t.get("pid")) or {}).get("sessions", {}).get(sid)
+    row = (store.beat_of(t.get("pid")) or {}).get("sessions", {}).get(t.get("session"))
     return isinstance(row, dict) and row.get("shown") is True
 
 
@@ -3299,7 +3390,7 @@ def thread_list(roster: list[dict], lst: dict | None, rows: list[dict], tasks: l
                   else ("api" if queued.get("via") == "api" else "gpu") if queued
                   else "you")
         # every conversation's way back into it in a terminal (#1711), not a headless one's alone
-        back = resume_command(t)
+        back = attach_command(t)
         out.append({"thread": t["thread"], "title": thread_title(t), "repo": str(t.get("repo") or ""),
                     "driver": t["driver"], "status": status, "live": bool(t.get("live")),
                     **({"listens": True} if listens else {}), **({"muted": True} if t["thread"] in quiet else {}),
@@ -3410,8 +3501,9 @@ def token_scopes(rec: dict | None) -> list[str]:
 
 def _created(t: dict, name: str | None) -> bool:
     """Whether token ``name``'s request opened thread ``t`` (`by`, the headless thread #1710 starts
-    for it). A reserved name (`schedule` among them) never matches: `by: "schedule"` is a fire's."""
-    return bool(name) and name not in AGENT_RESERVED and t.get("by") == name
+    for it; `dispatch`, which a terminal's attach keeps, #1748). A reserved name (`schedule` among
+    them) never matches: `by: "schedule"` is a fire's."""
+    return bool(name) and name not in AGENT_RESERVED and name in (t.get("by"), t.get("dispatch"))
 
 
 def _active_at(t: dict, idx: dict) -> tuple:
@@ -3436,33 +3528,178 @@ def resume_command(t: dict | None) -> str | None:
     return f"cd {shlex.quote(where)} && {cmd}" if where else cmd
 
 
+def attach_command(t: dict | None) -> str | None:
+    """How thread ``t`` is opened in a terminal, as a send's answer, the lists and the page say it
+    (#1748): `cd <its project> && wb attach` for one wb opened for an agent (`dispatch`), which
+    stands wb's turns by and waits for the running one first (two `claude --resume` writers fork a
+    conversation without a word, E15); else resume_command's."""
+    if isinstance(t, dict) and t.get("dispatch") and (where := _where(t)):
+        return f"cd {shlex.quote(where)} && wb attach"
+    return resume_command(t)
+
+
+# What an agent learns of a conversation wb opened for it (#1748, the scenario's "Hermes relays
+# `say` as written"): thread_state. `state`, the first that holds: `running` (a turn runs or is held
+# to run, or a task of its runs or queues), `waiting` (a dialog is up in its terminal), `interrupted`
+# (its last turn a restart or a crash cut), `terminal` (taken over at the computer), `done`.
+THREAD_STATES = ("running", "waiting", "interrupted", "terminal", "done")
+SAY = {"running": "Working on it in {where}{tasks}. At your computer: {attach}",
+       "waiting": "Waiting for an answer at the computer in {where}. At your computer: {attach}",
+       "interrupted": "Cut off by a restart in {where}: send anything to carry on. At your computer: {attach}",
+       "terminal": "Taken over at the computer in {where}: your messages go to that terminal.",
+       "done": "Done for now in {where}{tasks}. Send more to carry on, or at your computer: {attach}"}
+SAY_NEW = "New project {where}. "
+
+
+def _tilde(path: str) -> str:
+    home = str(Path.home())
+    return "~" + path[len(home):] if path == home or path.startswith(home.rstrip("/") + "/") else path
+
+
+def thread_state(t: dict) -> dict:
+    """Thread ``t``'s state for the agent that sent to it (#1748): `{thread, state, host: wb|terminal,
+    live, tmux?, created?, attach, say, since, tasks: [{name, phase}], spend_usd}`. `say`: one
+    sentence for the agent to relay as written, the way in at the computer in it. A Claude
+    conversation wb runs in tmux (`tmux`: its session) is wb's, `waiting` while its pane shows a
+    dialog, `running` while it shows a turn or its mod has a message of it unended."""
+    from . import headless
+    tid = t["thread"]
+    # Claude live in tmux (#1748's PR 5): its Claude Code is the registered host, but wb's, with
+    # nobody necessarily at it; what its pane shows says whether a dialog waits or a turn runs
+    pane = headless.screen(headless.pane_text(name)) if (name := headless.tmux_hosted(t)) else ""
+    hosted = live_host(t) and not name
+    tasks = headless.tasks_of(tid)
+    began = headless.turn_began(tid)
+    # a message waiting for wb's turn, or for the tmux host's mod; one that host took and hasn't ended
+    held = ((not hosted and dispatched(t)) or bool(name)) and bool(headless.waiting(tid))
+    taken = bool(name) and bool(headless._taken_open(tid, float(headless.host_record(tid).get("ts") or 0)))
+    now = store.now()
+    asking = (hosted or bool(name)) and any(r.get("from") == "notice" and r.get("thread") == tid
+                                            and now - (r.get("ts") or 0) < ASK_STALE
+                                            for r in thread(100, keep=lambda r: r.get("from") == "notice", stamps=True))
+    ran = headless.turns(tid)
+    # a dialog in its tmux pane, a notice of its host's, or its service turn's ask or form (#1748)
+    if pane == "waiting" or (name and asking) or (began is not None and headless.asking(tid)):
+        state = "waiting"
+    elif began is not None or held or taken or pane == "running" \
+            or any(k["phase"] in ("running", "testing", "queued") for k in tasks):
+        state = "running"
+    elif hosted and asking:
+        state = "waiting"
+    elif ran and ran[-1].get("outcome") == "interrupted":
+        state = "interrupted"
+    elif hosted:
+        state = "terminal"
+    else:
+        state = "done"
+    attach = attach_command(t) or ""
+    where = _where(t)
+    shown = _tilde(where)
+    quick = f"cd {shown} && wb attach" if t.get("dispatch") and shlex.quote(shown.removeprefix("~/")) == \
+        shown.removeprefix("~/") else attach
+    busy = [k for k in tasks if k["phase"] in ("running", "testing")]
+    count = (f" ({len(busy)} task{'s' if len(busy) != 1 else ''} running)" if state == "running" and busy
+             else f" ({len(tasks)} task{'s' if len(tasks) != 1 else ''} open)" if state == "done" and tasks else "")
+    say = (SAY_NEW.format(where=shown) if t.get("created") else "") + SAY[state].format(where=shown, tasks=count,
+                                                                                       attach=quick)
+    ends = [float(r["end"]) for r in ran if isinstance(r.get("end"), (int, float))]
+    since = began if began is not None else max(ends) if ends else float(t.get("ts") or t.get("opened") or now)
+    return {"thread": tid, "state": state, "host": "terminal" if hosted else "wb",
+            "live": _thread_live(t, listener()), **({"tmux": name} if name else {}),
+            **({"created": True} if t.get("created") else {}),
+            "attach": attach, "say": say, "since": round(since, 3), "tasks": tasks,
+            "spend_usd": headless.spend(tid)}
+
+
+def thread_state_for(tid: str, agent: str | None) -> dict | None:
+    """GET /api/thread/state's answer: thread ``tid``'s state, for the user any thread the roster
+    knows, for an agent only one wb opened for it or the user lent it; None otherwise, as for none
+    (an id another's conversation has never leaks)."""
+    t = thread_record(tid) if isinstance(tid, str) and store.THREAD_RE.fullmatch(tid) else None
+    if t is None:
+        return None
+    if agent is not None and not (_created(t, agent) or tid in ((agent_tokens().get(agent) or {}).get("threads") or [])):
+        return None
+    return thread_state(t)
+
+
 def thread_record(tid) -> dict | None:
     """Thread ``tid`` as threads() folds it, without whether it is live; None for none."""
     return next((x for x in threads(live=False) if x["thread"] == tid), None) if isinstance(tid, str) and tid else None
 
 
+def live_host(t: dict | None) -> bool:
+    """Whether a process other than wb's turns hosts thread ``t`` (#1748): its registered process
+    runs (a Claude Code, an OpenCode server; another machine's can't be judged, so it does), or `wb
+    chat thread attach` stood it by within STANDBY_GRACE and no terminal has registered yet."""
+    if not isinstance(t, dict):
+        return False
+    if t.get("pid"):
+        if t.get("machine") not in (None, store.machine()):
+            return True
+        if not _alive(t["pid"], t.get("start")):
+            return False
+        if t.get("driver") == "opencode" and t.get("dispatch"):
+            from . import headless
+            if t["pid"] == headless.service_pid():
+                # OpenCode's background service hosts every session and never exits (#1748's PR 4):
+                # the user holds this one while a TUI shows it, as the shown-now window says
+                return _opencode_shown(t, listener())
+        return True
+    return t.get("state") == "standby" and time.time() - float(t.get("ts") or 0) < STANDBY_GRACE
+
+
 def dispatched(t: dict | None) -> bool:
-    """Whether thread ``t`` is a headless conversation wb runs (#1710, headless.py): `headless`
-    with no process of a host's (`pid`: a host's registration always names one, a schedule fire's
-    thread too, and a terminal's attach drops `headless`), and still on: `wb chat thread attach`
-    stands it by (#1711), so wb starts no turn in it once a terminal is to take it over."""
-    return isinstance(t, dict) and bool(t.get("headless")) and not t.get("pid") and t.get("state", "on") == "on"
+    """Whether thread ``t`` is a headless conversation wb runs (#1710, headless.py): one wb opened
+    for a token (`dispatch`, #1748; before it, `headless` with no host's `pid`), not closed, and no
+    live host (live_host): while a terminal that took it over runs, or for STANDBY_GRACE after
+    `wb chat thread attach` stood it by (#1711), wb starts no turn in it; once that terminal has
+    exited, wb runs it again, so the agent's next message carries the same conversation on."""
+    return isinstance(t, dict) and t.get("state", "on") != "closed" \
+        and (bool(t.get("dispatch")) or (bool(t.get("headless")) and not t.get("pid"))) and not live_host(t)
 
 
 def _said_headless(t: dict | None) -> bool:
     """Whether a send to thread ``t`` is said `headless` (#1709): nobody at a terminal there, a
-    host's headless session or one wb runs (#1710); one wb ran that `wb chat thread attach` stood
-    by is a terminal's now (#1711), its hosts deliver it, never a turn."""
-    return isinstance(t, dict) and bool(t.get("headless")) and (bool(t.get("pid")) or dispatched(t))
+    host's headless session or one wb runs (#1710); one wb ran that a terminal hosts now (#1711)
+    is that terminal's, its hosts deliver it, never a turn."""
+    return dispatched(t) or (isinstance(t, dict) and bool(t.get("headless")) and bool(t.get("pid")))
 
 
-def headless_thread(repo: str, name: str, rec: dict) -> dict | None:
+def headless_thread(repo: str, name: str, rec: dict, created: bool = False) -> dict | None:
     """A new headless conversation in ``repo`` for token ``name`` (one the user lets dispatch,
     `dispatch` in its entry), as threads() folds it (headless.open_thread, #1710); None when its
     driver can't run here (not found, or OpenCode's orchestrator model local), and the send goes to
     the queue as before."""
     from . import headless
-    return headless.open_thread(repo, name, rec)
+    return headless.open_thread(repo, name, rec, created=created)
+
+
+def _make_project(want: str, rec: dict) -> bool:
+    """Make project ``want`` for a dispatching token's send (#1748): True once made (cli.init_repo,
+    unsigned: a locked key could hang the server, #1226); RouteRefused when it may not be
+    (creatable) or git won't (409 `cannot_create`). A dispatch's project that is missing and its
+    token names nowhere to make one is refused too: no turn can run in a directory that isn't."""
+    from . import cli, headless
+    why = creatable(want, rec)
+    if why == "bad_name":
+        raise RouteRefused(400, f"{Path(want).name[:80]!r} isn't a project name wb makes: letters, digits, "
+                                ". _ and -, at most 64, not starting with . or -", "bad_name")
+    if why == "not_allowed_here":
+        roots = token_roots(rec)
+        raise RouteRefused(403, f"{want} doesn't exist, and this token may create projects only under "
+                                f"{', '.join(roots)}" if roots else
+                                f"{want} doesn't exist, and this token may create no project: the user "
+                                "allows it with wb chat token set <name> --new-under DIR", "not_allowed_here")
+    if why:
+        return False
+    if (driver := rec.get("driver") if rec.get("driver") in headless.DRIVERS else "claude") and headless.unavailable(driver):
+        return False  # its conversation couldn't start: make nothing
+    try:
+        cli.init_repo(Path(want), sign=False)
+    except cli.InitRefused as e:
+        raise RouteRefused(409, f"wb couldn't make {want}: {e}", "cannot_create") from None
+    return True
 
 
 def start_headless(tid: str) -> str:
@@ -3471,6 +3708,15 @@ def start_headless(tid: str) -> str:
     The plain call #1711 and #1713 build on; ValueError for a thread wb doesn't run headless."""
     from . import headless
     return headless.start(tid)
+
+
+def _rehost(t: dict) -> dict:
+    """Thread ``t``, a `dispatch` row first when wb runs it again after a host that has gone
+    (headless.redispatch, #1748); as it was for any other."""
+    if not dispatched(t):
+        return t
+    from . import headless
+    return headless.redispatch(t["thread"]) or t
 
 
 # ---- New chat (#1713, 2026-12-03): a conversation the user starts from the web app ----
@@ -3585,7 +3831,8 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
     - ``thread``: that conversation, any the roster knows for the user or a delegate; an agent's
       only one its request opened (`by`) or the user lent it (`threads`, `wb chat token lend`).
     - ``repo``: the one live conversation in that project; of several, the most recently active;
-      none, a headless one when the token may dispatch (#1710), else the queue as before
+      none, the token's own there however old (`dispatch`, #1748: wb runs it again once its
+      terminal has gone), else a headless one when the token may dispatch (#1710), else the queue as before
       (`routed: "listener"`, whichever session listens). A token scoped to repositories (`repos`)
       names one of them (its only one by default), and with nothing there to take it is refused
       (409 `no_thread`) rather than queued for a session in another project.
@@ -3608,13 +3855,17 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
                                     f"wb chat token lend {name} --thread <id>", "not_yours")
         if scopes and not _within(_where(t), scopes):
             raise RouteRefused(403, f"conversation {thread[:80]} is outside this token's repositories", "out_of_scope")
+        t = _rehost(t)
         return {"thread": thread, "routed": "headless" if _said_headless(t) else "thread",
-                "resume": resume_command(t), "repo": _where(t) or None}
+                "resume": attach_command(t), "repo": _where(t) or None}
     if repo is None:
         if not scopes:
             return queue
         if len(scopes) > 1:
             raise RouteRefused(400, "this token reaches several repositories: name one with repo")
+        if token_roots(rec) and not _repo(scopes[0]):  # a directory of projects (#1748): which one?
+            raise RouteRefused(400, f"this token reaches {scopes[0]}, a directory of projects: name one with repo "
+                                    "(a new one is made there)", "name_the_project")
         repo = scopes[0]
     want = named_repo(repo)
     if scopes and not _within(want, scopes):
@@ -3625,11 +3876,24 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
             and not (agent and dispatched(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
     if live:
         idx = _offsets()
-        t = max(live, key=lambda x: _active_at(x, idx))
+        t = _rehost(max(live, key=lambda x: _active_at(x, idx)))
         return {"thread": t["thread"], "routed": "headless" if _said_headless(t) else "thread",
-                "resume": resume_command(t), "repo": want}
-    if rec and rec.get("dispatch") is True and (t := headless_thread(want, name or "", rec)):
-        return {"thread": t["thread"], "routed": "headless", "resume": resume_command(t), "repo": want}
+                "resume": attach_command(t), "repo": want}
+    # the token's own conversation there, however long ago it last ran (#1748): IDLE_HOURS ends
+    # only what other senders join; one a terminal still hosts waits for that terminal
+    own = [t for t in threads(live=False) if agent and name and t.get("dispatch") == name
+           and _where(t) == want and t.get("state") != "closed"]
+    if own and rec.get("dispatch") is True:
+        t = _rehost(max(own, key=lambda x: (float(x.get("ts") or 0), x["thread"])))
+        return {"thread": t["thread"], "routed": "headless" if _said_headless(t) else "thread",
+                "resume": attach_command(t), "repo": want}
+    created = False
+    if rec and rec.get("dispatch") is True and (not os.path.exists(want) or (
+            os.path.isdir(want) and token_roots(rec) and not creatable(want, rec))):
+        created = _make_project(want, rec)  # a new project (#1748): missing, or an empty directory under new_under
+    if rec and rec.get("dispatch") is True and (t := headless_thread(want, name or "", rec, created)):
+        return {"thread": t["thread"], "routed": "headless", "resume": attach_command(t), "repo": want,
+                **({"created": True} if created else {})}
     if scopes and named_repo_or_none((listener() or {}).get("cwd")) != want:  # a listener in another project
         raise RouteRefused(409, f"no conversation in {want} can take a message now: try later, or ask the "
                                 "user to open one there", "no_thread")
@@ -3646,14 +3910,20 @@ def named_repo_or_none(path) -> str | None:
 
 def route_view(msg: dict) -> dict:
     """What a send's answer says of where message ``msg`` went (#1709): `{thread, routed,
-    resume}`, from its row (a retry's answer is its first send's): the conversation it carries,
-    `headless` for one #1710 started, else `listener` (the queue, whichever session listens)."""
+    resume, created?}`, from its row (a retry's answer is its first send's): the conversation it carries,
+    `headless` for one #1710 started, else `listener` (the queue, whichever session listens);
+    `created: true` for a conversation wb made its project for (#1748)."""
     tid = msg.get("thread") if isinstance(msg, dict) else None
     if not (isinstance(tid, str) and store.THREAD_RE.fullmatch(tid)):
         return {"thread": None, "routed": "listener", "resume": None}
     t = next((x for x in threads(live=False) if x["thread"] == tid), None)
-    return {"thread": tid, "routed": "headless" if _said_headless(t) else "thread",
-            "resume": resume_command(t)}
+    out = {"thread": tid, "routed": "headless" if _said_headless(t) else "thread", "resume": attach_command(t),
+           **({"created": True} if (t or {}).get("created") else {})}
+    if t and t.get("dispatch"):  # what the agent relays (#1748): the way in at the computer, the sentence, the state
+        st = thread_state(t)
+        # nested: the send's answer has its own `state`, the chat's snapshot
+        out.update(attach=st["attach"], say=st["say"], thread_state={k: v for k, v in st.items() if k != "tasks"})
+    return out
 
 
 # The drivers a listener or a reply names (`driver.tool`, as task.json's `driver` and
@@ -4417,6 +4687,7 @@ ROUTE_SAYS = {
     "GET /api/state": "the thread, the listener and the clock (an agent: its own conversation)",
     "GET /api/stream": "the state, then each change, as server-sent events",
     "GET /api/wait": "the driver's replies after a message, held until the turn ends",
+    "GET /api/thread/state": "where a conversation Workbench runs for an agent stands, and the sentence to relay",
     "GET /api/upload/": "a file uploaded for a message",
     "GET /api/file/": "a file a message carries",
     "GET /api/latest": "the newest notification's words",
@@ -4604,6 +4875,7 @@ ERROR_CODES = {400: "bad_request", 401: "bad_token", 403: "forbidden", 404: "not
                502: "bad_gateway", 503: "busy", 507: "disk_full"}
 ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", "bad_idempotency_key",
                "not_audio", "foreign_origin", "not_yours", "out_of_scope", "no_thread",
+               "not_allowed_here", "bad_name", "name_the_project", "cannot_create",  # a new project (#1748)
                "new_chat_off", "unknown_project", "driver_unavailable")  # the last three: New chat's (#1713)
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
@@ -4612,7 +4884,7 @@ API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#11
 # it (an agent's token on any path outside AGENT_MAY is 403, as it was)
 ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api/upload/", "/api/file/",
                   "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
-                  "/api/top", "/api/connect", "/api/thread/new"),
+                  "/api/top", "/api/connect", "/api/thread/state", "/api/thread/new"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
                    "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask")}
@@ -5158,7 +5430,8 @@ class Handler(BaseHTTPRequestHandler):
                 paused = held if paused is None else paused
                 if got["replies"] or (got["done"] and until == "done") or lst is None or left <= 0 \
                         or (held and not paused):
-                    return self._json(200, {**got, "listener": listener_view(lst), "waiting_on_user": held})
+                    return self._json(200, {**got, "listener": listener_view(lst), "waiting_on_user": held,
+                                            **_wait_thread_state(after)})
                 looked = time.monotonic()
                 while hub.version == seen and time.monotonic() - looked < PING_EVERY \
                         and (left := deadline - time.monotonic()) > 0:
@@ -5250,6 +5523,10 @@ class Handler(BaseHTTPRequestHandler):
                                     "caller": self._caller(lst)})
         if path == "/api/wait":  # send, then wait for the answer (#1042)
             return self._wait()
+        if path == "/api/thread/state":  # a conversation's state, what an agent relays (#1748)
+            tid = (parse_qs(urlsplit(self.path).query).get("thread") or [""])[0]
+            got = thread_state_for(tid, self.agent)
+            return self._json(200, got) if got else self._json(404, {"error": f"no conversation {tid[:80]}"})
         if path == "/api/latest":  # the service worker's, at a push (#755)
             return self._json(200, latest())
         if path == "/api/stream":
@@ -5777,6 +6054,8 @@ def serve(port: int, say=print) -> None:
         lambda: restart("the web chat's code changed: restarting with it"),),
         kwargs={"move": move}, daemon=True).start()
     threading.Thread(target=Pusher(servers[0].RequestHandlerClass.hub).run, daemon=True).start()
+    from . import headless  # turns a restart cut are said and ended, at the start and each minute (#1748)
+    threading.Thread(target=headless.recover_loop, daemon=True).start()
     servers[0].serve_forever()
 
 

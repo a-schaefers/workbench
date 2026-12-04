@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AGENT, capOf, COMMAND, diffLines, FIRSTRUN_NOTE, LINK_MS, LIVE_MS, linkOf, PaneData, parseLines, ROLES_MS, scanTasks, startPane, workbench,
+import { AGENT, capOf, COMMAND, diffLines, FIRSTRUN_NOTE, headlessHints, LINK_MS, LIVE_MS, linkOf, PaneData, parseLines, ROLES_MS, scanTasks, startPane, workbench,
   WorkbenchPane, type Files, type PaneTask } from '../pane.ts'
 import { CHANGE, driverRow, FOCUS_PROMPT, footer, Landing, LinkPoll, mine, MODELS, modelineOf, panelRows, Poll, PromptFocus, runOf, scoped, separator, sidebar, target,
   type Here } from '../pane-view.ts'
@@ -163,6 +163,29 @@ test('/workbench applies the pin, switches the session to the Workbench agent, t
   await workbench(refused, { sessionID: 'ses_1', prompt: { text: 'x' }, delivery: 'steer' }, run).catch(e => { said = String(e) })
   expect(said.includes("the Workbench agent isn't there")).toBe(true)
   expect(did.map(d => (d as unknown[])[0])).toEqual(['model'])   // the pin, the user's own standing choice; nothing sent
+  rmSync(home, { recursive: true, force: true })
+})
+
+test('/workbench tells the TUI of another agent\'s conversation wb runs in this project, never its own (#1748)', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'wb-hint-'))
+  mkdirSync(join(home, 'chat', 'headless'), { recursive: true })
+  mkdirSync(join(home, 'tasks', 'fix-it'), { recursive: true })
+  writeFileSync(join(home, 'chat', 'headless', 'index.json'), JSON.stringify({
+    ses_zed: { thread: 'opencode:ses_zed', repo: '/r/app', by: 'zed' },
+    ses_me: { thread: 'opencode:ses_me', repo: '/r/app', by: 'hermes' },
+    ses_far: { thread: 'opencode:ses_far', repo: '/r/lib', by: 'far' },
+  }))
+  expect(headlessHints(home, '/r/app/src', 'ses_me')).toEqual(['A conversation from zed runs here: `wb attach` takes it over.'])
+  expect(headlessHints(home, '/r/other', 'ses_me')).toEqual([])
+  const told: unknown[] = []
+  const host = {
+    options: { env: { WB_HOME: home } },
+    rpc: { register: async () => ({ dispose: async () => {} }) },
+    session: { switchAgent: async () => {}, prompt: async () => {}, get: async () => ({ location: { directory: '/r/app' } }) },
+  }
+  await workbench(host as never, { sessionID: 'ses_me', prompt: { text: '' }, delivery: 'steer' },
+    async () => ({ code: 0, stdout: '', stderr: '' }), (sid, hints) => told.push([sid, hints]))
+  expect(told).toEqual([['ses_me', ['A conversation from zed runs here: `wb attach` takes it over.']]])
   rmSync(home, { recursive: true, force: true })
 })
 

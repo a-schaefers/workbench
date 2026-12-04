@@ -281,7 +281,24 @@ def went(sent: dict) -> str:
     if not sent.get("thread"):
         return "[to whichever driver listens]"
     how = " (headless)" if sent.get("routed") == "headless" else ""
-    return f"[to {sent['thread']}{how}" + (f"; open it with: {sent['resume']}]" if sent.get("resume") else "]")
+    where = f"[to {sent['thread']}{how}" + (f"; open it with: {sent['resume']}]" if sent.get("resume") else "]")
+    # a conversation wb runs for this token (#1748): one sentence to relay to the user as written
+    return where + (f"\n[say: {sent['say']}]" if sent.get("say") else "")
+
+
+def state(tid: str) -> int:
+    """`--state <thread>` (#1748): where a conversation wb runs for this token stands, as the chat
+    says it (GET /api/thread/state): its state, then the sentence to relay as written."""
+    code, got = call("GET", "/api/thread/state?" + urlencode({"thread": tid}))
+    if code == 404:
+        return _say(f"no conversation {tid} of this token's", 2)
+    if code != 200:
+        return _say(f"the chat answered {code}: {got.get('error') or got}", 1)
+    tasks = ", ".join(f"{k['name']} {k['phase']}" for k in got.get("tasks") or [])
+    print(f"[{got['thread']}: {got['state']}, {'in a terminal' if got.get('host') == 'terminal' else 'run by wb'}"
+          + (f"; tasks: {tasks}" if tasks else "") + "]", file=sys.stderr)
+    print(got.get("say") or "")
+    return 0
 
 
 def follow(after: str, until: str, deadline: float) -> int:
@@ -366,7 +383,18 @@ def main(argv=None) -> int:
                    "this message or reply")
     p.add_argument("--key", help="the Idempotency-Key an unreachable send named: the same request "
                    "again with it lands at most once")
+    p.add_argument("--state", metavar="ID", help="send nothing: where the conversation wb runs for this token "
+                   "stands, and the sentence to relay to the user")
     a = p.parse_args(argv)
+    if a.state:
+        if a.request or a.after:
+            p.error("--state goes alone")
+        try:
+            return state(a.state)
+        except Refused as e:
+            return _say(f"the token was refused: {e}", 3)
+        except (OSError, RuntimeError, ValueError) as e:
+            return _say(str(e), 1)
     if bool(a.request) == bool(a.after):
         p.error("a request, or --after <id>")
     if a.key is not None and not (a.request and KEY.fullmatch(a.key)):

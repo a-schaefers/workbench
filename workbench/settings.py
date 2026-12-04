@@ -44,6 +44,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -182,6 +183,22 @@ MIRROR = [("off", "Off (default)", "The chat shows what the driver sends it with
            "answer to a message from here."),
           ("on", "On", "Every turn's final answer in the terminal shows here too, quietly: folded, never pushed, "
            "never read by another agent. A turn that already replied here isn't shown twice.")]
+# Always on (#1748): `wb chat boot on|off` (chat.json `boot`) and `wb chat carry-on on|off` (chat.json
+# `resume_after_restart`); drawn once a token dispatches (headless conversations) or either is on
+BOOT = [("off", "Off (default)", "The web app starts when you log in or open a session; an agent's dispatch waits "
+         "until then."),
+        ("on", "On", "The web app starts with the machine, before anyone logs in (its service enabled; on Linux, "
+         "your linger on), so an agent's dispatch reaches it any time.")]
+CARRY = [("off", "Off (default)", "A headless conversation a restart cut tells its sender so, and goes on at the "
+          "next message."),
+         ("on", "On", "A headless conversation a restart cut goes on by itself once the web app is back, from what "
+          "it had been asked.")]
+# Claude live in tmux (#1748's PR 5): `wb chat live on|off`, chat.json `claude_host`; drawn once a
+# token dispatches to Claude Code with tmux found, or while it is on
+LIVE = [("off", "Off (default)", "Claude's headless conversations run as claude -p: wb attach opens one in your "
+         "terminal between turns, and anything not allowed is refused."),
+        ("on", "On", "Where tmux is found, each runs in a tmux session of wb's: wb attach joins it mid-turn, and "
+         "anything not allowed waits for your answer there.")]
 SPLASH = [("on", "Enabled (default)", "The first /workbench of a session opens with a short animation; any "
            "key skips it."),
           ("off", "Off", "The Tasks page opens at once.")]
@@ -326,6 +343,8 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme", "newchat": "New chat",
           "web-answers": "Answer prompts here",
           "web-mirror": "Show the terminal's answers here",
+          "web-boot": "Start at boot", "web-carry-on": "Carry on after a restart",
+          "web-live": "Live Claude conversations",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date", "decide": "Decision model",
           "decide-via": "Decision model runs on",
@@ -1053,6 +1072,14 @@ def _build() -> dict:
     answers = "on" if chat.answers_on() else "off"
     out.append(_choice("web-answers", "web", LABELS["web-answers"], ANSWERS, answers))
     out.append(_choice("web-mirror", "web", LABELS["web-mirror"], MIRROR, "on" if chat.mirror_on() else "off"))
+    boot, carry = _always_on()
+    shown = boot == "on" or carry == "on" or any(r.get("dispatch") is True for r in chat.agent_tokens().values())
+    out.append(_choice("web-boot", "web", LABELS["web-boot"], BOOT, boot, **({} if shown else {"hidden": True})))
+    out.append(_choice("web-carry-on", "web", LABELS["web-carry-on"], CARRY, carry, **({} if shown else {"hidden": True})))
+    live = _live()
+    seen = live == "on" or (bool(shutil.which("tmux")) and any(
+        r.get("dispatch") is True and (r.get("driver") or "claude") == "claude" for r in chat.agent_tokens().values()))
+    out.append(_choice("web-live", "web", LABELS["web-live"], LIVE, live, **({} if seen else {"hidden": True})))
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
@@ -1066,6 +1093,19 @@ def _updates_stops(who: str) -> list:
              "tells you in one line; say undo to go back. A release under a week old, or one with a red flag, waits."),
             ("ask", "Tell me first", f"{who} lists what's due once and updates on your yes."),
             ("off", "Off", f"{who} only tells you what's due.")]
+
+
+def _always_on() -> tuple[str, str]:
+    """Start at boot and Carry on after a restart, as chat.json has them (#1748): "on" or "off"."""
+    conf = store.read_json(chat.config_path(), {})
+    conf = conf if isinstance(conf, dict) else {}
+    return ("on" if conf.get("boot") is True else "off", "on" if conf.get("resume_after_restart") is True else "off")
+
+
+def _live() -> str:
+    """Live Claude conversations (#1748's PR 5), as chat.json has it: "on" or "off"."""
+    from . import headless
+    return "on" if headless.live_on() else "off"
 
 
 def setup_rows() -> list[dict]:
@@ -1423,6 +1463,12 @@ def _argv(row: dict, value) -> list[str]:
         return ["chat", "mirror", value]
     if key == "newchat":
         return ["chat", "newchat", value]
+    if key == "web-boot":
+        return ["chat", "boot", value]
+    if key == "web-carry-on":
+        return ["chat", "carry-on", value]
+    if key == "web-live":
+        return ["chat", "live", value]
     if key == "tool-updates":
         return ["studio", "updates", value]
     if key == STUDIO_LEVEL:
@@ -1756,6 +1802,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return rest[0], rest[1]
     if cmd == "chat" and len(rest) == 2 and rest[0] == "answers":
         return "web-answers", rest[1]
+    if cmd == "chat" and len(rest) == 2 and rest[0] in ("boot", "carry-on", "live"):
+        return f"web-{rest[0]}", rest[1]
     if cmd == "chat" and len(rest) == 2 and rest[0] == "mirror":
         return "web-mirror", rest[1]
     if a == ["optimize", "start"]:
@@ -1849,6 +1897,10 @@ def current(key: str):
             return chat.theme()
         if key == "web-answers":
             return "on" if chat.answers_on() else "off"
+        if key in ("web-boot", "web-carry-on"):
+            return _always_on()[key == "web-carry-on"]
+        if key == "web-live":
+            return _live()
         if key == "web-mirror":
             return "on" if chat.mirror_on() else "off"
         if key == "newchat":

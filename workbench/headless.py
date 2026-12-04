@@ -19,8 +19,9 @@ the thread exists before its first turn and `resume` opens it at once. The web a
 - **Claude Code:** `claude -p --session-id <uuid>` for the first turn, `--resume <uuid>` after, with
   the schedule's tool set and `--permission-mode dontAsk`: what isn't allowed is refused, never
   asked; never bypass or accept-all.
-- **OpenCode:** `opencode run --standalone --agent workbench --session <ses_ id> -m <model>`, the
-  schedule's deny-first rules, never `--auto`: an ask is rejected, never approved. Off when the
+- **OpenCode:** on OpenCode's background service (#1748's PR 4: a session wb names, the user's
+  `opencode -s` sees its turns live), else `opencode run --standalone --agent workbench --session
+  <ses_ id> -m <model>`; the schedule's deny-first rules either way, never `--auto`. Off when the
   orchestrator model is local (routes.json's driver pin, else the Workbench agent's model, else
   OpenCode's `model`): no second orchestrator on the GPU, so a GPU-only user never starts one.
 - An agent's request is never the user's yes: the turn runs under CLAUDECODE or its OpenCode
@@ -32,10 +33,13 @@ the thread exists before its first turn and `resume` opens it at once. The web a
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -60,7 +64,25 @@ read files, nothing else; what isn't allowed is refused, not asked.
 SOURCE = "{who} wrote the message(s) below through the web chat's API"
 # a conversation the user started from the web app's New chat (#1713): `by` the user
 SOURCE_WEB = "the user started it from the web app (New chat) and wrote the message(s) below"
-HOW = {"claude": "Claude Code runs headless: claude -p", "opencode": "OpenCode runs headless: opencode run"}
+HOW = {"claude": "Claude Code runs headless: claude -p", "opencode": "OpenCode runs headless: opencode run",
+       # on OpenCode's background service (#1748): no `opencode run`, the private run of 2026-12-03 found
+       # the line above in such a session; a TUI may show it live and take it over
+       "service": "OpenCode's background service runs it, and a terminal may show it live"}
+# a project wb made for this conversation (#1748, chat.route): its instructions come first
+NEW_PROJECT = """\
+This project is new: wb made it, empty, for this conversation. First write its CLAUDE.md (what it \
+is, how to build and test it, its conventions) with `wb init . --claude-md - <<'EOF'`, the text, then \
+`EOF`; then hand the work to tasks.
+
+"""
+# the turn before this one was cut off (#1748: a restart, or its process died; recover)
+CUT = """\
+Your last turn in this conversation was cut off ({why}){doing} and never finished; nothing re-ran. \
+What it had been asked:
+
+{said}
+
+"""
 FIRST_CLAUDE = "First read the /workbench skill, {skill}, and its reference/driving.md."
 B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -125,11 +147,12 @@ def _opencode_id() -> str:
         + "".join(secrets.choice(B62) for _ in range(14))
 
 
-def open_thread(repo: str, name: str, rec: dict, title: str | None = None) -> dict | None:
+def open_thread(repo: str, name: str, rec: dict, title: str | None = None, created: bool = False) -> dict | None:
     """A new headless conversation in ``repo`` for token ``name`` (its chat-agents.json entry
     ``rec``: `dispatch`, `driver`), or for the user (``name`` "user", reserved: no token's; the web
     app's New chat, #1713, ``title`` its first words), as chat.threads folds it; None when its
-    driver can't run here (unavailable)."""
+    driver can't run here (unavailable). ``created``: wb made the project for it (#1748: chat.route, its first turn
+    writes its CLAUDE.md)."""
     driver = rec.get("driver") if rec.get("driver") in DRIVERS else "claude"
     if unavailable(driver):
         return None
@@ -137,8 +160,75 @@ def open_thread(repo: str, name: str, rec: dict, title: str | None = None) -> di
     tid = f"{driver}:{session}"
     chat._thread_row("open", tid, {"driver": driver, "session": session, "machine": store.machine(), "cwd": repo,
                                    "repo": chat._repo(repo) or repo, "title": title or TITLE.format(name=name),
-                                   "headless": True, "by": name})
-    return chat.thread_record(tid)
+                                   "headless": True, "by": name, "dispatch": name, "created": created})
+    t = chat.thread_record(tid)
+    index_put(t)
+    return t
+
+
+# Lineage (#1748, 2026-12-03). A conversation wb opened for a token stays that token's whoever hosts
+# it: `dispatch: <token>` (THREAD_FIELDS, never the process's), so a terminal that took it over and
+# exited hands it back (chat.dispatched), and the token's next message, a day later too, carries the
+# same conversation on (chat.route). wb writes the hand-back as a `dispatch` row (redispatch), so the
+# roster says who hosts it. Its identity outside wb's own turn: OpenCode's background service runs a
+# session's shell in the service's environment, where WB_HEADLESS never arrives (E10), but every
+# shell names its session (OPENCODE_SESSION_ID, as Claude Code's CLAUDE_CODE_SESSION_ID), so
+# chat/headless/index.json maps each such session to its thread (caller_thread).
+INDEX = "index.json"     # chat/headless/index.json: {session: {thread, repo, by, title, created?}}
+
+
+def index_put(t: dict | None) -> None:
+    """Thread ``t``'s sessions into index.json (atomically, under its lock)."""
+    if not t:
+        return
+    at = chat.chat_dir() / DIR / INDEX
+    at.parent.mkdir(parents=True, exist_ok=True)
+    row = {"thread": t["thread"], "repo": chat._where(t), "by": t.get("dispatch") or t.get("by") or "",
+           "title": t.get("title") or "", **({"created": True} if t.get("created") else {})}
+    with store.locked(at.with_name(INDEX + ".lock")):
+        cur = store.read_json(at, {})
+        cur = cur if isinstance(cur, dict) else {}
+        new = {**cur, **{s: row for s in t.get("sessions") or [t["session"]] if isinstance(s, str)}}
+        if new != cur:
+            store.write_json(at, new)
+
+
+def caller_thread(environ=None) -> dict | None:
+    """The headless conversation wb runs that the caller is a turn of, else None: WB_HEADLESS (wb's
+    own turn), else the caller's driver session (CLAUDE_CODE_SESSION_ID, else OPENCODE_SESSION_ID;
+    never an agent's, under WB_TASK) found in index.json for a thread wb hosts (chat.dispatched),
+    so a turn on OpenCode's service, where WB_HEADLESS can't reach, is known too."""
+    env = os.environ if environ is None else environ
+    if env.get("WB_TASK"):
+        return None
+    if tid := env.get(ENV):
+        return chat.thread_record(tid) or {"thread": tid}
+    sid = env.get("CLAUDE_CODE_SESSION_ID") or env.get("OPENCODE_SESSION_ID") or ""
+    if not sid:
+        return None
+    row = store.read_json(chat.chat_dir() / DIR / INDEX, {})
+    hit = row.get(sid) if isinstance(row, dict) else None
+    t = chat.thread_record(hit.get("thread")) if isinstance(hit, dict) else None
+    return t if chat.dispatched(t) else None
+
+
+def redispatch(tid: str) -> dict | None:
+    """wb runs thread ``tid`` again (#1748): a `dispatch` row when its fold still names a host that
+    has gone (a terminal that exited, a stand-by past STANDBY_GRACE), written under its turn.lock;
+    the thread as it folds after, None when it isn't one wb runs (chat.dispatched)."""
+    d = thread_dir(tid)
+    d.mkdir(parents=True, exist_ok=True)
+    with store.locked(d / "turn.lock"):
+        t = chat.thread_record(tid)
+        if not chat.dispatched(t):
+            return None
+        if t.get("pid") or t.get("state") != "on" or not t.get("headless"):
+            chat._thread_row("dispatch", tid, {k: t.get(k) for k in chat.THREAD_FIELDS
+                                               if k not in ("follows", *chat.HOST_FIELDS)}
+                             | {"driver": t["driver"], "headless": True})
+            t = chat.thread_record(tid)
+        index_put(t)
+        return t
 
 
 def running(tid: str) -> bool:
@@ -195,6 +285,7 @@ def start(tid: str) -> str:
     "running" when a turn runs, which takes what waits when it ends (one writer)."""
     from . import cli
     from .runner import PKG_ROOT
+    recover(tid)  # a turn a restart cut is said and ended first, never left `running`
     t = chat.thread_record(tid)
     d = thread_dir(tid)
     if not chat.dispatched(t):
@@ -209,9 +300,11 @@ def start(tid: str) -> str:
         if running(tid):
             return "running"
         with open(d / "turn.log", "a") as log:
+            # the machine kept awake while it runs, as a runner (#1748: a dispatch from the road)
             proc = cli.detach([sys.executable, "-X", "utf8", "-m", "workbench.headless", tid], cwd=PKG_ROOT,
-                              env=env(chat._where(t), tid), stdout=log, stderr=log)
-        store.write_json(d / "turn.json", {"pid": proc.pid, "start": chat._started(proc.pid), "ts": store.now()})
+                              awake=f"wb: conversation {tid}", env=env(chat._where(t), tid), stdout=log, stderr=log)
+        store.write_json(d / "turn.json", {"pid": proc.pid, "start": chat._started(proc.pid), "ts": store.now(),
+                                           "boot": store.boot_id(), "pgid": proc.pid})
     # reaped as it exits: a zombie keeps its pid and start, and read as a turn running for good
     threading.Thread(target=proc.wait, daemon=True).start()
     return "started"
@@ -255,24 +348,36 @@ def prompt_of(m: dict) -> str:
     return f"{head} {said}{files}{tail}"
 
 
-def prompt(t: dict, msgs: list[dict], first: bool) -> str:
-    """A turn's prompt: its messages, and on the first turn what this conversation is."""
+def prompt(t: dict, msgs: list[dict], first: bool, cut: dict | None = None, host: str = "") -> str:
+    """A turn's prompt: its messages; on the first turn what this conversation is (and, in a
+    project wb made for it, its CLAUDE.md first); after a cut turn (``cut``, interrupted.json),
+    what that turn had been asked, first. ``host`` "service": an OpenCode turn on the service."""
     from .runner import PKG_ROOT
     body = "\n\n".join(prompt_of(m) for m in msgs)
+    if cut:
+        doing = f" while {cut['doing']}" if cut.get("doing") else ""
+        tasks = f"; its tasks stopped with it: wb resume {' '.join(cut['tasks'])}" if cut.get("tasks") else ""
+        said = "\n\n".join(prompt_of(m) for m in cut.get("messages") or []) or "(nothing left to quote)"
+        body = CUT.format(why=cut.get("why") or "restart", doing=doing + tasks, said=said) + body
     if not first:
         return body
-    who = ", ".join(dict.fromkeys(f"agent {m['from']}" if m.get("role") == "agent" else "the user" for m in msgs))
+    who = ", ".join(dict.fromkeys(f"agent {m['from']}" if m.get("role") == "agent" else "the user"
+                                  for m in msgs or (cut or {}).get("messages") or [])) or "the user"
     lead = (schedule._opencode_first() if t["driver"] == "opencode"
             else FIRST_CLAUDE.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md"))
     source = SOURCE_WEB if t.get("by") == "user" else SOURCE.format(who=who)
-    return FIRST.format(repo=chat._where(t), source=source, how=HOW[t["driver"]], first=lead) + body
+    return FIRST.format(repo=chat._where(t), source=source, how=HOW[host or t["driver"]], first=lead) \
+        + (NEW_PROJECT if t.get("created") else "") + body
 
 
 def _argv(t: dict, text: str, resumed: bool, model: str) -> tuple[list[str], dict]:
     """The turn's command and what its environment adds."""
     session = t["session"]
     if t["driver"] == "claude":
-        return [shutil.which("claude") or "claude", "-p", "--output-format", "json", "--max-turns", str(schedule.TURNS),
+        # stream-json (#1748, E14): one event a line into turn.events.jsonl, so `wb attach` shows the
+        # turn's steps while it waits for it; the result is the last line, as `json`'s was the whole
+        return [shutil.which("claude") or "claude", "-p", "--output-format", "stream-json", "--verbose",
+                "--max-turns", str(schedule.TURNS),
                 "--permission-mode", "dontAsk", "--tools", schedule.TOOLS, "--allowedTools", *schedule.ALLOWED,
                 "--disallowedTools", *schedule.DENIED,
                 *(("--resume", session) if resumed else ("--session-id", session)), "--", text], {}
@@ -284,12 +389,15 @@ def _argv(t: dict, text: str, resumed: bool, model: str) -> tuple[list[str], dic
 
 
 def _claude_outcome(code: int, out: str, err: str) -> dict:
-    """A Claude Code turn's row fields and its final text (`text`), from claude -p's JSON result."""
+    """A Claude Code turn's row fields and its final text (`text`), from claude -p's result: the
+    last `type: result` line of its stream-json (#1748), or `json`'s one object."""
     from . import bench
     try:
-        result, calls = bench._self_result(json.loads(out))
+        result, calls = bench._self_result(_events(out))
     except ValueError:
-        return {"why": f"claude -p exited {code} without a JSON result: {(err or out).strip()[:200]}"}
+        result = {}
+    if not result:
+        return {"why": f"claude -p exited {code} without a JSON result: {(err or out).strip()[-200:]}"}
     row: dict = {"claude": bench._self_usage(result, calls)}
     if isinstance(c := result.get("total_cost_usd"), (int, float)) and not isinstance(c, bool):
         row["usd"] = round(c, 4)
@@ -305,6 +413,72 @@ def _claude_outcome(code: int, out: str, err: str) -> dict:
     if isinstance(result.get("result"), str):
         row["text"] = result["result"]
     return row
+
+
+def _events(out: str):
+    """A turn's output as events: `json`'s one object as it is, stream-json's lines as a list (a
+    line that doesn't parse, a cut last one, left out). ValueError for neither."""
+    try:
+        return json.loads(out)
+    except ValueError:
+        pass
+    got = []
+    for line in out.splitlines():
+        try:
+            got.append(json.loads(line))
+        except ValueError:
+            continue
+    if not got:
+        raise ValueError("no events")
+    return got
+
+
+EVENTS = "turn.events.jsonl"  # a turn's driver output, one event a line, made anew each turn
+
+
+def _run(tid: str, argv: list[str], env: dict, cwd: str) -> subprocess.CompletedProcess:
+    """A turn's driver, as media.run_group runs it (a session of its own, its group killed after,
+    on TURN_HOURS, or when the driver is ended), its stdout written to EVENTS as it comes (`wb
+    attach` follows it) and its group named in turn.json (`child`), so `wb attach --stop` ends it."""
+    d = thread_dir(tid)
+    with open(d / EVENTS, "w") as out:
+        p = subprocess.Popen(argv, start_new_session=True, cwd=cwd, env=env, stdout=out,
+                             stderr=subprocess.PIPE, text=True)
+        with store.locked(d / "turn.lock"):
+            cur = store.read_json(d / "turn.json", None)
+            if isinstance(cur, dict) and cur.get("pid") == os.getpid():
+                store.write_json(d / "turn.json", {**cur, "child": p.pid})
+        try:
+            _, err = p.communicate(timeout=TURN_HOURS * 3600)
+        except BaseException:
+            _killpg(p.pid, signal.SIGKILL)
+            p.wait()
+            raise
+        _killpg(p.pid, signal.SIGKILL)  # what it left running behind it
+    return subprocess.CompletedProcess(argv, p.returncode, (d / EVENTS).read_text(errors="replace"), err)
+
+
+def _killpg(pgid, sig) -> None:
+    if isinstance(pgid, int) and pgid > 1:
+        try:
+            os.killpg(pgid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def now_step(tid: str) -> str:
+    """What the turn running in thread ``tid`` does now, from its EVENTS: its newest tool call as
+    `<tool> <what>` (a command, a path, a pattern), "" for none (OpenCode's, or none yet)."""
+    for ev in reversed(store.read_jsonl_tail(thread_dir(tid) / EVENTS, 256 * 1024)):
+        if not isinstance(ev, dict) or ev.get("type") != "assistant":
+            continue
+        for c in reversed((ev.get("message") or {}).get("content") or []):
+            if isinstance(c, dict) and c.get("type") == "tool_use":
+                i = c.get("input") if isinstance(c.get("input"), dict) else {}
+                what = next((str(i[k]) for k in ("command", "file_path", "path", "pattern", "description")
+                             if isinstance(i.get(k), str) and i[k]), "")
+                return " ".join(f"{c.get('name') or 'tool'} {what}".split())[:100]
+    return ""
 
 
 def _opencode_outcome(code: int, out: str, err: str) -> dict:
@@ -329,6 +503,322 @@ def _opencode_outcome(code: int, out: str, err: str) -> dict:
     return row
 
 
+# OpenCode's background service (#1748's PR 4, 2026-12-03). `opencode run --standalone` ran each
+# turn in a private server, so a TUI showed a turn only after it, and the user joined a conversation
+# between turns. On the service (`opencode service`, E10) every client sees one session live: wb
+# makes the session (wb's id, the Workbench agent, its rules: E11, E12), prompts it, watches
+# session.active and reads the outcome from its messages; the user's `opencode -s <id>` shows the
+# turn as it runs and takes the conversation over by typing (the plugin's `wb chat thread`,
+# took_over). Never the service when the repo has its own OpenCode config (the service loads a
+# project's config, which --standalone turns off), the Workbench plugin isn't loaded (its
+# `workbench` agent is the plugin's there), chat.json says `opencode_host: standalone`, or the
+# service doesn't come up: --standalone, as before.
+SERVICE_TIMEOUT = 60  # seconds one `opencode api` call, or `opencode service start`, may take
+POLL_S = 2            # a service turn's session.active is read this often
+QUIET_S = 30          # an idle session with no answer this long after the prompt: the turn ended without one
+OWN_CONFIG = ("opencode.json", "opencode.jsonc", ".opencode")
+# A takeover's rules (E12): `[]` puts the Workbench agent's own back (OpenCode's defaults and its
+# question tool, the user's own config), as in any session the user starts. Never null (E5: the
+# API's null and `[]` both store `[]` today, but a session with no ask rule may allow everything)
+TAKEOVER_RULES: list[dict] = []
+# what never reaches the service's environment: every session's shell on it inherits it for good
+# (E10: the user's own service had CLAUDECODE, CLAUDE_CODE_SESSION_ID, CLAUDE_PID and AI_AGENT)
+SERVICE_SCRUB = (ENV, "WB_ACTOR", "WB_SCHEDULE", "WB_TASK", "WB_RUN", "OPENCODE_CONFIG_CONTENT",
+                 "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_PROJECT_CONFIG_OFF")
+QUESTION_LOST = "Its question at the computer was lost with it."
+
+
+class ServiceError(RuntimeError):
+    pass
+
+
+def service_env() -> dict:
+    """The environment OpenCode's background service starts with, and every `opencode api` call
+    (one that finds no service starts it): this one without wb's marks (ENV, WB_ACTOR,
+    WB_SCHEDULE, an agent's WB_TASK and WB_RUN), a driver's (runner.DRIVER_ENV) or Claude Code's
+    (schedule.CLAUDE_MARKS, and every CLAUDE_CODE_* and CLAUDE_EFFORT: the private run of #1748,
+    2026-12-03, found a session's CLAUDE_CODE_MESSAGING_TOKEN in a service a Claude Code session's
+    wb had started), or a run's config: the service hosts the user's own sessions too."""
+    from .runner import DRIVER_ENV
+    drop = {*SERVICE_SCRUB, *schedule.CLAUDE_MARKS, *DRIVER_ENV, "CLAUDE_EFFORT"}
+    return {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("CLAUDE_CODE_")}
+
+
+def _oc(args: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([*(schedule._opencode_bin() or ["opencode"]), *args], env=service_env(), cwd=cwd,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=SERVICE_TIMEOUT)
+
+
+def service_url() -> str:
+    """The background service's URL as `opencode service status` prints it (E10: its URL, or
+    `stopped`, exit 0 either way: what it prints is read), "" while it isn't up."""
+    try:
+        out = _oc(["service", "status"]).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    last = out.splitlines()[-1].strip() if out else ""
+    return last if last.startswith(("http://", "https://")) else ""
+
+
+def service_up() -> str:
+    """The service's URL, started once when it isn't up: `opencode service start` through
+    cli.detach (its own scope, so a restart of wb-chat never takes it along) with service_env;
+    "" when it still isn't."""
+    if url := service_url():
+        return url
+    from . import cli
+    lock = chat.chat_dir() / DIR / "service.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with store.locked(lock):  # two threads' first turns at once: one start
+        if url := service_url():
+            return url
+        try:
+            p = cli.detach([*(schedule._opencode_bin() or ["opencode"]), "service", "start"], env=service_env(),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p.wait(timeout=SERVICE_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return service_url()
+
+
+def service_pid() -> int | None:
+    """The background service's pid (its `$XDG_STATE_HOME/opencode/service.json`, E10), None when
+    none is recorded: a thread its plugin registered is the user's only while a TUI shows it."""
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    got = store.read_json(Path(base) / "opencode" / "service.json", None)
+    pid = got.get("pid") if isinstance(got, dict) else None
+    return pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+
+
+def opencode_host(repo: str) -> tuple[str, str]:
+    """Where an OpenCode turn in ``repo`` runs: ("service", "") on the background service, else
+    ("standalone", why): chat.json `opencode_host: standalone`, the project's own OpenCode config,
+    no Workbench plugin, or no service after one start (service_up)."""
+    conf = store.read_json(chat.config_path(), {})
+    if isinstance(conf, dict) and conf.get("opencode_host") == "standalone":
+        return "standalone", "chat.json says opencode_host: standalone"
+    if own := next((n for n in OWN_CONFIG if (Path(repo) / n).exists()), None):
+        return "standalone", f"the project has its own {own}"
+    if not schedule.plugin_loaded():
+        return "standalone", "OpenCode doesn't load the Workbench plugin"
+    if not service_up():
+        return "standalone", "OpenCode's background service didn't start"
+    return "service", ""
+
+
+def on_service(t: dict) -> bool:
+    """Whether OpenCode thread ``t`` runs on the service now: never while a turn of its runs
+    --standalone (two servers would write one session), else opencode_host's answer."""
+    if t.get("driver") != "opencode":
+        return False
+    cur = store.read_json(thread_dir(t["thread"]) / "turn.json", None)
+    if isinstance(cur, dict) and cur.get("pid") != os.getpid() and running(t["thread"]) \
+            and cur.get("host") != "service":
+        return False
+    return opencode_host(chat._where(t))[0] == "service"
+
+
+def _svc(op: str, data: dict | None = None, **params) -> dict:
+    """One request to the background service (`opencode api <op>`, which finds it and its password
+    itself, E10), its JSON answer; ServiceError when there is none (the service down, a refusal)."""
+    if data is not None and "permissions" in data and not isinstance(data["permissions"], list):
+        raise ValueError("a session's rules are a list, never null (E5)")
+    argv = ["api", op, *(f"--param={k}={v}" for k, v in params.items())]
+    if data is not None:
+        argv += ["-d", json.dumps(data)]
+    try:
+        p = _oc(argv)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ServiceError(f"opencode api {op}: {e}") from None
+    try:
+        # an empty answer is a 204's: session.update says nothing (the private run of 2026-12-03,
+        # OpenCode 2.4.1; every second turn was refused as "exit 0" until this)
+        doc = json.loads(p.stdout) if p.stdout.strip() or p.returncode else {}
+    except ValueError:
+        doc = None
+    if p.returncode or not isinstance(doc, dict):
+        said = " ".join((p.stderr or p.stdout or f"exit {p.returncode}").split())
+        raise ServiceError(f"OpenCode's service refused {op}: {said[-200:]}")
+    return doc
+
+
+def dispatch_rules() -> list[dict]:
+    """DISPATCH_RULES, a wb turn's rules on the service: the schedule's (schedule.fire_rules:
+    everything denied, then reading, wb alone in the shell, the plugin's tools), as its --standalone
+    turns run under. A redirect after wb (`wb status > f`) still writes there, as on --standalone
+    (E16): no deny narrow enough to keep it out without refusing a spec that holds `>`."""
+    return schedule.fire_rules(schedule._fire_wb(service_env()))
+
+
+def _model_ref(model: str) -> dict:
+    """`provider/id#variant` as session.create's model: {providerID, id, variant?}."""
+    ref, _, variant = model.partition("#")
+    provider, _, mid = ref.partition("/")
+    return {"providerID": provider, "id": mid, **({"variant": variant} if variant else {})}
+
+
+def _mark(tid: str, **fields) -> None:
+    """Fields into this driver's turn.json (under turn.lock, while it is this process's)."""
+    d = thread_dir(tid)
+    with store.locked(d / "turn.lock"):
+        cur = store.read_json(d / "turn.json", None)
+        if isinstance(cur, dict) and cur.get("pid") == os.getpid() and any(cur.get(k) != v for k, v in fields.items()):
+            store.write_json(d / "turn.json", {**cur, **fields})
+
+
+def asking(tid: str) -> bool:
+    """Whether thread ``tid``'s running service turn waits on a permission ask or a form (turn.json
+    `asking`): an answer from the computer or the web (#1708) lets it go on."""
+    cur = store.read_json(thread_dir(tid) / "turn.json", None)
+    return running(tid) and isinstance(cur, dict) and bool(cur.get("asking"))
+
+
+def _session_exists(sid: str) -> bool:
+    try:
+        return (_svc("session.get", sessionID=sid).get("data") or {}).get("id") == sid
+    except ServiceError:
+        return False
+
+
+def _service_turn(t: dict, text: str, resumed: bool, model: str) -> dict:
+    """One turn on the service: the session made with DISPATCH_RULES (or its rules set to them:
+    a takeover left TAKEOVER_RULES; session.update applies from the next turn on), the prompt
+    marked wb's (`metadata.wb`, so the plugin never reads it as typed), and its end waited for.
+    ServiceError when the service refuses; on the way out (`wb attach --stop`) the turn is
+    interrupted there too."""
+    tid, sid, repo = t["thread"], t["session"], chat._where(t)
+    rules = dispatch_rules()
+    if resumed or _session_exists(sid):
+        _svc("session.update", {"permissions": rules}, sessionID=sid)
+    else:
+        _svc("session.create", {"id": sid, "agent": schedule.FIRE_AGENT,
+                                **({"model": _model_ref(model)} if model else {}),
+                                "location": {"directory": repo}, "title": t.get("title") or "",
+                                "metadata": {"wb_thread": tid}, "permissions": rules})
+    since = int(time.time() * 1000)
+    _mark(tid, host="service", since_ms=since)
+    _svc("session.prompt", {"text": text, "metadata": {"wb": True}}, sessionID=sid)
+    try:
+        return _service_wait(tid, sid, since)
+    except BaseException:
+        with contextlib.suppress(ServiceError, ValueError, OSError):
+            _svc("session.interrupt", sessionID=sid)
+        raise
+
+
+def _service_wait(tid: str, sid: str, since: int) -> dict:
+    """The service turn's end: session.active every POLL_S (its pending asks and forms into
+    turn.json `asking` meanwhile), then its outcome from its messages."""
+    deadline, quiet, asked = time.monotonic() + TURN_HOURS * 3600, None, -1
+    while True:
+        time.sleep(POLL_S)
+        active = sid in (_svc("session.active").get("data") or {})
+        waits = _pending(sid) if active else 0
+        if waits != asked:
+            _mark(tid, asking=waits)
+            asked = waits
+        if not active:
+            if (got := service_outcome(sid, since)) is not None:
+                return got
+            quiet = quiet or time.monotonic()
+            if time.monotonic() - quiet > QUIET_S:
+                return {"why": "OpenCode's service ran no turn for the prompt"}
+        else:
+            quiet = None
+        if time.monotonic() > deadline:
+            _svc("session.interrupt", sessionID=sid)
+            return {"why": f"stopped after {TURN_HOURS} h"}
+
+
+def _pending(sid: str) -> int:
+    """How many permission asks and forms of session ``sid`` wait for an answer."""
+    n = 0
+    for op in ("session.permission.list", "session.form.list"):
+        with contextlib.suppress(ServiceError):
+            n += len(_svc(op, sessionID=sid).get("data") or [])
+    return n
+
+
+def service_outcome(sid: str, since: int) -> dict | None:
+    """A service turn's row fields and final text (`text`) from session ``sid``'s assistant
+    messages since ``since`` (ms), newest first: `opencode` {steps, input, output, cache_read,
+    cache_write, usd} and `outcome` ran; an `aborted` error (an interrupt, a restart) `interrupted`,
+    another error its message as `why`. None while it has none, or its newest isn't finished."""
+    got = _svc("session.message.list", sessionID=sid, order="desc", limit="100", type="assistant").get("data") or []
+    mine = [m for m in got if isinstance(m, dict) and m.get("type", "assistant") == "assistant"
+            and float((m.get("time") or {}).get("created") or 0) >= since]
+    if not mine:
+        return None
+    last = mine[0]
+    err = last.get("error") if isinstance(last.get("error"), dict) else None
+    if not err and not (last.get("time") or {}).get("completed"):
+        return None
+    use = {"steps": len(mine), "input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    usd = 0.0
+    for m in mine:
+        tok = m.get("tokens") if isinstance(m.get("tokens"), dict) else {}
+        cache = tok.get("cache") if isinstance(tok.get("cache"), dict) else {}
+        use["input"] += int(tok.get("input") or 0)
+        use["output"] += int(tok.get("output") or 0) + int(tok.get("reasoning") or 0)
+        use["cache_read"] += int(cache.get("read") or 0)
+        use["cache_write"] += int(cache.get("write") or 0)
+        if isinstance(c := m.get("cost"), (int, float)) and not isinstance(c, bool):
+            usd += c
+    row: dict = {"opencode": {**use, **({"usd": round(usd, 4)} if usd else {})}, "session": sid}
+    if usd:
+        row["usd"] = round(usd, 4)
+    if err and err.get("type") == "aborted":
+        row.update(outcome="interrupted", why="interrupted in OpenCode")
+    elif err:
+        row["why"] = str(err.get("message") or err.get("type") or "an error")[:200]
+    else:
+        row["outcome"] = "ran"
+    said = next(([c["text"] for c in m.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"
+                  and isinstance(c.get("text"), str) and c["text"].strip()] for m in mine
+                 if any(isinstance(c, dict) and c.get("type") == "text" for c in m.get("content") or [])), [])
+    if said:
+        row["text"] = "\n".join(said)
+    return row
+
+
+def _service_row(t: dict, text: str, resumed: bool, model: str) -> dict:
+    """turn()'s fields for a turn on the service: `host`, the model, and _service_turn's, or the
+    service's refusal as `why`."""
+    row: dict = {"host": "service", **({"model": model} if model else {})}
+    try:
+        row.update(_service_turn(t, text, resumed, model))
+    except ServiceError as e:
+        row["why"] = str(e)
+    return row
+
+
+def took_over(tid: str, pid: int) -> bool:
+    """A TUI took thread ``tid`` over on the service (the plugin's `wb chat thread`, the service's
+    ``pid``): its session's rules TAKEOVER_RULES from its next turn, the user's own. False when
+    the registration isn't the service's, or the service didn't take it."""
+    t = chat.thread_record(tid)
+    if not (t and t.get("dispatch") and t.get("driver") == "opencode") or pid != service_pid():
+        return False
+    try:
+        _svc("session.update", {"permissions": TAKEOVER_RULES}, sessionID=t["session"])
+    except ServiceError:
+        return False
+    return True
+
+
+def _service_settle(t: dict, cur: dict) -> dict | None:
+    """recover's for a service turn whose driver is gone: None while the session still runs (the
+    service outlived wb), else its outcome (service_outcome; {} when it has none, or the service
+    can't say: a restart took both)."""
+    sid = t["session"]
+    try:
+        if sid in (_svc("session.active").get("data") or {}):
+            return None
+        return service_outcome(sid, int(cur.get("since_ms") or 0)) or {}
+    except ServiceError:
+        return {}
+
+
 def _owed(tid: str, msgs: list[dict], since: float) -> list[str]:
     """Which of ``msgs`` no row of the driver's in thread ``tid`` since ``since`` answered: by
     `re`, or (the user's) one to the user that answers none in particular."""
@@ -345,23 +835,33 @@ def _owed(tid: str, msgs: list[dict], since: float) -> list[str]:
 
 def turn(t: dict, msgs: list[dict]) -> dict:
     """One turn of thread ``t`` with messages ``msgs`` (already acknowledged): run, its row in the
-    ledger, its answer to what it left unanswered, and its end."""
+    ledger, its answer to what it left unanswered, and its end. A turn a restart cut before it
+    (interrupted.json, recover) is quoted first, once."""
     tid, driver, session = t["thread"], t["driver"], t["session"]
     ids = [m["id"] for m in msgs]
     began = store.now()
     row: dict = {"ts": began, "ids": ids, "driver": driver, "outcome": "error"}
     resumed = any(r.get("session") == session for r in turns(tid))
     model = opencode_model() if driver == "opencode" else ""
+    cut_at = thread_dir(tid) / "interrupted.json"
+    cut = store.read_json(cut_at, None)
+    cut_at.unlink(missing_ok=True)  # quoted once, run or not
     if why := unavailable(driver):
         row["why"] = why
+    elif driver == "opencode" and on_service(t):  # live on OpenCode's background service (#1748)
+        row.update(_service_row(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None, "service"),
+                                resumed, model))
     else:
-        argv, add = _argv(t, prompt(t, msgs, not resumed), resumed, model)
+        argv, add = _argv(t, prompt(t, msgs, not resumed, cut if isinstance(cut, dict) else None), resumed, model)
         if model:
             row["model"] = model
-        from . import media
         try:
-            p = media.run_group(argv, TURN_HOURS * 3600, cwd=chat._where(t), env={**env(chat._where(t), tid), **add},
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            run = lambda a: _run(tid, a, {**env(chat._where(t), tid), **add}, chat._where(t))  # noqa: E731
+            p = run(argv)
+            if driver == "claude" and not resumed and p.returncode and "already in use" in (p.stderr or ""):
+                # the session exists (a first turn cut after Claude Code made it, or a terminal's
+                # /clear id): resumed instead, once (E15: a reused --session-id always fails so)
+                p = run([*argv[:(i := argv.index("--session-id"))], "--resume", *argv[i + 1:]])
             row["exit"] = p.returncode
             row.update((_opencode_outcome if driver == "opencode" else _claude_outcome)(
                 p.returncode, p.stdout or "", p.stderr or ""))
@@ -375,10 +875,14 @@ def turn(t: dict, msgs: list[dict]) -> dict:
     store.append_jsonl(thread_dir(tid) / "turns.jsonl", {**row, "end": store.now()})
     said = text.strip() if row["outcome"] == "ran" else \
         f"(wb) This headless conversation's turn didn't run: {row.get('why') or 'no answer'}."
-    if said and (owed := _owed(tid, msgs, began)):
+    # a carried-on turn (nothing new: resume_after_restart) answers what the cut one had taken
+    answers = msgs or ([m for m in cut.get("messages") or [] if isinstance(m, dict) and m.get("id")]
+                       if isinstance(cut, dict) else [])
+    if said and (owed := _owed(tid, answers, began)):
         chat.reply(chat.turn_answer(said), to=owed, auto=True, thread=tid, turn_by=session,
                    driver={"tool": driver})
-    chat.turn_ended(ids, by=session, thread=tid)
+    if ended := ids or [m["id"] for m in answers]:
+        chat.turn_ended(ended, by=session, thread=tid)
     return row
 
 
@@ -427,10 +931,438 @@ def stop(tid: str, wait: float = ATTACH_WAIT) -> float | None:
     return turn_began(tid)
 
 
+STOP_REPLY = "(wb) Stopped: you took this conversation over in a terminal."
+STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SIGKILL
+
+
+def kill(tid: str, why: str = "taken over in a terminal") -> bool:
+    """`wb attach --stop` (#1748): end the turn running in thread ``tid`` now. Its driver and the
+    driver's turn (turn.json `pgid`, `child`) get SIGTERM, then SIGKILL past STOP_GRACE; then, as
+    recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
+    unanswered, and their turn end. Its tasks run on. False when no turn ran."""
+    d = thread_dir(tid)
+    with store.locked(d / "turn.lock"):
+        cur = store.read_json(d / "turn.json", None)
+        if not (isinstance(cur, dict) and chat._alive(cur.get("pid"), cur.get("start"))):
+            return False
+        groups = [g for g in (cur.get("pgid"), cur.get("child")) if isinstance(g, int)]
+        for g in groups:
+            _killpg(g, signal.SIGTERM)
+        deadline = time.monotonic() + STOP_GRACE
+        while time.monotonic() < deadline and (chat._alive(cur.get("pid"), cur.get("start"))
+                                               or any(_group_alive(g) for g in groups[1:])):
+            time.sleep(0.1)
+        for g in groups:
+            _killpg(g, signal.SIGKILL)
+        t = chat.thread_record(tid) or {}
+        began = float(cur.get("turn_ts") or cur.get("ts") or store.now())
+        ids = [i for i in cur.get("ids") or [] if isinstance(i, str)]
+        if not any(float(r.get("ts") or 0) >= began for r in turns(tid)):  # its own end raced this one: said
+            store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
+                                                   "outcome": "stopped", "why": why, "end": store.now()})
+            msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
+            if t and (owed := _owed(tid, msgs, began)):
+                chat.reply(STOP_REPLY, to=owed, auto=True, thread=tid, turn_by=t.get("session"),
+                           driver={"tool": t.get("driver")})
+            if ids:
+                chat.turn_ended(ids, by=t.get("session"), thread=tid)
+        (d / "turn.json").unlink(missing_ok=True)
+    return True
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+def pick_here(cwd: str) -> tuple[dict | None, list[dict]]:
+    """`wb attach` with no thread (#1748): the conversation of ``cwd``'s project, and the ones it
+    chose among. The one wb runs now, else the one wb opened for an agent, else the one there is;
+    of two or more at the first step that finds any, none (the caller lists them)."""
+    repo = chat._repo(cwd) or os.path.realpath(cwd)
+    here = sorted((t for t in chat.threads(live=False) if t.get("state") != "closed"
+                   and chat._where(t) == repo and chat.resume_command(t)),
+                  key=lambda t: -float(t.get("ts") or t.get("opened") or 0))
+    for pick in (lambda t: chat.dispatched(t) or running(t["thread"]) or bool(tmux_hosted(t)),
+                 lambda t: bool(t.get("dispatch")),
+                 lambda t: True):
+        if got := [t for t in here if pick(t)]:
+            return (got[0] if len(got) == 1 else None), got
+    return None, []
+
+
+PHASE_WORDS = {"running": "coding", "testing": "testing", "queued": "queued", "review": "for review"}
+
+
+def tasks_of(tid: str) -> list[dict]:
+    """Thread ``tid``'s open tasks, as thread_state lists them: [{name, phase}]."""
+    return [{"name": x.name, "phase": x.status.get("phase") or "?"} for x in store.all_tasks()
+            if x.spec.get("headless_thread") == tid and x.status.get("phase") not in store.CLOSED]
+
+
+def status_line(t: dict) -> str:
+    """`wb attach`'s first line: `<project> · from <token> · working 14 min (now: Bash wb wait t-ab12)
+    · 2 tasks: t-ab12 coding, t-cd34 testing`."""
+    from .cli import _ago
+    tid = t["thread"]
+    name = Path(chat._where(t)).name or tid
+    st = chat.thread_state(t)
+    how = {"running": "working", "waiting": "waiting for an answer", "interrupted": "cut off by a restart",
+           "terminal": "in a terminal", "done": "idle"}[st["state"]]
+    if began := turn_began(tid):
+        how += f" {_ago(time.time() - began)}" + (f" (now: {step})" if (step := now_step(tid)) else "")
+    parts = [name, *([f"from {t['dispatch']}"] if t.get("dispatch") else []), how]
+    if ts := st["tasks"]:
+        parts.append(f"{len(ts)} task{'s' if len(ts) != 1 else ''}: "
+                     + ", ".join(f"{k['name']} {PHASE_WORDS.get(k['phase'], k['phase'])}" for k in ts[:6]))
+    return " · ".join(parts)
+
+
+def resume_argv(t: dict) -> tuple[str, list[str]] | None:
+    """Where and how `wb attach` opens thread ``t`` in this terminal: Claude Code's `claude
+    --permission-mode default --resume <id>` (never the user's own default mode, which may approve:
+    the owner's is `auto`, E2), OpenCode's `opencode -s <id>`; None without a session id."""
+    cmd = chat.resume_command(t)
+    if not cmd:
+        return None
+    sid = cmd.rsplit(" ", 1)[1]
+    if t["driver"] == "opencode":
+        return chat._where(t) or os.getcwd(), [*(schedule._opencode_bin() or ["opencode"]), "-s", sid]
+    return chat._where(t) or os.getcwd(), ["claude", "--permission-mode", "default", "--resume", sid]
+
+
+def follow(tid: str, seconds: float | None, say=print) -> bool:
+    """Show the running turn's steps as they come (now_step) until it ends or ``seconds`` pass
+    (None: no limit): True once no turn runs."""
+    deadline = None if seconds is None else time.monotonic() + max(0.0, seconds)
+    last = ""
+    while running(tid):
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+        if (step := now_step(tid)) and step != last:
+            say(f"   {step}")
+            last = step
+        time.sleep(0.5)
+    return True
+
+
+# Claude Code live in tmux (#1748's PR 5, 2026-12-03). A `claude -p` turn can't be joined while it
+# runs: `wb attach` waits for it or stops it. Where tmux is found and the user turned it on (`wb
+# chat live on`, chat.json `claude_host: "tmux"`; off by default, E19), a Claude conversation wb
+# runs is an interactive `claude` in a detached tmux session of wb's own (`tmux -L wb`, never the
+# user's server; session `wb-<its first session id>`), so `wb attach` is `tmux attach` to the very
+# session, mid-turn. Never required: without tmux, or off, everything runs as before.
+# - Safety: `--permission-mode default` always (the owner's own default is `auto`), the -p turn's
+#   tool set, never dontAsk, auto or bypass; wb never types into it (no send-keys): what isn't
+#   allowed is a dialog that waits for the user, in the pane (or, with #1712, the web). A folder
+#   Claude Code doesn't trust yet (`~/.claude.json`, read only, E17) runs as -p, and so does one
+#   whose pane shows the trust dialog anyway (the session killed, host.json `trust: needed`).
+# - Delivery is the mod's, never a prompt argument or keys: the session id is in index.json, so the
+#   mod starts it in workbench mode and registers it (`wb chat thread`: the roster's `attach`, its
+#   pid the host); the driver waits for that (REGISTER_WAIT), then hands what waits to open.json,
+#   addressed to the thread (#1704), and exits. No registration (no mod, the web chat off): the
+#   session is killed and the batch runs as -p, and the thread stays -p for TMUX_RETRY.
+# - One writer: while it runs, the tmux Claude Code is the thread's host (chat.live_host); `wb
+#   attach` joins it, never a second `claude --resume` (E15's fork).
+TMUX_SOCKET = "wb"        # `tmux -L wb`: wb's own server
+TMUX_PREFIX = "wb-"       # a thread's session: wb-<the thread's first session id>
+HOST = "host.json"        # chat/headless/<thread>/host.json: {host: tmux, name, pid, start, boot, ts} or {host: print, why, trust?, ts}
+REGISTER_WAIT = 45        # seconds a tmux host has to register before the batch runs as -p
+TMUX_RETRY = 24 * 3600    # a thread whose tmux host never registered runs as -p this long
+TMUX_IDLE = 30 * 60       # an idle tmux host nobody is attached to is ended (recover) after this
+LIVE_DEFAULT = False      # chat.json `claude_host` unset: -p (measured, ARCHITECTURE.md E19)
+# what the pane shows (Claude Code 2.1.332, E19): its trust dialog, a dialog waiting for the user,
+# a turn running; anything else is idle
+TRUST_SCREEN = ("Is this a project you created or one you trust", "Yes, I trust this folder",
+                "Do you trust the files in this folder")
+DIALOG_SCREEN = ("Do you want to proceed?", "Do you want to make this edit", "Do you want to create",
+                 "Do you want to allow")
+WORKING_SCREEN = ("esc to interrupt",)
+LIVE_FIRST = """\
+A workbench conversation in {repo} that {who} opened through the web chat's API. It runs \
+interactively in a tmux session wb started, and nobody may be at it: anything you aren't allowed \
+asks the user in a dialog that waits until they answer, so keep to wb commands and reading files. \
+{first} In it, follow the section *Headless: a conversation an agent opened*.
+"""
+
+
+def live_on() -> bool:
+    """chat.json `claude_host` (`wb chat live on|off`, Settings' *Live Claude conversations*):
+    "tmux" runs Claude's headless conversations in tmux where it is found, "print" never; unset,
+    LIVE_DEFAULT."""
+    conf = store.read_json(chat.config_path(), {})
+    host = conf.get("claude_host") if isinstance(conf, dict) else None
+    return host == "tmux" if host in ("tmux", "print") else LIVE_DEFAULT
+
+
+def tmux_bin() -> str:
+    return shutil.which("tmux") or ""
+
+
+def trusted(repo: str) -> bool:
+    """Whether Claude Code trusts project ``repo`` (a git root): `~/.claude.json`'s (CLAUDE_CONFIG_DIR's)
+    `projects[<repo>].hasTrustDialogAccepted`. Its own entry alone: a git repository under a trusted
+    directory still asks (E19; E17's inheritance holds only for a directory inside a trusted repo).
+    Read only: only the user answers Claude Code's trust dialog."""
+    from .studio import claude_config
+    try:
+        doc = json.loads(claude_config().read_text())
+    except (OSError, ValueError):
+        return False
+    projects = doc.get("projects") if isinstance(doc, dict) else None
+    if not isinstance(projects, dict) or not repo:
+        return False
+    return any(isinstance(e := projects.get(a), dict) and e.get("hasTrustDialogAccepted") is True
+               for a in dict.fromkeys((repo, os.path.realpath(repo))))
+
+
+def tmux_name(t: dict) -> str:
+    """Thread ``t``'s tmux session: wb-<its first session id> (never changes with a /clear)."""
+    return TMUX_PREFIX + t["thread"].partition(":")[2]
+
+
+def _tmux(*args: str, timeout: float = 10) -> subprocess.CompletedProcess | None:
+    """`tmux -L wb <args>` (None when it can't run): wb's own server, whatever $TMUX says."""
+    exe = tmux_bin()
+    if not exe:
+        return None
+    env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}
+    try:
+        return subprocess.run([exe, "-L", TMUX_SOCKET, *args], capture_output=True, text=True,
+                              timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def tmux_alive(name: str) -> bool:
+    p = _tmux("has-session", "-t", f"={name}")
+    return bool(p) and p.returncode == 0
+
+
+def pane_text(name: str) -> str:
+    """What session ``name``'s pane shows now ("" for none)."""
+    p = _tmux("capture-pane", "-p", "-t", f"={name}:")
+    return p.stdout if p and p.returncode == 0 else ""
+
+
+def screen(text: str) -> str:
+    """What a Claude Code pane shows: `trust` (its trust dialog), `waiting` (a dialog for the
+    user), `running` (a turn), `idle`; "" for nothing."""
+    if not text.strip():
+        return ""
+    for kind, marks in (("trust", TRUST_SCREEN), ("waiting", DIALOG_SCREEN), ("running", WORKING_SCREEN)):
+        if any(m in text for m in marks):
+            return kind
+    return "idle"
+
+
+def attached(name: str) -> int:
+    """How many terminals are attached to session ``name``."""
+    p = _tmux("display-message", "-p", "-t", f"={name}:", "#{session_attached}")
+    try:
+        return int((p.stdout if p and p.returncode == 0 else "0").strip() or 0)
+    except ValueError:
+        return 0
+
+
+def host_record(tid: str) -> dict:
+    got = store.read_json(thread_dir(tid) / HOST, {})
+    return got if isinstance(got, dict) else {}
+
+
+def tmux_hosted(t: dict | None) -> str:
+    """The tmux session hosting Claude thread ``t`` now (host.json's, this boot's, alive), else ""."""
+    if not isinstance(t, dict) or t.get("driver") != "claude":
+        return ""
+    h = host_record(t["thread"])
+    if h.get("host") != "tmux" or not isinstance(h.get("name"), str) or h.get("boot") not in (None, store.boot_id()):
+        return ""
+    return h["name"] if tmux_alive(h["name"]) else ""
+
+
+def claude_host(t: dict) -> str:
+    """Where a Claude turn of thread ``t`` runs: "tmux" when live_on, tmux is found, Claude Code
+    trusts its project, and its tmux host didn't fail to register within TMUX_RETRY; else "print"."""
+    if t.get("driver") != "claude" or not live_on() or not tmux_bin() or not trusted(chat._where(t)):
+        return "print"
+    h = host_record(t["thread"])
+    failed = h.get("host") == "print" and not h.get("trust") and store.now() - float(h.get("ts") or 0) < TMUX_RETRY
+    return "print" if failed else "tmux"
+
+
+def tmux_argv(t: dict, msgs: list[dict], resumed: bool) -> list[str]:
+    """`tmux new-session` for thread ``t``: detached, in its project, `WB_HEADLESS` and `PWD` set
+    on the session (a running server keeps the first starter's environment), and Claude Code
+    interactive with `--permission-mode default` and the -p turn's tools, never a prompt; a new
+    conversation gets what this is as an appended system prompt (Claude Code records it once,
+    with the conversation's first request)."""
+    from .runner import PKG_ROOT
+    repo = chat._where(t)
+    claude = shutil.which("claude") or "claude"
+    first = []
+    if not resumed:
+        who = ", ".join(dict.fromkeys(f"agent {m['from']}" if m.get("role") == "agent" else "the user"
+                                      for m in msgs)) or "the user"
+        lead = FIRST_CLAUDE.format(skill=PKG_ROOT / "skill" / "workbench" / "SKILL.md")
+        first = ["--append-system-prompt", LIVE_FIRST.format(repo=repo, who=who, first=lead)
+                 + ("\n" + NEW_PROJECT if t.get("created") else "")]
+    return [tmux_bin() or "tmux", "-L", TMUX_SOCKET, "new-session", "-d", "-s", tmux_name(t), "-x", "200", "-y", "50",
+            "-c", repo, "-e", f"{ENV}={t['thread']}", "-e", f"PWD={repo}",
+            *(x for k in store.PATH_VARS if os.environ.get(k) for x in ("-e", f"{k}={os.environ[k]}")), "--",
+            claude, *(("--resume", t["session"]) if resumed else ("--session-id", t["session"])),
+            "--permission-mode", "default", *first, "--tools", schedule.TOOLS, "--allowedTools", *schedule.ALLOWED,
+            "--disallowedTools", *schedule.DENIED]
+
+
+def _ever_taken(tid: str) -> bool:
+    """Whether a message of thread ``tid``'s was ever taken by a turn (a `now` receipt naming it):
+    its Claude session exists, so a new host resumes it."""
+    return any(isinstance(r, dict) and r.get("thread") == tid and r.get("how") == "now"
+               for r in store.read_jsonl_tail(chat.chat_dir() / "receipts.jsonl", chat.THREAD_BYTES))
+
+
+def _tmux_failed(tid: str, why: str, **extra) -> str:
+    store.write_json(thread_dir(tid) / HOST, {"host": "print", "why": why, **extra, "ts": store.now()})
+    return why
+
+
+def tmux_start(t: dict, msgs: list[dict]) -> str:
+    """Start thread ``t``'s Claude Code in tmux and wait for its mod to register it: "" once it
+    has (host.json written, the machine kept awake while it runs), else why not (host.json says
+    so, and the caller runs the batch as -p). A pane showing the trust dialog, a Claude Code that
+    exited, or no registration within REGISTER_WAIT: the session is killed, never answered."""
+    from . import cli
+    tid, name = t["thread"], tmux_name(t)
+    resumed = any(r.get("session") for r in turns(tid)) or _ever_taken(tid)
+    began = store.now()
+    try:
+        p = cli.detach(tmux_argv(t, msgs, resumed), env=env(chat._where(t), tid), cwd=chat._where(t),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        _, err = p.communicate(timeout=30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return _tmux_failed(tid, f"tmux didn't start: {e}")
+    if p.returncode:
+        return _tmux_failed(tid, f"tmux new-session exited {p.returncode}: {(err or '').strip()[-200:]}")
+    deadline = time.monotonic() + REGISTER_WAIT
+    while time.monotonic() < deadline:
+        if not tmux_alive(name):
+            return _tmux_failed(tid, "its Claude Code exited as it started")
+        if screen(pane_text(name)) == "trust":
+            _tmux("kill-session", "-t", f"={name}")
+            return _tmux_failed(tid, "Claude Code asks whether this folder is trusted: the user answers that",
+                                trust="needed")
+        cur = chat.thread_record(tid) or {}
+        if cur.get("pid") and float(cur.get("ts") or 0) >= began and chat._alive(cur["pid"], cur.get("start")):
+            store.write_json(thread_dir(tid) / HOST, {"host": "tmux", "name": name, "pid": cur["pid"],
+                                                      "start": cur.get("start"), "boot": store.boot_id(),
+                                                      "ts": store.now()})
+            cli.keep_awake(cur["pid"], f"wb: conversation {tid}")
+            return ""
+        time.sleep(0.25)
+    _tmux("kill-session", "-t", f"={name}")
+    return _tmux_failed(tid, f"its Claude Code didn't register within {REGISTER_WAIT} s (the workbench mod, "
+                             "workbench mode, the web chat)")
+
+
+def tmux_attach_argv(name: str) -> list[str]:
+    """What `wb attach` runs to join session ``name``."""
+    return [tmux_bin() or "tmux", "-L", TMUX_SOCKET, "attach-session", "-t", f"={name}"]
+
+
+def _taken_open(tid: str, since: float = 0.0) -> dict[str, float]:
+    """The messages of thread ``tid``'s a turn took (a `now` receipt naming it, at ``since`` or
+    after) that no ended turn lists, each with when it was taken: what a host that died owed."""
+    ended = {i for r in chat._turns() for i in r.get("ids") or [] if isinstance(i, str)}
+    last: dict = {}
+    for r in store.read_jsonl_tail(chat.chat_dir() / "receipts.jsonl", chat.THREAD_BYTES):
+        if isinstance(r, dict) and isinstance(r.get("id"), str):
+            last[r["id"]] = r
+    return {i: float(r.get("ts") or 0) for i, r in last.items() if r.get("how") == "now"
+            and r.get("thread") == tid and float(r.get("ts") or 0) >= since and i not in ended}
+
+
+def tmux_stop(t: dict, why: str = "", wait: float = STOP_GRACE) -> bool:
+    """End thread ``t``'s tmux host (ours alone: its session, by name, on wb's socket) and wait up
+    to ``wait`` s for its Claude Code to exit. ``why`` (`wb attach --stop`): what it took and hadn't
+    ended gets a `stopped` row, STOP_REPLY and its turn end, as a -p turn's. False for none."""
+    h = host_record(t["thread"])
+    name = h.get("name") if h.get("host") == "tmux" else ""
+    if not name or not tmux_alive(name):
+        return False
+    _tmux("kill-session", "-t", f"={name}")
+    deadline = time.monotonic() + max(0.0, wait)
+    while chat._alive(h.get("pid"), h.get("start")) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if chat._alive(h.get("pid"), h.get("start")):  # its pane's Claude Code (pid and start), past the grace
+        with contextlib.suppress(OSError):
+            os.kill(h["pid"], signal.SIGKILL)
+    if why:
+        _end_owed(t, float(h.get("ts") or 0), "stopped", why, lambda _: STOP_REPLY)
+    (thread_dir(t["thread"]) / HOST).unlink(missing_ok=True)
+    return True
+
+
+def _end_owed(t: dict, since: float, outcome: str, why: str, said) -> list[str]:
+    """A gone tmux host's turn, ended as wb ends a -p one: what it took since ``since`` and never
+    ended gets a turns.jsonl row (``outcome``), ``said(began)`` as the reply to what it left
+    unanswered, and its end."""
+    tid = t["thread"]
+    taken = _taken_open(tid, since)
+    if not taken:
+        return []
+    ids, began = list(taken), min(taken.values())
+    store.append_jsonl(thread_dir(tid) / "turns.jsonl", {"ts": began, "ids": ids, "driver": "claude", "host": "tmux",
+                                                         "outcome": outcome, "why": why, "end": store.now()})
+    msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
+    if owed := _owed(tid, msgs, began):
+        chat.reply(said(began), to=owed, auto=True, thread=tid, turn_by=t.get("session"), driver={"tool": "claude"})
+    chat.turn_ended(ids, by=t.get("session"), thread=tid)
+    return ids
+
+
+def _recover_tmux(d: Path) -> str:
+    """recover()'s for a tmux host (host.json): gone (another boot, its session or Claude Code
+    ended) with turns it took and never ended, those are cut as a -p turn's are (`interrupted`, one
+    reply, their end); alive, idle, nobody attached and nothing said in TMUX_IDLE, it is ended. The
+    thread's id when a host went."""
+    h = store.read_json(d / HOST, {})
+    tid = _thread_of_dir(d)
+    t = chat.thread_record(tid) if tid else None
+    if not isinstance(h, dict) or h.get("host") != "tmux" or t is None:
+        return ""
+    name = h.get("name") or ""
+    alive = h.get("boot") in (None, store.boot_id()) and chat._alive(h.get("pid"), h.get("start")) \
+        and tmux_alive(name)
+    if alive:
+        rows = chat.thread_rows(tid, 1)
+        last = max(float(h.get("ts") or 0), float(rows[-1].get("ts") or 0) if rows else 0.0)
+        if store.now() - last > TMUX_IDLE and not attached(name) and screen(pane_text(name)) == "idle" \
+                and not _taken_open(tid, float(h.get("ts") or 0)):
+            tmux_stop(t)
+        return ""
+    other = bool(h.get("boot") and h["boot"] != store.boot_id())
+    since = float(h.get("ts") or 0)
+    cut = _end_owed(t, since, "interrupted", "restart" if other else "died",
+                    lambda began: CUT_REPLY.format(what="restart" if other else "crash", doing="",
+                                                   at=time.strftime("%H:%M", time.localtime(began)),
+                                                   attach=chat.attach_command(t), next=CARRY_LATER))
+    if cut:  # for carry-on's -p turn (resume_after_restart), as a cut -p turn's
+        store.write_json(d / "interrupted.json", {"why": "restart" if other else "died", "ts": store.now(), "ids": cut,
+                                                  "doing": "", "tasks": [], "messages": [
+                                                      m for m in map(chat.inbound_at, cut) if isinstance(m, dict)]})
+    (d / HOST).unlink(missing_ok=True)
+    return tid if cut else ""
+
+
 def drive(tid: str) -> int:
-    """The detached driver (`python -m workbench.headless <thread>`): turns until nothing waits."""
+    """The detached driver (`python -m workbench.headless <thread>`): turns until nothing waits;
+    a Claude batch where tmux hosts it (claude_host) starts that host and hands the batch to it."""
     d = thread_dir(tid)
     me = os.getpid()
+    carried = False
     while True:
         with store.locked(d / "turn.lock"):
             cur = store.read_json(d / "turn.json", None) or {}
@@ -443,12 +1375,163 @@ def drive(tid: str) -> int:
                 # what waits goes to the hosts, as any message to a conversation that listens
                 _hand_off(msgs)
                 msgs = []
-            if not msgs:
+            # a turn a restart cut, carried on with nothing new to say (resume_after_restart), once
+            carry = not msgs and not carried and carry_on() and chat.dispatched(t) \
+                and (d / "interrupted.json").exists()
+            if not msgs and not carry:
                 (d / "turn.json").unlink(missing_ok=True)
                 return 0
-            for m in msgs:
-                chat.ack(m["id"], t["session"], "now", tid)
+            carried = carried or carry
+            live = bool(msgs) and claude_host(t) == "tmux"
+            if live:  # no ack: the host's mod takes them; no fork line at its registration (cli._fork_line)
+                store.write_json(d / "turn.json", {**cur, "host": "tmux"})
+            else:
+                for m in msgs:
+                    chat.ack(m["id"], t["session"], "now", tid)
+                # what this turn took, for recover to answer should a restart cut it (#1748)
+                store.write_json(d / "turn.json", {**cur, "ids": [m["id"] for m in msgs], "turn_ts": store.now()})
+        if live:
+            why = tmux_start(t, msgs)  # outside the lock: turn.json names this driver, so no other starts
+            with store.locked(d / "turn.lock"):
+                if not why:
+                    # its conversation shows the cut turn itself; what waits is its mod's to deliver
+                    (d / "interrupted.json").unlink(missing_ok=True)
+                    _hand_off(waiting(tid))
+                    (d / "turn.json").unlink(missing_ok=True)
+                    return 0
+                t, msgs = chat.thread_record(tid), waiting(tid)  # this batch runs as -p after all
+                for m in msgs:
+                    chat.ack(m["id"], t["session"], "now", tid)
+                store.write_json(d / "turn.json", {**cur, "ids": [m["id"] for m in msgs], "turn_ts": store.now()})
+            if not msgs:
+                continue
         turn(t, msgs)
+
+
+# Reboot and power loss (#1748, 2026-12-03). A restart kills a turn mid-way without a word: its
+# turn.json stayed, naming a pid of another boot (or a dead one), so the thread read as running for
+# good (no turn started again) and the agent waiting on /api/wait never got its `done`. recover()
+# ends such a turn as wb ends any: a turns.jsonl row `interrupted`, a reply to what it had taken,
+# the turn's end; nothing re-runs by itself, unless chat.json `resume_after_restart` (Settings'
+# "Carry on after a restart") starts the next turn, which quotes the cut one (interrupted.json).
+RECOVER_S = 60  # the chat server looks this often (chat.serve's thread)
+CUT_REPLY = ("(wb) Cut off by a {what}: the turn that began at {at}{doing} never finished, and nothing "
+             "re-ran. {next} (At the computer, {attach} continues it.)")
+CARRY_ON = "It carries on now, from what it had been asked."
+CARRY_LATER = "Send anything to carry on."
+
+
+def _doing(tid: str) -> tuple[str, list[str]]:
+    """What a cut turn of thread ``tid`` was doing: its open tasks (task.json `headless_thread`),
+    as a phrase and their names."""
+    names = [x.name for x in store.all_tasks() if x.spec.get("headless_thread") == tid
+             and x.status.get("phase") not in store.CLOSED and not store.parked(x.status)]
+    return (f" while {len(names)} task(s) ran: {', '.join(names[:6])}" if names else ""), names
+
+
+def recover(only: str | None = None) -> list[str]:
+    """End every headless turn a restart or a crash cut (turn.json naming a process of another boot,
+    or one gone), or only thread ``only``'s: its row `interrupted` (`why` restart or died), a reply
+    to the messages it had taken and didn't answer, their turn end, interrupted.json for the next
+    turn's prompt; then, with chat.json `resume_after_restart` on, that next turn. A tmux host
+    (host.json) gone with turns it took and never ended the same (_recover_tmux), one idle past
+    TMUX_IDLE ended. The ended threads' ids."""
+    root = chat.chat_dir() / DIR
+    dirs = [thread_dir(only)] if only else (sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else [])
+    boot, ended = store.boot_id(), []
+    for d in dirs:
+        if (d / HOST).exists():  # a tmux host (#1748's PR 5): gone with turns it owed, or idle
+            with store.locked(d / "turn.lock"):
+                if got := _recover_tmux(d):
+                    ended.append(got)
+        if not (d / "turn.json").exists():
+            continue
+        with store.locked(d / "turn.lock"):
+            cur = store.read_json(d / "turn.json", None)
+            if not isinstance(cur, dict):
+                continue
+            other = bool(boot and cur.get("boot") and cur["boot"] != boot)
+            if not other and chat._alive(cur.get("pid"), cur.get("start")):
+                continue
+            tid = _thread_of_dir(d)
+            t = chat.thread_record(tid) if tid else None
+            if t is None:
+                (d / "turn.json").unlink(missing_ok=True)
+                continue
+            ids = [i for i in cur.get("ids") or [] if isinstance(i, str)]
+            began = float(cur.get("turn_ts") or cur.get("ts") or store.now())
+            # a turn on OpenCode's service (#1748) is the service's: its messages say how it ended
+            settled = _service_settle(t, cur) if cur.get("host") == "service" else {}
+            if settled is None:
+                continue  # the service still runs it: only wb's driver went
+            if settled.get("outcome") == "ran":
+                _settled_ran(d, t, ids, began, settled)
+                continue
+            phrase, names = _doing(tid)
+            why = "restart" if other else "died"
+            store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t["driver"],
+                                                   "outcome": "interrupted", "why": why,
+                                                   **({"doing": names} if names else {}), "end": store.now()})
+            msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
+            store.write_json(d / "interrupted.json", {"why": why, "ts": store.now(), "ids": ids,
+                                                      "doing": phrase.removeprefix(" while "), "tasks": names,
+                                                      "messages": msgs})
+            if owed := _owed(tid, msgs, began):
+                at = time.strftime("%H:%M", time.localtime(began))
+                lost = f"{QUESTION_LOST} " if cur.get("asking") else ""  # E6: a restart drops the service's asks
+                chat.reply(CUT_REPLY.format(what="restart" if other else "crash", at=at, doing=phrase,
+                                            attach=chat.attach_command(t),
+                                            next=lost + (CARRY_ON if carry_on() else CARRY_LATER)),
+                           to=owed, auto=True, thread=tid, turn_by=t["session"], driver={"tool": t["driver"]})
+            if ids:
+                chat.turn_ended(ids, by=t["session"], thread=tid)
+            (d / "turn.json").unlink(missing_ok=True)
+            ended.append(tid)
+    if ended and carry_on():
+        for tid in ended:
+            try:
+                start(tid)
+            except (OSError, ValueError):
+                pass
+    return ended
+
+
+def _settled_ran(d: Path, t: dict, ids: list[str], began: float, row: dict) -> None:
+    """A service turn that finished while wb's driver was gone, ended as turn() ends one: its row,
+    its answer to what it took, their turn end (under the caller's turn.lock)."""
+    text = row.pop("text", "")
+    store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t["driver"], "host": "service",
+                                           **row, "end": store.now()})
+    msgs = [m for m in (chat.inbound_at(i) for i in ids) if isinstance(m, dict)]
+    if text.strip() and (owed := _owed(t["thread"], msgs, began)):
+        chat.reply(chat.turn_answer(text.strip()), to=owed, auto=True, thread=t["thread"], turn_by=t["session"],
+                   driver={"tool": t["driver"]})
+    if ids:
+        chat.turn_ended(ids, by=t["session"], thread=t["thread"])
+    (d / "turn.json").unlink(missing_ok=True)
+
+
+def _thread_of_dir(d: Path) -> str:
+    """The thread whose directory ``d`` is (its name with the first '-' a ':')."""
+    driver, _, rest = d.name.partition("-")
+    return f"{driver}:{rest}" if driver in DRIVERS and rest else ""
+
+
+def carry_on() -> bool:
+    """chat.json `resume_after_restart` (#1748, Settings' "Carry on after a restart", off by
+    default): a turn a restart cut is carried on at once, else at the next message."""
+    conf = store.read_json(chat.config_path(), {})
+    return isinstance(conf, dict) and conf.get("resume_after_restart") is True
+
+
+def recover_loop() -> None:
+    """The chat server's: recover() at its start, then every RECOVER_S."""
+    while True:
+        try:
+            recover()
+        except Exception as e:  # noqa: BLE001 a bad file never stops the server
+            print(f"headless recover: {e}", file=sys.stderr)
+        time.sleep(RECOVER_S)
 
 
 def doctor_lines() -> list[tuple[bool, str]]:
@@ -467,9 +1550,43 @@ def doctor_lines() -> list[tuple[bool, str]]:
                 said = ""
             if gone := [f for f in ("--session-id", "--resume", "--permission-mode", "dontAsk") if f not in said]:
                 why = f"claude --help doesn't name {', '.join(gone)}"
-        out.append((not why, f"headless conversations for {name} ({driver})" + (f": {why}" if why else "")))
+        where = ""
+        if not why and driver == "opencode":  # the service answers (#1748), never started from here
+            where = (", live on OpenCode's background service" if schedule.plugin_loaded() and service_url()
+                     else ", --standalone until OpenCode's background service runs (opencode service start)")
+        out.append((not why, f"headless conversations for {name} ({driver}{where})" + (f": {why}" if why else "")))
     return out
 
 
+def tmux_line() -> tuple[bool | None, str] | None:
+    """wb doctor's on tmux (#1748's PR 5), only while a token dispatches to Claude Code or `wb chat
+    live` is on; never BAD, as tmux is never required: `ok` found and on, else a `--` note."""
+    claude = any(r.get("dispatch") is True and (r.get("driver") or "claude") == "claude"
+                 for r in chat.agent_tokens().values())
+    if not (claude or live_on()):
+        return None
+    exe = tmux_bin()
+    ver = ""
+    if exe:
+        try:
+            ver = subprocess.run([exe, "-V"], capture_output=True, text=True, timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            ver = "tmux"
+    if live_on():
+        return (True, f"{ver or 'tmux'}: Claude's headless conversations run live (wb attach joins them)") if exe \
+            else (None, "tmux isn't on this PATH: Claude's headless conversations run as claude -p (wb attach "
+                        "joins them between turns)")
+    return (None, f"{ver} found: wb chat live on runs Claude's headless conversations where wb attach joins them "
+                  "mid-turn") if exe else None
+
+
+def _main(tid: str) -> int:
+    def end(signum, _frame):  # `wb attach --stop`: _run's except kills the turn's group on the way out
+        raise SystemExit(128 + signum)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, end)
+    return drive(tid)
+
+
 if __name__ == "__main__":
-    sys.exit(drive(sys.argv[1]))
+    sys.exit(_main(sys.argv[1]))
