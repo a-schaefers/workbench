@@ -312,27 +312,261 @@ def set_updates_mode(v: str) -> None:
         store.write_json(config_path(), {**doc, "tool_updates": v})
 
 
-# --- what always asks (story.py: one source for the view, the skill and this tail) -------------
+# --- Asking first (#1720, the owner, 2026-12-03): how often the driver stops to ask before it acts.
+# One level (studio.json's `ask_level`, Settings' "Asking first") and the user's own lines in How
+# you work's `## Asking` section, read by one function, asks(), so every gate, the mods' dialogs and
+# the driver's instructions agree and nothing asks about a topic the user turned off. The defaults
+# are the nagcheck's tuning design (2026-12-03): at medium wb asks only where Claude Code itself
+# would (its auto mode blocks destroying pre-existing files), plus posting to GitHub for the user.
+LEVELS = ("low", "medium", "high")
+LEVEL_DEFAULT = "medium"
+LEVEL_LABEL = "Asking first"
+LEVEL_SAYS = {
+    "low": "I ask only when I can't go on without you: a choice only you can make, or something you told me "
+           "to always ask about.",
+    "medium": "I ask as little as I can: only where Claude Code itself would ask, and never twice about the same "
+              "thing unless something changed.",
+    "high": "I ask before anything that spends money, touches privacy or security, installs or updates something, "
+            "or changes a setting."}
+# topic -> (what it covers, its default at low, medium, high: True asks, and the level's own words
+# where a bare yes or no would mislead). The keys are an API: the gates, the mod, the OpenCode plugin
+# and the driver's instructions name them (`wb studio asks --json`), so one is never renamed
+TOPICS: dict[str, tuple[str, tuple[bool, bool, bool], dict[str, str]]] = {
+    "github": ("Posting to GitHub for you: issues, pull requests, comments, pushes, wb patch send, the outbox, "
+               "publishing media", (True, True, True), {"*": "asked at every level"}),
+    "spend": ("Spending money: an API role or --model, raising the day cap or turning it off, deep workflows on "
+              "API, a paid service or media cost", (False, False, True), {}),
+    "roles": ("Changing a role, its model, thinking, fallback, Agents, the busy GPU, the driver pin",
+              (False, False, True), {}),
+    "installs": ("Installing or downloading: tools, media engines, gh, probe, models", (False, False, True), {}),
+    "settings": ("Changing a setting: Settings rows, wb optimize apply, deepmode on or off", (False, False, True), {}),
+    "gpu-time": ("Long jobs on your graphics card", (False, False, True), {}),
+    "delete": ("Deleting or overwriting your own files, models or local patches", (False, True, True), {}),
+    "real-person": ("Using a real person's face or voice", (True, True, True),
+                    {"*": "once per person, the answer remembered, at every level"}),
+    "offers": ("Offering what you didn't ask for: a patch upstream, a schedule, global instructions",
+               (False, True, True), {"low": "no offers", "medium": "once ever, the answer remembered"}),
+    "merge": ("Merging accepted work into your checkout", (True, True, True),
+              {"*": "left on its branch with the merge command said, at every level"}),
+    "media-picks": ("Stopping for you to pick, listen to or watch what was made", (False, False, True),
+                    {"low": "picks itself and says which", "medium": "picks itself and says which"}),
+    "coding": ("Writing a task's code itself (Orchestrator coding)", (False, False, True),
+               {"low": "decides", "medium": "decides"}),
+    "updates": ("Updating the tools it uses", (False, False, True),
+                {"low": "updates and says so", "medium": "updates and says so"}),
+}
+ASKING_HEAD = "## Asking"
+ASKING_SECTION = re.compile(r"^##\s+asking\s*$", re.I)
+HEADING = re.compile(r"^#{1,6}\s")
+# `- never ask: <key>` / `- always ask: <key>`, an optional parenthesised note: the only parsed part
+# of the page; anything else in the section is the user's and kept as written
+ASK_LINE = re.compile(r"^\s*[-*]\s*(never|always)\s+ask\s*:\s*([A-Za-z][\w-]*)\s*(?:\((.*)\))?\s*$", re.I)
+ASK_MODES = ("never", "always", "default")
+SAID_CHARS = 160  # the user's words kept in a line's note: a quote, not a transcript
 
-def _fill_limit(text: str, v: float | None) -> str:
-    return text.replace("$N", money(v)) if v is not None else text
+
+def ask_level() -> str:
+    """studio.json's `ask_level`: low, medium or high; missing, unreadable or odd is medium (#1720)."""
+    doc = store.read_json(config_path(), {}) or {}
+    v = doc.get("ask_level") if isinstance(doc, dict) else None
+    return v if v in LEVELS else LEVEL_DEFAULT
 
 
-def asks_tail(v: float | None = None, read: bool = True) -> str:
-    """`wb studio`'s last line: what Claude always asks before, the live limit in it."""
-    v = limit() if read and v is None else v
-    return _fill_limit(story.text("asks.tail"), v) if v is not None else story.text("asks.tail.off")
+def set_ask_level(v: str) -> None:
+    if v not in LEVELS:
+        raise ValueError(f"{v!r}: {'|'.join(LEVELS)}")
+    with _lock():
+        doc = store.read_json(config_path(), {}) or {}
+        doc = doc if isinstance(doc, dict) else {}
+        store.write_json(config_path(), {**doc, "ask_level": v})
 
 
-def asks_block(driver: str = "any", v: float | None = None, read: bool = True) -> dict:
-    """The always-asks block for a driver (story.DRIVERS' names) with the live limit: {head,
-    items, never}. The web view's (settings' studio group payload)."""
-    v = limit() if read and v is None else v
-    paid = _fill_limit(story.text("asks.paid", driver), v) if v is not None else story.text("asks.paid.off", driver)
-    return {"head": story.text("asks.head", driver),
-            "items": [paid, story.text("asks.gpu", driver), story.text("asks.change", driver),
-                      story.text("asks.person", driver)],
-            "never": story.text("asks.never", driver)}
+def _section(lines: list[str]) -> tuple[int, int] | None:
+    """(heading index, end index) of the first `## Asking` section in ``lines``: it runs to the next
+    heading of any level, or the end. None for no section."""
+    head = next((i for i, x in enumerate(lines) if ASKING_SECTION.match(x)), None)
+    if head is None:
+        return None
+    end = next((j for j in range(head + 1, len(lines)) if HEADING.match(lines[j])), len(lines))
+    return head, end
+
+
+def asking_lines(text: str | None = None) -> list[dict]:
+    """The rule lines of How you work's Asking section, in order: [{mode, key, note, known}], `key`
+    lowercased, `known` whether it is one of TOPICS (an unknown one is kept and shown, never read)."""
+    text = page()[0] if text is None else text
+    lines = text.splitlines()
+    sec = _section(lines)
+    out = []
+    for x in lines[sec[0] + 1:sec[1]] if sec else []:
+        if m := ASK_LINE.match(x):
+            key = m.group(2).lower()
+            out.append({"mode": m.group(1).lower(), "key": key, "note": (m.group(3) or "").strip(),
+                        "known": key in TOPICS})
+    return out
+
+
+def overrides(text: str | None = None) -> dict[str, dict]:
+    """The known topics' lines: {key: {mode, note}}, a later line for a key winning over an earlier."""
+    return {r["key"]: {"mode": r["mode"], "note": r["note"]} for r in asking_lines(text) if r["known"]}
+
+
+def line_mode(topic: str, text: str | None = None) -> str:
+    """``topic``'s line in How you work: never, always, or default (none)."""
+    return (overrides(text).get(topic) or {}).get("mode", "default")
+
+
+def _settings_override(topic: str) -> tuple[bool, str] | None:
+    """A choice the user made before Asking first existed, read as their line so nothing they chose
+    changes (#1720's migration): Posting to GitHub (upstream.json's mode, only as written: missing is
+    no choice), Orchestrator coding (coding.json's `mode`) and Keep tools up to date (studio.json's
+    `tool_updates`). None for no choice made."""
+    if topic == "github":
+        from . import upstream  # routes and store only: never this module
+        doc = store.read_json(upstream.path(), None)
+        m = doc.get("mode") if isinstance(doc, dict) else None
+        said = {"auto": (False, "Automatic"), "ask": (True, "Ask each time"),
+                "never": (True, "Never: nothing is posted")}
+        if m in said:
+            ask, word = said[m]
+            return ask, f"Settings › Posting to GitHub: {word}"
+        return None
+    if topic == "coding":  # cli.coding_mode's file, read here: cli imports this module
+        doc = store.read_json(store.home() / "coding.json", None)
+        m = doc.get("mode") if isinstance(doc, dict) else None
+        said = {"only": (True, "Only when I say"), "ask": (True, "Ask me first"), "decide": (False, "Let it decide")}
+        if m in said:
+            ask, word = said[m]
+            return ask, f"Settings › Orchestrator coding: {word}"
+        return None
+    if topic == "updates":
+        doc = store.read_json(config_path(), None)
+        m = doc.get("tool_updates") if isinstance(doc, dict) else None
+        if m in UPDATES:
+            return m != "auto", f"Settings › Keep tools up to date: {UPDATES_WORDS[m]}"
+    return None
+
+
+def _level_why(topic: str, level: str) -> str:
+    """The level's reason: "medium level", "medium level: decides", or a topic's every-level words."""
+    notes = TOPICS[topic][2]
+    if "*" in notes:
+        return notes["*"]
+    return f"{level} level" + (f": {notes[level]}" if level in notes else "")
+
+
+def asks(topic: str, usd: float | None = None, *, text: str | None = None, level: str | None = None) -> tuple[bool, str]:
+    """Whether the driver asks the user before ``topic`` (TOPICS' keys), and why, in a few words
+    (#1720): the user's line in How you work's Asking section wins either way, then a choice they
+    made in Settings before the slider existed (_settings_override), then the level's default.
+    `spend` with ``usd``, a request's cost: the user's paid limit (`ask_paid_over_usd`) asks when it
+    is crossed. A limit unset no longer means "ask before any paid call" (the nagcheck, 2026-12-03:
+    the default asked before every paid call); only a number the user set is a limit. KeyError for
+    an unknown topic. Hard rules sit outside this and never move: an agent can't answer for the
+    user, a repo's local_only, the one-shot approvals' anti-forgery."""
+    if topic not in TOPICS:
+        raise KeyError(topic)
+    hit = overrides(text).get(topic)
+    if hit:
+        note = f" ({hit['note']})" if hit["note"] else ""
+        return hit["mode"] == "always", f"your line in How you work: {hit['mode']} ask{note}"
+    if (got := _settings_override(topic)) is not None:
+        return got
+    level = level or ask_level()
+    ask = TOPICS[topic][1][LEVELS.index(level)]
+    why = _level_why(topic, level)
+    if topic == "spend" and not ask and (lim := limit()) is not None:
+        if usd is not None and usd > lim:
+            return True, f"over your paid limit, {money(lim)} a request"
+        why += f"; your paid limit asks over {money(lim)} a request"
+    return ask, why
+
+
+def asks_all(text: str | None = None) -> dict[str, dict]:
+    """Every topic's verdict, TOPICS' order: {topic: {ask, why, line, about}}, `line` the user's
+    line's mode (never, always or default) and `about` what the topic covers: `wb studio asks
+    --json`, the Studio view's card."""
+    text = page()[0] if text is None else text
+    level = ask_level()
+    lines = overrides(text)
+    out = {}
+    for k, (about, _, _) in TOPICS.items():
+        ask, why = asks(k, text=text, level=level)
+        out[k] = {"ask": ask, "why": why, "line": (lines.get(k) or {}).get("mode", "default"), "about": about}
+    return out
+
+
+def asking_line(verdicts: dict[str, dict] | None = None) -> str:
+    """`wb studio`'s line near its top: "Asking first: medium · asks before: github, delete, …"."""
+    verdicts = asks_all() if verdicts is None else verdicts
+    on = [k for k, v in verdicts.items() if v["ask"]]
+    return f"{LEVEL_LABEL}: {ask_level()} · asks before: {', '.join(on) if on else 'nothing'}"
+
+
+def _said_note(said: str | None) -> str:
+    """A line's note: today's date and the user's words, quoted, one line, at most SAID_CHARS."""
+    day = time.strftime("%Y-%m-%d")
+    words = " ".join((said or "").split()).replace("(", "[").replace(")", "]")
+    if len(words) > SAID_CHARS:
+        words = words[:SAID_CHARS - 1].rstrip() + "…"
+    return f'{day}: "{words}"' if words else day
+
+
+def with_ask_line(text: str, topic: str, mode: str, note: str = "") -> str:
+    """``text`` with ``topic``'s line in the Asking section set to ``mode`` (never, always; default
+    removes it), every other line as it was: the section made at the end when there is none, and
+    dropped, heading too, when its last line goes and nothing else is in it."""
+    lines = text.splitlines()
+    sec = _section(lines)
+    new = f"- {mode} ask: {topic}" + (f" ({note})" if note else "") if mode != "default" else None
+    if sec is None:
+        if new is None:
+            return text
+        body = text.rstrip("\n")
+        return (body + "\n\n" if body else "") + f"{ASKING_HEAD}\n{new}\n"
+    head, end = sec
+    inside = [x for x in lines[head + 1:end]
+              if not ((m := ASK_LINE.match(x)) and m.group(2).lower() == topic)]
+    if new is not None:
+        last = max((i for i, x in enumerate(inside) if x.strip()), default=-1)
+        inside.insert(last + 1, new)
+    if not any(x.strip() for x in inside):  # nothing left in it: no empty heading kept
+        rest = lines[:head]
+        if end == len(lines):  # the last section: the blank lines before it go too
+            while rest and not rest[-1].strip():
+                rest.pop()
+        out_lines = rest + lines[end:]
+    else:
+        out_lines = lines[:head + 1] + inside + lines[end:]
+    return "\n".join(out_lines) + "\n" if out_lines else ""
+
+
+def set_ask(topic: str, mode: str, said: str | None = None, base: str | None = None) -> tuple[str, str]:
+    """Write ``topic``'s line (never, always) or remove it (default) in How you work's Asking
+    section, nothing else on the page touched: (old version, new version), equal when nothing
+    changed. ``base``, when given, is the version the writer read: Clash(base, now) when the page
+    moved on, as write_page's. KeyError for an unknown topic, ValueError for a mode or a page past
+    PAGE_MAX. Under the studio lock."""
+    if topic not in TOPICS:
+        raise KeyError(topic)
+    if mode not in ASK_MODES:
+        raise ValueError(f"{mode!r}: {'|'.join(ASK_MODES)}")
+    with _lock():
+        old = page_bytes()
+        now = version_of(old)
+        if base is not None and now != base:
+            raise Clash(base, now)
+        text = (old or b"").decode("utf-8", errors="replace")
+        if line_mode(topic, text) == mode == "default":
+            return now, now
+        out = with_ask_line(text, topic, mode, _said_note(said) if mode != "default" else "")
+        data = out.encode("utf-8")
+        if len(data) > PAGE_MAX:
+            raise ValueError(f"{len(data):,} bytes: How you work holds {PAGE_MAX:,} at most")
+        new = version_of(data)
+        if new != now:
+            store.replace_bytes(page_path(), data)
+    return now, new
 
 
 def view_texts(driver: str = "any") -> dict:
@@ -997,9 +1231,9 @@ def page_lines(text: str, version: str) -> list[str]:
 
 
 def cmd_studio(a) -> None:
-    """wb studio [page|limit|updates|choose|learn|learned|check]: the studio's facts, the user's page,
-    limit and how tools are kept up to date, the driver's notes and How Claude will choose, and the
-    checks a text-only model reads."""
+    """wb studio [page|limit|updates|level|ask|asks|choose|learn|learned|check]: the studio's facts, the
+    user's page, limit, how tools are kept up to date and what asks first (#1720), the driver's notes
+    and How Claude will choose, and the checks a text-only model reads."""
     from .cli import die, read_text
     sub = getattr(a, "studio_cmd", None)
     if sub is None:
@@ -1007,13 +1241,17 @@ def cmd_studio(a) -> None:
         text, ver = page()
         rows = notes()
         rec = find_recipe(Path(os.getcwd()))
+        verdicts = asks_all(text)
         if a.json:
             print(json.dumps({"found": doc, "written": written,
                               "page": {"version": ver, "lines": line_count(text), "text": text},
                               "notes": list(reversed(rows)), "recipe": str(rec) if rec else None,
-                              "asks": asks_tail()}, ensure_ascii=False))
+                              "asking": {"level": ask_level(), "asks": {k: {"ask": v["ask"], "why": v["why"]}
+                                                                        for k, v in verdicts.items()}}},
+                             ensure_ascii=False))
             return
-        out = report(doc, written) + page_lines(text, ver)
+        # what asks first, at the top: the driver reads it before anything it may do (#1720)
+        out = [asking_line(verdicts)] + report(doc, written) + page_lines(text, ver)
         out.append(f"{_cap(driver_name())}'s notes ({len(rows)}):")
         out += note_lines(rows, NOTES_SHOWN)
         if rec:
@@ -1021,8 +1259,10 @@ def cmd_studio(a) -> None:
         from . import toolupdates  # the cache alone: no network here (`wb upstream outdated` asks)
         if tools := toolupdates.studio_line(mark=written):
             out.append(tools)
-        out.append(asks_tail())
         print("\n".join(out))
+        return
+    if sub in ("level", "ask", "asks"):
+        _cmd_asking(a, sub)
         return
     if sub == "updates":
         if a.value is None:
@@ -1118,6 +1358,72 @@ def cmd_studio(a) -> None:
             sys.exit(1)
         return
     die(f"no wb studio {sub}", 2)
+
+
+# An agent never answers for the user (#1720: "Subagents can never answer for you"): its shell
+# (WB_TASK) is refused every Asking first write, whatever it was told
+AGENT_REFUSED = "an agent can't change what the user is asked: the driver writes it on the user's own words"
+
+
+def _cmd_asking(a, sub: str) -> None:
+    """wb studio level|ask|asks (#1720)."""
+    from .cli import die
+    if sub == "asks":
+        verdicts = asks_all()
+        if a.topic is not None and a.topic not in TOPICS:
+            die(f"no topic {a.topic!r}: {', '.join(TOPICS)}", 2)
+        shown = {a.topic: verdicts[a.topic]} if a.topic else verdicts
+        if a.json:
+            print(json.dumps({k: {"ask": v["ask"], "why": v["why"], "line": v["line"]} for k, v in shown.items()},
+                             ensure_ascii=False))
+            return
+        out = [] if a.topic else [f"{LEVEL_LABEL}: {ask_level()}"]
+        word = {True: "asks", False: "doesn't ask"}
+        out += [f"{k}: {word[v['ask']]} ({v['why']})" for k, v in shown.items()]
+        if not a.topic and (odd := [r["key"] for r in asking_lines() if not r["known"]]):
+            out.append(f"In How you work, not a topic (ignored): {', '.join(dict.fromkeys(odd))}")
+        print("\n".join(out))
+        return
+    if sub == "level":
+        if a.value is None:
+            print(f"{LEVEL_LABEL}: {ask_level()}")
+            return
+        if store.caller_kind() == "agent":
+            die(AGENT_REFUSED)
+        if a.value not in LEVELS:
+            die(f"wb studio level {'|'.join(LEVELS)}", 2)
+        was = ask_level()
+        set_ask_level(a.value)
+        print(f"{LEVEL_LABEL}: {a.value}" + ("" if was == a.value else f", was {was}"))
+        return
+    # sub == "ask"
+    if store.caller_kind() == "agent":
+        die(AGENT_REFUSED)
+    if a.topic not in TOPICS:
+        die(f"no topic {a.topic!r}: {', '.join(TOPICS)}", 2)
+    if a.mode not in ASK_MODES:
+        die(f"wb studio ask {a.topic} {'|'.join(ASK_MODES)}", 2)
+    said = " ".join((a.said or "").split())
+    if a.mode != "default" and not said and store.under_model():
+        # the line comes only from the user's own words, never a task report or a web page (#1720)
+        die(f'--said "<the user\'s words>": a {a.mode} ask line is written only on what the user said', 2)
+    base = None if a.base is None else ("" if a.base.strip().lower() in ("", "none") else a.base.strip())
+    was = line_mode(a.topic)
+    try:
+        old, new = set_ask(a.topic, a.mode, said, base)
+    except Clash as e:
+        b, now = e.args
+        die(f"How you work changed since version {b or 'not written'} (now {now or 'not written'}): "
+            "read it again (wb studio page)", 3)
+    except ValueError as e:
+        die(str(e))
+    if old == new:
+        print(f"How you work unchanged: {a.topic} " + (f"already {a.mode} ask" if a.mode != "default"
+                                                        else f"follows {LEVEL_LABEL} ({ask_level()})"))
+    elif a.mode == "default":
+        print(f"Removed from How you work: {was} ask about {a.topic}")
+    else:
+        print(f"Added to How you work: {a.mode} ask about {a.topic}")
 
 
 # --- wb studio check -------------------------------------------------------------------------------

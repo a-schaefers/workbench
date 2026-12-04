@@ -397,7 +397,7 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertIn("a setting that costs money or posts stays asked", skill)
         self.assertIn("Never change a setting unasked", skill)  # the rule for every other setting stands
         self.assertIn("It keeps How you work up to date as it learns you, and tells you each change.",
-                      story.text("asks.never"))
+                      story.text("skill.asks", "claude-code"))
         self.assertIn("adds what it learns about how you work and tells you each change; edit anything", view)
         # the old words, nowhere the user or the driver reads them (Settings' own rule, "changes one
         # only when you ask and say yes", stands: the Settings tab holds no Studio row)

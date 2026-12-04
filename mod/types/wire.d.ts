@@ -225,11 +225,15 @@ export type SettingRow = {
   /** the `studio` group's (settings.studio_rows, the Studio view): `page` How you work (`value` its text,
    * `version` sha256[:12] or "" for not written, `lines`, `max` bytes, `ts` the file's mtime, `edited` its newest
    * logged change); `found` (`found` found.json or null, `age` seconds); `learned` (`notes`, newest first);
-   * `choose` (`choose` its lines, `ts`, `stale`: the page changed after they were written); `studio.asks` (`asks`,
-   * `intro`, `precedence`, `who`: story.py's words with the live limit) */
+   * `choose` (`choose` its lines, `ts`, `stale`: the page changed after they were written); `studio.asks` (kind
+   * `asking`, Asking first, #1720: `level`, `levels` its three stops, `topics` each topic's verdict, `unknown` the
+   * page's lines naming no topic, `version` the page's; `intro`, `precedence`, `who`: the view's words) */
   version?: string; lines?: number; choose?: string[]; max?: number; ts?: number | null; edited?: { ts: number; by: string } | null
   found?: StudioFound | null; age?: number | null; notes?: StudioNote[]; stale?: boolean
-  asks?: { head: string; items: string[]; never: string }; intro?: string; precedence?: string; who?: string
+  level?: string; levels?: SettingChoice[]; topics?: AskTopic[]; unknown?: string[]
+  intro?: string; precedence?: string; who?: string
+  /** a choice's one line on what the row is for (Asking first's, #1720) */
+  about?: string
   /** a role of the user's own's row (#1625): its card's title, the role's label */
   card?: string
   /** kind `form` (Add a role, #1625; a role's Used for and skill upload, #1652): its fields, posted together as one JSON string */
@@ -250,6 +254,9 @@ export type StudioFound = { v: 1; ts: number; who: string; where: string; cwd: s
   counts: { apps: number; connected: number; commands: number; generators: number; howtos: number }
   items: StudioItem[]; howtos_other: number; recipes: { path: string; seen: number }[]
   choose: string[]; choose_ts: number | null }
+/** one topic of Asking first (studio.asks_all, #1720): whether the driver asks before it and why, `line` the
+ * user's line in How you work's Asking section (never, always, or default: none), `about` what it covers */
+export type AskTopic = { topic: string; ask: boolean; why: string; line: 'never' | 'always' | 'default'; about: string }
 /** one of $WB_HOME/studio/notes.json's notes (studio.learn) */
 export type StudioNote = { id: string; ts: number; text: string }
 /** `wb settings offers --json` (settings.offers): the web's changes due a word, with help (offers)

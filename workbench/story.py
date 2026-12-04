@@ -73,12 +73,12 @@ DRIVERS: dict[str, dict[str, str]] = {
 # fresh install's /workbench sends after the procedure, both hosts' word for word: the mod's
 # FIRSTRUN_NOTE, #1190, and the OpenCode plugin's, which sent nothing, #1574, 2026-11-26; with a
 # request too, which it keeps for after First run, #1606, 2026-11-27; SKILL.md's *First task*
-# reads its `[workbench-firstrun]` tag by name). `studio.*` and `asks.*`: the studio's (`wb studio`,
-# studio.py): the Studio view's opening line and precedence footer, and what the driver always asks
-# before, said once for the view (studio.asks_block), `wb studio`'s last line (`asks.tail`, Off's
-# `asks.tail.off`) and the skill (`skill.asks`, below the table). `$N` is the user's paid limit, filled live
-# (studio._fill_limit): a story field would need a value every renderer has (the UX panel's
-# spec, 2026-12-02). `tour.*`: the web app's tour (tour.ts), a slide each, in its order: what Workbench is,
+# reads its `[workbench-firstrun]` tag by name). `studio.*`: the studio's (`wb studio`,
+# studio.py): the Studio view's opening line and precedence footer, and what the driver asks before,
+# as the skill quotes it (`skill.asks`, below the table; `$N` is the user's paid limit). The view and
+# `wb studio` say Asking first instead (#1720, 2026-12-03: studio.asks, the level and the user's lines),
+# so `asks.tail` and the view's fixed block went; the skill's quote goes with the instructions' rewrite.
+# `tour.*`: the web app's tour (tour.ts), a slide each, in its order: what Workbench is,
 # the terminal first, then the views it points at (the owner, 2026-12-02: "only up and running
 # essentials", in plain words, naming the orchestrator as the page's state does).
 TEXTS: dict[str, str] = {
@@ -134,21 +134,6 @@ TEXTS: dict[str, str] = {
                     "services you choose.",
     "studio.precedence": "When these disagree: what you say in the chat wins, then the project's recipe, then "
                          "How you work, then {who}'s notes.",
-    "asks.head": "{Who} asks you first before:",
-    "asks.paid": "Paying over $N for one request, or paying a service you didn't name",
-    "asks.paid.off": "Any paid call",
-    "asks.gpu": "Keeping the graphics card busy over 10 minutes",
-    "asks.change": "Overwriting, deleting or publishing anything",
-    "asks.person": "Using a real person's face or voice",
-    # How you work is the driver's to keep as it learns the user, each change said in a line (the
-    # owner, 2026-12-02: "i'd prefer this stuff is automatically updated by claude/orchestrators";
-    # "unless you ask" was "just too damn rigid"): only the originals and installs still wait for a yes
-    "asks.never": "It never touches your originals or installs a tool unless you ask. It keeps How you work "
-                  "up to date as it learns you, and tells you each change.",
-    "asks.tail": "Asks before: paid over $N (or a service you didn't name) · graphics card over 10 min · "
-                 "overwrite, delete, publish · a real person's face or voice",
-    "asks.tail.off": "Asks before: any paid call · graphics card over 10 min · overwrite, delete, publish · "
-                     "a real person's face or voice",
     "tour.welcome": "Workbench is a harness: {orchestrator_intro} hands work to agents running on your graphics "
                     "card or on API models, then checks what they made. This page is its dashboard.",
     "tour.terminal": "Open {orchestrator} in your project and type `/workbench`, then work as you always do: it "
@@ -159,7 +144,7 @@ TEXTS: dict[str, str] = {
     "tour.stats": "What's running right now, and what was spent: API dollars, graphics card energy and "
                   "{orchestrator}'s tokens.",
     "tour.studio": "Pictures, sound, video and 3D. Here you'll find notes on how you like your work done (kept up to "
-                   "date by {orchestrator} as it learns you), the tools it can use, and what it always asks you first.",
+                   "date by {orchestrator} as it learns you), the tools it can use, and when it asks you first.",
     "tour.settings": "Choose which models do the work for each role (on your graphics card or by API), the daily "
                      "spending cap, and the rest. What you set here is what {orchestrator} follows. Each row says "
                      "what it does.",
@@ -174,13 +159,26 @@ TEXTS: dict[str, str] = {
 }
 
 # What always asks, as the skill's reference/creative.md quotes it to the driver (the consult's
-# triggers, the UX panel's spec, 2026-12-02): made of the `asks.*` sentences themselves, so the
-# skill, the Studio view and `wb studio`'s last line can't say different things. A `skill.*` key, so
+# triggers, the UX panel's spec, 2026-12-02). A `skill.*` key, so
 # the OpenCode plugin's skill.ts puts OpenCode's in its place; `$N` stays as written (the skill says
 # what it stands for).
-TEXTS["skill.asks"] = "\n".join(["> " + TEXTS["asks.head"],
-                                 *(f"> - {TEXTS[k]}" for k in ("asks.paid", "asks.gpu", "asks.change", "asks.person")),
-                                 ">", "> " + TEXTS["asks.never"]])
+# Its sentences were the Studio view's fixed block too, which Asking first replaced (#1720,
+# 2026-12-03): the quote stays word for word until the instructions' rewrite
+_ASKS = {
+    "head": "{Who} asks you first before:",
+    "paid": "Paying over $N for one request, or paying a service you didn't name",
+    "gpu": "Keeping the graphics card busy over 10 minutes",
+    "change": "Overwriting, deleting or publishing anything",
+    "person": "Using a real person's face or voice",
+    # How you work is the driver's to keep as it learns the user, each change said in a line (the
+    # owner, 2026-12-02: "i'd prefer this stuff is automatically updated by claude/orchestrators";
+    # "unless you ask" was "just too damn rigid"): only the originals and installs still wait for a yes
+    "never": "It never touches your originals or installs a tool unless you ask. It keeps How you work "
+             "up to date as it learns you, and tells you each change.",
+}
+TEXTS["skill.asks"] = "\n".join(["> " + _ASKS["head"],
+                                 *(f"> - {_ASKS[k]}" for k in ("paid", "gpu", "change", "person")),
+                                 ">", "> " + _ASKS["never"]])
 
 # The drivers a key is said for, when not all: the grant names a command only those two have.
 # A refusal and a skill block are a host's own (OpenCode has no plan dialog to refuse).

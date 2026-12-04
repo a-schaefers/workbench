@@ -580,14 +580,19 @@ closed (its `text` the run's flow, phase, stage counts and spend; its choices `s
 `GET /api/settings?group=studio` is the Studio view's rows alone, read in-process (any other `group` is 400):
 `studio.page` (`kind: page`: `value` How you work's text, `version` (sha256 of its bytes, 12 hex; `""` for no page),
 `lines`, `max` (8,000 bytes), `ts` (the file's mtime), `edited: {ts, by}|null` (its newest recorded change));
-`studio.limit` (`number`, `unit: usd-request`, null for Off: ask before any paid call); `studio.found` (`kind:
+`studio.limit` (`number`, `unit: usd-request`, null for Off: no limit); `studio.found` (`kind:
 found`: `found`, the driver's look as `wb studio` wrote it, or null; `age` in seconds); `studio.learned` (`kind:
 learned`: `notes: [{id, ts, text}]`, newest first) and, with any, `studio.drop` (an action, a `Drop` choice per
 note, its value the note's id); `studio.choose` (`kind: choose`: `choose`, How the driver will choose, its lines;
-`ts`; `stale`: the page changed after them); `studio.asks` (info: `asks: {head, items, never}`, what always asks
-with the live limit, `intro`, `precedence`, `who`: the driver they name, the state's `driver` when one is known).
+`ts`; `stale`: the page changed after them); `studio.level` (`choice`, group `shared`: Asking first, `low`,
+`medium` or `high`); `studio.asks` (`kind: asking`, Asking first's card: `text`, `level`, `levels` its three
+choices, `topics: [{topic, ask, why, line, about}]` (`line`: `never`, `always` or `default`, the user's line in How
+you work), `unknown` (the Asking section's keys naming no topic), `version` (the page's), `intro`, `precedence`,
+`who`: the driver they name, the state's `driver` when one is known).
 `found`, `learned` and `choose` take no value. `studio.limit` takes dollars (`2`, `0.50`, `0,50`) or null; a
-thousands comma (`1,000`) is a 400.
+thousands comma (`1,000`) is a 400. `studio.asks` takes `{topic, mode, base}` as one JSON string (`mode`:
+`default`, `never` or `always`; `base` the page version read): the topic's line in How you work, a 409 when the
+page changed since `base`.
 
 ### `POST /api/settings` (user only)
 `{key, value}` (`value`: a string, a number, or null for a number row's off), JSON only (else 415

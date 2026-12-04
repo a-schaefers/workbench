@@ -8,7 +8,9 @@
 // the one write path (POST /api/settings, `wb studio page --set-file`, `wb studio limit`), logged in
 // Recent changes, the driver's own writes too; What the driver can use and How it will choose are found.json as
 // `wb studio` wrote it from the driver's own shell, never probed by the server; the driver's notes are
-// its own, each with a Drop (the click is the yes). Settings skips the group and points here.
+// its own, each with a Drop (the click is the yes); Asking first (#1720) is the level and every topic's
+// verdict, each topic's toggle writing its line in How you work (`wb studio ask`). Settings skips the
+// group and points here.
 //
 // The cards are built once and filled in place, never redrawn whole: the page's editor and the limit's
 // box keep their focus, caret and text through a background read, and a button is never swapped out
@@ -23,6 +25,9 @@
     const POLL_MS = 30000; // read again while shown: a look or a note changes no setting
     const OPEN_KEY = 'wb-studio-open', DRAFT_KEY = 'wb-studio-draft';
     const PAGE = 'studio.page', LIMIT = 'studio.limit', DROP = 'studio.drop';
+    const ASKS = 'studio.asks', LEVEL = 'studio.level'; // Asking first's card and its level (#1720)
+    // a topic's three states: its line in How you work's Asking section, or none (the level decides)
+    const LINES = [['default', 'Default'], ['never', 'Never'], ['always', 'Always']];
     const GROUPS = [['pictures', 'Pictures', 'Pictures'], ['3d', '3D', '3D'],
         ['sound', 'Sound and music', 'Sound'], ['video', 'Video', 'Video'], ['other', 'Other', 'Other']];
     const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe']); // the lane's two: enough for cuts, not for drawing
@@ -136,7 +141,7 @@
     const pageText = () => String(pageRow()?.value ?? '');
     const version = () => pageRow()?.version ?? '';
     // the driver as the page names it: the listener's, else the one the rows were written for
-    const who = () => driverWho && !driverWho.includes(' or ') ? driverWho : (row('studio.asks')?.who || STORY_DRIVERS['any'].who);
+    const who = () => driverWho && !driverWho.includes(' or ') ? driverWho : (row(ASKS)?.who || STORY_DRIVERS['any'].who);
     let draft = null;
     let offer = null; // a draft this device kept (wb-studio-draft), offered back once
     let offered = false; // looked for it once, at the first rows
@@ -149,6 +154,8 @@
     let limitRefusal = '';
     let dropping = ''; // the note whose Drop waits
     let notesRefusal = '';
+    let asking = ''; // Asking first's write out: 'level', or the topic whose line is
+    let askRefusal = '';
     function setDraft(text) {
         if (text === pageText() && (!draft || draft.base === version()))
             draft = null;
@@ -250,6 +257,24 @@
             notesRefusal = `That note wasn't dropped: ${String(r.body.error || (r.status ? `the server said ${r.status}` : "the computer didn't answer")).replace(/^wb: /, '')}`;
         update();
     }
+    // Asking first (#1720): the level through its Settings row, a topic's line through the card's own row
+    // ({topic, mode, base}: refused over a page changed since it was read, as a Save is)
+    async function askWrite(what, key, value, done) {
+        if (asking)
+            return;
+        asking = what;
+        askRefusal = '';
+        update();
+        const r = await write(key, value);
+        asking = '';
+        if (r.ok)
+            WB.toast(done);
+        else
+            askRefusal = r.body.page || `Not changed: ${String(r.body.error || (r.status ? `the server said ${r.status}` : "the computer didn't answer")).replace(/^wb: /, '')}`;
+        update();
+    }
+    const setLevel = (v) => askWrite('level', LEVEL, v, `Asking first: ${v}.`);
+    const setLine = (t, mode) => askWrite(t.topic, ASKS, JSON.stringify({ topic: t.topic, mode, base: version() }), mode === 'default' ? `${t.topic}: as Asking first says.` : `${t.topic}: ${mode} ask, in How you work.`);
     async function load() {
         const n = ++reads;
         try {
@@ -284,12 +309,11 @@
     let root = null;
     const head = el('div', 'sd-head');
     const intro = el('p', 'sd-intro');
-    const asks = el('aside', 'sd-asks');
     const failBox = el('div', 'card sd-fail');
     const cols = el('div', 'sd-cols');
     const left = el('div', 'sd-col'), right = el('div', 'sd-col');
     const foot = el('p', 'small sd-foot');
-    head.append(intro, asks);
+    head.append(intro);
     function card(k) {
         const box = el('details', 'card set-fold sd-card');
         box.dataset.card = k;
@@ -305,7 +329,8 @@
         return { box, title, sum, body, sig: '' };
     }
     const chooseCard = card('choose'), pageCard = card('page'), foundCard = card('found'), notesCard = card('notes');
-    const CARDS = [['choose', chooseCard], ['page', pageCard], ['found', foundCard], ['notes', notesCard]];
+    const askCard = card('asking');
+    const CARDS = [['choose', chooseCard], ['page', pageCard], ['asking', askCard], ['found', foundCard], ['notes', notesCard]];
     // a card's body drawn again only when what it shows changed: a background read never swaps a button
     // out from under a press
     const fill = (c, sig, draw) => {
@@ -787,23 +812,64 @@
         });
     }
     function fillHead() {
-        const a = row('studio.asks');
+        const a = row(ASKS);
         intro.textContent = a?.intro || '';
         foot.textContent = a?.precedence || '';
-        asks.replaceChildren();
-        if (a?.asks) {
-            asks.append(el('p', 'sd-asks-head', a.asks.head));
-            const ul = el('ul', 'sd-asks-list');
-            for (const t of a.asks.items)
-                ul.append(el('li', '', t));
-            asks.append(ul, el('p', 'small', a.asks.never));
+    }
+    // a radio group of buttons, as the clash's switch is (a class of its own: the browser test finds the
+    // clash's by .sd-seg): the arrows move between them, a click picks one
+    function radios(label, options, now, busy, pick) {
+        const seg = el('div', 'seg sd-ask-seg');
+        seg.setAttribute('role', 'radiogroup');
+        seg.setAttribute('aria-label', label);
+        for (const [v, text] of options) {
+            const b = button('', text, () => { if (v !== now)
+                pick(v); });
+            b.setAttribute('role', 'radio');
+            b.setAttribute('aria-checked', String(v === now));
+            b.tabIndex = v === now ? 0 : -1;
+            b.disabled = busy;
+            seg.append(b);
         }
-        asks.hidden = !a?.asks;
+        seg.addEventListener('keydown', e => WB.roving(e, [...seg.querySelectorAll('[role="radio"]')]));
+        return seg;
+    }
+    // Asking first (#1720, the owner, 2026-12-03): the level, then each topic, whether it is asked and why
+    // (the level, or the user's own line), its toggle default / never / always
+    function fillAsking() {
+        const r = row(ASKS), w = who(), topics = r?.topics || [], level = String(r?.level || 'medium');
+        askCard.box.hidden = !r;
+        askCard.title.textContent = 'Asking first';
+        const on = topics.filter(t => t.ask).map(t => t.topic);
+        askCard.sum.textContent = r ? `${level} · ${on.length ? `asks before ${on.length}` : 'asks before nothing'}` : '';
+        fill(askCard, JSON.stringify([level, r?.levels, topics, r?.unknown, asking, askRefusal, w]), body => {
+            body.append(el('p', 'small sd-dim', `How often ${w} stops to ask you before it acts.`));
+            const levels = (r?.levels || []).map(c => [c.value, c.label.replace(/ \(default\)$/, '')]);
+            body.append(radios('Asking first', levels, level, !!asking, setLevel));
+            const says = (r?.levels || []).find(c => c.value === level)?.says;
+            if (says)
+                body.append(para('small set-says', says));
+            const list = el('ul', 'sd-topics');
+            for (const t of topics) {
+                const li = el('li', 'sd-topic');
+                li.dataset.topic = t.topic;
+                const top = el('div', 'sd-topic-head');
+                top.append(el('span', 'sd-tname', t.about), el('span', `small sd-tstate${t.ask ? ' sd-asked' : ''}`, t.ask ? 'asks' : "doesn't ask"));
+                li.append(top, el('p', 'small sd-dim sd-why', `${t.topic} · ${t.why}`), radios(`${t.topic}: your line in How you work`, LINES, t.line, !!asking, v => setLine(t, v)));
+                list.append(li);
+            }
+            body.append(list);
+            if (r?.unknown?.length)
+                body.append(el('p', 'small sd-dim', `In How you work, not a topic (ignored): ${r.unknown.join(', ')}`));
+            if (askRefusal)
+                body.append(el('p', 'small set-refused', askRefusal));
+            body.append(el('p', 'small sd-dim', `Never and Always are lines in How you work's Asking section: they beat the level. ${w} adds one when you tell it, and says so.`));
+        });
     }
     // the cards' places: two columns from 1100 px (How you work and the notes on the left), else one
     // in the phone's order, the answer first
     function layout() {
-        const want = columns.matches ? [[pageCard, notesCard], [chooseCard, foundCard]] : [[chooseCard, pageCard, foundCard, notesCard]];
+        const want = columns.matches ? [[pageCard, askCard, notesCard], [chooseCard, foundCard]] : [[chooseCard, pageCard, askCard, foundCard, notesCard]];
         const holders = columns.matches ? [left, right] : [left];
         const same = holders.every((h, i) => h.childElementCount === want[i].length && want[i].every((c, j) => h.children[j] === c.box))
             && cols.childElementCount === holders.length;
@@ -836,6 +902,7 @@
         fillChoose();
         fillPage();
         fillLimit();
+        fillAsking();
         fillFound();
         fillNotes();
         refreshAges();

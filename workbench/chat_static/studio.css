@@ -4,13 +4,14 @@
 #studio-body [hidden], .sd-sheet[hidden], .sd-sheet [hidden] { display: none !important; }
 .view-in .sd-title { margin: 2px 2px 4px; font: 600 22px/1.25 var(--serif); letter-spacing: .01em; }
 .view-in .sd-intro { margin: 0 2px 12px; font-size: 15px; line-height: 1.45; color: var(--dim); max-width: 46em; }
-/* what always asks: one quiet block over the cards, a rule in the accent at its edge */
-.sd-asks { margin: 0 0 14px; padding: 10px 14px; border-left: 3px solid var(--accent); border-radius: 4px 12px 12px 4px;
-  background: var(--panel); font-size: 14px; line-height: 1.45; }
-.view-in .sd-asks p { margin: 0; }
-.sd-asks-head { font-weight: 600; }
-.sd-asks-list { margin: 4px 0 6px; padding-left: 1.2em; }
-.sd-asks-list li { margin: 1px 0; }
+/* Asking first (#1720): the level's switch, then a row per topic, whether it asks, why and its toggle */
+.sd-topics { list-style: none; margin: 10px 0 8px; padding: 0; display: grid; gap: 10px; }
+.sd-topic { padding: 8px 0 0; border-top: 1px solid var(--line); min-width: 0; }
+.sd-topic-head { display: flex; align-items: baseline; gap: 8px; }
+.sd-tname { flex: 1; min-width: 0; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.view-in .sd-tstate { flex: none; color: var(--dim); }
+.view-in .sd-tstate.sd-asked { color: var(--fg); font-weight: 600; }
+.view-in .sd-topic .sd-why { margin: 2px 0 6px; }
 .view-in .sd-foot { margin: 14px 2px 0; max-width: 46em; }
 
 /* the cards: one column in the phone's order, two from 1100 px (How you work and the notes left) */
@@ -52,9 +53,11 @@
 /* a Save that clashed: the switch between yours and the page as it is now (#1563's inline pattern) */
 .sd-clash-box { margin: 0 0 10px; }
 .view-in .sd-clash-box p.set-refused { margin: 0 0 6px; }
-.seg.sd-seg { margin: 4px 0 8px; }
-.seg.sd-seg button:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
-.seg.sd-seg button[aria-checked="true"]:focus-visible { outline-color: var(--accent-fg); }
+.seg.sd-seg, .seg.sd-ask-seg { margin: 4px 0 8px; }
+.seg.sd-seg button:focus-visible, .seg.sd-ask-seg button:focus-visible { outline: 2px solid var(--fg); outline-offset: -2px; }
+.seg.sd-seg button[aria-checked="true"]:focus-visible, .seg.sd-ask-seg button[aria-checked="true"]:focus-visible { outline-color: var(--accent-fg); }
+.seg.sd-ask-seg { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.view-in .sd-ask-seg button:disabled { opacity: .55; cursor: default; }
 .sd-saved { margin: 2px 0 8px; padding: 10px 12px; max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 12px;
   background: var(--bg); font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sd-add { color: var(--ok-text); }

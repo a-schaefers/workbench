@@ -4349,6 +4349,10 @@ def settings_lines(rows: list[dict]) -> list[str]:
             out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('choose') or [])} lines"
                        + (", before the last change to How you work" if r.get("stale") else ""))
             continue
+        if kind == "asking":  # Studio's Asking first card (#1720): its topics' lines are wb studio ask's
+            out.append(f"  {r['key']}: {r['text']} (wb studio asks says why; wb studio ask <topic> "
+                       "never|always|default --said \"<the user's words>\" writes a topic's line)")
+            continue
         choices = r.get("choices") or []
         if kind == "action":
             out.append(f"  {r['key']}: {r['text']}")
@@ -11025,8 +11029,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("args", nargs="*", help="the note (add), or its numbers (drop)")
     s.set_defaults(f=cmd_notes)
     s = sub.add_parser("studio", help="what the driver makes pictures, sound, video and 3D with: look and "
-                       "report (found.json), How you work, the paid limit, tool updates, its notes, How it will choose, checks")
-    s.add_argument("--json", action="store_true", help="the look, the page, the notes and the asks line as JSON")
+                       "report (found.json), How you work, the paid limit, tool updates, Asking first, its notes, How it will "
+                       "choose, checks")
+    s.add_argument("--json", action="store_true", help="the look, the page, the notes and Asking first as JSON")
     ss = s.add_subparsers(dest="studio_cmd")
     x = ss.add_parser("page", help="print How you work and its version, or write it over that version")
     x.add_argument("--set-file", metavar="F", help="write F's text (UTF-8, 8,000 bytes at most; - for stdin)")
@@ -11038,6 +11043,20 @@ def parser() -> argparse.ArgumentParser:
     x = ss.add_parser("updates", help="print or set how the driver keeps the tools it uses up to date: "
                       "auto (default: updates them and says so), ask (one question first), off (reports only)")
     x.add_argument("value", nargs="?", metavar="auto|ask|off")
+    # Asking first (#1720): the level, a topic's line in How you work, and every topic's verdict
+    x = ss.add_parser("level", help="print or set Asking first: low, medium (default) or high")
+    x.add_argument("value", nargs="?", metavar="low|medium|high")
+    x = ss.add_parser("ask", help="write a topic's line in How you work's Asking section: never or always "
+                      "ask, or default (the line removed: the level decides)")
+    x.add_argument("topic")
+    x.add_argument("mode", metavar="never|always|default")
+    x.add_argument("--said", metavar="WORDS", help="the user's own words, kept in the line's note "
+                   "(needed from a driver for never and always)")
+    x.add_argument("--base", metavar="VERSION", help="the page version read ('' for not written); "
+                   "another one now is refused, exit 3")
+    x = ss.add_parser("asks", help="whether the driver asks before each topic, and why")
+    x.add_argument("topic", nargs="?")
+    x.add_argument("--json", action="store_true", help="{topic: {ask, why, line}}")
     x = ss.add_parser("choose", help="replace How the driver will choose: up to 5 lines of 80 characters, "
                       "each ending with its source tag")
     x.add_argument("lines", nargs="+", metavar="LINE")
