@@ -2204,6 +2204,10 @@ def notice_done(msg_id: str, thread: str | None = None) -> bool:
 # card as web or terminal by how the call went. The web's answer row carries `sig`, an HMAC of its
 # id and reply under the user's web app key (answer_sig), which no orchestrator reads (#1707): the
 # hook takes an answer only with it, so a row a model's shell appended by hand answers nothing.
+# Every reader folds only signed rows (_asks, #1776, 2026-12-04): the OpenCode plugin took an
+# unsigned row from the file as the user's Allow once, and the page then 409'd the user's own
+# answer; now such a row is no answer anywhere, the card stays open, and the plugin asks wb
+# (`wb chat ask --answer-of`, ask_answered) rather than reading the row itself.
 ASKS = "asks.jsonl"
 ASK_KINDS = ("permission", "question")
 ASK_REPLIES = ("once", "reject")  # never "always": it saves a project rule, the terminal's to make
@@ -2274,18 +2278,26 @@ def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=
     return store.append_jsonl(asks_path(), row)
 
 
-def answer_sig(ask_id: str, reply: str) -> str:
+def answer_sig(ask_id: str, reply: str, key: str | None = None) -> str:
     """The web's answer's mark (#1712): HMAC-SHA256 of the card's id and the reply under the user's
-    web app key, which only the server and the user hold."""
-    return hmac.new(token().encode(), f"{ask_id}\n{reply}".encode(), hashlib.sha256).hexdigest()
+    web app key (``key``, else read), which only the server and the user hold."""
+    return hmac.new((key or token()).encode(), f"{ask_id}\n{reply}".encode(), hashlib.sha256).hexdigest()
+
+
+def _signed(r: dict, key: str) -> bool:
+    """An `answer` row the server wrote (#1712, #1776): its `sig` is answer_sig of its id and reply
+    under ``key`` (the user's web app key). A row a model's shell appended by hand is not."""
+    reply, sig = r.get("reply"), r.get("sig")
+    return reply in (*ASK_REPLIES, "answer") and isinstance(sig, str) \
+        and hmac.compare_digest(sig, answer_sig(r["id"], reply, key))
 
 
 def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
     """The mod's hook, waiting on its card (`wb chat ask --wait=<id>`, #1712): the web's answer,
     `once` or `reject`, while the card isn't settled; `settled` once it is (or gone: its Claude Code
-    ended); `unsigned` for an answer row without the server's mark (answer_sig: not the user's);
-    `off` with web answers off; `waiting` after ``timeout`` seconds with none of these. Woken by
-    the chat directory's changes. KeyError: no such card."""
+    ended); `off` with web answers off; `waiting` after ``timeout`` seconds with none of these. An
+    answer row without the server's mark (answer_sig: not the user's) is no answer (_asks, #1776):
+    the wait goes on. Woken by the chat directory's changes. KeyError: no such card."""
     deadline = time.monotonic() + timeout
     w = Watcher(chat_dir())  # before the first look, so an answer between the two isn't missed
     try:
@@ -2296,12 +2308,8 @@ def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
                 raise KeyError(ask_id)
             if "settled" in c or _ask_gone(c, store.now()):
                 return "settled"
-            if "answer" in c:
-                got = next(r for r in rows if isinstance(r, dict) and r.get("id") == ask_id and r.get("kind") == "answer")
-                reply = got.get("reply")
-                ok = reply in ASK_REPLIES and isinstance(got.get("sig"), str) \
-                    and hmac.compare_digest(got["sig"], answer_sig(ask_id, reply))
-                return reply if ok else "unsigned"
+            if "answer" in c and c["answer"].get("reply") in ASK_REPLIES:
+                return c["answer"]["reply"]
             if not answers_on():
                 return "off"
             left = deadline - time.monotonic()
@@ -2313,16 +2321,18 @@ def ask_wait(ask_id: str, timeout: float = ASK_WAIT_S) -> str:
 
 
 def _asks(rows: list[dict]) -> dict[str, dict]:
-    """The cards as their rows fold, by id: the `open` row, with `answer` (the web's, the first)
-    and `settled` ({how, reply?, ts}) once there."""
+    """The cards as their rows fold, by id: the `open` row, with `answer` (the web's, the first
+    the server signed: _signed, #1776) and `settled` ({how, reply?, ts}) once there."""
     cards: dict[str, dict] = {}
+    key = None
     for r in rows:
         if not isinstance(r, dict) or not isinstance(r.get("id"), str):
             continue
         if r.get("kind") == "open":
             cards.setdefault(r["id"], dict(r))
         elif (c := cards.get(r["id"])) is not None and r.get("kind") == "answer":
-            c.setdefault("answer", {k: r[k] for k in ("reply", "answers", "ts") if k in r})
+            if "answer" not in c and _signed(r, key := key or token()):
+                c["answer"] = {k: r[k] for k in ("reply", "answers", "ts") if k in r}
         elif c is not None and r.get("kind") == "settled":
             c.setdefault("settled", {k: r[k] for k in ("how", "reply", "ts") if k in r})
     return cards
@@ -2337,6 +2347,21 @@ def _ask_gone(c: dict, now: float) -> bool:
     if now - float(c.get("ts") or 0) > ASK_OPEN_MAX:
         return True
     return c.get("machine") == store.machine() and not _alive(c.get("pid"), c.get("start"))
+
+
+def ask_answered(ask_id: str) -> dict | str:
+    """The OpenCode plugin's look at its card (`wb chat ask --answer-of=<id>`, #1776): the web's
+    answer the server signed, `{reply, answers?}`, while the card isn't settled; `settled` once it
+    is (or gone); `none` while there is none (a row appended by hand is none). The plugin never
+    reads the key the mark needs (#1707). KeyError: no such card."""
+    c = _asks(store.read_jsonl_tail(asks_path(), ASK_TAIL)).get(ask_id)
+    if c is None:
+        raise KeyError(ask_id)
+    if "settled" in c or _ask_gone(c, store.now()):
+        return "settled"
+    if "answer" not in c:
+        return "none"
+    return {k: c["answer"][k] for k in ("reply", "answers") if k in c["answer"]}
 
 
 def ask_settle(ask_id: str, how: str, reply: str | None = None) -> bool:
@@ -2388,7 +2413,7 @@ def ask_answer(body: dict) -> tuple[int, dict]:
             return 400, {"error": "a question is answered with answers, or reject to dismiss it"}
         row = {"kind": "answer", "id": ask_id, "reply": reply or "answer",
                **({"answers": answers} if answers is not None else {}), "by": "web",
-               "sig": answer_sig(ask_id, reply or "answer"), "ts": store.now()}  # the mod takes it only signed (#1712)
+               "sig": answer_sig(ask_id, reply or "answer"), "ts": store.now()}  # taken only signed (#1712, #1776)
         store.append_locked(path, row)
     return 200, {"id": ask_id, "state": "answering"}
 

@@ -9438,8 +9438,9 @@ def chat_ask(a) -> None:
     asking conversation's session posts a card and prints its id (`off` while the web's answers are
     off: nothing written); the mod's, a permission, names its Claude Code (`--pid`) and session
     (`--session`); `--wait=<id>` waits up to chat.ASK_WAIT_S for the web's answer (the mod's hook:
-    once, reject, settled, unsigned, off or waiting, chat.ask_wait); `--done <id> --ended
-    web|terminal|cancelled|refused [--reply once|reject|answer]` settles one. `wb chat ask list`:
+    once, reject, settled, off or waiting, chat.ask_wait); `--answer-of=<id>` looks once (the
+    OpenCode plugin's, #1776: the signed answer as JSON, `none` or `settled`, chat.ask_answered);
+    `--done <id> --ended web|terminal|cancelled|refused [--reply once|reject|answer]` settles one. `wb chat ask list`:
     the cards not settled, one JSON line each. Never an agent's."""
     if a.id == "list":
         for c in chat.asks_open():
@@ -9456,6 +9457,13 @@ def chat_ask(a) -> None:
             print(chat.ask_wait(a.wait))
         except KeyError:
             die(f"wb chat ask --wait: no ask {a.wait[:64]}")
+        return
+    if a.answer_of:
+        try:
+            got = chat.ask_answered(a.answer_of)
+        except KeyError:
+            die(f"wb chat ask --answer-of: no ask {a.answer_of[:64]}")
+        print(got if isinstance(got, str) else json.dumps(got))
         return
     if a.done:
         if a.ended not in chat.ASK_HOW or (a.reply and a.reply not in (*chat.ASK_REPLIES, "answer")):
@@ -13007,6 +13015,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--questions", help=argparse.SUPPRESS)  # ask: a question form's questions, JSON
     s.add_argument("--ended", help=argparse.SUPPRESS)  # ask --done: how it ended (chat.ASK_HOW)
     s.add_argument("--reply", help=argparse.SUPPRESS)  # ask --done: what OpenCode took
+    s.add_argument("--answer-of", help=argparse.SUPPRESS)  # ask: the plugin's look at its card's signed answer (#1776)
     # one --wait for both (#1711, #1712 added one each): thread attach's seconds, ask's id
     s.add_argument("--wait", metavar="S", help="thread attach: seconds to wait for a headless "
                    "conversation's running turn to end (default 90)")
