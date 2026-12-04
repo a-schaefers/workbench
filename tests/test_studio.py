@@ -267,6 +267,32 @@ class Studio(tw.Base):
         self.assertNotIn("key", items["Krita"])
         self.assertEqual((doc["counts"]["services"], doc["howtos_other"]), (0, 1))
 
+    # Naming the service in How you work made it a missing placeholder the how-to joined: "how-to,
+    # named in How you work, not found here", no service (the review, 2026-12-04)
+    def test_a_service_or_howto_named_in_how_you_work_is_found_and_never_said_not_found_here(self):
+        self.skill("pixelforge", self.PIXELFORGE)
+        self.skill("write-release-notes", "---\nname: w\ndescription: release notes\n---\n")
+        with mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
+            doc = self.look("Video through `pixelforge`; notes with `write-release-notes`.")
+        items = {it["name"]: it for it in doc["items"]}
+        svc = items["pixelforge"]
+        self.assertEqual((svc["group"], svc["how"], svc["key"], svc["key_set"]),
+                         ("pictures", ["service"], "PIXELFORGE_API_KEY", True))
+        self.assertNotIn("missing", svc)
+        self.assertEqual(studio._tags(svc), "service")
+        self.assertEqual(items["write-release-notes"]["how"], ["howto"])
+        self.assertNotIn("missing", items["write-release-notes"])
+        self.assertEqual(doc["counts"]["services"], 1)
+
+    def test_a_skill_naming_another_providers_key_first_is_given_its_own(self):
+        self.skill("pixelforge", self.PIXELFORGE.replace(
+            "Send each", "Unlike OPENAI_API_KEY and OPENAI_API_KEY elsewhere, send each"))
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "set", "PIXELFORGE_API_KEY": ""}):
+            svc = {it["name"]: it for it in self.look()["items"]}["pixelforge"]
+        self.assertEqual((svc["key"], svc["key_set"]), ("PIXELFORGE_API_KEY", False))
+        self.assertEqual(studio._own_key("svc", ["A_API_KEY", "B_API_KEY", "B_API_KEY"]), "B_API_KEY")
+        self.assertEqual(studio._own_key("svc", ["A_API_KEY", "B_API_KEY"]), "A_API_KEY")
+
     def test_a_services_key_value_is_never_in_found_json(self):
         self.skill("pixelforge", self.PIXELFORGE)
         sentinel = "sk-sentinel-4f9a1c"

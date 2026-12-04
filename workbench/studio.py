@@ -1137,7 +1137,8 @@ KIND_GROUP = {**dict.fromkeys(("image", "images", "picture", "pictures", "photo"
               **dict.fromkeys(("video", "videos"), "video")}
 # A how-to that pairs with no tool here but names an API key's variable is a paid service the
 # driver reaches through that skill alone (the owner's media API skill was only "Other how-tos: 1",
-# 2026-12-04). The variable's name only: its value is never read, stored or printed
+# 2026-12-04). The variable's name only: its value is never stored or printed (only checked for
+# being non-empty)
 API_KEY_VAR = re.compile(r"\b[A-Z][A-Z0-9_]*_API_KEY\b")
 SERVICE_READ = 64 * 1024  # bytes of a SKILL.md read for its key and description
 
@@ -1145,21 +1146,36 @@ SERVICE_READ = 64 * 1024  # bytes of a SKILL.md read for its key and description
 def service_of(skill_md: Path) -> dict | None:
     """A how-to's service: {"group", "key", "key_set"} when its SKILL.md (the first SERVICE_READ
     bytes) names a `*_API_KEY` variable, else None. Whether the variable is set in this shell,
-    never its value; the user's shell rc files are never read."""
+    never its value; the user's shell rc files are never read. Of several, its own (`_own_key`)."""
     try:
         with open(skill_md, "rb") as f:
             text = f.read(SERVICE_READ).decode("utf-8", "replace").lstrip("\ufeff")
     except OSError:
         return None
-    m = API_KEY_VAR.search(text)
-    if not m:
+    names = API_KEY_VAR.findall(text)
+    if not names:
         return None
+    key = _own_key(skill_md.parent.name, names)
     # the front matter's description, its folded lines too (`description: >`)
     fm = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
     d = re.search(r"^description:(.*(?:\n[ \t].*)*)", fm.group(1), re.M) if fm else None
     desc = d.group(1) if d else ""
     group = next((KIND_GROUP[w] for w in re.split(r"[^a-z0-9]+", desc.lower()) if w in KIND_GROUP), "other")
-    return {"group": group, "key": m.group(0), "key_set": bool(os.environ.get(m.group(0)))}
+    return {"group": group, "key": key, "key_set": bool(os.environ.get(key))}
+
+
+def _own_key(skill: str, names: list[str]) -> str:
+    """The skill's own key of the `*_API_KEY` names its SKILL.md gives: one whose prefix shares a
+    word with the skill's folder name (kind words aside), else the most named, else the first.
+    "Unlike OPENAI_API_KEY, set SVC_API_KEY" read as OpenAI's key (the review, 2026-12-04)."""
+    own = tokens(skill) - KIND_WORDS
+    flat = re.sub(r"[^a-z0-9]", "", skill.lower())
+
+    def rank(k: str) -> tuple:
+        pre = k[:-len("_API_KEY")]
+        mine = bool(tokens(pre) & own) or re.sub(r"[^a-z0-9]", "", pre.lower()) == flat
+        return (not mine, -names.count(k), names.index(k))
+    return min(dict.fromkeys(names), key=rank)
 
 
 def pairs(a: frozenset, b: frozenset) -> bool:
@@ -1539,6 +1555,8 @@ def _item(name: str, group: str, how: list[str], **more) -> dict:
 
 
 def _join(item: dict, how: str, extra: dict) -> None:
+    if item.get("missing") and not item["how"]:
+        item.pop("missing")  # a name How you work gave, found after all (a how-to, a server)
     if how not in item["how"]:
         item["how"].append(how)
     for k, v in extra.items():
@@ -1617,10 +1635,20 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
     other_howtos = 0
     for name, (where, _listed_in) in howtos.items():
         hit = pair(name)
-        if hit:
+        # A service How you work names in backticks paired with that name's missing placeholder
+        # and read as a found how-to, "not found here" (the review, 2026-12-04): it is the service
+        named = hit is not None and hit.get("missing") and not hit["how"]
+        if hit and not named:
             _join(hit, "howto", {})
         elif svc := service_of(where / "SKILL.md"):
-            add(_item(name, svc["group"], ["service"], key=svc["key"], key_set=svc["key_set"]))
+            it = _item(name, svc["group"], ["service"], key=svc["key"], key_set=svc["key_set"])
+            if hit:
+                hit.pop("missing")
+                hit.update({k: v for k, v in it.items() if k != "name"})
+            else:
+                add(it)
+        elif hit:
+            _join(hit, "howto", {})
         else:
             other_howtos += 1
     items = [it for it in items if not (it.pop("_shows_only", False) and it["how"] == ["app"])]

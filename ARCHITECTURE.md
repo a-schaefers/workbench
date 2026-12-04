@@ -7256,7 +7256,8 @@ ladder (`story.py` `studio.precedence`).
     names (`COMMANDS`, the only tool names in the module), and each word How you work puts in backticks
     that looks like one (`NAMED`: a letter, then 1-39 of `[A-Za-z0-9._+-]`), through `shutil.which`; a
     named one not found is an item with no `how` and `missing: true` ("named in How you work, not found
-    here"), unless it has a dot (`main.gpl` is a file) or pairs with an app.
+    here"), unless it has a dot (`main.gpl` is a file) or pairs with an app; a how-to or server that
+    pairs with it later drops `missing` (`studio._join`): it was found.
   - **Connected servers** (MCP), names only, never a command, env or header: Claude Code's
     (`studio.claude_servers`: `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`, its top-level
     `mcpServers`, its `projects[<cwd or the nearest ancestor>]`'s, and the project's `.mcp.json` found
@@ -7273,15 +7274,18 @@ ladder (`story.py` `studio.precedence`).
     (`context.PROJECT_SKILL_DIRS`, walking up to the repo's root). One that pairs with no tool is only
     counted (`howtos_other`): listing every installed skill was cut. Except a **service**
     (`studio.service_of`, 2026-12-04): one that pairs with no tool and whose SKILL.md (its first
-    `SERVICE_READ` 64 KB) names a variable matching `API_KEY_VAR` (`[A-Z][A-Z0-9_]*_API_KEY`, the
-    first named) is a paid or online service the driver reaches through that skill alone (the owner's
+    `SERVICE_READ` 64 KB) names a variable matching `API_KEY_VAR` (`[A-Z][A-Z0-9_]*_API_KEY`; of
+    several, `studio._own_key`: one whose prefix shares a word with the skill's folder name, kind
+    words aside, else the most named, else the first) is a paid or online service the driver reaches through that skill alone (the owner's
     media API skill was only counted). It becomes its own item, `how` `service`, in the group the
     first kind word of its front matter's `description` points to (`KIND_GROUP`: image, sprite …
     pictures; 3d; sound, music, voice … sound; video; `model` left out, a service's model being an AI
     one), else `other`, with `key` (the variable's name) and `key_set` (whether this shell's
-    environment has it non-empty). The value is never read, stored or printed, and the user's shell
+    environment has it non-empty). The value is never stored or printed (only checked for being
+    non-empty), and the user's shell
     rc files are never read: `key_set` false says only that this shell lacks it (the tag `no key in
-    this shell`). Counted in `counts.services`, never in `howtos_other`.
+    this shell`). Counted in `counts.services`, never in `howtos_other`. A service How you work
+    names in backticks takes over that name's missing item (no `missing`, `how` `service`).
   - **wb's own** (`studio.engines`): each engine of `wb image|audio|video` (image pictures, audio sound,
     video video; `how` `generator`; `online` and `files_to` from `media.online`, `paid` only when the
     entry says it), and a generator role's engine no config lists any more (`missing`).
@@ -15682,7 +15686,8 @@ named in the state). `test_studio.py` (*The studio*, its own `WB_HOME`, `WB_STUD
 entries grouped by category, hidden and unnamed ones left out; a connected server joining its app's row by name, a
 remote one's host, none online on localhost or the LAN, never a command or header in found.json; `only_in` whenever both
 drivers are here, none with one; the page's named commands, a missing one; how-tos joined or counted; a how-to naming an
-`*_API_KEY` a service in its description's group, `no key in this shell` when unset, its value never in found.json; `new`; `choose`
+`*_API_KEY` a service in its description's group, `no key in this shell` when unset, its value never in found.json, its own
+key when another's comes first, never "not found here" when How you work names it; `new`; `choose`
 and the recipes kept across looks, a choose written mid-look kept; an OpenCode driver's eyes from the cached catalog
 only; found.json never from an agent's shell or the web's child; macOS bundles by Info.plist; the page's exit 3, its log rows in line counts
 by who wrote it (a first one "from not written"; a driver's unasked write `by` `claude` or `opencode`, its rev
