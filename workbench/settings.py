@@ -208,7 +208,7 @@ def _probe_help(value, said: str) -> str | None:
 # up … offer to set that up for the person … turnkey similar to … other sliders in settings that are
 # disabled by default"): PROBE_HELP's pattern, a note for the driver when Decision model is on (or its
 # Runs on chosen) and decide.missing says it can't ask yet, by where it runs, delivered as an offer
-# (offers' closing line: nothing installed or changed without their yes). No model is named here: the
+# (offers' closing line, Asking first's: set it up and say so, or offer it where `installs` is asked). No model is named here: the
 # driver researches the one that fits, as the first run picks a server's model.
 DECIDE_HELP_HEAD = "The decision model is on ({mode}), but it can't ask yet. wb says: {said}\n"
 DECIDE_HELP = {
@@ -216,8 +216,8 @@ DECIDE_HELP = {
            "via <where>`, then `wb settings help decide` gives that one's steps."),
     "gpu": ("This GPU ({room}): research today the current best open decision model that fits it and that "
             "Ollama (or a local server the user already runs: `wb scout` lists them) serves on its decision "
-            "endpoint, `/v1/systemone` (`{{model, state, questions}}` → calibrated answers). Offer it in one line: "
-            "the model, its download size and the server. On their yes, pull it through the server's own pull "
+            "endpoint, `/v1/systemone` (`{{model, state, questions}}` → calibrated answers). Name it in one line: "
+            "the model, its download size and the server; then pull it through the server's own pull "
             "in the background (Ollama: `ollama pull <model>`; no server yet: reference/models.md, A local "
             "server in one yes), then `wb decide {mode} --url <the server's root on 127.0.0.1> --model <its "
             "name> --images ollama` and `wb decide`, which says reachable. If no "
