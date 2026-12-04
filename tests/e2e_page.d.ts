@@ -4,7 +4,7 @@
 /// <reference path="../workbench/chat_static/src/types.d.ts" />
 interface Window {
   copied: string[]; said: (string | null)[]; _metas: (string | null)[]; _fetch: typeof fetch; _tries: number
-  _active: (string | undefined)[]; _checks: number; _states: number; sameLoad: boolean; pwned: unknown; live: Set<string>
+  _active: (string | undefined)[]; _activePosts: number; _activeOpen: number; _checks: number; _states: number; sameLoad: boolean; pwned: unknown; live: Set<string>
 }
 interface Document { _hasFocus: () => boolean }
 interface Window {
