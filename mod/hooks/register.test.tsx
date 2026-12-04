@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { CHAT_KEY_OWN, ELSEWHERE_NOTE, HANDOFF_MS, absolutePath, agentOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
+import { CHAT_KEY_OWN, ELSEWHERE_NOTE, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -7791,6 +7791,86 @@ test('#1704: a message sent to this conversation is delivered here though anothe
   expect(claims.map(a => [a[2], ...a.slice(5)])).toEqual([['a2', '--thread', 'claude:sess-1']])
   expect(calls.find(a => a[1] === 'ack' && a[2] === 'a2')?.slice(-2)).toEqual(['--thread', 'claude:sess-1'])
   expect(JSON.parse(files['/wb/chat/listener.json']).session).toBe('other-key')   // the claim stands as it was
+})
+
+// The mirror (#1706): with the user's switch on (`wb chat url --json` says `mirror`), each workbench
+// turn's final answer goes into its conversation through `wb chat mirror`, with messages.jsonl's size
+// at the turn's start (wb posts nothing for a turn that wrote there since) and its turnId; never an
+// interrupted turn's, never with the switch off, and after the owed answer and the turn-end record
+async function mirrorSession($: any, on: any, mirror: boolean) {
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [], true, [], false)
+  on('process.spawn', async function* () {     // `wb events`: its parent is this Claude Code, so the thread registers
+    yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+    await new Promise(() => {})
+    return { code: 0, signal: null }
+  })
+  chatOn(files)
+  on('ui.toast', () => ({ value: undefined }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  const calls: string[][] = []
+  on('process.run', (_: any, e: any) => {
+    const a = e.argv.slice(1)
+    calls.push(a)
+    if (a[0] === 'chat' && a[1] === 'url') return { value: { exitCode: 0, stdout: JSON.stringify({ state: 'up', url: LINK, ...(mirror ? { mirror: true } : {}) }), stderr: '' } }
+    if (a[0] === 'chat' && a[1] === 'thread') return { value: { exitCode: 0, stdout: 'claude:sess-1 open\n', stderr: '' } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  on('tool.call', () => ({ result: { stdout: '' }, text: '' }))
+  await $.session.start({ cwd: '/home/u/project', surface: 'terminal', isInteractive: true })
+  const turn = async (id: string, answer: string, extra: Record<string, unknown> = {}, during?: () => void) => {
+    await $.turn.start({ text: '', turnId: id })
+    if (id === 't0') await $.tool.call({ tool: 'Bash', command: 'wb start t --spec s.md' })  // workbench mode
+    during?.()
+    await $.turn.complete({ ...endTurn(id), answer, ...extra })
+    await clock.advance(3000)
+  }
+  await turn('t0', 'Started t.')
+  await clock.advance(31_000)                                         // the poll registers its thread
+  return { files, calls, turn, mirrored: () => calls.filter(a => a[0] === 'chat' && a[1] === 'mirror') }
+}
+
+test('#1706: with the mirror on, each workbench turn\'s answer goes to wb chat mirror with its start\'s size, its turn and its thread; an interrupted one\'s never', async ($, on) => {
+  const { files, calls, turn, mirrored } = await mirrorSession($, on, true)
+  const before = mirrored().length                                    // t0's, before its thread was named
+  await turn('t1', 'Refactored the router; tests pass.')
+  expect(mirrored().slice(before)).toEqual([['chat', 'mirror', '--text=Refactored the router; tests pass.', '--after', '0',
+    '--turn', 't1', '--driver', 'claude', '--thread', 'claude:sess-1']])
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'r1', ts: 1_800_000_100, from: 'claude', text: 'x' }) + '\n'
+  const size = String(files['/wb/chat/messages.jsonl'].length)
+  const n = mirrored().length
+  await turn('t2', 'Half an ans', { isAborted: true, reason: 'interrupted' })
+  await turn('t3', '   ')
+  expect(mirrored().length).toBe(n)                                   // interrupted, or nothing said: nothing
+  await turn('t4', 'Done.')
+  expect(mirrored().at(-1)!.slice(2, 6)).toEqual(['--text=Done.', '--after', size, '--turn'])
+  // a turn that wrote into the chat (its own `wb chat reply`): the turn-end record first, then the
+  // mirror, which wb finds that row for and posts nothing
+  const was = String(files['/wb/chat/messages.jsonl'].length)
+  await turn('t5', 'Replied there too.', {}, () => {
+    files['/wb/chat/messages.jsonl'] += JSON.stringify({ id: 'r2', ts: 1_800_000_200, from: 'claude', text: 'Replied.' }) + '\n'
+  })
+  const ended = calls.findLastIndex(a => a[1] === 'ended'), last = calls.findLastIndex(a => a[1] === 'mirror')
+  expect([ended > -1, last > ended]).toEqual([true, true])
+  expect(calls[last].slice(3, 5)).toEqual(['--after', was])
+})
+
+test('#1706: with the mirror off (as by default) no turn runs wb chat mirror', async ($, on) => {
+  const { turn, mirrored } = await mirrorSession($, on, false)
+  await turn('t1', 'Refactored the router.')
+  expect(mirrored()).toEqual([])
+})
+
+test('#1706: wb chat url --json\'s mirror is read only when it says true, and a mirrored row never decides whom the user answers', () => {
+  expect(mirrorOf({ ok: true, out: JSON.stringify({ state: 'up', mirror: true }) })).toBe(true)
+  expect(mirrorOf({ ok: true, out: JSON.stringify({ state: 'up' }) })).toBe(false)
+  expect(mirrorOf({ ok: true, out: 'not json' })).toBe(false)
+  expect(mirrorOf({ ok: false, out: JSON.stringify({ mirror: true }) })).toBe(false)
+  const reply = { id: 'r1', from: 'claude', ts: 10, text: 'Accept fix-b?', session: 'sess-b' }
+  const mirrored = { id: 'r2', from: 'claude', ts: 20, text: 'Refactored.', mirror: true, auto: true, to: ['user'] }
+  expect(answersTo([reply, mirrored], { id: 'u1', from: 'user', ts: 30, text: 'yes' })).toEqual(reply)
 })
 
 

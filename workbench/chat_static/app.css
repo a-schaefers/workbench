@@ -377,6 +377,19 @@ main { flex: 1; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow
 /* Claude's reply to an agent alone (#1128): Claude's, so on Claude's side, but not to the user */
 .claude.to-agent .bubble { background: var(--panel); border-color: var(--line); }
 .claude.to-agent .agent-name { font-weight: 600; color: var(--fg); }
+/* a turn's answer mirrored from the terminal (#1706): folded under its first line, quieter than a reply */
+.mirror { max-width: min(86%, 620px); }
+.mirror > summary {
+  display: flex; gap: 8px; align-items: baseline; min-height: 44px; padding: 4px 2px; cursor: pointer;
+  color: var(--dim); font-size: 14px; list-style: none;
+}
+.mirror > summary::-webkit-details-marker { display: none; }
+.mirror > summary::before { content: "▸"; color: var(--dim); }
+.mirror[open] > summary::before { content: "▾"; }
+.mirror-tag { flex: none; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; }
+.mirror-peek { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mirror[open] .mirror-peek { display: none; }
+.claude .mirror .bubble { max-width: 100%; background: var(--panel); border-color: var(--line); box-shadow: none; }
 .claude .bubble.flowing::after {
   content: ""; display: inline-block; width: .5em; height: 1em; margin-left: 2px; vertical-align: -2px;
   background: var(--accent); border-radius: 2px; animation: blink 1s steps(2) infinite;

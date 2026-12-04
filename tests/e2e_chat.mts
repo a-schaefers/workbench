@@ -1628,6 +1628,30 @@ async function run(engine: string, device?: string) {
     }
     await until(async () => await page.title() === 'Chat · Workbench')
   })
+  await check("with the mirror on, a turn's answer from the terminal shows folded under its first line, never counted unread (#1706)", async () => {
+    const conf = env.WB_CHAT_CONFIG, was = existsSync(conf) ? readFileSync(conf, 'utf8') : ''
+    writeFileSync(conf, JSON.stringify({ ...(was ? JSON.parse(was) : {}), mirror: true }))  // the user's switch (wb chat mirror on)
+    await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: true, configurable: true }))
+    try {
+      const at = statSync(join(home, 'state/chat/messages.jsonl')).size
+      const out = wb('chat', 'mirror', '--text=Refactored the router.\nTwo files changed; tests pass.', '--after', String(at),
+        '--turn', `t-${engine}`, '--driver', 'claude')
+      if (!out.startsWith('mirrored ')) throw new Error(out)
+      const row = page.locator('.row.claude.mirrored').last()
+      await until(async () => (await row.locator('summary').textContent()) === 'In the terminalRefactored the router.')
+      if (await row.locator('details.mirror').getAttribute('open') !== null) throw new Error('shown unfolded')
+      if (await row.locator('.bubble').isVisible()) throw new Error('its text shows folded')
+      if (await page.title() !== 'Chat · Workbench') throw new Error('counted unread: ' + await page.title())
+      await row.locator('summary').click()
+      await until(async () => (await row.locator('.bubble').textContent()).includes('Two files changed; tests pass.'))
+      // the same turn again (the host's retry): once
+      if (wb('chat', 'mirror', '--text=Refactored the router.', '--after', String(at), '--turn', `t-${engine}`).trim() !== 'replied')
+        throw new Error('mirrored twice')
+    } finally {
+      await page.evaluate(() => { delete (document as any).hidden; document.dispatchEvent(new Event('visibilitychange')) })
+      writeFileSync(conf, was || '{}')
+    }
+  })
   await check("the mic shows only with a listener; a clip recorded, or a voice memo picked over plain http, comes back as words in the box and nothing is sent; one that meets a busy GPU or a proxy's 502 waits (#1203)", async () => {
     if (await page.locator('#mic').isVisible()) throw new Error('a mic with no listener')
     writeFileSync(env.WB_AUDIO, JSON.stringify({ ear: { kind: 'listen', gpu: false, command: 'sh -c "echo Run the tests again." sh {in}' } }))

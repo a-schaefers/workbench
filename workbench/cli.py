@@ -9245,6 +9245,37 @@ def chat_answers(on: str | None) -> None:
     print("answering OpenCode's prompts from the web app: " + ("on" if chat.answers_on() else "off (default)"))
 
 
+# The mirror (#1706) puts the terminal's answers on the user's phone and pushes nothing: the user's
+# to turn on, in Settings or their own terminal, never a model's (as a delegate's token, #1724).
+MIRROR_REFUSED = ("wb chat mirror on|off: the user's switch, in the web app's Settings (Web app) or their "
+                  "own terminal")
+
+
+def chat_mirror(a) -> None:
+    """`wb chat mirror [on|off]`: say whether the hosts mirror each turn's answer into the chat, or
+    set it (chat.json `mirror`, off by default, #1706; refused in a model's shell). `wb chat mirror
+    --text <answer> --after <bytes> [--turn <id>] [--thread <id>] [--driver claude]`: the hosts'
+    post of one turn's answer (chat.mirror), `mirrored <id>` or why not (`off`, `empty`, `replied`:
+    the turn wrote into its conversation already)."""
+    if a.text is not None:
+        if a.id is not None or a.after is None:
+            die("wb chat mirror --text <answer> --after <bytes> [--turn <id>] [--thread <id>]")
+        if store.caller_kind() == "agent":
+            die("wb chat mirror: the hosts', never an agent's")
+        got = chat.mirror(a.text, a.after, a.turn or "", a.thread, **_chat_writer(),
+                          **({} if chat.writer_driver() or not a.driver else {"driver": {"tool": a.driver}}))
+        print(f"mirrored {got['id']}" if isinstance(got, dict) else got)
+        return
+    if a.id is not None:
+        if store.under_model():
+            die(MIRROR_REFUSED)
+        try:
+            chat.set_mirror(a.id == "on")
+        except chat.ConfigError as e:
+            die(str(e))
+    print("each turn's answer mirrored into the web chat: " + ("on" if chat.mirror_on() else "off (default)"))
+
+
 def chat_ask(a) -> None:
     """`wb chat ask`, the OpenCode plugin's (#1708): `--ask permission|question --tool <t> --text
     <what> [--questions <json>] --pid <its server>` as the asking conversation's session posts a card
@@ -9317,6 +9348,10 @@ def cmd_chat(a):
         return chat_answers(a.id)
     if a.action == "ask":  # the OpenCode plugin's cards (#1708)
         return chat_ask(a)
+    if a.action == "mirror":  # each turn's answer in the chat (#1706): Settings' row, and the hosts' post
+        if a.verdict is not None or a.id not in (None, "on", "off"):
+            die("wb chat mirror [on|off]")
+        return chat_mirror(a)
     asked = a.port
     if a.action == "on" and a.id is not None:  # wb chat on <port>: the user's from now on (#1616)
         try:
@@ -9334,8 +9369,8 @@ def cmd_chat(a):
             die(str(e), 78)
     elif a.action == "url":  # silent but for the link: the mod reads it whole
         got = chat.ensure(a.port)  # up unless turned off: a reboot, a crash, no service (#449, #1281)
-        if a.json:
-            print(json.dumps(got))
+        if a.json:  # with the mirror on, the hosts post each turn's answer (#1706)
+            print(json.dumps({**got, **({"mirror": True} if got.get("state") != "off" and chat.mirror_on() else {})}))
         elif not got["url"]:  # chat.json it can't follow
             die(f"wb chat url: {got['why']}")
         else:
@@ -12317,10 +12352,11 @@ def parser() -> argparse.ArgumentParser:
                        "(token add|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
                        "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the web app's New chat "
                        "(newchat on|off), the hosts' conversations (thread; thread list), whether it answers OpenCode's "
-                       "prompts (answers on|off) and the plugin's cards for them (ask; ask list)")
+                       "prompts (answers on|off) and the plugin's cards for them (ask; ask list), whether each turn's answer shows "
+                       "there too (mirror on|off)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
-                                      "away", "back", "theme", "newchat", "thread", "answers", "ask", "owed"], nargs="?",
+                                      "away", "back", "theme", "newchat", "thread", "answers", "ask", "owed", "mirror"], nargs="?",
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
@@ -12380,6 +12416,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--questions", help=argparse.SUPPRESS)  # ask: a question form's questions, JSON
     s.add_argument("--ended", help=argparse.SUPPRESS)  # ask --done: how it ended (chat.ASK_HOW)
     s.add_argument("--reply", help=argparse.SUPPRESS)  # ask --done: what OpenCode took
+    # the hosts' mirror of a turn's answer (#1706): messages.jsonl's size when it began, and its id
+    s.add_argument("--after", type=int, help=argparse.SUPPRESS)  # mirror: the turn's start, in bytes
+    s.add_argument("--turn", help=argparse.SUPPRESS)  # mirror: the turn's id (Claude's turnId, OpenCode's message)
     s.add_argument("--turn-answer", action="store_true", help="reply: the mod's: a turn's own answer, "
                    "posted for a web message the turn didn't reply to (an `auto` row, cut to "
                    f"{chat.TURN_ANSWER_MAX:,} characters)")

@@ -871,7 +871,10 @@ A **message** (`messages`, `replies`, `message`):
   takes: `{batch, clips: [{n, name, line}]}`), `images?` (a shortlist of images: `{batch, clips:
   [{n, name, line, w, h}]}`, `w` and `h` measured from the bytes), `auto?: true`
   (the turn's own answer, which the mod posted when a turn that had the message ended with no
-  reply to it: at most 4,000 characters, the whole in the terminal), `claude_pid?`
+  reply to it: at most 4,000 characters, the whole in the terminal), `mirror?: true` and `turn?`
+  (workbench 2.6.3, with the user's mirror on: a turn's final answer in the terminal, posted by
+  its host at the turn's end, `auto` too, `to: ["user"]`, anything key-shaped replaced; never a
+  reply: it is no push, no `GET /api/wait` returns it, and no agent's view has it), `claude_pid?`
   (the Claude Code process that wrote it, on every row Claude Code writes: a reply, a screenshot, a listen),
   and on a `wb chat reply` from Claude Code `session?`, `claude_start?`, `claude_machine?` beside
   it (the Claude Code session that wrote it, so the user's answer goes back to that session),

@@ -725,3 +725,43 @@ test('a message\'s address and age: only a thread id is one, and a message deliv
   expect(lateNote(at, at * 1000 + 3 * 3600_000)).toBe('(sent 3 hours ago) ')
   expect(lateNote(undefined, at * 1000)).toBe('')
 })
+
+// The mirror (#1706): with the user's switch on (`wb chat url --json` says `mirror`), every Workbench
+// turn's final answer goes into its conversation through `wb chat mirror`, run as the session (wb
+// stamps its thread and posts nothing for a turn that wrote there since its start's size)
+async function mirrorTurn(w: ReturnType<typeof world>, sid: string, text: string, end = 'session.execution.succeeded', n = 1) {
+  await w.lane.event({ id: `s${sid}${n}`, type: 'session.execution.started', data: { sessionID: sid } })
+  await w.lane.event({ id: `t${sid}${n}a`, type: 'session.text.ended', data: { sessionID: sid, assistantMessageID: `msg_${n}`, text: 'Looking at it.' } })
+  await w.lane.event({ id: `t${sid}${n}b`, type: 'session.text.ended', data: { sessionID: sid, assistantMessageID: `msg_${n}b`, text } })
+  await w.lane.event({ id: `e${sid}${n}`, type: end, data: { sessionID: sid } })
+}
+const mirrors = (w: ReturnType<typeof world>) => w.calls.filter(c => c.args[1] === 'mirror').map(c => [c.args.slice(2).join(' '), c.session])
+
+test('#1706: with the mirror on each Workbench conversation\'s turn posts its last message\'s text as that session; a failed or interrupted one, a subagent\'s or a Build session\'s never', async () => {
+  const w = world()
+  w.answers['chat url --json'] = { ok: true, out: '{"state": "up", "url": "http://localhost:8090/#t", "mirror": true}' }
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await mirrorTurn(w, 'ses_root', 'All green.')
+  expect(mirrors(w)).toEqual([['--text=All green. --after 100 --turn msg_1b', 'ses_root']])
+  // another registered conversation, the listener now: both mirror their own turns
+  await w.lane.typed({ sessionID: 'ses_two', prompt: { text: 'hi' } })
+  await mirrorTurn(w, 'ses_root', 'Root again.', 'session.execution.succeeded', 2)
+  await mirrorTurn(w, 'ses_two', 'Two done.', 'session.execution.succeeded', 3)
+  expect(mirrors(w).slice(1)).toEqual([['--text=Root again. --after 100 --turn msg_2b', 'ses_root'],
+    ['--text=Two done. --after 100 --turn msg_3b', 'ses_two']])
+  await mirrorTurn(w, 'ses_two', 'half', 'session.execution.interrupted', 4)
+  await mirrorTurn(w, 'ses_two', 'broke', 'session.execution.failed', 5)
+  await mirrorTurn(w, 'ses_child', 'a subagent', 'session.execution.succeeded', 6)
+  expect(mirrors(w).length).toBe(3)
+  // a conversation that left the Workbench agent stands by: its turns aren't mirrored
+  await w.lane.event({ type: 'session.agent.selected', data: { sessionID: 'ses_root', agent: 'build' } })
+  await mirrorTurn(w, 'ses_root', 'in Build', 'session.execution.succeeded', 7)
+  expect(mirrors(w).length).toBe(3)
+})
+
+test('#1706: with the mirror off, as by default, no turn runs wb chat mirror', async () => {
+  const w = world()
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  await mirrorTurn(w, 'ses_root', 'All green.')
+  expect(mirrors(w)).toEqual([])
+})

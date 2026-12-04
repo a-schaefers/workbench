@@ -11,7 +11,9 @@
 // is the Workbench-agent session the user last typed in in a TUI, on the server that holds the
 // claim while a TUI shows it: #1695, #1696), no grace (a receipt
 // once OpenCode says the message was delivered: `session.inbox.delivered`), and the turn's own
-// answer posted when the turn replied to nobody (`wb chat reply --turn-answer --if-owed`).
+// answer posted when the turn replied to nobody (`wb chat reply --turn-answer --if-owed`). With the
+// user's mirror on (#1706), every Workbench turn's answer goes into its conversation too (`wb chat
+// mirror`), unless the turn wrote there already.
 //
 // One lane per server process: OpenCode may set the plugin up once per location, and each
 // instance's hooks and events feed the one lane (`lane()`), which polls once and dedupes events by
@@ -213,6 +215,7 @@ export interface LaneDeps {
 
 export class ChatLane {
   on = false
+  mirror = false      // the user's mirror is on (`wb chat url --json`'s `mirror`, #1706)
   listening = ''      // the session this server listens for: the root session the user last typed in
   mode = false        // and it is on the Workbench agent (#1695): switched away (/workbench-quit), the claim goes
   holding = false     // and listener.json says so (wb chat listener): else another listener's claim stands
@@ -281,10 +284,15 @@ export class ChatLane {
     if (!force && now - this.checkedAt < CHECK_MS) return
     this.checkedAt = now
     const { ok, out } = await this.deps.run(['chat', 'url', '--json'])
-    let state = ''
-    try { state = ok ? String(JSON.parse(out).state ?? '') : '' } catch { /* not JSON: an older wb */ }
+    let state = '', mirror = false
+    try {
+      const j = ok ? JSON.parse(out) : {}
+      state = String(j.state ?? '')
+      mirror = j.mirror === true
+    } catch { /* not JSON: an older wb */ }
     const was = this.on
     this.on = ok && state !== 'off'
+    this.mirror = this.on && mirror
     if (this.on && this.listening && (!was || !this.holding)) await this.hold(this.listening)
   }
 
@@ -570,8 +578,13 @@ export class ChatLane {
     return !!sid && (sid === this.listening || [...this.owed.values()].some(o => o.session === sid))
   }
 
+  // a conversation whose turns the mirror posts (#1706): the listener in Workbench mode, or a thread registered here
+  mirrored(sid: string) {
+    return this.mirror && !!sid && ((sid === this.listening && this.mode) || this.threads.get(sid) === 'on')
+  }
+
   async started(sid: string) {
-    if (!this.ours(sid)) return
+    if (!this.ours(sid) && !this.mirrored(sid)) return
     const t = this.turn(sid) // its ids stay: a message delivered to an idle session comes first
     t.size = this.deps.size(this.path('messages.jsonl'))
     t.message = ''
@@ -591,18 +604,19 @@ export class ChatLane {
 
   // The turn ended: its answer posted to whoever it still owes (one post per sender, #1273), then
   // the turn-end record (after the post, #1352), the dialogs' lines cleared, `busy` off
-  async ended(sid: string) {
+  // ``done``: it succeeded, so its answer is whole (a failed or interrupted one's is never mirrored)
+  async ended(sid: string, done = false) {
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
     const t = this.turns.get(sid)
     this.turns.delete(sid)
-    if (t) await this.answered(sid, t)
+    if (t) await this.answered(sid, t, done)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)
   }
 
-  async answered(sid: string, t: Turn) {
+  async answered(sid: string, t: Turn, done = false) {
     const answer = t.parts.join('\n\n').trim().slice(0, ANSWER_ARGV)
     const due = new Map<string, string[]>()
     for (const [id, o] of this.owed) {
@@ -620,6 +634,13 @@ export class ChatLane {
     }
     const grew = t.size >= 0 && this.deps.size(this.path('messages.jsonl')) > t.size
     if (this.on && (t.ids.length || grew)) await this.deps.run(['chat', 'ended', ...t.ids, '--by', sid], { session: sid })
+    // the mirror (#1706): wb skips a turn that wrote into its conversation since its start (the
+    // owed answer above too), and cuts and redacts the text
+    // an owed answer whose post failed is posted as that answer at the next turn's end, never mirrored too
+    if (this.on && done && answer && this.mirrored(sid) && ![...this.owed.values()].some(o => o.session === sid && o.answer === answer)) {
+      await this.deps.run(['chat', 'mirror', `--text=${answer}`, '--after', String(Math.max(t.size, 0)),
+        ...(t.message ? ['--turn', t.message] : [])], { session: sid })
+    }
   }
 
   // A dialog came up (a permission, a form) in the listening session or a child of it: the page
@@ -686,7 +707,7 @@ export class ChatLane {
     const sid = String(d.sessionID ?? '')
     switch (ev.type) {
       case 'session.execution.started': return this.started(sid)
-      case 'session.execution.succeeded':
+      case 'session.execution.succeeded': return this.ended(sid, true)
       case 'session.execution.failed':
       case 'session.execution.interrupted': return this.ended(sid)
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))

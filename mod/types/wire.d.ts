@@ -124,6 +124,9 @@ export type ChatMsg = {
   via?: string
   /** the Claude Code session and process `wb chat reply` ran under (#1096, #1129) */
   session?: string; claude_pid?: number
+  /** a turn's final answer the host mirrored from the terminal (`wb chat mirror`, #1706): drawn
+   * folded, never pushed, never what a wait gets; `turn` that turn's id, `auto` set too */
+  mirror?: boolean; turn?: string; auto?: boolean
 }
 /** chat/listener.json: the session listening (the mod's `listen`, or an OpenCode server's claim,
  * chat.hold: `tool: "opencode"`, `driver: "opencode"`); `{}` for none */
