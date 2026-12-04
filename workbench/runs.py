@@ -3263,7 +3263,10 @@ def cmd_start(a) -> None:
     spec = {"name": a.name, "flow": flow, "flow_name": flow["name"], "flow_sha": sha, "source": source,
             "params": params, **({"exists": exists} if exists else {}),
             "context": ctx, "repo": str(repo),
-            **({"package_dir": str(start_dir)} if start_dir != repo else {}), "base": base,
+            # and the package its items get (cli._package from it, wb start's walk: their
+            # `subdir`, null for a plain subdirectory): the run's directory scope (_run_near)
+            **({"package_dir": str(start_dir), "subdir": _package_of(repo, start_dir, base)}
+               if start_dir != repo else {}), "base": base,
             # the branch it started from: its items get --base <sha>, which records no branch,
             # and wb accept --merge merged one into whatever branch was checked out by then
             # (#1541, 2026-11-26); null for a detached HEAD, tag or commit, as a task's
@@ -3361,15 +3364,29 @@ def dry_run(name: str, flow: dict, params: dict, exists: dict, ctx: str, base: s
     return out
 
 
+def _package_of(repo, start_dir, base) -> str | None:
+    """The package (repo-relative, or None) that wb start gives a run's items: they start with
+    `--repo <package_dir>` from the run's `cwd`, and cli._package walks up from there."""
+    from . import cli
+    try:
+        return cli._package(Path(repo), Path(start_dir), base or "HEAD")
+    except (OSError, ValueError):
+        return None
+
+
 def _run_near(sp: dict, where) -> bool:
-    """Whether a run is in directory `where`'s scope, by cli._scope's directory rule for a task:
-    its `cwd` or `repo` is `where` or inside it, or `where` is inside the run's own spot: its
-    `package_dir`, else its `cwd` when that is inside the repo, else the repo (real paths, case
-    folded where the file system ignores case). Inside the repo alone, a monorepo's sibling
-    package claimed the run: `wb stop --all --repo /mono/pkgB` stopped pkgA's driver and left
-    its items, which _scope left pkgA's, running (#1792's review, 2026-12-04; #695 for tasks).
-    From ~ or /, only a run started in that very directory. A run recording neither is
-    everyone's."""
+    """Whether a run is in directory `where`'s scope, by cli._scope's directory rule for its
+    items' tasks: its `cwd` or `repo` is `where` or inside it, or `where` is inside the spot its
+    items get: their package (run.json `subdir`, repo/subdir), else its `cwd` when that is inside
+    the repo, else the repo (real paths, case folded where the file system ignores case).
+    Inside the repo alone, a monorepo's sibling package claimed the run: `wb stop --all --repo
+    /mono/pkgB` stopped pkgA's driver and left its items, which _scope left pkgA's, running
+    (#1792's review, 2026-12-04; #695 for tasks). Its `package_dir` (where `wb run start` ran,
+    each item's --repo) is no spot of its own: from /r with --repo /r/src, or from
+    /mono/pkgA/src, `--repo /r/lib` or `/mono/pkgA/test` stopped every item and left the driver
+    starting more (the second review, 2026-12-04). A run from before `subdir` was recorded has
+    its package found again from `package_dir`. From ~ or /, only a run started in that very
+    directory. A run recording neither is everyone's."""
     cwd, repo = sp.get("cwd"), sp.get("repo")
     if not cwd and not repo:
         return True
@@ -3378,9 +3395,11 @@ def _run_near(sp: dict, where) -> bool:
     here = real(where)
     if here in (real(Path.home()), Path("/")):
         return bool(cwd) and real(cwd) == here
+    sub = sp["subdir"] if "subdir" in sp else \
+        repo and sp.get("package_dir") and _package_of(repo, sp["package_dir"], sp.get("base"))
+    spot = repo and (real(Path(repo) / sub) if sub else None)
     cwd, repo = cwd and real(cwd), repo and real(repo)
-    pkg = sp.get("package_dir")
-    spot = repo and (real(pkg) if pkg else cwd if cwd and cwd.is_relative_to(repo) else repo)
+    spot = repo and (spot or (cwd if cwd and cwd.is_relative_to(repo) else repo))
     return bool(cwd and cwd.is_relative_to(here)
                 or repo and (repo.is_relative_to(here) or here.is_relative_to(spot)))
 

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -637,6 +638,74 @@ class Customized(Base):
             self.assertEqual((code, err.strip()), (1, "wb: stage code: items {params.task} holds a str, not a list"))
             self.assertFalse(runs.run_dir("one1").exists())
             self.assertEqual(store.all_tasks(), [])
+
+    def started_from(self, name, cwd, given):
+        """Run ``name`` started from directory ``cwd`` with --repo ``given`` (its driver not
+        spawned), and a task as its items' wb start records it: from the run's cwd, --repo
+        its package_dir, the package cli._package finds there."""
+        plan = Path(self.tmp.name) / "tests.json"
+        plan.write_text(json.dumps(self.TESTS))
+        here = os.getcwd()
+        os.chdir(cwd)
+        self.addCleanup(os.chdir, here)
+        with mock.patch.object(runs, "spawn", return_value=0):
+            code, _, err = wb("run", "start", name, "--plan", str(plan), "--repo", str(given))
+        os.chdir(here)
+        self.assertEqual(code, 0, err)
+        run = runs.Run(name)
+        run.set_status(phase="running")
+        repo = Path(run.spec["repo"])
+        sub = cli._package(repo, Path(run.spec["package_dir"]).resolve(), run.spec["base"])
+        item = types.SimpleNamespace(spec={"name": f"{name}-write-1", "repo": str(repo),
+                                           "cwd": str(Path(cwd).resolve()), **({"subdir": sub} if sub else {})})
+        return run, item
+
+    def assert_claimed_together(self, run, item, where, claimed):
+        got = (runs._run_near(run.spec, where), bool(cli._scope([item], where)[0]))
+        self.assertEqual(got, (claimed, claimed), f"{where}: (driver, item)")
+
+    def test_a_run_from_the_top_with_repo_a_plain_subdirectory_stops_with_its_items_anywhere_in_the_repo(self):
+        # the second review of #1792 (2026-12-04): the run's spot was its package_dir (src), its
+        # items' the repo (no package, cwd the top), so `wb stop --all --repo <repo>/lib`
+        # stopped every item and left the driver starting the next ones
+        (self.repo / "lib").mkdir()
+        run, item = self.started_from("plain", self.repo, self.repo / "src")
+        self.assertEqual((run.spec["package_dir"], run.spec["subdir"]), (str((self.repo / "src").resolve()), None))
+        for where, claimed in ((self.repo / "lib", True), (self.repo / "src", True), (self.repo, True),
+                               (Path(self.tmp.name), True), (Path(self.tmp.name) / "elsewhere", False)):
+            self.assert_claimed_together(run, item, where, claimed)
+        env = {"CLAUDE_CODE_SESSION_ID": "", "OPENCODE_SESSION_ID": "", "WB_TASK": ""}
+        with mock.patch.dict(os.environ, env):
+            out = run_wb("stop", "--all", "--repo", str(self.repo / "lib"))
+        self.assertIn("wb run plain", out)
+        self.assertEqual(runs.Run("plain").status["phase"], "stopped")
+
+    def test_a_run_from_under_a_monorepos_package_stops_with_its_items_anywhere_in_that_package(self):
+        # the second review of #1792 (2026-12-04): from pkgA/src the run's spot was pkgA/src, its
+        # items' pkgA (their subdir), so `wb stop --all --repo <mono>/pkgA/test` stopped every
+        # item and left the driver going; a sibling package still claims neither
+        for d in ("pkgA/src", "pkgA/test", "pkgB"):
+            (self.repo / d).mkdir(parents=True)
+        (self.repo / "pkgA" / "CLAUDE.md").write_text("# pkgA\nA package.\n")
+        (self.repo / "pkgA" / "src" / "m.py").write_text("m\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm",
+                        "a package"], check=True)
+        run, item = self.started_from("mono", self.repo / "pkgA" / "src", self.repo / "pkgA" / "src")
+        self.assertEqual((run.spec["subdir"], item.spec["subdir"]), ("pkgA", "pkgA"))
+        for where, claimed in ((self.repo / "pkgA" / "test", True), (self.repo / "pkgA", True),
+                               (self.repo / "pkgA" / "src", True), (self.repo / "pkgB", False)):
+            self.assert_claimed_together(run, item, where, claimed)
+        legacy = {k: v for k, v in run.spec.items() if k != "subdir"}  # a run from before the key
+        self.assertTrue(runs._run_near(legacy, self.repo / "pkgA" / "test"))
+        self.assertFalse(runs._run_near(legacy, self.repo / "pkgB"))
+        env = {"CLAUDE_CODE_SESSION_ID": "", "OPENCODE_SESSION_ID": "", "WB_TASK": ""}
+        with mock.patch.dict(os.environ, env):
+            out = run_wb("stop", "--all", "--repo", str(self.repo / "pkgB"))
+            self.assertNotIn("wb run mono", out)
+            out = run_wb("stop", "--all", "--repo", str(self.repo / "pkgA" / "test"))
+        self.assertIn("wb run mono", out)
+        self.assertEqual(runs.Run("mono").status["phase"], "stopped")
 
     def test_a_run_started_in_a_subdirectory_reads_the_repo_from_its_top_and_starts_each_item_in_its_package(self):
         # #1494 (2026-11-26): from repo/src every flow command and deepcode was refused "is no git
