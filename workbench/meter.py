@@ -441,28 +441,9 @@ FIRST_TOKENS = 16_384
 # there a cut response's input was its body's bytes / 4, an image's base64 included.
 IMAGE_TOKENS, MEDIA_KEYS = keyhole.IMAGE_TOKENS, keyhole.MEDIA_KEYS
 images_in, body_tokens = keyhole.images_in, keyhole.body_tokens
-# a model whose entry gives no window (wb models says it can't run): the largest windows sold
-REF_WINDOW = 1 << 20
-
-
-def ref_window(m) -> int:
-    """Model ``m``'s own input window, before the layer capped it (`extra.catalog_limit`: an
-    agent's own request to the keyhole's port isn't held to the layer), else its entry's, else
-    REF_WINDOW."""
-    own = (getattr(m, "extra", None) or {}).get("catalog_limit")
-    lim = (getattr(m, "config", None) or {}).get("limit")
-    return max([_n(d.get(k)) for d in (own, lim) if isinstance(d, dict) for k in ("context", "input")]
-               or [0]) or REF_WINDOW
-
-
-def input_worst(body, size: int, m=None) -> float:
-    """A request's input at its worst, as the room prices it: body_tokens, or model ``m``'s whole
-    window (ref_window) when the body holds input the provider fetches by reference
-    (keyhole.by_reference: a URL document, a file id, a stored context), which its bytes never
-    measure (#1809, 2026-12-04: a 100-page URL PDF held $0.0002 of a $5 cap, 20 at once spent
-    $10-15)."""
-    tokens = body_tokens(body, size)
-    return max(tokens, ref_window(m)) if keyhole.by_reference(body) else tokens
+# input fetched by reference at the model's whole window (#1809): the keyhole's, whose cut estimate
+# books it the same (#1809's review)
+REF_WINDOW, ref_window, input_worst = keyhole.REF_WINDOW, keyhole.ref_window, keyhole.input_worst
 
 
 def request_floor(m, tokens: int = FIRST_TOKENS) -> float | None:

@@ -909,8 +909,10 @@ request the provider bills. Now when the keyhole's write to OpenCode (or its rea
 provider) fails before the end marker, it books an estimate (`keyhole._cut_usage`): the input at
 least the room's own count of the request (`keyhole.body_tokens`, which `meter` re-exports: its body's
 length / 4, each image at `IMAGE_TOKENS` in place of its base64; at the raw length one 3 MiB image
-booked 1M tokens, $3.15 at $3/M, on every cut, #1474; Anthropic's `message_start` input and
-cache kept where it came), the output at least what streamed (the characters under each event's
+booked 1M tokens, $3.15 at $3/M, on every cut, #1474; input fetched by reference at the model's
+whole window, `keyhole.input_worst`, as the room prices it: at its bytes 20 URL images in a row
+whose answers carried no usage were booked at 51 tokens each, $0.0034 for a $12 bill on a $5 cap,
+#1809's review; Anthropic's `message_start` input and cache kept where it came), the output at least what streamed (the characters under each event's
 `delta` / 4, at least one token per such event; a body that isn't SSE, its bytes / 4), marked
 `cut`, which `Meter.on_usage` books as a `step` row with `cut: true` at the meter's prices (a
 running provider figure in it is partial, so never that), shown `≈`. Erring high: every input token
@@ -1078,18 +1080,21 @@ keyhole, both protocols: `ApiSpendKeyhole`'s real-OpenCode check); were the 400 
 stops it from the ledger. **The room** (`Meter.room(body, size)`, the keyhole's `room` hook before
 each request): the cap less today less the request at its worst (its body's length / 4 at the
 dearest tier's input price, each image at `meter.IMAGE_TOKENS` in place of its base64, `meter.body_tokens`
-(the keyhole's, `keyhole.body_tokens`, re-exported, as a cut's estimate counts the same, #1474):
+(the keyhole's, `keyhole.body_tokens`, re-exported, as a cut's estimate counts the same, #1474, and
+the by-reference window below too, #1809's review):
 `images_in` finds a `data:image/` URI or a `data` string beside an `image/` media type, OpenAI's, Anthropic's
 and Google's shapes, and Bedrock Converse's `image: {format, source: {bytes}}` (#1483: missed, a 3 MiB image
 was $3.15 at $3/M); at bytes / 4 a 10 MiB image was 3.5M tokens, $10.49 at $3/M, past a $10 cap, #1199's review;
 a body holding input the provider fetches by reference (`keyhole.by_reference`: an Anthropic `source` of
 type `url` or `file`, a non-`data:` `image_url`/`video_url`/`audio_url`/`document_url`, a `file_id`,
-`file_url`, Gemini's `fileUri` or Converse's `s3Location`; `previous_response_id`, `conversation`, an
+`file_url`, Gemini's `fileUri` or Converse's `s3Location`, a `file_data` that is a URL (OpenRouter's PDF
+by URL, `keyhole.REF_DATA`; OpenCode's is a `data:` URI); `previous_response_id`, `conversation`, an
 `item_reference`, a stored `prompt`, Gemini's `cachedContent`, `mcp_servers`, `web_search_options`,
-`container`; a server-side tool, `keyhole.SERVER_TOOL` or Gemini's `GEMINI_TOOLS`, or OpenRouter's
-`web` plugin) at the model's whole window instead, `meter.input_worst` (`meter.ref_window`: its own
-`extra.catalog_limit`, which an agent's own request isn't held under, else its entry's, else
-`meter.REF_WINDOW`, 1M): a 100-page URL PDF was its URL / 4, $0.0002 at $3/M, and 20 posted at once to
+`container`; a server-side tool, `keyhole.SERVER_TOOL` (xAI's `x_search` and `collections_search`
+too) or Gemini's `GEMINI_TOOLS`, or OpenRouter's `web` plugin) at the model's whole window instead,
+`meter.input_worst` (`meter.ref_window`: its own `extra.catalog_limit`, which an agent's own request
+isn't held under, else its entry's, else `meter.REF_WINDOW`, 1M; the keyhole's, re-exported, as its cut
+estimate books the same): a 100-page URL PDF was its URL / 4, $0.0002 at $3/M, and 20 posted at once to
 the keyhole's port spent $10-15 on a $5 cap (#1809); a model's own words naming a URL (a tool call's
 input or arguments, `keyhole.NOT_INPUT`) and OpenCode's inline `data:` files are no reference, so its
 own requests are priced as before; its `max_tokens`, `max_completion_tokens` or `max_output_tokens`, Gemini's
@@ -15634,7 +15639,8 @@ roles' row plain once the rows are the provider's own), and its `test_real_openc
 keyhole (the 400, not retried). `ApiSpendByReference` (#1809): each kind of input fetched by
 reference that `keyhole.by_reference` finds, and OpenCode's inline bodies it doesn't (a tool call
 naming a URL too); each priced at the catalog's window and a plain body as before; and 20 URL
-images posted at once on a $5 cap, 8 sent. The room's stop under the cap is driven whole too: the fake's `http` scenario's request
+images posted at once on a $5 cap, 8 sent, and 20 in a row whose answers carry no usage, booked at the
+window, 8 sent (#1809's review). The room's stop under the cap is driven whole too: the fake's `http` scenario's request
 through the keyhole, refused for its input alone (a model with no output price, `request_floor(m, 0)` 0), and the notice's
 lead says too near with the room's `worst` (#1150's review). An API task whose repo is marked local-only, queued or between round 1's send and its auto-fix round, stops `stuck`
 with nothing more sent or booked (#1215). The cap a near-cap refusal names lets the round's first
@@ -16684,7 +16690,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
 - **`runner.thinking_variant`** (`THINKING_OFF`, `OFF_VARIANT`, `DEFAULT_EFFORT`, `_no_off_listed`, `_off_form`, the V2 move in `_as_v2`) → `fake_opencode.py`'s variant check (`layer_variants`: V1 and V2, the layer file and the content), `transcript.model_line` (`thinking_shown`), `routes.thinking_of` (the dialog's thinking clause, `cli.start_line`, `routes.model_line` and `routed_line`, #1237), *Thinking off by default*.
 - **A model name** → never in code or the skill: OpenCode's config, the router, the weekly check.
 - **A runner guard** (`out["guard"]`: `repeat`, `errors`, `no_edit`, `round`, `silence`, `think`, `handovers`, `spend`) → `stats.ts`'s `GUARD_WORDS`, *Stats recording*'s list.
-- **The spend stop** (#1019): `meter.request_floor` ↔ `Meter.room`'s worst (#1150: the start's refusal and `_go_on`'s look ahead keep room's margin; its input `runner.first_tokens` ↔ what `run_round` sends: status `live_used`, `handoff_prompt`, `PROMPT_ARG_MAX`, #1173; status `images` ↔ `meter.IMAGE_TOKENS` ↔ `meter.body_tokens`, #1199's review; `keyhole.by_reference` ↔ `meter.input_worst` ↔ `meter.ref_window` ↔ `extra.catalog_limit`, #1809) ↔ `meter.stop_reason` ↔ `runner._go_on` (#1017, before each `continue` in `drive`) ↔ `runner._spend_guard` ↔ the keyhole's `close(reason)` and `room` hook (`Meter.hooks()`, which `runner.start_keyhole` passes to `keyhole.start`) ↔ status `api_stop` (the keyhole's `quota` stop writes it too, #1020; `_ProviderWait.stop` consumes it, keeping its `worst` for `runner._spend_lead` ↔ `meter.stop_text(task, worst)`, #1150, and `Meter.begin` clears it at each round's start, whatever its guard). `events.normalize`'s step `cost` ↔ `tests/fake_opencode.py`'s `part.cost` (`FAKE_STEP_COST`) ↔ `meter.step_tokens`. A `spend` notice's `cause` ↔ the mod's `SPEND_NEXT`; its `guard` `agents` (`runner.AGENTS`) ↔ the mod's `AGENTS_NEXT`, and `routes.AGENTS_GPU` ↔ `runner._agents_gpu`'s stop, which `routes.AGENTS_STOPS`, the change line's clause (`routes._agents_part`), promises (#1213). The way off API (#1218): `routes.off_api` ↔ `routes.effective_via` and `busy_api` ↔ its users, `meter._ask`, `meter.stop_text`, `privacy.local_only_line`, `privacy.standing_refusal` (#1227), `runner.provider_remedy` and `routes.cant_run` under Agents API: a new remedy that offers the GPU asks it.
+- **The spend stop** (#1019): `meter.request_floor` ↔ `Meter.room`'s worst (#1150: the start's refusal and `_go_on`'s look ahead keep room's margin; its input `runner.first_tokens` ↔ what `run_round` sends: status `live_used`, `handoff_prompt`, `PROMPT_ARG_MAX`, #1173; status `images` ↔ `meter.IMAGE_TOKENS` ↔ `meter.body_tokens`, #1199's review; `keyhole.by_reference` ↔ `keyhole.input_worst` (`meter`'s, re-exported: the room and a cut's estimate, the `Handler`'s `tokens`) ↔ `keyhole.ref_window` ↔ `extra.catalog_limit`, #1809) ↔ `meter.stop_reason` ↔ `runner._go_on` (#1017, before each `continue` in `drive`) ↔ `runner._spend_guard` ↔ the keyhole's `close(reason)` and `room` hook (`Meter.hooks()`, which `runner.start_keyhole` passes to `keyhole.start`) ↔ status `api_stop` (the keyhole's `quota` stop writes it too, #1020; `_ProviderWait.stop` consumes it, keeping its `worst` for `runner._spend_lead` ↔ `meter.stop_text(task, worst)`, #1150, and `Meter.begin` clears it at each round's start, whatever its guard). `events.normalize`'s step `cost` ↔ `tests/fake_opencode.py`'s `part.cost` (`FAKE_STEP_COST`) ↔ `meter.step_tokens`. A `spend` notice's `cause` ↔ the mod's `SPEND_NEXT`; its `guard` `agents` (`runner.AGENTS`) ↔ the mod's `AGENTS_NEXT`, and `routes.AGENTS_GPU` ↔ `runner._agents_gpu`'s stop, which `routes.AGENTS_STOPS`, the change line's clause (`routes._agents_part`), promises (#1213). The way off API (#1218): `routes.off_api` ↔ `routes.effective_via` and `busy_api` ↔ its users, `meter._ask`, `meter.stop_text`, `privacy.local_only_line`, `privacy.standing_refusal` (#1227), `runner.provider_remedy` and `routes.cant_run` under Agents API: a new remedy that offers the GPU asks it.
 - **Shell completion and the man page** (`completion.py`): a command or dest that takes task, run, flow, card, role,
   model, skill or schedule names → `completion.KINDS` (the test fails on a key the parser lacks; a new one missing only
   goes without live names); README's opening line → `completion.PITCH` (word for word, `Completion`'s test);

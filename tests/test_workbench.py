@@ -51291,6 +51291,10 @@ class ApiSpendByReference(_KeyholeTest):
         "Anthropic's MCP connector": {"messages": [], "mcp_servers": [{"type": "url", "url": "https://x"}]},
         "OpenRouter's web plugin": {"messages": [], "plugins": [{"id": "web"}]},
         "Chat's web_search_options": {"messages": [], "web_search_options": {}},
+        # #1809's review: OpenRouter's PDF by URL, its file_data a URL; xAI's server-side search
+        "OpenRouter's PDF by URL": {"messages": [{"role": "user", "content": [
+            {"type": "file", "file": {"filename": "m.pdf", "file_data": URL}}]}]},
+        "xAI's x_search tool": {"input": "go", "tools": [{"type": "x_search"}]},
     }
     PNG = "iVBORw0KGgo" * 40
     # what OpenCode sends: every file and image inline, and the model's own words naming URLs
@@ -51386,6 +51390,26 @@ class ApiSpendByReference(_KeyholeTest):
         self.assertEqual(sorted(codes), [200] * 8 + [400] * 12)
         self.assertLessEqual(meter.today()["usd"], 5)
         self.assertEqual(self.task.status["api_stop"]["guard"], "spend")
+
+    def test_url_images_whose_answers_carry_no_usage_are_booked_at_the_window_and_stop_at_the_cap(self):
+        # #1809's review: Chat streams sent without stream_options.include_usage answer with no
+        # usage, and each landed booked at its body's 51 tokens: 20 in a row all went out on a
+        # $5 cap, today $0.0034 for a $12 bill; each is now booked at the window, so the ninth
+        # finds no room
+        meter, m, mt = self.meter()
+        kh = self.keyhole(m, **mt.hooks())
+        delta = {"model": m.name, "choices": [{"index": 0, "delta": {"content": "x"}}]}
+        self.up.mode, self.up.status, self.up.ctype = "raw", 200, "text/event-stream"
+        self.up.pieces = [f"data: {json.dumps(delta)}\n\n".encode(), b"data: [DONE]\n\n"]
+        body = {"model": m.name, "stream": True, "max_tokens": 1,
+                **self.REFS["Chat's https image_url"]}
+        codes = [self.post(kh, body=body)[0] for _ in range(20)]
+        self.assertEqual(codes, [200] * 8 + [400] * 12)
+        self.assertEqual(len(self.up.seen), 8)                  # $4.80 sent, not 20's $12.00
+        rows = store.read_jsonl(meter.ledger_path())[0]
+        self.assertEqual(len(rows), 8)
+        self.assertGreater(meter.today()["usd"], 4.8)
+        self.assertLessEqual(meter.today()["usd"], 5)
 
 class Privacy(_KeyholeTest):
     """Privacy for API roles (#1021): a per-repo or per-task local_only, a standing copy that
