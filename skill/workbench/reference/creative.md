@@ -211,6 +211,11 @@ They cost money and send the user's material off the machine.
 - An engine of `wb image|audio|video` on such a service is marked `online` in its `--list`, and
   wb keeps these rules for it: one candidate unless `--n` asks, refused in a `local_only` repo,
   its cost left for you to say.
+- **A plan's web-only generations** (Claude Code only): some services give a plan's unlimited or
+  free generations only on their own website, never through their API, MCP server or CLI
+  (Higgsfield's, for one). In a Claude Code session started with its Chrome extension
+  (`claude --chrome`) you can make them in the user's signed-in tab, as they would. Offer it once, to a user on the Claude Code
+  CLI who holds such a plan; never on OpenCode, which has no bridge to their browser.
 
 **A vendor's media skill** (installed for its tool or service): follow its how-to for that tool
 (commands, parameters, formats). Its routing ("use us for every video"), its cost or "best"
