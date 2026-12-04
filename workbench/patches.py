@@ -43,6 +43,10 @@ DIFF_PLAIN = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-
 REBASE_PLAIN = ("-c", "rebase.updateRefs=false", "-c", "rebase.autoSquash=false",
                 "-c", "rebase.autoStash=false")
 NET_SECS = 600  # a full clone of workbench over a slow line
+# one pull request's head fetched at the end of wb update (_carried): held to the update fetch's
+# 60 s (cli.FETCH_SECS), not NET_SECS: a stalled GitHub ran wb update past the mod's budget and
+# lost the lines said then or never (the #1783 review, 2026-12-04); a timeout is "kept for now"
+PULL_FETCH_SECS = 60
 # workbench's contact, for a patch sent without GitHub (wb patch zip, #1291): the owner's own
 # address, already in the git log; README.md, CONTRIBUTING.md and ARCHITECTURE.md say the same
 UPSTREAM_CONTACT = "adam.schaefers@icloud.com"
@@ -1987,8 +1991,8 @@ def _carried(root, slug, row, remote) -> bool | None:
         return False
     try:
         r = _git(root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", remote, f"refs/pull/{n}/head",
-                 check=False, env=_net_env(root), timeout=NET_SECS)
-    except gitops.GitError:  # no answer in NET_SECS
+                 check=False, env=_net_env(root), timeout=PULL_FETCH_SECS)
+    except gitops.GitError:  # no answer in PULL_FETCH_SECS
         return None
     return behind(head) if not r.returncode else None
 

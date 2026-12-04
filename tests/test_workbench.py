@@ -29123,6 +29123,26 @@ class LocalPatches(Base):
         self.assertEqual(self.g(self.copy, "branch", "--list", "pr/*"), "")
         self.assertEqual(self.noted_sent(), {})
 
+    def test_a_maintainers_head_fetch_is_held_to_the_update_fetchs_bound_and_a_stall_keeps_it_for_now(self):
+        # the #1783 review, 2026-12-04: the refs/pull/<n>/head fetch had NET_SECS, 600 s, so a
+        # GitHub that took the connection and stalled held wb update past the mod's budget, losing
+        # the lines said then or never; it gets the update fetch's bound and a stall is "for now"
+        wt, body = self.sent_pr()
+        self.unpushed()
+        theirs = self.maintainers_commit_on(wt, refs=False)
+        row = {**self.noted_sent()["fix-thing"], "merged": True, "head": theirs}
+        real, waits = patches._git, []
+
+        def stalled(cwd, *args, timeout=None, **kw):
+            if args[:1] == ("fetch",) and "refs/pull/7/head" in args:
+                waits.append(timeout)
+                raise gitops.GitError(f"git fetch: no answer in {timeout}s")
+            return real(cwd, *args, timeout=timeout, **kw)
+        with mock.patch.object(patches, "_git", stalled):
+            self.assertIsNone(patches._carried(self.copy, "fix-thing", row, "origin"))
+        self.assertEqual(len(waits), 1)
+        self.assertLessEqual(waits[0], cli.FETCH_SECS)
+
     def test_a_merge_not_in_the_fetched_upstream_yet_keeps_the_patch_until_it_is(self):
         # #1005, 2026-11-22: dropping it then left the user without the fix until the next fetch
         wt, body = self.sent_pr()
