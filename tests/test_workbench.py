@@ -57613,6 +57613,26 @@ class RolesGrow(Base):
                      "--learned", "x")
         self.assertIsNone(routes.read()["day_usd"])
 
+    def test_a_role_put_back_on_the_gpu_keeps_its_api_id_yet_the_user_stays_gpu_only(self):
+        # #1807: routes.change keeps a role's API id when it goes back to the GPU, and providers_used
+        # counted it, so a user who put every role back on the GPU (the cap still set) read as using
+        # deepseek, and a learned change moved significant onto it with no yes
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "gpu", "api": self.FLASH, "fallback": self.HAIKU}}})
+        doc = routes.read()   # a fallback applies only to a task on the role's own API model: none here
+        self.assertEqual((roster.providers_used(doc), roster.gpu_only(doc)), (set(), True))
+        self.refused(3, "the user keeps to the GPU: a learned change never gives a role an API model", "route",
+                     "significant", self.PRO, "--learned", "x")
+        self.assertEqual(routes.effective_via(routes.read(), "significant"), "gpu")
+        # with a role on the API the user isn't GPU-only, and only that role's provider counts as used
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "gpu", "api": self.FLASH},
+                                           "writing": {"via": "api", "api": self.HAIKU}}})
+        self.assertEqual(roster.providers_used(routes.read()), {"anthropic"})
+        self.refused(3, "deepseek, which none of the user's roles uses: a new provider is their yes", "route",
+                     "significant", self.PRO, "--learned", "x")
+        # the busy opt-in sends a GPU role's API id there: its provider is in use
+        self.hand({"day_usd": 5, "busy": "api", "roles": {"trivial": {"via": "gpu", "api": self.FLASH}}})
+        self.assertEqual(roster.providers_used(routes.read()), {"deepseek"})
+
     # --- money ---
 
     def test_a_learned_role_change_asks_at_careful_and_is_said_at_normal(self):
@@ -57709,6 +57729,25 @@ class RolesGrow(Base):
         self.record("trivial", gpu, 0, 4)
         self.record("trivial", self.FLASH, 4, 4, cost=0.01)
         self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
+
+    def test_learn_proposes_no_api_model_to_a_user_whose_roles_went_back_to_the_gpu(self):
+        # #1807: a pinned GPU role that once ran on deepseek keeps the id; its record there argued for
+        # moving back, and learn() made it a --learned command for a user on the GPU only
+        gpu = "ollama/mimo-v2.6:9b-q8_0"
+        self.hand({"day_usd": 5, "roles": {"trivial": {"via": "gpu", "gpu": gpu, "api": self.FLASH}}})
+        self.record("trivial", gpu, 0, 4)
+        self.record("trivial", self.FLASH, 4, 4, cost=0.01)
+        self.assertTrue(self.ok("route", "learn").startswith("nothing to learn"))
+
+    def test_with_no_gpu_model_a_proposed_role_never_starts_on_a_gpu_roles_kept_api_id(self):
+        # #1807: significant on the GPU keeps deepseek's id; the API model the roles use is writing's
+        self.hand({"day_usd": 5, "roles": {"significant": {"via": "gpu", "api": self.PRO},
+                                           "writing": {"via": "api", "api": self.HAIKU}}})
+        with mock.patch.object(cli.models, "discover", return_value={}):
+            for what in ("draft the changelog", "draft the release notes", "draft the FAQ"):
+                out = self.ok("route", "seen", "drafts", "--what", what)
+        self.assertIn(f"then wb route drafts {self.HAIKU} --learned '3 drafts jobs since", out)
+        self.assertNotIn(self.PRO, out)
 
     def test_learn_leaves_a_gpu_role_on_the_routers_pick_to_the_router(self):
         self.hand({"roles": {}})

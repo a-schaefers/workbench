@@ -97,11 +97,12 @@ def api_for_new(doc: dict, ok: Callable[[str], bool] = lambda mid: True) -> str 
     catalog). None for none."""
     if gpu_only(doc):
         return None
+    used = providers_used(doc)  # a GPU role's kept API id on a provider nothing sends to: refused if proposed (#1807)
     order = sorted((r for r in routes.roles_of(doc) if not routes.is_workflow(r, doc)),
                    key=lambda r: (r != "significant", routes.effective_via(doc, r) != "api"))
     for r in order:
         mid = doc["roles"][r].get("api")
-        if isinstance(mid, str) and "/" in mid and ok(mid):
+        if isinstance(mid, str) and "/" in mid and mid.split("/", 1)[0] in used and ok(mid):
             return mid
     return None
 
@@ -165,18 +166,28 @@ def user_set(doc: dict, role: str, lines: dict | None = None) -> str:
 
 def gpu_only(doc: dict) -> bool:
     """Whether the user keeps to the GPU, so a learned change gives no role an API model or an online
-    engine: Agents on GPU, deep workflows on the GPU only, or no role with an API model or API
-    fallback and starts waiting for a busy GPU."""
+    engine: Agents on GPU, deep workflows on the GPU only, or no role on the API (providers_used: an
+    API id a GPU role keeps counts for nothing, #1807) and starts waiting for a busy GPU."""
     if doc.get("use") == "gpu" or routes.run_side() == "gpu":
         return True
     return not providers_used(doc) and doc.get("busy", "wait") == "wait"
 
 
 def providers_used(doc: dict) -> set[str]:
-    """The providers the user's roles already send code to (their API models and API fallbacks)."""
+    """The providers the user's roles already send code to: a role's API model where its tasks run on
+    the API (effective_via), with its API fallback, or where the busy opt-in sends it there
+    (busy_api). A role on the GPU sends nothing to the API id its row keeps (routes.change keeps it
+    when the role goes back to the GPU): counted, a user who put every role back on the GPU read as
+    using that provider, so a learned change moved a role onto it with no yes (#1807)."""
     out = set()
-    for row in doc["roles"].values():
-        for mid in (row.get("api"), row.get("fallback")):
+    for role, row in doc["roles"].items():
+        if not isinstance(row, dict):
+            continue
+        if routes.effective_via(doc, role) == "api":
+            mids = (row.get("api"), routes.fallback_of(doc, role))
+        else:
+            mids = (routes.busy_api(doc, role),)
+        for mid in mids:
             if isinstance(mid, str) and "/" in mid and mid != routes.FALLBACK_GPU:
                 out.add(mid.split("/", 1)[0])
     return out
