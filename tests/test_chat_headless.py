@@ -945,7 +945,7 @@ class ThreadState(FakeDrivers):
         self.assertEqual(st["say"], f"Cut off by a restart in {chat._tilde(self.app)}: send anything to carry on. "
                                     f"At your computer: cd {self.app} && wb attach")
         said = chat.wait_state(chat.thread_rows(tid)[0]["id"], "hermes")["replies"][0]["text"]
-        self.assertIn(f"(At the computer, cd {self.app} && wb attach continues it.)", said)
+        self.assertIn(f"At the computer, cd {self.app} && wb attach continues it.", said)
         root = Path(self.tmp.name) / "repos"
         root.mkdir()
         made = chat.agent_add("maker", dispatch="claude", new_under=[str(root)])
@@ -1303,7 +1303,7 @@ class OpenCodeService(FakeDrivers):
         last = self.settled(tid, 2)[-1]
         self.assertEqual((last["outcome"], last["why"]), ("interrupted", "interrupted in OpenCode"))
         self.assertEqual(chat.thread_state(chat.thread_record(tid))["state"], "interrupted")
-        self.assertIn("didn't run: interrupted in OpenCode", chat.wait_state(mid, "hermes")["replies"][0]["text"])
+        self.assertIn("couldn't run the turn: interrupted in OpenCode", chat.wait_state(mid, "hermes")["replies"][0]["text"])
 
     def test_typing_in_a_tui_takes_it_over_with_the_agents_own_rules_and_wb_takes_it_back_once_none_shows_it(self):
         tok = chat.agent_add("hermes", dispatch="opencode")
