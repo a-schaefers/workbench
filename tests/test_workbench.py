@@ -53525,11 +53525,12 @@ class RoleResolution(Base):
         st = store.Task("t-gen").status
         self.assertEqual(st["phase"], "review", st.get("last"))
         seeds = [int(s) for s in calls.read_text().split()]
-        self.assertEqual(seeds, [seeds[0] + i for i in (0, 1, 2, 2, 3)])   # 5 calls, not 2 + 1 + 4
+        # 5 calls, not 2 + 1 + 4; the resume from after the 4 seeds the first run took (#1801's review)
+        self.assertEqual(seeds, [seeds[0] + i for i in (0, 1, 2, 4, 5)])
         picks = cli.candidates_of(task)
         self.assertEqual(len(picks), 4)
         self.assertEqual(sorted(json.loads(p.with_suffix(".json").read_text())["seed"] for p in picks),
-                         [seeds[0] + i for i in range(4)])
+                         [seeds[0] + i for i in (0, 1, 4, 5)])
         self.assertEqual({p: p.read_bytes() for p in first}, made)
         self.assertFalse((out / ".wb-image-cut").exists() or (out / "half-made-99.json").exists())
         self.assertEqual(sorted(st["candidates"]), sorted(p.name for p in picks))
@@ -53546,6 +53547,118 @@ class RoleResolution(Base):
         runner.drive(store.Task("t-gen"))
         self.assertEqual((store.Task("t-gen").status["phase"], len(calls.read_text().split())), ("review", 5))
         self.assertEqual(len(cli.candidates_of(task)), 4)
+
+    def _paid_image_role(self, script: str) -> Path:
+        """An online image role, icons, whose engine is a fake running ``script`` with argv
+        out, seed (each call's seed appended to calls.log first); calls.log's path."""
+        tmp = Path(self.tmp.name)
+        fake, calls = tmp / "fake_engine.py", tmp / "calls.log"
+        fake.write_text("import sys, pathlib\n"
+                        f"calls = pathlib.Path({str(calls)!r})\n"
+                        "calls.open('a').write(sys.argv[2] + '\\n')\n"
+                        "seed = int(sys.argv[2])\n" + script
+                        + "open(sys.argv[1], 'wb').write(" + repr(IMAGE_PNG) + ")\n")
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps(
+            {"paid": {"command": f"{sys.executable} {fake} {{out}} {{seed}}", "online": True}}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:paid")
+        return calls
+
+    def test_a_resumed_generator_task_never_tries_again_the_seed_its_engine_failed_on_1801(self):
+        # #1801's review (2026-12-04): a resume went on from the last kept candidate's seed, so it
+        # tried the one that failed first again, and an engine that always fails on one seed (an
+        # online service's content filter, an incomplete image) never got past it, resume after resume
+        tmp = Path(self.tmp.name)
+        first = tmp / "first"
+        calls = self._paid_image_role(
+            f"first = pathlib.Path({str(first)!r})\n"
+            "first.exists() or first.write_text(str(seed))\n"
+            "if seed == int(first.read_text()) + 2:\n"
+            "    sys.exit('NSFW content detected for this seed')\n")
+        self.assertEqual(self.begin("t-gen", "--role", "icons", "--candidates", "4")[0], 0)
+        runner.drive(store.Task("t-gen"))
+        self.assertEqual(store.Task("t-gen").status["phase"], "failed")
+        code, _, err = self.wb("resume", "t-gen")
+        self.assertEqual(code, 0, err)
+        runner.drive(store.Task("t-gen"))
+        st = store.Task("t-gen").status
+        self.assertEqual(st["phase"], "review", st.get("last"))
+        seeds = [int(s) for s in calls.read_text().split()]
+        self.assertEqual(len(seeds), len(set(seeds)), seeds)         # no seed tried twice
+        self.assertNotIn(seeds[0] + 2, [json.loads(p.with_suffix(".json").read_text())["seed"]
+                                        for p in cli.candidates_of(store.Task("t-gen"))])
+        self.assertEqual(len(cli.candidates_of(store.Task("t-gen"))), 4)
+        self.assertEqual(st["next_seed"], max(seeds) + 1)
+
+    def test_a_resumed_generator_tasks_failure_quotes_only_its_own_engine_log_1801(self):
+        # #1801's review (2026-12-04): engine.log was kept across runs, and an engine's error quotes
+        # its last lines, so a resumed run killed for memory (exit 137, nothing said) reported the
+        # first run's "the service is down" as its own
+        tmp = Path(self.tmp.name)
+        mode = tmp / "mode"
+        mode.write_text("down")
+        self._paid_image_role(
+            f"mode = pathlib.Path({str(mode)!r}).read_text()\n"
+            "if len(calls.read_text().split()) > 2 and mode == 'down':\n"
+            "    sys.exit('the service is down')\n"
+            "if mode == 'killed':\n"
+            "    sys.exit(137)\n")
+        self.assertEqual(self.begin("t-gen", "--role", "icons", "--candidates", "4")[0], 0)
+        runner.drive(store.Task("t-gen"))
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]["text"]
+        self.assertIn("the service is down", notice)
+        mode.write_text("killed")
+        code, _, err = self.wb("resume", "t-gen")
+        self.assertEqual(code, 0, err)
+        runner.drive(store.Task("t-gen"))
+        st = store.Task("t-gen").status
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]["text"]
+        self.assertEqual(st["phase"], "failed")
+        self.assertIn("exited 137 without an image", notice)
+        self.assertNotIn("the service is down", notice + st["last"])
+        self.assertIn("2 of 4 candidate(s) are made and kept", notice)
+        log = store.Task("t-gen").dir / runner.GENERATED / "engine.log"
+        self.assertNotIn("the service is down", log.read_text() if log.exists() else "")
+
+    def test_a_clips_frames_left_without_its_clip_is_never_kept_as_a_candidate_by_a_resume_1801(self):
+        # #1801's review (2026-12-04): media.publish moves the sidecar, then a clip's .png, then the
+        # clip; a runner killed between the last two left stem.json (with its seed) and stem.png,
+        # which cli.candidates_of lists, and a resume kept the frame strip as a video (or a
+        # spectrogram as an audio) candidate, counted it, and wb accept --pick could commit it
+        tmp = Path(self.tmp.name)
+        fake = tmp / "fake_video.py"
+        fake.write_text("import sys\nopen(sys.argv[1], 'wb').write(" + repr(Videos.MP4) + ")\n")
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": {"command": f"{sys.executable} {fake} {{out}}"}}))
+        self.set_role("add", "clips", "--label", "Clips", "--used-for", "short trailers")
+        self.set_role("clips", "--generator", "video:motion")
+        self.assertEqual(self.begin("t-vid", "--role", "clips")[0], 0)
+        task = store.Task("t-vid")
+        out = task.dir / runner.GENERATED
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "a-trailer-5.json").write_text(json.dumps({"seed": 5, "format": "mp4", "seconds": 5,
+                                                          "width": 1280, "height": 720}))
+        (out / "a-trailer-5.png").write_bytes(IMAGE_PNG)
+        self.assertEqual([p.name for p in cli.candidates_of(task)], ["a-trailer-5.png"])
+        self.assertEqual(runner.kept_candidates(task), [])
+        self.assertEqual(runner.resume_words(task), "makes its candidates again")
+        with mock.patch.object(videos, "_exe", lambda name: None):
+            runner.drive(task)
+        self.assertEqual(store.Task("t-vid").status["phase"], "review", store.Task("t-vid").status.get("last"))
+        self.assertEqual([p.suffix for p in cli.candidates_of(task)], [".mp4", ".mp4"])
+        self.assertFalse((out / "a-trailer-5.png").exists() or (out / "a-trailer-5.json").exists())
+        self.assertNotIn("(made before the resume)", [r for r in store.notices() if r["task"] == "t-vid"][-1]["text"])
+        # an audio task's spectrogram the same; its clip and an image's file are kept
+        for kind, files, kept in (("audio", ("hello-5.png",), []), ("audio", ("hello-5.wav", "hello-5.png"), ["hello-5.wav"]),
+                                  ("image", ("icon-5.png",), ["icon-5.png"])):
+            t = store.Task(f"t-{kind}-{len(files)}")
+            (t.dir / runner.GENERATED).mkdir(parents=True)
+            store.write_json(t.dir / "task.json", {"via": "generator", "generator": f"{kind}:x", "n": 2})
+            store.write_json(t.dir / runner.GENERATED / files[0].replace(Path(files[0]).suffix, ".json"),
+                             {"seed": 5, **({"format": "png"} if kind == "image" else {})})
+            for f in files:
+                (t.dir / runner.GENERATED / f).write_bytes(b"x")
+            self.assertEqual([p.name for p, _ in runner.kept_candidates(t)], kept, (kind, files))
 
     def test_a_generator_role_on_an_online_engine_makes_one_candidate_and_is_refused_in_a_local_only_repo(self):
         # The owner, 2026-12-02: a paid service as a role's engine, run as a task, as wb image does it

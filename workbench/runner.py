@@ -6998,12 +6998,27 @@ def kept_candidates(task: store.Task) -> list[tuple[Path, dict]]:
     online engine that failed after two of four was paid for seven images, which wb spend never
     shows."""
     from . import cli  # cli imports this module
+    kind = str(task.spec.get("generator") or "").partition(":")[0]
     got = []
     for p in cli.candidates_of(task):
         side = store.read_json(p.with_suffix(".json"))
-        if isinstance(side, dict) and isinstance(side.get("seed"), int) and not isinstance(side["seed"], bool):
+        if (isinstance(side, dict) and isinstance(side.get("seed"), int) and not isinstance(side["seed"], bool)
+                and _whole_candidate(kind, p, side)):
             got.append((p, side))
     return got
+
+
+def _whole_candidate(kind: str, p: Path, side: dict) -> bool:
+    """Whether p is the file its sidecar is of, by its suffix: media.publish moves the sidecar,
+    then a clip's .png (spectrogram or frames), then the clip, so a runner killed between the last
+    two left stem.json and stem.png with no clip, and cli.candidates_of lists that .png. Kept, a
+    resume counted it as an audio or video candidate and wb accept --pick could commit it (#1801's
+    review, 2026-12-04): it is cleared and its candidate made again."""
+    if kind == "image":  # images.generate publishes under its format's suffix (#744)
+        return p.suffix == images.SUFFIX.get(side.get("format"), p.suffix) and p.suffix in images.SUFFIX.values()
+    if kind == "video":
+        return p.suffix == videos.FORMATS.get(side.get("format"), p.suffix) and p.suffix in videos.FORMATS.values()
+    return p.suffix != ".png"  # audio: a .wav (audio.generate), never its spectrogram
 
 
 def resume_words(task: store.Task) -> str:
@@ -7042,17 +7057,25 @@ def generate(task: store.Task) -> None:
     kind, _, engine = str(task.spec.get("generator") or "").partition(":")
     role, n = task.spec.get("role"), generator_n(task)
     out = task.dir / GENERATED
-    # a resume keeps what a run before published and makes only the rest, from the seed after the
-    # last one used (#1801, 2026-12-04: it emptied this and paid for every candidate again); what
-    # a run cut off left half made (its temporary directory, a name claimed by an empty sidecar)
-    # goes
+    # a resume keeps what a run before published and makes only the rest (#1801, 2026-12-04: it
+    # emptied this and paid for every candidate again); what a run cut off left half made (its
+    # temporary directory, a name claimed by an empty sidecar) goes, and engine.log too: an
+    # engine's error quotes the log's last lines, and a resumed run's failure said an earlier
+    # run's words as its own (#1801's review)
     have = kept_candidates(task)
     keep = {q for p, _ in have for q in (p, p.with_suffix(".json"), p.with_suffix(".png"))}
     for p in out.iterdir() if out.is_dir() else ():
-        if p not in keep and p.name != "engine.log":
+        if p not in keep:
             shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink(missing_ok=True)
     left = max(0, n - len(have))
-    seed = max(side["seed"] for _, side in have) + 1 if have else None
+    # from the seed after every one a run before took (status `next_seed`), the one it failed on
+    # too: from the last kept one's, a seed an engine always fails on (a content filter, an
+    # incomplete image) was tried on every resume and the task never got past it (#1801's review)
+    before = task.status.get("next_seed")
+    starts = [s["seed"] + 1 for _, s in have] + ([before] if type(before) is int else [])
+    seed = max(starts) if starts else int(time.time()) % 1_000_000  # the engines' own first seed
+    if left:  # claimed before the engine runs: a run killed mid-candidate took its seeds too
+        task.set_status(next_seed=seed + left)
     said: list[str] = []
 
     def say(msg) -> None:

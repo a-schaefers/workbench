@@ -5734,7 +5734,7 @@ the status as `drive` does, holds for `--after`, makes the checkout, runs `image
 (`wait`: queued on the GPU with the tasks; each line into status `last`) into `tasks/<task>/candidates/`
 (`runner.GENERATED`), then raises `review` naming each candidate
 with its check line (also round 1's `summary.md`, `wb report`'s; status `candidates`), or `failed` with the
-engine's error (`cause: model`) and how many candidates are made and kept. A resume keeps the candidates a run before published (`runner.kept_candidates`: each with a sidecar holding its seed) and makes only `n` less those, from the seed after the last one used, clearing what a cut-off run left half made; its review lists them all, a kept one `(made before the resume)` (#1801, 2026-12-04: it emptied the folder and made all `n` again, so an online engine that failed after two of four was paid for seven). `wb accept <task> --pick FILE [--as PATH] -m "…"` copies the candidate (a name
+engine's error (`cause: model`) and how many candidates are made and kept. A resume keeps the candidates a run before published (`runner.kept_candidates`: each with a sidecar holding its seed, and of the file its sidecar is of by suffix, `runner._whole_candidate`: a runner killed inside `media.publish` left a clip's sidecar and `.png` without the clip, and the frame strip or spectrogram was kept as a candidate, #1801's review) and makes only `n` less those, from status `next_seed` (the seed after every one a run took, claimed before its engine runs, the one it failed on too: from the last kept one's, a seed an engine always fails on was tried on every resume, #1801's review; no `next_seed`, the last kept seed's next; neither, the clock's), clearing what a cut-off run left half made and `engine.log` (an engine's error quotes its last lines, so a resumed run's failure said an earlier run's words); its review lists them all, a kept one `(made before the resume)` (#1801, 2026-12-04: it emptied the folder and made all `n` again, so an online engine that failed after two of four was paid for seven). `wb accept <task> --pick FILE [--as PATH] -m "…"` copies the candidate (a name
 or path in `candidates/`, `cli.candidates_of`: not a `.json` sidecar nor a clip's spectrogram) to PATH in the
 worktree (repo-relative; default `assets/<file>`; absolute, `..`, `.git/` or a link out refused, exit 2:
 `cli._picked`, `_place_pick`; a file on the way, `--as <file>/x.png`, said, exit 2) and commits it through the normal accept (a commit that fails takes back the copy git doesn't track, `_unplace_pick`: a retry with another `--pick` committed both, the review of #1652), `--include` implied for it (a 2 MB PNG is
@@ -14180,7 +14180,7 @@ $WB_HOME (~/.local/state/workbench)
     left-out/                    wb accept's copy of the ignored files changed since the agent stopped, or by its shell, that the commit left out (cli._keep_left, #1179's review, #1210); a copy that failed, or files past NEW_FILES_MAX or LEFT_KEPT_MAX, keep the worktree instead (#1787)
     brief.md  candidates/        a generator role's task (#1652): the spec, its engine's brief (runner.BRIEF); the files it made, each
                                  with its .json sidecar (a clip's .png spectrogram too), runner.GENERATED, what wb accept --pick takes;
-                                 kept by wb resume, which makes only the rest (runner.kept_candidates, #1801)
+                                 kept by wb resume, which makes only the rest (runner.kept_candidates, #1801); engine.log, the engine's output of this run only
     images/<k>-<name>.<ext>      --image's copies (wb start, feedback, next; #1199): out of the worktree and the diff, read by the agent's
                                  OpenCode (run -f) and its read tool; status `images` [{file, round}] (runner.attachments)
     .export-<sid>.json           an earlier session's export, made once before a handover, for wb watch
@@ -16334,7 +16334,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   `runner.generate` (what it reads: `generator`, `n`, `brief.md`), `cli.generator_task` and every reader it guards
   (`status_model`, `_no_agent`'s commands, `_resume`, `cmd_stop`'s line, `cmd_accept`'s `--pick`), `results.record`
   (no row), `runner.stopped_aside` (nothing aside), `transcript.model_line`; `runner.GENERATED` ↔ `cli.candidates_of`;
-  `runner.generate`'s notice's `wb accept <task> --pick ` ↔ `PICK_NEXT` (register.tsx and notices.ts `NEXT.review`
+  the sidecar's `seed` and `format` that `images.generate`, `audio.generate` and `videos.generate` write, their published suffixes (`images.SUFFIX`, `videos.FORMATS`, audio's `.wav`) and `media.publish`'s order ↔ `runner.kept_candidates` and `_whole_candidate` (what a resume keeps rather than pays for again, #1801), status `next_seed` ↔ `runner.generate`; `runner.resume_words` ↔ its readers (`cli._resume`, `cmd_stop`, `_no_agent`, `cli.reap`, `runner._signal_notice`, the failed engine's notice); `runner.generate`'s notice's `wb accept <task> --pick ` ↔ `PICK_NEXT` (register.tsx and notices.ts `NEXT.review`
   match it); `wb accept`'s `--pick`/`--as` ↔ the OpenCode plugin's `workbench_accept` `pick`/`as` (tools.ts).
 - **A `$.state` atom's type** → its tag (`tasks-12`, `live-1`, `chat-5`, `sessions-1`, `pane-2`, `said-3`,
   `splash-1`).
