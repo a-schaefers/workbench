@@ -2755,8 +2755,8 @@ deliberately hostile process.
   `.bunfig.toml`, and `HF_HOME`, `HF_TOKEN_PATH`, `HF_STORED_TOKENS_PATH`, `XDG_CACHE_HOME` for
   Hugging Face's). And the shell's startup and env files (`API_HIDDEN_SHELL`, #1777): `.bashrc`,
   `.bash_profile`, `.bash_login`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin` (and
-  those four under `ZDOTDIR`), `.config/fish/config.fish` (under `XDG_CONFIG_HOME` when set), a
-  home `.env`, `.bash_aliases`, `.zshrc.local`, `.secrets`, and the files `BASH_ENV` and `ENV`
+  those four under `ZDOTDIR`), `.config/fish/config.fish` and fish's universal variables,
+  `.config/fish/fish_variables` (both under `XDG_CONFIG_HOME` when set), a home `.env`, `.bash_aliases`, `.zshrc.local`, `.secrets`, and the files `BASH_ENV` and `ENV`
   name: users export their keys there, `SECRET_ENV` drops them from the agent's environment, and
   `grep API_KEY ~/.bashrc` sent them to the provider. Also each file in `API_HIDDEN_SHELL_DIRS`
   (`.bashrc.d`, fish's `conf.d`, systemd's `environment.d`; the last two under `XDG_CONFIG_HOME`
@@ -2766,11 +2766,19 @@ deliberately hostile process.
   the home, `ZDOTDIR` or `XDG_CONFIG_HOME`, at most `SOURCED_MAX`), and a shell file that sources
   one holding a key holds one itself, so `. ~/.secrets` hides `~/.secrets` and the line naming it,
   and a `.zshenv` or `BASH_ENV` that sources it can't print "permission denied" on every command.
-  Their tool is `SHELL_TOOL` ("your shell"), read with `holds_credential`'s `shell` rule
+  So is a file a key is read from by command substitution (`privacy.shell_key_reads`, #1777's
+  second review): `export DEEPSEEK_API_KEY="$(cat ~/.keys/deepseek)"`, `$(< f)`, a backquoted
+  `cat f`, fish's `(cat f)`, in these files or what they source, only for a variable `SECRET_ENV`
+  names (not `ENV_KEEP`'s): in its substitution, `cat`'s, `head`'s and `tail`'s files, a `<`
+  redirection's, and any word with a `/` or a leading `~`, expanded and kept as `shell_sourced`'s
+  are; each is the key alone, so it is hidden when not empty (`SHELL_KEY_READ`, an
+  `API_HIDDEN_BARE` mark), and the shell file reading it with it; `export PATH=$(cat ~/.paths)`
+  hides nothing. Their tool is `SHELL_TOOL` ("your shell"), read with `holds_credential`'s `shell` rule
   (`privacy._shell_line_holds`): a line that sets a variable (`NAME=v` wherever a word starts:
   `export A=1 B=2`, `cmd && export NAME=v`, `then export NAME=v`, `declare -x`/`typeset`/
   `readonly`/`local`, an alias's `'NAME=v cmd'`; a `.env`'s `NAME = v`; fish's `set -gx NAME v` or
-  `set --global --export`; csh's `setenv`) holds one when any of them is set to a Bearer, Basic or
+  `set --global --export`; csh's `setenv`; fish_variables' `SETUVAR [--export] NAME:value`, whose
+  value is always written out) holds one when any of them is set to a Bearer, Basic or
   a URL with a user, or `SECRET_ENV` names it (not `ENV_KEEP`'s) and its value is written out: not
   empty, a reference (`"${GH}"`, `$1`, `$HOME/x`) or a command that fetches it (`$(pass show …)`,
   a backquote, fish's `(…)`); a comment after ` #` doesn't count; a line that sets none by the
@@ -15338,7 +15346,8 @@ doc needs its own `!/` line).
 - **`context.API_HIDDEN`** and `SECRETS`' comment on what stays readable (the `.npmrc` trade) change together; a file
   added to either side → the API lane test in `Privacy` and #992's in `Lane`, `API_HIDDEN_TOOL` (its tool) and, when
   that tool stops on an unreadable one, `API_HIDDEN_STOPS` (or `API_HIDDEN_FAILS`, what fails for one that installs
-  nothing); a file that is a token alone → `API_HIDDEN_BARE`; a new file's credential syntax →
+  nothing); a file that is a token alone → `API_HIDDEN_BARE` (a key's `$(cat f)` in a shell file,
+  `SHELL_KEY_READ`: `privacy._key_reads` and its test in `Privacy`); a new file's credential syntax →
   `privacy.holds_credential`'s matcher and `Privacy.WITH_AND_WITHOUT` (a file with one and without); a shell startup or env
   file → `API_HIDDEN_SHELL` (and `API_HIDDEN_VARS` when a variable moves it; a folder read whole,
   `API_HIDDEN_SHELL_DIRS`), `Privacy.SHELL_KEYS`/`SHELL_PLAIN`, and `SECRET_ENV`'s names are its matcher too

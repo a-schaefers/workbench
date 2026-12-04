@@ -2571,9 +2571,14 @@ SECRET_VARS = ("GNUPGHOME", "PASSWORD_STORE_DIR", "GH_CONFIG_DIR", "DOCKER_CONFI
 # (privacy.shell_sourced), each by the same shell rule; a file that sources one that holds a key
 # is hidden with it (holds_credential), so a ~/.zshenv's `. ~/.secrets` can't print "permission
 # denied" on every command.
+# And (#1777's second review, 2026-12-04) fish's universal variables, fish's usual place for a key
+# (`set -Ux OPENAI_API_KEY sk-…` at a prompt writes `SETUVAR --export NAME:value` to
+# fish_variables; fish is never an agent's command shell, runner.NOT_POSIX), and the file a key's
+# command substitution reads (`export X_API_KEY="$(cat ~/.keys/x)"`, `$(< f)`: privacy.shell_key_reads),
+# hidden when not empty, as API_HIDDEN_BARE's, with the shell file that reads it.
 API_HIDDEN_SHELL = (".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv",
                     ".zprofile", ".zlogin", ".config/fish/config.fish", ".env", ".bash_aliases",
-                    ".zshrc.local", ".secrets")
+                    ".zshrc.local", ".secrets", ".config/fish/fish_variables")
 API_HIDDEN_SHELL_DIRS = (".bashrc.d", ".config/fish/conf.d", ".config/environment.d")
 SHELL_TOOL = "your shell"
 API_HIDDEN = (".npmrc", ".yarnrc.yml", ".m2/settings.xml", ".gradle/gradle.properties",
@@ -2587,8 +2592,11 @@ API_HIDDEN = (".npmrc", ".yarnrc.yml", ".m2/settings.xml", ".gradle/gradle.prope
               ".bunfig.toml", ".cache/huggingface/token", ".cache/huggingface/stored_tokens",
               *API_HIDDEN_SHELL)
 # the ones that are a token and nothing else, by name or by the variable that moves it, which
-# holds_credential's key and value matcher can't see: one there holds one unless empty (#1092)
-API_HIDDEN_BARE = ("token", "HF_TOKEN_PATH")
+# holds_credential's key and value matcher can't see: one there holds one unless empty (#1092);
+# and a file a shell file's key is read from (`export X_API_KEY="$(cat ~/.keys/x)"`,
+# privacy.shell_key_reads, #1777's second review), marked SHELL_KEY_READ
+SHELL_KEY_READ = "a key's $(cat …)"
+API_HIDDEN_BARE = ("token", "HF_TOKEN_PATH", SHELL_KEY_READ)
 # where the user moved them: (variable, the file inside, or "" for a file named by the variable,
 # and its tool, or None for API_HIDDEN_TOOL's by the file's name); bun reads
 # $XDG_CONFIG_HOME/.bunfig.toml in place of ~/.bunfig.toml
@@ -3060,6 +3068,7 @@ def _api_hidden_tools() -> dict[str, str]:
               if (tool or API_HIDDEN_TOOL.get(p.name)) == SHELL_TOOL and os.path.isfile(p)]
     for p in shells:
         paths += [(Path(f), SHELL_TOOL, None) for f in privacy.shell_sourced(p)]
+        paths += [(Path(f), SHELL_TOOL, SHELL_KEY_READ) for f in privacy.shell_key_reads(p)]
     whole = {"/", os.path.realpath(home)}
     out = {}
     for p, tool, var in paths:

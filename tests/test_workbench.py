@@ -50503,7 +50503,13 @@ class Privacy(_KeyholeTest):
                   ".zlogin": "if [ -n \"$PS1\" ]; then export MISTRAL_KEY=abc123; fi\n",
                   ".zshrc.local": "export FOO=bar OPENAI_API_KEY=sk-proj-FAKEFAKE\n",
                   ".config/fish/config.fish": "set --global --export VIDLAB_KEY abc123\n",
-                  ".bash_aliases": "alias gh='GH_TOKEN=ghp_FAKEFAKE gh'\n"}
+                  ".bash_aliases": "alias gh='GH_TOKEN=ghp_FAKEFAKE gh'\n",
+                  # #1777's second review (2026-12-04): fish's `set -Ux MISTRAL_KEY …` lands
+                  # here, in neither list and not a NAME=v line (a name only SECRET_ENV knows)
+                  ".config/fish/fish_variables": "# This file contains fish universal variable "
+                                                 "definitions.\nVERSION: 3.0\nSETUVAR "
+                                                 "__fish_initialized:3800\nSETUVAR --export "
+                                                 "MISTRAL_KEY:abc\\x2d123\n"}
     # and what sets no key: nothing to hide, nothing changes for the user
     SHELL_PLAIN = ("export PATH=$HOME/bin:$PATH\nexport EDITOR=vim\n",
                    "export EDITOR=vim  # OPENAI_API_KEY=sk-proj-FAKE\n",
@@ -50516,7 +50522,9 @@ class Privacy(_KeyholeTest):
                    "export OPENAI_API_KEY=`pass show openai`\n",
                    'export GITHUB_TOKEN="${GH_TOKEN_FROM_ELSEWHERE}"\n',
                    "export HF_HOME=/data/hf\nexport AWS_REGION=us-east-1\n",
-                   "setopt autocd\n")
+                   "setopt autocd\n",
+                   "SETUVAR __fish_initialized:3800\nSETUVAR --export EDITOR:vim\n"
+                   "SETUVAR --export OPENAI_API_KEY:\nSETUVAR fish_greeting:\\x1d\n")
 
     def test_a_shell_file_that_sets_a_key_is_hidden_from_an_api_task_and_read_on_the_gpu(self):
         home = Path(self.tmp.name) / "home"
@@ -50593,6 +50601,49 @@ class Privacy(_KeyholeTest):
             # BASH_ENV naming a file that sources the key leaves the agent's environment too
             os.environ["BASH_ENV"] = str(home / ".profile")
             self.assertNotIn("BASH_ENV", runner.agent_env(self.runnable("t-src-env", "api")))
+
+    def test_a_file_a_key_is_read_from_by_command_substitution_is_hidden_with_the_shell_file(self):
+        """#1777's second review (2026-12-04): `export DEEPSEEK_API_KEY="$(cat ~/.keys/deepseek)"`
+        and `$(< ~/.openai_key)` write no key into ~/.bashrc, so it and the key's own file stayed
+        readable, and `grep API_KEY ~/.bashrc` named the file to `cat`. A key's file is hidden
+        when it isn't empty, and the shell file with it; another variable's `$(cat …)` hides
+        nothing."""
+        home = Path(self.tmp.name) / "home"
+        files = {".bashrc": 'export DEEPSEEK_API_KEY="$(cat ~/.keys/deepseek)"\n'
+                            "export OPENAI_API_KEY=$(< ~/.openai_key)\n",
+                 ".keys/deepseek": "sk-FAKEFAKE\n",
+                 ".openai_key": "sk-proj-FAKEFAKE\n",
+                 ".zshenv": "export MISTRAL_API_KEY=`head -1 $HOME/.mistral`\n",
+                 ".mistral": "abc123\n",
+                 ".config/fish/config.fish": "set -gx VIDLAB_KEY (cat ~/.vidlab)\n",
+                 ".vidlab": "abc123\n",
+                 ".profile": ". ~/.keyfiles\nexport PATH=$(cat ~/.paths):$PATH\n",
+                 ".keyfiles": 'export GH_TOKEN="$(tr -d "\\n" < ~/.gh_token)"\n',
+                 ".gh_token": "ghp_FAKE\n",
+                 ".paths": "/opt/bin\n",
+                 ".zprofile": "export ANTHROPIC_API_KEY=$(cat ~/.empty_key)\n",
+                 ".empty_key": "",
+                 ".zlogin": "export GROQ_API_KEY=$(pass show groq)\n"}
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            for v in ("XDG_CONFIG_HOME", "ZDOTDIR", "BASH_ENV", "ENV"):
+                os.environ.pop(v, None)
+            for rel, text in files.items():
+                (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                (home / rel).write_text(text)
+            hidden = context.api_hidden(self.bare("t-read-api", "api"))
+            for rel in (".bashrc", ".keys/deepseek", ".openai_key", ".zshenv", ".mistral",
+                        ".config/fish/config.fish", ".vidlab", ".profile", ".keyfiles", ".gh_token"):
+                self.assertIn(os.path.realpath(home / rel), hidden, rel)
+            for rel in (".paths", ".zprofile", ".empty_key", ".zlogin"):
+                self.assertNotIn(os.path.realpath(home / rel), hidden, rel)
+            self.assertEqual(context.api_hidden(self.bare("t-read-gpu", "gpu")), set())
+            # fish's universal variables follow XDG_CONFIG_HOME
+            xdg = Path(self.tmp.name) / "xdg"
+            os.environ["XDG_CONFIG_HOME"] = str(xdg)
+            (xdg / "fish").mkdir(parents=True)
+            (xdg / "fish/fish_variables").write_text("SETUVAR --export OPENAI_API_KEY:sk\\x2dproj\\x2dFAKE\n")
+            self.assertIn(os.path.realpath(xdg / "fish/fish_variables"),
+                          context.api_hidden(self.bare("t-read-xdg", "api")))
 
     def runnable(self, name, via):
         """bare's task with a model, for agent_env's config layer."""

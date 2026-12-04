@@ -13,6 +13,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import stat
 from pathlib import Path
 
@@ -101,7 +102,7 @@ def holds_credential(path, shell: bool = False, _seen: set[str] | None = None) -
     (JSON) parsed counts as holding one; one that isn't there holds none. ``shell``: a shell
     startup or env file (context.API_HIDDEN_SHELL), where a variable SECRET_ENV names, set to a
     value, is one too (_shell_line_holds, #1777), and so is one that sources a file that holds
-    one (shell_sourced)."""
+    one (shell_sourced) or reads a key from a file that isn't empty (`$(cat f)`: _key_reads)."""
     p = str(path)
     if not os.path.lexists(p):
         return False
@@ -126,6 +127,9 @@ def holds_credential(path, shell: bool = False, _seen: set[str] | None = None) -
             return True
     if shell:
         if any(_shell_line_holds(line.strip()) for line in text.splitlines()):
+            return True
+        # or a key's `$(cat f)` reads a file with something in it (#1777's second review)
+        if any(_filled(f) for f in _key_reads(text)):
             return True
         # or a file it sources does (#1777's review): `. ~/.secrets` names the key's file, and a
         # ~/.zshenv or BASH_ENV left readable would print "permission denied" on every command
@@ -306,6 +310,11 @@ _SHELL_ENV_LINE = re.compile(r"^(?:export\s+)?([A-Za-z_]\w*)\s+=")
 _SHELL_SET_WORDS = re.compile(r"(?:^|(?<=[\s;&|({]))(?:set(?:\s+--?[A-Za-z][\w-]*)+|setenv)\s+"
                               r"([A-Za-z_]\w*)(?=\s)")
 _SHELL_COMMENT = re.compile(r"(?:^|\s)#.*$")
+# fish's universal variables (#1777's second review, 2026-12-04): `set -Ux OPENAI_API_KEY sk-…`,
+# typed once at a prompt, is kept in ~/.config/fish/fish_variables as `SETUVAR --export
+# NAME:value` (fish 3; fish 2's `SET_EXPORT NAME:value`), its value escaped (`\x2d`) and never
+# a command, so any value there is the key itself
+_FISH_UVAR = re.compile(r"^(?:SETUVAR(?:\s+--export)?|SET_EXPORT|SET)\s+([A-Za-z_]\w*):(.*)$")
 
 
 def _shell_line_holds(line: str) -> bool:
@@ -316,6 +325,9 @@ def _shell_line_holds(line: str) -> bool:
     `(…)`), which leaves the secret out of the file. A line that sets none by _line_holds."""
     if not line or line[0] in "#;%!":
         return False
+    if m := _FISH_UVAR.match(line):            # fish_variables: a value is always written out
+        return bool(m[2]) and (bool(_SECRET_VALUE.search(m[2]))
+                               or m[1] not in ENV_KEEP and bool(SECRET_ENV.search(m[1])))
     code = _SHELL_COMMENT.sub("", line)
     sets = [(m[1], code[m.end():]) for m in _SHELL_ASSIGN.finditer(code)]
     sets += [(m[1], code[m.end():]) for m in (_SHELL_ENV_LINE.match(code),) if m]
@@ -365,20 +377,95 @@ def _sourced(text: str) -> list[str]:
     for line in text.splitlines():
         line = _SHELL_COMMENT.sub("", line.strip())
         for m in _SHELL_SOURCE.finditer(line):
-            word = m[1].rstrip(";").strip("\"'")
-            word = _SHELL_VAR.sub(lambda v: places.get(v[1] or v[2], "\0"), word)
-            if "\0" in word or "$" in word or "`" in word:
-                continue
-            if word == "~" or word.startswith("~/"):
-                word = places["HOME"] + word[1:]
-            elif not os.path.isabs(word):
-                word = os.path.join(places["HOME"], word)
-            for f in (sorted(glob.glob(word))[:SOURCED_MAX] if glob.has_magic(word) else [word]):
-                r = os.path.realpath(f)
-                if os.path.isfile(r) and any(r.startswith(root + os.sep) for root in roots) \
-                        and r not in out:
-                    out.append(r)
+            out += [r for r in _shell_path(m[1], places, roots) if r not in out]
     return out
+
+
+# The files a key's command substitution reads (#1777's second review, 2026-12-04): `export
+# DEEPSEEK_API_KEY="$(cat ~/.keys/deepseek)"`, `$(< ~/.openai_key)`, a backquoted `cat f`,
+# fish's `(cat f)`: the value isn't written out, so the shell file holds no key, but the file
+# it reads is the key alone, and `grep API_KEY ~/.bashrc` named it. Only a variable SECRET_ENV
+# names (not ENV_KEEP's) is followed, so `export PATH=$(cat ~/.paths)` hides nothing; in its
+# substitution, cat's, head's and tail's files, a `<` redirection's, and any other word with a
+# `/` or a leading `~` (`$(jq -r .key ~/.config/k.json)`), expanded and kept as _sourced's
+# paths are. Each is hidden when it isn't empty (as API_HIDDEN_BARE's), and the shell file
+# with it, so a ~/.zshenv's `$(cat …)` can't print "permission denied" on every command.
+_SHELL_SUBST = re.compile(r"""\$\(([^)]*)\)|`([^`]*)`|^\(([^)]*)\)""")
+_SHELL_READERS = frozenset({"cat", "head", "tail"})
+
+
+def _shell_path(word: str, places: dict[str, str], roots: list[str]) -> list[str]:
+    """The real paths a shell file's ``word`` names, as _sourced takes them: ~, $HOME, $ZDOTDIR
+    and $XDG_CONFIG_HOME expanded, relative to the home, globbed, under ``roots`` only."""
+    word = word.rstrip(";").strip("\"'")
+    word = _SHELL_VAR.sub(lambda v: places.get(v[1] or v[2], "\0"), word)
+    if not word or "\0" in word or "$" in word or "`" in word:
+        return []
+    if word == "~" or word.startswith("~/"):
+        word = places["HOME"] + word[1:]
+    elif not os.path.isabs(word):
+        word = os.path.join(places["HOME"], word)
+    out = []
+    for f in (sorted(glob.glob(word))[:SOURCED_MAX] if glob.has_magic(word) else [word]):
+        r = os.path.realpath(f)
+        if os.path.isfile(r) and any(r.startswith(root + os.sep) for root in roots):
+            out.append(r)
+    return out
+
+
+def _key_reads(text: str) -> list[str]:
+    """The real paths of the files a key's command substitution in ``text`` reads, as above."""
+    places = _shell_places()
+    roots = [os.path.realpath(v) for v in places.values()]
+    out: list[str] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in "#;%!":
+            continue
+        code = _SHELL_COMMENT.sub("", line)
+        sets = [(m[1], code[m.end():]) for m in _SHELL_ASSIGN.finditer(code)]
+        sets += [(m[1], code[m.end():]) for m in _SHELL_SET_WORDS.finditer(code)]
+        for name, rest in sets:
+            if name in ENV_KEEP or not SECRET_ENV.search(name):
+                continue
+            m = _SHELL_SUBST.search(rest.lstrip().lstrip("\"'"))
+            if not m or m.start() != 0:
+                continue
+            body = (m[1] if m[1] is not None else m[2] if m[2] is not None else m[3]).replace("<", " < ")
+            try:
+                words = shlex.split(body)
+            except ValueError:
+                words = body.split()
+            reader = bool(words) and words[0] in _SHELL_READERS
+            for i, w in enumerate(words):
+                if w.startswith("-") or w in ("<", "|", "&&", "||", ";", ">"):
+                    continue
+                if (i and words[i - 1] == "<") or (reader and i) or "/" in w or w.startswith("~"):
+                    out += [r for r in _shell_path(w, places, roots) if r not in out]
+    return out
+
+
+def shell_key_reads(path) -> list[str]:
+    """The files a key's command substitution reads (_key_reads) in the shell file at ``path``
+    and in those it sources (shell_sourced), real paths: an API lane hides each that isn't
+    empty (context._api_hidden_tools)."""
+    out: list[str] = []
+    for f in [os.path.realpath(str(path)), *shell_sourced(path)]:
+        try:
+            with open(f, "rb") as fh:
+                text = fh.read(CREDENTIAL_MAX).decode("utf-8", "replace")
+        except OSError:
+            continue
+        out += [r for r in _key_reads(text) if r not in out]
+    return out
+
+
+def _filled(real: str) -> bool:
+    """Whether ``real`` is a file and not empty (an unreadable one counts)."""
+    try:
+        return os.path.isfile(real) and os.path.getsize(real) > 0
+    except OSError:
+        return True
 
 
 def shell_sourced(path) -> list[str]:
