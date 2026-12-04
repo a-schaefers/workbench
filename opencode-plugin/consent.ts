@@ -36,7 +36,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { ServerContext } from './host.d.ts'
 import {
   APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ALWAYS, SEND_ASK, UPSTREAM_AWAY, allowances, codingMode, editedText, guarded, lineCommands,
-  localOnlyPatchRefusal, localOnlyRefusal, patchFiles, patchLines, places, shellRefusal, taskOfPath, UPSTREAM_OWN, upstreamFile, upstreamMode, wordPath,
+  localOnlyPatchRefusal, localOnlyRefusal, patchFiles, patchLines, places, postingMode, shellRefusal, taskOfPath, UPSTREAM_OWN, upstreamFile, upstreamMode, wordPath,
   AGENTS_FILE, TOKENS_DIR, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
 } from './gates.ts'
 import { findWb, NAMESPACE_DESCRIPTION, wbEnv } from './wb.ts'
@@ -357,7 +357,9 @@ export interface Deps {
   readonly root?: (session: string) => Promise<string>
   readonly read: (path: string) => string | undefined
   readonly now?: () => number
-  readonly mode?: () => string // Posting to GitHub's (gates.ts upstreamMode)
+  // Posting to GitHub's mode in upstream.json (gates.ts upstreamMode), the file's alone: the send
+  // reads it as wb does, with Asking first's `github` verdict over it (postingMode, #1763)
+  readonly mode?: () => string
   // Asking first's verdicts (`wb studio asks --json` as the session), null when wb can't say
   readonly asks?: (session: string) => Promise<Verdicts | null>
   // whether the user is away (wb's chat.away for the session), and the web chat's one line then
@@ -473,6 +475,13 @@ export function tools(d: Deps) {
   ]
 }
 
+// Posting to GitHub's mode for a send, as wb reads it: the file's, Asking first's `github` verdict over it
+async function sendMode(d: Pick<Deps, 'mode' | 'asks'>, session: string): Promise<string> {
+  const m = d.mode ? d.mode() : 'ask'
+  if (m === 'never' || !d.asks) return m
+  return postingMode(m, (await d.asks(session).catch(() => null))?.github?.ask ?? null)
+}
+
 async function send(d: Deps, session: string, input: Row, signal?: AbortSignal): Promise<{ content: string }> {
   const slug = String(input.slug ?? ''), title = String(input.title ?? '')
   const draft = !!input.draft, anyway = !!input.anyway
@@ -487,9 +496,11 @@ async function send(d: Deps, session: string, input: Row, signal?: AbortSignal):
   const lines = body.split('\n')
   const shown = lines.slice(0, BODY_LINES).join('\n') + (lines.length > BODY_LINES ? '\n…' : '')
   // Posting to GitHub (upstream.py): only `ask` asks per send; otherwise wb patch send queues it
-  // (daily), keeps it local (never) or sends it (auto) by itself, never a form mid-work
+  // (daily), keeps it local (never) or sends it (auto) by itself, never a form mid-work. The mode as
+  // wb reads it (upstream.effective_mode): the file's alone sent an "always ask: github" line over
+  // Automatic to wb with no form, and wb refused it, asking nobody (#1763, 2026-12-04)
   const owner0 = d.root ? await d.root(session) : session
-  if (d.mode && d.mode() !== 'ask') return answer(await d.run(real, { session: owner0, cwd, timeout: SEND_MS }))
+  if (d.mode && await sendMode(d, owner0) !== 'ask') return answer(await d.run(real, { session: owner0, cwd, timeout: SEND_MS }))
   const upstream = upstreamOf(d.read(join(d.home(), 'patches.json')))
   const mine = /^[a-z0-9][a-z0-9-]*$/.test(slug) && await personal(d, join(d.home(), 'upstream', slug))
   const question = `The driver wants to send this to GitHub (${upstream}), publicly: wb ${line(real)}\n\n` +
@@ -597,7 +608,7 @@ export class Gates {
       const commands = (call ? lineCommands(call.command, e.resources) : e.resources).map(r => simpleWords(r))
       return shellRefusal(commands, dir, p, this.d.classify,
         (args, cwd) => this.d.dry(args, cwd || session, e.sessionID), this.d.real,
-        upstreamMode(this.d.read(upstreamFile(p))))
+        () => sendMode({ mode: () => upstreamMode(this.d.read(upstreamFile(p))), asks: this.d.asks }, e.sessionID))
     }
     if (e.action !== 'edit') return ''
     const dir = await this.d.dir(e.sessionID)

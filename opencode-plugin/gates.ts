@@ -121,6 +121,18 @@ export function upstreamMode(text: string | undefined): string {
     return 'daily'
   }
 }
+
+// Posting to GitHub's mode as wb reads it (upstream.effective_mode, the mod's upstreamMode): never
+// as set; else `auto` where Asking first's `github` verdict doesn't ask (Never: "not even before
+// GitHub posts", #1720, 2026-12-04), and Automatic is `ask` where it does: an "always ask: github"
+// line written past `wb studio ask` left the file at auto, and posts went out unasked (#1763,
+// 2026-12-04). ``ask`` null (wb unable to say): the file's. Every plugin reader of the mode takes it
+// here: the post gate (upstream.ts), the send tool and the shell's `wb patch send` (consent.ts)
+export function postingMode(file: string, ask: boolean | null | undefined): string {
+  if (file === 'never' || ask === null || ask === undefined) return file
+  if (!ask) return 'auto'
+  return file === 'auto' ? 'ask' : file
+}
 export const UPSTREAM_QUEUE = 'workbench: not sent: Posting to GitHub is once a day (the user\'s Settings), so ' +
   'nothing waits on them mid-work. Put it in the outbox and keep working: wb upstream post issue --title "…" ' +
   '--body-file <file>, or wb upstream post comment <number> --body-file <file> (a pull request: the ' +
@@ -260,7 +272,8 @@ function dropped(gap: string): string[] {
 // cd or pushd moves the next commands' directory, as the mod follows it (#1125), a bare one to
 // $HOME; after one only the shell can resolve (`cd "$X"`, `cd -`, a popd), a relative path is unknown.
 export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string, p: Places, classify: Classify,
-                                   dry: Dry, real: (path: string) => string = x => x, sendMode = 'ask'): Promise<string> {
+                                   dry: Dry, real: (path: string) => string = x => x,
+                                   sendMode: string | (() => Promise<string>) = 'ask'): Promise<string> {
   let here = dir
   for (const c of commands) {
     const g = classify(c.words, c.writes)
@@ -285,8 +298,12 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
       here = ''
       continue
     }
-    // wb patch send decides by Posting to GitHub's mode itself (patches.send): only `ask` needs the tool's form
-    if (g.gate === 'send') { if (sendMode === 'ask') return SEND_VIA_TOOL; continue }
+    // wb patch send decides by Posting to GitHub's mode itself (patches.send): only `ask` needs the
+    // tool's form. The mode as wb reads it (postingMode), read only when a send is in the line
+    if (g.gate === 'send') {
+      if ((typeof sendMode === 'string' ? sendMode : await sendMode()) === 'ask') return SEND_VIA_TOOL
+      continue
+    }
     if (g.gate !== 'route' && g.gate !== 'start' && g.gate !== 'settings') continue
     // a show (`wb route`, `--json`) and a dry run change nothing
     const live = !g.args.includes('--dry-run') && (g.args[0] === '--start' || g.args[0] === '--settings'

@@ -7074,7 +7074,8 @@ ladder (`story.py` `studio.precedence`).
   `studio.row_as_read` (what `_write_through` would write, read without writing) in `studio.updates_mode()`
   and `cli.coding_mode()`, `upstream.effective_mode()` for posts, and on the hosts a choice the `coding`
   or `github` verdict contradicts read as the verdict says (the mod's `codingMode` and `upstreamMode`, the
-  plugin's coding gate and `Upstream.mode`, #1763). A row never chosen follows the level where Python reads it: `studio.updates_mode()` and
+  plugin's coding gate and its every reader of Posting to GitHub through gates.ts's `postingMode`: the post
+  gate's `Upstream.mode`, the `workbench_patch_send` tool and the shell's `wb patch send`, #1763). A row never chosen follows the level where Python reads it: `studio.updates_mode()` and
   `cli.coding_mode()` are `ask` at careful. Hard rules sit outside it and never move with the level (never is about questions to
   the user): an agent's call (`WB_TASK`) never gets the user's authority at any level (`routes.asked`
   waits for the dialog, `upstream.add` refuses, every Asking write is refused), nor does a turn nobody at
@@ -11243,7 +11244,7 @@ drivers on one machine: *Both drivers on one machine*.
 - **Sends upstream**: the mod's dialog and the plugin's form hold the same sends (a gh write, a
   `git push`, a GitHub MCP tool's write, `wb patch send`), read and aimed by one copy
   (`mod/hooks/shell.ts`, #1296's row 14); on OpenCode `wb patch send` itself goes only through
-  `workbench_patch_send` (the shell's is refused with that tool), whose form shows its title and
+  `workbench_patch_send` (the shell's, where Posting to GitHub reads as `ask`, is refused with that tool), whose form shows its title and
   body, and away on the web chat the form waits for the user, as the mod's dialog does.
 - **A patch to the plugin**: OpenCode's Git install can't keep one (`wb patch` refuses there and
   names the clone to make); with a clone's wb, the plugin's own code stays the Git install's while
@@ -11386,7 +11387,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       `shell`: OpenCode's resources are each simple command's raw text; `simpleWords`
       (`words.ts`: quotes undone, redirects' files apart, a heredoc's body never words) feeds the
       kernel's `gateOf` (commands, not mentions: #1364's rule), and `shellRefusal` denies a write
-      onto routes.json or an approval file (`ROUTES_EDIT`, `APPROVAL_OWN`), `wb patch send` (`SEND_VIA_TOOL`), and a live `wb route`, `wb start
+      onto routes.json or an approval file (`ROUTES_EDIT`, `APPROVAL_OWN`), `wb patch send` where Posting to GitHub
+      reads as `ask` (`SEND_VIA_TOOL`; `postingMode`, the `github` verdict over upstream.json's mode), and a live `wb route`, `wb start
       --model` or `wb settings set` whose own dry run (as the session) says gated and whose topic
       Asking first asks about (`VIA_TOOL(<tool>)`, `the user asks to see this change first (Asking
       first), and the <tool> tool asks them in a form`; not asked, the shell's call runs, #1720). The commands run from the call's `workdir` (the shell tool's input,
@@ -14094,11 +14096,14 @@ through `upstream.effective_mode()` (#1720): Asking first's `github` read in, a 
 `studio.set_ask` writes through as `auto`) sending at once, an `always ask` line holding an `auto` back as `ask`,
 Never staying never; Asking first's level `never` makes the default `daily` (or no file) `auto` too, each post said
 in one line (#1720, 2026-12-04). The hosts read it the same: the mod's `upstreamMode` and the OpenCode plugin's
-`Upstream.mode` keep `never` as written, take any other mode as `auto` where the `github` verdict (`wb studio asks
+`postingMode` (gates.ts; read by the post gate's `Upstream.mode`, by the `workbench_patch_send` tool before its form
+and by the shell gate on a `wb patch send`, whose `SEND_VIA_TOOL` it decides, the verdicts read only when a send is
+in the line) keep `never` as written, take any other mode as `auto` where the `github` verdict (`wb studio asks
 --json`: the mod's `askVerdicts`, the plugin's `UpstreamDeps.github` from consent.ts's `asks`) doesn't ask, and
 `auto` as `ask` where it does (#1763, 2026-12-04: an `always ask: github` line typed into How you work past `wb
-studio ask` left the file at auto, and the hosts posted unasked while wb said it asked), and keep the file's mode
-when wb can't say. A post the user asked for this turn goes with `wb upstream send <id> --now`, the host's dialog
+studio ask` left the file at auto, and the hosts posted unasked while wb said it asked; the plugin's send tool,
+reading the file alone, ran `wb patch send` with no form and wb refused it, asking nobody), and keep the file's
+mode when wb can't say. A post the user asked for this turn goes with `wb upstream send <id> --now`, the host's dialog
 asked at once (its yes the same `upstream-ok.json`; a No leaves it queued, exit 0); `queued_line` names it in daily
 mode. An agent posts nothing (`WB_TASK`). The mode is the user's word: their terminal, Settings, or the driver on
 their words (`wb upstream mode` under a model, #1720, logged `by` it; the nagcheck: "stop asking me about GitHub
