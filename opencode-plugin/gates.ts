@@ -261,16 +261,22 @@ export function lineCommands(line: string, resources: ReadonlyArray<string>): st
   return out
 }
 
-// the directory changes in a stretch of a line no resource covers, in order
+// the directory changes in a stretch of a line no resource covers, in order. A `${…}` is one word,
+// never a group's braces: split there, `cd ${WB_HOME}` came back as `cd $` (#1782's second review,
+// 2026-12-04)
 function dropped(gap: string): string[] {
-  return gap.split(/&&|\|\||[;|&\n(){}]/).map(x => x.trim().replace(/^(?:(?:then|do|else|elif|if|while|until|!|time)\s+)+/, ''))
+  const held: string[] = []
+  const masked = gap.replace(/\$\{[^{}\n]*\}/g, m => `\0${held.push(m) - 1}\0`)
+  return masked.split(/&&|\|\||[;|&\n(){}]/).map(x => x.replace(/\0(\d+)\0/g, (_, i) => held[Number(i)]!).trim()
+    .replace(/^(?:(?:then|do|else|elif|if|while|until|!|time)\s+)+/, ''))
     .filter(x => CWD_WORDS.has((x.split(/\s/, 1)[0] ?? '').toLowerCase()))
 }
 
 // Why a shell call is denied, or '': its simple commands in order (OpenCode's scan, each one's
 // words and redirect targets, the directory changes put back: lineCommands), run from ``dir``. A
 // cd or pushd moves the next commands' directory, as the mod follows it (#1125), a bare one to
-// $HOME; after one only the shell can resolve (`cd "$X"`, `cd -`, a popd), a relative path is unknown.
+// $HOME, `~`, $HOME and $WB_HOME spelled out (wordPath); after one only the shell can resolve (`cd "$X"`,
+// `cd -`, a popd), a relative path is unknown.
 export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string, p: Places, classify: Classify,
                                    dry: Dry, real: (path: string) => string = x => x,
                                    sendMode: string | (() => Promise<string>) = 'ask'): Promise<string> {
@@ -291,7 +297,10 @@ export async function shellRefusal(commands: ReadonlyArray<Command>, dir: string
     }
     if (g.gate === 'cd') {
       const to = g.args[0]
-      here = !to ? p.user : to === '-' || /[$`]/.test(to) ? '' : wordPath(to, here, p)
+      // wordPath spells out ~, $HOME and $WB_HOME first, as the mod's writesTo does: `cd "$WB_HOME" && rm
+      // upstream-repos.json` passed while the literal path was denied (#1782's second review, 2026-12-04);
+      // only a word it can't resolve (another variable, a backtick, a glob) leaves the directory unknown
+      here = !to ? p.user : to === '-' ? '' : wordPath(to, here, p)
       continue
     }
     if (g.word === 'popd' || g.word === 'chdir') {

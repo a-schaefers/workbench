@@ -11566,8 +11566,10 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
       Asking first asks about (`VIA_TOOL(<tool>)`, `the user asks to see this change first (Asking
       first), and the <tool> tool asks them in a form`; not asked, the shell's call runs, #1720). The commands run from the call's `workdir` (the shell tool's input,
       which OpenCode tells the model to set over a cd), else the session's directory, and a `cd`
-      or `pushd` moves the next ones' (its word literal; a bare one to `$HOME`; after `cd -`, a
-      variable or a `popd` a relative path is unknown). OpenCode's scan leaves a plain `cd`,
+      or `pushd` moves the next ones' (its word with `~`, `$HOME` and `$WB_HOME` spelled out, as `wordPath`
+      reads a write, and a `${…}` one word, never a group's braces; a bare one to `$HOME`; after `cd -`,
+      another variable or a `popd` a relative path is unknown: `cd "$WB_HOME" && rm upstream-repos.json`
+      passed while the literal path was denied, #1782's second review). OpenCode's scan leaves a plain `cd`,
       `pushd` or `popd` out of the resources, so `execute.before` keeps each `shell` call's line
       and workdir by call id (the last `CALLS_KEPT` 64; a Code Mode program's call, whose
       permission names the program, by the session's newest line holding every resource) and
@@ -14413,7 +14415,7 @@ mod's `upstreamFileRefusal` and `upstreamWriteRefusal`, matching `upstream(?:-ok
 `writesTo(…, moves)` with shell.ts's `removedBy` and `REMOVES_CODE` for an interpreter's; gates.ts's `guarded` →
 `upstream`, `TRACKED_FILE`, and its own `removedBy` in `shellRefusal`, which the permission hook reaches for any
 resource naming `upstream-repos`: `Gates.refusal`'s prefilter skipped rm, unlink, shred and truncate, so `rm
-"$WB_HOME/upstream-repos.json"` passed, #1782): it is the one record whose loss lifts a gate
+"$WB_HOME/upstream-repos.json"` passed, #1782; a `cd "$WB_HOME"` before a bare name is followed too): it is the one record whose loss lifts a gate
 (a missing record tracks nothing), so no model untracks a clone, and with it the gate, by editing, removing or moving
 it. A line a host can't read (OpenCode's scan of an interpreter's code) stays the residual it is for upstream.json.
 

@@ -596,6 +596,13 @@ test('#1782: OpenCode\'s permission hook denies removing upstream-repos.json, by
     expect([line, await perm(line, [line])]).toEqual([line, denied])
   expect(await perm('rm upstream-repos.json', ['rm upstream-repos.json'], '/u/state')).toEqual(denied)
   expect(await perm('cd /u/state && rm upstream-repos.json', ['rm upstream-repos.json'])).toEqual(denied)
+  // the directory spelled as $WB_HOME, as the mod's writesTo reads it (#1782's second review, 2026-12-04: these asked)
+  for (const [line, r] of <[string, string][]>[['cd "$WB_HOME" && rm upstream-repos.json', 'rm upstream-repos.json'],
+    ['cd $WB_HOME; truncate -s0 upstream-repos.json', 'truncate -s0 upstream-repos.json'],
+    ['cd ${WB_HOME} && unlink upstream-repos.json', 'unlink upstream-repos.json'], ['cd ~/state && rm upstream-repos.json', 'rm upstream-repos.json']])
+    expect([line, await perm(line, [r])]).toEqual([line, denied])
+  // a directory only the shell knows stays unknown: OpenCode's own rule
+  expect(await perm('cd "$OTHER" && rm upstream-repos.json', ['rm upstream-repos.json'])).toEqual(['ask', ''])
   // another file of that name, or another file there, is OpenCode's own rule
   for (const line of ['rm /u/notes/upstream-repos.json', 'rm /u/state/notes.json'])
     expect([line, await perm(line, [line])]).toEqual([line, ['ask', '']])
