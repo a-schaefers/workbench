@@ -202,6 +202,26 @@ class ReleaseGates(unittest.TestCase):
                 self.assertIn("WB_TEST_HANG_SECS:", job(workflow, name))
         self.assertIn("WB_TEST_HANG_SECS", job("nightly.yml", "wsl").split("WSLENV:")[1].split("\n")[0])
         self.assertIn("WB_TEST_HANG_SECS", (ROOT / "scripts" / "ci-wsl.sh").read_text())
+        # and a deadline, before each job's own timeout cancels it unnamed: suite.sh's, or the
+        # process's own on macOS (tests/__init__.py); into WSL too, where it never reached
+        # suite.sh (2026-12-04)
+        for workflow, name in (("nightly.yml", "check"), ("nightly.yml", "wsl"), ("nightly.yml", "macos"),
+                               ("check.yml", "suite"), ("opencode.yml", "check")):
+            with self.subTest(workflow=workflow, job=name):
+                got = job(workflow, name)
+                secs = int(re.search(r"SUITE_DEADLINE: '(\d+)'", got)[1])
+                self.assertLess(secs, int(re.search(r"timeout-minutes: (\d+)", got)[1]) * 60)
+        # macOS's is the unittest process's own (tests/__init__.py), and fails what it reaches: at
+        # 2700 it would have failed green shards, which ran up to 54.6 minutes (run 47361350863,
+        # 2026-12-04, its review). Past the slowest green one with room for the suite to grow, and
+        # short of the timeout by the job's setup and the dump
+        mac = job("nightly.yml", "macos")
+        secs = int(re.search(r"SUITE_DEADLINE: '(\d+)'", mac)[1])
+        self.assertGreaterEqual(secs, (55 + 15) * 60)
+        self.assertGreaterEqual(int(re.search(r"timeout-minutes: (\d+)", mac)[1]) * 60 - secs, 10 * 60)
+        self.assertIn("SUITE_DEADLINE", job("nightly.yml", "wsl").split("WSLENV:")[1].split("\n")[0])
+        script = (ROOT / "scripts" / "ci-wsl.sh").read_text()
+        self.assertIn("SUITE_DEADLINE", script.split("--preserve-env=")[1].split(" ")[0])
 
     def test_the_nightlys_linux_and_wsl_suites_run_in_shards_of_four_processes(self):
         # both ran the suite in one process and were cancelled at their 60 minutes in the last two
@@ -347,6 +367,74 @@ class SuiteHooks(unittest.TestCase):
         self.assertIn("test_then_this (__main__.Hangs.test_then_this) ... ok", r.stderr)
         self.assertIn("Ran 3 tests", r.stderr)
 
+    def test_what_runs_after_a_hung_test_is_watched_once_more_and_named_when_it_hangs_too(self):
+        # the alarm fired once and was not armed again: a tearDown or cleanup blocked on what the
+        # hang left (a `p.wait()` on its process) sat unnamed to the job's timeout (check.yml run
+        # 47345542145's diagnosis, 2026-12-04)
+        script = ("import sys, time, unittest\n"
+                  "sys.path.insert(0, sys.argv[1])\n"
+                  "import tests  # the hooks\n"
+                  "class TearDown(unittest.TestCase):\n"
+                  "    def tearDown(self):\n"
+                  "        stuck_in_teardown()\n"
+                  "    def test_hangs(self):\n"
+                  "        time.sleep(60)\n"
+                  "class Cleanup(unittest.TestCase):\n"
+                  "    def test_hangs(self):\n"
+                  "        self.addCleanup(stuck_in_cleanup)\n"
+                  "        time.sleep(60)\n"
+                  "    def test_then_this(self):\n"
+                  "        pass\n"
+                  "def stuck_in_teardown():\n"
+                  "    time.sleep(60)\n"
+                  "def stuck_in_cleanup():\n"
+                  "    time.sleep(60)\n"
+                  "unittest.main(argv=['x', '-v'])\n")
+        env = {k: v for k, v in os.environ.items() if k != "SUITE_DEADLINE"}
+        began = time.monotonic()
+        r = subprocess.run([sys.executable, "-c", script, str(ROOT)], capture_output=True, text=True,
+                           env={**env, "WB_TEST_HANG_SECS": "1"}, timeout=50)
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertNotEqual(r.returncode, 0)
+        for test in ("__main__.TearDown.test_hangs", "__main__.Cleanup.test_hangs"):
+            self.assertIn(f"tests.Hung: {test} hung past WB_TEST_HANG_SECS (1 s)\n", r.stderr)
+            self.assertIn(f"tests.Hung: {test} hung past WB_TEST_HANG_SECS (1 s) again, after its Hung", r.stderr)
+        self.assertIn("in stuck_in_teardown", r.stderr)  # each stack, dumped
+        self.assertIn("in stuck_in_cleanup", r.stderr)
+        self.assertIn("test_then_this (__main__.Cleanup.test_then_this) ... ok", r.stderr)
+        self.assertIn("Ran 3 tests", r.stderr)
+
+    def test_a_hang_no_tests_alarm_sees_stops_the_process_at_suite_deadline_with_every_stack(self):
+        # past every test's alarm (an import, a tearDownModule, a thread joined at exit) only
+        # suite.sh's deadline named a hang, and the macOS nightly runs unittest without suite.sh
+        # (2026-12-04): the process's own backstop, with WB_TEST_HANG_SECS set
+        script = ("import sys, time, unittest\n"
+                  "sys.path.insert(0, sys.argv[1])\n"
+                  "import tests  # the hooks\n"
+                  "def stuck_in_teardown_of_the_module():\n"
+                  "    time.sleep(60)\n"
+                  "def tearDownModule():\n"
+                  "    stuck_in_teardown_of_the_module()\n"
+                  "class Fine(unittest.TestCase):\n"
+                  "    def test_passes(self):\n"
+                  "        pass\n"
+                  "unittest.main(argv=['x', '-v'])\n")
+        began = time.monotonic()
+        r = subprocess.run([sys.executable, "-c", script, str(ROOT)], capture_output=True, text=True,
+                           env={**os.environ, "WB_TEST_HANG_SECS": "60", "SUITE_DEADLINE": "2"}, timeout=50)
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Timeout (0:00:02)!", r.stderr)
+        self.assertIn("stuck_in_teardown_of_the_module", r.stderr)  # where, named
+        self.assertIn("test_passes (__main__.Fine.test_passes) ... ok", r.stderr)
+        # off without WB_TEST_HANG_SECS: a SUITE_DEADLINE in a person's shell stops nothing
+        r = subprocess.run([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); "
+                            "import tests; time.sleep(1.5); print('done')", str(ROOT)],
+                           capture_output=True, text=True, timeout=50,
+                           env={**{k: v for k, v in os.environ.items() if k != "WB_TEST_HANG_SECS"},
+                                "SUITE_DEADLINE": "1"})
+        self.assertEqual((r.returncode, r.stdout), (0, "done\n"), r.stderr)
+
     def test_the_shards_deal_the_discovered_or_named_suite_test_by_test_with_none_lost(self):
         def ids(shard=None, named=False):
             env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "SUITE_DEADLINE")}
@@ -478,14 +566,14 @@ class SuiteHooks(unittest.TestCase):
         (tmp / "tests").mkdir()
         shutil.copy(ROOT / "tests" / "__init__.py", tmp / "tests" / "__init__.py")
         (tmp / "tests" / "test_stuck.py").write_text(
-            "import time, unittest\n"
+            "import os, time, unittest\n"
             "def stuck_in_teardown_of_the_module():\n"
             "    time.sleep(120)\n"
             "def tearDownModule():\n"
             "    stuck_in_teardown_of_the_module()\n"
             "class Stuck(unittest.TestCase):\n"
             "    def test_passes(self):\n"
-            "        pass\n")
+            "        print('deadline here:', os.environ.get('SUITE_DEADLINE'), flush=True)\n")
         env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "SUITE_DEADLINE")}
         env.update(SUITE_DEADLINE="3", WB_TEST_HANG_SECS="60")
         started = time.monotonic()
@@ -496,6 +584,8 @@ class SuiteHooks(unittest.TestCase):
         self.assertIn("still running after 3s", r.stdout)
         self.assertIn("=== WB_TEST_SHARD=1/1: past SUITE_DEADLINE", r.stdout)
         self.assertIn("stuck_in_teardown_of_the_module", r.stdout)  # the stack names where
+        # suite.sh's alone: a process's own (tests/__init__.py) stopped it first, unshown
+        self.assertIn("deadline here: None", r.stdout)
 
     @unittest.skipUnless(_bash_51, "scripts/suite.sh needs bash 5.1 (wait -n -p): check.yml's Linux has it")
     def test_suite_sh_cancelled_prints_every_log_so_far_and_stops_its_processes(self):
