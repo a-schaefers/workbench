@@ -4030,7 +4030,8 @@ def new_chat(body, via: str | None = None) -> tuple[int, dict]:
     """POST /api/thread/new `{repo, driver, text, cid?}`: a headless conversation in ``repo`` (one
     known_projects names) on ``driver``, opened with ``text`` as the user's first message (a
     delegate's: ``via``), and its first turn started. (status, body): 200 `{message, thread,
-    routed: "headless", resume}`; a cid sent before answers its first conversation, opening none.
+    routed: "headless", resume}`; a cid sent before with the same repo, driver and text answers its
+    first conversation, opening none, and with another one is 409 `cid_reused` (#1796).
     403 `new_chat_off` while chat.json says off; 400 for a bad body or a project it doesn't know
     (`unknown_project`); 409 `driver_unavailable` for a driver that can't run here, with why."""
     from . import headless
@@ -4046,6 +4047,12 @@ def new_chat(body, via: str | None = None) -> tuple[int, dict]:
     if cid and (had := _by_cid(cid)):  # a retry: the conversation its first try opened, never a second
         if had.get("from") != "user":
             return 409, {"error": "that cid is another sender's", "code": "conflict"}
+        # only the same request again: an edited one (another project, driver or message) under the
+        # first one's cid was answered with the first conversation, never opening its own (#1796,
+        # 2026-12-04)
+        if (had.get("text"), had.get("repo"), str(had.get("thread") or "").partition(":")[0]) != \
+                (text, named_repo_or_none(body.get("repo")), body.get("driver")):
+            return 409, {"error": "that cid was another request's: a new one takes a new cid", "code": "cid_reused"}
         return 200, {"message": had, **route_view(had)}
     repo = named_repo_or_none(body.get("repo"))
     if not repo or repo not in known_projects():
@@ -5398,6 +5405,7 @@ ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", 
                "not_audio", "foreign_origin", "not_yours", "out_of_scope", "no_thread",
                "not_allowed_here", "bad_name", "name_the_project", "cannot_create",  # a new project (#1748)
                "new_chat_off", "unknown_project", "driver_unavailable",  # New chat's (#1713)
+               "cid_reused",  # New chat's cid sent again with another request (#1796)
                "too_late")  # an answer to a headless turn's ask after it closed unanswered (#1710)
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,

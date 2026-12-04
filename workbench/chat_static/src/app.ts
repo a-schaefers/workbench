@@ -968,8 +968,13 @@
     f.append(h, mk('p', 'nc-lead', "Workbench runs it here with nobody at a terminal, each turn at its driver's cost; " +
       'its resume command opens it in one.'), field('Project', repo), field('Driver', driver), why, field('Message', text), row)
     f.addEventListener('submit', e => { e.preventDefault(); void startNewChat() })
-    driver.addEventListener('change', () => ncReady())
-    text.addEventListener('input', () => ncReady())
+    // an edit is a new request, with a new id: Start kept its first one, and after an answer lost
+    // the server took the edited request (another project, other words) for a retry, reopened the
+    // first conversation, and the page said it started in the other project (#1796, 2026-12-04)
+    const edited = () => { delete start.dataset.cid; ncReady() }
+    repo.addEventListener('change', edited)
+    driver.addEventListener('change', edited)
+    text.addEventListener('input', edited)
     d.append(f); document.body.append(d)
     return d
   }
@@ -1010,12 +1015,14 @@
     const cid = (start.dataset.cid ||= newId())
     try {
       const r = await post('/api/thread/new', { repo, driver, text, cid }), j = await r.json()
-      if (!r.ok) { toast(j.error || 'Not started.', { error: true }); return }
+      if (!r.ok) { if (j.code === 'cid_reused') delete start.dataset.cid; toast(j.error || 'Not started.', { error: true }); return }
       delete start.dataset.cid; box.value = ''
       ncDlg!.close()
       if (j.state) apply(j.state, { reply: true })
       if (j.thread) toThread(j.thread)
-      toast(`Started in ${repoName(repo)}: ${DRIVER_NAMES[driver] || driver} runs it headless.`)
+      // the project and driver the server opened it in, as its message and conversation say (#1796)
+      const where = (j.message && j.message.repo) || repo, ran = (j.thread || '').split(':')[0] || driver
+      toast(`Started in ${repoName(where)}: ${DRIVER_NAMES[ran] || ran} runs it headless.`)
     } catch { toast("Not started: the computer didn't answer. Try again.", { error: true }) }
     finally { ncReady() }
   }

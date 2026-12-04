@@ -2076,6 +2076,7 @@ async function run(engine: string, device?: string) {
     // the server again with a fake `claude` first on its PATH (it prints claude -p's JSON result),
     // so a headless turn never runs a real one; the project, a task's of the last 30 days
     const repo = join(home, 'newchat-repo'), t = join(home, 'state/tasks/nc-task'), bin = join(home, 'nc-bin')
+    const repo2 = join(home, 'newchat-two'), t2 = join(home, 'state/tasks/nc-two')
     const threadsFile = join(home, 'state/chat/threads.jsonl')
     mkdirSync(join(repo, '.git'), { recursive: true }); mkdirSync(t, { recursive: true }); mkdirSync(bin, { recursive: true })
     writeFileSync(join(t, 'task.json'), JSON.stringify({ name: 'nc-task', repo, created_at: Date.now() / 1000 }))
@@ -2109,9 +2110,39 @@ async function run(engine: string, device?: string) {
       const id = decodeURIComponent((await page.evaluate(() => location.hash)).slice(3))
       await until(async () => /headless · \$0\.02/.test(await page.textContent(`#th-list .th[data-thread="${id}"] .th-sub`)))
         .catch(async () => { throw new Error(await page.textContent(`#th-list .th[data-thread="${id}"] .th-sub`)) })
+      // #1796 (2026-12-04): a start the server took, its answer lost, then another project and
+      // other words: a new request, its own conversation and words, named where it really opened
+      // (the first one's id again reopened the first conversation, said "Started in" the other)
+      mkdirSync(join(repo2, '.git'), { recursive: true }); mkdirSync(t2, { recursive: true })
+      writeFileSync(join(t2, 'task.json'), JSON.stringify({ name: 'nc-two', repo: repo2, created_at: Date.now() / 1000 }))
+      writeFileSync(join(t2, 'status.json'), JSON.stringify({ phase: 'accepted', updated_at: Date.now() / 1000 }))
+      let posts = 0
+      await page.route('**/api/thread/new', async (route: any) => {
+        if (route.request().method() !== 'POST' || posts++) return route.fallback()
+        await route.fetch(); await route.abort('connectionreset')  // the server has it; the page never hears
+      })
+      await page.click('#newchat')
+      await until(async () => await page.locator('#nc').isVisible())
+      await page.selectOption('#nc-repo', repo)
+      await page.fill('#nc-text', 'Alpha, first.')
+      await page.click('#nc-start')
+      await until(() => messages().some(m => m.text === 'Alpha, first.' && m.repo === repo))
+      await until(async () => (await page.textContent('#toast')).includes("didn't answer") && !(await page.locator('#nc-start').isDisabled()))
+      await page.selectOption('#nc-repo', repo2)
+      await page.fill('#nc-text', 'Beta, instead.')
+      await page.click('#nc-start')
+      await until(() => messages().some(m => m.text === 'Beta, instead.' && m.repo === repo2))
+        .catch(() => { throw new Error(JSON.stringify(messages().slice(-2))) })
+      await until(async () => (await page.textContent('#toast')).startsWith('Started in newchat-two: '))
+        .catch(async () => { throw new Error(await page.textContent('#toast')) })
+      const two = messages().find(m => m.text === 'Beta, instead.')!.thread
+      if (two === messages().find(m => m.text === 'Alpha, first.')!.thread) throw new Error('the first conversation reopened')
+      await until(async () => (await page.evaluate(() => location.hash)) === '#t/' + two)
+      await page.unroute('**/api/thread/new')
     } finally {
+      await page.unroute('**/api/thread/new').catch(() => {})
       await page.evaluate(async () => { await WB.post('/api/settings', { key: 'newchat', value: 'off' }) })
-      for (const d of [t, repo, bin, join(home, 'state/chat/headless')]) rmSync(d, { recursive: true, force: true })
+      for (const d of [t, repo, t2, repo2, bin, join(home, 'state/chat/headless')]) rmSync(d, { recursive: true, force: true })
       rmSync(threadsFile, { force: true })
       await stopServer()
       startServer()

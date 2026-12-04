@@ -1093,7 +1093,8 @@ paths:
         The user's click, never an agent's (403 agent_forbidden); a delegate's goes as the user's. Off
         until Settings' New chat is on (403 new_chat_off). repo must be one GET /api/thread/new lists
         (400 unknown_project); a driver that can't run here is 409 driver_unavailable. A cid sent before
-        answers with the conversation it opened, opening none.
+        with the same repo, driver and text answers with the conversation it opened, opening none; with
+        another repo, driver or text it is 409 cid_reused, opening none (an edited request takes a new cid).
       requestBody:
         required: true
         content:
@@ -1394,7 +1395,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, too_late, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait

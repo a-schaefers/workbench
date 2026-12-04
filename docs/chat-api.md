@@ -219,6 +219,8 @@ too (an unsupported method, a malformed request line):
 | 403 | `new_chat_off` | `POST /api/thread/new` while Settings' New chat is off (the default) |
 | 400 | `unknown_project` | `POST /api/thread/new` naming a project Workbench doesn't know (*GET /api/thread/new*) |
 | 409 | `driver_unavailable` | `POST /api/thread/new` on a driver that can't run here: the line says why (OpenCode's orchestrator model local) |
+| 409 | `too_late` | `POST /api/ask` answering a headless conversation's ask after it closed unanswered: it was refused, nothing allowed |
+| 409 | `cid_reused` | `POST /api/thread/new` with a `cid` sent before for another project, driver or message: an edited request takes a new `cid` |
 | 410 | `expired` | a message never passed to the driver (unread past 6 hours: send it again), or a screenshot pruned with its task |
 | 411 | `length_required` | an upload without its `Content-Length` |
 | 413 | `too_large` | a body, file or message over its limit (or a request line or headers too long) |
@@ -822,7 +824,9 @@ conversation wb runs (*Where a send goes*, `headless`) in `repo`, one `GET /api/
 (a subdirectory names its repository; never another path), on `driver`, with `text` as the user's
 first message, and starts its first turn → `{message, thread, routed: "headless", resume, state}`:
 the conversation is in the state's `threads` at once, with its `resume` and spend. A `cid` sent
-before answers with the conversation it opened, opening none. `403 new_chat_off` while Settings'
+before with the same `repo`, `driver` and `text` answers with the conversation it opened, opening
+none; with another of those it is `409 cid_reused`, opening none (#1796: an edited request takes a
+new `cid`). `403 new_chat_off` while Settings'
 New chat is off, `400 unknown_project`, `409 driver_unavailable` (with why); an agent token's is
 `403 agent_forbidden`, a delegate's goes as the user's (`via`). Later messages to it: `POST /api/send`
 with its `thread`.
