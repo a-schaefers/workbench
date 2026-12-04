@@ -7099,6 +7099,32 @@ test('#1283: Agent code navigation turned on in the web app without probe makes 
   expect(offers()).toHaveLength(1)
 })
 
+test('#1722: Decision model and its Runs on changed before Claude reads them are one offer, the newest', async ($, on) => {
+  // the #1722 review: both rows carry the same note, so the two changes were two near-identical turns
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  on('ui.toast', () => ({ value: undefined }))
+  on('process.run', chatWb(files, () => ({ state: 'up', url: LINK })))
+  const kept: Record<string, unknown> = {}
+  on('store.get', (_: any, e: any) => ({ value: kept[e.key] }))
+  on('store.set', (_: any, e: any) => { kept[e.key] = e.value; return { value: undefined } })
+  const woken: string[] = []
+  on('prompt.submit', (_: any, e: any) => { woken.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(3000)
+  const row = (ts: number, key: string, label: string, to: string) => JSON.stringify({ ts, key, label, from: 'off', to,
+    said: 'decide: on, no endpoint', help: "The decision model is on (record), but it can't ask yet.", by: 'web' }) + '\n'
+  files['/wb/settings-changes.jsonl'] = row(ts0 + 5, 'decide', 'Decision model', 'record') +
+    row(ts0 + 6, 'decide-via', 'Decision model runs on', 'gpu')
+  mtimes['/wb/settings-changes.jsonl'] = 1
+  await clock.advance(31_000)
+  const offers = woken.filter(t => t.includes("can't ask yet"))
+  expect(offers).toHaveLength(1)
+  expect(offers[0]).toContain('The user changed Decision model runs on from off to gpu')
+  expect(kept.settingsSeen).toBe(ts0 + 6)
+})
+
 test('#1557: a web change\'s offer made with no session up is still made by a session started hours later, once', async ($, on) => {
   // the page promises "your driver will offer to set it up"; the offer lapsed after the hour, so a
   // change made from the phone with no session up was never offered (2026-11-26)

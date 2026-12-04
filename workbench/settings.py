@@ -148,6 +148,15 @@ SIZES = [("all", "Any size (default)", "For roles on Auto, the router may give i
 THEME = [("opencode-dark", "OpenCode dark (default)", "The web app in OpenCode's own dark theme, on every device."),
          ("claude-light", "Claude light", "The web app in Claude's light colours, on every device."),
          ("claude-dark", "Claude dark", "The web app in Claude's dark colours, on every device.")]
+# the decision model (#1722, decide.py): `wb decide <mode>`; its endpoint and model are the command's,
+# not the row's. A row in the web group, drawn as any choice: the studio group is Studio's view, by key
+DECIDE_SAYS = ("A small local model that ranks options (image takes, flow findings) before the "
+               "orchestrator looks, so it reads less. Off by default.")
+DECIDE = [("off", "Off (default)", DECIDE_SAYS),
+          ("record", "Record only", "Asks the model and records its answer, to measure it; shows nothing, "
+           "changes nothing. " + DECIDE_SAYS),
+          ("suggest", "Suggest", "Shows its ranking: the top image take first, findings it reads as "
+           "duplicates or out of scope set aside, named, never dropped unsaid. " + DECIDE_SAYS)]
 SPLASH = [("on", "Enabled (default)", "The first /workbench of a session opens with a short animation; any "
            "key skips it."),
           ("off", "Off", "The Tasks page opens at once.")]
@@ -177,9 +186,83 @@ def _probe_help(value, said: str) -> str | None:
     return PROBE_HELP.format(said=said) if value == "on" and "not set up" in said else None
 
 
+# The decision model's setup (#1722; the owner, 2026-12-03: "if enabled, provide a simple way to set
+# up … offer to set that up for the person … turnkey similar to … other sliders in settings that are
+# disabled by default"): PROBE_HELP's pattern, a note for the driver when Decision model is on (or its
+# Runs on chosen) and decide.missing says it can't ask yet, by where it runs, delivered as an offer
+# (offers' closing line: nothing installed or changed without their yes). No model is named here: the
+# driver researches the one that fits, as the first run picks a server's model.
+DECIDE_HELP_HEAD = "The decision model is on ({mode}), but it can't ask yet. wb says: {said}\n"
+DECIDE_HELP = {
+    None: ("Nothing says where it runs. Offer one by what this machine has: {offer} On their yes, `wb decide "
+           "via <where>`, then `wb settings help decide` gives that one's steps."),
+    "gpu": ("This GPU ({room}): research today the current best open decision model that fits it and that "
+            "Ollama (or a local server the user already runs: `wb scout` lists them) serves on its decision "
+            "endpoint, `/v1/systemone` (`{{model, state, questions}}` → calibrated answers). Offer it in one line: "
+            "the model, its download size and the server. On their yes, pull it through the server's own pull "
+            "in the background (Ollama: `ollama pull <model>`; no server yet: reference/models.md, A local "
+            "server in one yes), then `wb decide {mode} --url <the server's root on 127.0.0.1> --model <its "
+            "name> --images ollama` and `wb decide`, which says reachable. If no "
+            "local decision model fits, say so and offer Jev (hosted) or Tureen instead (`wb decide via jev|tureen`)."),
+    "jev": ("Jev runs on TypeSafe's hosted API: the text and images it ranks go to TypeSafe; say so plainly. "
+            "Read TypeSafe's docs today (docs.typesafe.ai, its System One page) for the endpoint URL and the "
+            "model id, never from memory. The key never passes through you or the page: give the user one "
+            "line for their own terminal (never your Bash or `!`): `opencode auth login` (its Other choice, a "
+            "provider id such as `typesafe`, the key typed there) `&& wb decide hosted on && wb decide {mode} "
+            "--url <the URL> --model <the id> --provider typesafe`. hosted, the url and the provider are theirs "
+            "alone: wb refuses them from you. Then `wb decide`, which says reachable and hosted on."),
+    "tureen": ("`wb decide {mode} --command \"tureen decide\"`, then `wb decide`, which says on PATH; tureen picks "
+               "its own host and model (`tureen decide --help`)."),
+    "url": ("Ask the user for the server's URL, the one question this can't do without, and the model's "
+            "name there if the server doesn't list it. On this machine: `wb decide {mode} --url <URL> --model "
+            "<name>` (`--images media` for OneJev's `qev serve`), then `wb decide`. Off this machine it sends "
+            "text there: the user runs `wb decide hosted on && wb decide {mode} --url <URL> --model <name>` at "
+            "their own terminal."),
+}
+
+
+def _decide_help(value=None, said: str = "", found: tuple | None = None) -> str | None:
+    """The setup note for the decision model as decide.json stands now, None when it can ask (or is
+    off, or can't be read): HELP's for both its rows, whatever the value just chosen. ``found``,
+    decide.offered()'s answer when the caller has read it (one hardware read a page)."""
+    from . import decide
+    try:
+        cfg = decide.config()
+    except decide.DecideError:
+        return None
+    if not (why := decide.missing(cfg)):
+        return None
+    mode = cfg.get("mode", "off")
+    v = cfg.get("via")
+    shown, no_gpu = found or decide.offered()
+    if v is None:
+        here = [f"{decide.VIA_WORDS[x]}" for x in ("gpu", "tureen") if x in shown]
+        offer = ((f"offered here: {' and '.join(here)}; offer the first (This GPU: a local model, nothing leaves "
+                  "the machine). " if here else "neither This GPU nor Tureen is offered here, so ask the one "
+                  "question: Jev (TypeSafe, hosted: the text goes to TypeSafe) or another server's URL. ")
+                 + (f"This GPU isn't offered: {no_gpu}." if no_gpu else ""))
+        body = DECIDE_HELP[None].format(offer=offer)
+    else:
+        room = "" if v != "gpu" else _gpu_words()
+        body = DECIDE_HELP[v].format(mode=mode, room=room)
+    return DECIDE_HELP_HEAD.format(mode=mode, said=said or why) + body
+
+
+def _gpu_words() -> str:
+    from . import hardware, models
+    try:
+        have = models.budget_devices()[0]
+    except Exception:  # noqa: BLE001 — words only: gpu_room said why it is offered
+        have = None
+    return f"{hardware.size(have)} for models" if have else "its memory unknown"
+
+
 # key -> (value, wb's line) -> the note for Claude, or None: a setting whose chosen value can need
 # Claude's help to work names it here
-HELP = {"probe": _probe_help}
+HELP = {"probe": _probe_help, "decide": _decide_help, "decide-via": _decide_help}
+# Rows that carry one note, offered as one setting: only the newest change's offer is made (the #1722
+# review: Decision model and its Runs on changed before the driver read were two near-identical turns)
+OFFER_AS = {"decide-via": "decide"}
 
 
 def help_now(key: str) -> str | None:
@@ -190,6 +273,8 @@ def help_now(key: str) -> str | None:
     try:
         if key == "probe":
             return _probe_row().get("help")
+        if key in ("decide", "decide-via"):
+            return _decide_help()
     except (chat.ConfigError, OSError, ValueError):
         return None
     return None
@@ -204,7 +289,8 @@ LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver"
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
           "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
-          "tool-updates": "Keep tools up to date",
+          "tool-updates": "Keep tools up to date", "decide": "Decision model",
+          "decide-via": "Decision model runs on",
           # the studio's settings (studio.py): the user's page, the paid limit and Asking first (#1720)
           "studio.page": "How you work", "studio.limit": "Ask before paid media over", "studio.level": "Asking first"}
 ROLE_LABELS = {"role": "{}", "gpu": "{} GPU model", "api": "{} API model", "think": "{} thinking",
@@ -436,6 +522,48 @@ def _progress_stops(after) -> list:
                                "with one recommendation, waking {who}.")]
     return [PROGRESS_OFF, ("on", f"On, after {after:g} min",
                            f"A task past {after:g} min of active work gets a check and one recommendation, waking {{who}}.")]
+
+
+def _decide_rows() -> list[dict]:
+    """Decision model (#1722): its mode, and where it runs (decide-via); a decide.json that can't be
+    read says why, as a note. Suggest reads "(recommended)" while decide.RECOMMENDED holds a reason,
+    as probe's On does; on but unable to ask, the chosen stop says "not set up" and the row carries
+    the setup note (`help`: the page's Ask, the driver's offer), as probe's does."""
+    from . import decide
+    try:
+        cfg = decide.config()
+    except decide.DecideError as e:
+        return [_note("decide-why", "web", f"{LABELS['decide']} can't be read: {e}")]
+    value = cfg.get("mode", "off")
+    who = story.DRIVERS[_driver_key()]["who"]
+    why = decide.missing(cfg)
+    stops = []
+    for v, lab, says in DECIDE:
+        if v == "suggest" and decide.RECOMMENDED:
+            lab, says = f"{lab} (recommended)", says + " Recommended: " + "; ".join(
+                f"{k}: {r}" for k, r in decide.RECOMMENDED.items()) + "."
+        if v == value != "off" and why:
+            lab, says = f"{lab}, not set up", f"It asks nothing yet: {who} can set it up (Decision model runs on)."
+        stops.append((v, lab, says))
+    row = _choice("decide", "web", LABELS["decide"], stops, value)
+    shown, no_gpu = found = decide.offered()
+    help = _decide_help(found=found)  # Runs on's Ask alone: one note, never two buttons for it (the review)
+    where = decide.via(cfg)
+    if where and where not in shown:
+        shown = [x for x in decide.VIAS if x in shown or x == where]  # the one set stays, offered or not
+    tail = f" This GPU isn't offered: {no_gpu}." if no_gpu else ""
+    via_says = {"gpu": f"A small open decision model on this GPU: nothing leaves the machine; {who} picks one that fits.",
+                "jev": "TypeSafe's hosted decision model: the text and images it ranks go to TypeSafe. You store its "
+                       "key in your own terminal; it never passes through the page.",
+                "tureen": "Your tureen decide asks for it, on the host and model tureen is set to.",
+                "url": f"A decision server of yours: {who} asks for its URL."}
+    vrow = _choice("decide-via", "web", LABELS["decide-via"],
+                   [(x, decide.VIA_WORDS[x], via_says[x] + tail) for x in shown], where)
+    if where is None:
+        vrow["says"] = f"Where it runs: pick one, and {who} sets it up when it is on." + tail
+    if value != "off" and help:
+        vrow["help"] = help
+    return [row, vrow]
 
 
 def _named(stops: list, who: str) -> list:
@@ -881,6 +1009,7 @@ def _build() -> dict:
     out.append({**_info(STUDIO_POINTER, "shared", "Studio", STUDIO_POINTER_TEXT), "view": "studio"})
     out += studio_rows()
     out.append(_choice("theme", "web", LABELS["theme"], THEME, chat.theme()))
+    out += _decide_rows()
     out.append(_choice("splash", "terminal", LABELS["splash"], SPLASH, "on" if cli.splash_on() else "off"))
     out.append(_probe_row())
     order = {g: i for i, g in enumerate(GROUPS)}
@@ -1194,8 +1323,10 @@ def _argv(row: dict, value) -> list[str]:
     head, _, rest = key.partition("-")
     if key in ("agents", "busy"):
         return ["route", "all" if key == "agents" else "busy", value]
-    if key in ("coding", "workflows", "progress", "splash"):
+    if key in ("coding", "workflows", "progress", "splash", "decide"):
         return [key, value]
+    if key == "decide-via":
+        return ["decide", "via", value]
     if key == "deep-side":
         return ["workflows", "side", value]
     if key == "probe":
@@ -1458,7 +1589,7 @@ ROUTE_FLAGS = {"--gpu": "gpu", "--api": "api", "--thinking": "think", "--thinkin
 DESCRIBE_FLAGS = {"--used-for": "usedfor", "--about": "usedfor", "--skills": "skills", "--skill-from": "skillup",
                   "--generator": "gen"}
 LOGGED = ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment", "optimize", "model",
-          "image", "audio", "video", "chat", "skill", "upstream", "studio")  # the commands key_for reads: cli.main imports this module only for them
+          "image", "audio", "video", "chat", "skill", "upstream", "studio", "decide")  # the commands key_for reads: cli.main imports this module only for them
 # the studio's settings (studio.py): How you work, written whole with its flags, the paid limit,
 # Asking first's level and a topic's line in How you work (`studio.ask-<topic>`, logged as its own
 # row: "Asking first: spend", default → never; #1720)
@@ -1524,8 +1655,10 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return None
     if cmd in ("workflows", "deepmode") and len(rest) == 2 and rest[0] == "side":
         return "deep-side", rest[1]
-    if cmd in ("coding", "workflows", "progress", "splash") and len(rest) == 1 and not rest[0].startswith("-"):
+    if cmd in ("coding", "workflows", "progress", "splash", "decide") and len(rest) == 1 and not rest[0].startswith("-"):
         return cmd, rest[0]
+    if cmd == "decide" and len(rest) == 2 and rest[0] == "via":
+        return "decide-via", rest[1]
     if cmd == "experiment" and len(rest) == 2 and rest[0] == "probe":
         return "probe", rest[1]
     if cmd == "chat" and len(rest) == 2 and rest[0] == "theme":
@@ -1608,6 +1741,12 @@ def current(key: str):
             return routes.run_side()
         if key == "progress":
             return "on" if progress.settings().get("on") is True else "off"
+        if key == "decide":
+            from . import decide
+            return decide.mode()
+        if key == "decide-via":
+            from . import decide
+            return decide.via(decide.config())
         if key == "splash":
             return "on" if cli.splash_on() else "off"
         if key == "theme":
@@ -1757,9 +1896,10 @@ def offers(spend: bool, now: float | None = None) -> dict:
         newest = mark
         rows = [r for r in store.read_jsonl_tail(chat.changes_path(), OFFER_TAIL)
                 if isinstance(r, dict) and isinstance(r.get("ts"), (int, float))]
-        latest: dict[str, float] = {}  # each setting's newest row, by anyone
+        latest: dict[str, float] = {}  # each setting's newest row, by anyone (one note's rows as one)
         for r in rows:
             k = _one(r.get("key"), 80)
+            k = OFFER_AS.get(k, k)
             latest[k] = max(latest.get(k, 0.0), float(r["ts"]))
         for r in rows:
             ts = r["ts"]
@@ -1767,7 +1907,7 @@ def offers(spend: bool, now: float | None = None) -> dict:
                 continue
             key, label = _one(r.get("key"), 80), _one(r.get("label"), 80) or _one(r.get("key"), 80)
             help = r.get("help").strip() if isinstance(r.get("help"), str) else ""
-            if (ts < latest[key]) if help else (ts < now - OFFER_MAX_AGE_S):
+            if (ts < latest[OFFER_AS.get(key, key)]) if help else (ts < now - OFFER_MAX_AGE_S):
                 continue
             newest = max(newest, float(ts))
             if help and ts < now - OFFER_MAX_AGE_S and not help_now(key):

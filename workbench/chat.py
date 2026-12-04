@@ -4623,6 +4623,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not take:
                     return self._json(400, {"error": "no such take" if key == "audio" else "no such image"})
                 about = {key: m["batch"], "n": n, "name": take.get("name"), "path": take.get("path")}
+                if key == "images" and isinstance(take.get("path"), str):
+                    _kept_take(take["path"])
         elif isinstance(about, dict) and set(about) == {"task"}:  # from the task sheet (#1201)
             t = store.Task(about["task"]) if isinstance(about["task"], str) and store.NAME_RE.match(about["task"]) else None
             if not t or not t.exists or t.spec.get("bench"):
@@ -4640,6 +4642,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(409, {"error": str(e)})
         self._json(200, {"message": msg, "listener": listener_view(listener()), "state": self._snap()})
         return msg
+
+
+def _kept_take(path: str) -> None:
+    """The user's Keep on an image of a shortlist: the outcome the decision model's pick over its
+    batch is graded by (decide.kept_image, #1722); nothing when no decision had it. Never fails
+    the message: the ledger is a measurement."""
+    try:
+        from . import decide
+        decide.kept_image(path)
+    except Exception:  # noqa: BLE001 — a ledger write must never cost the user's message
+        pass
 
 
 def config_stamp() -> tuple | None:

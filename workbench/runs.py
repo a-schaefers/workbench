@@ -48,7 +48,11 @@ FLOW_KEYS = ("v", "name", "description", "params", "budget_usd", "budget_min", "
              "command", "from")
 STAGE_KEYS = ("id", "card", "kind", "role", "items", "from", "split", "keep", "flow", "batch",
               "attempts", "schema", "tools", "skills", "ask", "setup", "test", "refix", "on_failure",
-              "max_items", "claude", "final", "prompt", "compare", "escalate", "unless_exists")
+              "max_items", "claude", "final", "prompt", "compare", "escalate", "unless_exists", "question",
+              "threshold")
+# a `decide` stage's (#1722): the decision model's noul over each item, the driver's own, no task
+DECIDE_KEYS = ("id", "kind", "from", "split", "prompt", "question", "threshold", "max_items")
+DECIDE_PLACES = ("item", "params", "context", "run", "stage", "base")
 PARAM_TYPES = ("string", "int", "list", "json", "file", "files", "runs")
 # the types a stage's `items: "{params.<k>}"` may name: their value is a list (a json one's checked
 # at the start). A string or file param passed validate and list() split its text into one task per
@@ -81,6 +85,12 @@ ESCALATE_MAX = 3       # a code stage's `escalate` roles, at most
 MAX_ITEMS = 200        # a stage's items, at most (`max_items`): the rest not_run, named (no silent caps)
 ATTEMPTS_MAX = 5
 REFIX_MAX = 2
+DECIDE_AT = 0.8       # a decide stage's threshold when it names none
+DECIDE_TIMEOUT_S = 20  # the decision model's longest answer per item; past it the stage passes them on
+# a decide stage's asking per pass, at most: then the pass goes on to take and start items, and the
+# rest are asked next pass (its journal rows wake the driver at once). Asked one after another, 200
+# items of a slow model held the driver many minutes: no verifier started, no stop seen (#1722 review)
+DECIDE_PASS_S = 8.0
 IN_FLIGHT = 6          # a run's items started and not yet done: each is a worktree, and its setup
 TEMPLATE = re.compile(r"\{\{|\}\}|\{([a-z]+)(?:\.([A-Za-z0-9_-]+))?\}")
 PLACES = ("item", "params", "context", "diff", "report", "diffs", "run", "stage", "base")
@@ -386,6 +396,68 @@ def is_code(stage: dict) -> bool:
     return stage.get("kind") == "code" or (bool(stage.get("card")) and _card_tools(stage) == "code")
 
 
+def is_decide(stage: dict) -> bool:
+    """A `decide` stage (#1722): the driver asks the decision model a noul over each item and, with
+    decide on suggest, sets aside (not_run, `decide: <p>`) those at or over its threshold; any
+    other mode, or the model out of reach, passes every item on. No task, no card, no role."""
+    return stage.get("kind") == "decide"
+
+
+def tasked(stage: dict) -> bool:
+    """Whether a stage's items are wb tasks: not the final, a claude checkpoint or a decide stage."""
+    return not (stage.get("final") or stage.get("claude") or is_decide(stage))
+
+
+def decide_errors(s: dict, i: int, st: list, params: dict) -> list[str]:
+    """What is wrong with decide stage ``s`` (the ``i``-th of ``st``), [] when nothing."""
+    errs = [f"unknown key {k!r} (a decide stage takes {', '.join(DECIDE_KEYS)})" for k in s if k not in DECIDE_KEYS]
+    before = [t.get("id") for t in st[:i]]
+    src = stage_by({"stages": st}, s["from"]) if isinstance(s.get("from"), str) else None
+    if src is None or s["from"] not in before:
+        errs.append("from names an earlier stage")
+    elif is_code(src) or src.get("final"):
+        errs.append("a decide stage reads a report stage's outputs, never a code stage's")
+    if any(is_code(t) and not t.get("claude") for t in st[:i]):
+        errs.append("after a code stage comes only a report over its {diff}, or final")
+    if "split" in s and not isinstance(s["split"], str):
+        errs.append("split is a key of the earlier output")
+    q = s.get("question")
+    if not (isinstance(q, str) and q.strip()):
+        errs.append("question: the yes/no question asked of each item (yes sets it aside)")
+    t = s.get("threshold", DECIDE_AT)
+    ph = placeholders(t) if isinstance(t, str) else []
+    if isinstance(t, str):
+        if len(ph) != 1 or ph[0][0] != "params" or ph[0][1] not in params or t.strip() != f"{{params.{ph[0][1]}}}":
+            errs.append("threshold is a number above 0 and at most 1, or \"{params.<k>}\"")
+    elif isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 < t <= 1:
+        errs.append("threshold is a number above 0 and at most 1, or \"{params.<k>}\"")
+    for text, known in ((s.get("prompt", DEFAULT_PROMPT), DECIDE_PLACES), (q if isinstance(q, str) else "", PLACES[1:3])):
+        if not isinstance(text, str):
+            errs.append("prompt is text")
+            continue
+        for place, sub in placeholders(text):
+            if place not in known:
+                errs.append(f"unknown placeholder {{{place}}} (known here: {', '.join(known)})")
+            elif place == "params" and (not sub or sub not in params):
+                errs.append(f"{{params.{sub}}} isn't a declared param")
+    return errs
+
+
+def threshold_of(stage: dict, params: dict) -> float:
+    """A decide stage's threshold, its param's value read as a number; ValueError when it isn't
+    one above 0 and at most 1."""
+    t = stage.get("threshold", DECIDE_AT)
+    if isinstance(t, str):
+        t = (params or {}).get(placeholders(t)[0][1])
+    try:
+        v = float(t)
+    except (TypeError, ValueError):
+        raise ValueError(f"threshold {t!r} isn't a number") from None
+    if not 0 < v <= 1:
+        raise ValueError(f"threshold {v:g} isn't above 0 and at most 1")
+    return v
+
+
 def settled(flow: dict) -> dict:
     """``flow`` with each code card's stage marked `kind: code`, as run.json keeps it: is_code read
     the card on every pass, so a card copied and edited past loading (a typo'd key, a body over
@@ -461,6 +533,9 @@ def validate(flow) -> list[str]:
             if any(k in s for k in ("card", "kind", "items")):
                 errs.append(f"{where}: a claude checkpoint has no card or items: the orchestrator feeds it (wb run feed)")
             continue
+        if is_decide(s):
+            errs += [f"{where}: {e}" for e in decide_errors(s, i, st, params)]
+            continue
         if ("items" in s) == ("from" in s):
             errs.append(f"{where}: items or from, one of them")
         if "from" in s and s["from"] not in before:
@@ -478,7 +553,7 @@ def validate(flow) -> list[str]:
         else:
             c = None
         if s.get("kind") not in (None, "code"):
-            errs.append(f"{where}: kind is code or absent")
+            errs.append(f"{where}: kind is code, decide or absent")
         if c is not None and s.get("kind") == "code" and c.report:
             errs.append(f"{where}: kind code with a report card ({c.name})")
         code = is_code(s)
@@ -1238,6 +1313,8 @@ def state(run: Run) -> dict:
                 it.state, it.why = final[(sid, key)]
                 if it.n is not None and it.state in ("done", "filtered", "superseded"):
                     it.output = (store.read_json(run.output_file(sid, it.n), {}) or {}).get("result")
+                elif is_decide(s) and it.state == "done":  # passed on as it came
+                    it.output = v
             elif hit in there:
                 it.state, it.why = "not_run", f"exists at base: {hit}"
             elif sid in skipped and not row:
@@ -1427,7 +1504,7 @@ def flow_roles(flow: dict) -> set[str]:
     API, so one the flow never used, without its key in the timer's environment or at the day cap,
     skipped a GPU-only night on every fire (#1621, 2026-11-27)."""
     return {item_role(s, Item(s["id"], "1" + (f"#e{k}" if k else ""))) for s in stages(flow)
-            if not (s.get("final") or s.get("claude")) for k in range(len(s.get("escalate") or []) + 1)}
+            if tasked(s) for k in range(len(s.get("escalate") or []) + 1)}
 
 
 def role_cant_run(role: str) -> str:
@@ -1960,6 +2037,7 @@ def _take(run: Run, stage: dict, it: Item) -> None:
                 else:
                     why = f"refix not sent: {_last_line(r)}"
         run.log(kind="output", stage=stage["id"], key=it.key, state=state, why=why, task=it.task)
+        _decide_outcome(run, stage, it, state)
         if phase == "review":
             _wb(["accept", it.task], run)
         return
@@ -1970,6 +2048,107 @@ def _take(run: Run, stage: dict, it: Item) -> None:
             _wb(["discard", it.task, "--reason", f"run {run.name}: no valid result"], run)
         if stage.get("on_failure") == "checkpoint":
             _checkpoint(run, f"{it.task} ({stage['id']} {it.key}) ended with no result: {why}", item=True)
+
+
+def _earlier_text(earlier: list, cut: int) -> str:
+    """The items passed on before, the newest that fit in ``cut`` characters: a repeat is likeliest
+    of the latest, and a cut from the end lost them past some 30 findings (#1722 review)."""
+    kept: list = []
+    for x in reversed(earlier):
+        if kept and len(_text([x, *kept], cut + 1)) > cut:
+            break
+        kept.insert(0, x)
+    gone = len(earlier) - len(kept)
+    return (f"[{gone} older one(s) left out]\n" if gone else "") + _text(kept, cut)
+
+
+def _decide_pass(run: Run, s: dict, st: dict) -> bool:
+    """Decide stage ``s``'s pending items, each passed on (output, done) or, with decide on suggest
+    and the model's P(yes) at or over the threshold, set aside (not_run, `decide: <p>`), named in
+    the report with its input: never dropped unsaid. Off, or once the model is out of reach or the
+    stage can't ask (journalled once, `decide_off`), every item passes on as if the stage weren't
+    there; a leased GPU the model isn't loaded beside (decide.DecideBusy) passes this pass's items
+    on unasked (`decide_busy`, once a pass) and asks again next pass. At most DECIDE_PASS_S of
+    asking a pass, and none once the run stops going: the rest wait for the next pass. The state is
+    the stage's prompt and the items passed on before it; the ledger gets only the key and the
+    probability (decide.record). True when it journalled anything."""
+    from . import decide
+    todo = [it for it in st.get(s["id"]) or () if it.state == "pending"]
+    if not todo:
+        return False
+    params = run.spec.get("params") or {}
+    said = any(r.get("kind") == "decide_off" and r.get("stage") == s["id"] for r in run.journal())
+    mode, why = decide.mode_or_off()  # an unreadable decide.json: off, and why
+    off = mode == "off" or said
+    if not off:
+        try:
+            t = threshold_of(s, params)
+        except ValueError as e:
+            why, off = str(e), True
+    if why and not said:
+        run.log(kind="decide_off", stage=s["id"], why=why)
+        said = True
+    earlier = [it.input for it in st.get(s["id"]) or () if it.state == "done"]
+    ctx = {"params": params, "context": run.spec.get("context") or "", "run": run.name, "stage": s["id"],
+           "base": run.spec.get("base", "")}
+    busy = False
+    t0 = time.monotonic()
+    for n, it in enumerate(todo):
+        p = None
+        if not off and not busy:
+            if n and (time.monotonic() - t0 > DECIDE_PASS_S or not _going(run.status)):
+                break  # the rest next pass: take and start items now, see a stop
+            text = render(s.get("prompt") or DEFAULT_PROMPT, {**ctx, "item": it.input})
+            if earlier:
+                text += "\n\nPassed on before it in this run:\n" + _earlier_text(earlier, CUTS["item"])
+            q = {"drop": {"type": "noul", "instructions": render(s["question"], ctx)}}
+            try:
+                got = decide.ask(text, q, place=run.spec.get("repo"), timeout=DECIDE_TIMEOUT_S)["drop"].get("noul")
+                if isinstance(got, bool) or not isinstance(got, (int, float)) or not 0 <= got <= 1:
+                    raise decide.DecideError("its answer isn't a probability")
+                p = float(got)
+            except decide.DecideBusy as e:
+                run.log(kind="decide_busy", stage=s["id"], why=str(e))
+                busy = True
+            except decide.DecideError as e:
+                run.log(kind="decide_off", stage=s["id"], why=str(e))
+                off = said = True
+            except Exception as e:  # noqa: BLE001 — a bug of ours or the server's: never the run's crash
+                run.log(kind="decide_off", stage=s["id"], why=f"the decision model failed ({type(e).__name__})")
+                off = said = True
+        if p is not None:
+            drop = mode == "suggest" and p >= t
+            try:
+                decide.record("flow", decide.key_of(run.name, s["id"], it.key), {"noul": p},
+                              {"pick": "drop" if p >= t else "keep", "run": run.name, "stage": s["id"],
+                               "threshold": t, "dropped": drop})
+            except (OSError, decide.DecideError):
+                pass  # the ledger is a measurement: never the run's failure
+            if drop:
+                run.log(kind="not_run", stage=s["id"], key=it.key, why=f"decide: {p:.2f}", p=round(p, 4))
+                continue
+        run.log(kind="output", stage=s["id"], key=it.key, state="done", why="",
+                **({"p": round(p, 4)} if p is not None else {}))
+        earlier.append(it.input)
+    return True
+
+
+def _decide_outcome(run: Run, stage: dict, it: Item, state: str) -> None:
+    """A report item over a decide stage's item the model was asked about: its end, `confirmed`
+    when it came out done (a verifier's confirmed), `refuted` when filtered (decide.outcome);
+    nothing for one never asked. Only what the verifier settles: a repeat it confirms is still a
+    repeat, so `wb decide` prints these by the model's pick, never as agreement."""
+    src = stage_by(run.flow, stage.get("from") or "") or {}
+    if not is_decide(src) or it.src is None or state not in ("done", "filtered"):
+        return
+    if not any(r.get("kind") == "output" and r.get("stage") == src["id"] and r.get("key") == it.src
+               and "p" in r for r in run.journal()):
+        return
+    from . import decide
+    try:
+        decide.outcome("flow", decide.key_of(run.name, src["id"], it.src), "confirmed" if state == "done" else "refuted")
+    except OSError:
+        pass
 
 
 def _src_items(run: Run, stage: dict) -> list:
@@ -2290,8 +2469,12 @@ def tick(run: Run) -> bool:
             elif not is_code(s) and it.state == "running" and t.status.get("phase") not in cli.LIVE:
                 _take(run, s, it)
     st = state(run)
+    if _going(run.status):
+        for s in stages(flow):  # the decision model's stages first: their items go on at once
+            if is_decide(s) and _decide_pass(run, s, st):
+                st = state(run)
     for s in stages(flow):
-        if s.get("final") or s.get("claude"):
+        if not tasked(s):
             continue
         for it in st.get(s["id"]) or ():
             if it.task in held:
@@ -2306,7 +2489,7 @@ def tick(run: Run) -> bool:
                     run.log(kind="notice", notice="run_checkpoint", item=it.task)
     if _going(run.status):
         for s in stages(flow):
-            if s.get("final") or s.get("claude"):
+            if not tasked(s):
                 continue
             for it in st.get(s["id"]) or ():
                 if it.state != "pending" or not _going(run.status):
@@ -2384,8 +2567,10 @@ def _finish(run: Run) -> bool:
                          pid=None):
         n = open_changes(rep["code"])
         tried = len({c["item"] for c in rep["code"] if c.get("tries") and c["phase"] not in store.CLOSED})
+        aside = sum(1 for x in rep["not_run"] if x.get("set_aside"))
         run.notify("run_done", f"{len(rep['final'])} result(s), {len(rep['filtered'])} filtered, "
                    f"{len(rep['null'])} null, {len(rep['not_run'])} not run"
+                   + (f" ({aside} set aside by the decision model: its report names each)" if aside else "")
                    + (f", {n} change(s) at review" if n else "")
                    + (f" ({tried} escalated: accept only the try wb run report names)" if tried else "")
                    + f" · {meter.usd(rep['spend']['usd'])}"
@@ -2494,7 +2679,7 @@ def report_of(name: str) -> dict:
             if cur.src is None:
                 break
             cur = by.get((src_stage, cur.src))
-            if cur is not None:
+            if cur is not None and not is_decide(stage_by(flow, cur.stage) or {}):  # its input, again
                 out.append({"stage": cur.stage, "key": cur.key, "result": cur.output})
         return out
     held = {(r.get("stage"), r.get("key")): r.get("why") for r in run.journal() if r.get("kind") == "refix_held"}
@@ -2526,6 +2711,10 @@ def report_of(name: str) -> dict:
             elif it.state == "null":
                 rep["null"].append({"key": k, "why": it.why,
                                     **({"members": [mk for mk, _ in it.members]} if it.members else {})})
+            elif it.state == "not_run" and is_decide(s) and (it.why or "").startswith("decide:"):
+                # set aside by the decision model: with what it was, so the orchestrator can
+                # overrule it; a key and a probability alone said nothing (#1722 review)
+                rep["not_run"].append({"key": k, "why": it.why, "set_aside": True, "result": it.input})
             elif it.state == "not_run":
                 rep["not_run"].append({"key": k, "why": it.why})
             elif it.state in ("pending", "running", "waiting"):
@@ -2618,7 +2807,7 @@ def estimate(flow: dict, params: dict, exists: dict | None = None) -> tuple[floa
     usd, mins, later = 0.0, 0.0, []
     priced = True
     for s in stages(flow):
-        if s.get("final") or s.get("claude"):
+        if not tasked(s):
             continue
         # an escalation runs only when an item fails: never in the figure, said as later when paid
         esc = [f"{s['id']}'s escalations to {role} (API)" for role, em in escalate_models(s)
@@ -3008,7 +3197,7 @@ def cmd_start(a) -> None:
         except RuntimeError as e:
             _die(str(e))
     for s in stages(flow):  # an API role with no cap, or that can't run, is refused before any file is written
-        if s.get("final") or s.get("claude"):
+        if not tasked(s):
             continue
         for k in range(len(s.get("escalate") or []) + 1):  # its escalate roles' too
             probe = Item(s["id"], "1" + (f"#e{k}" if k else ""), None)
@@ -3036,7 +3225,7 @@ def cmd_start(a) -> None:
     roles = ", ".join(dict.fromkeys(f"{s['id']} {stage_role(s)}" + (" (API)" if stage_model(s) else " (GPU)")
                                     + "".join(f", then {role} ({'API' if em else 'GPU'})"
                                               for role, em in escalate_models(s))
-                                    for s in stages(flow) if not (s.get("final") or s.get("claude"))))
+                                    for s in stages(flow) if tasked(s)))
     est = (meter.usd(est_usd) if est_usd is not None else "unpriced") + (f", GPU ~{est_min:g} min" if est_min else "")
     # tracked files only, as wb start's (#1322): every item starts from the base without them,
     # and the driver drops each wb start's own note, so a whole run of paid items worked on the
@@ -3105,6 +3294,15 @@ def dry_run(name: str, flow: dict, params: dict, exists: dict, ctx: str, base: s
             continue
         if s.get("claude"):
             out.append(f"  {sid}: a checkpoint of yours over {s['from']} (wb run feed)")
+            continue
+        if is_decide(s):
+            try:
+                at = f"{threshold_of(s, params):g}"
+            except ValueError as e:
+                at = f"nothing ({e}: it passes every one on)"
+            out.append(f"  {sid}: the decision model over {s['from']}"
+                       + (f" split by {s['split']}" if s.get("split") else "")
+                       + f" · with decide on suggest, sets aside an item at or over {at}; otherwise passes every one on")
             continue
         side = "API" if stage_model(s) else "GPU"
         what = s.get("card") or "code"

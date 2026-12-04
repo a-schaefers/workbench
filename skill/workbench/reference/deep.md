@@ -45,6 +45,12 @@ not on a repo's flow), `stages`. Each stage:
   the others still start and run, and the run ends after your `wb run resume`.
 - `"claude": true` with `from`: a checkpoint of yours. You merge, then `wb run feed`.
 - `max_items` (200): past it, items are `not_run`, named in the report.
+- `"kind": "decide"` (no card, no task): the decision model (`wb decide`) asks `question`, a yes/no,
+  of each item of `from` (+ `split`), `prompt` the state; on suggest, an item at or over `threshold`
+  (0.8, or `"{params.<k>}"`) is `not_run` with why `decide: <p>`, `set_aside: true` and the item
+  as `result` in the report: read them, and treat one set aside wrongly as a result. On record or off,
+  and when the model is out of reach, every item goes on. The shipped audit and bar have one,
+  `dedup`, before their verifier.
 - `unless_exists`: on a stage whose `items` is a `files` param, a path template
   (`tests/{item.stem}_test.py`; `{item.file|name|stem|dir}`, `{params.<k>}`): an item whose path
   exists at the base is `not_run`, "exists at base: <path>", and costs nothing.

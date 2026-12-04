@@ -116,6 +116,7 @@ Seatbelt on macOS). How each part works: ARCHITECTURE.md, from *The pieces*.
   `wb try`'s sample. `schedule.py`: `wb schedule` (a backlog on a timer, its driver headless: `claude -p` or `opencode run`; or a flow's run).
   `studio.py`: `wb studio`, what the driver can use for media (found.json, found in its shell only), How you work, the
   paid limit, how tools are kept up to date and Asking first (`asks`: every gate's one read, #1720) (`$WB_STUDIO`, Settings writes, logged), its notes, `wb studio check` (ARCHITECTURE.md, *The studio*).
+  `decide.py`: `wb decide`, an optional decision model (off by default) ranking image takes and flow findings (*The decision model*).
 - `agent/HANDBOOK.md`: in every agent prompt, so keep it short (prefill time). `agent/WRITING.md`:
   the writing role's, in its place in every writing prompt: keep it short too (under 3,000 bytes).
 - `skill/workbench/`: the `/workbench` procedure; `skill/agents/ask-workbench/`: other agents' skill for the chat's API, either driver (`ask_workbench.py`; `mcp_server.py`, the same over MCP, loopback only; `claude-workbench/`, its old path, forwards). `mod/`: the plugin (`hooks/register.tsx`, with
