@@ -369,7 +369,7 @@
     askPointer.textContent = p?.pointer ? t(String(p.pointer)) : ''
     // yours and the driver's: it adds what it learns and says each change (the owner, 2026-12-02:
     // "the workbench is automatically molded to him"; the user alone changing it was too rigid)
-    hint.textContent = t('What you make and how you like it done, in your words. {who} reads this before media work and adds what it learns, telling you each change.', { who: w })
+    hint.textContent = t('In your words: what you make and the tools you prefer. {who} reads this before media work and adds what it learns, telling you each change.', { who: w })
     writeAsk.textContent = ver ? t('Ask {who} to bring it up to date', { who: w }) : t('Ask {who} to write it', { who: w })
     // the inline box: the draft, else the page (its caret kept when the text is the same)
     const want = draft ? draft.text : text
@@ -516,9 +516,12 @@
     const r = row('studio.found'), f = r?.found || null, w = who(), defaults = r?.defaults || []
     // "What " folds away on a phone (its CSS): two strings, so a translation keeps the fold
     foundCard.title.replaceChildren(el('span', 'sd-what', t('What') + ' '), t('{who} can use', { who: w }))
-    // what it can make, Other aside: a phone's summary truncates at about 30 characters, the age last
+    // what it can make, Other aside, then the age: a phone's summary fits about 30 characters, so there
+    // the age (said again inside, Found by) folds away rather than end cut ("1 d a…", the unslop judge, 2026-12-04)
     const present = f ? GROUPS.filter(([g]) => g !== 'other' && f.items.some(it => it.group === g)).map(([, , short]) => short) : []
-    foundCard.sum.textContent = !f ? t('not looked yet') : `${present.length ? present.join(', ') + ' · ' : ''}${ago(f.ts)}`
+    if (!f) foundCard.sum.textContent = t('not looked yet')
+    else if (!present.length) foundCard.sum.textContent = ago(f.ts)
+    else foundCard.sum.replaceChildren(present.join(', '), el('span', 'sd-sum-age', ' · ' + ago(f.ts)))
     fill(foundCard, JSON.stringify([f, w, defaults]), body => {
       if (!f) {
         body.append(para('small', t("{who} hasn't looked yet. It looks the first time you ask for a picture, a sound or a video edit.", { who: w })),
@@ -544,12 +547,13 @@
       for (const [tag, d] of [[t('connected'), t('{who} drives it directly', { who: w })], [t('command'), t('{who} runs it', { who: w })],
         [t('how-to'), t('instructions {who} follows', { who: w })],
         [t('generator'), t('makes files, on this computer or online')], [t('app'), t('installed for you to work in')],
-        [t('online') + ' · ' + t('files go to {where}', { where: '…' }), t('runs on that service, which gets your files')], [t('new'), t('found in the latest look')]]) {
+        [t('online') + ' · ' + t('files go to {where}', { where: '…' }), t('runs on that service')], [t('new'), t('found in the latest look')]]) {
         const li = el('li'); li.append(el('b', '', tag), `: ${d}`); dl.append(li)
       }
       legend.append(dl)
-      // the lane's tools (context.py); a connected app for subagents is the driver's to grant, never a file the user edits
-      body.append(legend, el('p', 'small sd-dim', t('Subagents can use only ffmpeg, ffprobe and magick, plus a connected app if you ask {who} to allow one.', { who: w })))
+      // the lane's tools (context.py); a subagent's connected app is the user's own choice, never one the driver
+      // suggests or adds (SKILL.md), so the line names no one to ask (the unslop judge, 2026-12-04)
+      body.append(legend, el('p', 'small sd-dim', t("Subagents can use only ffmpeg, ffprobe and magick, plus any connected app you've given them.")))
       let first = true
       for (const [g, name] of GROUPS) {
         const items = f.items.filter(it => it.group === g)

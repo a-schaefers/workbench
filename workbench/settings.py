@@ -1231,7 +1231,7 @@ ASK_LEVEL_ABOUT = "How often {who} stops to ask you before it acts."
 ASK_MIRROR = {"github": "upstream", "coding": "coding", "updates": "tool-updates"}
 ASK_UNDER = {"github": ("outbox",), "spend": ("studio.limit",)}
 # How you work's pointer in Studio: Asking first's lines live in its Asking section, the card in Settings
-ASKING_POINTER = "When to ask you before acting is set in Settings › Asking first, and saved here under Asking."
+ASKING_POINTER = "When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading."
 STUDIO_UNIT = "usd-request"  # the paid limit's unit: dollars a request ($ … a request), never a day
 STUDIO_POINTER_TEXT = "Pictures, sound and video: see Studio."
 STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write: the page's are its own

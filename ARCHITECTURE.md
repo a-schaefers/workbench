@@ -10620,7 +10620,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
 - *studio*, **the studio rows** (`studio_rows`, drawn by the Studio view alone): `studio.page` (`page`: `value` the
   text, `version`, `lines`, `max` `studio.PAGE_MAX`, `ts` the file's mtime, `edited` its newest log row `{ts, by}` at
   any age, and the view's `intro`, `precedence`, `who` and `pointer`, `ASKING_POINTER`, "When to ask you before
-  acting is set in Settings › Asking first, and saved here under Asking."; a value is JSON `{text, base}`, `base` the version it was edited from, 0-64 hex, the text at most
+  acting is set in Settings; your rules for it go in this text under an Asking heading."; a value is JSON `{text, base}`, `base` the version it was edited from, 0-64 hex, the text at most
   `PAGE_MAX` bytes, written to a temp file `page-*.md` in `studio.state_dir()`, removed after the call →
   `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.found` (`found`: found.json as `wb studio` wrote it,
   `age`, and `defaults`, `settings.media_defaults`: `[{kind, label, name, key}]`, each media kind's default engine as
@@ -11046,12 +11046,13 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   state): *How <who> will choose* (`choose`: hidden with no lines; `Written by <who> · <age>`,
   `, before your last change to How you work` when `stale`; each line with its source dim; Ask "Tell <who> how to
   choose"), *How you work* (`page`; under a rule its pointer, the row's `pointer`, "When to ask you before acting is
-  set in Settings › Asking first, and saved here under Asking.", and Open Asking first, which goes to Settings with
+  set in Settings; your rules for it go in this text under an Asking heading.", and Open Asking first, which goes to Settings with
   `wb-settings-group` `asking`, that card opened and brought into view; its folded line the page's lines),
-  *What <who> can use* (`found`: who found it
+  *What <who> can use* (`found`, "<who> can use" on a phone; its folded line the kinds found and the age, the
+  age dropped on a phone so it isn't cut: who found it
   and when (`Found by <who> · <age>`, the place named only when it isn't the terminal), each age refreshed in
   place; Ask <who> to look again; the counts; a legend; the line on what subagents get (ffmpeg, ffprobe and magick,
-  plus a connected app the driver allows); one `details.sd-group`
+  plus any connected app the user has given them); one `details.sd-group`
   per kind made, its name in sentence case and its count dim, the first `GROUP_SHOWN` 5 rows then `and N more in <group>`, each row the name and its dim
   tags, `new` in the accent text; each media kind's default engine (the row's `defaults`, #1751) a `default <kind>
   engine` tag on its item, read-only, a link (`.sd-default`) that opens Settings at that `media-<kind>` row (`wb-settings-row`),

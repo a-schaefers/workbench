@@ -1306,7 +1306,7 @@ class StudioRows(Rows):
         # Studio's opening line says what it holds: what the driver finds and learns (the review, 2026-12-04)
         self.assertTrue(page["intro"].startswith("The tools "))
         self.assertTrue(page["intro"].endswith("and how you like that work done."))
-        self.assertEqual(page["pointer"], "When to ask you before acting is set in Settings › Asking first, and saved here under Asking.")
+        self.assertEqual(page["pointer"], "When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading.")
         # every row of the table carries the group, after What your agents get, with Agents and roles' pointer;
         # Asking first is Settings' own card after the role cards (the owner-approved Studio vs Settings
         # review, 2026-12-04): its level, its topics and the paid limit, never Studio's

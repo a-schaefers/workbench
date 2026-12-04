@@ -71,7 +71,7 @@ export async function check(page: any, ctx: E2eCtx) {
   await check('How you work points at Asking first in Settings, and its button opens that card there', async () => {
     if (!(await page.locator(pageCard).evaluate((d: HTMLDetailsElement) => d.open))) await page.click(`${pageCard} > summary`)
     const said = await page.locator(`${pageCard} .sd-asking`).textContent()
-    if (said !== 'When to ask you before acting is set in Settings › Asking first, and saved here under Asking.') throw new Error('the pointer: ' + said)
+    if (said !== 'When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading.') throw new Error('the pointer: ' + said)
     await page.click(`${pageCard} .sd-asking-open`)
     const card = '#settings-rows .set-card[data-group="asking"]'
     await until(async () => await page.locator(card).isVisible())
