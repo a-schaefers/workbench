@@ -1,4 +1,4 @@
-"""wb: hand a coding task to a local model, review it, accept or discard it.
+"""wb: hand a coding task to an OpenCode agent (GPU or API), review it, accept or discard it.
 
 Every command prints a short, plain report: it is read by the orchestrator agent, whose tokens
 are the scarce resource, and by a person at a terminal.
@@ -28,7 +28,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from . import (__version__, ask_mcp, audio, bench, cards, chat, context, driver, gitops, hardware, images, lane,
+from . import (__version__, ask_mcp, audio, bench, cards, chat, completion, context, driver, gitops, hardware, images, lane,
                lessons, media, models, ocplugin, optimize, patches, progress, results, router, routes, runs,
                savings, scan, skills, stats, store, story, studio, transcript, tuning, upstream, verify, videos,
                webpush)
@@ -9279,6 +9279,8 @@ def cmd_setup(a):
             patches.note_install(PKG_ROOT)
         except (gitops.GitError, OSError):
             pass
+    for said in _completion_lines():  # wb's own files: written when they differ, nothing asked
+        print(said)
     old = context.claude_home() / "skills/delegate"  # /delegate became /workbench (2026-11-17)
     if old.is_symlink() and not old.exists() and os.readlink(old).rstrip("/").endswith("skill/delegate"):
         old.unlink()
@@ -9310,6 +9312,30 @@ def cmd_setup(a):
         print("--  " + story.text("link.where", "opencode" if opencode else "claude-code"))
     print("next: wb doctor")
     sys.exit(1 if bad else 0)
+
+
+def cmd_completion(a):
+    """`wb completion bash|zsh|fish`: the script, from the parser (completion.py). --refresh is
+    wb update's, run through the updated copy: the installed files that changed, rewritten."""
+    if a.refresh:
+        for line in completion.install(refresh=True):
+            print(line)
+        return
+    if not a.shell:
+        die("which shell: wb completion bash, zsh or fish", 2)
+    sys.stdout.write(completion.script(a.shell))
+
+
+def cmd_man(a):
+    sys.stdout.write(completion.man_page())
+
+
+def _completion_lines() -> list[str]:
+    """wb setup's completion and man page (completion.install): never a failure of setup."""
+    try:
+        return completion.install()
+    except Exception as e:  # noqa: BLE001: a convenience; the rest of setup goes on
+        return [f"--  couldn't write wb's completion: {e}"]
 
 
 def _setup_opencode(a) -> bool:
@@ -9946,6 +9972,14 @@ def cmd_update(a):
               "OpenCode if it doesn't pick it up"))
         if rebased:
             print("\n".join([*settled.dropped, *patches.landed_lines(rebased)]))
+        # the completion and man page wb setup wrote, from the updated parser: the new code's run
+        try:
+            r = subprocess.run([sys.executable, str(PKG_ROOT / "bin/wb"), "completion", "--refresh"],
+                               capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            if r.returncode == 0 and r.stdout.strip():
+                print(r.stdout.strip())
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     say_later()
     # OpenCode's plugin loads a copy of the clone's committed opencode-plugin/ (#1321's findings 16
     # and N2): moved to HEAD's when that changed. Claude Code's marketplace clone too, which wb
@@ -10346,6 +10380,11 @@ def cmd_doctor(a):
              + (path_advice() if linked else "link bin/wb into a PATH directory (wb setup)")
              + (f"; WB_BIN={wb_bin} covers only the mod's calls" if wb_bin else ""))
     elsewhere("wb", wb_bin or (None if launcher else on_path), PKG_ROOT / "bin/wb")
+    try:  # a convenience, never BAD: wb setup writes them (completion.py)
+        current, said = completion.doctor_line()
+        print(f"{'ok ' if current else '-- '} {said}")
+    except Exception as e:  # noqa: BLE001
+        print(f"--  shell completion: {e}")
     # a warning, not BAD: a desktop that never logs out is fine (#351). The chat's line only
     # with the chat on: nearly every desktop lingers off, and most never turn the chat on
     for why in logout_stops():
@@ -10650,6 +10689,10 @@ def _image_flag(s) -> None:
 def main(argv=None):
     store.absolute_env()  # before anything reads a path from the environment or a child inherits it
     gitops.drop_repo_env()  # a git hook's GIT_INDEX_FILE, a vcsh shell's GIT_DIR: never ours (#798)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["complete"]:  # the shells' live names (bin/wb starts it before this import)
+        from . import completion
+        sys.exit(completion.live(raw[1:]))
     a = parser().parse_args(argv)
     try:
         store.note_claude_session()  # which sessions a /clear gave this process (spend.usage)
@@ -10657,7 +10700,6 @@ def main(argv=None):
     except OSError:
         pass  # a measurement's record never stops a command
     try:
-        raw = list(sys.argv[1:] if argv is None else argv)
         write = _setting_write(raw)
         if write is None:
             a.f(a)
@@ -11725,6 +11767,12 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--why", help="hold: the red flag, in a few words; revert --run: why it was undone")
     s.set_defaults(f=cmd_upstream)
     sub.add_parser("doctor", help="check the setup").set_defaults(f=cmd_doctor)
+    s = sub.add_parser("completion", help="print a shell completion script for wb, generated from its "
+                       "parser (wb setup installs them)")
+    s.add_argument("shell", nargs="?", choices=["bash", "zsh", "fish"])
+    s.add_argument("--refresh", action="store_true", help=argparse.SUPPRESS)  # wb update's, all three and the page
+    s.set_defaults(f=cmd_completion)
+    sub.add_parser("man", help="print wb's man page, wb(1), as troff (man -l <(wb man))").set_defaults(f=cmd_man)
     return ap
 
 
