@@ -3282,15 +3282,15 @@ def unstamped(row: dict) -> dict:
     return out
 
 
-def _thread_row(kind: str, tid: str, fields: dict, recs: dict | None = None) -> dict:
+def _thread_row(kind: str, tid: str, fields: dict, recs: dict | None = None, after: float | None = None) -> dict:
     """Append a row of thread ``tid``'s. Given ``recs`` (the roster before it), a Claude Code
     process's registration stands by every other thread still on in that process: one process runs
     one conversation, and an in-process /resume to an older thread left the one it came from on,
     two live threads for one session (the review of #1702, 2026-12-03). An OpenCode server hosts
-    many: never."""
+    many: never. ``after``: a time its `ts` is made later than (store.append_jsonl's)."""
     row = store.append_jsonl(chat_dir() / THREADS, {"kind": kind, "thread": tid,
                                                    **{k: v for k, v in fields.items() if v not in (None, "", False)},
-                                                   "ts": store.now()})
+                                                   "ts": store.now()}, after=after)
     if recs and fields.get("driver") == "claude":
         for o in recs.values():
             if o["thread"] != tid and o["driver"] == "claude" and o.get("state") == "on" \
@@ -3332,7 +3332,7 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
         # an earlier session of this process's (its ledger) is a thread this process runs: /clear.
         # The newest first: after a /resume inside the process its current thread is the resumed
         # one, never the ledger's first (the review of #1702, 2026-12-03)
-        own = False
+        own = None
         for s in reversed(mine):
             o = recs.get(store.thread_of(s, rows))
             if s != session and o and o["driver"] == driver and o.get("pid") == pid and o.get("start") == start:
@@ -3341,8 +3341,8 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
                     # user's /clear or in-process /resume after it is the user's own, never the
                     # token's, or its next send resumed the user's conversation headless (#1774,
                     # 2026-12-04). wb can't tell the two apart: either is a thread of its own, and
-                    # this registration stands the token's by, so its next send runs its own again
-                    own = True
+                    # the token's is wb's again at once (_handed_back), so its next send runs its own
+                    own = o
                     break
                 return o["thread"], _thread_row("alias", o["thread"], fields, recs)["kind"]
         tid = f"{driver}:{(mine or [session])[0]}"
@@ -3356,7 +3356,10 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
             # the thread's pid flapped between the two at each /clear (the review, 2026-12-03)
             tid = f"{driver}:{session}"
         # the ledger's first id already a thread (resumed here before the mode was on): it goes on
-        return tid, _thread_row("attach" if tid in recs else "open", tid, fields, recs)["kind"]
+        row = _thread_row("attach" if tid in recs else "open", tid, fields, recs)
+        if own:
+            _handed_back(own, row["ts"])
+        return tid, row["kind"]
     if not same or t.get("state") != "on" or (driver == "claude" and t.get("events") != fields.get("events")):
         # another process (`claude --resume`: it takes the thread, its newest process), back in
         # the mode, a new child
@@ -3364,6 +3367,21 @@ def thread_register(driver: str, session: str, pid: int, events: int | None = No
     if t.get("session") != session:
         return tid, _thread_row("alias", tid, fields, recs)["kind"]
     return tid, "same"
+
+
+def _handed_back(o: dict, after: float) -> None:
+    """Token thread ``o``, which the terminal that registered a conversation of the user's has
+    left (#1774), as wb's again: a `dispatch` row with no host (as headless.redispatch writes),
+    later than that registration's. Only stood by, its host's process still ran, so while that
+    terminal stayed open a send naming it waited there for a conversation it no longer shows, and
+    one naming its project went to the user's new one (the second review, 2026-12-04). A thread
+    wb's own tmux host runs keeps that host, whose pane the user is in now: its next turn waits
+    for that Claude Code to exit, as one in a terminal did. A closed one stays closed."""
+    from . import headless
+    if o.get("state") == "closed" or headless.tmux_hosted(o):
+        return
+    _thread_row("dispatch", o["thread"], {k: o.get(k) for k in THREAD_FIELDS if k not in ("follows", *HOST_FIELDS)}
+                | {"driver": o["driver"], "headless": True}, after=after)
 
 
 def _owned_elsewhere(t: dict, pid: int, start) -> bool:

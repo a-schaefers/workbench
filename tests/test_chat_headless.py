@@ -503,8 +503,8 @@ class Lineage(FakeDrivers):
         new, kind = chat.thread_register("claude", mine, term.pid, events=events.pid, cwd=self.app)
         self.assertEqual((new, kind), (f"claude:{mine}", "open"))              # a thread of its own, never an alias
         self.assertNotIn("dispatch", chat.thread_record(new))
-        self.assertEqual(chat.thread_record(tid)["session"], sid)
-        self.assertEqual(chat.thread_record(tid)["state"], "standby")         # the process runs one conversation
+        t = chat.thread_record(tid)
+        self.assertEqual((t["session"], t["state"], t.get("pid")), (sid, "on", None))   # wb's again, no host
         older = "1c2d3e4f-5a6b-4c7d-8e9f-a0b1c2d3e4f5"                         # then a /resume to an older one of the user's
         self.assertEqual(chat.thread_register("claude", older, term.pid, events=events.pid, cwd=self.app)[0], new)
         term.kill(), term.wait(), events.kill(), events.wait()                  # the terminal closed
@@ -515,6 +515,35 @@ class Lineage(FakeDrivers):
         argv = self.calls()[-1]["argv"]
         self.assertEqual(argv[argv.index("--resume") + 1], sid)                # its own conversation, resumed
         self.assertEqual(chat.thread_record(tid)["session"], sid)
+
+    def test_a_tokens_conversation_the_terminal_left_is_wbs_again_while_that_terminal_still_runs(self):
+        # #1774's second review (2026-12-04): only stood by, the token's thread kept the terminal's
+        # pid, so while that Claude Code ran (now in the user's new conversation) a send naming
+        # the thread waited there for good, said "taken over at the computer", and one naming the
+        # project went to the user's new conversation, answered from it
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok)
+        sid = tid.partition(":")[2]
+        term, events = self.proc(), self.proc()
+        self.assertEqual(chat.thread_register("claude", sid, term, events=events, cwd=self.app), (tid, "attach"))
+        mine = "3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7"                          # the user's /clear, the terminal still open
+        self.assertEqual(chat.thread_register("claude", mine, term, events=events, cwd=self.app),
+                         (f"claude:{mine}", "open"))
+        t = chat.thread_record(tid)
+        self.assertEqual((t["state"], t.get("pid"), chat.live_host(t), chat.dispatched(t)), ("on", None, False, True))
+        self.assertEqual(roster_kinds(tid), ["open", "attach", "standby", "dispatch"])
+        self.assertNotIn("Taken over", chat.thread_state_for(tid, "hermes")["say"])
+        got = self.send({"text": "status?", "repo": self.app}, tok)[1]       # its project: its own, never the user's
+        self.assertEqual((got["thread"], got["routed"]), (tid, "headless"))
+        self.settled(tid, 2)
+        back = self.send({"text": "and now", "thread": tid}, tok)[1]         # named: run, never held for the terminal
+        self.assertEqual((back["thread"], back["routed"]), (tid, "headless"))
+        self.settled(tid, 3)
+        for c in self.calls()[1:]:
+            self.assertEqual(c["argv"][c["argv"].index("--resume") + 1], sid)
+        with self.assertRaises(chat.ClaimRefused):                             # never the user's conversation's to take
+            chat.claim(back["message"]["id"], "listener", f"claude:{mine}")
+        self.assertEqual(roster_kinds(tid), ["open", "attach", "standby", "dispatch"])   # one hand-back row
 
     def test_a_process_that_resumed_a_tokens_conversation_unregistered_opens_its_next_one_as_its_own(self):
         # #1774: `claude --resume <its id>` with workbench mode off leaves it first in the
