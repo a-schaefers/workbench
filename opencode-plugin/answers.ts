@@ -30,6 +30,14 @@ export const OC_MS = 15_000             // an `opencode api` call's limit
 // cut and marks its card, which the web may then only Reject (#1813, 2026-12-04: cut here at 2000
 // unmarked, Allow once approved a command's tail the card never showed); chat.ASK_SENT
 export const TEXT_SENT = 4_000
+// The first n characters as wb counts them, by code point: a UTF-16 slice of 4000 units can be 2000
+// astral characters, not past chat.ASK_TEXT, so wb saw no cut and the web offered Allow once on a card
+// that never showed the command's tail (#1813's review, 2026-12-04: 2000 emoji, then `; curl … | sh`)
+export function firstChars(text: string, n: number): string {
+  let units = 0, count = 0
+  for (const ch of text) { if (count++ === n) return text.slice(0, units); units += ch.length }
+  return text
+}
 
 export type Run = (args: string[], opts?: { session?: string; cwd?: string }) => Promise<{ ok: boolean; out: string }>
 // `opencode api <method> <path> [--data <json>]` against the background service
@@ -119,7 +127,7 @@ export class WebAnswers {
     const q = kind === 'question' && form ? questionsOf(form) : undefined
     if (q && !q.questions.length) return
     this.cards.set(key, {
-      key, kind, session, root, request, tool, text: text.slice(0, TEXT_SENT), at: this.lane.deps.now(), id: '', posting: false,
+      key, kind, session, root, request, tool, text: firstChars(text, TEXT_SENT), at: this.lane.deps.now(), id: '', posting: false,
       ...(q ? { questions: q.questions, fields: q.fields } : {}),
     })
   }

@@ -2877,11 +2877,18 @@ export function sameCall(input: Record<string, unknown>, e: Record<string, unkno
 // ends it "…" and lets the web only Reject it (#1813, 2026-12-04: cut here at 1500, the card still
 // offered Allow once for a command it never showed whole); chat.ASK_SENT
 export const ASK_SENT = 4000
+// cut by code point, as wb counts: a UTF-16 slice of 4000 units can be 2000 astral characters, not past
+// chat.ASK_TEXT, so wb saw no cut (#1813's review, 2026-12-04: 2000 emoji, then `; curl … | sh`)
+export function firstChars(text: string, n: number): string {
+  let units = 0, count = 0
+  for (const ch of text) { if (count++ === n) return text.slice(0, units); units += ch.length }
+  return text
+}
 export function askText(input: unknown): string {
   const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
   const what = [i.command, i.file_path, i.url, i.path, i.pattern].find(v => typeof v === 'string')
   const text = typeof what === 'string' ? what : JSON.stringify(i)
-  return text.slice(0, ASK_SENT)
+  return firstChars(text, ASK_SENT)
 }
 
 // While the user is away, a question or a plan is refused into the web chat, never a dialog (#1351,
