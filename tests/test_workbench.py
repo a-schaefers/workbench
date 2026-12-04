@@ -23984,6 +23984,31 @@ class ScheduledRuns(Base):
         self.assertIn(f"--user disable --now wb-schedule-night-{schedule.profile_tag()}.timer", self.calls.read_text())
         self.assertIn("no schedules", run_wb("schedule", "list"))
 
+    def test_a_turn_nobody_at_the_computer_answers_neither_adds_nor_removes_a_schedule(self):
+        # #1817: a headless conversation another agent opened (or a scheduled fire) installed a
+        # nightly timer of claude -p, and removed the user's own, with no yes
+        from workbench import schedule
+        self.add("night")
+        units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+        before = self.calls.read_text()
+        for env in ({"WB_HEADLESS": "claude:abc", "CLAUDECODE": "1"}, {"WB_SCHEDULE": "night"}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                for argv, what in ((("schedule", "add", "other", "--file", str(self.backlog), "--repo",
+                                     str(self.repo), "--at", "daily 02:00"), "added"),
+                                   (("schedule", "rm", "night"), "removed")):
+                    err = io.StringIO()
+                    with self.assertRaises(SystemExit) as e, redirect_stderr(err):
+                        run_wb(*argv)
+                    self.assertEqual(e.exception.code, 3, err.getvalue())
+                    self.assertIn(f"so a schedule is {what} only by the user, and nothing changed", err.getvalue())
+                    self.assertIn("themselves", err.getvalue())
+        self.assertIsNone(schedule.read("other"))
+        self.assertIsNotNone(schedule.read("night"))
+        self.assertTrue((units / f"wb-schedule-night-{schedule.profile_tag()}.timer").exists())
+        self.assertFalse(list(units.glob("wb-schedule-other-*")))
+        self.assertEqual(self.calls.read_text(), before)               # no systemctl call at all
+        self.assertIn("removed schedule night", run_wb("schedule", "rm", "night"))  # the user's own still does
+
     def test_a_user_manager_that_refuses_the_timer_leaves_nothing_behind(self):
         from workbench import schedule
         os.environ["FAKE_SYSTEMCTL_EXIT"] = "1"

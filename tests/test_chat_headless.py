@@ -1985,6 +1985,55 @@ class HeadlessGates(Base):
         self.assertEqual(json.loads(self.routes.read_text())["day_usd"], 8)
         self.assertEqual(self.wb({"CLAUDECODE": "1"}, "studio", "level", "careful")[0], 0)
 
+    def service_turn(self) -> dict:
+        """A dispatched OpenCode conversation's indexed session, as a turn on OpenCode's background
+        service sees it: OPENCODE_SESSION_ID alone, no WB_HEADLESS or WB_SCHEDULE (SERVICE_SCRUB)."""
+        sid = "ses_svc1810"
+        tid = f"opencode:{sid}"
+        chat._thread_row("open", tid, {"driver": "opencode", "session": sid, "machine": store.machine(),
+                                       "cwd": str(self.repo), "repo": str(self.repo), "title": "t",
+                                       "headless": True, "by": "other-agent", "dispatch": "other-agent"})
+        headless.index_put(chat.thread_record(tid))
+        for k in ("WB_HEADLESS", "WB_SCHEDULE", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "WB_TASK"):
+            os.environ.pop(k, None)
+        return {"OPENCODE_SESSION_ID": sid}
+
+    def test_a_turn_on_opencodes_service_is_unattended_by_its_session_alone(self):
+        # #1810, #1816: the service drops WB_HEADLESS, so store.unattended() read the turn as the user's
+        env = self.service_turn()
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(store.unattended(), "a headless conversation (opencode:ses_svc1810)")
+            self.assertTrue(routes.asked(["roles"])[0])
+            self.assertTrue(routes.asked(["spend"])[0])
+            with mock.patch.dict(os.environ, {"WB_TASK": "t-1"}):              # an agent's call is no conversation
+                self.assertEqual(store.unattended(), "")
+            with mock.patch.object(store, "opencode_root", return_value=env["OPENCODE_SESSION_ID"]):
+                with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_its_subagent"}):  # the task tool's
+                    self.assertIn("a headless conversation", store.unattended())
+        with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_the_users_own"}):
+            self.assertEqual(store.unattended(), "")
+        for argv in (("route", "trivial", "api"), ("route", "cap", "100"),
+                     ("route", "--dry-run", "--json", "cap", "100"), ("studio", "level", "never")):
+            code, _, err = self.wb(env, *argv)
+            self.assertEqual(code, 3, (argv, err))
+            self.assertIn("a headless conversation (opencode:ses_svc1810)", err)
+        self.assertEqual(json.loads(self.routes.read_text())["day_usd"], 5)
+        self.assertEqual(self.wb({"OPENCODE_SESSION_ID": "ses_the_users_own"}, "route", "cap", "8")[0], 0)
+
+    def test_a_service_turns_plain_accept_never_merges_and_spends_no_merge_offer(self):
+        # #1810: a plain accept merged on the user's standing word ("never ask: merge") there
+        self.start("t-svc", "ok")
+        wait_phase("t-svc", {"review"})
+        env = self.service_turn()
+        studio.set_ask_level("never")
+        code, out, err = self.wb(env, "accept", "t-svc", "-m", "feat: svc")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("merged into", out)
+        studio.set_ask_level("normal")
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(cli._merge_offer(), "")
+        self.assertFalse((store.home() / cli.MERGE_OFFERED).exists())
+
     def test_a_scheduled_fire_whose_driver_sets_no_mark_posts_nothing_to_github_straight_away(self):
         # #1762's review (2026-12-04): an unmarked driver reads as a terminal, which always sent at once
         body = Path(self.tmp.name) / "body.md"

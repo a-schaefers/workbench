@@ -24,9 +24,10 @@ the thread exists before its first turn and `resume` opens it at once. The web a
   <ses_ id> -m <model>`; the schedule's deny-first rules either way, never `--auto`. Off when the
   orchestrator model is local (routes.json's driver pin, else the Workbench agent's model, else
   OpenCode's `model`): no second orchestrator on the GPU, so a GPU-only user never starts one.
-- An agent's request is never the user's yes: under `WB_HEADLESS` (store.unattended) what only the
-  user decides fails closed at any Asking first level (#1762: a role, the cap, an API `--model`, a
-  setting, an Asking line), and nothing merges: `wb accept --merge` is refused, and a plain accept
+- An agent's request is never the user's yes: under `WB_HEADLESS`, or on the service by the turn's
+  session in index.json (store.unattended, #1810), what only the user decides fails closed at any
+  Asking first level (#1762: a role, the cap, an API `--model`, a setting, an Asking line; #1817: a
+  schedule added or removed), and nothing merges: `wb accept --merge` is refused, and a plain accept
   never merges on the user's standing word (#1761).
 - **Spend:** each turn's row in `turns.jsonl` (the driver's own figure: Claude's `total_cost_usd`,
   OpenCode's priced steps) is the thread's spend, shown per thread, outside `day_usd`.
@@ -211,6 +212,10 @@ def caller_thread(environ=None) -> dict | None:
         return None
     row = store.read_json(chat.chat_dir() / DIR / INDEX, {})
     hit = row.get(sid) if isinstance(row, dict) else None
+    if not isinstance(hit, dict) and isinstance(row, dict) and row and not env.get("CLAUDE_CODE_SESSION_ID"):
+        # a subagent's shell (OpenCode's task tool) names its own session, never the turn's: its
+        # root by the beats is (store.opencode_root, #1477), so the turn's subagent is the turn (#1810)
+        hit = row.get(store.opencode_root(sid))
     t = chat.thread_record(hit.get("thread")) if isinstance(hit, dict) else None
     return t if chat.dispatched(t) else None
 

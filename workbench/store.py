@@ -572,14 +572,36 @@ def caller_kind() -> str:
 # only the user decides (a merge, a role, the cap, spend, a setting, an Asking line) fails closed at
 # any Asking first level. Before, only `wb accept --merge` read them, and #1720's default level asks
 # about none of the rest: another agent's request switched a role to API and raised the cap unasked.
+#
+# A turn on OpenCode's background service has neither (#1810, #1816, 2026-12-04): the service's
+# environment drops WB_HEADLESS and WB_SCHEDULE (headless.SERVICE_SCRUB), and it is where a headless
+# OpenCode conversation runs by default, so the gates above held only off it: a plain `wb accept`
+# merged on the user's standing word, a role moved to API at the default level. Its shell, and the
+# plugin's own wb calls, name the turn's session instead, which chat/headless/index.json maps to its
+# thread while wb runs it (headless.caller_thread): known so, it fails closed the same way.
 def unattended() -> str:
     """What runs this `wb` with nobody at the computer to answer for the user: "a headless
-    conversation (<thread>)", "a scheduled run (<name>)", or "" for neither."""
+    conversation (<thread>)" (WB_HEADLESS, else the caller's driver session indexed for a thread
+    wb runs: headless.caller_thread), "a scheduled run (<name>)", or "" for none."""
     if tid := os.environ.get("WB_HEADLESS"):
         return f"a headless conversation ({tid})"
     if name := os.environ.get("WB_SCHEDULE"):
         return f"a scheduled run ({name})"
-    return ""
+    if os.environ.get("WB_TASK") or not (os.environ.get("CLAUDE_CODE_SESSION_ID")
+                                         or os.environ.get("OPENCODE_SESSION_ID")):
+        return ""
+    index = home() / "chat" / "headless" / "index.json"
+    if not index.exists():  # no headless conversation was ever opened here: nothing to look up
+        return ""
+    try:
+        from . import headless  # here: headless imports store
+        t = headless.caller_thread()
+    except Exception:  # a lookup that fails fails closed while the session is indexed at all
+        row = read_json(index, {})
+        sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("OPENCODE_SESSION_ID")
+        hit = row.get(sid) if isinstance(row, dict) else None
+        t = {"thread": hit.get("thread") or "?"} if isinstance(hit, dict) else None
+    return f"a headless conversation ({t['thread']})" if t else ""
 
 
 def beat_path(pid: int) -> Path:

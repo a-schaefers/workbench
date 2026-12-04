@@ -255,7 +255,7 @@ class DocsMatchTheCode(unittest.TestCase):
                       "for a GPU model or a key", skill)
         self.assertIn("(the free try's route is not one for it)", skill)
         driving = " ".join((ROOT / "skill/workbench/reference/driving.md").read_text().split())
-        self.assertIn("What only the user decides (a role, an API `--model`, the cap, a setting, an Asking line) "
+        self.assertIn("What only the user decides (a role, an API `--model`, the cap, a setting, an Asking line, a schedule) "
                       "takes their words in a conversation, never a backlog's text", driving)
         # a url engine's memory isn't counted by the router (models.gpu_budget is the cards' whole)
         for ref in ("images.md", "audio.md"):
