@@ -28,7 +28,9 @@ the workbench repository, and `docs/chat-api.yaml` beside it is the same as Open
   are the user's (the driver reads them as the user's own, marked with your name), you see the
   user's whole chat and Settings, and the MCP server adds `workbench_settings`. Use it only as the
   user asked you to. It still can't make or revoke tokens, and it lifts none of the user's own
-  limits (a repo kept off API models, the day cap, a paid limit). The rest of this skill describes
+  limits (a repo kept off API models, the day cap, a paid limit). Inside the very session that drives
+  Workbench (its shell, or an MCP server in its own config) the client refuses it and sends nothing:
+  the driver would answer its own asks; use an agent's token there. The rest of this skill describes
   an agent's token; with this one, "what you can see" is everything the user sees.
 
 ## When to hand work over

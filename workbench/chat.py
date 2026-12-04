@@ -3553,6 +3553,17 @@ def connect_data(port: int) -> dict:
             "found": {"wb": shutil.which("wb") is not None, "listening": listener_driver(lst) if lst else None}}
 
 
+def driver_pids(lst: dict | None) -> list[int]:
+    """The listening driver's processes on this machine (#1724's self-loop): its claim's `pid`
+    (OpenCode's server; the mod's `wb events`) and `parent` (the mod's Claude Code), whose
+    descendants are the driver's shell and its MCP servers; [] for none, or a claim another machine
+    wrote."""
+    if not lst or (isinstance(lst.get("machine"), str) and lst["machine"] and lst["machine"] != store.machine()):
+        return []
+    return sorted({p for k in ("pid", "parent") if isinstance(p := lst.get(k), int)
+                   and not isinstance(p, bool) and p > 1})
+
+
 def tokens_post(body) -> tuple[int, dict]:
     """POST /api/tokens (#1724): {name, authority: "agent"|"user"} makes a token, shown this once
     ({ok, name, authority, token, tokens}); {revoke: name} revokes one ({ok, revoked, tokens}). 400
@@ -4058,12 +4069,16 @@ class Handler(BaseHTTPRequestHandler):
         return (self.agent is not None and agent_for(self.agent_token) != self.agent
                 or self.delegate is not None and delegate_for(self.agent_token) != self.delegate)
 
-    def _caller(self) -> dict:
-        """Who calls, as /api/health says it (#1724): {tier: "user"|"agent", name?} (`name`: a
-        delegate's or an agent's token; none: the user's own token or the page)."""
+    def _caller(self, lst: dict | None = None) -> dict:
+        """Who calls, as /api/health says it (#1724): {tier: "user"|"agent", name?, driver_pids?}
+        (`name`: a delegate's or an agent's token; none: the user's own token or the page).
+        `driver_pids`: to a user-tier caller on this machine, the listening driver's processes
+        (driver_pids), so its client refuses to run inside that driver (the self-loop)."""
         if self.agent:
             return {"tier": "agent", "name": self.agent}
-        return {"tier": "user", **({"name": self.delegate} if self.delegate else {})}
+        pids = driver_pids(lst) if self._from_this_machine() else []
+        return {"tier": "user", **({"name": self.delegate} if self.delegate else {}),
+                **({"driver_pids": pids} if pids else {})}
 
     def _snap(self) -> dict:
         """The state for whoever calls: the whole of it for the user, an agent's own view (#1042)."""
@@ -4217,7 +4232,7 @@ class Handler(BaseHTTPRequestHandler):
             lst = listener()
             return self._json(200, {"api": API_VERSION, "listening": lst is not None,
                                     **({"driver": listener_driver(lst)} if lst else {}),
-                                    "caller": self._caller()})
+                                    "caller": self._caller(lst)})
         if path == "/api/wait":  # send, then wait for the answer (#1042)
             return self._wait()
         if path == "/api/latest":  # the service worker's, at a push (#755)

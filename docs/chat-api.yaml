@@ -1076,6 +1076,11 @@ components:
               enum: [user, agent]
             name:
               type: string
+            driver_pids:
+              type: array
+              items:
+                type: integer
+              description: "to a user-tier caller on this machine, while a driver listens here: its processes; a client inside one of them refuses a user-tier token (the self-loop)"
     Driver:
       type: object
       description: >-

@@ -4976,8 +4976,17 @@ test('a delegate\'s token and the tokens\' file are the user\'s too: no command 
     expect([e, await call(e)]).toEqual([e, CHAT_KEY_OWN])
   for (const command of ['curl -H "Authorization: Bearer wbu-AbCdEfGh123" http://localhost:9123/api/settings',
     'WORKBENCH_TOKEN=wbu-AbCdEfGh123 python3 ask_workbench.py "hi"', 'cat ~/.config/workbench/chat-agents.json',
-    'cd ~/.config/workbench && cat chat-agents.json'])
+    'cd ~/.config/workbench && cat chat-agents.json',
+    // where the Connect page keeps a client's token, and the clients' variables: a token read there
+    // is used without its `wbu-` in the line (the #1724 review, 2026-12-03)
+    'cat ~/.workbench-tokens/hermes', 'TOK=$(cat $HOME/.workbench-tokens/hermes); echo ok',
+    'python3 -c "print(open(\'/home/u/.workbench-tokens/hermes\').read())"', 'echo $WORKBENCH_TOKEN',
+    'cat "$WORKBENCH_TOKEN_FILE"', 'printenv | grep x; echo ${CLAUDE_WB_TOKEN}'])
     expect([command, await call({ tool: 'Bash', command })]).toEqual([command, CHAT_KEY_OWN])
+  for (const e of [{ tool: 'Read', file_path: '/home/u/.workbench-tokens/hermes' },
+    { tool: 'Read', file_path: '~/.workbench-tokens/ci-bot' }, { tool: 'Grep', pattern: 'wb', path: '/home/u/.workbench-tokens' }])
+    expect([e, await call(e)]).toEqual([e, CHAT_KEY_OWN])
+  expect(await call({ tool: 'Read', file_path: '/home/u/project/.workbench-tokens-notes.md' })).toBeUndefined()
   // an agent's own token, and a mention of the file elsewhere, pass
   for (const command of ['curl -H "Authorization: Bearer wba-abc" http://localhost:9123/api/state',
     'grep -n chat-agents.json workbench/chat.py', 'wb chat token list'])

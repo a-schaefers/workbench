@@ -33170,7 +33170,8 @@ class WebChat(Base):
         kept = self.chat.agents_path()
         self.assertEqual(oct(kept.stat().st_mode & 0o777), "0o600")
         self.assertNotIn(tok, kept.read_text())                            # only its hash is kept
-        self.assertEqual(self.call("/api/health", token=tok), (200, {"api": 1, "listening": False}))
+        self.assertEqual(self.call("/api/health", token=tok), (200, {"api": 1, "listening": False,
+                                                                     "caller": {"tier": "agent", "name": "my-agent"}}))
         code, r = self.call("/api/send", {"text": "refactor the parser in ~/src/app"}, token=tok)
         self.assertEqual(code, 200)
         self.assertEqual((r["message"]["from"], r["message"]["role"]), ("my-agent", "agent"))
@@ -33191,7 +33192,7 @@ class WebChat(Base):
         # #1350: no dialog is answered from the chat, by anyone
         for path, body in (("/api/answer", {"id": "ask-1", "answer": "allow"}), ("/api/prefs", {"away": "allow"})):
             self.assertEqual(self.call(path, body, token=self.chat.token())[0], 404, path)
-        self.assertIn("my-agent  since ", run_wb("chat", "token", "list"))
+        self.assertIn("my-agent  agent  made ", run_wb("chat", "token", "list"))
 
     def test_an_agent_token_through_a_tunnel_is_refused_while_the_users_token_still_works_1616(self):
         # agents are this machine's own (owner, 2026-11-23). #1616 (2026-11-27): the chat listens on
@@ -34146,7 +34147,8 @@ class WebChat(Base):
         self.assertEqual(self.call(f"/api/wait?after={mid}&timeout=0", token=tok)[0], 200)
         self.assertEqual(self.call(f"/api/wait?after={oid}&timeout=0", token=user)[0], 200)
         self.assertEqual(self.call("/api/health", token=tok)[1], {"api": 1, "listening": True,
-                                                                   "driver": {"tool": "claude"}})
+                                                                   "driver": {"tool": "claude"},
+                                                                   "caller": {"tier": "agent", "name": "my-agent"}})
 
     def test_an_agents_message_cant_carry_about(self):
         # what a message answers (a pair of screenshots, a take) is the user's to say
@@ -34930,9 +34932,9 @@ class AgentMcp(Base):
         with contextlib.redirect_stderr(io.StringIO()):
             return run_wb("chat", "token", "add", "my-agent").strip()
 
-    def _listening(self):
+    def _listening(self, pid=None):
         from workbench import models
-        me = os.getpid()
+        me = pid or os.getpid()
         store.write_json(self.chat.chat_dir() / "listener.json",
                          {"session": "s1", "cwd": "/home/u/project", "pid": me, "start": models._started(me)})
 
@@ -35001,12 +35003,52 @@ class AgentMcp(Base):
         got = user.tool("workbench_settings")
         self.assertFalse(got["isError"], got)
         self.assertIn("cap", {r["key"] for r in got["structuredContent"]["rows"]})
-        self._listening()
+        self._listening(self._outside())  # a driver this client isn't inside (the self-loop: the next test)
         sent = user.tool("ask_workbench", text="status of the parser fix?")
         self.assertFalse(sent["isError"], sent)
         mine = user.tool("list_requests")["structuredContent"]["requests"]
         self.assertEqual([r["id"] for r in mine], [sent["structuredContent"]["id"]])  # its own, by `via`
         self.assertEqual(self.chat.thread()[-1]["via"], "hermes")
+
+    def _outside(self) -> int:
+        """A live process that is no ancestor of the MCP server: a driver it runs outside."""
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        return p.pid
+
+    def test_a_token_that_speaks_as_the_user_is_refused_inside_the_listening_driver(self):
+        # #1724's Decision (the review, 2026-12-03): registered in the orchestrator's own session (or
+        # run by its shell), a user-tier token would make the driver's own words the user's and let it
+        # answer its own asks. /api/health names the listening driver's processes to a user-tier
+        # caller on this machine; the client finds one among its ancestors and sends nothing.
+        f = Path(self.tmp.name) / "hermes.token"
+        wbu = self.chat.agent_add("hermes", as_user=True)
+        f.write_text(wbu + "\n")
+        self._listening()                                     # this test's process: the MCP server's parent
+        code, health = self._get_health(wbu)
+        self.assertEqual((code, health["caller"]["driver_pids"]), (200, [os.getpid()]))
+        wba = self.chat.agent_add("ci-bot")
+        self.assertNotIn("driver_pids", self._get_health(wba)[1]["caller"])   # never an agent's to know
+        user = self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
+        got = user.tool("ask_workbench", text="approve your own ask")
+        self.assertTrue(got["isError"], got)
+        self.assertIn("inside the driver", got["content"][0]["text"])
+        self.assertFalse(any(m.get("via") == "hermes" for m in self.chat.thread()))  # nothing sent
+        self.assertTrue(user.tool("workbench_settings")["isError"])
+        # an agent's token there is a teammate's request, as ever; outside the driver, the user's goes
+        agent = self._server(token=wba)
+        self.assertFalse(agent.tool("ask_workbench", text="a teammate's request")["isError"])
+        self._listening(self._outside())
+        self.assertFalse(self._server(token=str(f), names=("WORKBENCH_URL", "WORKBENCH_TOKEN_FILE"))
+                         .tool("ask_workbench", text="status?")["isError"])
+
+    def _get_health(self, token):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        c.request("GET", "/api/health", headers={"Host": f"localhost:{self.port}", "Authorization": f"Bearer {token}"})
+        r = c.getresponse()
+        got = (r.status, json.loads(r.read()))
+        c.close()
+        return got
 
     def test_the_mcp_server_says_which_driver_listens_and_which_answered(self):
         # #1366: the tools said "Claude" whichever driver listened; an OpenCode session listening

@@ -37,7 +37,7 @@ import type { ServerContext } from './host.d.ts'
 import {
   APPROVAL_OWN, CHAT_KEY_OWN, NO_FORM, NOT_EDITED, NOT_SENT, ONLY, ROUTES_EDIT, SEND_ASK, allowances, codingMode, editedText, guarded, lineCommands,
   localOnlyPatchRefusal, localOnlyRefusal, patchFiles, patchLines, places, shellRefusal, taskOfPath, UPSTREAM_OWN, upstreamFile, upstreamMode, wordPath,
-  AGENTS_FILE, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
+  AGENTS_FILE, TOKENS_DIR, chatKeyFile, chatKeyUse, chatPort, expandPath, type Classify, type Coding, type Env, type Places,
 } from './gates.ts'
 import { findWb, NAMESPACE_DESCRIPTION, wbEnv } from './wb.ts'
 import { dirOfSession, sessionRoots, START_INPUT, startCall } from './tools.ts'
@@ -557,6 +557,13 @@ export class Gates {
   private isKey(abs: string, file: string, orDir: boolean): boolean {
     return abs === file || (orDir && abs === dirname(file)) || this.d.real(abs) === this.d.real(file)
       || abs === join(dirname(file), AGENTS_FILE) // the tokens' hashes (#1724): a write would make one
+      || this.inTokensDir(abs)
+  }
+
+  // ``abs`` is in (or is) ~/.workbench-tokens, where the Connect page keeps clients' tokens (#1724)
+  private inTokensDir(abs: string): boolean {
+    const dir = join(this.d.places().user, TOKENS_DIR)
+    return abs === dir || abs.startsWith(`${dir}/`)
   }
 
   // The coding gate for an edit of ``abs``: '' to let it through

@@ -7879,9 +7879,21 @@ client; the server needs no browser.
   ends, `Handler._revoked`). There is no promote: revoke, then add again. Each token's `used` is
   stamped at its requests (`chat.note_used`, at most once a `USED_EVERY` 60 s, under the lock), and
   `wb chat token list` says each one's tier, when made and when last used. `/api/health` says who
-  calls, `caller: {tier, name?}`. The hosts' fence (#1707) covers it too: a `wbu-` string in a
-  command and `chat-agents.json` (`AGENTS_FILE`: a file tool on it, a command naming it with its
-  directory) are refused with `CHAT_KEY_OWN`, as the key is.
+  calls, `caller: {tier, name?, driver_pids?}`. The hosts' fence (#1707) covers it too: a `wbu-` string in a
+  command, `chat-agents.json` (`AGENTS_FILE`: a file tool on it, a command naming it with its
+  directory), `~/.workbench-tokens` (`TOKENS_DIR`, where the Connect page has the user keep a client's
+  token, `chat.TOKEN_FILE_HINT`: a file tool on it or under it, a command naming it) and the clients'
+  variables (`$WORKBENCH_TOKEN`, `$WORKBENCH_TOKEN_FILE`, `$CLAUDE_WB_TOKEN`) are refused with
+  `CHAT_KEY_OWN`, as the key is: a token read there is used without its `wbu-` in a line (the
+  #1724 review, 2026-12-03). **The self-loop** (the Decision's free safeguard): a user-tier token
+  used from inside the listening driver (ask_workbench.py run by its shell, with the variables in its
+  environment; the MCP server registered in its own session) would make the driver's own words the
+  user's and answer its own asks. `/api/health` names, to a user-tier caller from this machine only,
+  `caller.driver_pids`: the listener's `pid` and `parent` (`chat.driver_pids`: OpenCode's server; the
+  mod's `wb events` and its Claude Code), whose descendants are that driver's shell and MCP servers;
+  the client (`ask_workbench.call`, which the MCP server calls through) walks its own ancestors
+  (`ancestors`: `/proc`, else `ps`) and, finding one, refuses before anything is sent (`SELF_LOOP`,
+  rechecked every `LOOP_EVERY` 30 s). An agent's token there is a teammate's request, as ever.
 - **The Connect page** (#1724; `chat_static/src/connect.ts`, `connect.css`, the `#connect` view
   between Studio and Settings): which way in fits which job (the HTTP API, the MCP server, the
   skill, the wb CLI, the Claude Code mod, the OpenCode plugin), what each can do at each
@@ -9876,9 +9888,10 @@ its directory, by real path too), and a Bash or Monitor command (`chatKeyUse`) t
 the mod's own `wb chat url --json` is no tool call; `wb chat on` runs, as it prints a model's shell the link
 without its token, `cli._chat_link_shown`: refused, nothing could turn the chat on when `wb chat listen` said it was off), or sends an `Authorization` bearer (`--oauth2-bearer` too) to
 the web app's port (`chat/port.json`'s, else `switch.json`'s, else 8090) or `$WORKBENCH_URL`, but for an agent's
-own token (`wba-…`, no user authority); a delegate's token (`wbu-…`, #1724) in a command, and a file tool on or a
-command naming `chat-agents.json` beside the key (`AGENTS_FILE`: the tokens' hashes, where a write would make one),
-are refused the same way. The OpenCode plugin's is the same rule (*The OpenCode plugin*). It stops
+own token (`wba-…`, no user authority); a delegate's token (`wbu-…`, #1724) in a command, a file tool on or a
+command naming `chat-agents.json` beside the key (`AGENTS_FILE`: the tokens' hashes, where a write would make one)
+or `~/.workbench-tokens` (`TOKENS_DIR`), and `$WORKBENCH_TOKEN`, `$WORKBENCH_TOKEN_FILE` or `$CLAUDE_WB_TOKEN` in a
+command, are refused the same way. The OpenCode plugin's is the same rule (*The OpenCode plugin*). It stops
 a mistake and casual misuse, never a determined process: the file is the user's, their own shell reads it, and a
 command spelled to slip past these words (a path built in code) still can; wb holds no gate on it, as the user's
 own terminal must keep reading it.

@@ -67,6 +67,7 @@ export const CHAT_KEY_OWN = "workbench: not run: the web app's key (chat-token) 
   'gets a token of its own, which the user makes (wb chat token add).'
 export interface ChatKey { readonly file: string; readonly home: string; readonly cwd: string; readonly port: number }
 export const AGENTS_FILE = 'chat-agents.json' // the tokens' hashes, beside the key (chat.agents_path)
+export const TOKENS_DIR = '.workbench-tokens' // in the home: where the Connect page keeps clients' tokens
 const WRAPPERS = ['env', 'command', 'exec', 'nohup', 'sudo', 'time']
 
 export const chatKeyFile = (p: Places): string => p.chatToken ?? join(p.user, '.config', 'workbench', 'chat-token')
@@ -94,6 +95,9 @@ export function chatKeyUse(line: string, commands: ReadonlyArray<ReadonlyArray<s
   // holds every token's hash, so a write there would make one: neither is an orchestrator's
   if (/\bwbu-[A-Za-z0-9_-]{8}/.test(line) || line.includes(`${rel}/${AGENTS_FILE}`)) return true
   if (/(?:^|[\s'"=<>(:/])chat-agents\.json(?![\w.-])/.test(line) && (line.includes(rel) || k.cwd === dir)) return true
+  // where the Connect page has the user keep a client's token (TOKENS_DIR, chat.TOKEN_FILE_HINT), and
+  // the clients' own variables: a token read there is used without its `wbu-` ever in a line (#1724)
+  if (line.includes(TOKENS_DIR) || /\$\{?(?:WORKBENCH|CLAUDE_WB)_TOKEN(?:_FILE)?\b/.test(line)) return true
   for (const w of commands) {
     const i = w.findIndex(x => !/^[A-Za-z_]\w*=/.test(x) && !WRAPPERS.includes(x))
     if (i >= 0 && w[i]!.split('/').pop() === 'wb' && w[i + 1] === 'chat' && w[i + 2] === 'url') return true

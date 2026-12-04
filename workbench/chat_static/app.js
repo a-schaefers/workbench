@@ -2979,7 +2979,7 @@
         addEventListener(ev, reportActive, { capture: true, passive: true });
     // ---- the shell (#1284): Chat, Stats, Studio, Connect and Settings, one shown, picked by the address's hash ----
     // The owner (2026-11-24): the bottom bar of merecatholicity.com on a phone; a left rail from
-    // 601px. The hash is the route, so Back walks the views; anything but #stats, #studio or #settings is
+    // 601px. The hash is the route, so Back walks the views; anything but #stats, #studio, #connect or #settings is
     // the chat, and the key's own fragment was taken and dropped above, before any of this.
     // Studio: pictures, sound and video (studio.ts); Connect: the ways in and the tokens (connect.ts, #1724)
     const VIEWS = ['chat', 'stats', 'studio', 'connect', 'settings'];

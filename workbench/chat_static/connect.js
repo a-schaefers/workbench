@@ -203,7 +203,7 @@
         const may = d.routes.filter(r => tier === 'user' ? r.delegate : r.agent);
         const auth = withToken && fresh
             ? `Send \`Authorization: Bearer ${fresh.token}\` (keep it secret; save it to a file only you read and give clients its path as WORKBENCH_TOKEN_FILE).`
-            : `Send \`Authorization: Bearer <token>\`, read from the file named by WORKBENCH_TOKEN_FILE (e.g. ${fill(d.token_file)}). Ask the user for a token if you have none: they make one in Workbench's Connect page or with \`wb chat token add ${name}\`.`;
+            : `Send \`Authorization: Bearer <token>\`, read from the file named by WORKBENCH_TOKEN_FILE (e.g. ${fill(d.token_file)}). Ask the user for a token if you have none: they make one in Workbench's Connect page or with \`wb chat token add ${name}${tier === 'user' ? ' --as-user' : ''}\` in their own terminal.`;
         const lines = [
             `# Workbench: ${way}`,
             '',

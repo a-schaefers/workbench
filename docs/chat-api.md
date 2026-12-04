@@ -363,7 +363,10 @@ is true while a driver (a Claude Code or OpenCode session in workbench mode, wit
 on; OpenCode's while a terminal shows that session) is listening, and `driver` says which, only
 then (*The driver*). `caller` says who calls: `{"tier": "user"}` for the user's token or the
 page, `{"tier": "user", "name": <delegate>}` for a delegate's, `{"tier": "agent", "name"}` for an
-agent's. An agent's first call.
+agent's. To a user-tier caller on this machine, while a driver listens here, `caller.driver_pids`
+lists that driver's processes: a client that finds one among its own ancestors runs inside the
+driver, and a token that speaks as the user refuses to send from there (the self-loop: the driver
+would answer its own asks; ask_workbench.py and the MCP server do). An agent's first call.
 
 ### `GET /api/state`
 The whole state the page draws (an agent's token gets its own view: *An agent's view*):

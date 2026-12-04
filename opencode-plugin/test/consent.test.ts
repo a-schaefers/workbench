@@ -348,6 +348,13 @@ test('a delegate\'s token and the tokens\' file are the user\'s too: no shell li
     expect(await before('write', { filePath: agents })).toBe(CHAT_KEY_OWN)
     expect(await before('shell', { command: 'cd ~/.config/workbench && cat chat-agents.json' })).toBe(CHAT_KEY_OWN)
     expect(await before('shell', { command: 'WORKBENCH_TOKEN=wbu-AbCdEfGh123 python3 ask_workbench.py hi' })).toBe(CHAT_KEY_OWN)
+    // where the Connect page keeps a client's token, and the clients' variables (the #1724 review)
+    for (const [action, r] of [['read', '/u/.workbench-tokens/hermes'], ['shell', 'cat ~/.workbench-tokens/hermes'],
+      ['shell', 'cat "$WORKBENCH_TOKEN_FILE"'], ['shell', 'echo ${WORKBENCH_TOKEN}']] as const)
+      expect([action, r, await perm(action, [r])]).toEqual([action, r, CHAT_KEY_OWN])
+    expect(await before('read', { filePath: '/u/.workbench-tokens/hermes' })).toBe(CHAT_KEY_OWN)
+    expect(await before('shell', { command: 'TOK=$(cat $HOME/.workbench-tokens/hermes); echo ok' })).toBe(CHAT_KEY_OWN)
+    expect(await before('read', { filePath: '/u/project/.workbench-tokens-notes.md' })).toBe('')
     for (const [action, r] of [['shell', 'grep -n chat-agents.json src/chat.py'], ['shell', 'wb chat token list'],
       ['shell', 'curl -H "Authorization: Bearer wba-x" http://localhost:9123/api/state']] as const)
       expect([action, r, await perm(action, [r])]).toEqual([action, r, ''])
