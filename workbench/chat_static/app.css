@@ -573,25 +573,25 @@ body.dropping .composer textarea { border-color: var(--accent); box-shadow: 0 0 
 }
 
 /* OpenCode's prompts answered here (#1708, asks.ts): a card each over the composer, while Settings'
-   Web app row has it on; the terminal shows the same prompt, and the first answer wins */
+   Web app row has it on; the terminal shows the same prompt, and the first answer wins. Scoped under .asks: a chat row's .ask (a question row) is another thing (#1745's browser test) */
 .asks { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 0; max-height: 50vh; overflow-y: auto; }
 .asks[hidden] { display: none; }
-.ask { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 14px; line-height: 1.45;
+.asks .ask { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 14px; line-height: 1.45;
   background: color-mix(in srgb, var(--warn) 12%, var(--panel)); color: var(--fg); min-width: 0; }
-.ask.settled { background: var(--panel); color: var(--dim); }
-.ask p { margin: 0 0 6px; }
-.ask code, .ask .ask-what { font: 12.5px var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
-.ask .ask-what { margin: 0 0 6px; max-height: 8em; overflow-y: auto; }
-.ask .ask-where, .ask .ask-note { font-size: 12.5px; color: color-mix(in srgb, var(--dim) 80%, var(--fg)); }
-.ask .ask-ended { font-weight: 600; margin: 4px 0 0; }
-.ask .ask-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
-.ask .ask-buttons button { min-height: 44px; padding: 0 16px; border-radius: 12px; border: 1px solid var(--line);
+.asks .ask.settled { background: var(--panel); color: var(--dim); }
+.asks .ask p { margin: 0 0 6px; }
+.asks .ask code, .asks .ask .ask-what { font: 12.5px var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+.asks .ask .ask-what { margin: 0 0 6px; max-height: 8em; overflow-y: auto; }
+.asks .ask .ask-where, .asks .ask .ask-note { font-size: 12.5px; color: color-mix(in srgb, var(--dim) 80%, var(--fg)); }
+.asks .ask .ask-ended { font-weight: 600; margin: 4px 0 0; }
+.asks .ask .ask-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.asks .ask .ask-buttons button { min-height: 44px; padding: 0 16px; border-radius: 12px; border: 1px solid var(--line);
   font: 600 14px var(--sans); cursor: pointer; background: var(--bg); color: var(--fg); }
-.ask .ask-buttons .ask-allow { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-.ask .ask-buttons button:disabled { opacity: .55; cursor: default; }
-.ask fieldset { border: 0; margin: 0 0 8px; padding: 0; min-width: 0; }
-.ask legend { font-weight: 600; padding: 0; }
-.ask .ask-opt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-height: 36px; padding: 4px 0; }
-.ask .ask-opt small { flex-basis: 100%; padding-left: 26px; color: color-mix(in srgb, var(--dim) 80%, var(--fg)); }
-.ask .ask-own { width: 100%; box-sizing: border-box; min-height: 40px; margin-top: 4px; padding: 0 10px; font: 14px var(--sans);
+.asks .ask .ask-buttons .ask-allow { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.asks .ask .ask-buttons button:disabled { opacity: .55; cursor: default; }
+.asks .ask fieldset { border: 0; margin: 0 0 8px; padding: 0; min-width: 0; }
+.asks .ask legend { font-weight: 600; padding: 0; }
+.asks .ask .ask-opt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-height: 36px; padding: 4px 0; }
+.asks .ask .ask-opt small { flex-basis: 100%; padding-left: 26px; color: color-mix(in srgb, var(--dim) 80%, var(--fg)); }
+.asks .ask .ask-own { width: 100%; box-sizing: border-box; min-height: 40px; margin-top: 4px; padding: 0 10px; font: 14px var(--sans);
   color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
