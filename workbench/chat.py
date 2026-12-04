@@ -771,13 +771,36 @@ def _by_cid(cid: str) -> dict | None:
 CLAIM_STALE = 120  # seconds: a claim its session never followed with a receipt gives way
 
 
-def claim(msg_id: str, by: str) -> bool:
+class ClaimRefused(ValueError):
+    """`claim`'s refusal that no retry by the same caller changes: a message addressed to another
+    conversation, or one the user withdrew (#1704). Its text is `wb chat claim`'s line."""
+
+
+# Addressed delivery (#1704, 2026-12-03; the plan's M3, #1694). A message may carry `thread`, the
+# conversation it was sent to (the page sends one only while two or more can take a message;
+# which one a send may name is `route`'s, #1709). Each host delivers one only into its own
+# conversation, and wb fences the rest: `wb chat claim` refuses a message addressed to another
+# thread unless the caller names that same thread (`--thread`), so a host from before it (the mod
+# tracks main; an OpenCode service keeps its old plugin code after `wb update`) never takes one,
+# missing counting as another. Every addressed message reaches an end state the page shows: a
+# receipt (delivered), `withdrawn` (the page's Withdraw, `withdraw`), or `expired`
+# (MESSAGE_EXPIRE, `_retire`). An unaddressed message runs the one listener's path as before.
+def claim(msg_id: str, by: str, thread: str | None = None) -> bool:
     """Whether session `by` may submit message `msg_id` as a prompt: the first session to ask, under
     a lock (chat/claims.json), or the same one again (a retry). Two sessions starting together
     both read an empty listener.json, both claimed the chat, and both submitted the same message
-    (the 2026-11-18 audit, #84); each mod's own guard knew only its own sends."""
+    (the 2026-11-18 audit, #84); each mod's own guard knew only its own sends. ClaimRefused for
+    a message addressed to a thread other than ``thread`` (none passed counts as another), or
+    one withdrawn (#1704)."""
     path = chat_dir() / "claims.json"
     with store.locked(chat_dir() / "claims.lock"):
+        row = open_work()["messages"].get(msg_id)
+        if row is None and _receipt_how(msg_id) == "withdrawn":
+            raise ClaimRefused(f"{msg_id} was withdrawn: the user took it back")
+        row = row or inbound_at(msg_id) or {}
+        to = row.get("thread") if isinstance(row.get("thread"), str) else ""
+        if to and to != thread:
+            raise ClaimRefused(f"{msg_id} was sent to conversation {to}: only that conversation takes it")
         now = store.now()
         claims = {k: v for k, v in (store.read_json(path, {}) or {}).items()
                   if isinstance(v, dict) and now - v.get("ts", 0) < 86400}  # a day's
@@ -787,6 +810,43 @@ def claim(msg_id: str, by: str) -> bool:
         claims[msg_id] = {"by": by, "ts": now}
         store.write_json(path, claims)
     return True
+
+
+def withdraw(msg_id: str, by: str = "user") -> str:
+    """The page's Withdraw (POST /api/withdraw, #1704): the user takes back a message of theirs no
+    conversation has yet. Under claims.lock, so it and a host's claim never both win: `withdrawn`
+    (a receipt `{id, ts, by, how: "withdrawn", thread?}`, the message out of open work, and every
+    claim after it refused), `on its way` (a host claimed it under CLAIM_STALE ago: its delivery
+    or its receipt comes), or `not waiting` (read, expired, withdrawn, or no message of the
+    user's)."""
+    with store.locked(chat_dir() / "claims.lock"):
+        row = open_work()["messages"].get(msg_id)
+        if not row or row.get("from") != "user" or row.get("role") == "agent":
+            return "not waiting"
+        cur = (store.read_json(chat_dir() / "claims.json", {}) or {}).get(msg_id)
+        if isinstance(cur, dict) and store.now() - cur.get("ts", 0) < CLAIM_STALE:
+            return "on its way"
+        to = row.get("thread") if isinstance(row.get("thread"), str) else ""
+        store.append_jsonl(chat_dir() / "receipts.jsonl", {"id": msg_id, "ts": store.now(), "by": by,
+                                                           "how": "withdrawn", **({"thread": to} if to else {})})
+        _open_update(lambda w: w["messages"].pop(msg_id, None))
+    return "withdrawn"
+
+
+def _receipt_how(msg_id: str) -> str:
+    """The newest receipt's `how` for ``msg_id`` ("" for none): read whole, but only when a claim
+    names a message the index no longer holds."""
+    try:
+        data = (chat_dir() / "receipts.jsonl").read_bytes()
+    except FileNotFoundError:
+        return ""
+    key, how = msg_id.encode(), ""
+    for line in data.splitlines():
+        if key in line:
+            for r in store._rows(line):
+                if isinstance(r, dict) and r.get("id") == msg_id:
+                    how = str(r.get("how") or "")
+    return how
 
 
 def ack(msg_id: str, by: str, how: str = "now", thread: str | None = None) -> None:
@@ -905,8 +965,11 @@ def thread(limit: int = 200, keep=None, stamps: bool | None = None) -> list[dict
     for r in rows:
         if _inbound(r):
             got = receipts.get(r["id"])
-            gone = got.get("how") == "expired" if got else _expired(r, now)  # retired (#741)
-            r = {**r, "received": None if gone else got, **({"expired": True} if gone else {})}
+            if got and got.get("how") == "withdrawn":  # the user took it back (#1704): its end state
+                r = {**r, "received": None, "withdrawn": got.get("ts")}
+            else:
+                gone = got.get("how") == "expired" if got else _expired(r, now)  # retired (#741)
+                r = {**r, "received": None if gone else got, **({"expired": True} if gone else {})}
         elif r["from"] == "notice" and r["id"] in receipts:  # its dialog settled in the terminal
             continue
         out.append(r if stamps else unstamped(r))
@@ -1058,6 +1121,30 @@ def taken(session: str | None = None) -> list[str]:
             and now - r.get("ts", 0) <= MESSAGE_EXPIRE]
 
 
+def taken_in(tid: str) -> list[tuple[str, str]]:
+    """The messages addressed to conversation ``tid`` (their own `thread`, #1704) that it has (the
+    newest receipt per id says `now` and names ``tid``) and no ended turn lists, under
+    MESSAGE_EXPIRE old, each with its receipt's `by` (the host's key, as its turn ends name it):
+    what that conversation's running turn answers, whether or not it listens. caller_listens's
+    listener-only rule left an addressed reply from any other conversation with no `re`."""
+    if not tid:
+        return []
+    ended = {i for t in _turns() for i in t.get("ids") or [] if isinstance(i, str)}
+    last: dict = {}
+    for r in store.read_jsonl_tail(chat_dir() / "receipts.jsonl", THREAD_BYTES):
+        if isinstance(r, dict) and isinstance(r.get("id"), str):
+            last.pop(r["id"], None)
+            last[r["id"]] = r
+    now = store.now()
+    out = []
+    for i, r in last.items():
+        if r.get("how") != "now" or r.get("thread") != tid or i in ended or now - r.get("ts", 0) > MESSAGE_EXPIRE:
+            continue
+        if (inbound_at(i) or {}).get("thread") == tid:
+            out.append((i, str(r.get("by") or "")))
+    return out
+
+
 def caller_listens() -> bool:
     """Whether this process runs under the listening session's Claude Code: its CLAUDE_PID is the
     listener's `parent` (the mod's claim, from `wb events`'s hello). Another delegating session,
@@ -1161,11 +1248,19 @@ def reply(text: str, to: list[str] | None = None, **extra) -> dict:
     elif head:
         ids = [i for i in taken(head["session"]) if i in rows]
     else:
-        ids = [i for i in taken() if i in rows] if caller_listens() else []
+        # the messages sent to this conversation (#1704): its own receipts say what its turn took,
+        # listening or not; with none, the listener's turn's, as before
+        mine = taken_in(stamp(extra.get("thread")).get("thread", "")) if store.thread_rows() else []
+        rows.update({i: r for i, _ in mine if i not in rows and (r := inbound_at(i))})
+        ids = [i for i, _ in mine if i in rows]
+        ids += [i for i in taken() if i in rows and i not in ids and not rows[i].get("thread")] \
+            if caller_listens() else []
         # a turn that took the user's message answers the user alone: an agent's message delivered
         # into the user's running turn read every plain `wb chat reply` to them (the #1042 review)
         if any(rows[i].get("from") == "user" for i in ids):
             ids = [i for i in ids if rows[i].get("from") == "user"]
+        if mine and mine[-1][1]:
+            extra.setdefault("turn_by", mine[-1][1])  # its own turn's end makes a wait on it done
     # whose turn wrote it (`turn_by`, the listener's key, as its turns.jsonl rows have it): any
     # session's turn end counted, and another session's ending after the listener's "On it" told
     # the agent Claude was done while the listener still worked (#1303, 2026-11-24)
@@ -2713,10 +2808,12 @@ def threads_shown() -> bool:
 
 
 def unstamped(row: dict) -> dict:
-    """``row`` as before threads: no `thread`, nor on its receipt (`received`)."""
+    """``row`` as before threads: no `thread`, nor on its receipt (`received`). A message to the
+    driver keeps its own: that is its address, never a stamp (#1704), written only by a send that
+    named a conversation or a project (#1709) or a page that sent it to one of two or more."""
     if not isinstance(row, dict):
         return row
-    out = {k: v for k, v in row.items() if k != "thread"}
+    out = {k: v for k, v in row.items() if k != "thread" or _inbound(row)}
     if isinstance(out.get("received"), dict) and "thread" in out["received"]:
         out["received"] = unstamped(out["received"])
     return out
@@ -3910,6 +4007,7 @@ ROUTE_SAYS = {
     "POST /api/settings": "change one setting, as a click in Settings",
     "POST /api/transcribe/": "a voice clip's words",
     "POST /api/thread": "mute or unmute a conversation (#1703)",
+    "POST /api/withdraw": "take back a message no conversation has yet (#1704)",
     "POST /api/ask": "answer an OpenCode prompt's card: Allow once, Reject, a question (#1708)",
     "POST /api/tokens": "make a token, or revoke one",
 }
@@ -4085,7 +4183,7 @@ ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api
                   "/api/top", "/api/connect"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
-                   "/api/thread", "/api/tokens", "/api/ask")}
+                   "/api/thread", "/api/withdraw", "/api/tokens", "/api/ask")}
 
 
 def routed(method: str, path: str) -> bool:
@@ -5031,6 +5129,14 @@ class Handler(BaseHTTPRequestHandler):
             if not mute(tid, muted):
                 return self._json(404, {"error": f"no conversation {tid[:80]}"})
             return self._json(200, {"thread": tid, "muted": muted})
+        if self.path == "/api/withdraw":  # the user takes back a message no conversation has (#1704)
+            mid = body.get("id")
+            if set(body) != {"id"} or not (isinstance(mid, str) and 0 < len(mid) <= 64):
+                return self._json(400, {"error": "withdraw is {id: <a message of yours>}"})
+            got = withdraw(mid, f"via:{self.delegate}" if self.delegate else "user")
+            if got != "withdrawn":
+                return self._json(409, {"error": f"{mid} is {got}: it can't be withdrawn now"})
+            return self._json(200, {"id": mid, "withdrawn": True, "state": self._snap()})
         if self.path == "/api/active":  # a page on screen and in use: the user is on this device (#959)
             if body:
                 return self._json(400, {"error": "active is {}"})

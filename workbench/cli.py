@@ -9219,8 +9219,11 @@ def cmd_chat(a):
         if a.id and chat.expired(a.id):  # one threshold, wb's: the page shows it unsent (#536)
             die(f"{a.id} expired: over {chat.MESSAGE_EXPIRE // 3600} hours unread, so not passed to "
                 "a session; the page offers to send it again")
-        if not a.id or not chat.claim(a.id, a.by or "claude"):
-            die(f"{a.id} is another session's to submit")
+        try:  # a message sent to one conversation: only a caller naming it (#1704), never an older host
+            if not a.id or not chat.claim(a.id, a.by or "claude", a.thread):
+                die(f"{a.id} is another session's to submit")
+        except chat.ClaimRefused as e:
+            die(str(e))
     elif a.action == "pending":
         for r in chat.pending():
             print(json.dumps(r))
@@ -12060,7 +12063,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--if-owed", action="store_true", help=argparse.SUPPRESS)  # reply: owed ones only
     # the hosts' (#1702): their conversation's registration (thread), and its id on the rows they write
     s.add_argument("--thread", help="token lend|unlend: the conversation (wb chat thread list); the hosts' "
-                   "reply, ack, ended and notice: the writer's")
+                   "reply, ack, ended and notice: the writer's; claim: the one it delivers into (#1704)")
     s.add_argument("--session", help=argparse.SUPPRESS)  # thread: the Claude Code session
     s.add_argument("--events", type=int, help=argparse.SUPPRESS)  # thread: the mod's `wb events` child
     s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory

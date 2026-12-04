@@ -26593,7 +26593,8 @@ class Setup(Base):
             imports.add(target)
         self.assertTrue({"mod/hooks/splash.ts", "mod/hooks/apprentice.ts", "mod/hooks/tasks.ts",
                          "mod/hooks/core.ts", "mod/hooks/kernel.js", "mod/hooks/modeline.ts",
-                         "mod/hooks/keywords.ts", "mod/hooks/waiting.ts", "mod/hooks/story.ts"} <= imports)  # deep.ts's keywords (#1278), chat.ts's wait and story (#1355)
+                         "mod/hooks/keywords.ts", "mod/hooks/waiting.ts", "mod/hooks/story.ts",
+                         "mod/hooks/deliver.ts"} <= imports)  # deep.ts's keywords (#1278), chat.ts's wait and story (#1355), its addressed delivery (#1704)
         # and every mod file the Git install brings is one the plugin needs, itself or through another
         self.assertEqual({f for f in root if f.startswith("mod/")}, {t for t in imports if t.startswith("mod/")})
 
@@ -26608,7 +26609,7 @@ class Setup(Base):
         with mock.patch.object(cli, "PKG_ROOT", clone), mock.patch.object(ocplugin, "PKG_ROOT", clone), \
                 mock.patch.object(ocplugin, "DIR", clone / "opencode-plugin"):
             self.assertEqual([p for p, _ in ocplugin.shared_files(clone)],
-                             ["mod/hooks/apprentice.ts", "mod/hooks/core.ts", "mod/hooks/flows.ts", "mod/hooks/kernel.js",
+                             ["mod/hooks/apprentice.ts", "mod/hooks/core.ts", "mod/hooks/deliver.ts", "mod/hooks/flows.ts", "mod/hooks/kernel.js",
                               "mod/hooks/keywords.ts", "mod/hooks/modeline.ts", "mod/hooks/shell.ts", "mod/hooks/splash.ts",
                               "mod/hooks/story.ts", "mod/hooks/tasks.ts", "mod/hooks/waiting.ts"])
             code, out = self.setup("--opencode")

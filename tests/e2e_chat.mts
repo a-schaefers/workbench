@@ -1792,10 +1792,10 @@ async function run(engine: string, device?: string) {
       await until(async () => (await said()).join() === 'Alpha says one.,Beta says one.')
         .catch(async () => { throw new Error('All: ' + (await said()).join()) })
       if (!(await page.locator('#composer').isVisible())) throw new Error('All has no box')
-      // Alpha's rows alone; nobody listens, so a message from here would go to none of them: read only
+      // Alpha's rows alone; it can take a message, so its box sends to it, listening or not (#1704)
       await page.click('#th-list .th[data-thread="claude:e2e-alpha"]')
       await until(async () => (await said()).join() === 'Alpha says one.' && (await page.evaluate(() => location.hash)) === '#t/claude:e2e-alpha')
-      await until(async () => await page.locator('#th-ro').isVisible() && await page.locator('#composer').isHidden())
+      await until(async () => await page.locator('#composer').isVisible() && await page.locator('#th-ro').isHidden())
       if (await page.locator('#thread .row.user').count()) throw new Error("the user's messages no conversation read, in Alpha's")
       // Beta speaks while Alpha is shown: unread on Beta's chip and in the tab's title, Alpha's none
       wb('chat', 'reply', '--text', 'Beta says two.', '--thread', 'claude:e2e-beta')
@@ -1810,9 +1810,10 @@ async function run(engine: string, device?: string) {
       wb('chat', 'reply', '--text', 'Alpha says two.', '--thread', 'claude:e2e-alpha')
       await until(async () => (await chips()).join() === '|All||false,claude:e2e-alpha|Alpha work|1|false,claude:e2e-beta|Beta work||true')
         .catch(async () => { throw new Error(JSON.stringify(await chips())) })
-      // Alpha listens: in its own view the box is back, and the line names it in Beta's
+      // Alpha listens: its own view's box, as Beta's had (#1704)
       writeFileSync(join(home, 'state/chat/listener.json'), JSON.stringify({ session: 'k1', cwd: repo, pid: a.events, parent: a.pid, busy: false }))
-      await until(async () => (await page.textContent('#th-ro')).includes('the session listening (Alpha work)'))
+      // drawn before the next click: a state redrawn under it lost the Mute click (2026-12-03)
+      await until(async () => (await page.textContent('#presence-text')).includes('listening in'))
       await page.click('#th-list .th[data-thread="claude:e2e-alpha"]')
       await until(async () => await page.locator('#composer').isVisible() && await page.locator('#th-ro').isHidden())
       // Mute: the computer's, for pushes
@@ -1858,6 +1859,62 @@ async function run(engine: string, device?: string) {
     }
     wb('chat', 'reply', '--text', 'Threads done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Threads done.')
+  })
+  await check('a message from a conversation\'s own view goes to it; from All the box asks which; one not read can be withdrawn; a gone one\'s view says it can\'t take one (#1704)', async () => {
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const meta = (text: string) => page.locator('.row.user', { hasText: text }).locator('.meta').textContent()
+    try {
+      for (const [id, title] of [['e2e-one', 'One work'], ['e2e-two', 'Two work'], ['e2e-three', 'Three work']]) {
+        open(id, title)
+        wb('chat', 'reply', '--text', `${title} asks.`, '--thread', 'claude:' + id)
+      }
+      await until(async () => (await page.locator('#th-list .th').count()) === 4)
+      // from Two's own view: to Two, and its row says so, with withdraw
+      await page.click('#th-list .th[data-thread="claude:e2e-two"]')
+      await until(async () => await page.locator('#composer').isVisible())
+      await page.fill('#input', 'answer for two')
+      await page.click('#send')
+      await until(() => mine('answer for two')?.thread === 'claude:e2e-two')
+      await until(async () => (await meta('answer for two')).includes('Sent to Two work'))
+      // from All: nothing goes until a conversation is chosen
+      await page.click('#th-list .th-every')
+      await page.fill('#input', 'answer for one')
+      await page.click('#send')
+      await until(async () => await page.locator('#th-pick').isVisible())
+      if ((await page.textContent('#th-pick .th-pick-text')) !== 'To which conversation?') throw new Error(await page.textContent('#th-pick'))
+      if (mine('answer for one')) throw new Error('sent before a conversation was chosen')
+      await page.click('#th-pick button[data-thread="claude:e2e-one"]')
+      await until(() => mine('answer for one')?.thread === 'claude:e2e-one')
+      await until(async () => await page.locator('#th-pick').isHidden())
+      // withdrawn: its end state, and no conversation gets it
+      await page.locator('.row.user', { hasText: 'answer for two' }).locator('.meta button', { hasText: 'withdraw' }).click()
+      await until(async () => (await meta('answer for two')).startsWith('Withdrawn'))
+      // read by its own conversation, as its host claims and acks it
+      const one = mine('answer for one')!.id
+      wb('chat', 'claim', one, '--by', 'k-one', '--thread', 'claude:e2e-one')
+      wb('chat', 'ack', one, '--by', 'k-one', '--thread', 'claude:e2e-one')
+      await until(async () => (await meta('answer for one')).includes('Read by Claude'))
+      // Three's terminal closed: listed while its rows are, and its view's box gives way to a line
+      // (a process's end wakes no stream: the listener's file, written, does, as in #1703's check)
+      for (const p of procs.splice(4)) p.kill()
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await until(async () => (await page.textContent('#th-list .th[data-thread="claude:e2e-three"] .th-sub')).startsWith("can't take a message now"))
+      await page.click('#th-list .th[data-thread="claude:e2e-three"]')
+      await until(async () => await page.locator('#th-ro').isVisible() && await page.locator('#composer').isHidden())
+      if (!(await page.textContent('#th-ro')).includes("Three work can't take a message now")) throw new Error(await page.textContent('#th-ro'))
+    } finally {
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Addressed done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Addressed done.')
   })
   await check('jump-to-newest goes at once for a reader who prefers less motion (#1339)', async () => {
     // #1339 (2026-11-26): the one motion the stylesheet's reduce block can't reach, a smooth

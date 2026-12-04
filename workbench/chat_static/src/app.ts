@@ -248,7 +248,8 @@
   function items(): Msg[] {
     const onServer = new Set(state.messages.map(m => m.cid).filter(Boolean))
     const pending = outbox.filter(o => !onServer.has(o.cid))
-      .map(o => ({ id: 'local-' + o.cid, cid: o.cid, from: 'user', text: o.text, ts: o.ts, local: true, error: o.error, about: o.about, files: o.files }))
+      .map(o => ({ id: 'local-' + o.cid, cid: o.cid, from: 'user', text: o.text, ts: o.ts, local: true, error: o.error, about: o.about, files: o.files,
+        ...(o.thread ? { thread: o.thread } : {}) }))
     // a notice (a dialog waiting in the terminal) is no row: the strip at the top says it (#1355)
     return state.messages.filter(m => m.from !== 'notice').sort((x, y) => x.ts - y.ts).concat(pending)
   }
@@ -327,6 +328,8 @@
       } else meta.append(span('', online ? 'Sending…' : 'Waiting for the connection…'))
       return meta
     }
+    if (m.withdrawn) { meta.append(span('', 'Withdrawn · ' + clock(m.withdrawn))); return meta }  // taken back (#1704)
+    if (m.thread && !m.received) return addressedMeta(meta, m)
     // one short line, one time: the receipt's once the driver has it (#103)
     const who = driverName()
     if (m.received) meta.append(tick('✓✓'), span('', (m.received.how === 'queued'
@@ -338,6 +341,31 @@
       b.onclick = () => { b.disabled = true; b.dataset.cid = newId(); resend(m, b.dataset.cid) }
       meta.append(b)
     } else meta.append(tick('✓'), span('', delivered(who) + clock(m.ts)))
+    return meta
+  }
+  // A message sent to one conversation (#1704) and not read yet: where it waits, with Withdraw
+  // while no conversation has it; past MESSAGE_EXPIRE, "Expired, resend?". Each an end state the
+  // page shows, so nothing sent with the user's authority waits unseen
+  function addressedMeta(meta: HTMLElement, m: Msg) {
+    const to = threadOf(m.thread!) ? threadLabel(m.thread!) : 'its conversation'
+    if (m.expired) {
+      meta.append(span('', `Not passed to ${to} · ${clock(m.ts)} · Expired, `))
+      const b = btn('', 'resend?', () => { b.disabled = true; b.dataset.cid = newId(); resend(m, b.dataset.cid) })
+      b.setAttribute('aria-label', 'Send it again')
+      meta.append(b)
+      return meta
+    }
+    meta.append(tick('✓'), span('', (liveThread(m.thread!) ? `Sent to ${to} · ` : `Waiting for ${to} · `) + clock(m.ts) + ' · '))
+    const w = btn('', 'withdraw', async () => {
+      w.disabled = true
+      const r = await post('/api/withdraw', { id: m.id }).catch(() => null)
+      const j = r ? await r.json().catch(() => ({})) : {}
+      if (r && r.ok) { if (j.state) apply(j.state); return }
+      w.disabled = false
+      toast(j.error || "Not withdrawn: the computer didn't take it.", { error: true })
+    })
+    w.setAttribute('aria-label', 'Withdraw this message: ' + to + ' never gets it')
+    meta.append(w)
     return meta
   }
   // the ticks are the words beside them, drawn: a screen reader hears the words alone (#1339)
@@ -676,8 +704,8 @@
   // rows of its own not yet seen here, and a tap shows its rows alone (the address's #t/<id>, so a
   // push opens its own); All is the one stream as before. With one or none the server sends no
   // `threads` and none of this is made: the page is as it was (the GPU-only guarantee, #1694).
-  // Read only: what the box sends goes where it always went, the session listening, so in another
-  // conversation the box gives way to a line that says so (addressed sending is the next step).
+  // The box sends to the conversation shown, or asks which from All (#1704, *Addressed sending*
+  // below); in one that can't take a message now it gives way to a line that says so.
   // Unread is this device's `seen` (the rows drawn here), so opening one conversation marks only
   // its own rows seen; Mute is the computer's (POST /api/thread): no push for its news.
   let thView = ''  // the conversation the address names ('' for All)
@@ -704,6 +732,43 @@
   const repoName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || ''
   const threadLabel = (id: string) => (threadOf(id) || { title: '' }).title || id.split(':').pop()!.replace(/^ses_/, '').slice(0, 6)
   const toThread = (id: string) => go(id ? 't/' + id : 'chat')
+  // Addressed sending (#1704): with two or more conversations that can take a message, every send
+  // names one (`thread`): the open conversation's, from its own view; the row a reply is about (a
+  // kept take or image, a pair of screenshots, a task: it inherits that row's conversation); else
+  // the box asks "To which conversation?". With one or none it names none, and the message goes to
+  // whichever session listens, byte for byte as before.
+  const liveThread = (id?: string) => !!id && !!threadOf(id)?.live
+  function aboutThread(a?: About | null): string {
+    if (!a) return ''
+    const r = a.audio ? state.messages.find(m => m.audio?.batch === a.audio)
+      : a.images ? state.messages.find(m => m.images?.batch === a.images)
+      : a.n != null ? state.messages.find(m => m.shots?.task === a.task && m.shots?.n === a.n) : undefined
+    if (r) return rowThread(r)
+    return (a.task && (state.tasks || []).find(k => k.name === a.task)?.thread) || ''
+  }
+  // the conversation a send goes to: '' for none (one or none can take a message), null: the user picks
+  function sendTo(pref = ''): string | null {
+    if (!threadsOn()) return ''
+    const open = openThread()
+    if (open) return liveThread(open) ? open : null
+    return liveThread(pref) ? pref : null
+  }
+  // "To which conversation?": one button for each that can take a message, over the box
+  function askTo(then: (to: string) => void) {
+    let box = document.getElementById('th-pick')
+    if (!box) {
+      box = mk('div', 'th-pick'); box.id = 'th-pick'; box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'To which conversation?')
+      $('view-chat').insertBefore(box, $('composer'))
+    }
+    const done = () => { box!.hidden = true; box!.replaceChildren() }
+    const live = (state.threads || []).filter(t => t.live)
+    box.replaceChildren(mk('span', 'th-pick-text', 'To which conversation?'),
+      ...live.map(t => { const b = btn('th-all', t.title, () => { done(); then(t.thread) }); b.dataset.thread = t.thread; return b }),
+      btn('th-all', 'Cancel', () => { done(); input.focus() }))
+    box.hidden = false
+    ;(box.querySelector('button') as HTMLElement | null)?.focus()
+  }
+  const askGone = () => { const b = document.getElementById('th-pick'); if (b && !threadsOn()) { b.hidden = true; b.replaceChildren() } }
   let thNav: HTMLElement | null = null, thKey = '', roOn = false
   function threadsDom() {  // made the first time two conversations can take a message, never before
     thNav = mk('nav', 'threads'); thNav.id = 'threads'; thNav.setAttribute('aria-label', 'Conversations')
@@ -779,16 +844,16 @@
       m.setAttribute('aria-label', (t.muted ? 'Unmute ' : 'Mute ') + t.title + ': ' + (t.muted ? 'its news is pushed again' : 'no notifications for its news'))
     }
   }
-  // another conversation than the one listening shown: the box gives way to a line saying where a
-  // message from here would go, and All, where it goes as it always did
+  // a conversation that can't take a message now shown: the box gives way to a line saying so (what
+  // was sent to it waits, and can be withdrawn); one that can takes a message from its own view (#1704)
   function drawReadOnly() {
+    askGone()
     const open = openThread(), t = threadOf(open)
-    const ro = !!t && !t.listens, keyed = !document.querySelector('.keyless')
+    const ro = !!t && !t.live, keyed = !document.querySelector('.keyless')
     const box = $('th-ro')
     if (box) {
       box.hidden = !ro || !keyed
-      const to = (state.threads || []).find(x => x.listens)
-      box.querySelector('.th-ro-text')!.textContent = `Reading ${t ? t.title : ''}. A message from here goes to the session listening (${to ? to.title : 'none now'}), not to this conversation: write it from All.`
+      box.querySelector('.th-ro-text')!.textContent = `${t ? t.title : ''} can't take a message now: what you sent it waits, and you can withdraw it. Write from All to another conversation.`
     }
     // enforced while it holds: a key given again showed the box (keyless)
     if (keyed && (ro || ro !== roOn)) $('composer').hidden = ro
@@ -1853,7 +1918,7 @@
       }
       try {
         const r = await post('/api/send', { text: o.text, cid: o.cid, ...(o.about ? { about: aboutBody(o.about) } : {}),
-          ...(o.files ? { files: o.files.map(f => f.id) } : {}) })
+          ...(o.files ? { files: o.files.map(f => f.id) } : {}), ...(o.thread ? { thread: o.thread } : {}) })
         const j = await r.json().catch(() => ({}))
         // landed: the reply names it. The snapshot alone holds the newest 200, so a retry after
         // a lost reply, 205 messages later, kept its pending bubble for good (#264, the audit of 1.2)
@@ -1884,11 +1949,13 @@
     }
   }
   const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2))
-  function send() {
+  function send(to?: string) {
     const text = input.value.trim()
     const files = sendable().map(({ id, name, size, type }) => ({ id, name, size, type }))
     if ((!text && !files.length) || !token || held) return
-    const o = { cid: newId(), text, ts: now(), ...(about ? { about } : {}), ...(files.length ? { files } : {}) }
+    const dest = to ?? sendTo(aboutThread(about))
+    if (dest === null) { askTo(t => send(t)); return }  // from All, with two or more: which one (#1704)
+    const o = { cid: newId(), text, ts: now(), ...(about ? { about } : {}), ...(files.length ? { files } : {}), ...(dest ? { thread: dest } : {}) }
     if (!save(OUT + o.cid, o)) {  // not stored, so not cleared: sent from here, kept till it lands
       held = o; sendBtn.disabled = true
       banner('Sending…')
@@ -1903,9 +1970,11 @@
     render(); toEnd(true); flush(true)
   }
   // a take or image kept from the shortlist: sent as its own message, the box left as it was
-  function pick(a: About) {
+  function pick(a: About, to?: string) {
     if (!token || held) return
-    const o = { cid: newId(), text: a.images ? `Keep ${a.n}: ${a.name}` : `Keep take ${a.n}: ${a.name}`, ts: now(), about: a }
+    const dest = to ?? sendTo(aboutThread(a))  // the shortlist's conversation (#1704)
+    if (dest === null) { askTo(t => pick(a, t)); return }
+    const o = { cid: newId(), text: a.images ? `Keep ${a.n}: ${a.name}` : `Keep take ${a.n}: ${a.name}`, ts: now(), about: a, ...(dest ? { thread: dest } : {}) }
     if (!save(OUT + o.cid, o)) { held = o; banner('Sending…'); flush(true); return }
     outbox = outItems()
     render(); toEnd(true); flush(true)
@@ -1913,10 +1982,12 @@
   // an expired message, sent again as a new one through the outbox (its own cid), with its files:
   // already on the computer, so not a byte again (#623); and what it was about, a pair of
   // screenshots or a kept take: without it Claude got the words with no task or take (#843)
-  function resend(m: Msg, cid: string = newId()) {
+  function resend(m: Msg, cid: string = newId(), to?: string) {
     if (!token) return
+    const dest = to ?? sendTo(m.thread || aboutThread(m.about))  // where it went, while that one can take it (#1704)
+    if (dest === null) { askTo(t => resend(m, cid, t)); return }
     const files = (m.files || []).map(({ id, name, size, type }) => ({ id, name, size, type }))
-    const o = { cid, text: m.text, ts: now(), ...(m.about ? { about: m.about } : {}), ...(files.length ? { files } : {}) }
+    const o = { cid, text: m.text, ts: now(), ...(m.about ? { about: m.about } : {}), ...(files.length ? { files } : {}), ...(dest ? { thread: dest } : {}) }
     if (!save(OUT + o.cid, o)) { banner('Not sent: this browser keeps no outbox here. Copy it into the box.', true); return }
     outbox = outItems()
     render(); toEnd(true); flush(true)

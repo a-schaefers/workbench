@@ -115,8 +115,11 @@ export type ChatMsg = {
   images?: Listen
   driver?: Driver
   /** the conversation a driver's row or notice came from, `claude:<id>` or `opencode:<root>`: served
-   * only while two or more can take a message (#1702) */
+   * only while two or more can take a message (#1702); on a message to the driver, the one it was
+   * sent to, always served (#1704) */
   thread?: string
+  /** a message the user took back before any conversation had it (POST /api/withdraw): its time (#1704) */
+  withdrawn?: number
   /** a delegate's message (#1724): the user's, sent with the token the user named so */
   via?: string
   /** the Claude Code session and process `wb chat reply` ran under (#1096, #1129) */
