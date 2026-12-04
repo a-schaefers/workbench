@@ -1837,7 +1837,7 @@ a pass over `FROZEN_SECS` (60 s) was a freeze and counts as nothing; `ask_mcp.Wa
   `provider` (a bench replay scores `error`), and `provider_remedy` under the STOPPED line (`wb
   feedback <task> --text "carry on"` once the provider allows, a round that counts no review, #1153, and `routes.off_api`'s command, `wb route <role> gpu` (the user's
   to take: no "(the user's yes)" in the line since #1720), under Agents API `wb route all gpu` (`wb route all both|gpu`
-  when the role's own side is the GPU), or for a busy opt-in's task `wb route busy wait`, when the task has a role and its next tasks aren't off API already, #1218; top up or wait for the plan's reset; for a refused key, store it
+  when the role's own side is the GPU and no busy opt-in sends it back), or for a busy opt-in's task `wb route busy wait`, when the task has a role and its next tasks aren't off API already, #1218; top up or wait for the plan's reset; for a refused key, store it
   again (`` `opencode auth login <provider>` in a terminal, or the variable it came from ``, #1189),
   or for an Ollama cloud model (`runner.ollama_cloud`, the cached catalog's `cloud`)
   `ollama signin`, its login being this machine's Ollama's, never a key (#1389), each the remedy alone (#1322 dropped "the provider's stop, not the agent's:"); for `setup`,
