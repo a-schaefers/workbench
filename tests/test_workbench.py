@@ -3831,6 +3831,13 @@ class Lifecycle(Base):
         self.assertEqual((t.worktree / "lib" / "measurements.csv").read_text(), "42,43,44\n")
         self.assertEqual(t.status["phase"], "accepted")
         self.assertFalse((t.dir / "left-out").exists())
+        # and gc's archive leaves it where the line said while the worktree stays (#1787's review:
+        # archive/<task> took it, the printed path led nowhere and git's registration dangled)
+        self.assertTrue(t.status["kept_worktree"])
+        self.assertNotIn("t-big", store.archive(days=0))
+        self.assertTrue((t.worktree / "lib" / "measurements.csv").is_file())
+        shutil.rmtree(t.worktree)                                # the user is done with it
+        self.assertIn("t-big", store.archive(days=0))
 
     def test_a_test_runs_bytecode_and_an_installs_files_are_not_named_at_accept(self):
         # #1179's review (2026-11-24): hand_left had no filter: after Claude imported the repo's
@@ -28260,6 +28267,25 @@ class LocalPatches(Base):
         self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), c)
         self.assertEqual(self.worktrees(), 1)
 
+    def test_patch_drop_copies_an_ignored_file_it_would_write_over_to_rescued_first(self):
+        # #1789's second review (2026-12-04): a patch that stopped tracking settings.json and ignored
+        # it, dropped, brought upstream's file back over the user's own with nothing in rescued/
+        self.commit(self.origin, "settings.json", "upstream-default\n", "a settings template")
+        self.g(self.copy, "fetch", "-q", "origin")
+        self.as_clone()
+        self.g(self.copy, "rm", "-q", "--cached", "settings.json")
+        gi = self.copy / ".gitignore"
+        gi.write_text((gi.read_text() if gi.exists() else "") + "settings.json\n")
+        a = self.commit(self.copy, ".gitignore", gi.read_text(), "my settings stay mine")
+        (self.copy / "settings.json").write_text("MY-CUSTOM\n")
+        out = self.wb("patch", "drop", a)
+        self.assertIn(f"dropped {a[:7]} my settings stay mine", out)
+        self.assertEqual((self.copy / "settings.json").read_text(), "upstream-default\n")
+        [saved] = (store.home() / "rescued").glob("*/settings.json")
+        self.assertEqual(saved.read_text(), "MY-CUSTOM\n")
+        self.assertIn(f"the drop wrote over files of yours git doesn't track (settings.json): a copy of each "
+                      f"is in {saved.parent}", out)
+
     def test_patch_upstream_prepares_a_branch_from_fresh_upstream_and_pushes_nothing(self):
         self.as_clone()
         self.g(self.copy, "remote", "set-url", "origin", self.URL)
@@ -29261,13 +29287,18 @@ class LocalPatches(Base):
                 if case == "exists":
                     os.environ["FAKE_GH_FAIL"] = "exists"
                 self.send(body, slug=slug)
-                fix = self.g(wt, "rev-parse", "HEAD")
+                fix, local = self.g(wt, "rev-parse", "HEAD"), self.g(self.copy, "rev-parse", "HEAD")
                 n = 7 if case == "new" else 1
+                # and the local commit picked, by sha and patch id (#1788's second review)
+                pid = subprocess.run(["git", "-C", str(self.copy), "patch-id", "--stable"], check=True,
+                                     capture_output=True, text=True, input=self.g(
+                                         self.copy, "diff-tree", "-p", local) + "\n").stdout.split()[0]
                 self.assertEqual(self.noted_sent()[slug], {
                     "repo": "a-schaefers/workbench", "pr": n,
                     "url": f"https://github.com/a-schaefers/workbench/pull/{n}",
                     "author": "t", "email": "t@t", "subject": self.g(wt, "log", "-1", "--format=%s"),
-                    "date": int(self.g(wt, "log", "-1", "--format=%at", fix)), "pushed": fix})
+                    "date": int(self.g(wt, "log", "-1", "--format=%at", fix)), "local": local,
+                    "patch_id": pid, "pushed": fix})
         noted = store.read_json(store.home() / "patches.json")
         self.assertEqual((noted["source"], noted["upstream"]), (str(self.copy), "a-schaefers/workbench"))
 
@@ -29340,6 +29371,57 @@ class LocalPatches(Base):
         self.g(self.copy, "reset", "-q", "--hard", "HEAD@{1}")
         self.assertIn("your pull request #7 merged: dropped the local patch fix the thing", self.wb("update"))
         self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), self.g(self.origin, "rev-parse", "HEAD"))
+
+    def test_a_local_patch_amended_with_a_change_of_its_own_after_the_merge_keeps_only_that_change(self):
+        # #1788's second review (2026-12-04): the skill said the rebase stops on such a patch; an
+        # amend that adds a hunk of its own replays cleanly, what upstream merged merging away
+        wt, body = self.sent_pr()
+        self.commit(self.origin, "mine.txt", "mine\n", "Fix the thing (#7)")   # merged as sent
+        (self.copy / "review.txt").write_text("review fix\n")
+        self.g(self.copy, "add", "review.txt")
+        self.g(self.copy, "commit", "-q", "--amend", "--no-edit")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=self.g(wt, "rev-parse", "HEAD"))
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged, but the local patch fix the thing holds changes it didn't "
+                      "carry (amended since?): kept it", out)
+        self.assertNotIn("no longer applies", out)
+        self.assertIn("1 local patch(es) on top of upstream", out)
+        self.assertEqual(self.g(self.copy, "diff", "--name-only", "@{u}", "HEAD"), "review.txt")
+        self.assertEqual((self.copy / "mine.txt").read_text(), "mine\n")
+
+    def test_a_patch_whose_send_needed_a_conflict_resolved_is_dropped_once_its_pull_request_merged(self):
+        # #1788's second review (2026-12-04): pr/<slug>'s cherry-pick conflicted and was resolved by
+        # hand, so no ref held the local patch's own hunk: wb update said it "holds changes it didn't
+        # carry", kept it, and every wb update after refused on its conflict until a wb patch drop
+        (self.origin / ".github").mkdir(exist_ok=True)
+        self.commit(self.origin, ".github/pull_request_template.md", "## What and why\n", "the template")
+        self.as_clone()
+        self.g(self.copy, "remote", "set-url", "origin", self.URL)
+        self.g(self.copy, "config", f"url.{self.origin}.insteadOf", self.URL)
+        fix = self.commit(self.copy, "mine.txt", "mine\n", "fix the thing\n\nScope: everybody")
+        self.commit(self.origin, "mine.txt", "theirs\n", "upstream's own mine.txt")
+        self.assertIn("conflicts there", self.wb("patch", "upstream", fix, "--name", "fix-thing"))
+        wt, body = store.home() / "upstream/fix-thing", patches.body_path("fix-thing")
+        (wt / "mine.txt").write_text("theirs\nmine\n")         # resolved by hand
+        self.g(wt, "add", "mine.txt")
+        self.g(wt, "-c", "core.editor=true", "cherry-pick", "--continue")
+        body.write_text("## What and why\nIt fixes the thing.\n")
+        self.gh_auth(login="a-schaefers")
+        self.assertIn("opened https://github.com/a-schaefers/workbench/pull/7", self.send(body))
+        self.assertEqual(self.noted_sent()["fix-thing"]["local"], fix)
+        self.g(self.origin, "fetch", "-q", str(self.copy), "pr/fix-thing")
+        self.g(self.origin, "merge", "-q", "--no-ff", "-m", "Merge pull request #7", "FETCH_HEAD")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=self.g(wt, "rev-parse", "HEAD"))
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged: dropped the local patch fix the thing\n", out)
+        self.assertNotIn("didn't carry", out)
+        self.assertNotIn("no longer applies", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "HEAD"), self.g(self.origin, "rev-parse", "HEAD"))
+        self.assertEqual((self.copy / "mine.txt").read_text(), "theirs\nmine\n")
+        # the same patch rebased cleanly before the merge (a new sha, the same patch id) goes too
+        row = {"local": "0" * 40, "patch_id": patches._patch_id(self.copy, fix)}
+        self.assertTrue(patches._as_sent(self.copy, fix, row))
+        self.assertFalse(patches._as_sent(self.copy, fix, {"local": "0" * 40, "patch_id": "1" * 40}))
 
     def maintainers_commit_on(self, wt, refs=True):
         """A maintainer's commit pushed onto pull request #7's branch (GitHub's allow edits by

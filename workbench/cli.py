@@ -6631,7 +6631,8 @@ def cmd_accept(a):
         extra["merge_refused"] = refused[:300]
     task.set_status(phase="accepted", last=f"accepted as {commit}" +
                     (f", merged {merged}" if merged else ", not merged" if refused else ""),
-                    unrecorded={"outcome": "accepted", "step": measured, "extra": extra}, closing=None)
+                    unrecorded={"outcome": "accepted", "step": measured, "extra": extra}, closing=None,
+                    **({"kept_worktree": True} if close.get("keep_worktree") else {}))  # gc's archive leaves it (#1787)
     row = results.record(task, "accepted", measured, **extra)
     task.set_status(unrecorded=None)
     # a best-of attempt's siblings discarded before this pick: their rows lost (#1568, 2026-11-26)

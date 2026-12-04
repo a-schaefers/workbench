@@ -482,6 +482,21 @@ def _ident(root, sha) -> dict:
     return {"author": author, "email": email, "date": int(date), "subject": subject}
 
 
+def _patch_id(root, sha) -> str | None:
+    """``sha``'s `git patch-id --stable`: its change, line numbers and whitespace aside, which an
+    amend that changes what it does moves and a rebase that replays it cleanly keeps; None when
+    git gives none (an empty change)."""
+    diff = _git(root, *DIFF_PLAIN, "diff-tree", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", sha,
+                check=False).stdout
+    try:
+        r = subprocess.run(["git", "-C", str(root), *gitops.PLAIN, "patch-id", "--stable"], input=diff,
+                           capture_output=True, start_new_session=True)
+    except OSError:
+        return None
+    out = r.stdout.decode("utf-8", "replace").split()
+    return out[0] if not r.returncode and out and re.fullmatch(r"[0-9a-f]{40,64}", out[0]) else None
+
+
 def _ident_row(ident) -> str | None:
     """``ident`` (patches.json's) as an _ident_rows row; None when it isn't one."""
     try:
@@ -686,9 +701,19 @@ def drop(root, kind, commit) -> None:
     if stopped:
         raise PatchError(f"without {what}, the later patch {stopped} doesn't apply: nothing changed")
     check_move(root, tip)  # a dropped deletion brings its file back, over an untracked one
+    # and over an ignored one without a word, as wb update's move does: a patch that stopped
+    # tracking the user's settings file and ignored it, dropped, put upstream's back over theirs
+    # (#1789's second review, 2026-12-04). Copied first: a copy that fails refuses, nothing moved
+    try:
+        kept, saved = save_in_the_way(root, tip)
+    except (gitops.GitError, OSError) as e:
+        raise PatchError(f"couldn't save the files the drop would write over, so nothing changed: {e}") from None
     move_branch(root, old, tip)
     print(f"dropped {what}; the tip before is kept at {BEFORE} (git reflog {BEFORE}: the earlier ones). "
           "wb update refreshes the mod")
+    if saved:
+        print(f"the drop wrote over files of yours git doesn't track ({', '.join(gitops.brief(saved))}): "
+              f"a copy of each is in {kept}")
 
 
 # --- wb patch check: has upstream fixed it another way? (#1005, 2026-11-22) ---------------------
@@ -1386,7 +1411,10 @@ def upstream(root, kind, commit, slug) -> None:
     # prepared row for wb update and no body file (the #1329 review, 2026-11-25)
     note_install(root)
     with _noting() as noted:  # the local commit wb update later drops when its pull request merges
-        _table(noted, "prepared")[slug] = _ident(root, sha)
+        # and the commit itself, by sha and patch id: a send that needed a conflict resolved carries
+        # a hunk of its own, held by no ref, so only this tells the merged patch from an amend (#1788)
+        _table(noted, "prepared")[slug] = {**_ident(root, sha), "local": sha,
+                                           **({"patch_id": pid} if (pid := _patch_id(root, sha)) else {})}
     # the body outside the worktree: a file left in it is an uncommitted change send refuses
     body, template = body_path(slug), wt / ".github/pull_request_template.md"
     had = body.exists()
@@ -1867,6 +1895,7 @@ def note_sent(root, slug, repo, url, pushed=None) -> None:
         if ident is not None:
             _table(noted, "sent")[slug] = {"repo": repo, "pr": number, "url": url,
                                            **{k: ident[k] for k in ("author", "email", "date", "subject")},
+                                           **{k: ident[k] for k in ("local", "patch_id") if isinstance(ident.get(k), str)},
                                            **({"pushed": pushed} if pushed else {})}
 
 
@@ -1908,7 +1937,8 @@ def _pr_state(repo, number, up, root) -> tuple[str | None, str, str | None]:
 def settle_sent(root) -> Settled:
     """wb update, on PATCH_BRANCH, before the rebase (never --check: the mod runs that on a timer,
     and it never asks GitHub): each pull request wb patch send opened, asked of gh once,
-    GH_SECS at most. Merged: its local commit (by ident) goes in ``skip``, and the row is marked
+    GH_SECS at most. Merged: its local commit (by ident; the one picked, `_as_sent`, or one whose
+    change the merge holds, `_holds`) goes in ``skip``, and the row is marked
     merged so a later run needn't ask again; `retire_sent` removes it once the commit is gone.
     Closed: said once, after the move (`closed_lines`). Open: nothing. Not asked: one line, the
     patch kept."""
@@ -1941,10 +1971,12 @@ def settle_sent(root) -> Settled:
                     closed.append((slug, n, subject, ident))
                 continue
             marks[slug] = {"merged": True, **({"head": head} if head else {})}  # retire_sent's measure
-        if sha and not any(_holds(root, sha, x) for x in (f"refs/heads/pr/{slug}", row.get("pushed"), head, up)):
+        if sha and not _as_sent(root, sha, row) and not any(
+                _holds(root, sha, x) for x in (f"refs/heads/pr/{slug}", row.get("pushed"), head, up)):
             # author, date and subject alone prove nothing: an amend after the merge (a review fix
             # with --amend --no-edit) keeps all three, and the drop took what it added (#1788,
-            # Astra's review, 2026-12-04): kept, so the rebase refuses rather than loses it
+            # Astra's review, 2026-12-04): kept, and the rebase replays it; what upstream has
+            # already merges away, the new part stays a patch, and only a real conflict stops it
             if not row.get("kept_said"):
                 lines.append(f"your pull request #{n} merged, but the local patch {subject} holds changes it "
                              "didn't carry (amended since?): kept it; wb patch list shows it")
@@ -1961,6 +1993,19 @@ def settle_sent(root) -> Settled:
                 elif isinstance(table.get(slug), dict):
                     table[slug].update(change)
     return Settled(skip, lines, dropped, closed)
+
+
+def _as_sent(root, sha, row) -> bool:
+    """Whether local commit ``sha`` is still the one wb patch upstream picked for the sent pull
+    request (its `sent` ``row``'s `local` sha, or the same `patch_id`): an amend that changes what
+    it does moves both. A send whose cherry-pick needed a conflict resolved carries a hunk of its
+    own, which neither pr/<slug>, the pushed commit, gh's head nor upstream holds as the local
+    patch has it, so _holds alone kept it after the merge and every wb update then refused on its
+    conflict (#1788's second review, 2026-12-04)."""
+    if sha == row.get("local"):
+        return True
+    pid = row.get("patch_id")
+    return isinstance(pid, str) and bool(pid) and _patch_id(root, sha) == pid
 
 
 def _holds(root, sha, x) -> bool:

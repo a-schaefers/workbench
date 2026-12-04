@@ -1631,11 +1631,16 @@ def archive(days: float = ARCHIVE_DAYS) -> list[str]:
     """Move the tasks closed and untouched for ``days`` to archive/, with their locks gone: every
     wb wait wake, wb events minute and wb start read each task's two files, which after 101 tasks
     in three days was most of what they did (the 2026-11-19 audit). Task(name) still finds them
-    (task_dir), so wb report, bench add and the results keep working; names stay taken."""
+    (task_dir), so wb report, bench add and the results keep working; names stay taken. One whose
+    worktree wb accept kept (status `kept_worktree`) stays while that worktree does (#1787)."""
     cutoff, moved = time.time() - days * 86400, []
     for t in all_tasks():
         st = t.status
         if st.get("phase") not in CLOSED or st.get("unrecorded") or (st.get("updated_at") or 0) > cutoff:
+            continue
+        # a worktree wb accept kept, with the only copy of files it couldn't save, stays where
+        # its line said, and registered with git, until the user removes it (#1787's review)
+        if st.get("kept_worktree") and t.worktree.is_dir():
             continue
         archive_dir().mkdir(parents=True, exist_ok=True)
         try:

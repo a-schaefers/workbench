@@ -44,9 +44,10 @@ patch upstream already has as `landed upstream, dropped from local: <subject>`, 
 live branch only when all apply. A pull request `wb patch send` opened is asked of GitHub first:
 once merged, however upstream reworded or squashed it, the patch goes by itself (`your pull
 request #<n> merged: dropped the local patch <subject>`); nothing to do. One amended after the
-merge (`… holds changes it didn't carry (amended since?): kept it`) stays, so its new part isn't
-lost; the rebase then stops on it: keep that part as a patch of its own. A patch that no longer
-applies changes nothing: it names the patch and `wb patch check <sha>`; run that first. An
+merge (`… holds changes it didn't carry (amended since?): kept it`) stays: the rebase merges away
+what upstream already has, and its new part stays a local patch; it stops only on a real
+conflict (the amend changed lines the merge did too). A patch that no longer applies changes
+nothing: it names the patch and `wb patch check <sha>`; run that first. An
 untracked file on a path the rebased patches add refuses too, before any task is stopped: move
 it, then `wb update` again. The previous tip stays at `refs/workbench/before-update` (its
 reflog: the earlier ones).
