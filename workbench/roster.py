@@ -97,11 +97,12 @@ def api_for_new(doc: dict, ok: Callable[[str], bool] = lambda mid: True) -> str 
     catalog). None for none."""
     if gpu_only(doc):
         return None
+    used = providers_used(doc)  # a GPU role's kept API id on a provider nothing sends to: refused if proposed (#1807)
     order = sorted((r for r in routes.roles_of(doc) if not routes.is_workflow(r, doc)),
                    key=lambda r: (r != "significant", routes.effective_via(doc, r) != "api"))
     for r in order:
         mid = doc["roles"][r].get("api")
-        if isinstance(mid, str) and "/" in mid and ok(mid):
+        if isinstance(mid, str) and "/" in mid and mid.split("/", 1)[0] in used and ok(mid):
             return mid
     return None
 
@@ -165,21 +166,33 @@ def user_set(doc: dict, role: str, lines: dict | None = None) -> str:
 
 def gpu_only(doc: dict) -> bool:
     """Whether the user keeps to the GPU, so a learned change gives no role an API model or an online
-    engine: Agents on GPU, deep workflows on the GPU only, or no role with an API model or API
-    fallback and starts waiting for a busy GPU."""
+    engine: Agents on GPU, deep workflows on the GPU only, or no role on the API (providers_used: an
+    API id a GPU role keeps counts for nothing, #1807) and starts waiting for a busy GPU."""
     if doc.get("use") == "gpu" or routes.run_side() == "gpu":
         return True
     return not providers_used(doc) and doc.get("busy", "wait") == "wait"
 
 
+def sends(doc: dict, role: str) -> set[str]:
+    """The API models ``role``'s code goes to on ``doc``: its API model and API fallback where its
+    tasks run on the API (routes.effective_via, routes.fallback_of), its API model where the busy
+    opt-in sends it there (routes.busy_api). A role on the GPU sends nothing to the API id its row
+    keeps (routes.change keeps it when the role goes back to the GPU, #1807)."""
+    row = doc["roles"].get(role)
+    if not isinstance(row, dict):
+        return set()
+    if routes.effective_via(doc, role) == "api":
+        mids = (row.get("api"), routes.fallback_of(doc, role))
+    else:
+        mids = (routes.busy_api(doc, role),)
+    return {m for m in mids if isinstance(m, str) and "/" in m and m != routes.FALLBACK_GPU}
+
+
 def providers_used(doc: dict) -> set[str]:
-    """The providers the user's roles already send code to (their API models and API fallbacks)."""
-    out = set()
-    for row in doc["roles"].values():
-        for mid in (row.get("api"), row.get("fallback")):
-            if isinstance(mid, str) and "/" in mid and mid != routes.FALLBACK_GPU:
-                out.add(mid.split("/", 1)[0])
-    return out
+    """The providers the user's roles already send code to (sends). A GPU role's kept API id
+    counted, a user who put every role back on the GPU read as using that provider, so a learned
+    change moved a role onto it with no yes (#1807)."""
+    return {mid.split("/", 1)[0] for role in doc["roles"] for mid in sends(doc, role)}
 
 
 def learned_refusal(doc: dict, ch: routes.Change, role: str, lines: dict | None = None,
@@ -200,14 +213,15 @@ def learned_refusal(doc: dict, ch: routes.Change, role: str, lines: dict | None 
         return (f"the user has a line for {role} in How you work (role {role}: {lines['roles'][role]}): adding it is "
                 "theirs; recommend it in one line, and add it only on their words (--said)")
     newly = []
+    for r in ch.doc["roles"]:
+        # an API model a role newly sends code to: a new id, or the id its GPU row kept put back on the
+        # API (`wb route <role> api`, or its own id: compared by id alone, that passed for a GPU-only
+        # user with no dialog, #1807's review), or a fallback that newly applies
+        newly += sorted(sends(ch.doc, r) - sends(doc, r))
     for r in ch.roles:
         new, old = ch.doc["roles"].get(r), doc["roles"].get(r) or {}
         if not new:
             continue
-        for key in ("api", "fallback"):
-            mid = new.get(key)
-            if isinstance(mid, str) and "/" in mid and mid != old.get(key) and mid != routes.FALLBACK_GPU:
-                newly.append(mid)
         gen = new.get("generator")
         if gen and gen != old.get("generator") and online(gen) and gpu_only(doc):
             return (f"the user keeps to the GPU, and {gen} is an online engine: a learned change never sends their "

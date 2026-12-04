@@ -1,5 +1,6 @@
 """Deep workflows (#1278): structured results, report tasks, role cards, flows and the run driver,
 on the fake OpenCode (tests/fake_opencode.py)."""
+import fcntl
 import io
 import json
 import os
@@ -20,7 +21,8 @@ from unittest import mock
 from workbench import ask_mcp, cards, cli, context, lane, meter, models, routes, runner, runs, schema, store, studio
 from workbench.watch import wait_exit
 from tests import test_workbench  # its Lane's helpers, never its classes here: they would run twice
-from tests.test_workbench import SPEND_FLASH, SPEND_FREE, SPEND_NONE, Base, home_outside_the_lane, run_wb, wait_phase
+from tests.test_workbench import (SPEND_FLASH, SPEND_FREE, SPEND_GO, SPEND_M, SPEND_NONE, Base, home_outside_the_lane,
+                                  run_wb, wait_phase)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -2413,6 +2415,233 @@ class RunsApi(Base):
         self.assertIn("the run's budget: $", run.status["why"])
         run_wb("discard", "bgm-code-1")
 
+    def plan_with_fallback(self, fallback=SPEND_M, cap=1000):
+        """routes.json: the significant role on a plan model (opencode-go's, $0 to the run's budget)
+        with ``fallback``, a paid API model on another provider (#1196), and a day cap above its
+        worst request, so the cap never refuses what the run's budget must (#1798)."""
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": cap, "roles": {"significant": {
+            "via": "api", "api": SPEND_GO, "fallback": fallback}}})
+        meter._CAP.clear()
+        for mid in (SPEND_GO, fallback):
+            self.assertEqual(models.lookup(mid).kind, "api")
+        self.assertTrue(meter.is_plan(models.lookup(SPEND_GO)))
+
+    def run_item(self, run, name, model, **env):
+        """Task ``name`` as wb start --run writes a run's item on ``model`` (the role's), journalled
+        as the run's, for the runner to drive here."""
+        os.environ.update(env)
+        with mock.patch.object(cli, "spawn_runner"):
+            run_wb("start", name, "--spec", str(self.spec), "--repo", str(self.repo), "--model", "mimo",
+                   "--no-base-check")
+        task = store.Task(name)
+        store.write_json(task.dir / "task.json", {**task.spec, "model": model, "opencode_model": model,
+                                                  "via": "api", "provider": model.split("/")[0],
+                                                  "role": "significant", "run": run.name})
+        run.log(kind="item", stage="find", key="1", n=1, task=name)
+        return task
+
+    def drive_watching(self, task, then):
+        """runner.drive(task) here, ``then(task)`` on a thread once it waits at its run's budget."""
+        done = threading.Event()
+
+        def meanwhile():
+            while not done.wait(0.05):
+                if str(task.status.get("last") or "").startswith(f"waiting: its run {task.spec['run']} is paused"):
+                    then(task)
+                    return
+        threading.Thread(target=meanwhile, daemon=True).start()
+        try:
+            runner.drive(task)
+        finally:
+            done.set()
+
+    def test_a_plan_role_out_of_quota_prices_its_next_item_on_the_paid_fallback_and_pauses_at_the_runs_budget(self):
+        # #1798 (2026-12-04): a new item was priced on the role's plan model, $0 whatever the
+        # ledger said, and wb start put it on the paid fallback: a $0.60 run spent $2.00, never paused
+        self.plan_with_fallback()
+        run, _ = self.start("pfb", "--budget-usd", "0.60")
+        stage = runs.stages(run.flow)[0]
+        self.assertEqual(runs.paid_model(stage, runs.Item("find", "9")).id, SPEND_GO)  # unmarked: the plan's own
+        models.note_api("opencode-go", "no_credit", "HTTP 402: quota used")
+        self.assertEqual(runs.paid_model(stage, runs.Item("find", "9")).id, SPEND_M)
+        runs.tick(run)
+        self.assertEqual(run.status["phase"], "paused")
+        self.assertTrue(run.status["why"].startswith(f"{runs.BUDGET_SAID}$0 spent of $0.60"), run.status["why"])
+        self.assertFalse([r for r in run.journal() if r.get("kind") == "item"])  # nothing started
+        (told,) = self.notices("pfb")
+        self.assertIn("wb run amend pfb --budget-usd N, then wb run resume pfb", told["text"])
+
+    def test_wb_start_refuses_a_run_item_its_roles_paid_fallback_past_the_runs_budget_and_the_run_pauses(self):
+        # #1798: wb start --run moved the item to the paid fallback with no look at the run's
+        # budget; refused, its exit 3 paused the run with the item still pending, never not_run
+        self.plan_with_fallback()
+        run, _ = self.start("pfc", "--budget-usd", "0.60")
+        models.note_api("opencode-go", "no_credit", "HTTP 402: quota used")
+        a = types.SimpleNamespace(model=None, local_only=False, run="pfc", name="pfc-find-1", base=None)
+        got = cli._fallback_start("significant", "significant", a, self.repo, None, [], models.lookup(SPEND_GO),
+                                  {"via": "api", "role": "significant"})
+        self.assertEqual(got, f"the significant role's fallback {SPEND_M} can't take it: {runs.BUDGET_SAID}$0 spent "
+                              f"of $0.60, and the next request can cost up to {meter.usd(meter.request_floor(models.lookup(SPEND_M)))}")
+        a.run = None                                                     # a task of no run: the fallback's
+        self.assertEqual(cli._fallback_start("significant", "significant", a, self.repo, None, [],
+                                             models.lookup(SPEND_GO), {"via": "api", "role": "significant"})[0].id,
+                         SPEND_M)
+        store.write_json(store.home() / "workflows.json", {"side": "api"})  # no GPU side to take it instead
+        with mock.patch.object(runs, "_fallback_priced", lambda m, role: m):  # the driver priced it on the plan
+            runs.tick(run)
+        self.assertEqual(run.status["phase"], "paused")
+        self.assertTrue(run.status["why"].startswith(runs.BUDGET_SAID), run.status["why"])
+        self.assertFalse(store.Task("pfc-find-1").exists)
+        self.assertFalse([r for r in run.journal() if r.get("kind") in ("not_run", "null")])
+        self.assertEqual([i.state for i in runs.state(run)["find"]], ["pending"])
+        self.assertEqual(len(self.notices("pfc")), 1)
+
+    def test_a_run_item_queued_for_a_slot_waits_at_its_paused_runs_budget_until_wb_run_resume(self):
+        # #1798 (the owner's question, 2026-12-04): a refix sent under the budget and queued for a
+        # provider slot ran its whole paid round once one freed, while the run read paused at its budget
+        run, _ = self.start("pq", "--budget-usd", "1")
+        task = self.run_item(run, "pq-find-1", SPEND_FLASH, FAKE_SCENARIO="ok", FAKE_STEP_IN="100")
+        fds = [models._slot_fd(p) for p in models._slot_paths("meterco")]
+        for fd in fds:                                                   # every meterco slot taken
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        seen = []
+
+        def then(task):
+            seen.append((task.status["phase"], run.status["phase"], task.status.get("round_started_at"),
+                         [r for r in meter_rows() if r.get("task") == task.name]))
+            run.amend(budget_usd=50)                                     # wb run amend's
+            time.sleep(1.5)                                              # an amend alone never lets it go
+            seen.append(task.status["last"])
+            run.set_status(phase="running", why=None)                    # wb run resume's
+
+        def queued():
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                if str(task.status.get("last") or "").startswith("waiting for an API slot"):
+                    self.spent(1.0, "pq-find-1")                         # the run's budget, spent meanwhile
+                    runs._pause_at_budget(run, runs._budget_stop(run, {}, models.lookup(SPEND_FLASH)))
+                    for fd in fds:                                       # a slot frees
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                        os.close(fd)
+                    for p in models._slot_paths("meterco"):
+                        p.touch()
+                    return
+                time.sleep(0.05)
+        threading.Thread(target=queued, daemon=True).start()
+        meter_rows = lambda: store.read_jsonl(meter.ledger_path())[0]  # noqa: E731
+        self.drive_watching(task, then)
+        self.assertEqual(seen[0][:3], ("queued", "paused", None))        # no round began, nothing booked
+        self.assertEqual([r["usd"] for r in seen[0][3]], [1.0])          # but the spend above
+        self.assertTrue(seen[1].startswith("waiting: its run pq is paused at the run's budget: $1.00 spent of $1.00"),
+                        seen[1])
+        self.assertTrue(seen[1].endswith("wb run amend pq --budget-usd N, then wb run resume pq (wb stop gives up)"))
+        self.assertEqual(task.status["phase"], "review", task.status.get("last"))
+        self.assertGreater(len([r for r in meter_rows() if r.get("task") == "pq-find-1" and r.get("kind") == "step"]), 1)
+        self.assertEqual(len(self.notices("pq")), 1)                     # the one run_paused
+
+    def test_a_run_item_out_of_plan_quota_waits_at_the_runs_budget_before_it_moves_to_the_paid_fallback(self):
+        # #1798: runner._fallback_move moved a run's item to the paid fallback with no look at
+        # the run's budget
+        os.environ["FAKE_AUTH_EXPORT"] = json.dumps([
+            {"id": f"cred_{p}", "integrationID": p, "label": "main", "active": True,
+             "value": {"type": "key", "key": "sk-run-test"}} for p in ("meterco", "opencode-go")])
+        self.plan_with_fallback(SPEND_FLASH, cap=5)
+        run, _ = self.start("pm", "--budget-usd", "1")
+        task = self.run_item(run, "pm-find-1", SPEND_GO, FAKE_SCENARIO="ok", WB_FAKE_API="opencode-go=quota")
+        self.spent(1.0, "pm-find-1")                                     # the run's budget, spent
+        seen = []
+
+        def then(task):
+            seen.append((task.status["phase"], task.spec["model"], run.status["phase"], task.status["last"]))
+            run.amend(budget_usd=50)
+            run.set_status(phase="running", why=None)                    # amend, then wb run resume
+
+        self.drive_watching(task, then)
+        self.assertEqual(seen[0][:3], ("queued", SPEND_GO, "paused"), seen)
+        self.assertTrue(seen[0][3].startswith("waiting: its run pm is paused at the run's budget: $1.00 spent"), seen)
+        self.assertEqual((task.status["phase"], task.spec["model"]), ("review", SPEND_FLASH), task.status.get("last"))
+        self.assertEqual(task.status["fallback_moved"]["to"], SPEND_FLASH)
+        self.assertEqual(len(self.notices("pm")), 1)
+
+    def test_a_run_item_held_at_its_budget_starts_no_round_when_the_run_is_stopped_until_wb_run_resume(self):
+        # the review of #1798 (2026-12-04): budget_hold held only while the run was open, so the
+        # held item went on to its paid round the moment wb run stop (or a reap, or the driver's
+        # crash) wrote the run stopped, before its own wb stop came
+        run, _ = self.start("ps", "--budget-usd", "1")
+        task = self.run_item(run, "ps-find-1", SPEND_FLASH, FAKE_SCENARIO="ok", FAKE_STEP_IN="100")
+        self.spent(1.0, "ps-find-1")                                     # the run's budget, spent
+        runs._pause_at_budget(run, runs._budget_stop(run, {}, models.lookup(SPEND_FLASH)))
+        steps = lambda: [r for r in store.read_jsonl(meter.ledger_path())[0]  # noqa: E731
+                         if r.get("task") == "ps-find-1" and r.get("kind") == "step"]
+        spent = steps()                                                  # the spend above, its one row
+        self.assertEqual(len(spent), 1)
+        seen = []
+
+        def then(task):
+            run.set_status(phase="stopped", why="stopped (wb run stop)")  # stop()'s first write
+            time.sleep(1.5)
+            seen.append((task.status["phase"], task.status.get("round_started_at"), steps(), task.status["last"]))
+            run.amend(budget_usd=50)                                     # amended while stopped
+            time.sleep(1.5)
+            seen.append((task.status["phase"], steps(), task.status["last"]))
+            run.set_status(phase="running", why=None)                    # wb run resume's
+
+        self.drive_watching(task, then)
+        self.assertEqual(seen[0][:3], ("queued", None, spent), seen)     # no round, nothing paid
+        self.assertTrue(seen[0][3].startswith("waiting: its run ps is stopped, past the run's budget: $1.00 spent"),
+                        seen[0][3])
+        self.assertEqual(seen[1], ("queued", spent, "waiting: its run ps is stopped; it goes on after wb run resume ps "
+                                                 "(wb stop gives up)"))
+        self.assertEqual(task.status["phase"], "review", task.status.get("last"))
+        self.assertGreater(len(steps()), 1)                              # its round, after the resume
+
+    def held_over_its_mark(self, name, before):
+        """A plan role's item held at its run's budget on the way to the paid fallback (#1798),
+        its own provider's mark cleared while it waited: ``before`` the mark (no_credit) set before
+        the first round and expired meanwhile (an overnight hold past CREDIT_RECHECK_SECS), else
+        the first round's own 402 and the plan's quota back meanwhile."""
+        os.environ["FAKE_AUTH_EXPORT"] = json.dumps([
+            {"id": f"cred_{p}", "integrationID": p, "label": "main", "active": True,
+             "value": {"type": "key", "key": "sk-run-test"}} for p in ("meterco", "opencode-go")])
+        self.plan_with_fallback(SPEND_FLASH, cap=5)
+        run, _ = self.start(name, "--budget-usd", "1")
+        task = self.run_item(run, f"{name}-find-1", SPEND_GO, FAKE_SCENARIO="ok",
+                             **({} if before else {"WB_FAKE_API": "opencode-go=quota"}))
+        self.spent(1.0, f"{name}-find-1")
+        if before:
+            models.note_api("opencode-go", "no_credit", "HTTP 402: quota used")
+        seen = []
+
+        def then(task):
+            seen.append((task.status["phase"], task.spec["model"], run.status["phase"]))
+            if before:                                                   # the mark's until, past
+                doc = store.read_json(models.api_health_path(), {})
+                doc["opencode-go"]["until"] = time.time() - 1
+                store.write_json(models.api_health_path(), doc)
+            else:                                                        # the plan's quota back
+                os.environ.pop("WB_FAKE_API", None)
+                models.note_api("opencode-go", "ok", "")
+            run.amend(budget_usd=50)
+            run.set_status(phase="running", why=None)                    # amend, then wb run resume
+
+        self.drive_watching(task, then)
+        self.assertEqual(seen, [("queued", SPEND_GO, "paused")])
+        self.assertEqual((task.status["phase"], task.spec["model"]), ("review", SPEND_GO), task.status.get("last"))
+        self.assertFalse(task.spec.get("fallback"))
+        self.assertIsNone(task.status.get("fallback_moved"))
+        said = [e for e in store.read_jsonl(task.dir / "events.jsonl")[0] if e.get("kind") == "fallback"]
+        self.assertTrue(any("opencode-go's mark cleared while it waited at its run's budget" in e["text"]
+                            and e.get("moved") is False for e in said), said)
+
+    def test_a_run_item_held_before_its_round_runs_on_its_plan_once_the_marks_recheck_comes_round(self):
+        # the review of #1798: held overnight in _credit_move past CREDIT_RECHECK_SECS, the plan's
+        # quota reset by morning, the item still moved to the paid fallback for good after resume
+        self.held_over_its_mark("pb", before=True)
+
+    def test_a_run_item_held_after_its_rounds_402_runs_again_on_its_plan_once_the_quota_is_back(self):
+        # the review of #1798: the same after a round's quota stop (_fallback_move's other callers)
+        self.held_over_its_mark("pa", before=False)
+
     def test_a_review_at_the_day_cap_holds_its_refix_until_midnight_or_a_higher_cap(self):
         # #1589 (bar loop #1030, 2026-11-27): wb feedback's day-cap refusal was logged as the
         # review's output, done, the review accepted, and the run said done (`run_done`) with the
@@ -3537,6 +3766,170 @@ class Wiring(Base):
         self.assertEqual(runs.archive(30), 1)
         self.assertFalse(run.exists)
         self.assertIn("run names are never reused", runs.taken("old"))
+
+    # --- #1799: stops and resumes racing an item's own end -------------------------------------
+
+    def tail(self, t, secs=1.5):
+        """A stand-in for t's runner in its exit (its review written, its notice and sweep left):
+        a process whose command line is a runner's, ending by itself after ``secs``."""
+        proc = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({secs})",
+                                 "-m", "workbench.runner", t.name])
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        t.set_status(pid=proc.pid)
+        self.assertTrue(cli.runner_alive(t))
+        return proc
+
+    def test_a_stop_all_or_an_updates_stop_leaves_an_item_that_ended_its_round_after_their_listing_as_it_ended(self):
+        # #1799 (2026-12-04): wb stop --all and wb update --stop listed the open tasks once, then
+        # stopped them one by one (15 s each): an item that reached review meanwhile was set stuck,
+        # "bail out: stopped", and wb run resume ran its finished work again, paid twice
+        run = self.open_run("sr", alive=False)
+        for stop, name in ((lambda t: cli.stop_everything([t]), "sr-find-1"),
+                           (lambda t: cli._stop_for_update([t]), "sr-find-2")):
+            with self.subTest(task=name):
+                t = self.item(name, run="sr", status={"phase": "running", "round": 1})
+                run.log(kind="item", stage="find", key=name[-1], n=int(name[-1]), task=name)
+                listed = [x for x in cli._open_tasks() if x.name == name]
+                self.assertEqual([x.name for x in listed], [name])
+                t.set_status(phase="review", last="result checked: ready for review")  # its own end
+                proc = self.tail(t)                                   # its runner still exiting
+                out = stop(listed[0])
+                self.assertEqual(proc.wait(10), 0)                    # waited out, never signalled
+                self.assertNotIn(name, str(out))
+                self.assertEqual((t.status["phase"], t.status["last"]), ("review", "result checked: ready for review"))
+                self.assertEqual([e for e in store.read_jsonl(t.dir / "events.jsonl")[0] if e.get("kind") == "stopped"], [])
+                self.assertFalse(runs._resumable(run, name, t.status))
+
+    def test_wb_stop_of_an_item_that_wrote_review_before_its_stop_landed_keeps_it_and_wb_run_stop_journals_no_stop(self):
+        # #1799: wb run stop read the item running, then its `wb stop` (a new process) found it in
+        # review with its runner still exiting, overwrote it "stopped by the reviewer" and exited
+        # 0; journalled `stopped`, wb run resume ran the finished item again
+        run = self.open_run("rs", alive=False)
+        t = self.item("rs-find-1", run="rs", status={"phase": "running", "round": 1})
+        run.log(kind="item", stage="find", key="1", n=1, task="rs-find-1")
+        real = runs._wb
+        procs = []
+
+        def ends_first(argv, r, timeout=115):
+            if argv[0] == "stop":                                     # the runner ends its round now
+                t.set_status(phase="review", last="result checked: ready for review")
+                procs.append(self.tail(t))
+            return real(argv, r, timeout)
+        with mock.patch.object(runs, "_wb", ends_first):
+            self.assertEqual(runs.stop(run, "stopped (wb run stop)"), [])
+        self.assertEqual(procs[0].wait(10), 0)
+        self.assertEqual(t.status["phase"], "review")
+        self.assertEqual([r for r in run.journal() if r.get("kind") == "stopped"], [])
+        self.assertFalse(runs._resumable(run, "rs-find-1", t.status))
+        # and the round ended as wb stop's signal came: its review kept, wb stop exit 1
+        t.set_status(phase="running", pid=None)
+        with mock.patch.object(cli, "_stop_aside", lambda task, how: (task.set_status(phase="review"), "")[1]):
+            code, _, err = wb("stop", "rs-find-1")
+        self.assertEqual(code, 1)
+        self.assertIn("rs-find-1 ended its round itself as the stop came (review): left as it ended", err)
+        self.assertEqual(t.status["phase"], "review")
+
+    def held_item(self, name="dr"):
+        """A run running with item <name>-find-1 held where a shutdown's signal stopped it."""
+        run = self.open_run(name, alive=False)
+        t = self.item(f"{name}-find-1", run=name, status={"phase": "stuck", "round": 1, "last": runner.SIGNAL_STOP,
+                                                          "infra": runner.SIGNAL_INFRA})
+        run.log(kind="item", stage="find", key="1", n=1, task=t.name)
+        return run, t
+
+    def test_wb_run_resume_and_a_live_drivers_tick_resume_a_held_item_once_and_raise_no_checkpoint(self):
+        # #1799: wb run resume under a live driver resumed the held item in its own process while
+        # its status write woke the driver, whose tick resumed it too; the loser was refused ("is
+        # queued"), journalled `held` and raised an item checkpoint offering wb discard of a task
+        # at work, and the run sat there after the item finished
+        run, t = self.held_item()
+        calls = []
+
+        def resume(argv, r, timeout=115):                             # wb resume, as cli._resume
+            with store.locked(runner.lock_file(argv[1], "cmd")):
+                phase = store.Task(argv[1]).status.get("phase")
+                if phase not in ("stuck", "failed"):
+                    calls.append("refused")
+                    return subprocess.CompletedProcess(argv, 1, "", f"wb: {argv[1]} is {phase}; wb resume "
+                                                                     "continues a stopped task")
+                time.sleep(0.5)                                       # the other caller reads it stuck
+                store.Task(argv[1]).set_status(phase="queued", last="resumed by the reviewer")
+                calls.append("resumed")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+        stage = runs.stage_by(run.flow, "find")
+        it = runs.Item(stage="find", key="1", n=1, task=t.name)
+        with mock.patch.object(runs, "_wb", resume):
+            both = [threading.Thread(target=runs._resume_items, args=(run,)),
+                    threading.Thread(target=runs._held, args=(run, stage, it))]
+            for th in both:
+                th.start()
+            for th in both:
+                th.join(30)
+        self.assertEqual(calls, ["resumed"])
+        self.assertEqual([r["kind"] for r in run.journal() if r.get("kind") in ("resumed", "held")], ["resumed"])
+        self.assertEqual(run.status["phase"], "running")
+        self.assertEqual(self.run_notices_of("dr"), [])
+
+    def run_notices_of(self, name):
+        return [r for r in store.notices(runs=True) if r.get("run") == name and "task" not in r]
+
+    def test_a_held_items_resume_refused_because_it_already_runs_again_is_no_refusal(self):
+        # #1799: the orchestrator's own wb resume of the item got there first; its refusal of the
+        # run's ("is queued") raised a checkpoint naming wb discard for a task at work
+        run, t = self.held_item("dq")
+
+        def already(argv, r, timeout=115):
+            store.Task(argv[1]).set_status(phase="queued", last="resumed by the reviewer")
+            return subprocess.CompletedProcess(argv, 1, "", f"wb: {argv[1]} is queued; wb resume continues a stopped task")
+        with mock.patch.object(runs, "_wb", already):
+            self.assertEqual(runs._resume_items(run), [t.name])
+        self.assertEqual([(r["kind"], r.get("why")) for r in run.journal() if r.get("kind") in ("resumed", "held")],
+                         [("resumed", "resumed already")])
+        self.assertEqual(run.status["phase"], "running")
+        self.assertEqual(self.run_notices_of("dq"), [])
+
+    def test_a_stop_while_the_driver_is_inside_an_items_wb_start_lets_the_start_finish_then_the_driver_exits(self):
+        # #1799: the driver's SIGTERM raised SystemExit inside subprocess.run, which SIGKILLed the
+        # wb start; one killed between task.json and its first status left a task read as
+        # running for good, no runner, never reaped
+        d = runs.run_dir("ts")
+        d.mkdir(parents=True)
+        store.write_json(d / "run.json", {"name": "ts", "flow": AUDIT, "params": {"areas": ["a"]}, "cwd": str(self.repo),
+                                          "repo": str(self.repo), "base": "HEAD"})
+        run = runs.Run("ts")
+        run.set_status(phase="running")
+        stage = runs.stage_by(AUDIT, "find")
+        started = []
+
+        def start(argv, r, timeout=115):                             # the stop lands mid-start
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.2)
+            started.append(argv[1])                                    # and the start still finishes
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        before = signal.signal(signal.SIGTERM, runs._on_term)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        with mock.patch.object(runs, "_wb", start), mock.patch.dict(runs._TERM, {"held": 0, "pending": False}):
+            with self.assertRaises(SystemExit):
+                runs._start(run, stage, runs.Item(stage="find", key="1", input="a"), 1)
+        self.assertEqual(started, ["ts-find-1"])
+
+    def test_an_items_task_its_start_left_without_a_status_is_failed_by_the_next_tick_not_read_as_running(self):
+        # #1799: a task.json with no status (its wb start killed between the two, by _wb's
+        # timeout) was read as running for good: cli.reap needs a live phase
+        run = self.open_run("hs", alive=False)
+        store.write_json(run.dir / "run.json", {**store.read_json(run.dir / "run.json"), "params": {"areas": ["a"]}})
+        t = self.item("hs-find-1", run="hs", report=True)
+        run.log(kind="item", stage="find", key="1", n=1, task=t.name)
+        calls = []
+        with mock.patch.object(runs, "_wb", lambda argv, r, timeout=115: (
+                calls.append(argv[:2]), subprocess.CompletedProcess(argv, 0, "", ""))[1]):
+            runs.tick(run)
+            self.assertEqual(t.status, {})                             # a start may still be at it
+            old = time.time() - cli.REAP_GRACE - 1
+            os.utime(t.dir / "task.json", (old, old))
+            runs.tick(run)
+        self.assertEqual((t.status["phase"], t.status["last"]), ("failed", runs.HALF_STARTED))
+        self.assertIn(["discard", "hs-find-1"], calls)                # a failed report item's end: null
 
 
 @unittest.skipUnless(shutil.which("opencode"), "needs the real opencode")

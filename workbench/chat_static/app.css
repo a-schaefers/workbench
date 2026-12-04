@@ -628,6 +628,7 @@ body.dropping .composer textarea { border-color: var(--accent); box-shadow: 0 0 
 .asks .ask .ask-what { margin: 0 0 6px; max-height: 8em; overflow-y: auto; }
 .asks .ask .ask-where, .asks .ask .ask-note { font-size: 12.5px; color: color-mix(in srgb, var(--dim) 80%, var(--fg)); }
 .asks .ask .ask-ended { font-weight: 600; margin: 4px 0 0; }
+.asks .ask .ask-cut { font-weight: 600; margin: 0 0 6px; }
 .asks .ask .ask-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
 .asks .ask .ask-buttons button { min-height: 44px; padding: 0 16px; border-radius: 12px; border: 1px solid var(--line);
   font: 600 14px var(--sans); cursor: pointer; background: var(--bg); color: var(--fg); }

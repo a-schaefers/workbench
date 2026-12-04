@@ -579,6 +579,34 @@ test('a sessionless run\'s wake never goes to a session no TUI shows (a script\'
   }
 })
 
+// #1815 (2026-12-04): a conversation wb runs for an agent, shown in a TUI here, took the user's own
+// sessionless work near its project, as Claude Code's tmux host did; the user's session gets it
+test('a sessionless run\'s wake never goes to a conversation wb runs for an agent, though a TUI shows it, and goes to the user\'s session near it (#1815)', async () => {
+  const w = world()
+  const ts = w.now / 1000 - 6 * 3600
+  w.sessions.ses_agent = { id: 'ses_agent', location: { directory: '/src/app' } }
+  w.sessions.ses_tui = { id: 'ses_tui', location: { directory: '/src/app' } }
+  w.files[`${HOME}/chat/headless/index.json`] = JSON.stringify({ ses_agent: { thread: 'opencode:ses_agent', repo: '/src/app', by: 'hermes' } })
+  w.files[`${HOME}/runs/nightly-1/run.json`] = JSON.stringify({ name: 'nightly-1', flow: 'nightly', cwd: '/src/app', repo: '/src/app' })
+  w.files[`${HOME}/runs/nightly-1/status.json`] = JSON.stringify({ phase: P.review })
+  w.notify({ run: 'nightly-1', kind: 'run_done', phase: P.review, ts, text: 'DONE' })
+  const chat = chatLane(() => new ChatLane({ run: async () => ({ ok: true, out: '' }), read: () => undefined, size: () => -1, now: () => w.now, pid: 1, home: HOME }))
+  try {
+    chat.lane.shown('ses_agent')                                     // the user watches the agent's turn
+    w.lane.started('ses_agent')
+    await w.lane.ended('ses_agent')
+    expect([w.acks(), w.admitted]).toEqual([[], []])
+    w.tick(60_000)
+    chat.lane.shown('ses_tui')
+    w.lane.started('ses_tui')
+    await w.lane.ended('ses_tui')
+    expect(w.acks()).toEqual([`ack nightly-1 ${ts} --run`])
+    expect(w.admitted.map(s => [s.sessionID, s.metadata?.run])).toEqual([['ses_tui', 'nightly-1']])
+  } finally {
+    delete (globalThis as Record<string, unknown>).__workbenchChatLane
+  }
+})
+
 test('a run\'s notice no longer true is acknowledged unsaid, and a busy session gets it once the turn ends', async () => {
   const w = world()
   const ts = w.now / 1000

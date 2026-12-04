@@ -690,12 +690,15 @@ def _stop_for_update(tasks) -> str:
             if t.status.get("phase") in store.CLOSED or (t.status.get("pid") and store.elsewhere(
                     t.status) and runner_alive(t)):
                 continue  # another machine's live runner (#849): that machine's wb stops it
+            if _ended_itself(t):
+                continue  # finished since the listing: no update's stop to resume (#1799)
             _stop_aside(t, "wb update --stop")  # a self-review's edits aside, as wb stop's (#1610)
-            t.event({"ts": store.now(), "round": t.status.get("round"), "kind": "stopped",
-                     "by": "user", "text": UPDATE_STOP})
             # `infra`: not the step's, so a discard (the wake offers one) isn't scored as the
             # model's failed try, nor a wb feedback counted a review (#1260, 2026-11-24)
-            t.set_status(phase="stuck", last=UPDATE_STOP, pid=None, infra=UPDATE)
+            if not t.set_status_if(_unended, phase="stuck", last=UPDATE_STOP, pid=None, infra=UPDATE):
+                continue
+            t.event({"ts": store.now(), "round": t.status.get("round"), "kind": "stopped",
+                     "by": "user", "text": UPDATE_STOP})
             stopped.append(t)
     groups: dict = {}
     for t in stopped:
@@ -953,6 +956,11 @@ def _fallback_start(role: str, size: str, a, repo: Path, sub: str | None, stack,
     if not isinstance(got, tuple):
         return got
     fb = got[0]
+    # a run's item never moves to a paid fallback past the run's budget: its role's plan or free
+    # model priced every start at $0 and each ran on the fallback, a $0.60 run spending $2.00
+    # (#1798, 2026-12-04). Refused, exit 3 with the budget's line: the driver pauses the run there
+    if fb.kind == "api" and (over := runs.budget_hold(getattr(a, "run", None), fb, pause=False)):
+        return f"the {role} role's fallback {fb.id} can't take it: {over}"
     if fb.kind != "api":
         # a held start the GPU would make wait stays on ``m`` too, as a full API fallback's: the
         # move made a start that runs with no fallback exit 4 on the GPU's holders (the third
@@ -2010,6 +2018,25 @@ def _chat_asked() -> dict:
 def _headless_caller() -> dict | None:
     from . import headless
     return headless.caller_thread()
+
+
+def _headless_scope() -> str:
+    """The thread of the headless conversation wb runs that the caller is a turn or host of
+    (headless.caller_thread), else "": such a caller's tasks and runs are its own thread's alone
+    (task.json and run.json `headless_thread`) or its own ids', never any by directory nor a gone
+    owner's (#1815, 2026-12-04: its tmux host adopted, and was woken for, the user's own tasks
+    near its project, and an agent's turn acted on them)."""
+    t = _headless_caller()
+    return str(t.get("thread") or "") if t else ""
+
+
+def _headless_refusal(name: str, spec: dict) -> str:
+    """Why a headless conversation's caller may not adopt task ``name`` (its task.json ``spec``),
+    else "": only its own thread's tasks are its (_headless_scope, #1815)."""
+    ht = _headless_scope()
+    if not ht or spec.get("headless_thread") == ht:
+        return ""
+    return f"{name} isn't this conversation's: a conversation wb runs for an agent ({ht}) takes none of the user's tasks"
 
 
 def _fenced(name: str, spec: dict, sessions=()) -> str:
@@ -3211,7 +3238,7 @@ def cmd_adopt(a):
             return
         if not spec.get("session"):
             die(f"{a.name} records no session: it goes by directory")
-        if why := _fenced(a.name, spec, a.session):
+        if why := _fenced(a.name, spec, a.session) or _headless_refusal(a.name, spec):
             die(why)
         if store.driver_of(spec) == "opencode":  # an OpenCode session's: by its heartbeat (#1309)
             if not _owner_gone(spec):
@@ -3247,7 +3274,7 @@ def _adopt_opencode(a):
             return
         if not spec.get("session"):
             die(f"{a.name} records no session: it goes by directory")
-        if why := _fenced(a.name, spec, [sid]):
+        if why := _fenced(a.name, spec, [sid]) or _headless_refusal(a.name, spec):
             die(why)
         if not _owner_gone(spec):
             if store.driver_of(spec) == "opencode":
@@ -3507,6 +3534,10 @@ def _scope(tasks, where, sessions=None, kind=None):
     other's tasks, the gone ones included (`wb adopt` hands one across). Returns (mine, others)."""
     if not where and not sessions:
         return list(tasks), []
+    if ht := _headless_scope():  # a conversation wb runs for an agent: its own alone (#1815)
+        tasks = list(tasks)
+        own = [t.spec.get("headless_thread") == ht or t.spec.get("session") in (sessions or ()) for t in tasks]
+        return [t for t, ok in zip(tasks, own) if ok], [t for t, ok in zip(tasks, own) if not ok]
     # real paths on both sides, in lower case where the file system ignores case (macOS): a
     # symlinked project, /tmp against /private/tmp, or ~/Repos typed for ~/repos once missed
     # (the 2026-11-19 audit)
@@ -3853,7 +3884,31 @@ def _stop_aside(task, how: str, committed: bool = False) -> str:
     set_aside's line for a tree it commits next (#1596)."""
     live = task.status.get("phase") != "review" or runner_alive(task)
     _stop_runner(task)
+    if task.status.get("phase") == "review":
+        live = False  # it ended the round itself as the stop came: review is its own (#1799)
     return runner.stopped_aside(task, how, committed) if live else ""
+
+
+def _ended_itself(task) -> bool:
+    """Whether the task's runner ended its round on its own (store.PARKS: review, stuck, failed)
+    by the time a stop holds its command lock; a runner still in its exit (its notice, its
+    sweep) is waited out, and past 15 s ended as wb stop's would be, its phase kept. A stop's
+    listing goes stale while it stops the tasks before it (15 s each), and wb stop's own check
+    ran while the runner, its review written, had not yet cleared its pid: a run's item that
+    finished meanwhile was overwritten as stopped, and wb run resume ran its finished work
+    again, paid twice (#1799, 2026-12-04)."""
+    if task.status.get("phase") not in store.PARKS:
+        return False
+    pid = task.status.get("pid")
+    if pid and not store.elsewhere(task.status) and runner_alive(task) and not wait_exit(pid, 15):
+        _stop_runner(task)
+    return True
+
+
+def _unended(st: dict) -> bool:
+    """A stop's own write, only over a task its runner hasn't ended (_ended_itself): one that
+    wrote review, stuck or failed between the stop's check and its signal keeps it (#1799)."""
+    return st.get("phase") not in store.PARKS and st.get("phase") not in store.CLOSED
 
 
 def _open_tasks():
@@ -3876,12 +3931,15 @@ def stop_everything(tasks=None, ts=None) -> list[str]:
             if t.status.get("phase") in store.CLOSED or (t.status.get("pid") and store.elsewhere(
                     t.status) and runner_alive(t)):
                 continue  # another machine's live runner (#849): that machine's wb stops it
+            if _ended_itself(t):
+                continue  # finished since the listing: left as it ended, its notice standing (#1799)
             aside = _stop_aside(t, "wb stop --all")
+            # `infra`: the user's quit (/workbench-quit), not the step's: as wb update --stop (#1260)
+            if not t.set_status_if(_unended, phase="stuck", last=BAIL_OUT, pid=None, infra=BAILED,
+                                   parked=ts or store.now()):  # out of the status line and new sessions (#541)
+                continue
             t.event({"ts": store.now(), "round": t.status.get("round"), "kind": "stopped",
                      "by": "user", "text": "bail out: stopped by the user"})
-            # `infra`: the user's quit (/workbench-quit), not the step's: as wb update --stop (#1260)
-            t.set_status(phase="stuck", last=BAIL_OUT, pid=None, infra=BAILED,
-                         parked=ts or store.now())  # out of the status line and new sessions (#541)
             _ack_all(t)
             stopped.append(f"{t.name} (worktree kept: {t.worktree}" + (f"; {aside}" if aside else "") + ")")
     return stopped
@@ -3937,10 +3995,13 @@ def cmd_stop(a):
     if not a.name:
         die("name a task, or --all")
     task = need(a.name)
-    if task.status.get("phase") not in LIVE and not runner_alive(task):
+    if _ended_itself(task) or (task.status.get("phase") not in LIVE and not runner_alive(task)):
+        # exit 1: wb run stop journals no `stopped` for it, so wb run resume never reruns it (#1799)
         die(f"{a.name} is {task.status.get('phase')}, not running")
     aside = _stop_aside(task, "wb stop")
-    task.set_status(phase="stuck", last="stopped by the reviewer", pid=None)
+    if not task.set_status_if(_unended, phase="stuck", last="stopped by the reviewer", pid=None):
+        die(f"{a.name} ended its round itself as the stop came ({task.status.get('phase')}): "
+            "left as it ended")
     _ack_all(task)  # else the mod's safety net wakes Claude about the stop it just made
     print(f"stopped {a.name}; " + (f"wb resume {runner.resume_words(task)}, wb discard drops it"
                                    if generator_task(task.spec) else  # no agent to correct (#1652)
@@ -6589,10 +6650,21 @@ def cmd_accept(a):
             # (#1231). No merge lock: while it's there, every other wb merge refuses the checkout.
             # Its signing git first, if it still waits: it landed the merge after this backed
             # it out, over the unmerged files (#1246)
-            gitops.clear_killed_merge(repo, close["merge_from"], tip, close.get("merge_as", "merge"),
-                                      close.get("merge_git"))
-        if into and into != "HEAD" and gitops.contains(repo, f"refs/heads/{into}", tip):
-            merged = gitops.git(repo, "rev-parse", "--short", f"refs/heads/{into}").strip()  # made already
+            # Only its own paths, while they hold what it staged (`merge_tree`): its reset took
+            # what the user staged meanwhile with it; changed since, nothing is undone (#1802)
+            try:
+                gitops.clear_killed_merge(repo, close["merge_from"], tip,
+                                          close.get("merge_as", "merge"), close.get("merge_git"),
+                                          close.get("merge_tree"))
+            except gitops.GitError as e:
+                refused = str(e)
+                print(f"wb: not merged: {e}", file=sys.stderr)
+        if refused:
+            pass
+        elif into and into != "HEAD" and gitops.contains(repo, f"refs/heads/{into}", tip):
+            # made already: the commit that landed it, not the branch's head, which may be the
+            # user's own commit made since (#1800)
+            merged = gitops.landed(repo, into, close.get("merge_from"), tip)
         elif into and into != "HEAD" and (merged := gitops.squashed(
                 repo, into, close.get("merge_from"), tip, close.get("message"))):
             pass  # a squash made already: it never holds the tip, so the retry squashed again (#432)
@@ -6606,10 +6678,16 @@ def cmd_accept(a):
                         repo, say=lambda m: print(f"wb: {m}", file=sys.stderr)):
                     # where the target stood before: a squash interrupted before merged_head was
                     # saved is found from it on the retry (#432, the audit of 1.8)
-                    close = {**close, "merge_from": gitops.git(
-                        repo, "rev-parse", "--verify", "-q", f"refs/heads/{into}",
-                        check=False).strip()}
+                    # an earlier try's staged tree belongs with its merge_from (#1802)
+                    close = {**{k: v for k, v in close.items() if k != "merge_tree"},
+                             "merge_from": gitops.git(
+                                 repo, "rev-parse", "--verify", "-q", f"refs/heads/{into}",
+                                 check=False).strip()}
                     task.set_status(closing=close)
+
+                    def note(**kw):  # into closing, for a retry: neither write drops the other
+                        close.update(kw)
+                        task.set_status(closing=close)
                     # every target is held to the base, a named branch too: reset or rebased
                     # since the start, the merge brought back what was withdrawn from it (#418)
                     # signed as the task's commit was, and a kill backs the checkout out: SIGTERM
@@ -6619,8 +6697,9 @@ def cmd_accept(a):
                                           how=close.get("merge_as", "merge"),
                                           sign=close.get("sign", True) and _signed(spec, a),
                                           message=close.get("message"),
-                                          started=lambda pid: task.set_status(closing={
-                                              **close, "merge_git": [pid, models._started(pid)]}))
+                                          staged=lambda tree: note(merge_tree=tree),
+                                          started=lambda pid: note(
+                                              merge_git=[pid, models._started(pid)]))
             except gitops.GitError as e:
                 refused = str(e)
                 print(f"wb: not merged: {e}", file=sys.stderr)

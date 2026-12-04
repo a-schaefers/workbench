@@ -203,6 +203,9 @@ class FakeDrivers(Served):
             if chat._alive(cur.get("pid"), cur.get("start")):
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(cur["pid"], signal.SIGKILL)
+            if chat._alive(cur.get("child"), cur.get("child_start")):         # a turn its driver left (#1801)
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(cur["child"], signal.SIGKILL)
 
     def calls(self) -> list[dict]:
         rows = [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
@@ -630,6 +633,40 @@ class Lineage(FakeDrivers):
         self.assertIn("adopted t-hl", run_wb("adopt", "t-hl", "--session", sid, "--pid", str(claimer.pid)))
         chat.thread_mark("close", "claude", sid)                                # once closed, it is anyone's
         self.assertTrue(cli._owner_gone({**spec, "claude_pid": gone.pid}))
+
+    def test_the_conversations_own_host_adopts_none_of_the_users_tasks_and_sees_its_own_threads_work_alone(self):
+        # #1815 (2026-12-04): the fence above kept other sessions off a conversation's tasks, and
+        # nothing kept the conversation off theirs: its tmux host adopted the user's ended session's
+        # task near its project, and its turns' `wb status` listed the user's tasks and runs as its own
+        import argparse
+        from workbench import runs
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.opened(tok)
+        sid = tid.partition(":")[2]
+        gone = subprocess.Popen(["true"]); gone.wait()                          # every recorded process ended
+        for name, extra in (("t-user", {"session": "s-user", "claude_pid": gone.pid}), ("t-hand", {}),
+                            ("t-own", {"session": "s-turn", "claude_pid": gone.pid, "headless_thread": tid})):
+            t = store.Task(name)
+            t.dir.mkdir(parents=True)
+            store.write_json(t.dir / "task.json", {"name": name, "created_at": store.now(), "repo": self.app,
+                                                   "cwd": self.app, **extra})
+            t.set_status(phase="review", round=1)
+        for name, extra in (("r-user", {}), ("r-own", {"session": "s-turn", "headless_thread": tid})):
+            runs.run_dir(name).mkdir(parents=True)
+            store.write_json(runs.run_dir(name) / "run.json", {"name": name, "repo": self.app, "cwd": self.app, **extra})
+        claimer = subprocess.Popen(["sleep", "60"]); self.addCleanup(claimer.kill)
+        names = lambda xs: sorted(x.name for x in xs)                          # noqa: E731
+        with mock.patch.dict(os.environ, {"WB_HEADLESS": tid, "CLAUDE_CODE_SESSION_ID": sid}):
+            said = fails("adopt", "t-user", "--session", sid, "--pid", str(claimer.pid))
+            self.assertIn(f"t-user isn't this conversation's: a conversation wb runs for an agent ({tid}) "
+                          "takes none of the user's tasks", said)
+            mine, others = cli._scope([store.Task(n) for n in ("t-user", "t-hand", "t-own")], self.app, [sid])
+            self.assertEqual((names(mine), names(others)), (["t-own"], ["t-hand", "t-user"]))
+            scoped = runs._runs_in_scope(argparse.Namespace(repo=self.app, session=[sid], all_sessions=False))
+            self.assertEqual(names(scoped), ["r-own"])
+            self.assertIn("adopted t-own", run_wb("adopt", "t-own", "--session", sid, "--pid", str(claimer.pid)))
+        self.assertIn("adopted t-user", run_wb("adopt", "t-user", "--session", "s-near", "--pid", str(claimer.pid)))
+        self.assertEqual(names(cli._scope([store.Task("t-hand")], self.app, ["s-near"])[0]), ["t-hand"])
 
 
 class NewProject(FakeDrivers):
@@ -1507,6 +1544,101 @@ class OpenCodeService(FakeDrivers):
         self.assertEqual((got["outcome"], got["taken_over"], got["opencode"]["steps"], got["usd"], got["text"]),
                          ("ran", True, 1, 0.1, "wb's answer"))
 
+    def test_a_service_turns_driver_killed_after_its_row_books_its_spend_once_and_answers_once(self):
+        # #1802: recover read the service again and wrote the turn's ran row twice, its spend doubled
+        crash_hook(self)
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid, mid, cur = crashed(self, tok, "reply", "status?")
+        self.assertEqual(cur["host"], "service")
+        headless.recover(tid)
+        headless.recover(tid)
+        self.assertEqual([(t["outcome"], t["usd"]) for t in headless.turns(tid)], [("ran", 0.0012)])
+        self.assertEqual(headless.spend(tid), 0.0012)
+        said = [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
+        self.assertEqual(len(said), 1)
+        self.assertTrue(said[0].startswith("answered: "), said)
+        self.assertTrue(chat.wait_state(mid, "hermes")["done"])
+
+    def test_a_cut_service_turn_is_booked_with_what_its_finished_steps_cost(self):
+        # #1801's finding 5: a restart's cut turn was booked with no usd, its finished steps lost
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid, mid = self.opened(tok)
+        self.settled(tid)
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        now = store.now()
+        ms = int(now * 1000)
+        store.write_json(headless.thread_dir(tid) / "turn.json", {
+            "pid": dead.pid, "start": "gone", "ts": now, "boot": store.boot_id(), "pgid": dead.pid,
+            "ids": [mid], "turn_ts": now, "host": "service", "since_ms": ms})   # its driver died mid-turn
+        steps = [{"type": "assistant", "time": {"created": ms + 1, "completed": ms + 2}, "cost": 0.01,
+                  "tokens": {"input": 5, "output": 1}},
+                 {"type": "assistant", "time": {"created": ms + 3}, "cost": 0.02,   # a restart cut it: never finished
+                  "tokens": {"input": 7, "output": 2}}]
+
+        def svc(op, data=None, **params):
+            return {"data": {} if op == "session.active" else steps[::-1]}
+        with mock.patch.object(headless, "_svc", svc):
+            self.assertEqual(headless.recover(tid), [tid])
+        last = headless.turns(tid)[-1]
+        self.assertEqual((last["outcome"], last["usd"], last["opencode"]["steps"]), ("interrupted", 0.03, 2))
+        self.assertEqual(headless.spend(tid), round(0.0012 + 0.03, 4))
+
+    def test_a_service_turn_cut_by_a_reboot_waits_for_the_service_and_is_then_booked_and_answered(self):
+        # #1801's review (2026-12-04): the service has no unit (E10), so after a reboot it is down
+        # when the chat server first recovers; the turn was settled as {} then, its finished steps
+        # never booked and a finished turn's answer never sent (carry-on paid for it again)
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid, mid = self.opened(tok)
+        self.settled(tid)
+        for finished in (False, True):
+            now = store.now()
+            ms = int(now * 1000)
+            steps = [{"type": "assistant", "time": {"created": ms + 1, "completed": ms + 2}, "cost": 0.04,
+                      "content": [{"type": "text", "text": "finished before the reboot"}]}] if finished else \
+                [{"type": "assistant", "time": {"created": ms + 1, "completed": ms + 2}, "cost": 0.01,
+                  "tokens": {"input": 5, "output": 1}},
+                 {"type": "assistant", "time": {"created": ms + 3}, "cost": 0.02, "tokens": {"input": 7, "output": 2}}]
+            want = ("ran", 0.04) if finished else ("interrupted", 0.03)
+            before = len(headless.turns(tid))
+            store.write_json(headless.thread_dir(tid) / "turn.json", {
+                "pid": 1, "start": "gone", "ts": now, "boot": "another-boot", "pgid": 1,
+                "ids": [mid], "turn_ts": now, "host": "service", "since_ms": ms})   # cut by a reboot
+
+            def down(op, data=None, **params):
+                raise headless.ServiceError("OpenCode's service refused it: not running")
+            with mock.patch.object(headless, "_svc", down), mock.patch.object(headless, "service_url", lambda: ""), \
+                    mock.patch.object(headless, "service_up", lambda: ""):
+                self.assertEqual(headless.recover(tid), [])                     # down: nothing settled yet
+            self.assertTrue((headless.thread_dir(tid) / "turn.json").exists())
+            self.assertEqual(len(headless.turns(tid)), before)
+
+            def up(op, data=None, **params):
+                return {"data": {} if op == "session.active" else steps[::-1]}
+            with mock.patch.object(headless, "_svc", up):
+                headless.recover(tid)
+            last = headless.turns(tid)[-1]
+            self.assertEqual((len(headless.turns(tid)), last["outcome"], last["usd"]), (before + 1, *want))
+            self.assertFalse((headless.thread_dir(tid) / "turn.json").exists())
+        said = [r["text"] for r in chat.thread_rows(tid) if r["from"] == "claude"]
+        self.assertEqual(said[-1], "finished before the reboot")                # the finished turn's answer, sent
+
+    def test_a_service_turn_the_service_refuses_to_say_about_is_still_cut_at_once(self):
+        # up and refusing (a session gone): waiting learns nothing more, so it is cut as before
+        tok = chat.agent_add("hermes", dispatch="opencode")
+        tid, mid = self.opened(tok)
+        self.settled(tid)
+        now = store.now()
+        store.write_json(headless.thread_dir(tid) / "turn.json", {
+            "pid": 1, "start": "gone", "ts": now, "boot": "another-boot", "pgid": 1,
+            "ids": [mid], "turn_ts": now, "host": "service", "since_ms": int(now * 1000)})
+
+        def refused(op, data=None, **params):
+            raise headless.ServiceError("OpenCode's service refused session.message.list: not found")
+        with mock.patch.object(headless, "_svc", refused):
+            self.assertEqual(headless.recover(tid), [tid])
+        self.assertEqual((headless.turns(tid)[-1]["outcome"], headless.turns(tid)[-1]["why"]), ("interrupted", "restart"))
+
 
 class TmuxHost(FakeDrivers):
     """Claude live in tmux (#1748's PR 5): with `wb chat live on`, tmux found and the project trusted,
@@ -1910,6 +2042,202 @@ class TmuxHost(FakeDrivers):
         self.assertFalse((headless.thread_dir(tid) / headless.HOST).exists())
 
 
+# a driver that dies at one point of its turn (#1802's crash points, 2026-12-04): FAKE_CRASH_AT names
+# it, `<point>` or `<point>:<n>` for its n-th time, and the driver SIGKILLs itself there: `take` before
+# turn.json names a batch's ids, `ack` before a message's receipt, `journal` before turn.json's `end`, `row` before its turns.jsonl row, `reply`
+# before its answer, `ended` before its turn end. Loaded by every process with this on PYTHONPATH.
+CRASH_HOOK = textwrap.dedent(f"""\
+    import os, signal, sys
+    at = os.environ.get("FAKE_CRASH_AT")
+    if at and os.environ.get("WB_HEADLESS"):
+        sys.path.insert(0, {str(Path(__file__).resolve().parent.parent)!r})
+        from workbench import chat, store
+        point, _, nth = at.partition(":")
+        seen = [0]
+        def crash(name, real, when=lambda *a, **k: True):
+            def hooked(*a, **k):
+                if name == point and when(*a, **k):
+                    seen[0] += 1
+                    if seen[0] == int(nth or 1):
+                        os.kill(os.getpid(), signal.SIGKILL)
+                return real(*a, **k)
+            return hooked
+        chat.ack = crash("ack", chat.ack)
+        chat.reply = crash("reply", chat.reply)
+        chat.turn_ended = crash("ended", chat.turn_ended)
+        store.write_json = crash("take", crash("journal", store.write_json,
+                                 lambda path, data, *a, **k: str(path).endswith("turn.json") and "end" in data),
+                                 lambda path, data, *a, **k: str(path).endswith("turn.json") and "ids" in data)
+        store.append_jsonl = crash("row", store.append_jsonl,
+                                   lambda path, *a, **k: str(path).endswith("turns.jsonl") and "headless" in str(path))
+    """)
+
+
+def crash_hook(test) -> None:
+    """CRASH_HOOK on the drivers' PYTHONPATH, for ``test``."""
+    hook = Path(test.tmp.name) / "crash-hook"
+    hook.mkdir()
+    (hook / "sitecustomize.py").write_text(CRASH_HOOK)
+    os.environ["PYTHONPATH"] = os.pathsep.join(x for x in (str(hook), os.environ.get("PYTHONPATH")) if x)
+
+
+def crashed(test, tok: str, at: str, text: str) -> tuple[str, str, dict]:
+    """A message sent to ``test.app``'s conversation, and its turn's driver dead at ``at``: its
+    thread, the message and the turn.json it left."""
+    os.environ["FAKE_CRASH_AT"] = at
+    got = test.send({"text": text, "repo": test.app}, tok)[1]
+    tid, mid = got["thread"], got["message"]["id"]
+    d = headless.thread_dir(tid)
+    cur, deadline = {}, time.time() + 30
+    while time.time() < deadline:
+        cur = store.read_json(d / "turn.json", None) or {}
+        if cur and not chat._alive(cur.get("pid"), cur.get("start")):
+            break
+        time.sleep(0.05)
+    os.environ.pop("FAKE_CRASH_AT")                                              # the next driver lives
+    test.assertTrue(cur, (d / "turn.log").read_text())
+    test.assertFalse(chat._alive(cur["pid"], cur.get("start")))
+    return tid, mid, cur
+
+
+class CrashPoints(FakeDrivers):
+    """A headless turn's driver killed at each point of its turn (#1802, #1801, 2026-12-04): every
+    message is answered once or still waits for the next turn, a wait is never done before its
+    turn ends, and an answered turn never runs (nor is paid) again."""
+
+    def setUp(self):
+        super().setUp()
+        crash_hook(self)
+        self.tok = chat.agent_add("hermes", dispatch="claude")
+
+    def crashed(self, at: str, text: str = "build the parser") -> tuple[str, str, dict]:
+        return crashed(self, self.tok, at, text)
+
+    def answers(self, mid: str) -> list[str]:
+        return [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
+
+    def test_a_driver_killed_as_it_takes_a_batch_leaves_the_message_waiting_and_recover_runs_it_once(self):
+        for n, at in enumerate(("take", "ack"), 1):                            # before its journal, then before its ack
+            with self.subTest(at=at):
+                tid, mid, cur = self.crashed(at, f"go {at}")
+                self.assertEqual(cur.get("ids"), None if at == "take" else [mid])
+                self.assertEqual([m["id"] for m in headless.waiting(tid)], [mid])   # never acked: still waits
+                self.assertFalse(chat.wait_state(mid, "hermes")["done"])
+                self.assertEqual(headless.recover(tid), [])                     # nothing was cut
+                turns = self.settled(tid, n)
+                self.assertEqual([(t["outcome"], t["ids"]) for t in turns if mid in t["ids"]], [("ran", [mid])])
+                self.assertEqual(len(self.calls()), n)
+                self.assertEqual(self.answers(mid)[-1:], ["Done: added --json."])
+                self.assertTrue(chat.wait_state(mid, "hermes")["done"])
+
+    def test_a_held_message_with_no_driver_reads_running_only_once_a_turn_runs_it(self):
+        tid, mid, _ = self.crashed("ack")
+        (headless.thread_dir(tid) / "turn.json").unlink()                       # as recover found it: no driver
+        st = chat.thread_state(chat.thread_record(tid))
+        self.assertEqual(st["state"], "running")
+        self.assertTrue(headless.running(tid) or headless.turns(tid))           # because a turn runs it now
+        self.assertEqual([t["ids"] for t in self.settled(tid)], [[mid]])
+        self.assertEqual(self.answers(mid), ["Done: added --json."])
+
+    def test_a_driver_killed_after_its_row_sends_the_answer_it_had_and_never_runs_the_turn_again(self):
+        tid, mid, cur = self.crashed("reply")
+        self.assertEqual(cur["end"]["said"], "Done: added --json.")              # its end, journaled
+        self.assertEqual(self.answers(mid), [])
+        self.assertFalse(chat.wait_state(mid, "hermes")["done"])
+        run_wb("chat", "carry-on", "on")                                        # nothing carries on: it ran
+        self.assertEqual(headless.recover(tid), [])
+        self.assertEqual(headless.recover(tid), [])
+        self.assertEqual([(t["outcome"], t["usd"]) for t in headless.turns(tid)], [("ran", 0.05)])
+        self.assertEqual(headless.spend(tid), 0.05)
+        self.assertEqual(self.answers(mid), ["Done: added --json."])
+        self.assertTrue(chat.wait_state(mid, "hermes")["done"])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertFalse((headless.thread_dir(tid) / "turn.json").exists())
+
+    def test_a_driver_killed_after_its_answer_ends_the_turn_once_and_an_answered_message_never_runs_twice(self):
+        tid, mid, _ = self.crashed("ended")
+        self.assertEqual(self.answers(mid), ["Done: added --json."])
+        self.assertFalse(chat.wait_state(mid, "hermes")["done"])               # its turn hadn't ended
+        run_wb("chat", "carry-on", "on")
+        self.assertEqual(headless.recover(tid), [])
+        time.sleep(0.5)                                                         # a carried-on turn would have begun
+        self.assertEqual([t["outcome"] for t in headless.turns(tid)], ["ran"])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.answers(mid), ["Done: added --json."])
+        self.assertTrue(chat.wait_state(mid, "hermes")["done"])
+        self.assertEqual(sum(mid in (r.get("ids") or []) for r in chat._turns()), 1)
+
+    def test_a_driver_killed_after_claude_answered_but_before_its_end_settles_the_answer_from_its_events(self):
+        for at in ("journal", "row"):
+            with self.subTest(at=at):
+                tid, mid, _ = self.crashed(at, f"go {at}")
+                headless.recover(tid)
+                ran = [t for t in headless.turns(tid) if mid in t["ids"]]
+                self.assertEqual([(t["outcome"], t["usd"]) for t in ran], [("ran", 0.05)])
+                self.assertEqual(self.answers(mid)[-1:], ["Done: added --json."])
+                self.assertTrue(chat.wait_state(mid, "hermes")["done"])
+        self.assertEqual(len(self.calls()), 2)                                  # one claude each, never again
+
+    def test_a_driver_killed_alone_leaves_its_claude_running_as_the_turn_and_its_answer_is_recorded(self):
+        gate = Path(self.tmp.name) / "gate"
+        os.environ["FAKE_CLAUDE_GATE"] = str(gate)
+        got = self.send({"text": "one", "repo": self.app}, self.tok)[1]
+        tid, first = got["thread"], got["message"]["id"]
+        d = headless.thread_dir(tid)
+        deadline = time.time() + 30
+        while not (store.read_json(d / "turn.json", None) or {}).get("child") and time.time() < deadline:
+            time.sleep(0.05)
+        cur = store.read_json(d / "turn.json", None)
+        os.kill(cur["pid"], signal.SIGKILL)                                     # the OOM killer: the driver alone
+        while chat._alive(cur["pid"], cur["start"]) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(chat._alive(cur["child"], cur["child_start"]))
+        self.assertTrue(headless.running(tid))
+        self.assertEqual(headless.recover(tid), [])                             # never "nothing re-ran"
+        self.assertTrue((d / "turn.json").exists())
+        second = self.send({"text": "two", "thread": tid}, self.tok)[1]["message"]["id"]
+        self.assertEqual(headless.start(tid), "running")                        # no second turn beside it
+        self.assertEqual(chat.thread_state(chat.thread_record(tid))["state"], "running")
+        gate.touch()
+        while chat._alive(cur["child"], cur["child_start"]) and time.time() < deadline:
+            time.sleep(0.05)
+        headless.recover(tid)                                                   # as the chat server's loop does
+        turns = self.settled(tid, 2)
+        self.assertEqual([(t["outcome"], t["ids"]) for t in turns], [("ran", [first]), ("ran", [second])])
+        self.assertEqual(len(self.calls()), 2)
+        one, two = self.calls()
+        self.assertGreaterEqual(two["began"], one["ended"])                    # never two at once
+        self.assertEqual(self.answers(first)[:1], ["Done: added --json."])
+        self.assertEqual(self.answers(second)[-1:], ["Done: added --json."])
+        self.assertFalse(any("Cut off" in x for x in self.answers(first)))
+
+    def test_a_wait_on_a_message_held_for_the_next_turn_is_not_done_when_the_turn_before_it_ends(self):
+        gate = Path(self.tmp.name) / "gate"
+        os.environ.update(FAKE_CLAUDE_GATE=str(gate), FAKE_CRASH_AT="ack:2")    # its driver dies at the next batch's ack
+        got = self.send({"text": "one", "repo": self.app}, self.tok)[1]
+        tid = got["thread"]
+        deadline = time.time() + 30
+        while not self.log.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        second = self.send({"text": "two", "thread": tid}, self.tok)[1]["message"]["id"]
+        gate.touch()
+        d = headless.thread_dir(tid)
+        while time.time() < deadline:
+            cur = store.read_json(d / "turn.json", None) or {}
+            if cur and not chat._alive(cur.get("pid"), cur.get("start")):
+                break
+            time.sleep(0.05)
+        os.environ.pop("FAKE_CRASH_AT")
+        self.assertEqual(sorted(cur), sorted([*headless.DRIVER_FIELDS, "ids", "turn_ts"]))  # nothing of the first turn's
+        self.assertEqual(cur["ids"], [second])
+        self.assertEqual(self.answers(second), ["Done: added --json."])        # the first turn's reply to hermes
+        self.assertFalse(chat.wait_state(second, "hermes")["done"])            # ... is not this message's turn
+        headless.recover(tid)
+        self.settled(tid, 2)
+        self.assertEqual([t["ids"] for t in headless.turns(tid)], [[got["message"]["id"]], [second]])
+        self.assertTrue(chat.wait_state(second, "hermes")["done"])
+
+
 class HeadlessGates(Base):
     """A turn nobody at the computer can answer (#1761, #1762, 2026-12-04): a headless conversation
     another agent opened (WB_HEADLESS), or a scheduled fire (WB_SCHEDULE). What only the user decides
@@ -2007,6 +2335,55 @@ class HeadlessGates(Base):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(self.routes.read_text())["day_usd"], 8)
         self.assertEqual(self.wb({"CLAUDECODE": "1"}, "studio", "level", "careful")[0], 0)
+
+    def service_turn(self) -> dict:
+        """A dispatched OpenCode conversation's indexed session, as a turn on OpenCode's background
+        service sees it: OPENCODE_SESSION_ID alone, no WB_HEADLESS or WB_SCHEDULE (SERVICE_SCRUB)."""
+        sid = "ses_svc1810"
+        tid = f"opencode:{sid}"
+        chat._thread_row("open", tid, {"driver": "opencode", "session": sid, "machine": store.machine(),
+                                       "cwd": str(self.repo), "repo": str(self.repo), "title": "t",
+                                       "headless": True, "by": "other-agent", "dispatch": "other-agent"})
+        headless.index_put(chat.thread_record(tid))
+        for k in ("WB_HEADLESS", "WB_SCHEDULE", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "WB_TASK"):
+            os.environ.pop(k, None)
+        return {"OPENCODE_SESSION_ID": sid}
+
+    def test_a_turn_on_opencodes_service_is_unattended_by_its_session_alone(self):
+        # #1810, #1816: the service drops WB_HEADLESS, so store.unattended() read the turn as the user's
+        env = self.service_turn()
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(store.unattended(), "a headless conversation (opencode:ses_svc1810)")
+            self.assertTrue(routes.asked(["roles"])[0])
+            self.assertTrue(routes.asked(["spend"])[0])
+            with mock.patch.dict(os.environ, {"WB_TASK": "t-1"}):              # an agent's call is no conversation
+                self.assertEqual(store.unattended(), "")
+            with mock.patch.object(store, "opencode_root", return_value=env["OPENCODE_SESSION_ID"]):
+                with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_its_subagent"}):  # the task tool's
+                    self.assertIn("a headless conversation", store.unattended())
+        with mock.patch.dict(os.environ, {"OPENCODE_SESSION_ID": "ses_the_users_own"}):
+            self.assertEqual(store.unattended(), "")
+        for argv in (("route", "trivial", "api"), ("route", "cap", "100"),
+                     ("route", "--dry-run", "--json", "cap", "100"), ("studio", "level", "never")):
+            code, _, err = self.wb(env, *argv)
+            self.assertEqual(code, 3, (argv, err))
+            self.assertIn("a headless conversation (opencode:ses_svc1810)", err)
+        self.assertEqual(json.loads(self.routes.read_text())["day_usd"], 5)
+        self.assertEqual(self.wb({"OPENCODE_SESSION_ID": "ses_the_users_own"}, "route", "cap", "8")[0], 0)
+
+    def test_a_service_turns_plain_accept_never_merges_and_spends_no_merge_offer(self):
+        # #1810: a plain accept merged on the user's standing word ("never ask: merge") there
+        self.start("t-svc", "ok")
+        wait_phase("t-svc", {"review"})
+        env = self.service_turn()
+        studio.set_ask_level("never")
+        code, out, err = self.wb(env, "accept", "t-svc", "-m", "feat: svc")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("merged into", out)
+        studio.set_ask_level("normal")
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(cli._merge_offer(), "")
+        self.assertFalse((store.home() / cli.MERGE_OFFERED).exists())
 
     def test_a_scheduled_fire_whose_driver_sets_no_mark_posts_nothing_to_github_straight_away(self):
         # #1762's review (2026-12-04): an unmarked driver reads as a terminal, which always sent at once

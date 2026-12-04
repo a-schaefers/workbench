@@ -173,6 +173,8 @@ export type AskCard = {
   thread?: string; driver?: 'claude'; title: string; where: string; ts: number
   /** a headless turn's ask (#1710): no terminal behind it, refused unanswered at `closes` */
   headless?: boolean; closes?: number
+  /** its text ran past chat.ASK_TEXT, cut there ending "…" (#1813): the web may only Reject it */
+  cut?: boolean
   state: 'open' | 'answering' | 'settled'; answer?: { reply?: string; answers?: string[][]; via?: string; ts?: number }
   how?: 'web' | 'terminal' | 'cancelled' | 'refused' | 'gone' | 'unanswered'; reply?: string
 }

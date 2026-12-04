@@ -872,7 +872,8 @@ paths:
         Answer one of the state's asks, an OpenCode permission ask or question form (2.6.3, #1708): the
         first answer wins, the terminal's too; never always. A headless conversation's ask closed. A delegate's token answers as the user,
         unanswered, or one past its closes, is 409 too_late (#1710)
-        recorded via its name (#1724)
+        recorded via its name (#1724). Allow once on a card marked cut, too long to show in full, is
+        409 too_long, nothing written (#1813)
       requestBody:
         required: true
         content:
@@ -1393,7 +1394,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, not_allowed_here, bad_name, name_the_project, no_thread, new_chat_off, unknown_project, driver_unavailable, cid_reused, too_late, too_long, cannot_create, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
@@ -1718,6 +1719,7 @@ components:
             OpenCode's prompts and Claude Code's permission prompts the web may answer (2.6.3, #1708,
             #1712), only while Settings' Web app row has it on: {id, ask, tool, text, questions?, thread?,
             driver? (claude: a Claude Code permission's), title, where, state, answer?, how?, reply?, ts};
+            cut, a permission whose text ran past 2000 characters, cut there ending … (#1813): only Reject from here;
             a delegate's state has them (#1724), never an agent's
           items:
             type: object

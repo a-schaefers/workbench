@@ -237,9 +237,14 @@ def api_totals(rows: list[dict], since: float = 0) -> dict:
     for r in rows:
         if (r.get("ts") or 0) < since:
             continue
-        if isinstance(fb := r.get("fallback_paid"), dict) and isinstance(fb.get("cost"), (int, float)):
-            # a GPU fallback's row, the API rounds before it (#1523): their dollars and provider;
-            # its Claude tokens are the GPU line's
+        fb = r.get("fallback_paid")
+        if not (isinstance(fb, dict) and isinstance(fb.get("cost"), (int, float))) or (
+                r.get("kind") == "api" and not (isinstance(r.get("api"), dict) and r["api"].get("source") == "plan")):
+            fb = None  # a paid API row's `cost` has every round's dollars already
+        if fb is not None:
+            # a fallback's row, the API rounds before it: their dollars and provider. A GPU
+            # fallback's (#1523) stops here, its Claude tokens the GPU line's; a plan fallback's
+            # (#1811) is a paid task too, its plan model counted as plan usage under its provider
             p = out["by_provider"].setdefault(str(fb.get("provider") or "?"), {"tasks": 0, "cost": 0.0, "unknown": 0})
             out["tasks"] += 1
             p["tasks"] += 1
@@ -249,18 +254,21 @@ def api_totals(rows: list[dict], since: float = 0) -> dict:
             if fb["cost"]:
                 p.setdefault("bases", set()).add(fb.get("prices") if fb.get("prices") in meter.BASES
                                                  else meter.CATALOG)
-            continue
         if r.get("kind") != "api":
             continue
         api = r.get("api") if isinstance(r.get("api"), dict) else {}
         p = out["by_provider"].setdefault(str(r.get("provider") or "?"),
                                           {"tasks": 0, "cost": 0.0, "unknown": 0})
-        out["tasks"] += 1
+        if fb is None:  # counted above, once
+            out["tasks"] += 1
+            out["trials"] += bool(r.get("trial"))
         p["tasks"] += 1
-        out["trials"] += bool(r.get("trial"))
         cost = row_cost(r)
         if api.get("source") == "plan":
-            out["plan"] += 1
+            # a task with dollars before its plan fallback is a paid one in the period's total:
+            # counted as plan, the known tasks (tasks - unknown - plan) hid its dollars
+            if fb is None:
+                out["plan"] += 1
             p["plan"] = p.get("plan", 0) + 1
         elif cost is None:
             out["unknown"] += 1
@@ -286,7 +294,8 @@ def paid(row: dict) -> str:
     """An API task's money at its close, for wb accept's and discard's line: `paid ≈$0.12`,
     `paid: unknown` (no price, or no figure came back: said alike, #1322), `plan usage (…)`;
     `paid ≈$0.42 (before the GPU fallback)` for a task its API rounds paid for before it moved
-    (`fallback_paid`, #1523); "" for a GPU task. Its Claude side isn't said there: a line of
+    (`fallback_paid`, #1523), `paid ≈$0.42 (before the fallback), then plan usage (…)` for one that
+    moved to a plan's model (#1811); "" for a GPU task. Its Claude side isn't said there: a line of
     figures on every close cost Claude tokens and changed nothing it did (#1322)."""
     from .results import row_basis, row_cost
     if row.get("kind") != "api":
@@ -296,7 +305,11 @@ def paid(row: dict) -> str:
         return ""
     api = row.get("api") if isinstance(row.get("api"), dict) else {}
     if api.get("source") == "plan":
-        return f"plan usage ({api.get('plan') or row.get('provider') or '?'})"
+        plan = f"plan usage ({api.get('plan') or row.get('provider') or '?'})"
+        fb = row.get("fallback_paid")
+        if isinstance(fb, dict) and isinstance(fb.get("cost"), (int, float)):  # #1811
+            return f"paid {money(fb['cost'], fb.get('prices') or meter.CATALOG)} (before the fallback), then {plan}"
+        return plan
     cost = row_cost(row)
     return "paid: unknown" if cost is None else f"paid {money(cost, row_basis(row))}"
 
