@@ -196,7 +196,8 @@ AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user
               "/api/image": "read shortlist images",
               "/api/transcribe/": "transcribe the user's voice clips",  # #1203
               "/api/task": "read tasks",  # a task's diff and report are the user's work (#1201)
-              "/api/thread": "mute a conversation"}  # #1703
+              "/api/thread": "mute a conversation",  # #1703
+              "/api/thread/new": "start a conversation"}  # #1713
 
 
 # What only the user answers (#1707, 2026-12-03): a prompt, a form, a consent, a Settings change.
@@ -204,7 +205,7 @@ AGENT_CANT = {"/api/push": "change notifications", "/api/active": "mark the user
 # never lets an agent approve for the user. USER_ONLY names the routes; a path with one of
 # ANSWER_WORDS as its first segment is the user's too, so an answer route added later is closed to agents
 # from its first day (a test holds every route that answers to this).
-USER_ONLY = {("POST", "/api/settings")}
+USER_ONLY = {("POST", "/api/settings"), ("POST", "/api/thread/new")}  # the new: a turn at the user's spend (#1713)
 # What only the user's own token or the page's session reaches (#1724): the tokens themselves. A
 # delegate speaks as the user but makes, lists and revokes none, so a leaked one can't mint a
 # successor that outlives its own revoke; nor does any agent.
@@ -1364,8 +1365,9 @@ _no_key: set[str] = set()
 
 def snapshot() -> dict:
     roster = threads()
-    # the threads' stamps and list, only with two that can take a message (#1702, #1703)
-    shown = sum(1 for t in roster if t["live"]) >= 2
+    # the threads' stamps and list, only with two that can take a message (#1702, #1703), or a
+    # headless one (#1713)
+    shown = _shown([t for t in roster if t["live"]])
     rows, lst = thread(stamps=shown), listener()
     tasks = open_tasks(shown)
     return {"api": API_VERSION, "messages": rows, "listener": listener_view(lst), "driver": driver_state(lst, rows),
@@ -1374,6 +1376,7 @@ def snapshot() -> dict:
             "spend": week_spend(), "uploads": upload_limits(), "build": build(), "expire": MESSAGE_EXPIRE,
             "tasks": tasks, "runs": open_runs(), "commands": flow_commands(), "dictate": dictate_ready(),
             "settings": settings_rev(), "theme": theme(),  # #1719: an open page follows a change
+            **({"new_chat": True} if new_chat_on() else {}),  # #1713: the page draws New chat
             **({"threads": thread_list(roster, lst, rows, tasks)} if shown else {}),
             **({"asks": asks} if (asks := asks_view()) is not None else {}),  # #1708: only while on
             "now": store.now()}
@@ -2032,7 +2035,7 @@ def answers_on() -> bool:
 
 def set_answers(on: bool) -> None:
     """chat.json `answers` (#1708), the file's other keys as they were (ConfigError as set_theme's)."""
-    _set_conf("answers", bool(on), "web answers")
+    _set_conf("answers", bool(on), "set web answers")
 
 
 def asks_path() -> Path:
@@ -2801,10 +2804,19 @@ def live_threads() -> list[dict]:
 
 
 def threads_shown() -> bool:
-    """Whether the API serves the threads' stamps: while two or more threads can take a message.
-    With at most one (one session, the GPU-only user's case) every reply reads byte for byte as it
-    did before threads, `thread` and the tasks' `repo` left out (the GPU-only guarantee, #1694)."""
-    return len(live_threads()) >= 2
+    """Whether the API serves the threads' stamps: while two or more threads can take a message,
+    or one that wb runs headless (_shown). With at most one (one session, the GPU-only user's case)
+    every reply reads byte for byte as it did before threads, `thread` and the tasks' `repo` left
+    out (the GPU-only guarantee, #1694)."""
+    return _shown(live_threads())
+
+
+def _shown(live: list[dict]) -> bool:
+    """Whether the threads' stamps and list are served, with ``live`` the threads that can take a
+    message: two or more, or one wb runs headless (#1713: a conversation the user started from the
+    page, or an agent's, #1710, runs in no terminal, so the page's list is the one place it shows,
+    with its resume and spend). A GPU-only user has none of those: the guarantee holds."""
+    return len(live) >= 2 or any(dispatched(t) for t in live)
 
 
 def unstamped(row: dict) -> dict:
@@ -3151,6 +3163,110 @@ def start_headless(tid: str) -> str:
     The plain call #1711 and #1713 build on; ValueError for a thread wb doesn't run headless."""
     from . import headless
     return headless.start(tid)
+
+
+# ---- New chat (#1713, 2026-12-03): a conversation the user starts from the web app ----
+# Before it a conversation opened only in a terminal, or for an agent token the user lets dispatch
+# (#1710). The page's New chat picks a project Workbench knows and a driver installed here, and
+# opens a headless conversation there (headless.open_thread: #1710's machinery, `by: "user"`) with
+# the first message, which the user can later open in a terminal (its `resume`). Opt-in, chat.json
+# `new_chat` (Settings' New chat row, `wb chat newchat on|off`), off by default: the plan's GPU-only
+# guarantee says no web action starts a turn in a session no TUI shows without an explicit click,
+# and each conversation is then the user's own click (POST /api/thread/new: USER_ONLY, never an
+# agent's). Never a path typed in: only one known_projects names. Never a second orchestrator on
+# the GPU: a driver headless.unavailable refuses (OpenCode's orchestrator model local) is listed
+# with its reason and refused.
+NEW_CHAT = "new_chat"        # chat.json's key: true, the page draws New chat
+NEW_CHAT_KEYS = {"repo", "driver", "text", "cid"}
+PROJECTS_MAX = 50            # the projects New chat offers, the most recently used first
+NEW_TITLE_MAX = 60           # a web-started conversation's title: its first message's words, cut here
+
+
+def new_chat_on() -> bool:
+    """chat.json `new_chat`: whether the page offers New chat (off when missing, or the file broken)."""
+    conf = store.read_json(config_path(), {})
+    return isinstance(conf, dict) and conf.get(NEW_CHAT) is True
+
+
+def set_new_chat(on: bool) -> None:
+    """Turn New chat on or off for every device (chat.json `new_chat`, taken out when off), the
+    file's other keys kept; ConfigError for a chat.json that doesn't parse or isn't an object."""
+    _set_conf(NEW_CHAT, True if on else None, f"turn New chat {'on' if on else 'off'}")
+
+
+def known_projects() -> list[str]:
+    """The projects New chat may open a conversation in, as named_repo names each: the live
+    conversations' (the newest first), the tasks' (open, and closed within store.ARCHIVE_DAYS, the
+    newest first), then commands.json's `repos`; each a directory that exists, at most PROJECTS_MAX."""
+    from . import context
+    live = sorted((t for t in threads() if t["live"]), key=lambda t: -(t.get("opened") or 0))
+    found = [_where(t) for t in live] + [t.spec.get("repo") for t in reversed(store.all_tasks())]
+    try:
+        repos = context.commands_conf().get("repos")
+    except RuntimeError:  # a commands.json that doesn't parse: its repos are none of these
+        repos = None
+    found += list(repos) if isinstance(repos, dict) else []
+    out: dict = {}
+    for path in found:
+        if len(out) >= PROJECTS_MAX:
+            break
+        repo = named_repo_or_none(path) if isinstance(path, str) and path else None
+        if repo and repo not in out and os.path.isdir(repo):
+            out[repo] = True
+    return list(out)
+
+
+def new_chat_options() -> dict:
+    """GET /api/thread/new: what the page's New chat offers. `{on, projects: [{repo, name}],
+    drivers: [{driver, ok, why?}], driver}`: each driver installed here, `ok` when a headless turn
+    can run on it (else `why`, headless.unavailable's: OpenCode's orchestrator model local), and
+    `driver` the one picked first (Claude Code when both can)."""
+    from . import headless
+    drivers = [{"driver": d, "ok": not why, **({"why": why} if why else {})}
+               for d in headless.DRIVERS if headless.installed(d) for why in [headless.unavailable(d)]]
+    return {"on": new_chat_on(), "projects": [{"repo": r, "name": os.path.basename(r) or r} for r in known_projects()],
+            "drivers": drivers, "driver": next((d["driver"] for d in drivers if d["ok"]), None)}
+
+
+def new_chat(body, via: str | None = None) -> tuple[int, dict]:
+    """POST /api/thread/new `{repo, driver, text, cid?}`: a headless conversation in ``repo`` (one
+    known_projects names) on ``driver``, opened with ``text`` as the user's first message (a
+    delegate's: ``via``), and its first turn started. (status, body): 200 `{message, thread,
+    routed: "headless", resume}`; a cid sent before answers its first conversation, opening none.
+    403 `new_chat_off` while chat.json says off; 400 for a bad body or a project it doesn't know
+    (`unknown_project`); 409 `driver_unavailable` for a driver that can't run here, with why."""
+    from . import headless
+    if not new_chat_on():
+        return 403, {"error": "New chat is off: turn it on in Settings, under Web app", "code": "new_chat_off"}
+    if not isinstance(body, dict) or set(body) - NEW_CHAT_KEYS:
+        return 400, {"error": "new is {repo, driver, text, cid?}", "code": "bad_request"}
+    text, cid = str(body.get("text") or "").strip(), body.get("cid")
+    if not text or len(text) > MAX_TEXT:
+        return 400, {"error": f"a message is 1 to {MAX_TEXT} characters", "code": "bad_request"}
+    if cid is not None and not (isinstance(cid, str) and 0 < len(cid) <= 64):
+        return 400, {"error": "bad cid", "code": "bad_request"}
+    if cid and (had := _by_cid(cid)):  # a retry: the conversation its first try opened, never a second
+        if had.get("from") != "user":
+            return 409, {"error": "that cid is another sender's", "code": "conflict"}
+        return 200, {"message": had, **route_view(had)}
+    repo = named_repo_or_none(body.get("repo"))
+    if not repo or repo not in known_projects():
+        return 400, {"error": f"{str(body.get('repo'))[:200]}: not a project Workbench knows (a conversation's, "
+                              "a task's or commands.json's)", "code": "unknown_project"}
+    driver = body.get("driver")
+    if driver not in headless.DRIVERS:
+        return 400, {"error": f"the driver is {' or '.join(headless.DRIVERS)}", "code": "bad_request"}
+    title = " ".join(text.split())
+    t = headless.open_thread(repo, "user", {"driver": driver},
+                             title=title if len(title) <= NEW_TITLE_MAX else title[:NEW_TITLE_MAX - 1].rstrip() + "…")
+    if not t:  # its driver can't run here (OpenCode's orchestrator model local: no second one on the GPU)
+        return 409, {"error": headless.unavailable(driver) or f"{driver} can't run here", "code": "driver_unavailable"}
+    msg = send(text, "user", cid, via=via, thread=t["thread"], repo=repo, held=True)
+    try:
+        start_headless(t["thread"])
+    except (OSError, ValueError) as e:  # the message is sent and held: its next one starts the turn
+        print(f"headless {t['thread']}: {e}", file=sys.stderr)
+    return 200, {"message": msg, **route_view(msg)}
 
 
 def route(repo=None, thread=None, name: str | None = None, rec: dict | None = None) -> dict:
@@ -3563,21 +3679,26 @@ def set_theme(name: str) -> None:
     (#1719 review, 2026-12-03): the first time wb writes this file the user edits."""
     if name not in THEMES:
         raise ValueError(f"{name}: one of {', '.join(THEMES)}")
-    _set_conf("theme", name, "the theme")
+    _set_conf("theme", name, "set the theme")
 
 
 def _set_conf(key: str, value, what: str) -> None:
-    """chat.json's ``key`` set to ``value``, its other keys as they were: ConfigError for a file
-    that doesn't parse or isn't an object (``what`` names the change in the error)."""
+    """chat.json ``key`` set to ``value`` (None: taken out), its other keys as they were, read raw
+    (set_theme's why); ConfigError, naming ``what`` was being done ("set the theme"), for a file
+    that doesn't parse or isn't an object."""
     path = config_path()
     try:
         conf = json.loads(path.read_text()) if path.exists() else {}
     except (ValueError, OSError) as err:
-        raise ConfigError(f"{path} can't be read ({err}): fix it, then set {what}") from None
+        raise ConfigError(f"{path} can't be read ({err}): fix it, then {what}") from None
     if not isinstance(conf, dict):
-        raise ConfigError(f"{path} isn't a JSON object: fix it, then set {what}")
+        raise ConfigError(f"{path} isn't a JSON object: fix it, then {what}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    store.write_json(path, {**conf, key: value})
+    if value is None:
+        conf.pop(key, None)
+    else:
+        conf[key] = value
+    store.write_json(path, conf)
 
 
 _HTML_THEME = re.compile(rb'(<html\b[^>]*?\sdata-theme=")[^"]*(")')
@@ -4009,6 +4130,8 @@ ROUTE_SAYS = {
     "POST /api/thread": "mute or unmute a conversation (#1703)",
     "POST /api/withdraw": "take back a message no conversation has yet (#1704)",
     "POST /api/ask": "answer an OpenCode prompt's card: Allow once, Reject, a question (#1708)",
+    "GET /api/thread/new": "what New chat offers: the projects and the drivers (#1713)",
+    "POST /api/thread/new": "start a headless conversation in a project, with its first message (#1713)",
     "POST /api/tokens": "make a token, or revoke one",
 }
 TOKEN_ACTIVITY_CLIP = 80  # characters of a token's newest message the page shows
@@ -4172,7 +4295,8 @@ ERROR_CODES = {400: "bad_request", 401: "bad_token", 403: "forbidden", 404: "not
                429: "rate_limited", 431: "too_large", 500: "server_error", 501: "not_implemented",
                502: "bad_gateway", 503: "busy", 507: "disk_full"}
 ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", "bad_idempotency_key",
-               "not_audio", "foreign_origin", "not_yours", "out_of_scope", "no_thread")
+               "not_audio", "foreign_origin", "not_yours", "out_of_scope", "no_thread",
+               "new_chat_off", "unknown_project", "driver_unavailable")  # the last three: New chat's (#1713)
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
 # and a test checks it both ways and that each is a branch of its do_<method>; a route ending in
@@ -4180,10 +4304,10 @@ API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#11
 # it (an agent's token on any path outside AGENT_MAY is 403, as it was)
 ROUTES = {"GET": ("/api/health", "/api/state", "/api/stream", "/api/wait", "/api/upload/", "/api/file/",
                   "/api/latest", "/api/shot", "/api/audio", "/api/image", "/api/task", "/api/settings", "/api/stats",
-                  "/api/top", "/api/connect"),
+                  "/api/top", "/api/connect", "/api/thread/new"),
           "PUT": ("/api/upload/",),
           "POST": ("/api/send", "/api/seen", "/api/push", "/api/active", "/api/settings", "/api/transcribe/",
-                   "/api/thread", "/api/withdraw", "/api/tokens", "/api/ask")}
+                   "/api/thread", "/api/withdraw", "/api/thread/new", "/api/tokens", "/api/ask")}
 
 
 def routed(method: str, path: str) -> bool:
@@ -4679,8 +4803,9 @@ class Handler(BaseHTTPRequestHandler):
                                       "or `wb chat token` in their own terminal", "code": "agent_forbidden"})
             return False
         if self.agent and user_only(method, path):  # apart from AGENT_MAY: never an agent's (#1707)
-            self._json(403, {"error": "agent tokens can't answer for the user: a prompt, a form, a consent "
-                                      "or a Settings change is the user's own", "code": "agent_forbidden"})
+            self._json(403, {"error": "agent tokens can't answer for the user: " + (
+                "a new conversation is the user's own click (#1713)" if path == "/api/thread/new" else
+                "a prompt, a form, a consent or a Settings change is the user's own"), "code": "agent_forbidden"})
             return False
         if self.delegate and not delegate_may(method, path):  # #1708: a yes to a prompt is the user's own
             self._json(403, {"error": "only the user answers a prompt, in the web app or the terminal: "
@@ -4837,6 +4962,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"feed": stats.feed(), **admin.reads()})
         if path == "/api/top":  # the Stats view's live part: wb top --json's ticks (TopFeed)
             return self._top()
+        if path == "/api/thread/new":  # what New chat offers (#1713): the projects, the drivers
+            return self._json(200, new_chat_options())
         if path == "/api/connect":  # the Connect page (#1724): the ways in, from ROUTES and the MCP tools
             return self._json(200, connect_data(self.server.server_address[1]))
         name = "index.html" if path in ("/", "/index.html") else path.lstrip("/")
@@ -5137,6 +5264,9 @@ class Handler(BaseHTTPRequestHandler):
             if got != "withdrawn":
                 return self._json(409, {"error": f"{mid} is {got}: it can't be withdrawn now"})
             return self._json(200, {"id": mid, "withdrawn": True, "state": self._snap()})
+        if self.path == "/api/thread/new":  # a conversation the user starts from the page (#1713)
+            code, out = new_chat(body, self.delegate)
+            return self._json(code, {**out, "state": self._snap()} if code == 200 else out)
         if self.path == "/api/active":  # a page on screen and in use: the user is on this device (#959)
             if body:
                 return self._json(400, {"error": "active is {}"})

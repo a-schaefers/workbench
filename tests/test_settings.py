@@ -31,7 +31,8 @@ def expected(key: str, value) -> list[str]:
              "tool-updates": ["studio", "updates", value],  # Keep tools up to date (studio.json)
              "theme": ["chat", "theme", value],  # the web app's theme (#1719)
              "decide": ["decide", value], "decide-via": ["decide", "via", value],  # the decision model (#1722)
-             "web-answers": ["chat", "answers", value]}  # OpenCode's prompts answered from the web (#1708)
+             "web-answers": ["chat", "answers", value],  # OpenCode's prompts answered from the web (#1708)
+             "newchat": ["chat", "newchat", value]}  # New chat from the web app (#1713)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if key in fixed:

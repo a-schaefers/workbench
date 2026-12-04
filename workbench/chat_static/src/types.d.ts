@@ -20,6 +20,7 @@ interface Outgoing { cid: string; text: string; ts: number; error?: string; abou
 type Listener = import('../../../mod/types/wire.js').Listener
 type OpenTask = import('../../../mod/types/wire.js').OpenTask
 type ChatThread = import('../../../mod/types/wire.js').ChatThread
+type NewChatOptions = import('../../../mod/types/wire.js').NewChatOptions
 type AskCard = import('../../../mod/types/wire.js').AskCard
 type AskQuestion = import('../../../mod/types/wire.js').AskQuestion
 type OpenRun = import('../../../mod/types/wire.js').OpenRun

@@ -115,7 +115,9 @@ Open Claude Code in your project, choose the strongest Claude model for the orch
 
 After `/workbench`, talk to the orchestrator agent as you normally would; the first time, it asks a
 few questions to set things up. The web app at `http://localhost:8090/#token=…`, linked from the
-Workbench panel, has the same chat beside the subagents' tasks, your stats and settings.
+Workbench panel, has the same chat beside the subagents' tasks, your stats and settings. Turn on
+New chat in its Settings and it can also start a conversation in one of your projects with no
+terminal open; you can open that conversation in a terminal later.
 
 ## Models and cost
 

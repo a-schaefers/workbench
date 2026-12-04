@@ -906,6 +906,119 @@ paths:
           $ref: "#/components/responses/NotFound"
         "415":
           $ref: "#/components/responses/JsonOnly"
+  /api/v1/thread/new:
+    get:
+      operationId: newChatOptions
+      tags: [user]
+      x-user-only: true
+      summary: "What the page's New chat offers (2.6.3, #1713): the projects Workbench knows and the drivers installed here."
+      responses:
+        "200":
+          description: >-
+            {on, projects, drivers, driver}: on, Settings' New chat; projects, the most recently used first
+            (the live conversations', the tasks', then commands.json's repos); drivers, each installed here,
+            ok when a headless conversation can run on it, else why (OpenCode's orchestrator model local);
+            driver, the one picked first, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [on, projects, drivers, driver]
+                properties:
+                  on:
+                    type: boolean
+                  projects:
+                    type: array
+                    items:
+                      type: object
+                      required: [repo, name]
+                      properties:
+                        repo:
+                          type: string
+                        name:
+                          type: string
+                  drivers:
+                    type: array
+                    items:
+                      type: object
+                      required: [driver, ok]
+                      properties:
+                        driver:
+                          type: string
+                          enum: [claude, opencode]
+                        ok:
+                          type: boolean
+                        why:
+                          type: string
+                  driver:
+                    type: [string, "null"]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: newChat
+      tags: [user]
+      x-user-only: true
+      summary: "The user's New chat (2.6.3, #1713): a headless conversation in a project Workbench knows, opened with its first message."
+      description: >-
+        The user's click, never an agent's (403 agent_forbidden); a delegate's goes as the user's. Off
+        until Settings' New chat is on (403 new_chat_off). repo must be one GET /api/thread/new lists
+        (400 unknown_project); a driver that can't run here is 409 driver_unavailable. A cid sent before
+        answers with the conversation it opened, opening none.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo, driver, text]
+              additionalProperties: false
+              properties:
+                repo:
+                  type: string
+                  description: a project GET /api/thread/new lists (a subdirectory names its repository)
+                driver:
+                  type: string
+                  enum: [claude, opencode]
+                text:
+                  type: string
+                  maxLength: 8000
+                  description: the user's first message
+                cid:
+                  type: string
+                  maxLength: 64
+                  description: the page's id for this click, so a retry opens no second conversation
+      responses:
+        "200":
+          description: the message, the conversation it opened (headless, its resume command), and the state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, thread, routed, resume, state]
+                properties:
+                  message:
+                    $ref: "#/components/schemas/Message"
+                  thread:
+                    type: string
+                  routed:
+                    type: string
+                    enum: [headless]
+                  resume:
+                    type: [string, "null"]
+                  state:
+                    $ref: "#/components/schemas/State"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/JsonOnly"
   /api/v1/seen:
     post:
       operationId: seen
@@ -1151,7 +1264,7 @@ components:
         code:
           type: string
           description: a stable code, for a program
-          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, no_thread, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
+          enum: [bad_request, bad_idempotency_key, bad_token, token_revoked, not_local, agent_forbidden, unknown_host, foreign_origin, not_yours, out_of_scope, no_thread, new_chat_off, unknown_project, driver_unavailable, forbidden, not_found, conflict, expired, length_required, too_large, json_only, idempotency_key_reused, not_audio, rate_limited, server_error, not_implemented, bad_gateway, busy, disk_full]
         retry_after:
           type: number
           description: with rate_limited, seconds to wait
@@ -1451,11 +1564,14 @@ components:
         expire:
           type: number
           description: seconds a message waits before it is never passed on (21600)
+        new_chat:
+          type: boolean
+          description: true while Settings' New chat is on (2.6.3, #1713; chat.json new_chat); absent while off, the default
         threads:
           type: array
           description: >-
-            the orchestrator conversations, only while two or more can take a message (2.6.3, #1703);
-            absent with one or none
+            the orchestrator conversations, only while two or more can take a message, or one wb runs
+            headless (2.6.3, #1703, #1713); absent otherwise
           items:
             $ref: "#/components/schemas/Thread"
         asks:

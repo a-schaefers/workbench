@@ -1089,6 +1089,131 @@
             $('composer').hidden = ro;
         roOn = ro;
     }
+    // New chat (#1713): a conversation started from here, in a project Workbench knows, that wb runs
+    // headless (no terminal shows it; its resume command opens it in one). Made only while Settings'
+    // New chat is on (the state's `new_chat`): off, the default, nothing of it is in the page. Each
+    // one is the user's own click (Start); a driver that can't run (OpenCode's orchestrator model
+    // local: no second orchestrator on the GPU) is listed off, with the computer's reason.
+    let ncBtn = null, ncDlg = null;
+    function drawNewChat() {
+        const on = !!state.new_chat;
+        if (!on && !ncBtn)
+            return;
+        if (!ncBtn) {
+            ncBtn = btn('newchat', 'New chat', () => { void openNewChat(); });
+            ncBtn.id = 'newchat';
+            ncBtn.setAttribute('aria-haspopup', 'dialog');
+            document.querySelector('header.top').append(ncBtn);
+        }
+        ncBtn.hidden = !on;
+        if (!on && ncDlg && ncDlg.open)
+            ncDlg.close();
+    }
+    function newChatDom() {
+        const d = mk('dialog', 'nc');
+        d.id = 'nc';
+        d.setAttribute('aria-labelledby', 'nc-h');
+        const f = mk('form', 'nc-form');
+        const h = mk('h2', 'nc-h', 'New chat');
+        h.id = 'nc-h';
+        const field = (label, el) => { const l = mk('label', 'nc-field'); l.append(mk('span', 'nc-label', label), el); return l; };
+        const repo = mk('select');
+        repo.id = 'nc-repo';
+        const driver = mk('select');
+        driver.id = 'nc-driver';
+        const text = mk('textarea');
+        text.id = 'nc-text';
+        text.rows = 4;
+        text.placeholder = 'Its first message';
+        text.maxLength = 8000;
+        const why = mk('p', 'nc-why');
+        why.id = 'nc-why';
+        why.hidden = true;
+        const start = mk('button', 'nc-start', 'Start');
+        start.type = 'submit';
+        start.id = 'nc-start';
+        const row = mk('div', 'nc-row');
+        row.append(btn('nc-cancel', 'Cancel', () => d.close()), start);
+        f.append(h, mk('p', 'nc-lead', "Workbench runs it here with nobody at a terminal, each turn at its driver's cost; " +
+            'its resume command opens it in one.'), field('Project', repo), field('Driver', driver), why, field('Message', text), row);
+        f.addEventListener('submit', e => { e.preventDefault(); void startNewChat(); });
+        driver.addEventListener('change', () => ncReady());
+        text.addEventListener('input', () => ncReady());
+        d.append(f);
+        document.body.append(d);
+        return d;
+    }
+    let ncOpts = null;
+    function ncReady() {
+        const drv = ncOpts?.drivers.find(d => d.driver === $('nc-driver').value);
+        $('nc-start').disabled = !(ncOpts?.projects.length && drv?.ok && $('nc-text').value.trim());
+    }
+    async function openNewChat() {
+        ncDlg ||= newChatDom();
+        try {
+            const r = await fetch('/api/thread/new', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+            if (!r.ok)
+                throw new Error(String(r.status));
+            ncOpts = await r.json();
+        }
+        catch {
+            toast("New chat: the computer didn't answer. Try again.", { error: true });
+            return;
+        }
+        const o = ncOpts, repo = $('nc-repo'), driver = $('nc-driver');
+        repo.replaceChildren(...o.projects.map(p => { const x = mk('option', null, p.name + ' · ' + p.repo.replace(/^\/home\/[^/]+/, '~')); x.value = p.repo; return x; }));
+        driver.replaceChildren(...o.drivers.map(d => {
+            const x = mk('option', null, (DRIVER_NAMES[d.driver] || d.driver) + (d.ok ? '' : " (can't run here)"));
+            x.value = d.driver;
+            x.disabled = !d.ok;
+            return x;
+        }));
+        if (o.driver)
+            driver.value = o.driver;
+        const why = $('nc-why'), said = [
+            ...(o.projects.length ? [] : ['No project yet: Workbench knows one once a conversation or a task ran in it, or commands.json names it.']),
+            ...(o.drivers.length ? o.drivers.filter(d => !d.ok).map(d => `${DRIVER_NAMES[d.driver] || d.driver}: ${d.why}.`)
+                : ['Neither Claude Code nor OpenCode is installed here.'])
+        ];
+        why.textContent = said.join(' ');
+        why.hidden = !said.length;
+        repo.disabled = !o.projects.length;
+        driver.disabled = !o.drivers.some(d => d.ok);
+        ncReady();
+        if (!ncDlg.open)
+            ncDlg.showModal();
+        $('nc-text').focus();
+    }
+    async function startNewChat() {
+        const repo = $('nc-repo').value, driver = $('nc-driver').value;
+        const box = $('nc-text'), text = box.value.trim(), start = $('nc-start');
+        if (!text || start.disabled)
+            return;
+        start.disabled = true;
+        // one id for this click: a retry of it answers with the conversation it opened, never a second
+        const cid = (start.dataset.cid ||= newId());
+        try {
+            const r = await post('/api/thread/new', { repo, driver, text, cid }), j = await r.json();
+            if (!r.ok) {
+                toast(j.error || 'Not started.', { error: true });
+                return;
+            }
+            delete start.dataset.cid;
+            box.value = '';
+            ncDlg.close();
+            if (j.state)
+                apply(j.state, { reply: true });
+            if (j.thread)
+                toThread(j.thread);
+            toast(`Started in ${repoName(repo)}: ${DRIVER_NAMES[driver] || driver} runs it headless.`);
+        }
+        catch {
+            toast("Not started: the computer didn't answer. Try again.", { error: true });
+        }
+        finally {
+            ncReady();
+        }
+    }
     function render() {
         const all = items(), list = inView(all);
         // a first visit with conversations: the backlog is seen, every conversation's, not only the shown one's (#1703)
@@ -1573,11 +1698,13 @@
             save(K.thread, (s.messages || []).slice(-50)); // a patch without messages: no rewrite (#755)
         state = { messages: s.messages || [], push: s.push || {}, listener: s.listener || null, spend: s.spend || null, expire: s.expire || 0, uploads: s.uploads || null, tasks: s.tasks || [], runs: s.runs || [], commands: s.commands || [], dictate: !!s.dictate,
             driver: s.driver || null, settings: s.settings || null, ...(s.threads ? { threads: s.threads } : {}),
+            ...(s.new_chat ? { new_chat: true } : {}),
             ...(s.asks ? { asks: s.asks } : {}) }; // OpenCode's prompts' cards (#1708): asks.ts draws them
         drawTasks();
         drawRuns();
         drawMic();
         drawStory();
+        drawNewChat();
         drawShown();
         if (state.push.key && !pushSynced) {
             pushSynced = true;

@@ -148,6 +148,13 @@ SIZES = [("all", "Any size (default)", "For roles on Auto, the router may give i
 THEME = [("opencode-dark", "OpenCode dark (default)", "The web app in OpenCode's own dark theme, on every device."),
          ("claude-light", "Claude light", "The web app in Claude's light colours, on every device."),
          ("claude-dark", "Claude dark", "The web app in Claude's dark colours, on every device.")]
+# The web app's New chat (#1713): `wb chat newchat on|off`, chat.json `new_chat`. Off by default: the
+# plan's GPU-only guarantee, no web action starts a turn in a session no TUI shows without an
+# explicit click; on, each conversation is still the user's click
+NEWCHAT = [("off", "Off (default)", "The chat starts no conversation: one opens in a terminal, or for a token you let dispatch."),
+           ("on", "On", "The chat's New chat picks a project Workbench knows and a driver, and runs a headless "
+            "conversation there, each turn at its driver's cost (spend, outside the day cap); its resume "
+            "command opens it in a terminal. Never with a local orchestrator model.")]
 # the decision model (#1722, decide.py): `wb decide <mode>`; its endpoint and model are the command's,
 # not the row's. A row in the web group, drawn as any choice: the studio group is Studio's view, by key
 DECIDE_SAYS = ("A small local model that ranks options (image takes, flow findings) before the "
@@ -294,7 +301,7 @@ BY = ("web", "claude")  # apply()'s writers: the web app's click, Claude's `wb s
 LABELS = {"agents": "Agents", "busy": "When the GPU is busy", "driver": "Driver", "coding": cli.CODING_LABEL,
           "add-role": "Add a role",
           "workflows": "Dynamic workflows", "deep-side": "Deep workflows run on", "cap": "API day cap", "progress": "Progress checks",
-          "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme",
+          "splash": "Opening animation", "probe": "Agent code navigation", "theme": "Theme", "newchat": "New chat",
           "web-answers": "Answer OpenCode's prompts here",
           "optimize": "Optimize", "upstream": "Posting to GitHub", "outbox": "Waiting to post",
           "tool-updates": "Keep tools up to date", "decide": "Decision model",
@@ -1017,6 +1024,7 @@ def _build() -> dict:
     out.append({**_info(STUDIO_POINTER, "shared", "Studio", STUDIO_POINTER_TEXT), "view": "studio"})
     out += studio_rows()
     out.append(_choice("theme", "web", LABELS["theme"], THEME, chat.theme()))
+    out.append(_choice("newchat", "web", LABELS["newchat"], NEWCHAT, "on" if chat.new_chat_on() else "off"))
     out += _decide_rows()
     answers = "on" if chat.answers_on() else "off"
     out.append(_choice("web-answers", "web", LABELS["web-answers"], ANSWERS, answers,
@@ -1350,6 +1358,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["chat", "theme", value]
     if key == "web-answers":
         return ["chat", "answers", value]
+    if key == "newchat":
+        return ["chat", "newchat", value]
     if key == "tool-updates":
         return ["studio", "updates", value]
     if key == STUDIO_LEVEL:
@@ -1674,8 +1684,8 @@ def key_for(argv: list[str]) -> tuple[str, str] | None:
         return "decide-via", rest[1]
     if cmd == "experiment" and len(rest) == 2 and rest[0] == "probe":
         return "probe", rest[1]
-    if cmd == "chat" and len(rest) == 2 and rest[0] == "theme":
-        return "theme", rest[1]
+    if cmd == "chat" and len(rest) == 2 and rest[0] in ("theme", "newchat"):
+        return rest[0], rest[1]
     if cmd == "chat" and len(rest) == 2 and rest[0] == "answers":
         return "web-answers", rest[1]
     if a == ["optimize", "start"]:
@@ -1768,6 +1778,8 @@ def current(key: str):
             return chat.theme()
         if key == "web-answers":
             return "on" if chat.answers_on() else "off"
+        if key == "newchat":
+            return "on" if chat.new_chat_on() else "off"
         if key == "probe":
             return context.experiments().get("probe", "off")
         if head == "size":
