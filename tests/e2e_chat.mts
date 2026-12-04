@@ -2111,6 +2111,52 @@ async function run(engine: string, device?: string) {
     wb('chat', 'reply', '--text', 'Trays done.')
     await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Trays done.')
   })
+  await check("a message sent before the conversations load goes to the one the address names, and from All waits for the list, then asks which (#1795)", async () => {
+    // #1795 (2026-12-04): on a slow reload of Alpha's link, Send went before the list came, with no
+    // conversation, for whichever session listens (another project's too). The server's state is
+    // held back 1.5 s here by this tab's own fetch (e2e-hold), so each send below goes before it
+    const procs: ChildProcess[] = [], live = () => { const p = spawn('sleep', ['600'], { stdio: 'ignore' }); procs.push(p); return p.pid! }
+    const threadsFile = join(home, 'state/chat/threads.jsonl'), repo = join(home, 'threads-repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    const open = (id: string, title: string) => appendFileSync(threadsFile, JSON.stringify({ kind: 'open', thread: 'claude:' + id,
+      driver: 'claude', session: id, pid: live(), events: live(), cwd: repo, repo, title, ts: Date.now() / 1000 }) + '\n')
+    const mine = (text: string) => messages().find(m => m.text === text)
+    const early = (text: string) => page.evaluate((t: string) => {  // typed and sent at once, before the list
+      if (document.getElementById('threads')?.offsetParent) return 'the list came first'
+      const i = document.getElementById('input') as HTMLTextAreaElement
+      i.value = t; i.dispatchEvent(new Event('input'))
+      ;(document.getElementById('send') as HTMLButtonElement).click()
+      return ''
+    }, text)
+    try {
+      open('e2e-alpha', 'Alpha work'); open('e2e-beta', 'Beta work')
+      await page.evaluate(() => { location.hash = 't/claude:e2e-alpha' })
+      await until(async () => (await page.locator('#th-list .th').count()) === 3)
+      await page.evaluate(() => sessionStorage.setItem('e2e-hold', '1'))
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      const said = await early('early, for Alpha')
+      if (said) throw new Error(said)
+      await until(() => mine('early, for Alpha')).catch(() => { throw new Error('never sent') })
+      if (mine('early, for Alpha')!.thread !== 'claude:e2e-alpha') throw new Error(JSON.stringify(mine('early, for Alpha')))
+      // from All: held in the outbox until the list comes, then "To which conversation?"
+      await page.evaluate(() => { history.replaceState(null, '', '#chat') })
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      const fromAll = await early('early, from All')
+      if (fromAll) throw new Error(fromAll)
+      await until(async () => await page.locator('#th-pick').isVisible())
+      if (mine('early, from All')) throw new Error('sent before a conversation was chosen: ' + JSON.stringify(mine('early, from All')))
+      await page.click('#th-pick button[data-thread="claude:e2e-beta"]')
+      await until(() => mine('early, from All')?.thread === 'claude:e2e-beta')
+    } finally {
+      await page.evaluate(() => sessionStorage.removeItem('e2e-hold'))
+      for (const p of procs.splice(0)) p.kill()
+      rmSync(threadsFile, { force: true })
+      writeFileSync(join(home, 'state/chat/listener.json'), '{}')
+      await page.evaluate(() => { location.hash = 'chat' })
+    }
+    wb('chat', 'reply', '--text', 'Early sends done.')
+    await until(async () => (await page.locator('.row.claude .bubble').last().textContent()) === 'Early sends done.')
+  })
   await check('New chat, turned on in Settings: a project Workbench knows and a driver, Start, and the headless conversation opens with its first reply (#1713)', async () => {
     // the server again with a fake `claude` first on its PATH (it prints claude -p's JSON result),
     // so a headless turn never runs a real one; the project, a task's of the last 30 days

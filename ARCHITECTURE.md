@@ -10045,7 +10045,12 @@ conversation, and the hosts honour it:
   `To which conversation?` (`#th-pick`, a button for each live one, and Cancel) and sends nothing
   until one is chosen (`sendTo`, `askTo`; the outbox item keeps it, `Outgoing.thread`, so a retry
   goes to the same one). With one or none it sends none, and an unaddressed message runs the one
-  listener's path below, byte for byte (the golden test).
+  listener's path below, byte for byte (the golden test). Before the server's first state the list
+  isn't known (#1795, 2026-12-04: a send on a slow reload of Alpha's link went with none, for
+  another project's listener to take): the address's conversation (`#t/<id>`, `thView`) is the
+  destination from the first paint; from All the item waits in the outbox (`Outgoing.wait`, `WAIT`)
+  and `address` settles it once that state came (`apply` flushes it), as the box would then, the
+  picker asking with two or more (its Cancel leaves it not sent, a retry asking again).
 - **The hosts** deliver an addressed message only into their own conversation, listening or not
   (`mod/hooks/deliver.ts`, both hosts': `addressedTo`; the mod's `listen`, the plugin's
   `ChatLane.addressed`: *The mod, inside*, *The web chat on OpenCode*), and never through the
@@ -16263,7 +16268,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   #1704 retries any refusal but ` expired: `); `lateNote` (`LATE_MS`) in both hosts' prompts; `chat.withdraw` and its receipt
   (`how: "withdrawn"`) ↔ `chat.thread`'s `withdrawn` ↔ `app.ts`'s `addressedMeta` ↔ docs/chat-api.md and chat-api.yaml;
   `chat.taken_in` ↔ the hosts' acks (`--how now`, the thread on the receipt) and turn ends; `test_chat_threads.Addressed`'s
-  `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 check ↔ `sendTo`, `askTo`, `#th-pick`, `#th-ro`.
+  `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 and #1795 checks ↔ `sendTo`, `askTo`, `address`, `#th-pick`, `#th-ro`.
 - **Owed answers** (#1705): `chat.OWED_HOW` ↔ the hosts' ack `--how` words; `chat.answers` ↔ the mod's `owedAtTurnEnd` and
   `chat.owed` (one rule, by conversation there); `wb status`'s `owed: ` opening ↔ the mod's prompt.context and the plugin's
   `openListed` (kept after `no open tasks`); `chat.owed_note` ↔ `Task.notify`'s kinds and the skill's *Agents on the web chat*;

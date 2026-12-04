@@ -1032,8 +1032,16 @@
             return rowThread(r);
         return (a.task && (state.tasks || []).find(k => k.name === a.task)?.thread) || '';
     }
-    // the conversation a send goes to: '' for none (one or none can take a message), null: the user picks
+    // the conversation a send goes to: '' for none (one or none can take a message), null: the user
+    // picks. Before the server's first state the list isn't known, and a send from the address's
+    // conversation went out with none, for another project's listener to take (#1795, 2026-12-04):
+    // then the address's conversation (or the row's it answers), else WAIT, held in the outbox
+    // until that state says (`address`)
+    const WAIT = '\u0000wait';
+    const toFields = (to) => to === WAIT ? { wait: true } : to ? { thread: to } : {};
     function sendTo(pref = '') {
+        if (!live)
+            return thView || pref || WAIT;
         if (!threadsOn())
             return '';
         const open = openThread();
@@ -1042,7 +1050,7 @@
         return liveThread(pref) ? pref : null;
     }
     // "To which conversation?": one button for each that can take a message, over the box
-    function askTo(then) {
+    function askTo(then, cancel) {
         let box = document.getElementById('th-pick');
         if (!box) {
             box = mk('div', 'th-pick');
@@ -1053,7 +1061,10 @@
         }
         const done = () => { box.hidden = true; box.replaceChildren(); };
         const live = (state.threads || []).filter(t => t.live);
-        box.replaceChildren(mk('span', 'th-pick-text', 'To which conversation?'), ...live.map(t => { const b = btn('th-all', t.title, () => { done(); then(t.thread); }); b.dataset.thread = t.thread; return b; }), btn('th-all', 'Cancel', () => { done(); input.focus(); }));
+        box.replaceChildren(mk('span', 'th-pick-text', 'To which conversation?'), ...live.map(t => { const b = btn('th-all', t.title, () => { done(); then(t.thread); }); b.dataset.thread = t.thread; return b; }), btn('th-all', 'Cancel', () => { done(); if (cancel)
+            cancel();
+        else
+            input.focus(); }));
         box.hidden = false;
         box.querySelector('button')?.focus();
     }
@@ -1833,6 +1844,7 @@
             build = s.build;
         if (s.theme && s.theme !== kept && !themeHeld())
             setTheme(s.theme, true);
+        const first = !live;
         live = true;
         reachable = true;
         if (!quiet)
@@ -1862,6 +1874,8 @@
         nearAgain();
         drawBadge();
         emit('state', state);
+        if (first && (held?.wait || outItems().some(o => o.wait)))
+            flush(true); // held for this state (#1795)
     }
     // A patch (chat.patch, #755): for messages, `put` (rows new or changed, by id: replaced
     // where they are, else added at the end, as the server's lists grow) and `drop` (ids gone); every
@@ -2849,6 +2863,10 @@
             for (const o of [...outbox, ...(held ? [held] : [])]) {
                 if (o !== held && (o.error || !load(OUT + o.cid, null)))
                     continue; // refused, or sent by another tab meanwhile
+                if (o.wait && !address(o)) {
+                    again ||= live;
+                    continue;
+                } // where it goes not known yet, or the user picks (#1795)
                 let file = null;
                 try { // its files first, each once (#623): a refusal says which file and why
                     for (const f of o.files || []) {
@@ -2934,6 +2952,36 @@
             }
         }
     }
+    // a message held for the server's first state (WAIT, #1795): addressed once it came, as the box
+    // would have then; with two or more conversations from All, the user picks (unless the picker is
+    // up already), and Cancel leaves it not sent, a retry asking again. True once it can go
+    const picking = () => { const b = document.getElementById('th-pick'); return !!b && !b.hidden; };
+    function address(o) {
+        if (!live)
+            return false;
+        const to = sendTo(aboutThread(o.about));
+        const settle = (t) => { delete o.wait; if (t)
+            o.thread = t; if (o !== held)
+            keep(o); };
+        if (to !== null) {
+            settle(to);
+            return true;
+        }
+        if (!picking())
+            askTo(t => { settle(t); render(); flush(true); }, () => {
+                if (o === held) {
+                    held = null;
+                    armSend();
+                    banner('Not sent: no conversation chosen. Your message is still in the box.', true);
+                }
+                else {
+                    o.error = 'no conversation chosen';
+                    keep(o);
+                    render();
+                }
+            });
+        return false;
+    }
     const newId = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
     function send(to) {
         const text = input.value.trim();
@@ -2945,7 +2993,7 @@
             askTo(t => send(t));
             return;
         } // from All, with two or more: which one (#1704)
-        const o = { cid: newId(), text, ts: now(), ...(about ? { about } : {}), ...(files.length ? { files } : {}), ...(dest ? { thread: dest } : {}) };
+        const o = { cid: newId(), text, ts: now(), ...(about ? { about } : {}), ...(files.length ? { files } : {}), ...toFields(dest) };
         if (!save(OUT + o.cid, o)) { // not stored, so not cleared: sent from here, kept till it lands
             held = o;
             sendBtn.disabled = true;
@@ -2978,7 +3026,7 @@
             askTo(t => pick(a, t));
             return;
         }
-        const o = { cid: newId(), text: a.images ? `Keep ${a.n}: ${a.name}` : `Keep take ${a.n}: ${a.name}`, ts: now(), about: a, ...(dest ? { thread: dest } : {}) };
+        const o = { cid: newId(), text: a.images ? `Keep ${a.n}: ${a.name}` : `Keep take ${a.n}: ${a.name}`, ts: now(), about: a, ...toFields(dest) };
         if (!save(OUT + o.cid, o)) {
             held = o;
             banner('Sending…');
@@ -3002,7 +3050,7 @@
             return;
         }
         const files = (m.files || []).map(({ id, name, size, type }) => ({ id, name, size, type }));
-        const o = { cid, text: m.text, ts: now(), ...(m.about ? { about: m.about } : {}), ...(files.length ? { files } : {}), ...(dest ? { thread: dest } : {}) };
+        const o = { cid, text: m.text, ts: now(), ...(m.about ? { about: m.about } : {}), ...(files.length ? { files } : {}), ...toFields(dest) };
         if (!save(OUT + o.cid, o)) {
             banner('Not sent: this browser keeps no outbox here. Copy it into the box.', true);
             return;
