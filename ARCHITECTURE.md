@@ -5732,9 +5732,9 @@ flags refused by name (`cli.AGENT_FLAGS`: `--model`, `--test`, `--skill`, `--ima
 and the ownership keys every start writes (`cli._owner_keys`). Its runner (`runner.generate`, from `drive`) sets
 the status as `drive` does, holds for `--after`, makes the checkout, runs `images.generate`, `audio.generate` or `videos.generate`
 (`wait`: queued on the GPU with the tasks; each line into status `last`) into `tasks/<task>/candidates/`
-(`runner.GENERATED`, emptied first, so a resume makes a fresh set), then raises `review` naming each candidate
+(`runner.GENERATED`), then raises `review` naming each candidate
 with its check line (also round 1's `summary.md`, `wb report`'s; status `candidates`), or `failed` with the
-engine's error (`cause: model`). `wb accept <task> --pick FILE [--as PATH] -m "…"` copies the candidate (a name
+engine's error (`cause: model`) and how many candidates are made and kept. A resume keeps the candidates a run before published (`runner.kept_candidates`: each with a sidecar holding its seed) and makes only `n` less those, from the seed after the last one used, clearing what a cut-off run left half made; its review lists them all, a kept one `(made before the resume)` (#1801, 2026-12-04: it emptied the folder and made all `n` again, so an online engine that failed after two of four was paid for seven). `wb accept <task> --pick FILE [--as PATH] -m "…"` copies the candidate (a name
 or path in `candidates/`, `cli.candidates_of`: not a `.json` sidecar nor a clip's spectrogram) to PATH in the
 worktree (repo-relative; default `assets/<file>`; absolute, `..`, `.git/` or a link out refused, exit 2:
 `cli._picked`, `_place_pick`; a file on the way, `--as <file>/x.png`, said, exit 2) and commits it through the normal accept (a commit that fails takes back the copy git doesn't track, `_unplace_pick`: a retry with another `--pick` committed both, the review of #1652), `--include` implied for it (a 2 MB PNG is
@@ -5747,7 +5747,7 @@ step by phase: queued or running `wb wait`, at review `--pick` or a new start, s
 a failed engine's wake sends to as `wb feedback`; `verify` and `shot` reached the agent's lane and called task.json
 damaged, the review of #1652; `takeover --all` skips it, `not an agent's: …`); its review wakes with `PICK_NEXT`
 (the mod's and the OpenCode plugin's `NEXT.review`, when the notice holds `wb accept <task> --pick `: no diff and
-no `wb feedback`), and the OpenCode plugin's `workbench_accept` takes `pick` and `as`; `wb resume` runs the engine again; `wb stop` and a signal stop it as any task (the engine's
+no `wb feedback`), and the OpenCode plugin's `workbench_accept` takes `pick` and `as`; `wb resume` runs the engine again for the rest, and it, `wb stop`, a failed engine's notice, a signal's and a reaped runner's say what it keeps and makes (`runner.resume_words`); `wb stop` and a signal stop it as any task (the engine's
 group killed by `media.run_group`; `runner.stopped_aside` has nothing to set aside); `wb discard` as usual. `wb
 status` says `gen  <kind> <engine>` (`cli.status_model`), `wb top` and the web app the label, `wb watch` `generator
 <kind> <engine> · N candidate(s)` (`transcript.model_line`). `wb image --role <role>`, `wb audio --role <role>` and `wb video --role <role>`
@@ -14179,7 +14179,8 @@ $WB_HOME (~/.local/state/workbench)
     steps.bundle                 an accepted task's base..tip (gitops.bundle_steps, STEPS_BUNDLE), kept with the task for wb bench add
     left-out/                    wb accept's copy of the ignored files changed since the agent stopped, or by its shell, that the commit left out (cli._keep_left, #1179's review, #1210); a copy that failed, or files past NEW_FILES_MAX or LEFT_KEPT_MAX, keep the worktree instead (#1787)
     brief.md  candidates/        a generator role's task (#1652): the spec, its engine's brief (runner.BRIEF); the files it made, each
-                                 with its .json sidecar (a clip's .png spectrogram too), runner.GENERATED, what wb accept --pick takes
+                                 with its .json sidecar (a clip's .png spectrogram too), runner.GENERATED, what wb accept --pick takes;
+                                 kept by wb resume, which makes only the rest (runner.kept_candidates, #1801)
     images/<k>-<name>.<ext>      --image's copies (wb start, feedback, next; #1199): out of the worktree and the diff, read by the agent's
                                  OpenCode (run -f) and its read tool; status `images` [{file, round}] (runner.attachments)
     .export-<sid>.json           an earlier session's export, made once before a handover, for wb watch

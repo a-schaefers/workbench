@@ -53481,6 +53481,72 @@ class RoleResolution(Base):
             self.assertIn(f"no agent: wb {argv[0]} has no code to", err)
             self.assertNotIn("damaged", err)
 
+    def test_resuming_a_generator_task_keeps_the_candidates_it_made_and_makes_only_the_rest_from_the_next_seed_1801(self):
+        # #1801 (2026-12-04): a resume emptied candidates/ and made all n again: an online engine that
+        # failed after two of four images was paid for seven. The ones made are kept, the rest made
+        # from the seed after the last, all of them at review, and the failure and resume say so
+        tmp = Path(self.tmp.name)
+        fake, calls, broken = tmp / "fake_engine.py", tmp / "calls.log", tmp / "broken"
+        fake.write_text(
+            "import sys, pathlib\n"
+            f"calls = pathlib.Path({str(calls)!r})\n"
+            "n = len(calls.read_text().split()) if calls.exists() else 0\n"
+            "calls.open('a').write(sys.argv[2] + '\\n')\n"
+            f"if n >= 2 and pathlib.Path({str(broken)!r}).exists():\n"
+            "    sys.exit('the service is down')\n"
+            "open(sys.argv[1], 'wb').write(" + repr(IMAGE_PNG) + ")\n")
+        broken.touch()
+        os.environ["WB_IMAGES"] = str(tmp / "images.json")
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps(
+            {"paid": {"command": f"{sys.executable} {fake} {{out}} {{seed}}", "online": True}}))
+        self.set_role("add", "icons", "--label", "Icons", "--used-for", "app icons")
+        self.set_role("icons", "--generator", "image:paid")
+        self.assertEqual(self.begin("t-gen", "--role", "icons", "--candidates", "4")[0], 0)
+        task = store.Task("t-gen")
+        runner.drive(task)
+        self.assertEqual(store.Task("t-gen").status["phase"], "failed")
+        first = cli.candidates_of(task)
+        self.assertEqual(len(first), 2)
+        made = {p: p.read_bytes() for p in first}
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]["text"]
+        self.assertIn("2 of 4 candidate(s) are made and kept. Once it can run, wb resume t-gen keeps the 2 "
+                      "candidate(s) made and makes the other 2", notice)
+        code, _, err = self.wb("feedback", "t-gen", "--text", "carry on")
+        self.assertEqual(code, 2)
+        self.assertIn("wb resume t-gen keeps the 2 candidate(s) made and makes the other 2", err)
+        out = task.dir / runner.GENERATED
+        (out / ".wb-image-cut").mkdir()                 # what a run killed mid-candidate leaves
+        (out / "half-made-99.json").touch()
+        broken.unlink()
+        code, said, err = self.wb("resume", "t-gen")
+        self.assertEqual(code, 0, err)
+        self.assertIn("resumed t-gen: its engine keeps the 2 candidate(s) made and makes the other 2", said)
+        runner.drive(store.Task("t-gen"))
+        st = store.Task("t-gen").status
+        self.assertEqual(st["phase"], "review", st.get("last"))
+        seeds = [int(s) for s in calls.read_text().split()]
+        self.assertEqual(seeds, [seeds[0] + i for i in (0, 1, 2, 2, 3)])   # 5 calls, not 2 + 1 + 4
+        picks = cli.candidates_of(task)
+        self.assertEqual(len(picks), 4)
+        self.assertEqual(sorted(json.loads(p.with_suffix(".json").read_text())["seed"] for p in picks),
+                         [seeds[0] + i for i in range(4)])
+        self.assertEqual({p: p.read_bytes() for p in first}, made)
+        self.assertFalse((out / ".wb-image-cut").exists() or (out / "half-made-99.json").exists())
+        self.assertEqual(sorted(st["candidates"]), sorted(p.name for p in picks))
+        notice = [r for r in store.notices() if r["task"] == "t-gen"][-1]
+        self.assertEqual(notice["kind"], "review")
+        self.assertIn("made 4 candidate(s)", notice["text"])
+        for p in picks:
+            self.assertIn(str(p), notice["text"])
+        self.assertEqual(notice["text"].count("(made before the resume)"), 2)
+        # cut off after the last one was made: a resume makes none and raises their review
+        store.Task("t-gen").set_status(phase="failed")
+        code, said, err = self.wb("resume", "t-gen")
+        self.assertIn("its engine keeps the 4 candidate(s) made and raises their review", said)
+        runner.drive(store.Task("t-gen"))
+        self.assertEqual((store.Task("t-gen").status["phase"], len(calls.read_text().split())), ("review", 5))
+        self.assertEqual(len(cli.candidates_of(task)), 4)
+
     def test_a_generator_role_on_an_online_engine_makes_one_candidate_and_is_refused_in_a_local_only_repo(self):
         # The owner, 2026-12-02: a paid service as a role's engine, run as a task, as wb image does it
         tmp = Path(self.tmp.name)

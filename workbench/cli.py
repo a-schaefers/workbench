@@ -621,7 +621,9 @@ def reap(task: store.Task, quiet: bool = False) -> bool:
     task.notify("failed", f"task {task.name}: the runner{' on ' + far if far else ''} died "
                 f"without a report ({silent}killed, out of memory or a reboot{'; the disk has ' + store.gb(free) + ' free' if full else ''}); "
                 f"see {task.dir / 'runner.log'}. wb resume {task.name} "
-                "continues it in a fresh session", round=st.get("round"), cause="died")  # #582
+                # a generator's: the candidates it made are kept (#1801, 2026-12-04)
+                + (runner.resume_words(task) if generator_task(task.spec) else "continues it in a fresh session"),
+                round=st.get("round"), cause="died")  # #582
     return True
 
 
@@ -2471,7 +2473,7 @@ def _no_agent(task: store.Task, what: str, why: str = "has no one to reach") -> 
     refusal named only --pick, of candidates that were never made (the review, 2026-11-28)."""
     if gen := generator_task(task.spec):
         name, phase = task.name, task.status.get("phase")
-        then = (f"wb resume {name} makes its candidates again; wb discard {name} drops it"
+        then = (f"wb resume {name} {runner.resume_words(task)}; wb discard {name} drops it"
                 if phase in ("stuck", "failed") else
                 f"wb wait {name}: its review notice names the candidates" if phase in LIVE else
                 f"wb accept {name} --pick <file> keeps a candidate; wb discard {name}, then a new "
@@ -3931,7 +3933,7 @@ def cmd_stop(a):
     aside = _stop_aside(task, "wb stop")
     task.set_status(phase="stuck", last="stopped by the reviewer", pid=None)
     _ack_all(task)  # else the mod's safety net wakes Claude about the stop it just made
-    print(f"stopped {a.name}; " + ("wb resume makes its candidates again, wb discard drops it"
+    print(f"stopped {a.name}; " + (f"wb resume {runner.resume_words(task)}, wb discard drops it"
                                    if generator_task(task.spec) else  # no agent to correct (#1652)
                                    "wb resume continues it in a fresh session, wb feedback with "
                                    "corrections, wb discard drops it"))
@@ -4057,14 +4059,16 @@ def _resume(task: store.Task) -> None:
         die(why)
     if runner_alive(task):
         die(f"{name}'s runner is still running")
-    if generator_task(task.spec):  # #1652: its engine makes the candidates again, from the brief
+    if generator_task(task.spec):  # #1652: its engine makes the candidates from the brief
         handled = store.now()
+        # the candidates made before are kept, only the rest made (#1801, 2026-12-04), and said so
+        does = runner.resume_words(task)
         task.set_status(phase="queued", last="resumed by the reviewer", round_for="resume")
         task.event({"ts": store.now(), "round": st.get("round", 1), "kind": "resumed",
-                    "text": f"{_actor()} resumed the task: its engine makes the candidates again"})
+                    "text": f"{_actor()} resumed the task: its engine {does}"})
         spawn_runner(task)
         _ack_all(task, upto=handled)
-        print(f"resumed {name}: its engine makes the candidates again")
+        print(f"resumed {name}: its engine {does}")
         return
     if not _rechecks_out(task):
         _need_worktree(task)
