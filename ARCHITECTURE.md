@@ -1737,7 +1737,9 @@ a pass over `FROZEN_SECS` (60 s) was a freeze and counts as nothing; `ask_mcp.Wa
   least of `KEEP_WARM_S`, silence and the think budget, `runner.agent_commands(task, run)` looks
   for the round's processes (its `WB_RUN`) whose `SHELL` the shell shim gave back (OpenCode, its MCP
   and language servers keep the shim's), the outermost of each (`_procs`: /proc, else ps and
-  `KERN_PROCARGS2`); what still ran when the last shell call came back (every process of the round, `every=True`: one
+  `KERN_PROCARGS2`; zombies left out, and a process caught mid-exec, its environ empty or
+  EACCES for that moment, given its parent's: a command started just before its call returned
+  was missed by the snapshot below, then read as one in the foreground, CI 2026-12-03); what still ran when the last shell call came back (every process of the round, `every=True`: one
   still in the shim then, before its `exec` of the shell, was read as a new command, 2026-11-28) is a job left in the
   background (a dev server), never a wait, so a model thinking beside it is still nudged. The
   silence stop then says ", waiting on a command the agent runs". Once the turn is over (last

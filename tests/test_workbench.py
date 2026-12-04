@@ -2857,6 +2857,27 @@ class Lifecycle(Base):
             self.assertEqual(runner.agent_commands(task, "r1"), {4242})
             self.assertEqual(runner.agent_commands(task, "r1") - left, set())  # left running, not new
 
+    def test_a_command_caught_mid_exec_counts_as_its_parents_run(self):
+        # CI, runs 47224242829 and 47225125219 (2026-12-03): the snapshot at a shell call's return
+        # read the command it left running mid-exec (its environ empty, or EACCES), missed it, then
+        # counted it as a command in the foreground: no think stop, and the task never stuck
+        sh = subprocess.Popen(["sh", "-c", "sleep 30 & echo $!; wait"], stdout=subprocess.PIPE, text=True,
+                              env={**os.environ, "WB_RUN": "r-exec"}, start_new_session=True)
+        self.addCleanup(sh.wait)
+        self.addCleanup(os.killpg, sh.pid, signal.SIGKILL)
+        self.addCleanup(sh.stdout.close)
+        child, real = int(sh.stdout.readline()), Path.read_bytes
+        for caught in (b"", PermissionError(13, "Permission denied")):
+            def read(path, caught=caught):
+                if path != Path(f"/proc/{child}/environ"):
+                    return real(path)
+                if isinstance(caught, Exception):
+                    raise caught
+                return caught
+            with mock.patch.object(Path, "read_bytes", read):
+                envs = {pid: env for pid, _, env in runner._procs()}
+            self.assertIn(b"WB_RUN=r-exec", envs[child], caught)
+
     def test_a_job_left_in_the_background_spares_a_thinking_model_no_nudge(self):
         # #1386's fix waits on a command in the foreground only: one a shell call left running
         # (a dev server) is no wait, and the model thinking beside it is nudged, then stopped
@@ -42151,8 +42172,14 @@ class ApiDiscovery(Base):
                 os.kill(pid, 0)
             except ProcessLookupError:
                 return False
-            try:  # a zombie waiting on its new parent is gone too
-                return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+            # A zombie waiting on its new parent is gone too, and so is one being reaped (X) or
+            # reaped since the kill(0): a zombie read gone ended the wait, and the last check met
+            # its reaping between the two reads, so the dead OpenCode "outlived the timeout" (CI,
+            # run 47224139393, 2026-12-03). Without /proc (macOS) it can't tell.
+            try:
+                return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+            except (FileNotFoundError, ProcessLookupError):
+                return not Path("/proc/self").exists()
             except OSError:
                 return True
         deadline = time.time() + 10

@@ -965,11 +965,24 @@ class Runs(Base):
         return str(p)
 
     def wait_run(self, name, phases, timeout=120):
+        # The driver writes a phase, then the notice that says it (_finish, _pause_at_budget,
+        # _checkpoint): read as soon as the phase showed, the notices lacked it, ['run_paused']
+        # for ['run_paused', 'run_done'] (CI run 47224139393, 2026-12-03). A phase this wait saw
+        # the run come to is returned once its notice is in too (one the driver always writes).
         deadline = time.time() + timeout
+        before = None  # when the run was last seen in another phase
         while time.time() < deadline:
+            seen = time.time()
             st = runs.Run(name).status
             if st.get("phase") in phases:
+                if before is not None and st["phase"] in ("review", "paused", "checkpoint", "failed"):
+                    end = min(deadline, time.time() + 30)
+                    while time.time() < end and not any(
+                            r.get("phase") == st["phase"] and r.get("ts", 0) >= before - 0.01
+                            for r in self.run_notices(name)):
+                        time.sleep(0.1)
                 return st
+            before = seen
             time.sleep(0.3)
         log = (runs.run_dir(name) / "driver.log")
         self.fail(f"run {name} still {runs.Run(name).status}; journal {runs.Run(name).journal()[-6:]}; "
