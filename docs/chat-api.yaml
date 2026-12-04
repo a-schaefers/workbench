@@ -1218,8 +1218,8 @@ components:
         The user's token (chat-token), or an agent's (`wb chat token add <name>`, `wba-…`), which
         works only from this machine and sees only its own conversation, and is 403 agent_forbidden
         on every route that answers for the user (a prompt, a form, a consent, a Settings change).
-        The web app's own page may send its session cookie (wb_session: HttpOnly, SameSite=Strict,
-        set on its first request with the user's token) with its proof (the X-WB-Session header that
+        The web app's own page sends its session cookie (wb_session_<id>: HttpOnly, SameSite=Strict,
+        set on its first request with the user's token, set again while in use) with its proof (the X-WB-Session header that
         answer said) in place of this header, never the cookie alone; a client never needs it.
   parameters:
     IdempotencyKey:

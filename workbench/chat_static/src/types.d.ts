@@ -53,7 +53,6 @@ interface Posted { ok: boolean; status: number; headers: Headers; json(): Promis
 interface WbInit extends Omit<RequestInit, 'body'> { body?: BodyInit | object | null }
 interface WbView { mount?(at: HTMLElement): void; show?(): void; hide?(): void }
 interface WbApi {
-  token(): string
   api(path: string, init?: WbInit): Promise<Response>
   post(path: string, body: unknown): Promise<Posted>
   view(name: string, mod: WbView): void

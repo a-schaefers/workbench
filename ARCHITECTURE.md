@@ -8988,12 +8988,23 @@ old generation's page and Settings until OpenCode removed it, then exited (#1525
   the roster doesn't know (`chat.mute`, #1703: *Threads*, the page's list).
 
 **The page** (`chat_static/`; no inline script, for the CSP). The token comes from the fragment (or
-`?token=`) into `localStorage` `wb-chat-token` and leaves the address bar before anything else reads the hash (other keys: `wb-chat-thread`, the
+`?token=`), leaves the address bar before anything else reads the hash, and is held in memory only until
+its first answer (#1707's cookie-only page, 2026-12-04): that answer sets the page's session (*CSRF and
+origin*) and says its proof, which the page keeps in `localStorage` `wb-chat-proof` and sends as
+`X-WB-Session` from then on, never the token again (`keyedFetch`, the uploads' XHR too; `keying`: one
+request carries the token at a time, for `CONNECT_MS` at most, since two would each set a session and the proof kept could be
+the dropped cookie's; the token goes once an answer says a proof, or takes the stored one sent beside
+it). The token is never stored: an older page's `wb-chat-token` is taken to a session once, then
+removed. A 401 asks for the link again (`refused`): "That key was not accepted." when the token went,
+else "This page's session ended (the computer has a new key, or the page went 30 days unused).", unless
+another tab stored a newer proof meanwhile (taken, as a `storage` event takes it at once); Forget
+the key drops the proof (other keys: `wb-chat-thread`, the
   last 50 for a reload; `wb-chat-seen`, 500 ids not replayed; `wb-chat-draft`, `wb-chat-about`, `wb-chat-hint`, `wb-chat-dictate`;
   Settings' `wb-settings-open`, its folded cards' state; Studio's `wb-studio-open` and `wb-studio-draft`, *The Studio view*;
   the tour's `wb-tour-seen` and `wb-tour-always`, *The tour*); over https the manifest
-link carries `?k=<token>`, since an iPhone app has its own storage. The stream is a `fetch` with the
-bearer header (EventSource can't send one): each connection starts with a whole state, patches
+link carries `?k=<token>` while this load holds the token (a link opened, or pasted), since an iPhone
+app has its own storage, cookies too; an install from a later load is unkeyed, and asks for the link once.
+The stream is a `fetch` with the key's header (EventSource can't send one): each connection starts with a whole state, patches
 merge by id (`merge`), and a POST reply or `/api/state` older than the newest state's `now`
 (`stamp`) is skipped (#755); it asks `/api/state` at once beside the stream, and a page hidden
 `HIDDEN_GRACE_MS` 60 s drops its stream. The outbox is one localStorage key per message (`wb-chat-out-<cid>`;
@@ -9090,8 +9101,8 @@ The manifest has no shortcuts to the views: the keyed one is built in `chat.py`,
 would open an iPhone app keyless.
 
 **The views' API** (`window.WB`, frozen, set by `app.ts` before `stats.ts`, `studio.ts`, `connect.ts`, `settings.ts`, `tour.ts` and `asks.ts` (OpenCode's prompts' cards, #1708) run:
-`defer`, after it; `stats.css`, `settings.css`, `studio.css`, `connect.css` after `app.css`): `token()` (`''` without a key),
-`api(path, init?)` (`fetch` with the bearer header and `cache: 'no-store'`; a plain-object body is
+`defer`, after it; `stats.css`, `settings.css`, `studio.css`, `connect.css` after `app.css`; no `token()`: the page
+holds no token past its first answer, #1707), `api(path, init?)` (`keyedFetch`, the key's header, and `cache: 'no-store'`; a plain-object body is
 sent as JSON, and a JSON or string body gets `Content-Type: application/json`), `post(path, body)`
 (`app.ts`'s `post`: JSON, the key, given up after `POST_MS` of silence; a `{ok, status, headers,
 json()}`, #1391), `view(name, {mount(root),
@@ -9239,8 +9250,8 @@ the browser's raw error, unless the failure is in the page's own words (`Refused
 'none'`) caches nothing and answers no fetch (an offline cache gave iOS white screens). Pushes carry
 no payload (RFC 8030), signed with VAPID (RFC 8292, ES256 in plain integers in `webpush.py`, checked
 against RFC 6979 and openssl), so nothing written passes through a push service: the worker fetches
-`/api/latest` with the key from Cache Storage (`wb-chat` `/key`, deleted before each write for
-WebKit) and shows the newest unstale open dialog unless Claude's latest message or notice is newer
+`/api/latest` with the page's session, its cookie and the proof from Cache Storage (`wb-chat` `/key`,
+deleted before each write for WebKit; never the token, #1707) and shows the newest unstale open dialog unless Claude's latest message or notice is newer
 (#538; a notice's text as the title and its command as is, since `plain` drops `*`; "Notifications
 work" for a test), tagged `wb-chat` (a thread's row, only while the page lists threads: `wb-chat-<thread>`, its click
 opening `#t/<thread>`, #1703). Turning notifications on subscribes with the VAPID key, again
@@ -10512,10 +10523,13 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   - Every refusal (401, 403, 404, 501): a fixed line; and `X-Workbench-Chat` on every answer, an
     HMAC keyed by the token (`chat.identity`), which gives none of it away.
 - **The page's session** (#1707, 2026-12-03). The page's first request with the user's token
-  (the link's, which its scripts send as the bearer) from a browser (`Sec-Fetch-Site` or `Origin`
-  said, `Handler._browser`) without a live session is answered with `Set-Cookie: wb_session=<v>;
-  Path=/; HttpOnly; SameSite=Strict; Max-Age=` `SESSION_DAYS` 30 days (`chat.SESSION_COOKIE`,
-  `Handler.new_session`, sent once by `_security_headers`). `<v>` is a session secret, never the
+  (the link's, which its scripts send as the bearer until then) from a browser (`Sec-Fetch-Site` or `Origin`
+  said, `Handler._browser`) without a live session and its proof (`chat.session_pair`: a cookie still
+  live whose proof wasn't sent is set again with its own nonce, so the proof is the one the browser's
+  other tabs hold, never a new cookie under them, and the page can drop the token) is answered with `Set-Cookie: wb_session_<id>=<v>; Path=/; HttpOnly; SameSite=Strict; Max-Age=`
+  `SESSION_DAYS` 30 days (`chat.session_cookie`: `SESSION_COOKIE` and the first 12 of `chat.identity`,
+  so two chats on one host, a forwarded one beside this one, never overwrite each other's: a cookie
+  has no port), `Handler.new_session`, sent once by `_security_headers`). `<v>` is a session secret, never the
   token: `<issued>.<nonce>.<HMAC-SHA256 of "session <issued> <nonce>" keyed by the token>`
   (`chat.session_value`), checked in constant time with its age (`chat.session_valid`), so the
   server keeps no sessions, and a new token (the file deleted, the server started again: it reads
@@ -10527,20 +10541,25 @@ The chat server's side of the web app's Stats and Settings views, the user's tok
   another port as the same site), so a dev server there got it and replayed it as a plain client,
   no `Origin`, no `Sec-Fetch-Site`, as the user (`POST /api/tokens` minted a `wbu-` token). The
   answer that sets the cookie also says `X-WB-Session` (`chat.SESSION_HEADER`), the session's proof:
-  an HMAC-SHA256 of the cookie's value keyed by the token (`chat.session_proof`), never in the
+  an HMAC-SHA256 of the cookie's nonce keyed by the token (`chat.session_proof`), never in the
   cookie, which no browser sends by itself; the cookie is the user only beside it, both checked in
   constant time (`chat.session_pair`). A double submit: another port's server sees only the Cookie
   header, and the proof, kept by the page in its own origin's storage, is out of its reach (an
   origin has a port). Binding the cookie to the port can't do this: the replay names the right port.
   A script, curl and the agents' clients send no browser header and get no cookie; `GET /api/file/`
-  varies on `Authorization, Cookie, X-WB-Session`. The page's scripts still send the token as the
-  bearer everywhere (the service worker's push fetch and the installed app's keyed `start_url` read
-  it too), so nothing they do changed; dropping it from `localStorage` for the cookie and its proof
-  is the next step, so a GPU-only user sees no change. `ChatSession` tests the cookie set (HttpOnly,
+  varies on `Authorization, Cookie, X-WB-Session`. The page keeps no token (#1707's cookie-only page,
+  2026-12-04: *The page*): after its first answer it sends the cookie and the proof alone, the service
+  worker's push fetch too, so a session in use older than `SESSION_RENEW` (a day) is set again from now
+  with its nonce, and so its proof, unchanged (`session_value(…, nonce=)`, `chat.session_age`): a page
+  used within 30 days never needs the link again, and one unused that long asks for it. The installed
+  app's keyed `start_url` still carries the token (an iPhone app has its own cookies): each launch takes
+  it to a session (or finds its own live) and drops it. `ChatSession` tests the cookie set (HttpOnly,
   Strict, never the token) with its proof (never in the cookie), taken without the bearer only with
   the proof, the cookie replayed alone (or with a wrong proof, or the cookie as the proof) refused
   on every route and nothing minted, refused cross-origin on every route, forged or stale refused,
-  and ended by a new token.
+  ended by a new token, renewed in use with the same proof (another session's never pairs), the
+  live cookie's own proof for the token without it (a new one with no cookie live, nothing with
+  it), and two chats' cookies named apart.
 
 ### The Settings view (settings.ts)
 
@@ -14011,7 +14030,7 @@ $WB_HOME (~/.local/state/workbench)
                                  note at wb start, left out; names [a-z0-9-] or refused, #1295)}}
   chat.json ($WB_CHAT_CONFIG)    {"hosts": [...], "upload_mb": 25, "upload_message_mb": 50, "theme": "opencode-dark", "answers": false, "mirror": false}; an old `bind` is ignored (#1616); `theme` the web app's (opencode-dark, claude-light, claude-dark; else the first: #1719, `wb chat theme`); `new_chat: true` the page's New chat (absent: off, the default; #1713, `wb chat newchat`); `answers` true: the web app answers OpenCode's prompts and Claude Code's permissions (#1708, #1712, `wb chat answers`; anything else is off); `mirror` true: the hosts post each turn's answer into the chat (#1706, `wb chat mirror`; anything else is off); `boot` true: it starts with the machine (#1748, `wb chat boot`, `wb chat on --boot`); `resume_after_restart` true: a headless conversation a restart cut carries on by itself (#1748, `wb chat carry-on`); `claude_host` `"tmux"`: Claude's headless conversations run live in tmux where it is found, `"print"` or unset never (#1748's PR 5, `wb chat live`); `opencode_host` "standalone": OpenCode conversations wb runs never use the background service (#1748, `headless.opencode_host`)
   chat-token ($WB_CHAT_TOKEN)    mode 600; the user's alone: no orchestrator reads, prints or sends it (#1707, *The web app's key*);
-                                 the page's `wb_session` cookie is an HMAC keyed by it, never it (*CSRF and origin*)
+                                 the page's `wb_session_<…>` cookie and its proof are HMACs keyed by it, never it (*CSRF and origin*)
   chat-agents.json               beside chat-token, mode 600: {"agents": {"<name>": {"sha256", "ts", "authority"?: "user" (a delegate's, #1724), "used"?, "repos"?: [its repositories, #1709], "threads"?: [conversations lent it, #1709], "dispatch"?: true, "driver"?: "claude"|"opencode" (its sends may open a headless conversation, #1710), "new_under"?: [directories its sends may make a project in, #1748], "unattended"?: "refuse"|"fail" (what an ask nobody answers does in its conversations, #1710)}}, "revoked"?: {"<sha256>": ts}}
                                  (wb chat token; *Other agents*, #1042; revoked: the newest 200, so a revoked token is told so, #1138)
   savings.json ($WB_SAVINGS)     {"kwh_price": N} (wb spend --price; off removes it; other keys kept)
@@ -15318,7 +15337,10 @@ whose roles, OpenCode config and OpenCode are its own too (`WB_ROUTES`, `WB_OPEN
 hosted.json, renamed the Stats check's providers, #1286), and its media engines its own (`WB_AUDIO`,
 `WB_IMAGES`, `WB_VIDEOS`: an engine of the user's gave each role a generator row under More, #1720), WebKit as an iPhone 13
 and Chromium (`$CHROMIUM`, `/usr/bin/chromium`, else Playwright's) as a Pixel 7, then at a desktop's 1280×800
-(`DESKTOP`: the checks through Settings', then the shell's alone). The shell (`shell`, #1284): the bar at the foot
+(`DESKTOP`: the checks through Settings', then the shell's alone). The key (#1707): gone from the address and
+never stored, the session's proof kept and sent on a reload with no `Authorization`, an older page's stored
+`wb-chat-token` taken to a session once and dropped, a session ended (its cookie cleared) asking for the
+link again in its own words and taking it pasted, and the worker's `/key` the proof. The shell (`shell`, #1284): the bar at the foot
 on a phone and the rail on the desktop (and with an iPhone's sideways insets, app.css with them written in for
 `env()`, each tab 44 px or wider, #1413), the hash and Back, the Chat tab's badge, the bar hidden with the keyboard
 (a visual viewport made short by hand; on the Pixel the whole page too, #1414), the cards' styles kept out of the chat (the intro's `<code>`), `window.WB`, and the gear's old checks from Settings and Stats (`goTo`);
@@ -16145,7 +16167,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   chat/open.json, `wb watch`, `route`, `models`, `chat url`, `settings offers --json` and `settings help --json`) → `mod/types/wire.d.ts`,
   then the three type checks (*wb's shapes in one module*). **`scripts/install-tsc.sh`'s `version`** → its four hashes, and a rebuild (the
   headers name it). **`tests/e2e_*.mts`' page probes** (`window.<x>` a check sets) → `tests/e2e_page.d.ts`;
-  **chat.yml's `NODE_TYPES_VERSION`** → the Node line it runs. **`/api/state`'s asks or messages** → `sw.ts`. **A message's `about`** (`Handler._send_message`: a task, a pair, a take, an image, an image shortlist) → both hosts' words for it (the mod's chat delivery in `register.tsx`, the OpenCode plugin's `chatPrompt`), `app.ts`'s `aboutBody`, `aboutTag`, `isKeep` and `drawKept`, wire.d.ts's `About`. **A shortlist's `kind`** (`chat.IMAGE_TYPES`, `AUDIO_TYPES`) → `/api/image` or `/api/audio`, `makePicks` or `makeListen`. **A key of
+  **chat.yml's `NODE_TYPES_VERSION`** → the Node line it runs. **`/api/state`'s asks or messages** → `sw.ts`. **`chat.SESSION_HEADER`** (`X-WB-Session`) → `app.ts`'s `PROOF` and `sw.ts`'s push fetch; **the session's proof** (`chat.session_proof`, over the nonce) → `session_value`'s renewal keeping it (the page keeps only the proof, #1707). **A message's `about`** (`Handler._send_message`: a task, a pair, a take, an image, an image shortlist) → both hosts' words for it (the mod's chat delivery in `register.tsx`, the OpenCode plugin's `chatPrompt`), `app.ts`'s `aboutBody`, `aboutTag`, `isKeep` and `drawKept`, wire.d.ts's `About`. **A shortlist's `kind`** (`chat.IMAGE_TYPES`, `AUDIO_TYPES`) → `/api/image` or `/api/audio`, `makePicks` or `makeListen`. **A key of
   `chat.snapshot` or `week_spend`** → docs/chat-api.md's `GET /api/state` (`test_docs`: both had gone unlisted, #1127).
 - **listener.json's `parent`** (the mod's `listen`) → `chat.caller_listens`; **a Claude row's `claude_pid`** (`chat.send`)
   → the mod's `owedAtTurnEnd` (#1129). **An OpenCode claim's `session` and `driver`** (the OpenCode plugin's

@@ -144,6 +144,42 @@ async function run(engine: string, device?: string) {
     await until(async () => (await page.getAttribute('#input', 'placeholder')) === 'Message Claude or OpenCode'
       && (await page.textContent('#intro p')).includes('Message Claude or OpenCode from anywhere'))
   })
+  // #1707: the link's token only until its first answer, then the session's cookie and its proof
+  const stored = (p: any) => p.evaluate(() => Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)])))
+  await check('keeps the session\'s proof, never the token, and a reload goes on without the link (#1707)', async () => {
+    await until(async () => ((await stored(page))['wb-chat-proof'] || '').length > 20)
+    const kept = await stored(page)
+    if ('wb-chat-token' in kept || Object.values(kept).some(v => String(v).includes(token))) throw new Error('the token is stored: ' + Object.keys(kept))
+    const sent: Record<string, string>[] = []
+    const seen = (r: any) => { if (r.url().includes('/api/')) sent.push(r.headers()) }
+    page.on('request', seen)
+    try {
+      await page.reload()
+      await until(async () => (await page.textContent('#presence-text')).includes('no session listening'))
+      await until(() => sent.length >= 2)
+    } finally { page.off('request', seen) }
+    const proof = JSON.parse(kept['wb-chat-proof']!)
+    if (sent.some(h => h['authorization'] || h['x-wb-session'] !== proof)) throw new Error('sent: ' + JSON.stringify(sent.map(h => Object.keys(h))))
+  })
+  await check('an older page\'s stored token is taken to a session once and dropped; a session ended asks for the link again, saying so (#1707)', async () => {
+    const c = await browser.newContext({ ...ctxFor(device), serviceWorkers: 'block' })
+    await c.addInitScript((t: string) => { try { if (!sessionStorage.getItem('e2e-once')) { localStorage.setItem('wb-chat-token', JSON.stringify(t)); sessionStorage.setItem('e2e-once', '1') } } catch {} }, token)
+    const p = await c.newPage()
+    try {
+      await p.goto(base)
+      await until(async () => { const k = await stored(p); return !('wb-chat-token' in k) && (k['wb-chat-proof'] || '').length > 20 })
+      await until(async () => (await p.textContent('#presence-text')).includes('no session listening'))
+      await c.clearCookies()                                   // the cookie gone, as a new key on the computer ends it
+      await p.reload()
+      await until(() => p.evaluate(() => !!document.querySelector('.keyless')))
+      const said = await p.textContent('.keyless p')
+      if (!said.includes("This page's session ended") || !said.includes('wb chat url')) throw new Error(said)
+      await p.fill('.keyless input', base + '#token=' + token)  // the link again: a new session
+      await p.locator('.keyless input').blur()
+      await until(async () => (await p.textContent('#presence-text')).includes('no session listening'))
+      if ('wb-chat-token' in await stored(p)) throw new Error('the pasted token was stored')
+    } finally { await c.close() }
+  })
   await check('shows a listening session at once', async () => {
     listen(false)
     await until(async () => (await page.textContent('#presence-text')).includes('listening in ~/project'))
@@ -615,6 +651,9 @@ async function run(engine: string, device?: string) {
     await goTo('settings')
     await until(() => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration())))
     await until(() => page.evaluate(async () => (await (await caches.open('wb-chat')).match('/key')) !== undefined))
+    // the session's proof, never the token (#1707): the worker's fetch sends it beside the cookie
+    const key = await page.evaluate(async () => [await (await (await caches.open('wb-chat')).match('/key'))!.text(), JSON.parse(localStorage.getItem('wb-chat-proof') || '""')])
+    if (key[0] !== key[1] || key[0].includes(token)) throw new Error('the worker\'s key: not the proof')
     if (!(await page.textContent('#app')).includes('installs from the https address')) throw new Error('install offered over http')
     // its command as code, never its backticks as text (#1323), on the port this chat runs on: this
     // test's 13371, where the card said the default port whatever the port (#1562)
@@ -2306,7 +2345,7 @@ async function run(engine: string, device?: string) {
       await page.evaluate(() => document.getElementById('input')!.blur())
       await until(async () => { const a = await at(); return !a.kb && a.nav !== 'none' })
     })
-    await check('window.WB gives the views the key, the API, the view and its changes, the state, a toast and the chat\'s box', async () => {
+    await check('window.WB gives the views the API, the view and its changes, the state, a toast and the chat\'s box', async () => {
       const got = await page.evaluate(async () => {
         const seen: string[] = []
         window._states = 0
@@ -2321,10 +2360,10 @@ async function run(engine: string, device?: string) {
         WB.toast('Saved.')
         const t = document.getElementById('toast')!
         return { keys, status: r.status, messages: Array.isArray(state.messages), posted: p.status, timed: [q.status, JSON.stringify(await q.json())], cur: WB.current(), seen,
-          token: WB.token().length > 20, toast: t.classList.contains('on') && t.textContent }
+          toast: t.classList.contains('on') && t.textContent }
       })
-      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,driver,holdTheme,on,post,roving,theme,toast,token,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
-        cur: 'settings', seen: ['settings'], token: true, toast: 'Saved.' })) throw new Error(JSON.stringify(got))
+      if (JSON.stringify(got) !== JSON.stringify({ keys: 'api,ask,current,driver,holdTheme,on,post,roving,theme,toast,view', status: 200, messages: true, posted: 200, timed: [200, '{}'],
+        cur: 'settings', seen: ['settings'], toast: 'Saved.' })) throw new Error(JSON.stringify(got))
       const was = await page.evaluate(() => window._states)
       wb('chat', 'reply', '--text', 'A state for the views.')
       await until(async () => await page.evaluate(() => window._states) > was)

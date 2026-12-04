@@ -525,34 +525,56 @@ def delegate_for(secret: str) -> str | None:
 # there got it and replayed it as a plain client, no Origin, no Sec-Fetch-Site, as the user (a
 # `wbu-` token minted). The answer that sets it also says SESSION_HEADER, the session's proof
 # (session_proof), which no browser sends by itself: the page's request names it beside the cookie.
-SESSION_COOKIE = "wb_session"
+# The page keeps only that proof (#1707's cookie-only page, 2026-12-04): the token is dropped after
+# its first answer, so a session in use is renewed (SESSION_RENEW) with its nonce, and so its
+# proof, unchanged; the cookie's name carries the token's identity, so two chats on one host (a
+# forwarded one beside this one: a cookie has no port) never overwrite each other's session.
+SESSION_COOKIE = "wb_session"  # its name's prefix: session_cookie
 SESSION_HEADER = "X-WB-Session"
-SESSION_DAYS = 30  # a session older than this is refused: the link again makes a new one
+SESSION_DAYS = 30  # a session unused this long is refused: the link again makes a new one
+SESSION_RENEW = 86400  # a session in use older than this is set again, from now
 
 
-def session_value(secret: str, now: float | None = None) -> str:
-    """A new session's cookie value for the server keyed by ``secret`` (the user's token)."""
+def session_cookie(secret: str) -> str:
+    """The session cookie's name for the server keyed by ``secret``: SESSION_COOKIE and identity's start."""
+    return f"{SESSION_COOKIE}_{identity(secret)[:12]}"
+
+
+def _session_parts(value: str) -> tuple[str, str, str]:
+    issued, _, rest = (value or "").partition(".")
+    nonce, _, mac = rest.partition(".")
+    return issued, nonce, mac
+
+
+def session_value(secret: str, now: float | None = None, nonce: str = "") -> str:
+    """A session's cookie value for the server keyed by ``secret`` (the user's token): a new one,
+    or with ``nonce`` an old one renewed (its proof the same)."""
     issued = str(int(time.time() if now is None else now))
-    nonce = secrets.token_urlsafe(18)
+    nonce = nonce or secrets.token_urlsafe(18)
     mac = hmac.new(secret.encode(), f"session {issued} {nonce}".encode(), "sha256").hexdigest()
     return f"{issued}.{nonce}.{mac}"
 
 
+def session_age(value: str, now: float | None = None) -> float:
+    """Seconds since session ``value`` was set (or renewed); a malformed one is infinitely old."""
+    issued = _session_parts(value)[0]
+    return (time.time() if now is None else now) - int(issued) if issued.isdigit() else float("inf")
+
+
 def session_valid(secret: str, value: str, now: float | None = None) -> bool:
     """Whether ``value`` is a session this token made, under SESSION_DAYS old."""
-    issued, _, rest = (value or "").partition(".")
-    nonce, _, mac = rest.partition(".")
+    issued, nonce, mac = _session_parts(value)
     if not (secret and issued.isdigit() and nonce and mac):
         return False
-    age = (time.time() if now is None else now) - int(issued)
     want = hmac.new(secret.encode(), f"session {issued} {nonce}".encode(), "sha256").hexdigest()
-    return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= age <= SESSION_DAYS * 86400
+    return hmac.compare_digest(mac.encode(), want.encode()) and -300 <= session_age(value, now) <= SESSION_DAYS * 86400
 
 
 def session_proof(secret: str, value: str) -> str:
-    """The proof that goes with session cookie ``value`` in SESSION_HEADER (#1764): an HMAC of it
-    keyed by the token, so only the answer that set the cookie gives it, never the cookie itself."""
-    return hmac.new(secret.encode(), f"proof {value}".encode(), "sha256").hexdigest()
+    """The proof that goes with session cookie ``value`` in SESSION_HEADER (#1764): an HMAC of its
+    nonce keyed by the token, so only an answer that sets the cookie gives it, never the cookie
+    itself, and a renewal keeps it (#1707)."""
+    return hmac.new(secret.encode(), f"proof {_session_parts(value)[1]}".encode(), "sha256").hexdigest()
 
 
 def session_pair(secret: str, cookie: str, proof: str, now: float | None = None) -> bool:
@@ -5577,7 +5599,7 @@ class Handler(BaseHTTPRequestHandler):
     def _security_headers(self, cache: str = "no-store") -> None:
         self.send_header(MARK, identity(self.secret))
         if self.new_session:  # once: a keep-alive connection's next answer sets none
-            self.send_header("Set-Cookie", f"{SESSION_COOKIE}={self.new_session}; Path=/; HttpOnly; "
+            self.send_header("Set-Cookie", f"{session_cookie(self.secret)}={self.new_session}; Path=/; HttpOnly; "
                                            f"SameSite=Strict; Max-Age={SESSION_DAYS * 86400}")
             self.send_header(SESSION_HEADER, session_proof(self.secret, self.new_session))  # #1764
             self.new_session = ""
@@ -5779,16 +5801,25 @@ class Handler(BaseHTTPRequestHandler):
     def _authed(self) -> str | None:
         """Who calls: "user" for the user's token, or with none for the page's session cookie and
         its proof (#1707, #1764); "agent <name>" for an agent's (and ``agent`` set, #1042); else None, answered 401.
-        The user's token from a browser without a live session is answered with a new one."""
+        The user's token from a browser without a live session and its proof is answered with one
+        (a live cookie's own, else new); a session in use older than SESSION_RENEW, renewed (#1707:
+        the page keeps no token)."""
         auth = self.headers.get("Authorization") or ""
         got = auth[len("Bearer "):].strip() if auth.startswith("Bearer ") else ""
         self.agent, self.delegate, self.new_session = None, None, ""
+        cookie = cookie_of(self.headers.get("Cookie"), session_cookie(self.secret)) if self.secret else ""
+        proof = (self.headers.get(SESSION_HEADER) or "").strip()
         if self.secret and got and hmac.compare_digest(got.encode(), self.secret.encode()):
-            if self._browser() and not session_valid(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE)):
-                self.new_session = session_value(self.secret)
+            if self._browser() and not session_pair(self.secret, cookie, proof):
+                # the page drops its token once it has the proof; a cookie still live is set again
+                # with its own nonce, so the proof is the one this browser's other tabs hold (a new
+                # one overwrote the cookie under them: a page whose storage throws, 2026-12-04)
+                live = session_valid(self.secret, cookie)
+                self.new_session = session_value(self.secret, nonce=_session_parts(cookie)[1] if live else "")
             return "user"
-        if not auth and session_pair(self.secret, cookie_of(self.headers.get("Cookie"), SESSION_COOKIE),
-                                     (self.headers.get(SESSION_HEADER) or "").strip()):
+        if not auth and session_pair(self.secret, cookie, proof):
+            if session_age(cookie) > SESSION_RENEW:
+                self.new_session = session_value(self.secret, nonce=_session_parts(cookie)[1])
             return "user"  # the page's session, never its cookie alone (#1764): a bearer sent decides alone
         if got and (name := delegate_for(got)):
             # the user's authority, where the user's own token works (a tunnel of theirs too: the

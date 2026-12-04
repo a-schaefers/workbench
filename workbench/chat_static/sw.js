@@ -2,7 +2,8 @@
 // The web chat's service worker: notifications only. It caches nothing and answers no fetch, so
 // the page always comes from the computer (another app's offline caching gave iOS installed apps
 // white screens). A push carries no payload (workbench/webpush.py): the worker fetches the state
-// with the key the page left it and shows the newest thing that needs the user.
+// with the page's session, its cookie and the proof the page left it (#1707: never the token),
+// and shows the newest thing that needs the user.
 'use strict';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
@@ -20,9 +21,9 @@ const named = (d) => (d && NAMES[d.tool]) || '';
 const driver = (s) => named(s.listener && s.listener.driver)
     || (s.listener ? (s.listener.tool === 'opencode' ? 'OpenCode' : 'Claude') : 'Workbench');
 async function what() {
-    const token = await key();
+    const proof = await key();
     // Claude's last word only: the whole state was up to a megabyte (#755)
-    const r = await fetch('/api/latest', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' });
+    const r = await fetch('/api/latest', { headers: { 'X-WB-Session': proof }, credentials: 'same-origin', cache: 'no-store' });
     if (!r.ok)
         throw new Error('HTTP ' + r.status);
     const s = await r.json();

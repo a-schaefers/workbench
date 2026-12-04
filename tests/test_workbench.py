@@ -34870,6 +34870,10 @@ class ChatSession(Base):
         c.close()
         return r.status, (json.loads(data) if data and r.getheader("Content-Type") == "application/json" else data), r
 
+    def _cookie(self):
+        """The session cookie's name for this chat's token (chat.session_cookie, #1707)."""
+        return self.chat.session_cookie(self.chat.token())
+
     def _session(self):
         """The cookie the page's first request with the token is answered with: (its value, the header)."""
         value, said, _ = self._session_proved()
@@ -34881,7 +34885,7 @@ class ChatSession(Base):
         code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers=page)
         self.assertEqual(code, 200)
         said = r.getheader("Set-Cookie") or ""
-        self.assertTrue(said.startswith(f"{self.chat.SESSION_COOKIE}="), said)
+        self.assertTrue(said.startswith(f"{self._cookie()}="), said)
         return said.split(";")[0].split("=", 1)[1], said, r.getheader(self.chat.SESSION_HEADER) or ""
 
     def test_the_pages_first_request_with_the_token_sets_an_httponly_strict_session_it_uses_in_place_of_the_bearer(self):
@@ -34893,7 +34897,7 @@ class ChatSession(Base):
         self.assertNotIn(self.chat.token(), said)                                # a session secret, never the token
         self.assertTrue(proof)
         self.assertNotIn(proof, said)                                            # never in the cookie (#1764)
-        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}", self.chat.SESSION_HEADER: proof}
+        jar = {"Cookie": f"{self._cookie()}={value}", self.chat.SESSION_HEADER: proof}
         own = {**jar, "Sec-Fetch-Site": "same-origin"}
         code, state, r = self._ask("GET", "/api/state", headers=own)             # no bearer: the cookie and its proof
         self.assertEqual(code, 200)
@@ -34907,7 +34911,7 @@ class ChatSession(Base):
         self.assertEqual((code, r["code"]), (401, "bad_token"))
         issued, nonce, mac = value.split(".")
         for forged in (f"{issued}.{nonce}.{'0' * len(mac)}", f"{int(issued) + 1}.{nonce}.{mac}", self.chat.token(), ""):
-            code, r, _ = self._ask("GET", "/api/state", headers={"Cookie": f"{self.chat.SESSION_COOKIE}={forged}",
+            code, r, _ = self._ask("GET", "/api/state", headers={"Cookie": f"{self._cookie()}={forged}",
                                                                   self.chat.SESSION_HEADER: proof})
             self.assertEqual((code, r["code"]), (401, "bad_token"), forged)
         # older than SESSION_DAYS: refused, and the link makes a new one
@@ -34920,7 +34924,7 @@ class ChatSession(Base):
         # no Origin, no Sec-Fetch-Site, and was the user: POST /api/tokens minted a `wbu-` token.
         # A cookie alone never authorizes: the page's own value (X-WB-Session) must come with it.
         value, _ = self._session()
-        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}"}
+        jar = {"Cookie": f"{self._cookie()}={value}"}
         for headers in (jar, {**jar, "Sec-Fetch-Site": "same-origin"}, {**jar, "Origin": f"http://localhost:{self.port}"},
                         {**jar, self.chat.SESSION_HEADER: value}, {**jar, self.chat.SESSION_HEADER: ""}):
             for method, path in (("GET", "/api/state"), ("POST", "/api/tokens"), ("POST", "/api/seen")):
@@ -34930,7 +34934,7 @@ class ChatSession(Base):
 
     def test_the_session_is_refused_from_another_sites_page_on_every_route(self):
         value, _ = self._session()
-        jar = f"{self.chat.SESSION_COOKIE}={value}"
+        jar = f"{self._cookie()}={value}"
         for method, paths in self.chat.ROUTES.items():
             for path in paths:
                 path += "abcdefgh-1" if path.endswith("/") else ""
@@ -34942,7 +34946,7 @@ class ChatSession(Base):
 
     def test_a_new_token_ends_every_session(self):
         value, _, proof = self._session_proved()
-        jar = {"Cookie": f"{self.chat.SESSION_COOKIE}={value}", self.chat.SESSION_HEADER: proof}
+        jar = {"Cookie": f"{self._cookie()}={value}", self.chat.SESSION_HEADER: proof}
         self.assertEqual(self._ask("GET", "/api/state", headers=jar)[0], 200)
         # rotation as it is today: chat-token deleted, the server started again on the new one
         Path(os.environ["WB_CHAT_TOKEN"]).unlink()
@@ -34952,7 +34956,61 @@ class ChatSession(Base):
         code, _, resp = self._ask("GET", "/api/state", self.chat.token(), headers={"Sec-Fetch-Site": "same-origin"},
                                   port=port)
         self.assertEqual(code, 200)                                              # the new link: a new session
-        self.assertIn(f"{self.chat.SESSION_COOKIE}=", resp.getheader("Set-Cookie") or "")
+        self.assertIn(f"{self._cookie()}=", resp.getheader("Set-Cookie") or "")
+
+    def test_a_session_in_use_is_renewed_from_now_with_the_same_proof_so_the_page_never_needs_its_token_again(self):
+        # #1707's cookie-only page (2026-12-04): the page drops the token after its first answer and
+        # keeps only the proof, so a session in use must outlive SESSION_DAYS without the link
+        tok = self.chat.token()
+        old = self.chat.session_value(tok, now=time.time() - self.chat.SESSION_RENEW - 60)
+        proof = self.chat.session_proof(tok, old)
+        page = {"Sec-Fetch-Site": "same-origin", self.chat.SESSION_HEADER: proof}
+        code, _, r = self._ask("GET", "/api/state", headers={**page, "Cookie": f"{self._cookie()}={old}"})
+        self.assertEqual(code, 200)
+        said = r.getheader("Set-Cookie") or ""
+        self.assertTrue(said.startswith(f"{self._cookie()}="), said)
+        new = said.split(";")[0].split("=", 1)[1]
+        self.assertNotEqual(new, old)
+        self.assertLess(self.chat.session_age(new), 60)                          # from now
+        self.assertEqual(r.getheader(self.chat.SESSION_HEADER), proof)           # the page's proof holds
+        code, _, r = self._ask("GET", "/api/state", headers={**page, "Cookie": f"{self._cookie()}={new}"})
+        self.assertEqual(code, 200)
+        self.assertIsNone(r.getheader("Set-Cookie"))                             # renewed: none again today
+        # the proof is the nonce's: another session's never pairs with it
+        other = self.chat.session_value(tok)
+        self.assertFalse(self.chat.session_pair(tok, other, proof))
+        self.assertTrue(self.chat.session_pair(tok, other, self.chat.session_proof(tok, other)))
+
+    def test_the_token_from_a_browser_without_its_sessions_proof_is_answered_with_that_proof_and_with_it_nothing(self):
+        # the page sends the token until an answer gives a proof (#1707): a cookie still live but its
+        # proof not sent (a page whose storage throws, a new tab's link) must get one, or the page
+        # could never drop the token, and the cookie's own, or a new cookie strands the browser's
+        # other tabs, whose proof is the old one (e2e_chat's storage-throws page, 2026-12-04)
+        value, _, proof = self._session_proved()
+        page = {"Sec-Fetch-Site": "same-origin", "Cookie": f"{self._cookie()}={value}"}
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers=page)
+        self.assertEqual(code, 200)
+        self.assertTrue((r.getheader("Set-Cookie") or "").startswith(f"{self._cookie()}="))
+        self.assertEqual(r.getheader(self.chat.SESSION_HEADER), proof)
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers={"Sec-Fetch-Site": "same-origin"})
+        self.assertNotIn(r.getheader(self.chat.SESSION_HEADER), (None, "", proof))  # none live: a new one
+        code, _, r = self._ask("GET", "/api/state", self.chat.token(), headers={**page, self.chat.SESSION_HEADER: proof})
+        self.assertEqual(code, 200)
+        self.assertIsNone(r.getheader("Set-Cookie"))                             # live with its proof: none
+        self.assertIsNone(r.getheader(self.chat.SESSION_HEADER))
+
+    def test_two_chats_on_one_host_name_their_session_cookies_apart_so_neither_ends_the_others(self):
+        # a cookie has no port: a forwarded chat beside this one, under one name, overwrote this
+        # one's session, and the page, which keeps no token now (#1707), had to ask for the link
+        a, b = self.chat.session_cookie("token-a"), self.chat.session_cookie("token-b")
+        self.assertNotEqual(a, b)
+        for name, tok in ((a, "token-a"), (b, "token-b")):
+            self.assertTrue(name.startswith(self.chat.SESSION_COOKIE + "_"))
+            self.assertNotIn(tok, name)
+        value, _, proof = self._session_proved()
+        jar = f"{self.chat.SESSION_COOKIE}=stale; {b}={self.chat.session_value('token-b')}; {self._cookie()}={value}"
+        code, _, _ = self._ask("GET", "/api/state", headers={"Cookie": jar, self.chat.SESSION_HEADER: proof})
+        self.assertEqual(code, 200)
 
     def test_agent_tokens_get_403_on_every_route_that_answers_for_the_user_even_if_agent_may_named_it(self):
         with contextlib.redirect_stderr(io.StringIO()):

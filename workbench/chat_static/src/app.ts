@@ -6,12 +6,12 @@
      is hidden or the reader prefers less motion.
    - Nothing sent twice or lost. A message goes into a local outbox with its own id first and is
      retried until the server has it; the server ignores an id it already holds.
-   - Always reconnecting. A fetch-streamed event stream (it carries the token as a header, which
+   - Always reconnecting. A fetch-streamed event stream (it carries the key as a header, which
      EventSource can't), a heartbeat watchdog, jittered backoff, a pause while hidden and an
      instant resync on return or when the network comes back. */
 (() => {
   'use strict'
-  const K = { token: 'wb-chat-token', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint', grant: 'wb-chat-grant' }
+  const K = { token: 'wb-chat-token', proof: 'wb-chat-proof', seen: 'wb-chat-seen', outbox: 'wb-chat-outbox', draft: 'wb-chat-draft', thread: 'wb-chat-thread', about: 'wb-chat-about', hint: 'wb-chat-hint', grant: 'wb-chat-grant' }
   const BACKOFF = [500, 1000, 2000, 4000, 8000, 15000, 30000]
   let viewing: string | null = null, sweeping = false  // the photo the viewer shows; a sweep of object URLs queued (#746)
   let nearView: IntersectionObserver | null = null  // loads the thread's thumbnails as they near the view (#754)
@@ -41,14 +41,60 @@
   function drawHint() { $('hint').hidden = hintGone || !$('intro').hidden || !!document.querySelector('.keyless') || !$('driver-state').hidden }
   $('hint-x').onclick = () => { hintGone = true; save(K.hint, true); drawHint() }
 
-  // ---- the key ----
-  let token = ''
+  // ---- the key (#1707) ----
+  // The link's token (its fragment, or the installed app's start_url `?token=`, from the keyed
+  // manifest) is held in memory only until its first answer: that answer sets the page's session,
+  // an HttpOnly cookie no script reads, and says the session's proof (PROOF), which the page keeps
+  // in this origin's storage and sends from then on in place of the token. The token is never
+  // stored (an older page's stored one is taken to a session once, then dropped), so this origin's
+  // storage holds only a proof, nothing without the browser's own cookie. Scripts, curl and the
+  // agents keep their bearer. A proof refused (a new key on the computer, or 30 days unused)
+  // asks for the link again (refused).
+  const PROOF = 'X-WB-Session'  // chat.SESSION_HEADER
+  let token = '', proof: string = load(K.proof, '')
   {
-    // the link's fragment, or the installed app's start_url (`?token=`, from the keyed manifest)
     const m = location.hash.match(/token=([\w-]+)/) || location.search.match(/[?&]token=([\w-]+)/)
-    if (m) { token = m[1]; save(K.token, token); history.replaceState(null, '', location.pathname) }
-    else token = load(K.token, '')
+    if (m) { token = m[1]; history.replaceState(null, '', location.pathname) }
+    else if (!proof) token = load(K.token, '')
   }
+  const keyed = () => !!(token || proof)
+  // the one request that carries the token, until its answer: two at once would each set a
+  // session, and the proof kept could be the one whose cookie the browser dropped
+  let keying: Promise<void> | null = null
+  function tookKey(said: string | null, ok: boolean, sent: string, sentProof: string) {
+    if (said && said !== proof) { proof = said; save(K.proof, said); keepKey() }
+    // a new session's proof, or the proof sent beside the token taken: the session is live, the token goes
+    if (sent && sent === token && (said || (ok && sentProof))) { token = ''; try { localStorage.removeItem(K.token) } catch {} }
+  }
+  // fetch with the key: the token while there is no session yet, else the session's proof (its
+  // cookie the browser's); any answer may say a new proof
+  async function keyedFetch(path: string, init: RequestInit = {}): Promise<Response> {
+    while (token && keying) await keying
+    const headers = new Headers(init.headers || {}), sent = token, sentProof = proof
+    if (sent) headers.set('Authorization', 'Bearer ' + sent)
+    if (sentProof) headers.set(PROOF, sentProof)
+    const r = fetch(path, { ...init, headers })
+    if (sent) {
+      // held at most CONNECT_MS: one that never answers (a computer that takes calls and says
+      // nothing) must not hold every later request; the next then carries the token itself
+      const k: Promise<void> = keying = Promise.race([
+        r.then(a => tookKey(a.headers.get(PROOF), a.ok, sent, sentProof), () => {}),
+        new Promise<void>(done => setTimeout(done, CONNECT_MS))])
+        .finally(() => { if (keying === k) keying = null })
+    }
+    const a = await r
+    if (!sent) tookKey(a.headers.get(PROOF), a.ok, sent, sentProof)
+    return a
+  }
+  // a 401: the token, if one went, was not taken; else the page's session ended, unless another
+  // tab of this page took a new one meanwhile (its proof stored): then that one, and on
+  function refused() {
+    const kept: string = load(K.proof, '')
+    if (!token && kept && kept !== proof) { proof = kept; setTimeout(() => { connect(); flush(true) }, 0); return }
+    keyless(token ? 'That key was not accepted.'
+      : "This page's session ended (the computer has a new key, or the page went 30 days unused).")
+  }
+  addEventListener('storage', e => { if (e.key === K.proof && !token) { const p = load(K.proof, ''); if (p) proof = p } })
   // The app installs only from https. http://localhost is a secure context too, so Chromium
   // offered the install there as well, and one computer ended up with two apps of the same name,
   // the localhost one useless away from it (the user, 2026-11-18): over http the page has no
@@ -65,7 +111,7 @@
 
   // ---- state ----
   // Until the first live state, the thread this page last had, so a reload shows it at once
-  let state: ChatState = { messages: token ? load(K.thread, []) : [], push: {}, listener: null }
+  let state: ChatState = { messages: keyed() ? load(K.thread, []) : [], push: {}, listener: null }
   let live = false
   // the computer answering: not while the stream fails past its first tries, or offline. Without
   // it the header said "Claude · listening" in green under "Can't reach the computer" (#1415,
@@ -610,7 +656,7 @@
     const extra = tsPart === 'diff' && tsDiff ? '&full=1' + (tsDiff.path ? '&path=' + encodeURIComponent(tsDiff.path) : '') : ''
     let r: Response | null, j!: TaskPart
     try {
-      r = await fetch(`/api/task?name=${encodeURIComponent(name as string)}&part=${tsPart}${extra}`, { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      r = await keyedFetch(`/api/task?name=${encodeURIComponent(name as string)}&part=${tsPart}${extra}`, { cache: 'no-store' })
       j = await r.json().catch(() => ({}))
     } catch { r = null }
     if (asked !== tsAsked) return  // another view was asked for meanwhile
@@ -921,7 +967,7 @@
   async function openNewChat() {
     ncDlg ||= newChatDom()
     try {
-      const r = await fetch('/api/thread/new', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      const r = await keyedFetch('/api/thread/new', { cache: 'no-store' })
       if (!r.ok) throw new Error(String(r.status))
       ncOpts = await r.json() as NewChatOptions
     } catch { toast("New chat: the computer didn't answer. Try again.", { error: true }); return }
@@ -1009,7 +1055,7 @@
     drawThreads()  // the rows just drawn are seen: each conversation's unread
   }
 
-  // ---- wb shot's pairs (#99): images behind the token, so fetched with it, shown as blobs ----
+  // ---- wb shot's pairs (#99): images behind the key, so fetched with it, shown as blobs ----
   const shotOf = (s: Shots) => `${s.task} · step ${s.step} · round ${s.round}`
   function shotImage(s: Shots, side: 'base' | 'candidate', fig: HTMLElement) {
     // a capture that exited nonzero failed, whatever it wrote (#268)
@@ -1020,8 +1066,8 @@
     const img = document.createElement('img')
     img.alt = `${side === 'base' ? 'Base' : 'Candidate'} of ${shotOf(s)}`
     fig.prepend(img)
-    fetch(`/api/shot?task=${encodeURIComponent(s.task)}&n=${s.n}&side=${side}`,
-          { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+    keyedFetch(`/api/shot?task=${encodeURIComponent(s.task)}&n=${s.n}&side=${side}`,
+          { cache: 'no-store' })
       .then(r => r.ok ? r.blob() : Promise.reject(r.status))
       .then(b => { img.src = URL.createObjectURL(b) })
       .catch(st => img.replaceWith(span('missing', st === 410 ? expired : 'This image could not be loaded.')))
@@ -1044,7 +1090,7 @@
     return box
   }
   // ---- Claude's shortlist of wb audio's takes (#397): Claude can't hear, so the user picks by
-  // ear. Each take is fetched with the token and played from a blob; Keep sends the pick at once.
+  // ear. Each take is fetched with the key and played from a blob; Keep sends the pick at once.
   function makeListen(l: Listen) {
     const box = document.createElement('div'); box.className = 'takes'; box.dataset.batch = l.batch
     for (const c of l.clips || []) {
@@ -1055,8 +1101,8 @@
       const player = document.createElement('audio'); player.controls = true; player.preload = 'metadata'
       player.setAttribute('aria-label', `Take ${c.n}, ${c.name}`)
       take.append(player)
-      fetch(`/api/audio?batch=${encodeURIComponent(l.batch)}&n=${c.n}`,
-            { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      keyedFetch(`/api/audio?batch=${encodeURIComponent(l.batch)}&n=${c.n}`,
+            { cache: 'no-store' })
         .then(r => r.ok ? r.blob() : Promise.reject(r.status))
         .then(b => { player.src = URL.createObjectURL(b) })
         .catch(() => player.replaceWith(span('missing', 'This take is no longer kept.')))
@@ -1133,8 +1179,8 @@
       const badge = mk('span', 'pick-n', String(c.n)); badge.setAttribute('aria-hidden', 'true')
       frame.append(img, badge)
       picksSized?.observe(frame)
-      fetch(`/api/image?batch=${encodeURIComponent(l.batch)}&n=${c.n}`,
-            { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      keyedFetch(`/api/image?batch=${encodeURIComponent(l.batch)}&n=${c.n}`,
+            { cache: 'no-store' })
         .then(r => r.ok ? r.blob() : Promise.reject(r.status))
         .then(b => { img.src = URL.createObjectURL(b) })
         .catch(() => img.replaceWith(span('missing', 'This image is no longer kept.')))
@@ -1239,7 +1285,7 @@
     const where = l ? l.cwd.replace(/^\/home\/[^/]+/, '~') : ''
     const waits = !!l && !!state.driver && state.driver.state === 'waiting'
     presence.className = 'presence ' + (live && !reachable ? 'down' : !l ? 'away' : waits ? 'waiting' : l.busy ? 'working' : 'listening')
-    presenceText.textContent = !token ? 'not connected' : !live ? 'connecting…' : !reachable ? 'computer unreachable · messages wait'
+    presenceText.textContent = !keyed() ? 'not connected' : !live ? 'connecting…' : !reachable ? 'computer unreachable · messages wait'
       : !l ? 'no session listening · messages wait' :
       // whom you talk to here (#103: a notification opened on "Claude"), the driver's name (#1319)
       driverName() + ' · ' + (waits ? 'waiting for you in the terminal' : (l.busy ? 'working in ' : 'listening in ') + where)
@@ -1256,7 +1302,7 @@
   let grantSaid = load(K.grant, false) === true, grantAt = ''
   function drawState() {
     const d = state.driver
-    const show = !!token && live && reachable && !!d && (d.state === 'waiting' || d.state === 'none' || d.state === 'off')
+    const show = keyed() && live && reachable && !!d && (d.state === 'waiting' || d.state === 'none' || d.state === 'off')
     stateLine.hidden = !show
     drawHint()
     if (!show || !d) { stateLine.dataset.key = ''; return }
@@ -1394,8 +1440,8 @@
     const pet = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort(), POST_MS) }
     pet()
     try {
-      const r = await fetch(path, { method: 'POST', cache: 'no-store', signal: ctrl.signal,
-        headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const r = await keyedFetch(path, { method: 'POST', cache: 'no-store', signal: ctrl.signal,
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       // the body is read under the timer too: cleared at the headers, a reply whose body stalled
       // (a phone changing networks between the two) held flush, and every later send, for as long
       // as TCP took to give up (#935). But re-armed at each chunk, as an upload's STALL_MS is: one
@@ -1428,16 +1474,16 @@
     return ms > 0 ? Math.min(ms, BACKOFF[BACKOFF.length - 1]) : 0
   }
   async function connect() {
-    if (conn || !token || document.hidden) return
+    if (conn || !keyed() || document.hidden) return
     clearTimeout(retryTimer)
     const ctrl = new AbortController(); conn = ctrl
     lastRx = Date.now()  // the watchdog judges this dial from now, not from the last line's silence
     const dialTimer = setTimeout(() => ctrl.abort(), CONNECT_MS)
     if (failures) banner('Reconnecting…')
     try {
-      const r = await fetch('/api/stream', { headers: { Authorization: 'Bearer ' + token }, signal: ctrl.signal, cache: 'no-store' })
+      const r = await keyedFetch('/api/stream', { signal: ctrl.signal, cache: 'no-store' })
       clearTimeout(dialTimer)
-      if (r.status === 401) { conn = null; keyless('That key was not accepted.'); return }
+      if (r.status === 401) { conn = null; refused(); return }
       if (!r.ok || !r.body) throw new Error('HTTP ' + r.status)
       const reader = r.body.getReader(), dec = new TextDecoder()
       // aborting the fetch alone can leave WebKit's socket open, and the server's stream slot
@@ -1516,11 +1562,11 @@
   const letGo = () => { finishAll(); if (conn) { conn.abort(); conn = null } }
   // the worker's push: news this page hasn't shown, so its line is likely dead
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
-    if (e.data && e.data.kind === 'push' && !document.hidden && token) reconnectNow()
+    if (e.data && e.data.kind === 'push' && !document.hidden && keyed()) reconnectNow()
     if (e.data && e.data.kind === 'view') go(e.data.view)   // a notification's click: the thread (#1284)
   })
   const comeBack = () => {
-    if (document.hidden || !token) return
+    if (document.hidden || !keyed()) return
     if (!conn) { failures = 0; connect() } else freshen()
     flush(true)
   }
@@ -1651,10 +1697,10 @@
       // held this promise, so pump and flush with it, and every later message sat at Sending…
       // until a reload (#1390, 2026-11-25, as #935 for /api/send). Only its status is read
       const ctrl = new AbortController(), dog = setTimeout(() => ctrl.abort(), POST_MS)
-      const r = await fetch('/api/upload/' + encodeURIComponent(f.id), { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store', signal: ctrl.signal })
+      const r = await keyedFetch('/api/upload/' + encodeURIComponent(f.id), { cache: 'no-store', signal: ctrl.signal })
         .finally(() => clearTimeout(dog))
       if (r.ok) return                                   // already there: not a byte again
-      if (r.status === 401) { keyless('That key was not accepted.'); throw new Error('key') }
+      if (r.status === 401) { refused(); throw new Error('key') }
       if (r.status !== 404) throw new Error('HTTP ' + r.status)
       const blob = bytes.get(f.id) || await db.get(f.id)
       if (!blob) throw new Refused('no longer on this device: pick it again')
@@ -1663,22 +1709,26 @@
     inflight.set(f.id, p)
     return p
   }
-  function put(f: WbFile, blob: Blob) {  // XHR, for its upload progress; fetch has none
+  async function put(f: WbFile, blob: Blob) {  // XHR, for its upload progress; fetch has none
+    while (token && keying) await keying
+    const sent = token, sentProof = proof
     return new Promise((resolve, reject) => {
       const x = new XMLHttpRequest()
       let dog = 0
       const pet = () => { clearTimeout(dog); dog = setTimeout(() => x.abort(), STALL_MS) }
       x.open('PUT', '/api/upload/' + encodeURIComponent(f.id))
-      x.setRequestHeader('Authorization', 'Bearer ' + token)
+      if (sent) x.setRequestHeader('Authorization', 'Bearer ' + sent)
+      if (sentProof) x.setRequestHeader(PROOF, sentProof)
       x.setRequestHeader('Content-Type', f.type || 'application/octet-stream')
       x.setRequestHeader('X-File-Name', encodeURIComponent(f.name))
       x.upload.onprogress = e => { pet(); if (e.lengthComputable) showProgress(f.id, e.loaded / e.total) }
       x.onload = () => {
         clearTimeout(dog)
+        tookKey(x.getResponseHeader(PROOF), x.status === 200, sent, sentProof)
         let j: any = {}
         try { j = JSON.parse(x.responseText) } catch {}
         if (x.status === 200) { serverFails.delete(f.id); resolve(j.upload) }
-        else if (x.status === 401) { keyless('That key was not accepted.'); reject(new Error('key')) }
+        else if (x.status === 401) { refused(); reject(new Error('key')) }
         else if (j.final || (x.status >= 400 && x.status < 500 && !transient(x.status))) reject(new Refused(j.error || 'refused'))
         else if (x.status >= 500) {
           const n = (serverFails.get(f.id) || 0) + 1
@@ -1699,7 +1749,7 @@
   // the draft's uploads, one at a time; a network failure waits and tries again, a refusal stays
   let pumpTimer = 0, pumpTries = 0, pumping = false
   async function pump() {
-    if (pumping || !token) return
+    if (pumping || !keyed()) return
     pumping = true; clearTimeout(pumpTimer)
     let again = false
     for (const d of draft.filter(d => d.state === 'up' || d.state === 'retry')) {
@@ -1775,7 +1825,7 @@
     t.append(span('', f.name), span('', line))
     return t
   }
-  // a file's bytes as a blob URL: this page's own, else IndexedDB's, else the computer's (behind the token)
+  // a file's bytes as a blob URL: this page's own, else IndexedDB's, else the computer's (behind the key)
   const urls = new Map<string, Promise<string>>()
   // An object URL keeps its blob alive until revoked: four photos picked and removed held four
   // full-size blobs until the page closed (#746). Each render and removal lets go of every URL no
@@ -1805,7 +1855,7 @@
           if (mine) throw LATER
           // the browser's cache may answer: an upload never changes, so the server lets it keep one
           // (every photo in the thread was fetched whole again on every load, #754)
-          const r = await fetch('/api/file/' + encodeURIComponent(id), { headers: { Authorization: 'Bearer ' + token } })
+          const r = await keyedFetch('/api/file/' + encodeURIComponent(id))
           if (!r.ok) throw new Error('HTTP ' + r.status)
           b = await r.blob()
         }
@@ -1881,7 +1931,7 @@
   document.addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dropping') })
   document.addEventListener('drop', e => {
     document.body.classList.remove('dropping')
-    if (dragsFiles(e)) { e.preventDefault(); if (token && !$('composer').hidden) addFiles([...e.dataTransfer!.files]) }
+    if (dragsFiles(e)) { e.preventDefault(); if (keyed() && !$('composer').hidden) addFiles([...e.dataTransfer!.files]) }
   })
   addEventListener('storage', e => { if (e.key === FILES) { draft = (load(FILES, []) || []).filter((d: DraftFile) => d && d.id); drawTray(); armSend() } })
 
@@ -1907,7 +1957,7 @@
   const canRecord = () => window.isSecureContext && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && typeof MediaRecorder !== 'undefined'
   function drawMic() {
     const busy = clips.length > 0
-    mic.hidden = !token || !(state.dictate || rec || busy)
+    mic.hidden = !keyed() || !(state.dictate || rec || busy)
     mic.classList.toggle('rec', !!rec)
     mic.classList.toggle('busy', !rec && busy)
     const label = rec ? 'Stop recording' : !busy ? 'Dictate'
@@ -1948,7 +1998,7 @@
   }
   async function hearAll(now?: boolean) {
     // a state's flush comes every few seconds: it asks again only once the backoff is up
-    if (hearing || !token || !clips.length || (!now && Date.now() < hearAt)) return
+    if (hearing || !keyed() || !clips.length || (!now && Date.now() < hearAt)) return
     hearing = true; clearTimeout(hearTimer)
     let again = false, after = 0
     const tried = new Set()
@@ -1957,11 +2007,11 @@
         tried.add(d.id)
         try {
           await upload(d)
-          const r = await fetch('/api/transcribe/' + encodeURIComponent(d.id), { method: 'POST', cache: 'no-store',
-            headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: '{}' })
+          const r = await keyedFetch('/api/transcribe/' + encodeURIComponent(d.id), { method: 'POST', cache: 'no-store',
+            headers: { 'Content-Type': 'application/json' }, body: '{}' })
           const j = await r.json().catch(() => ({}))
           if (r.ok && typeof j.text === 'string') { waitFor(''); heard(d, j.text) }
-          else if (r.status === 401) { keyless('That key was not accepted.'); break }
+          else if (r.status === 401) { refused(); break }
           else if (passing(r, j)) {
             again = true; after = Math.max(after, retryAfter(r))
             if (r.status === 409) { waitFor('gpu'); break }  // the next clip needs the same GPU
@@ -2023,7 +2073,7 @@
     pump()  // the draft's uploads, on the same occasions
     hearAll(now)  // and the clips waiting for their words (#1203)
     outbox = outItems()  // another tab's too: whichever tab is online sends them all
-    if (flushing || !token || !(outbox.length || held)) return
+    if (flushing || !keyed() || !(outbox.length || held)) return
     flushing = true
     let again = false, wait = 0
     // in a finally: a throw from keep, render or apply left `flushing` set, and the page sent
@@ -2057,7 +2107,7 @@
           if (j.state) apply(j.state, { reply: true }); else render()
           continue
         }
-        if (r.status === 401) { keyless('That key was not accepted.'); break }
+        if (r.status === 401) { refused(); break }
         if (transient(r.status)) { again = true; wait = Math.max(wait, retryAfter(r)); continue }
         if (r.status >= 400 && r.status < 500) {
           if (o === held) { held = null; banner('Not sent: ' + (j.error || 'refused') + '. Your message is still in the box.', true); continue }
@@ -2077,7 +2127,7 @@
   function send(to?: string) {
     const text = input.value.trim()
     const files = sendable().map(({ id, name, size, type }) => ({ id, name, size, type }))
-    if ((!text && !files.length) || !token || held) return
+    if ((!text && !files.length) || !keyed() || held) return
     const dest = to ?? sendTo(aboutThread(about))
     if (dest === null) { askTo(t => send(t)); return }  // from All, with two or more: which one (#1704)
     const o = { cid: newId(), text, ts: now(), ...(about ? { about } : {}), ...(files.length ? { files } : {}), ...(dest ? { thread: dest } : {}) }
@@ -2096,7 +2146,7 @@
   }
   // a take or image kept from the shortlist: sent as its own message, the box left as it was
   function pick(a: About, to?: string) {
-    if (!token || held) return
+    if (!keyed() || held) return
     const dest = to ?? sendTo(aboutThread(a))  // the shortlist's conversation (#1704)
     if (dest === null) { askTo(t => pick(a, t)); return }
     const o = { cid: newId(), text: a.images ? `Keep ${a.n}: ${a.name}` : `Keep take ${a.n}: ${a.name}`, ts: now(), about: a, ...(dest ? { thread: dest } : {}) }
@@ -2108,7 +2158,7 @@
   // already on the computer, so not a byte again (#623); and what it was about, a pair of
   // screenshots or a kept take: without it Claude got the words with no task or take (#843)
   function resend(m: Msg, cid: string = newId(), to?: string) {
-    if (!token) return
+    if (!keyed()) return
     const dest = to ?? sendTo(m.thread || aboutThread(m.about))  // where it went, while that one can take it (#1704)
     if (dest === null) { askTo(t => resend(m, cid, t)); return }
     const files = (m.files || []).map(({ id, name, size, type }) => ({ id, name, size, type }))
@@ -2164,10 +2214,11 @@
 
   // ---- no key: say how to get one, or take it pasted ----
   function keyless(why: string, forget?: boolean) {
-    const kept = forget ? '' : token  // kept until a new key is given: a stray refusal must not cost the link
-    token = ''
+    // kept until a new key is given: a stray refusal must not cost the link (the proof stays stored)
+    const kept = forget ? null : { token, proof }
+    token = ''; proof = ''
     if (conn) { conn.abort(); conn = null }
-    if (kept) setTimeout(() => { if (!token && document.querySelector('.keyless')) { token = kept; document.querySelector('.keyless')?.remove(); $('composer').hidden = false; render(); connect() } }, 30000)
+    if (kept && (kept.token || kept.proof)) setTimeout(() => { if (!keyed() && document.querySelector('.keyless')) { ({ token, proof } = kept); document.querySelector('.keyless')?.remove(); $('composer').hidden = false; render(); connect() } }, 30000)
     banner('')
     const box = document.createElement('div'); box.className = 'keyless'
     const h = document.createElement('h2'); h.textContent = 'This page needs its key'
@@ -2178,7 +2229,7 @@
     const field = document.createElement('input'); field.placeholder = 'https://…/#token=…'
     field.addEventListener('change', () => {
       const m = field.value.match(/token=([\w-]+)/) || field.value.trim().match(/^([\w-]{20,})$/)
-      if (m) { token = m[1]; save(K.token, token); box.remove(); $('composer').hidden = false; render(); connect(); flush(true); keepKey(); keyManifest() }
+      if (m) { token = m[1]; box.remove(); $('composer').hidden = false; render(); connect(); flush(true); keepKey(); keyManifest() }
     })
     box.append(h, p, field)
     for (const el of nodes.values()) el.remove()
@@ -2215,7 +2266,7 @@
   }
   $('forget').onclick = async () => {
     if (pushOn) await setPush(false)  // a device without the key can't read what a push is about
-    go('chat'); save(K.token, ''); save(K.thread, []); keyless('', true); keepKey(); keyManifest()
+    go('chat'); save(K.proof, ''); save(K.token, ''); save(K.thread, []); keyless('', true); keepKey(); keyManifest()
   }
 
   // ---- the app: installing it, and notifications (sw.js; webpush.py on the computer) ----
@@ -2229,11 +2280,11 @@
   if (window.isSecureContext && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(r => { swReg = r; syncPush() }).catch(() => {})
   }
-  async function keepKey() {  // the worker reads the key from here when a push comes
+  async function keepKey() {  // the worker reads the session's proof from here when a push comes (#1707)
     try {
       const c = await caches.open('wb-chat')
       await c.delete('/key')  // WebKit drops a put over an entry a reloaded page wrote (2026-11-18)
-      if (token) await c.put('/key', new Response(token))
+      if (proof) await c.put('/key', new Response(proof))
     } catch {}
   }
   const b64u = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -2242,7 +2293,7 @@
     // Is this device subscribed? Told to the computer again on each load (it may have dropped it),
     // and moved to the computer's key if that changed
     const key = state.push && state.push.key
-    if (!canPush || !swReg || !token || !key) return
+    if (!canPush || !swReg || !keyed() || !key) return
     try {
       let sub = await swReg.pushManager.getSubscription()
       if (sub && sub.options.applicationServerKey && b64u(sub.options.applicationServerKey) !== key) {
@@ -2350,7 +2401,7 @@
   let lastInput = 0
   const reported = new Set()  // `<all|own>:<id>`
   function reportSeen() {
-    if (document.hidden || !token) return
+    if (document.hidden || !keyed()) return
     const using = document.hasFocus() && Date.now() - lastInput < USING_MS
     if (!using && !pushEndpoint) return
     const how = using ? 'all' : 'own'
@@ -2383,7 +2434,7 @@
   // refused into the chat (#1374, 2026-11-25). The server also leaves a localhost page out
   function reportActive(e?: Event) {
     if (curView !== 'chat' || (e && e.target && (e.target as Element).closest && (e.target as Element).closest('#tabbar'))) return
-    if (document.hidden || !document.hasFocus() || !token) return
+    if (document.hidden || !document.hasFocus() || !keyed()) return
     if (Date.now() - activeAt < ACTIVE_MS) return
     activeAt = Date.now()
     post('/api/active', {}).catch(() => { activeAt = 0 })
@@ -2510,16 +2561,14 @@
     toastEl.addEventListener(on, () => { toastHeld = held; if (held) clearTimeout(toastTimer); else if (toastEl.classList.contains('on')) toastGo() })
   // The view-module API: stats.js and settings.js build against exactly this (#1284)
   window.WB = Object.freeze({
-    token: () => token,
     api: (path: string, init: WbInit = {}) => {
       const headers = new Headers(init.headers || {})
-      if (token) headers.set('Authorization', 'Bearer ' + token)
       let body: any = init.body  // a plain object goes as JSON, anything else as fetch takes it
       const plain = body != null && typeof body === 'object' && !(body instanceof Blob) && !(body instanceof FormData) &&
         !(body instanceof URLSearchParams) && !(body instanceof ArrayBuffer) && !ArrayBuffer.isView(body) && !(body instanceof ReadableStream)
       if (plain) body = JSON.stringify(body)
       if ((plain || typeof body === 'string') && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
-      return fetch(path, { ...init, headers, body, cache: 'no-store' })
+      return keyedFetch(path, { ...init, headers, body, cache: 'no-store' })
     },
     // a JSON POST under post()'s deadline: Settings' through WB.api never gave up, so one that
     // hung showed as applied and held every later change (#1391, 2026-11-25)
@@ -2558,11 +2607,11 @@
 
   async function firstState() {  // at once, without waiting for a stream slot to free up
     try {
-      const r = await fetch('/api/state', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' })
+      const r = await keyedFetch('/api/state', { cache: 'no-store' })
       if (r.ok && !live) apply(await r.json(), { reply: true })  // the stream's, if it came first, is newer
     } catch {}
   }
 
-  if (!token) keyless('')
+  if (!keyed()) keyless('')
   else { render(); firstState(); connect(); flush(true); keepKey(); reportActive() }
 })()
