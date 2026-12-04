@@ -29,7 +29,8 @@ def expected(key: str, value) -> list[str]:
              "studio.limit": ["studio", "limit", value],  # Studio's paid limit
              "studio.level": ["studio", "level", value],  # Asking first (#1720)
              "tool-updates": ["studio", "updates", value],  # Keep tools up to date (studio.json)
-             "theme": ["chat", "theme", value]}  # the web app's theme (#1719)
+             "theme": ["chat", "theme", value],  # the web app's theme (#1719)
+             "decide": ["decide", value], "decide-via": ["decide", "via", value]}  # the decision model (#1722)
     if head == "remove":  # a role of the user's own (#1625)
         return ["route", "remove", rest]
     if key in fixed:

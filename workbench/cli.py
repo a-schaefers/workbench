@@ -37,6 +37,7 @@ from . import runner
 from . import keyhole
 from . import meter
 from . import privacy
+from . import decide
 from . import schedule
 from .runner import PKG_ROOT
 
@@ -7962,10 +7963,260 @@ def _kept_here(refs) -> str | None:
     return None
 
 
+def _takes(given: list[str]) -> list[Path]:
+    """wb image pick's takes: each file, a directory's images (its sidecars left out), in order."""
+    out: list[Path] = []
+    for g in given:
+        p = Path(g).expanduser()
+        if p.is_dir():
+            out += sorted(x for x in p.iterdir() if x.is_file() and x.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+        elif p.is_file():
+            out.append(p)
+        else:
+            die(f"no such take {g}")
+    if not out:
+        die(f"no images in {', '.join(given)}")
+    if len(out) > decide.TAKES_MAX:
+        die(f"{len(out)} takes: pick from at most {decide.TAKES_MAX} (name them)")
+    return [x.resolve() for x in out]
+
+
+def _image_pick(a):
+    """`wb image pick FILE… --brief TEXT` (#1722): with decide on suggest, the takes ranked by the
+    decision model's probability that each fits the brief best, so the driver views the top one
+    first; on record they are asked and recorded, listed as they are; off (or the model out of
+    reach: one line why) listed as they are. Nothing here grants anything: the driver picks."""
+    if not (a.brief or "").strip():
+        die("--brief TEXT: what the image is for, as its prompt said it")
+    takes = _takes(a.files)
+    mode, ranked, why = decide.pick_takes(takes, a.brief, place=Path.cwd())
+    if mode == "suggest" and not why:
+        print("decide (suggest): the takes, most likely to fit the brief first; view the first, and "
+              "another only if it is wrong")
+        for p, f in ranked:
+            print(f"  {p:.2f}  {f}")
+    else:
+        if mode == "off":
+            print(f"decide is off{' (' + why + ')' if why else ''}: the takes as they are")
+        elif why and mode == "suggest":
+            print(f"decide could not rank them ({why}): the takes as they are")
+        else:  # record: nothing the driver reads changes (an error stays in the ledger's silence)
+            print("the takes:")
+        for _, f in ranked:
+            print(f"  {f}")
+    print(f"then: {look_hint('image')}; the one you keep: wb image kept <file>")
+
+
+def _image_kept(a):
+    """`wb image kept FILE` (#1722): the take kept, the outcome a decision on its batch is graded
+    by (`wb decide` says how often the model's top pick was the one kept)."""
+    if len(a.files) != 1:
+        die("one file: wb image kept FILE")
+    f = Path(a.files[0]).expanduser()
+    if not f.is_file():
+        die(f"no such image {a.files[0]}")
+    try:
+        got = decide.kept_image(f)
+    except (OSError, decide.DecideError) as e:
+        die(str(e))
+    print(f"kept: {f}" + ("" if got else " (decide is off: nothing graded)" if decide.mode_or_off()[0] == "off"
+                          else " (no decision had it: nothing to grade)"))
+
+
+def cmd_decide(a):
+    """`wb decide` (#1722): the optional decision model's mode, endpoint and agreement so far;
+    off|record|suggest with --url/--model/--images; hosted on|off, the user's own (it sends text
+    off the machine); ask, one raw request."""
+    try:
+        cfg = decide.config()
+    except decide.DecideError as e:
+        if a.what not in decide.MODES:  # a mode written over a broken file is refused by write()
+            die(str(e))
+        cfg = None
+    if a.what == "hosted":
+        if a.value not in ("on", "off"):
+            die("wb decide hosted on|off", 2)
+        if a.value == "on" and store.under_model():
+            die("hosted sends text and images off this machine: the user's own choice, at their terminal "
+                "(wb decide hosted on)", 3)
+        decide.write({"hosted": a.value == "on"})
+        print(f"decide hosted: {a.value}" + (" (a url off this machine is asked; never for a local-only repo)"
+                                            if a.value == "on" else ""))
+        return
+    if a.what == "ask":
+        return _decide_ask(a, cfg)
+    if a.what == "via":
+        return _decide_via(a, cfg)
+    if a.what in decide.MODES:
+        if a.value is not None:
+            die(f"wb decide {a.what} [--url URL | --command CMD] [--model NAME] [--images FORM] [--provider ID]", 2)
+        change = {"mode": a.what}
+        if a.url is not None and a.command is not None:
+            die("--url or --command, not both", 2)
+        if a.command is not None:
+            # an agent's call never names a program wb runs outside its lane (the user's config)
+            if store.caller_kind() == "agent":
+                die("decide's command runs outside the lane: the user's or the orchestrator's to set", 3)
+            try:
+                decide.command_argv(a.command)
+            except ValueError as e:
+                die(f"--command {e}", 2)
+            change.update(command=a.command, url=None)
+        if a.url is not None:
+            try:
+                url = decide.check_url(a.url)
+            except ValueError as e:
+                die(str(e), 2)
+            if not decide.on_this_machine(url) and (store.under_model() or not (cfg or {}).get("hosted")):
+                die(f"{a.url} is off this machine: the user turns hosted on and sets that url, at their "
+                    "terminal (wb decide hosted on)", 3)
+            change.update(url=url, command=None)
+        if a.model is not None:
+            if not a.model.strip() or a.model.startswith("-"):
+                die("--model NAME: the decision model's name on that server", 2)
+            change["model"] = a.model.strip()
+        if a.images is not None:
+            change["images"] = a.images
+        if a.provider is not None:
+            # whose stored key goes to the hosted url: the user's alone, as the url is (a model naming
+            # another provider would send that key to the user's hosted server)
+            if store.under_model():
+                die("--provider names the key sent off this machine: the user's, at their terminal", 3)
+            if not a.provider.strip() or a.provider.startswith("-") or "/" in a.provider:
+                die("--provider NAME: the OpenCode provider id whose stored key is sent", 2)
+            change["provider"] = a.provider.strip()
+        try:
+            cfg = decide.write(change)
+        except (OSError, RuntimeError) as e:
+            die(str(e))
+        if why := decide.missing(cfg):
+            print(f"decide: {decide.MODE_WORDS[a.what]}, but {why}")
+            return
+        print(f"decide: {decide.MODE_WORDS[a.what]}")
+        return
+    if a.what is not None:
+        die(f"wb decide [off|record|suggest|via WHERE|hosted on|off|ask]: not {a.what!r}", 2)
+    m = cfg.get("mode", "off")
+    line = f"decide: {decide.MODE_WORDS[m]}"
+    if cfg.get("command"):  # this machine's; where it sends the request is its own business
+        line += (f" · command: {decide.shown_command(cfg['command'])} · {cfg.get('model') or 'its own model'}"
+                 f" · {decide.reachable(cfg)}")
+        by = next((r["by"] for r in reversed(decide.rows()) if r.get("kind") == "decision"
+                   and isinstance(r.get("by"), dict)), None)
+        if by:
+            line += f" · last answered by {by.get('model') or '?'} on {by.get('host') or '?'} (as it reports)"
+    elif cfg.get("url"):  # never a userinfo or query: a hosted url can carry a key there
+        line += f" · {decide.shown_url(cfg['url'])} · {cfg.get('model') or 'no model'} · {decide.reachable(cfg)}"
+        line += " · hosted on" if cfg.get("hosted") else ""
+    if why := decide.missing(cfg):  # a half-set state is never silent (#1722)
+        line += f" · {why}"
+    print(line)
+    got = decide.agreement()
+    for point, g in sorted(got.items()):
+        if point == "flow":  # the verifier's end, never "was it a repeat": by the model's pick
+            parts = []
+            for pick, word in (("drop", "would set aside"), ("keep", "would keep")):
+                b = g["picks"].get(pick) or {"decisions": 0, "graded": 0, "outcomes": {}}
+                o = b["outcomes"]
+                parts.append(f"{word} {b['decisions']}: {b['graded']} verified, {o.get('confirmed', 0)} confirmed, "
+                             f"{o.get('refuted', 0)} refuted")
+            print(f"  flow: {g['decisions']} decision(s); " + "; ".join(parts)
+                  + " (a confirmed set-aside is a repeat or a loss; one set aside on suggest is never verified)")
+            continue
+        print(f"  {point}: {g['decisions']} decision(s), {g['graded']} graded, "
+              + (f"{g['agreed']} agreed ({100 * g['agreed'] / g['graded']:.0f}%)" if g["graded"] else "none graded yet"))
+
+
+def _decide_via(a, cfg: dict | None) -> None:
+    """`wb decide via gpu|jev|tureen|url` (#1722, Settings' Decision model runs on): where the decision
+    model runs, decide.json `via`, which the setup offer sets up (settings.DECIDE_HELP). This GPU only
+    with a GPU found with room, Tureen only on PATH (decide.offered). Tureen sets itself up (its
+    command, checked on PATH); Jev turns hosted on only by the user's own act, never under a model
+    (the text it ranks goes to TypeSafe), and takes TypeSafe's image form, which This GPU and
+    Another server put back to Ollama's; its url, model and key
+    stay the user's (`wb decide <mode> --url … --provider …` at their terminal)."""
+    if cfg is None:
+        die(f"{decide.path()} can't be read: fix or remove it")
+    if a.value not in decide.VIAS:
+        die(f"wb decide via {'|'.join(decide.VIAS)}", 2)
+    if any(x is not None for x in (a.url, a.command, a.model, a.images, a.provider)):
+        die("wb decide via WHERE takes no flags: the endpoint is wb decide <mode>'s", 2)
+    shown, why = decide.offered()
+    if a.value == "gpu" and "gpu" not in shown:
+        die(f"This GPU isn't offered: {why}", 3)
+    if a.value == "tureen":
+        if store.caller_kind() == "agent":
+            die("decide's command runs outside the lane: the user's or the orchestrator's to set", 3)
+        if "tureen" not in shown:
+            die(f"{decide.command_argv(decide.TUREEN)[0]} isn't on PATH", 3)
+    change: dict = {"via": a.value}
+    if a.value == "tureen":
+        change.update(command=decide.TUREEN, url=None)
+    elif a.value == "jev":
+        change["images"] = "assets"  # TypeSafe's image form
+        if not store.under_model():  # the user's own act: their click, their terminal
+            change["hosted"] = True
+    elif cfg.get("images") == "assets":  # Jev's form, which Ollama and qev don't read: Jev then This GPU
+        change["images"] = "ollama"      # sent every take's image unread, ranked blind (the #1722 review)
+    try:
+        cfg = decide.write(change)
+    except (OSError, RuntimeError) as e:
+        die(str(e))
+    line = f"decide runs on: {decide.VIA_WORDS[a.value]}"
+    if a.value == "tureen":
+        line += f" · {decide.reachable(cfg)}"
+    elif a.value == "jev":
+        line += (" · hosted on: the text it ranks goes to TypeSafe" if cfg.get("hosted") else
+                 " · hosted off: the user's (wb decide hosted on); the text it ranks would go to TypeSafe")
+    if why := decide.missing(cfg):
+        line += f" · {why}"
+    print(line)
+
+
+def _decide_ask(a, cfg: dict) -> None:
+    """`wb decide ask --state TEXT|@FILE --question JSON [--image PATH]…`: one request as it is,
+    the answers as JSON; recorded nowhere. Asked whatever the mode, never off the machine without
+    hosted, never for a local-only place."""
+    if not a.state or not a.question:
+        die("wb decide ask --state TEXT|@FILE --question JSON [--image PATH]", 2)
+    state, sources = a.state, []
+    if state.startswith("@"):
+        sources = [Path(state[1:]).expanduser()]
+        try:
+            state = sources[0].read_text(encoding="utf-8")
+        except OSError as e:
+            die(f"--state {a.state}: {e.strerror or e}")
+    try:
+        q = json.loads(a.question)
+    except ValueError:
+        q = None
+    if not (isinstance(q, dict) and q and all(isinstance(v, dict) and v.get("type") in decide.QUESTION_TYPES
+                                               for v in q.values())):
+        die("--question: a JSON object of named questions, each {type: noul|choice|score|box, instructions, "
+            "criteria?} (the endpoint refuses a type it doesn't take)", 2)
+    try:
+        got = decide.ask(state, q, images=[Path(i).expanduser() for i in a.image or ()], place=Path.cwd(), cfg=cfg,
+                         sources=sources)
+    except decide.DecideError as e:
+        die(f"decide: {e}")
+    if decide.last_by:  # a command's own report of where it asked: stderr, so stdout stays the JSON
+        print(f"decide: answered by {decide.last_by.get('model') or '?'} on {decide.last_by.get('host') or '?'} "
+              "(as the command reports)", file=sys.stderr)
+    print(json.dumps(got, ensure_ascii=False))
+
+
 def cmd_image(a):
     """Local image generation: Claude writes the prompt, looks at the candidates, keeps one."""
     if a.default is not None:  # "" too: it listed, exit 0, as if set (#1047 review, 2026-11-23)
         return _media_default(images, a.default, a.prompt)
+    if a.prompt in ("pick", "kept"):  # the decision model's (#1722); bare, never four pictures of "pick"
+        if not a.files:
+            die("wb image pick FILE…|DIR --brief TEXT, or wb image kept FILE", 2)
+        return (_image_pick if a.prompt == "pick" else _image_kept)(a)
+    if a.files:
+        die('one prompt, quoted: wb image "<prompt>" (or wb image pick FILE… --brief TEXT, wb image kept FILE)', 2)
+    if a.brief is not None:
+        die("--brief goes with pick: wb image pick FILE… --brief TEXT", 2)
     # `wb image list`, like `wb skill list`, used to draw four pictures of "list" (the 2026-11-16 audit)
     if a.list or not a.prompt or a.prompt.strip().lower() in ("list", "ls"):
         print("\n".join(image_lines()) or f"no image engine: describe one in {images.config_path()}")
@@ -7989,7 +8240,29 @@ def cmd_image(a):
         die(str(e).strip("'\""))
     print(f"{len(made)} image(s) in {out}: {look_hint('image')}; the .json beside each holds its "
           "prompt and seed")
+    _decide_on_batch(made, a.prompt, out)
     _online_said(host)
+
+
+def _decide_on_batch(made: list, prompt: str, out: Path) -> None:
+    """The decision model's point A after a batch (#1722): on record wb asks it here, the prompt the
+    brief, and says nothing (record changes nothing the orchestrator sees: a cue cost it two calls a
+    batch only to fill the ledger, the #1722 review); on suggest with an endpoint set, the cue to
+    `wb image pick`. Never the batch's failure."""
+    if len(made) < 2:
+        return
+    try:
+        cfg = decide.config()
+    except decide.DecideError:
+        return
+    m = cfg.get("mode", "off")
+    if m == "record" and len(made) <= decide.TAKES_MAX:
+        try:
+            decide.pick_takes(made, prompt, place=Path.cwd())
+        except Exception:  # noqa: BLE001 — a measurement: never the batch's
+            pass
+    elif m == "suggest" and (cfg.get("command") or (cfg.get("url") and cfg.get("model"))):
+        print(f'decide is on: first wb image pick {out} --brief "<the prompt>"')
 
 
 def cmd_audio(a):
@@ -10853,7 +11126,7 @@ def _setting_write(raw: list[str]) -> _SettingWrite | None:
     """The log of a Settings row's own command line (settings.key_for), or None for any other."""
     if not raw or raw[0] not in ("route", "coding", "workflows", "deepmode", "progress", "splash", "experiment",
                                  "optimize", "model", "image", "audio", "video", "chat", "skill", "upstream",
-                                 "studio"):  # settings.LOGGED: no import for the rest
+                                 "studio", "decide"):  # settings.LOGGED: no import for the rest
         return None
     from . import settings  # it imports this module
     hit = settings.key_for(raw)
@@ -11113,7 +11386,11 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(f=studio.cmd_studio)
     s = sub.add_parser("image", help="generate images with a local image model, for the driver to "
                        "look at and choose from")
-    s.add_argument("prompt", nargs="?")
+    s.add_argument("prompt", nargs="?", help="the prompt; or pick (rank takes with the decision model, "
+                   "#1722) or kept (the take kept)")
+    s.add_argument("files", nargs="*", metavar="FILE", help="with pick: the takes or their batch directory; "
+                   "with kept: the take kept")
+    s.add_argument("--brief", help="with pick: what the image is for, as the prompt said it")
     s.add_argument("--n", type=_candidates, help="candidates (seeds SEED, SEED+1, ...; default 4, an online engine's 1)")
     s.add_argument("--size", default="1024x1024")
     s.add_argument("--seed", type=int)
@@ -11239,6 +11516,22 @@ def parser() -> argparse.ArgumentParser:
                    "active work (default: the task's typical length on its model); kept until "
                    "given again, 0 clears it")
     s.set_defaults(f=cmd_progress)
+    s = sub.add_parser("decide", help="the optional decision model (off by default): ranks options, such as "
+                       "image takes and flow findings, before the driver looks")
+    s.add_argument("what", nargs="?", help="off, record or suggest (the mode); via WHERE; hosted on|off; ask; nothing: status")
+    s.add_argument("value", nargs="?", help="hosted's on or off; via's gpu, jev, tureen or url")
+    s.add_argument("--url", help="the endpoint (a server root gets /v1/systemone)")
+    s.add_argument("--command", help='or a command that speaks it, e.g. "tureen decide" (its flags and --json; '
+                   "counts as this machine)")
+    s.add_argument("--model", help="the decision model's name on that server")
+    s.add_argument("--images", choices=decide.IMAGE_FORMS, help="how images ride along: ollama (images), "
+                   "media (OneJev's qev serve), assets (TypeSafe)")
+    s.add_argument("--provider", help="with a mode: the OpenCode provider id whose stored key goes to a hosted "
+                   "url (the user's)")
+    s.add_argument("--state", help="ask: the state, TEXT or @FILE")
+    s.add_argument("--question", help="ask: the questions, JSON")
+    s.add_argument("--image", action="append", help="ask: an image for the state (repeatable)")
+    s.set_defaults(f=cmd_decide)
     s = sub.add_parser("note", help="the driver's captain's-log line in the task's transcript")
     s.add_argument("name"); s.add_argument("--text", required=True); s.set_defaults(f=cmd_note)
     s = sub.add_parser("verify", help="run a regression test on the base and on the candidate, "

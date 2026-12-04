@@ -341,6 +341,8 @@ costs money or posts stays asked.
 A role moved to API still goes through the mod's dialog, as `wb route` does: a "not changed" is
 their no. The same holds from the web chat: answer there and run the same command. A `[workbench]` turn saying they turned a setting on in the web app that
 needs more to work is the same note: offer what it says, installing nothing without their yes.
+The Decision model's (Record only or Suggest with nothing it can ask; `wb settings help decide`)
+is offered the same way, its steps on their yes; a hosted key or url only by their own hand.
 **API models and privacy.** An API model sends the repo, its spec, the CLAUDE.md files and the
 user's `~/.config/workbench/AGENTS.md` to its provider (never their `~/.claude` files), and
 whatever else its lane reads (submodules, siblings, granted paths). When you propose an API role, say where the code goes

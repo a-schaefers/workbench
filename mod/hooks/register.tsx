@@ -2811,6 +2811,10 @@ async function chatLink($: any): Promise<void> {
 const SETTINGS_CHANGES = 'settings-changes.jsonl'
 const SETTINGS_TAIL = 64 << 10
 const SAID_ELSEWHERE = /^(?:agents|busy|cap|coding|workflows|(?:role|gpu|api|think)-[a-z]+)$/
+// Rows that carry one note, offered as one setting (settings.OFFER_AS; the #1722 review: Decision
+// model and its Runs on changed before the driver read were two near-identical turns)
+const OFFER_AS = new Map([['decide-via', 'decide']])
+const offerKey = (r: Row) => { const k = String(r.key ?? ''); return OFFER_AS.get(k) ?? k }
 const one = (v: unknown, n: number) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n)
 const valueWord = (v: unknown) => v === null || v === undefined || v === '' ? 'off' : one(v, 120)
 export function settingSaid(r: Row): string {
@@ -2850,12 +2854,12 @@ async function settingsTurns($: any, now: number) {
   let newest = mark
   const rows = parseLines(got.text)
   const latest = new Map<string, number>() // each setting's newest row, by anyone (#1557)
-  for (const r of rows) latest.set(String(r.key ?? ''), Math.max(latest.get(String(r.key ?? '')) ?? 0, Number(r.ts) || 0))
+  for (const r of rows) latest.set(offerKey(r), Math.max(latest.get(offerKey(r)) ?? 0, Number(r.ts) || 0))
   for (const r of rows) {
     const ts = Number(r.ts) || 0, id = `${ts}:${String(r.key ?? '')}`
     if (r.by !== 'web' || ts <= mark || mem.settingsSeen.has(id)) continue
     const help = typeof r.help === 'string' && r.help.trim()
-    if (help ? ts < (latest.get(String(r.key ?? '')) ?? 0) : ts * 1000 < now - OLDEST_WAKE_MS) continue
+    if (help ? ts < (latest.get(offerKey(r)) ?? 0) : ts * 1000 < now - OLDEST_WAKE_MS) continue
     const still = help && ts * 1000 < now - OLDEST_WAKE_MS ? await helpStill($, String(r.key ?? '')) : true
     if (still === undefined) continue // wb couldn't say: no offer it can't vouch for, nor a mark
     mem.settingsSeen.add(id)

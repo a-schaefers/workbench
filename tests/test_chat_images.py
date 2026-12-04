@@ -179,6 +179,21 @@ class ChatImages(Base):
         code, r, _ = self.call("/api/send", {"text": "Keep take 1: door.wav", "about": {"audio": takes, "n": 1}}, tok)
         self.assertEqual(r["message"]["about"], {"audio": takes, "n": 1, "name": "door.wav", "path": str(wav)})
 
+    def test_the_users_keep_grades_the_decision_models_pick_over_the_batch(self):
+        # the handler's call was untested: removing it left every test green (the #1722 review)
+        from workbench import decide
+        a, b = self.art("hero-1.png", png(16, 16)), self.art("hero-2.png", png(16, 16))
+        decide.write({"mode": "suggest", "url": "http://127.0.0.1:9/v1/systemone", "model": "m"})
+        ids = [decide.take_id(a), decide.take_id(b)]
+        decide.record("image", "k1", {"probabilities": {ids[0]: 0.2, ids[1]: 0.8}}, {"pick": ids[1], "takes": ids})
+        run_wb("chat", "listen", str(a), str(b))
+        batch = chat.thread()[-1]["images"]["batch"]
+        code, _, _ = self.call("/api/send", {"text": "Keep 2: hero-2.png", "about": {"images": batch, "n": 2}},
+                               self.chat_token())
+        self.assertEqual(code, 200)
+        g = decide.agreement()["image"]
+        self.assertEqual((g["decisions"], g["graded"], g["agreed"]), (1, 1, 1))
+
     def test_listen_refuses_a_big_image_a_non_image_mixed_kinds_or_extra_checks_and_sends_nothing(self):
         ok = self.art("ok.png", png(8, 8))
         page = self.art("error.png", b"<html>quota exceeded</html>")            # an engine's error page

@@ -13,6 +13,11 @@ asset at review), and make it once the GPU is free.
    ...) and prints their paths. Run it with Bash `run_in_background: true` and read its
    notification: a batch can outrun Bash's 2 minutes. **Check every one** (`wb studio check`), and look at
    it yourself only when you see images (`wb studio` says): never pick by filename.
+   **When `wb image` ends `decide is on: …`** (the user's Settings row Decision model, on
+   suggest), first `wb image pick <batch dir> --brief "<the prompt>"`: it ranks the takes by how
+   likely a small local model finds each fits the brief. View the top one first, and another only
+   if it is wrong. Once you keep one, `wb image kept <file>`, so the model is graded (the user's
+   Keep in the web chat records itself). With no such line, skip both.
 3. Keep one, or rewrite the prompt for what was wrong and go again. A seed you liked comes back
    with `--seed` and a changed prompt. Stop after three rounds and show the user the best.
    **Asking them to pick** (taste, or you can't see images): with the web chat on (`wb chat

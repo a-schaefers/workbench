@@ -4323,7 +4323,8 @@ in the task sheet's note, #1339): while away, the chat is all the user sees.
   takes each `by: "web"` row newer than `$.store`'s `settingsSeen` mark (every session's, so a
   reload or a second session says it never again). A row with
   `help` (a setting on but not working yet, such as Agent code navigation with no probe) is due
-  however old while it is its key's newest row, anyone's (#1557: the page promises the driver's
+  however old while it is its key's newest row, anyone's (`OFFER_AS`: `decide-via` counts as `decide`, one note,
+  #1722) (#1557: the page promises the driver's
   offer, and one made with no session up lapsed after the hour), and one older than `OLDEST_WAKE_MS`
   only while `wb settings help <key> --json` still gives a note (`helpStill`; none: retired, marked
   seen; wb failing: left for the next read), since probe set up outside the
@@ -7021,6 +7022,210 @@ ladder (`story.py` `studio.precedence`).
   never a looser money limit). The weekly prompt (the mod's and the plugin's `SCOUT_NOTE`) says to act on
   it too.
 
+## The decision model
+
+`workbench/decide.py` (#1722): an **optional** decision model, off by default. A decision model
+takes a state (text, optionally images) and typed questions and answers each with calibrated
+probabilities from one prefill: `noul` (yes/no, P(yes)), `choice` (named options with criteria: the
+pick and a probability per option), `score` (ordered levels). Workbench asks one only where it saves
+the orchestrator reading (it ranks options before the orchestrator looks) and never where it would
+grant authority: nothing about spend, permissions, posting or deletes, and the orchestrator keeps
+the final say. Whether it helps is measured, not assumed: the `record` mode and its ledger exist for
+that, and the feature ships only on a local run of an open model saying it pays (the owner,
+2026-12-03, on #1722: "just do the work and find out").
+
+**The wire format** (read 2026-12-03): Ollama's `POST /v1/systemone` (docs.ollama.com/api/systemone.md,
+its OpenAPI `SystemOneRequest`/`SystemOneResponse`; Ollama 0.35.0 or later), OneJev's server (`qev serve`,
+github.com/OmniJev/OneJev `qev/schema.py` and `qev/server.py`, which serves the open decision models such
+as elephant-1, `baselabs/elephant-1` on Hugging Face) and TypeSafe's hosted API (docs.typesafe.ai/api/system-one.md)
+share one shape: `{"model", "state", "questions": {<name>: {"type": "noul"|"choice"|"score",
+"instructions", "criteria"}}}` → `{"model", "answers": {<name>: {"type", "noul"} | {"type", "choice",
+"probabilities", "confidence"} | {"type", "score", "legend", "probabilities", "confidence"}}, "usage"}`;
+`state` a string, or an object sent as JSON text. Images differ (`decide.IMAGE_FORMS`, decide.json
+`images`): `ollama` (the default) a top-level `images` list of base64; `media` OneJev's `media: [{type:
+image, data}]`, each named once in the state by `<image:N>`; `assets` TypeSafe's `assets` keyed by a
+placeholder, with the header `TypeSafe-Danger-Zone-Images: true`. The state names each image in all
+three the same way, `{"text": <state>, "images": {"image 1": <its placeholder>, …}}`, so every image is named
+in the state (an assets server answers 400 for an asset the state doesn't name: OpenRouter's multimodal-decisions
+guide). Not checked: Baseten's Model APIs' own route for elephant-1 (the model card names it without a format), and
+whether Ollama refuses an unknown key (its schema doesn't forbid one; Tureen's code says it ignores `assets` and
+answers without the image), so no form sends two image keys.
+
+**A command backend** (decide.json `command`, in place of `url`; `wb decide <mode> --command "tureen decide"`): a
+program that speaks the decision API for wb, as `tureen decide` does on Ollama, LM Studio, OpenAI, OpenRouter and
+the Vercel gateway (Tureen, github.com/jackrabbithanna/tureen, branch `agentic-architecture`,
+`documentation/command-line.md` and `src/cli/decide.py`, read 2026-12-03; GPL-3.0, read for its flags only, no code
+taken). `decide._ask_command` splits the template (`command_argv`: `shlex`, `~` expanded, never a shell), appends
+`--json`, `--state=<state>` (the `=` form, so a state starting with `-` isn't read as a flag), per question
+`--question=NAME=TYPE[:a,b,…]` (a choice's options, a score's levels lowest first) and `--criteria=NAME=TEXT` (our
+`instructions`: tureen's criteria are what is asked), `--image=PATH` for each image (the state names each `the
+attached image N`), and `--model=NAME` when decide.json has a `model` (else the template's `--host`/`--role`, or
+tureen's `judge` role); runs it with `media.run_group` (its group killed after, or past `timeout`, stdin
+`/dev/null`, a session of its own, so it has no terminal to ask on); and reads its JSON events for the closing
+`RUN_FINISHED`'s `result.structured.answers` (each `{type, answer, confidence?, probabilities?, legend?, box?}`, put
+back in the wire shape: `{type, noul|choice|score|box: answer, …}`) or `RUN_ERROR`'s `message`. What no flag carries
+is written into the criteria text, never dropped (a choice option's description: `The options: take1: image 1; …`;
+a noul's `true`/`false` descriptions); what can't be carried at all is refused before it runs (a comma in an option or
+level, an `=` or edge space in a name, a state over `ARG_MAX`, 128 KiB, one argument's most on Linux). A failure is one
+line: `<prog> exited N: <RUN_ERROR's message, or stderr's last line>`, `<prog> isn't on PATH`, `<prog> took over N
+s`, `<prog>: question 'q' was refused` (or wasn't answered, got no valid answer). **A command counts as this
+machine**: no hosted gate, no local-only check, no GPU-lease check (no `/api/ps` to read, as a server that isn't
+Ollama); where it sends the request, and whether that host is a cloud one, is the command's own business (tureen asks
+no question of a decide the user typed, on a paid host too). The host and model it reports (`result.structured.model`
+or `result.model`; the host's name from `result.text`, `<model> on <host> answered …`, else `result.host`, an id)
+go in `decide.last_by`: `wb decide ask` says them on stderr (`decide: answered by M on H (as the command reports)`),
+the ledger row keeps them (`by`, its `model` the reported one) and `wb decide` prints the newest (`last answered by M
+on H (as it reports)`). Its status line shows the command's first two words (`shown_command`: a later flag could hold
+a key) and whether its program is on PATH (`reachable`: nothing run). An agent's `--command` is exit 3: wb runs it
+outside the lane.
+
+**What an endpoint takes** (`decide.TAKES`, by decide.json `images`, or `command`; checked by `_fits` before
+anything is sent, read 2026-12-03). A request one can't take whole is refused in one line naming what and why, never
+sent with a part left out; `wb image pick` then lists the takes as they are with that line (`decide could not rank
+them (…)`), a flow's stage passes its items on (`decide_off`). wb has no image converter (standard library only), so a
+WebP take for a PNG/JPEG-only server is refused by name, not converted.
+- **Ollama** (`ollama`): `noul`, `choice`, `score`; at most 64 questions (its OpenAPI `questions` has `maxProperties:
+  64`; the prose says so of cloud requests; Tureen's `LOCAL_SERVER` sets 64 for every Ollama); any of PNG, JPEG and
+  WebP (its docs name no image format; Tureen sends what it is given). Ollama's cloud (a url off this machine, or a
+  model tagged `cloud`, `<name>:<size>-cloud`) takes at most 4 images, 8 MiB in all (`OLLAMA_CLOUD_IMAGES`,
+  `OLLAMA_CLOUD_BYTES`; its docs: "up to 4 images of at most 4 MiB and 16 megapixels each, 8 MiB in total"), so a
+  pick of more than four takes there is refused: wb's `TAKES_MAX` is 8.
+- **OneJev's `qev serve`** (`media`): the three types; no question or image limit named in `qev/schema.py` (255
+  choice options, 10 score levels).
+- **An assets server** (`assets`: TypeSafe's, OpenRouter's, the Vercel gateway's `/typesafe/v1/systemone`): the three
+  and `box` (the `TypeSafe-Danger-Zone-Images: true` header goes with the assets, which TypeSafe's docs ask for
+  assets or box questions, and a box comes with its image); assets PNG or JPEG only (TypeSafe's `format` enum `png|jpg|jpeg`; OpenRouter's guide; the AI SDK's
+  TypeSafe provider: "Only PNG and JPEG are supported"; Tureen's `systemone.ASSET_FORMATS`); no question limit named.
+  OpenRouter's guide names its route `/api/alpha/decisions`, Tureen `/systemone` on its API: the url is the user's.
+- **A command** (`command`): the four types, at most 8 images (`tureen decide`'s `IMAGES`); PNG, JPEG and WebP, which
+  tureen converts for its host itself.
+- Every endpoint: a score of at most `LEVELS_MAX` 10 levels (Ollama's schema, OneJev's `MAX_SCORE_LEVELS`, tureen's
+  `LEVELS`). `wb decide ask --question` takes `box` too; the endpoint refuses it where it can't go.
+
+**Config.** `decide.json` beside routes.json (`decide.path()`, from `routes.path()`, no variable of its
+own): `{"mode": "off"|"record"|"suggest", "url" | "command", "model", "hosted": false, "images", "provider"?,
+"timeout"?}` (`url` and `command` both set is an error; `--url` clears `command` and `--command` clears `url`). Missing is off; one that doesn't parse or holds another value is an error
+(`DecideError`), never read as on (a point of use reads `mode_or_off`: off, and the one line why).
+`url` a server root gets `/v1/systemone` (`check_url`). `hosted` is the user's alone: `wb decide hosted on`
+is refused under a model (`store.under_model`: an agent's, Claude Code's, an OpenCode driver's, exit 3),
+since it sends text and images off the machine; a url off this machine (`models._this_host`) is refused
+by `ask` without it and by `wb decide <mode> --url` too (and under a model always); hosted, a place
+`privacy.local_only_place` marks is never asked: the cwd (or a run's repo) and every file whose bytes go
+(`wb decide ask`'s `--state @FILE`, each image, each take), and marks that can't be read (a broken
+commands.json) refuse, never read as unmarked. `provider`: an OpenCode provider id whose stored key
+(`models.auth_key`) goes as `Authorization: Bearer` to a hosted url. `timeout` seconds (`TIMEOUT_S` 30:
+a 9B model's first call loads it). Every request goes through `models._open` (this machine direct, no
+HTTP proxy); an error is one line (`DecideError`: the host and HTTP status with the server's own
+`error`, cut at `ERROR_CUT`, `unreachable (…)`, or `sent a broken answer (<http.client's error>)` for a
+non-HTTP reply or a body cut short), never the request's text nor a traceback. `wb decide` prints the
+url as `decide.shown_url` (scheme, host, port, path: never a userinfo or query, which can hold a key).
+**The GPU lease**: before asking a server on this machine while a task holds the GPU (`models.holders`),
+`ask` reads its Ollama's `/api/ps`; a decision model not loaded there isn't asked (`DecideBusy`), so it
+never loads beside, or evicts, the leased coding model (a server that isn't Ollama holds its own model,
+already loaded: asked).
+
+**Modes.** `off` asks nothing and writes nothing (a kept take grades nothing: `kept_image` returns at
+once). `record` asks and writes the ledger, changing nothing the orchestrator sees: no cue, no extra
+command (point A asks from `wb image` itself). `suggest` asks, records and shows the answer.
+
+**The ledger**, `$WB_HOME/decide.jsonl` (`store.append_jsonl`): `{ts, kind: "decision", point, key, mode,
+model, pick, p, probs?, …}` and later `{ts, kind: "outcome", point, key, actual}`. Only hashes, ids,
+choices and probabilities: `_plain` keeps a number, a bool or an id (`_ID`) and hashes any other text,
+so no brief, finding or path reaches it. `agreement()` joins each key's newest decision to its newest
+outcome: `wb decide` prints, per point, decisions, graded and agreed; for `flow`, whose outcome is the
+verifier's (`confirmed`/`refuted`) and not the question asked (a repeat it confirms is still a repeat),
+by the model's pick instead (`picks`): how many it would set aside and keep, each verified, confirmed
+and refuted, never a percentage agreed. One set aside on suggest is never verified.
+
+**Point A, image takes** (`wb image pick FILE…|DIR --brief TEXT`, `decide.pick_takes`): one `choice` over
+the takes (`take1`…, at most `TAKES_MAX` 8, a directory's PNG/JPEG/WebP, sidecars left out), the images
+attached, the brief the state. `suggest` prints them ranked by probability, the top first (the driver
+views it, and another only when it is wrong); `record` lists them as they are and records; `off`, or the
+model out of reach, says so in one line and lists them as they are. The key is the brief's and the
+takes' hash; each take is `take_id` (its real path's hash). The outcome: `wb image kept FILE`
+(`decide.kept_image`) and the web app's Keep on an image of a shortlist (`chat._kept_take`, by the take's
+own path), each grading the newest decision whose takes hold it. `wb image` itself, after a batch of more than
+one take (`cli._decide_on_batch`): on `record` asks the model there (the prompt the brief, at most `TAKES_MAX`)
+and prints nothing; on `suggest` with a url and model set, ends `decide is on: first wb image pick <dir> --brief
+"<the prompt>"`, the cue the skill's image procedure follows (`skill/workbench/reference/images.md`); nothing
+on off. Any error there is the ledger's silence, never the batch's.
+
+**Point B, a flow's `decide` stage** (`runs.is_decide`; keys `runs.DECIDE_KEYS`: `from` a report stage,
+`split`, `prompt` the state's template, `question` the noul, `threshold` a number or `"{params.<k>}"`,
+`DECIDE_AT` 0.8 by default, `max_items`): no task, no card, no role. The driver (`runs._decide_pass`, each
+pass, before it starts items) asks each pending item, the state its prompt and the items passed on
+before it (the newest that fit `CUTS["item"]`, `runs._earlier_text`: older ones left out, said), with
+`DECIDE_TIMEOUT_S` 20, for at most `DECIDE_PASS_S` (8 s) a pass and only while the run goes: the rest
+wait for the next pass, so a slow model never holds the driver from taking and starting items or
+seeing a stop. With decide on `suggest`, an item at or over the threshold goes to `not_run` with why
+`decide: <p>`, and the report's entry carries `set_aside: true` and the item's input as `result`, so
+the orchestrator can overrule it (the `run_done` notice counts them: `(N set aside by the decision
+model: …)`); under `record`, or off, every item passes on (an `output` row, `done`, its input as its
+output, `p` on the row when asked). An unreachable model, a broken answer, an unreadable decide.json,
+a threshold that isn't one, or any other error journals one `decide_off` row and the stage passes
+everything on for the rest of the run: never the run's failure. A leased GPU the model isn't loaded
+beside (`DecideBusy`) journals `decide_busy` and passes that pass's items on unasked; the next pass
+asks again. A report item over an asked one grades it (`runs._decide_outcome`: `confirmed` when it came
+out done, `refuted` when filtered).
+The shipped `audit` and `bar` flows have it as `dedup` before `verify` ("a duplicate of one passed on
+before it, or out of scope / short of the bar?", param `drop_at`, default `0.8`); off it changes nothing:
+`verify` takes each finding as before. A report's trail leaves the pass-through out; the run notices and
+the kernel's `noticePlan` are untouched.
+
+**Not built** (E0 on #1722, 2026-12-03: no traffic, nothing to save): the check-in wake and the role or
+size; thread routing waits for threads. A decide stage before a judge, a second opinion at a stuck trip,
+and library-skill choice stay candidates on the issue.
+
+**The setting**: Settings' `decide` row, Decision model (*The admin table*): Off (default), Record only,
+Suggest → `wb decide off|record|suggest`; the endpoint and model are the command's (`--url`, `--model`).
+**Recommended** (the owner, 2026-12-03): `decide.RECOMMENDED`, `{point: one short reason}` (e.g. `{"image-takes":
+"picked the kept take 9 of 12 in our tests"}`), is set **by hand** from the measurement on #1722 and never computed at
+run time; empty, no badge, else Suggest reads "Suggest (recommended)" and its `says` ends `Recommended: <point>:
+<reason>.`
+It holds one point, `image-takes`, from the 2026-12-04 measurement on #1722: on HPDv2's test set
+(Pick-a-Pic's is gone), the model picked the human favourite of 4 images 61% of the time (chance 25%) and
+of 2 images 78%, at about half a second a decision. Its images came from different generators; when
+annotators were split 7 to 3 it was near chance, so takes from one engine are closer calls. It clears the
+break-even (opening its top pick first beats a random order above 25%) and costs nothing below it, so it
+orders which take to open first and never keeps one unseen. Role choice was measured too and holds no point
+(Claude made no under-routes to correct; comment 7399871664).
+
+**Setting it up** (the owner, 2026-12-03: "if enabled, provide a simple way to set up … turnkey similar to … other
+sliders in settings that are disabled by default"), on probe's pattern (`settings.HELP`, the change's `help`, the
+driver's offer once: *The admin table*). Where it runs is the user's choice in plain words, Settings' `decide-via`,
+Decision model runs on (`wb decide via gpu|jev|tureen|url`, decide.json `via`, `decide.VIAS`/`VIA_WORDS`): **This
+GPU** only when `decide.gpu_room` finds GPU memory models can use (`models.budget_devices`, read fresh; tests'
+`WB_FAKE_GPU_GB`) of at least `GPU_MIN_BYTES` (6 GB: a 4-bit 7-9B and its short window, an educated guess), unknown
+never room, said why; **Tureen** only with `tureen` on PATH (`decide.offered`). `decide.missing(cfg)` says in one line
+what keeps an on model from asking (`on, no endpoint: Settings › Decision model runs on (or wb decide <mode> --url URL
+--model NAME)`, `on, no model: …`, or `set to run on <where>, not set up for it yet: …`; "" when off or able): `wb
+decide` appends it to its status, `wb decide <mode>` and `via` end with it, so a half-set state is never silent. While
+it says one, `settings._decide_help` is Runs on's `help` (the page's Ask), and a change of either row that leaves it so
+carries the note to the driver once (`settings.offers`: never on a read); both rows changed before the driver reads
+are one offer, the newest change's (`settings.OFFER_AS`, the mod's `OFFER_AS`: `decide-via` counts as `decide`). The
+note opens with the mode and wb's line, then gives the steps by `via`, delivered as an offer as probe's is (the
+owner: "offer to set that up for the person"; the turn ends "install or change nothing without their yes"):
+- **none chosen**: the driver offers one by what is here (This GPU first, a local model; then Tureen), on their yes `wb
+  decide via <where>`, then `wb settings help decide` for that one's steps; with neither offered, one question: Jev or a URL.
+- **This GPU**: the driver researches today the best open decision model that fits and that Ollama (or a local server
+  the user runs: `wb scout`) serves on `/v1/systemone`, offers the model, its download size and the server in one
+  line, on their yes pulls it through the server's own pull, then `wb decide <mode> --url <127.0.0.1 root> --model <name>
+  --images ollama` and `wb decide`. None fits: it says so and offers Jev or Tureen. No model
+  is named in code.
+- **Jev** (TypeSafe's hosted API: the text and images it ranks go to TypeSafe, said plainly): `wb decide via jev`
+  sets `images: assets` (which `via gpu` and `via url` put back to `ollama`: kept, a local Ollama got the takes' images
+  under a field it doesn't read and ranked them blind, the #1722 review) and, only by the user's own act (the web app's click, a terminal; never under a model), `hosted:
+  true`. The driver reads TypeSafe's docs at setup for the URL and model id (never hard-coded) and gives the user one
+  line for their own terminal: `opencode auth login` (a provider id such as `typesafe`) `&& wb decide hosted on && wb
+  decide <mode> --url … --model … --provider typesafe`; the key never passes through the driver or the page, and
+  `--provider` (whose stored key goes off the machine), like an off-machine `--url` and `hosted on`, is exit 3 under a
+  model. MCP: none needed (wb calls the model itself, not the driver); TypeSafe's docs index (docs.typesafe.ai/llms.txt,
+  read 2026-12-03) lists no MCP server, only an agent skill and framework integrations, which a driver may use apart.
+- **Tureen**: `wb decide via tureen` sets the command `tureen decide` itself and checks it is on PATH (an agent's exit
+  3): no offer needed.
+- **Another server**: the driver asks for the URL, the one question it can't avoid; on this machine it sets it, off it
+  the user runs `wb decide hosted on && wb decide <mode> --url …` at their terminal.
+
 ## Git, commits and projects
 
 - **How workbench reads git** (`gitops.git`): `-c color.ui=never` (and `color.diff|status|branch`),
@@ -8868,7 +9073,8 @@ routes.json can't be read).
 holding a space is refused here, never read as a flag). A row may carry `help`, the note for Claude
 while its setting is on but can't work yet, which `apply` also returns when that value was just
 chosen (`HELP`: `probe` on with no probe set up, `PROBE_HELP` with wb's line, as the pane's
-`PROBE_SETUP_NOTE` said until #1283), for the server to record (#1280) and the mod to turn into a `[workbench]` turn
+`PROBE_SETUP_NOTE` said until #1283; `decide` and `decide-via` on with `decide.missing` saying why it can't ask,
+`_decide_help`: *The decision model*, *Setting it up*), for the server to record (#1280) and the mod to turn into a `[workbench]` turn
 in which Claude offers to set it up and installs nothing without a yes (#1283; #1279's addendum).
 `help_now(key)` gives the same note as the key stands now (`wb settings help`), which both hosts
 ask before an offer over an hour old (#1557's review): a key added to `HELP` needs its case there.
@@ -8996,6 +9202,16 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   neither is recorded as a change (`NOT_RECORDED`).
 - *web*: `theme` (`THEME`, #1719), Theme: **OpenCode dark (default)**, **Claude light** or **Claude dark** → `wb chat theme
   opencode-dark|claude-light|claude-dark` (chat.json `theme`, `chat.theme`; the page wears the choice at once, *The web app*).
+  `decide` (`DECIDE`, #1722), Decision model: **Off (default)**, **Record only**, **Suggest** → `wb decide
+  off|record|suggest` (*The decision model*); each `says` opens with `DECIDE_SAYS`; a decide.json that can't be read is
+  a `decide-why` note. Suggest reads **(recommended)** with the reasons while `decide.RECOMMENDED` holds any (as
+  probe's On does); on and unable to ask, the chosen stop says `, not set up`, and the Runs on row carries the `help`
+  (one Ask for one note, never one on each row).
+  `decide-via` (#1722), Decision model runs on: **This GPU (a local decision model)** (offered only with
+  `decide.gpu_room`), **Jev (TypeSafe, hosted)**, **Tureen (tureen decide)** (only with `tureen` on PATH), **Another
+  server (URL)** → `wb decide via gpu|jev|tureen|url`; its value decide.json `via`, else read from the endpoint
+  (`decide.via`); a GPU not offered says why in each `says`. In *web* because a `studio` row is the Studio view's to
+  draw, by key.
 - *terminal*: `splash` → `wb splash on|off`. *experimental*: `probe` → `wb experiment probe on|off`.
 
 Dropped: the pane's web chat switch (the web app is always on) and Wake Claude (a plugin option, set
@@ -11504,7 +11720,7 @@ The driver has the final say (the owner's rule on #1278): every flow ends at a `
 it can't check, `last_object`), `cards.py` (role cards; the shipped ones are deep workflows' roles, *Roles*), `runs.py` (flows, runs, the driver, `wb run`, the
 keywords' reference). Shipped: cards `agent/roles/` find, verify, judge (tools none), review, choose, critic, build,
 fix; schemas `agent/schemas/` findings (`maxItems` 12), verdict, judgments, review, choice, triage; flows
-`agent/flows/` build, audit, fix, fix-escalate, best-of, lenses, triage, and (#1463 P5) bar (finders, a verifier per finding, blind judges in batches; `seen`, an optional file param of earlier rounds' findings, keeps them out: no seen machinery, the finders' prompt), docs (a finder per doc file of a `files` param, `*.md` by default, checking it against the code, then a verifier) and backlog (triage, a `claude` checkpoint `pick` where Claude feeds the issues to fix, a fixer and reviewer per pick). The verify card restates the finding as `claim` (verdict.json): a stage after it sees only its verdict. The user's own come first: `$WB_ROLES`
+`agent/flows/` build, audit (finders, `dedup`: a `decide` stage, then a verifier per finding), fix, fix-escalate, best-of, lenses, triage, and (#1463 P5) bar (finders, `dedup` as audit's, a verifier per finding, blind judges in batches; `seen`, an optional file param of earlier rounds' findings, keeps them out: no seen machinery, the finders' prompt), docs (a finder per doc file of a `files` param, `*.md` by default, checking it against the code, then a verifier) and backlog (triage, a `claude` checkpoint `pick` where Claude feeds the issues to fix, a fixer and reviewer per pick). The verify card restates the finding as `claim` (verdict.json): a stage after it sees only its verdict. The user's own come first: `$WB_ROLES`
 (`~/.config/workbench/roles/`, its `schemas/`), `$WB_FLOWS` (`~/.config/workbench/flows/`). A repo's
 `.workbench/flows/` is listed (`wb run flows`) as "read it first" (`hidden characters: refused` when its text has
 some); `--flow` never takes it, `--plan` does.
@@ -11591,7 +11807,9 @@ an object of `runs.PARAM_KEYS` `{type, description, default, choices, optional}`
 checked at the start by `runs._items_of`: a string or file param passed and was split into one task per
 character, #1601) or `from` (+ `split`), `keep`, `flow` pipeline|barrier, `batch`, `attempts`, `refix`, `on_failure`,
 `max_items` (`MAX_ITEMS` 200 distinct items, the rest `not_run`, named; a refix's reviews of one change, `1`,
-`1~r1`, …, count once, and an item started is never cut: #1484), `claude`, `final`, and `prompt` (the item's spec, by
+`1~r1`, …, count once, and an item started is never cut: #1484), `claude`, `final`, `kind: decide` with `question` and
+`threshold` (the decision model's stage, no task: *The decision model*, point B; `runs.tasked` is false for it, as for a
+`claude` or `final` stage, so no role, estimate or start counts it), and `prompt` (the item's spec, by
 default `{item}`; `runs.render` only substitutes, an object as fenced JSON, each place cut at `runs.CUTS`, said).
 Over a code stage (`runs.CODE_PLACES`) a report's prompt may carry `{diff}` and `{report}`: the change since the
 task's base with the ignored files `--include` commits (`runs._task_diff`, `runner.ignored_to_commit`; `{diffs}`'s
@@ -11840,10 +12058,11 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb answer <task> --text "…" \| --file <f>` | `--id` | `ask/<id>.answer` via `ask_mcp.write_answer`; the id into status `answered`. Refuses empty, over `ask_mcp.FILE_MAX` 256 KiB (`too_long`: never read, the agent waited out its timeout, #605), or closed, racing too (`answer_once`, #938). |
 | `wb allow <task> ["<pattern>"…]` | `--path DIR…`, `--port N…` (a TCP port the lane refuses, `context.DAEMON_PORTS`; another is refused, as nothing would change, #1197), `--always`, `--text "…"` (the whole answer checked against `FILE_MAX` before any grant, #605) | Into `rules/<task>/grants.json` (`--always`: commands.json, once `context.commands_conf` passes); answers the oldest permission request (else the question) "Your reviewer allowed … for this task. Run it again now and carry on." (`from now on` with `--always`), sent to a live agent as a `--now` steer. `--path` through `_lane_dir` (no link; not what `lane_refusal` or `kept_out` refuses, #912, nor a file the task's API lane hides, `api_hidden_refusal`, #1093; not in the task's repo or its git dir, where a planted hook runs outside the lane; a missing path named like a file refused, #670; made if missing); `*` turns the lane off. On an API task a directory local_only marks is refused first, exit 3 (`privacy.local_only_place`, #1268). |
 | `wb progress [on\|off]` | `--after MIN` (default the task's typical length on its model; refused with `off` or while off, #602, and unless finite and positive, #1401; `0` clears) | The opt-in to *Progress checks*. |
+| `wb decide [off\|record\|suggest\|via WHERE\|hosted on\|off\|ask]` | `--url URL` (a server root gets `/v1/systemone`), or `--command CMD` (a program that speaks it, e.g. `"tureen decide"`: this machine's; an agent's exit 3), `--model NAME`, `--images ollama\|media\|assets`, `--provider ID` (the OpenCode provider whose stored key goes to a hosted url: exit 3 under a model), with a mode; `ask --state TEXT\|@FILE --question JSON [--image PATH]…` | *The decision model*: bare, one line (`decide: off (the default)`, or the mode, url as `shown_url`, model, `reachable` or why not, `hosted on`) and per point its decisions, graded and agreed (`flow`: by pick, verified, confirmed and refuted); a mode sets decide.json (`--url` off this machine exit 3 unless hosted is on, and always under a model); `hosted on` exit 3 under a model or for an agent (the user's: it sends text off the machine), `off` anyone; `ask` one raw request, the answers as JSON, recorded nowhere. Bare, a mode or `via` end with `decide.missing`'s line while an on model can't ask (`on, no endpoint: Settings › Decision model runs on …`). `via gpu\|jev\|tureen\|url` (no flags) sets where it runs (decide.json `via`): `gpu` exit 3 unless `decide.gpu_room`, `tureen` exit 3 off PATH or for an agent and sets the command `tureen decide` itself, `jev` sets `images: assets` and `hosted` only off a model (*Setting it up*). Settings' Decision model row's command (`wb decide <mode>`), and Decision model runs on's (`wb decide via <where>`). |
 | `wb steer <task> --text "…" \| --message <file>` | `--now`, `--step` (opens with `runner.STEP_NOTE`: a `smaller` intervention after a progress check, else a `hint`; delivered, status `step_note`: no auto-fix or self-review until Claude's next wb feedback or wb next, #1300) | Queued/running/testing/asking with a live runner only. steer.jsonl, delivered when the run ends, before the tests; `--now` at once. |
 | `wb note <task> --text "…"` | | A `captain` event. |
 | `wb splash [on\|off]` | | `$WB_HOME/splash.json`: the pane's opening (#963). |
-| `wb settings [set KEY VALUE \| offers \| help KEY]` | `--json`; `set`: `--dry-run`, `--json`; `offers`: `--if-due`, `--json`; `help`: `--json` | The web app's Settings rows (*The admin table (settings.py)*, *Claude's writes*, #1287): every row by group with its choices (`cli.settings_lines`); `set` runs `settings.apply(by="claude")` (a role's row gated as `wb route` is, the mod's dialog reading `--dry-run --json`), prints wb's line and the row's `help`, appends to settings-changes.jsonl; exit 2 no such key or value, 3 wb refused. `offers` (#1334, the OpenCode plugin's, *Background jobs on OpenCode*): `settings.offers`, the settings-changes.jsonl rows `by: "web"` newer than settings-offered.json's mark, a note under `OFFER_MAX_AGE_S` (an hour) old, an offer however old while it is its key's newest row (#1557) and, past the hour, while `settings.help_now` still gives its key a note (else retired, the mark past it), `{"offers": [{ts, key, label, text, toast}], "notes": [{ts, key, text}]}` (a row with `help` an offer, `change_said` and its help; the rest notes, but `SAID_ELSEWHERE`'s keys), plain the texts; `--if-due` records the newest as said under its lock. `help KEY` (#1557's review, the mod's `helpStill`): `settings.help_now`, the note `HELP` gives the key as it stands now (probe's row's `help`, from `wb experiment`'s line), or nothing; `--json` `{"key", "help": note or null}`. |
+| `wb settings [set KEY VALUE \| offers \| help KEY]` | `--json`; `set`: `--dry-run`, `--json`; `offers`: `--if-due`, `--json`; `help`: `--json` | The web app's Settings rows (*The admin table (settings.py)*, *Claude's writes*, #1287): every row by group with its choices (`cli.settings_lines`); `set` runs `settings.apply(by="claude")` (a role's row gated as `wb route` is, the mod's dialog reading `--dry-run --json`), prints wb's line and the row's `help`, appends to settings-changes.jsonl; exit 2 no such key or value, 3 wb refused. `offers` (#1334, the OpenCode plugin's, *Background jobs on OpenCode*): `settings.offers`, the settings-changes.jsonl rows `by: "web"` newer than settings-offered.json's mark, a note under `OFFER_MAX_AGE_S` (an hour) old, an offer however old while it is its key's newest row (#1557; `OFFER_AS` counts `decide-via` as `decide`, #1722) and, past the hour, while `settings.help_now` still gives its key a note (else retired, the mark past it), `{"offers": [{ts, key, label, text, toast}], "notes": [{ts, key, text}]}` (a row with `help` an offer, `change_said` and its help; the rest notes, but `SAID_ELSEWHERE`'s keys), plain the texts; `--if-due` records the newest as said under its lock. `help KEY` (#1557's review, the mod's `helpStill`): `settings.help_now`, the note `HELP` gives the key as it stands now (probe's row's `help`, from `wb experiment`'s line), or nothing; `--json` `{"key", "help": note or null}`. |
 | `wb experiment [<name> [on\|off]]` | | *Experiments* (`cli.experiment_lines`, `context.EXPERIMENTS`, use over `USE_RECENT` 5 rows, `cli.use_recent`); sets `experiments.json` for later tasks; old probe levels `context.OLD_LEVELS` mean on; `; on is recommended` while `context.PROBE_RECOMMENDED`. |
 | `wb deepmode [on\|off]`, `wb workflows [on\|off]`; `wb deepmode side [roles\|gpu\|api]` (#1627) | `--rule` (prints `runs.DEEPCODE_RULE`, the rule a host adds when the user types `deepcode`); `--moved` (once: a 2.1 `mode: on` written as deepmode off and the story's `moved.deepmode` printed, else nothing; the hosts' once a load, #1507) | *Dynamic workflows (deepmode)* (#1041, #1278): `$WB_HOME/workflows.json`; off by default. One command under two names. |
 | `wb run start <run> --flow <name> \| --plan <file>` | `--param K=V…`, `--args TEXT` (a flow's slash command's line as typed: `runs.parse_args`, its one param whole, else `k=v` words), `--dry-run`, `--repo DIR` (.: any directory in the repo, read from its top, and each item's `wb start --repo` is DIR, so its package is found, run.json `package_dir`, #1494), `--base REF` (HEAD), `--budget-usd USD` (the flow's, else today's cap left), `--budget-min MIN`, `--overnight` (needs `--budget-usd`), `--context TEXT`, `--context-file FILE` (kept whole in run.json; past `runs.CUTS` 4,000 characters a line says each spec's `{context}` carries the first 4,000, and the spec says the cut, #1519), `--trial`, `--no-claude-md` | *Deep workflows*: a repo's flow (`--plan` in a git working tree or a `.workbench/flows/`) refused by key, or clamped and said in one `repo flow: …` line (*A repo's flow may only tighten*); refuses a bad or taken name (`runs.taken`: a run's or a task's, archived too), a flow `runs.validate` refuses, a missing or mistyped param (a `choices` one not among them; a `files` one matching nothing committed at the base, or over `runs.FILES_MAX` 1,000), a stage on an API role with no day cap (`meter.no_cap`), and with exit 3 `stage <id>: ` and wb start's own line for a stage (or escalate) role on API whose model can't be found (`runs.role_cant_run`: no API model, or one the catalog doesn't list, a missing key named, `models.unlisted_why`; read fresh, so a cold hosted.json never says a working API role is the GPU's, #1532), before any file; writes `runs/<run>/`, spawns the driver, prints `run <run>: flow <name> (shipped|user|repo)`, the stages' roles, the estimate (`runs.estimate`), the budget, `note: the repo has uncommitted changes; every item starts from <base> without them` when tracked files are changed (`--untracked-files=no`, wb start's own note, which the driver drops, #1570), `stop: wb run stop <run>` and that its notices wake the session as a task's (without the mod or the plugin, `wb wait <run>` in the background). `--dry-run` (#1295) stops after the cap check and the budget, before any file: a line per stage (its card or code, role and side, where its items come from, those `unless_exists` skips), each items stage's first spec cut at `runs.DRY_SPEC_CUT` 1,500 characters, and the estimate (`runs.dry_run`), then the uncommitted-changes note too (#1570); exit 0, or 1 on a refusal (3 for a role that can't run). |
@@ -11940,6 +12159,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | Command | Flags | What it does |
 |---|---|---|
 | `wb image "<prompt>"` | `--n` (4; an online engine's 1), `--size WxH` (1024x1024), `--seed`, `--ref <img>…`, `--out DIR`, `--engine`, `--role ROLE` (a role's image generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Images*; refuses while the GPU is held (`--wait` queues), an engine off this GPU (`"gpu": false`, another host) runs beside tasks; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets images.json's `"default"` (*The default engines*). |
+| `wb image pick FILE…\|DIR` / `wb image kept FILE` | `--brief TEXT` (pick's, needed: what the image is for) | *The decision model*, point A: pick ranks the takes (at most 8) by the model's probability with decide on suggest (`  0.70  <path>` lines, the top first), lists them as they are on record (and records) or off (`decide is off: …`; out of reach, one line why); kept records the take kept, the outcome a pick is graded by (`kept: <path>`, `(no decision had it: …)`, off `(decide is off: nothing graded)`). A path beside a prompt, `--brief` without pick, or pick or kept with no file (never a prompt), exit 2. |
 | `wb audio "<text>"` | `--kind speech\|sfx\|music`, `--n` (3; an online engine's 1), `--seconds S` (the entry's `seconds`, else `audio.DEFAULT_SECONDS`: 5 sfx, 30 music, 10 otherwise), `--voice NAME` (the entry's first of `voices`), `--ref <clip>…`, `--lyrics FILE\|-`, `--seed`, `--engine`, `--role ROLE` (a role's audio generator, #1652), `--out DIR`, `--no-check`, `--list`, `--default NAME`, `--wait` | *Audio*; `--n` below 1 refused before any lease (exit 2, #592); a clip that isn't audio fails it; GPU as `wb image`; an option the engine lacks is refused. `--default NAME` (no text) sets audio.json's `"default_<its kind>"`; never the listener (*The default engines*). |
 | `wb video "<prompt>"` | `--n` (2; an online engine's 1), `--seconds S` (the entry's `seconds`, else 5), `--size WxH` (the entry's `size`, else 1280x720), `--seed`, `--out DIR`, `--engine`, `--role ROLE` (a role's video generator, #1652: *Roles*), `--list`, `--default NAME`, `--wait` | *Video*; GPU as `wb image`; a clip that isn't a video container, or that ffprobe (when here) can't read, fails it; `--seconds` of 0 or less and a `--size` not `WxH` refused before any lease; a bare `list`/`ls` prompt is `--list`. `--default NAME` (no prompt) sets videos.json's `"default"`. |
 | `wb chat [log\|on\|off\|serve\|url\|reply\|listen\|ack\|claim\|pending\|notice\|token\|ended\|listener\|away\|back\|theme\|thread]` | `listen <clip or image>… [--check LINE]… [--text]` (takes or PNG/JPEG/GIF/WebP images, up to 8, one kind; `--check` the n-th file's line; `sent <n> take(s)` or `image(s) to the web chat: …`), `on <port>` or `--port` (kept as the user's in `chat/switch.json` `port`, `chat.set_port`: a server wb started moves there, the service restarts onto it, `chat.move`, and a port something else answers changes nothing; else `chat/port.json`, else the kept one, else 8090, never 8080, llama.cpp's and three other model servers'; `serve` with no `--port` takes the kept one, as the service runs it; it listens on 127.0.0.1 alone, #1616), `--text`, `--message <file\|->`, `-n` (10), `ack <id> --by --how`, `claim <id> --by`, `notice --tool --kind permission\|plan\|question\|elicitation --text` (the mod's: the page's one line that Claude waits in the terminal, #1350; its id, or `skipped: …`), `notice --done <id>` (`answered <id>`; exit 1 for no notice); `url --json` (`chat.ensure`'s `{url, state, why}`, exit 0: the mod's); `url` prints the localhost link alone; `claim` exit 1: another session's; `reply --to <id>` (`user`: the user's thread; again for more; else what this turn took: `re`, `to`, #1042), `token add <name>` (prints it once; `--as-user`: a delegate's `wbu-` token that speaks as the user, #1724, refused in a model's shell), `token list` (each one's tier, made, last used), `token revoke <name>`, `ended <id>… --by` (the mod's turn end); the OpenCode plugin's (#1319, *The web chat on OpenCode*): `listener <session> --pid <server pid> [--busy] [--waiting <json>]` (`chat.hold`, `waiting` the dialog up in its terminal, `{kind, tool, since, what?}`, #1355, exit 1 for another shape: `listening`, or exit 1 `standing by: <claude\|opencode> listens in <cwd>` while another live claim stands, or exit 1 `the web chat is off: …` while it is, nothing written, #1480), `listener --drop --pid` (`chat.drop`: `dropped`, or `not this server's`), a bare `listener` (the live claim as JSON, or `none`), `ack … --away` (and `chat/away.json` from now, `chat.went_away`), `away` (`away` or `here`, `chat.away` for `OPENCODE_SESSION_ID`'s session), `back` (`chat.back`: away.json `{at: 0}`); `theme [opencode-dark\|claude-light\|claude-dark]` (the web app's theme for every device, chat.json `theme`, #1719: `web app theme: OpenCode dark (default)`, `Claude light` or `Claude dark`; another name, or a chat.json that doesn't parse or isn't an object, exit 1, nothing written; Settings' Theme row's command); the hosts' (#1702, *Threads*): `thread --session <id> --pid <Claude Code> --events <wb events> [--cwd]` (the mod's) or `thread --pid <server> [--follows <session>]` as an OpenCode session (the plugin's), `[--title] [--headless]`: `<thread> open\|alias\|attach\|same`, exit 1 for an agent's call or a `--pid` this wb doesn't run under; `thread --standby\|--close [--session] [--pid]`: `<thread> standby\|close` or `none`; `thread list` (the roster, one JSON line each, with `live`); `--thread <id>` on `reply`, `ack`, `ended`, `notice` (the host's thread on the row, else the writer's, `chat.stamp`); `notice` from an OpenCode session says `OpenCode is waiting for you in the terminal.` (the story's `note.waiting`, a row `driver: {tool: "opencode"}`, a reply's shape); `log` labels an OpenCode row `OpenCode` and ends with the page's state line word for word (`chat.driver_state`'s `line`: `Claude is listening in ~/p.`, `OpenCode is waiting for you in the terminal: a permission for bash.`, `No session is listening: messages wait.`, #1355) | The web chat (*The web chat*), on by default; `url` and `on` bring it up (`chat.ensure`); `on` refuses, the switch put back as it was, when something else answers the port (#690); `off` stops only a server `on` started. `reach` went with #1616. |
@@ -12034,6 +12254,9 @@ $WB_HOME (~/.local/state/workbench)
   experiments.json  .lock        wb experiment: {<name>: "on"|"off"}; probe's old levels adaptable|moderate|aggressive, or true: on; else off
   probe-languages.json           {probe (real path), version, languages, at} from `probe search --help`; re-read when path or version differs (context.probe_languages)
   progress.json                  progress checks' opt-in: {on, after?, ts}; none: off
+  decide.jsonl  .lock            the decision model's ledger (decide.py, #1722): {ts, kind: "decision", point: image|flow, key, mode, model, pick, p,
+                                 probs?, takes? (image), run?, stage?, threshold?, dropped? (flow), ms?, by? {model, host} (a command's report; model then its)} and {ts, kind: "outcome", point, key, actual (image: a take id; flow: confirmed|refuted)};
+                                 hashes, ids, choices and probabilities only (decide._plain hashes any other text)
   splash.json                    the pane's opening (wb splash): {on, ts}; on unless "on": false
   setup.json                     First run complete (wb setup --done, cli.setup_done, #1606): {done: <ISO time>, version: <wb's>}, the first
                                  `done` kept; with no task and no results.jsonl row, none is a fresh install (core.ts's freshInstall, both hosts)
@@ -12043,7 +12266,7 @@ $WB_HOME (~/.local/state/workbench)
                                  repo (the top), package_dir? (the directory started from, under it: each item's --repo, #1494), base, base_ref, base_branch (`gitops.start_branch`: each item's, #1541), cwd, budget_usd, budget_min, overnight, trial, no_claude_md, side (routes.run_side at its start, #1627), created, driver {python, machine},
                                  session? (Claude Code's, or an OpenCode driver's with session_kind: opencode, #1309), claude_pid?, claude_start?, skip?}; status.json {phase running|checkpoint|paused|stopped|review|closed|failed,
                                  why, cause? (item: a checkpoint an item's null raised, runs._going), pid, start, machine, spawned, stages {<id>: {done, running, null, filtered, not_run}}, spent_usd, gpu_min,
-                                 budget_usd, budget_min, updated_at}; journal.jsonl ({ts, kind start|item|retry|output|null|not_run|refix|refix_held|escalate|escalated|fed|amend|notice|stopped|resumed|reaped,
+                                 budget_usd, budget_min, updated_at}; journal.jsonl ({ts, kind start|item|retry|output|null|not_run|refix|refix_held|escalate|escalated|fed|amend|notice|stopped|resumed|reaped|decide_off|decide_busy,
                                  stage?, key?, n?, task?, state?, why?, src?, round?, by? (resumed: driver|resume), skip? (stopped: wb run amend --skip's stage), ok?, day?, cap?, model? (retry: runs._cap_held; refix_held: runs._refix_held)}); inbox/<stage>-feed (wb run feed's list); outputs/<stage>-<n>.json
                                  {key, input, result, task}; specs/<stage>-<n>.md (each item's spec); schemas/<stage>-<n>.json (a batch's schema, runs.batch_schema); notify.jsonl (its items' notices, the driver's);
                                  result.json (runs.report_of at the end); acked (its notices taken); driver.log
@@ -12289,6 +12512,8 @@ $WB_HOME (~/.local/state/workbench)
                                  import or copy (a copy's `from`: the shipped file's git blob sha, #1295), and reset moves it to <name>.json.bak (.bak.2, … when taken, #1520)
   roles/*.md ($WB_ROLES)         the user's role cards, before the shipped agent/roles/; roles/schemas/*.json, before agent/schemas/ (#1278); wb card
                                  copy [--schema] writes one with `from` (a card's frontmatter key, a schema's top-level key, dropped by schema.load), reset moves it to .bak (.bak.2, … when taken)
+  decide.json (beside routes.json) the decision model (decide.py, #1722): {"mode": "off"|"record"|"suggest", "url" | "command" (an argv template), "model", "hosted": false,
+                                 "images": "ollama"|"media"|"assets", "provider"?, "timeout"?, "via"?: "gpu"|"jev"|"tureen"|"url" (where it runs, Settings' Decision model runs on)}; missing: off; unreadable: an error, never on
   routes.json ($WB_ROUTES)       the roles (*Roles*, #1014): {"v": 1, "use": "gpu"|"api"|"both" (the Agents switch, #1016; missing: both),
                                  "busy": "wait"|"api" (when the GPU is busy, #1023; missing: wait), "day_usd": N|null, "no_cap": true (the user turned the cap off, `wb route cap off`, #1624: API tasks spend with no daily limit; missing with day_usd null: none set yet, an API task spends nothing), "roles": {"significant"|"trivial"|"writing"|<a deep workflow's with a model of its own, #1652: one of routes.WORKFLOW, no "custom", its model keys alone (a following one has no row)>|<the user's own, #1625: "custom": true, "label", "about" (its Used for: required of a new one, #1652), "like"?: a built-in (#1625's, never written now: writing's reads as "handbook": "writing", another as nothing)>:
                                  {"via": "gpu"|"api", "gpu": "<id>"|"auto", "api": "<exact id>" (kept on the GPU), "thinking": "off"|"on",
@@ -13147,7 +13372,7 @@ refusals; `RealOpenCode`'s `test_what_agent_setup_says_reaches_is_what_the_model
 OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 `test_portable.py` (discovery against real HTTP servers on port 0, `ServerAway`, the polling watcher, the launchers; `Completion`: the scripts and the man page against the parser walked, bash driven, zsh and fish parsed and fish's `complete -C` when on PATH, `wb complete` through `bin/wb`, groff's render when on PATH, setup's four files under a temp HOME);
 `test_chat_default.py` (the web app on by default: the switch, `chat.ensure`, `wb setup`'s service and its environment, systemd and launchd, #1281, #1342, #1343);
-`test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
+`test_chat_images.py` (*Looking by eye*: a shortlist of images, wb's own copy typed by its bytes behind the token at `/api/image`, a bad `n` (a "²" too: `chat.query_n`) a 404, an agent's 403, Keep and Reply about these naming the batch's paths, a Keep grading the decision model's pick (#1722), the refusals sending nothing, `--check` on one line within `CHECK_MAX`);
 `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
 `test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, a dropped claim a Claude Code one stands after (#1696), `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
@@ -13165,7 +13390,22 @@ skill blocks Claude Code's with OpenCode's in the module,
 `tests/fixtures/story/fill.json` through Python's `fill` and, with node, the page's `storyFill`, every key rendered for
 each driver it is said for (no "Claude" on OpenCode's), unknown keys and fields raising, the notice rows' bytes, every key
 read somewhere, the HTML's `data-story` text being `any`'s, no string of four words in hand-written `kernel/src`);
-`test_studio.py` (*The studio*, its own `WB_HOME`, `WB_STUDIO`, XDG data directory, `CLAUDE_CONFIG_DIR` and PATH: desktop
+`test_decide.py` (*The decision model*, against a fake System One server in the test: off asks nothing, an
+unreadable config is never on, a url off the machine without hosted and hosted under a model or for a local-only repo
+refused, record's ledger without text, suggest's ranking, the kept take and the web app's Keep grading it, the flow's
+decide stage setting aside named and under record dropping nothing, an unreachable model one line and the run going on,
+the Settings row; setting it up: Suggest's "(recommended)" only while `RECOMMENDED` holds a reason, This GPU offered only
+with a fake GPU of room and Tureen only on PATH (`wb decide via tureen` setting itself up), turning it on with nothing set
+offering the setup once (never on a read) and nothing with an endpoint, the Jev path never turning hosted on or naming
+`--provider` from a driver or an agent, `wb decide`'s missing line; and from the #1722 review: a broken answer (a non-HTTP line, a body cut short) or a bug one line, never a
+crash; a set-aside finding's text in the report and the run_done count; the driver through `runs.tick` asking, starting the
+verifier and grading by its end; a pass's time cap and a stop seen; the newest earlier findings kept; a leased GPU never made
+to load the model; a hosted model refused a local-only file and broken marks; off grading nothing, a url's key never printed;
+record asking from `wb image` with no cue; a command backend, a fake `tureen` on PATH: its flags (the options' descriptions in
+the criteria, a state like a flag), its JSON read, the host and model it reports, this machine's though local-only, its
+failures one line and what no flag carries never run; what an endpoint can't take refused by name and never sent short: 65
+questions on Ollama, a box there, 11 levels, a WebP take on an assets server, eight takes on Ollama's cloud; every asset
+named in the state). `test_studio.py` (*The studio*, its own `WB_HOME`, `WB_STUDIO`, XDG data directory, `CLAUDE_CONFIG_DIR` and PATH: desktop
 entries grouped by category, hidden and unnamed ones left out; a connected server joining its app's row by name, a
 remote one's host, none online on localhost or the LAN, never a command or header in found.json; `only_in` whenever both
 drivers are here, none with one; the page's named commands, a missing one; how-tos joined or counted; `new`; `choose`
@@ -13758,6 +13998,19 @@ doc needs its own `!/` line).
   to `disabled`, merges the fix, sets it back (`check` shows the drift). Never a bypass actor.
 
 ## Couplings: change one, change the other
+
+- **The decision model** (`workbench/decide.py`, *The decision model*): **the request shape, `IMAGE_FORMS` and `TAKES`** →
+  `tests/test_decide.py`'s fake server and the section's sources (re-read and re-dated when one changes); **tureen
+  decide's flags and `--json` result** → `_command_question`, `_command_answer`, `_ask_command` and the test's
+  `FAKE_TUREEN`; **the
+  ledger's rows** → `agreement()`, `wb decide`'s lines and *Files and formats*; **a decide stage's keys**
+  (`runs.DECIDE_KEYS`) → `runs.decide_errors`, the shipped audit and bar flows' `dedup` and
+  `skill/workbench/reference/deep.md`; **`MODES`** → settings.py's `DECIDE` row and `wb decide`'s parser; **`VIAS`**
+  → `VIA_WORDS`, `wb decide via`, settings.py's `decide-via` row and `DECIDE_HELP` (one note per where); **`IMAGE_FORMS`
+  a `via` implies** (Jev's `assets`) → `cli._decide_via`, which sets it and puts it back; **rows that carry one note**
+  (`settings.OFFER_AS`) → the mod's `OFFER_AS` in register.tsx; **`studio.asks`** (How you work's asks, #1720, not on
+  main yet) → `DECIDE_HELP`'s offer and `settings.offers`' closing line read it once it lands, as every gate does;
+  **`RECOMMENDED`** → the measurement on #1722 (set by hand, never at run time).
 
 - **The studio** (`workbench/studio.py`, *The studio*): **found.json's keys** (`studio.discover`: `who`,
   `counts`, `items[{name, group, how, online, paid, files_to, only_in, missing, new}]`, `howtos_other`,

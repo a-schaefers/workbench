@@ -1,12 +1,16 @@
 {
   "v": 1,
   "name": "audit",
-  "description": "Finders read each area for one focus, a skeptic verifies each finding against the code, only the confirmed reach the orchestrator agent",
-  "params": {"areas": "list", "focus": "string"},
+  "description": "Finders read each area for one focus, a skeptic verifies each finding against the code, only the confirmed reach the orchestrator agent; with decide on suggest, the decision model first sets aside duplicates and findings out of scope",
+  "params": {"areas": "list", "focus": "string",
+             "drop_at": {"type": "string", "default": "0.8", "description": "the decision model's P(yes) at which dedup sets a finding aside (decide on suggest only)"}},
   "stages": [
     {"id": "find", "card": "find", "items": "{params.areas}",
      "prompt": "Audit this area of the repository: {item}\n\nLook for: {params.focus}\n\n{context}"},
-    {"id": "verify", "card": "verify", "from": "find", "split": "findings",
+    {"id": "dedup", "kind": "decide", "from": "find", "split": "findings", "threshold": "{params.drop_at}",
+     "question": "Is this finding a duplicate of one passed on before it, or outside what the audit looks for ({params.focus})?",
+     "prompt": "A finding of an audit that looks for: {params.focus}\n\n{item}"},
+    {"id": "verify", "card": "verify", "from": "dedup",
      "keep": {"path": "verdict", "in": ["confirmed"]},
      "prompt": "Check this finding against the code at {base}; reproduce it if you can:\n\n{item}"},
     {"id": "claude", "final": true, "from": "verify"}
