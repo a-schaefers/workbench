@@ -1045,7 +1045,7 @@ class OneWriter(Rows):
                         self.assertEqual(settings.key_for(["studio", "ask", "github", mode, "--base", "v"]),
                                          ("studio.ask-github", mode))
                 continue
-            if r["key"] == settings.STUDIO_DROP:  # a note dropped: no setting, never logged (StudioRows)
+            if r["key"] in (settings.STUDIO_DROP, settings.STUDIO_USER_DROP):  # a note dropped: no setting, never logged (StudioRows)
                 continue
             values = ["6"] if r["kind"] == "number" else [c["value"] for c in r["choices"]]
             for v in values:
@@ -1125,6 +1125,8 @@ class StudioRows(Rows):
         from workbench import studio
         self.studio = studio
         studio.studio_dir().mkdir(parents=True, exist_ok=True)
+        # the engine files the found row's `defaults` reads in-process (#1751): the test's own, never the user's
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
 
     def by(self) -> dict:
         # Studio's rows and Asking first's (its own Settings card since the owner-approved review, 2026-12-04)
@@ -1240,6 +1242,66 @@ class StudioRows(Rows):
         with self.assertRaises(ValueError):                              # only a note there is: never a number
             settings.apply(settings.STUDIO_DROP, "1")
         self.assertEqual(len(self.changes()), 1)                         # a Drop is no setting
+
+    def test_the_notes_card_lists_wb_notes_and_each_ones_drop_by_id_runs_wb_notes_drop_unlogged_1751(self):
+        # #1751 (the owner-approved Studio vs Settings review, 2026-12-04): Asking's answers to offers
+        # went to wb notes, which no page showed
+        self.assertNotIn(settings.STUDIO_USER_DROP, self.by())                      # none: no Drop row
+        cli.add_note("Offers: workbench patches: no")
+        cli.add_note("declined: the ArtCraft skills install, 12-02")
+        keep = cli.add_note("Reviews: keep them short")[0]
+        by = self.by()
+        yours = by[settings.STUDIO_NOTES]["user_notes"]
+        self.assertEqual([n["text"] for n in yours], ["Offers: workbench patches: no",
+                                                      "declined: the ArtCraft skills install, 12-02", keep])
+        self.assertEqual([n["id"] for n in yours], [cli.note_id(n["text"]) for n in yours])
+        drop = by[settings.STUDIO_USER_DROP]
+        self.assertEqual((drop["group"], drop["kind"]), ("studio", "action"))
+        self.assertEqual([(c["value"], c["says"]) for c in drop["choices"]], [(n["id"], n["text"]) for n in yours])
+        self.assertTrue(settings.studio_only(settings.STUDIO_USER_DROP))           # answered with Studio's rows alone
+        gone = yours[1]["id"]
+        self.assertEqual(settings._argv(drop, gone), ["notes", "drop", gone])
+        self.assertIsNone(settings.key_for(["notes", "drop", gone]))                # no setting
+        # a note added meanwhile moves the numbers, never the ids: the Drop drops the line it showed
+        cli.add_note("Specs: one page at most")
+        self.assertTrue(settings.apply(settings.STUDIO_USER_DROP, gone)["ok"])
+        self.assertEqual(cli._notes(), ["Offers: workbench patches: no", keep, "Specs: one page at most"])
+        with self.assertRaises(ValueError):                                         # only a note there is: never a number
+            settings.apply(settings.STUDIO_USER_DROP, "1")
+        self.assertEqual(self.changes(), [])                                        # a Drop is no setting
+
+    def test_a_declined_offer_left_in_the_studios_notes_is_moved_to_wb_notes_when_studio_is_read_1751(self):
+        # #1751: declined offers in one store; creative.md once had the driver keep them in studio/notes.json
+        st = self.studio
+        tool, _ = st.learn("The paint app's connection drops layers past 50: flatten first.")
+        store.write_json(st.notes_path(), {"v": 1, "notes": [
+            {"id": "aaaaaa", "ts": 1.0, "text": "declined: the ArtCraft skills install, 12-02"}, tool,
+            {"id": "bbbbbb", "ts": 2.0, "text": "Declined: a PR to the paint app, 12-03"}]})
+        by = self.by()
+        self.assertEqual([n["id"] for n in by[settings.STUDIO_NOTES]["notes"]], [tool["id"]])
+        self.assertEqual([n["text"] for n in by[settings.STUDIO_NOTES]["user_notes"]],
+                         ["declined: the ArtCraft skills install, 12-02", "Declined: a PR to the paint app, 12-03"])
+        self.assertEqual([c["value"] for c in by[settings.STUDIO_DROP]["choices"]], [tool["id"]])
+
+    def test_what_the_driver_can_use_carries_each_kinds_default_engine_as_settings_gpu_row_has_it_1751(self):
+        # #1751: Studio marks the engine Settings › GPU has as the default, read-only, linking to that row
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"], [])          # no engine: nothing marked
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd}))
+        self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"], [])          # one alone is no choice: no row
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd, "default": "paint"}))
+        Path(os.environ["WB_AUDIO"]).write_text(json.dumps({"boom": {**cmd, "kind": "sfx"}, "bang": {**cmd, "kind": "sfx"},
+                                                             "tune": {**cmd, "kind": "music"}}))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": cmd, "still": cmd}))
+        got = self.by()[settings.STUDIO_FOUND]["defaults"]
+        self.assertEqual(got, [{"kind": "image", "label": "Image engine", "name": "paint", "key": "media-image"},
+                               {"kind": "sfx", "label": "Sound effects engine", "name": "boom", "key": "media-sfx"},
+                               {"kind": "video", "label": "Video engine", "name": "motion", "key": "media-video"}])
+        # each the value of the Settings row it links to
+        rows = {r["key"]: r for r in settings.rows(fresh=True)}
+        for d in got:
+            self.assertEqual(rows[d["key"]]["value"], d["name"])
+            self.assertEqual(rows[d["key"]]["group"], "gpu")
 
     def test_the_read_only_rows_and_a_page_value_of_any_other_shape_run_nothing(self):
         by = self.by()

@@ -8,6 +8,7 @@ import contextlib
 import datetime
 import fnmatch
 import functools
+import hashlib
 import io
 import ipaddress
 import json
@@ -4506,7 +4507,8 @@ def settings_lines(rows: list[dict]) -> list[str]:
             out.append(f"  {r['key']} (read-only): {r['label']}: {now} (wb studio looks again)")
             continue
         if kind == "learned":
-            out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('notes') or [])} (wb studio learned)")
+            out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('notes') or [])} (wb studio learned); "
+                       f"standing notes: {len(r.get('user_notes') or [])} (wb notes)")
             continue
         if kind == "choose":
             out.append(f"  {r['key']} (read-only): {r['label']}: {len(r.get('choose') or [])} lines"
@@ -8067,37 +8069,95 @@ def _notes() -> list[str]:
     return [n for n in notes if n]
 
 
+def note_id(text: str) -> str:
+    """A wb note's id (#1751): its text's sha256, 6 hex, so Studio's Drop names the line it showed,
+    never a number that a note added or dropped meanwhile moves; a line edited by hand gets a new
+    one, and a Drop of the old one is refused, never another line dropped."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:6]
+
+
+def user_notes() -> list[dict]:
+    """The notes as Studio's notes card lists them (#1751): [{id, text}], in wb notes' order."""
+    return [{"id": note_id(n), "text": n} for n in _notes()]
+
+
+def _write_notes(notes: list[str]) -> None:
+    store.replace_bytes(store.home() / "notes.md", "".join(f"- {n}\n" for n in notes).encode("utf-8"))  # #734
+
+
+def _notes_lock():
+    return store.locked(store.home() / "notes.lock")
+
+
+def add_note(text: str) -> tuple[str, bool]:
+    """`wb notes add`'s note, under the lock: (the note, whether it is new; one already there word
+    for word is kept as it was). ValueError for an empty one, one past NOTE_CHARS, or a 21st."""
+    text = " ".join(text.split())
+    if not text:
+        raise ValueError('wb notes add "<what the user wants, in any project>"')
+    if len(text) > NOTE_CHARS:
+        raise ValueError(f"{len(text)} chars (max {NOTE_CHARS}): one preference, in a sentence")
+    with _notes_lock():
+        notes = _notes()
+        if text in notes:
+            return text, False
+        if len(notes) >= NOTES_MAX:
+            raise ValueError(f"{NOTES_MAX} notes already: drop or merge one first (wb notes drop N)")
+        _write_notes(notes + [text])
+    return text, True
+
+
+def keep_notes(texts: list[str]) -> list[str]:
+    """``texts`` appended to notes.md under its lock, each one not already there word for word,
+    past NOTES_MAX too: a move into wb notes (studio.move_declined, #1751) loses no line. The ones
+    appended."""
+    with _notes_lock():
+        notes = _notes()
+        new = [t for t in dict.fromkeys(" ".join(t.split()) for t in texts) if t and t not in notes]
+        if new:
+            _write_notes(notes + new)
+    return new
+
+
 def cmd_notes(a):
     """What Claude has learned about how the user wants delegation run, in any project: the mod
-    hands them to every workbench-mode session, so they follow the user from repo to repo."""
-    path = store.home() / "notes.md"
-    with store.locked(store.home() / "notes.lock"):
+    hands them to every workbench-mode session, so they follow the user from repo to repo. Answers
+    to offers, `declined:` ones too, are kept here alone (#1751): any studio/notes.json still holds
+    is moved here first."""
+    try:
+        studio.move_declined()
+    except OSError:
+        pass  # notes.md as it is: the move waits for the next call
+    if a.action == "add":
+        try:
+            add_note(" ".join(a.args))
+        except ValueError as e:
+            die(str(e))
+    with _notes_lock():
         notes = _notes()
-        if a.action == "add":
-            text = " ".join(" ".join(a.args).split())
-            if not text:
-                die('wb notes add "<what the user wants, in any project>"')
-            if len(text) > NOTE_CHARS:
-                die(f"{len(text)} chars (max {NOTE_CHARS}): one preference, in a sentence")
-            if len(notes) >= NOTES_MAX:
-                die(f"{NOTES_MAX} notes already: drop or merge one first (wb notes drop N)")
-            notes.append(text)
-        elif a.action == "drop":
-            try:
-                gone = sorted({int(n) for n in a.args}, reverse=True)
-                for n in gone:
-                    if not 1 <= n <= len(notes):
-                        raise ValueError
-            except ValueError:
-                die(f"wb notes drop N: a number from 1 to {len(notes)}" if notes else "no notes yet")
-            for n in gone:
-                del notes[n - 1]
-        if a.action:
-            store.replace_bytes(path, "".join(f"- {n}\n" for n in notes).encode("utf-8"))  # #734
+        if a.action == "drop":
+            ids = {}
+            for i, n in enumerate(notes, 1):
+                ids.setdefault(note_id(n), i)
+            gone = set()
+            for x in a.args:
+                if x.lower() in ids:  # Studio's Drop names the note by its id (#1751)
+                    gone.add(ids[x.lower()])
+                elif x.isdigit() and 1 <= int(x) <= len(notes):
+                    gone.add(int(x))
+                elif NOTE_ID.fullmatch(x.lower()):
+                    die(f"no note {x}: it was dropped or changed since it was listed (wb notes lists them)")
+                else:
+                    die(f"wb notes drop N: a number from 1 to {len(notes)}" if notes else "no notes yet")
+            notes = [n for i, n in enumerate(notes, 1) if i not in gone]
+            _write_notes(notes)
     if not notes:
         print("no notes yet: wb notes add \"<what the user wants, in any project>\"")
     for i, n in enumerate(notes, 1):
         print(f"{i}. {n}")
+
+
+NOTE_ID = re.compile(r"[0-9a-f]{6}")
 
 
 def cmd_lessons(a):

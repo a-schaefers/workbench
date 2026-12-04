@@ -380,8 +380,8 @@ agent's message. Every ask you still make ends with its way out: (Say "don't ask
 <topic>" and I won't again.) An **offer** of what they didn't ask for (a patch upstream, a
 schedule, a global rule) is the `offers` topic, each kind made once, ever: below Careful it is one
 line saying what you can do, never a question you wait on; at Careful it is a question. Their
-answer goes at once to `wb notes add` ("Offers: workbench patches: no") so no session offers it
-again; with their "never ask: offers" line, offer nothing. No level or line moves the hard rules, which are not
+answer goes at once to `wb notes add` ("Offers: workbench patches: no"; a no as `declined: <offer>,
+<MM-DD>`), which Studio shows with a Drop, so no session offers it again; with their "never ask: offers" line, offer nothing. No level or line moves the hard rules, which are not
 questions: a repo's `local_only`, the agent's lane, a credential kept from agents, the day cap, a
 paid limit they set, and that an agent never answers for the user at any level.
 **API models and privacy.** An API model sends the repo, its spec, the CLAUDE.md files and the
@@ -805,7 +805,8 @@ through `wb studio ask` (*Asking first*), never a note: every gate reads it ther
 you how else they want delegation run (a review bar, a style they always want, their answer to an
 offer), and it would hold in any project, `wb notes add "<it, in one sentence>"`. Any memory your host keeps stays in one
 project; these notes come back in every session in workbench mode (a `user-notes` block). A fact about one repo
-goes in that repo's CLAUDE.md instead. Drop a note that has stopped holding (`wb notes drop N`).
+goes in that repo's CLAUDE.md instead. Drop a note that has stopped holding (`wb notes drop N`); the user
+can drop one in Studio too.
 
 ## 6. Finish
 - Approved: `wb accept <name> -m "<conventional commit subject>"` commits on `delegate/<name>`

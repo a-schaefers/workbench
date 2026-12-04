@@ -598,8 +598,8 @@ class Studio(tw.Base):
         self.assertEqual(studio.scout_lines(), [])
         studio.write_page("I make chiptune music.\n", "")
         # declined offers are a pull request's or an install's: How you work is the driver's to
-        # keep, never offered (the owner, 2026-12-02)
-        studio.learn("declined: the ArtCraft skills install, 12-02")
+        # keep, never offered (the owner, 2026-12-02); kept in wb notes with the other answers (#1751)
+        cli.add_note("declined: the ArtCraft skills install, 12-02")
         lines = studio.scout_lines()
         self.assertEqual(lines[1], "studio (pictures, sound and video: wb studio)")
         self.assertIn("  How you work: 1 line · paid limit: off (no limit: Asking first decides)", lines)
@@ -616,6 +616,77 @@ class Studio(tw.Base):
                 note = body[body.index("SCOUT_NOTE =") :]
                 self.assertTrue(note.split("'", 2)[1].startswith("[workbench] The weekly model check is due."))
                 self.assertIn("Act on what it flags, its Studio section too when it has one.", note[:2000])
+
+
+class DeclinedOffers(tw.Base):
+    """Declined offers in one store, wb notes (#1751, the owner-approved Studio vs Settings review,
+    2026-12-04): what Asking's `offers` answers were already kept in, which every session reads, now
+    shown in Studio with a Drop by id; the ones the studio's notes held before are moved there."""
+
+    def wb(self, *argv) -> tuple[int, str, str]:
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(list(argv))
+            except SystemExit as e:
+                code = e.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    def old_notes(self, *texts: str) -> list[dict]:
+        rows = [{"id": f"{i:06x}", "ts": float(i), "text": t} for i, t in enumerate(texts, 1)]
+        studio.studio_dir().mkdir(parents=True, exist_ok=True)
+        store.write_json(studio.notes_path(), {"v": 1, "notes": rows})
+        return rows
+
+    def test_declined_lines_in_the_studios_notes_move_to_wb_notes_every_line_kept_past_its_cap(self):
+        mine = [f"Preference {i}" for i in range(cli.NOTES_MAX)]
+        (store.home() / "notes.md").write_text("".join(f"- {n}\n" for n in mine) + "- declined: a schedule, 11-30\n")
+        self.old_notes("declined: a schedule, 11-30", "The 3D app needs its window open.",
+                       "declined: the ArtCraft skills install, 12-02")
+        self.assertEqual(studio.move_declined(), 2)
+        # one already there word for word kept once; the cap no reason to lose a line
+        self.assertEqual(cli._notes(), mine + ["declined: a schedule, 11-30", "declined: the ArtCraft skills install, 12-02"])
+        self.assertEqual([r["text"] for r in studio.notes()], ["The 3D app needs its window open."])
+        before = (store.home() / "notes.md").read_bytes(), studio.notes_path().read_bytes()
+        self.assertEqual(studio.move_declined(), 0)                       # done once: nothing written again
+        self.assertEqual(((store.home() / "notes.md").read_bytes(), studio.notes_path().read_bytes()), before)
+
+    def test_a_move_cut_short_after_wb_notes_was_written_finishes_with_no_line_twice(self):
+        # notes.md is written first: a crash before the studio's notes lost the line leaves it in both
+        self.old_notes("declined: the ArtCraft skills install, 12-02")
+        with mock.patch.object(studio, "_write_notes", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            studio.move_declined()
+        self.assertEqual(cli._notes(), ["declined: the ArtCraft skills install, 12-02"])
+        self.assertEqual(len(studio.notes()), 1)
+        code, out, _ = self.wb("notes")                                   # the next call finishes it
+        self.assertEqual((code, out), (0, "1. declined: the ArtCraft skills install, 12-02\n"))
+        self.assertEqual(studio.notes(), [])
+
+    def test_wb_studio_learn_of_a_declined_offer_keeps_it_in_wb_notes_and_says_so(self):
+        code, out, _ = self.wb("studio", "learn", "declined: a PR to the paint app, 12-03")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "Noted in wb notes, with the other answers to offers: declined: a PR to the paint app, 12-03\n")
+        self.assertEqual(cli._notes(), ["declined: a PR to the paint app, 12-03"])
+        self.assertEqual(studio.notes(), [])
+        code, out, _ = self.wb("studio", "learn", "declined: a PR to the paint app, 12-03")
+        self.assertTrue(out.startswith("Already noted in wb notes"))
+        self.assertEqual(len(cli._notes()), 1)
+        with self.assertRaises(ValueError):                               # the store's own refusal, whoever calls it
+            studio.learn("Declined: an install")
+
+    def test_wb_notes_drop_takes_a_notes_id_and_refuses_one_no_note_has_now(self):
+        for t in ("Offers: workbench patches: no", "Reviews: short", "Specs: one page"):
+            self.wb("notes", "add", t)
+        code, out, _ = self.wb("notes", "drop", cli.note_id("Reviews: short"))
+        self.assertEqual((code, out), (0, "1. Offers: workbench patches: no\n2. Specs: one page\n"))
+        code, _, err = self.wb("notes", "drop", cli.note_id("Reviews: short"))
+        self.assertEqual(code, 1)
+        self.assertIn("it was dropped or changed since it was listed", err)
+        self.assertEqual(len(cli._notes()), 2)                            # nothing else dropped
+        code, out, _ = self.wb("notes", "drop", "2")                      # numbers as before
+        self.assertEqual((code, out), (0, "1. Offers: workbench patches: no\n"))
+        code, out, _ = self.wb("notes", "add", "Offers: workbench patches: no")
+        self.assertEqual((code, out), (0, "1. Offers: workbench patches: no\n"))  # not twice
 
 
 class AskingFirst(tw.Base):

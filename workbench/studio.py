@@ -17,7 +17,9 @@ with and for the user, and it is described in the dashboard, no secret magic").
    and the driver never erase each other.
 3. **The driver's notes** (`$WB_HOME/studio/notes.json`): short tool facts that change a future
    choice, at most NOTES_MAX, each with a short id so a Drop from the phone can't remove the wrong
-   line. Not settings; not logged.
+   line. Not settings; not logged. A declined offer is no tool fact: it goes to `wb notes` with the
+   rest of Asking's `offers` answers (notes.md, which every session reads), and one written here
+   before is moved there (move_declined, #1751).
 
 Discovery names no tool, service or model (the stack changes weekly: the owner's grew nine
 connected servers and five apps in one morning): the OS's own catalogue of apps (freedesktop
@@ -855,12 +857,42 @@ def _write_notes(rows: list[dict]) -> None:
     store.write_json(notes_path(), {"v": 1, "notes": rows})
 
 
+DECLINED = "declined:"  # a declined offer's line: `declined: <offer>, <MM-DD>`, kept in wb notes (#1751)
+
+
+def is_declined(text: str) -> bool:
+    return text.strip().lower().startswith(DECLINED)
+
+
+def move_declined() -> int:
+    """Declined offers kept in one store (#1751, the owner-approved Studio vs Settings review,
+    2026-12-04): a `declined:` note here (where creative.md once had the driver write them) moved
+    to wb notes (notes.md, which every session reads, with Asking's other `offers` answers), each
+    line kept, past wb notes' cap too. notes.md is written first, so a crash between the two writes
+    leaves a line in both, moved the next time, never in neither. The number moved; nothing written
+    when there is none."""
+    if not notes_path().exists():
+        return 0
+    with _lock():
+        rows = notes()
+        moving = [r for r in rows if is_declined(r["text"])]
+        if not moving:
+            return 0
+        from .cli import keep_notes
+        keep_notes([r["text"] for r in moving])
+        _write_notes([r for r in rows if not is_declined(r["text"])])
+    return len(moving)
+
+
 def learn(text: str) -> tuple[dict, bool]:
     """Add a note: (the note, whether it is new). One already there word for word is kept as it
-    was. ValueError for an empty one or one over NOTE_CHARS. The 31st drops the oldest."""
+    was. ValueError for an empty one, one over NOTE_CHARS or a declined offer (wb notes' to keep,
+    #1751: cmd_studio hands it there). The 31st drops the oldest."""
     text = " ".join(text.split())
     if not text:
         raise ValueError('wb studio learn "<a tool fact that changes a future choice>"')
+    if is_declined(text):
+        raise ValueError('a declined offer goes to wb notes add "declined: <offer>, <MM-DD>", with the other answers to offers')
     if len(text) > NOTE_CHARS:
         raise ValueError(f"{len(text)} characters (at most {NOTE_CHARS}): one fact, in a sentence")
     with _lock():
@@ -1517,6 +1549,11 @@ def cmd_studio(a) -> None:
     and How Claude will choose, and the checks a text-only model reads."""
     from .cli import die, read_text
     sub = getattr(a, "studio_cmd", None)
+    if sub in (None, "learn", "learned"):
+        try:
+            move_declined()  # the driver's own calls (never an agent's check, whose lane can't write $WB_HOME)
+        except OSError:
+            pass
     if sub is None:
         doc, written = look()
         text, ver = page()
@@ -1631,6 +1668,11 @@ def cmd_studio(a) -> None:
             if a.drop is not None:
                 gone = drop(a.drop)
                 print(f"Dropped {gone['id']}: {gone['text']}")
+                return
+            if is_declined(a.text):  # declined offers are wb notes' (#1751): kept there, said so
+                from .cli import add_note
+                text, fresh = add_note(a.text)
+                print(f"{'Noted' if fresh else 'Already noted'} in wb notes, with the other answers to offers: {text}")
                 return
             note, fresh = learn(a.text)
         except ValueError as e:
@@ -2165,7 +2207,12 @@ def scout_lines() -> list[str]:
                    f"{c.get('generators', 0)} generators · {c.get('howtos', 0)} how-tos")
     out.append(f"  How you work: {lines_word(line_count(text)) if ver else 'not written'}"
                f" · paid limit: {limit_said(limit())}")
-    declined = [r["text"] for r in notes() if r["text"].lower().startswith("declined:")]
+    from .cli import _notes
+    try:
+        move_declined()
+    except OSError:
+        pass
+    declined = [n for n in _notes() if is_declined(n)]  # wb notes' (#1751)
     if declined:
         out.append(f"  declined before (never suggest again): {'; '.join(declined)[:300]}")
     out.append("  step: run wb studio, research better tools for what How you work says the user makes, and "

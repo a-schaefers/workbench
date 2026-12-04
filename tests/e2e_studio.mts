@@ -5,6 +5,7 @@
 // changed meanwhile (the clash: both texts kept, the user picks). The page is written through the
 // server's POST /api/settings, so `wb studio page` runs for real on this run's WB_STUDIO.
 import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -153,6 +154,49 @@ export async function check(page: any, ctx: E2eCtx) {
     await until(async () => /^Claude changed How you work \(\+1 −[01] lines?\)\.$/.test(await toast()), 30000)
       .catch(async () => { throw new Error('toast: ' + await toast()) })
     await until(async () => ((await page.textContent(`${pageCard} .sd-changed`)) || '').startsWith('Changed by Claude'), 30000)
+  })
+
+  const notesCard = '#studio-body .sd-card[data-card="notes"]', foundCard = '#studio-body .sd-card[data-card="found"]'
+  const opened = async (card: string) => {
+    if (!(await page.locator(card).evaluate((d: HTMLDetailsElement) => d.open))) await page.click(`${card} > summary`)
+  }
+  const wbNotes = () => py('from workbench import cli; print("\\n".join(cli._notes()))')
+
+  await check('the notes card lists wb notes, the answers to offers every session reads, each with a Drop that removes it from wb notes (#1751)', async () => {
+    // the owner-approved Studio vs Settings review (2026-12-04): Asking's offers answers went to wb notes, which no page showed
+    const mine = `Offers: schedules: no (${who}).`
+    execFileSync(join(ROOT, 'bin', 'wb'), ['notes', 'add', mine], { env, encoding: 'utf8' })
+    await goTo('chat'); await goTo('studio')                           // shown again: read again
+    const line = page.locator(`${notesCard} .sd-yours li`, { hasText: mine })
+    await until(async () => await line.count() === 1)
+    await opened(notesCard)
+    if (await page.locator(`${notesCard} .sd-notes-head`).first().textContent() !== 'Every session reads')
+      throw new Error('the standing notes\' heading: ' + await page.locator(`${notesCard} .sd-notes-head`).allTextContents())
+    await line.locator('.sd-drop').click()
+    await until(() => !wbNotes().includes(mine))
+    await until(async () => await line.count() === 0)
+  })
+
+  await check('what Claude can use marks the default engine Settings › GPU has, and the mark opens that row (#1751)', async () => {
+    const images = env.WB_IMAGES!, found = join(env.WB_HOME!, 'studio', 'found.json')
+    const before = existsSync(found) ? readFileSync(found, 'utf8') : null
+    writeFileSync(images, JSON.stringify({ sketch: { command: 'true {out}' }, paint: { command: 'true {out}' }, default: 'paint' }))
+    py(`from workbench import store, studio; studio.state_dir().mkdir(parents=True, exist_ok=True); store.write_json(studio.found_path(), {"v": 1, "ts": store.now(), "who": "Claude", "where": "terminal", "cwd": "/p", "sees_images": True, "counts": {"apps": 0, "connected": 0, "commands": 0, "generators": 2, "howtos": 0}, "items": [{"name": n, "group": "pictures", "how": ["generator"], "new": False} for n in ("paint", "sketch")], "howtos_other": 0, "recipes": []})`)
+    try {
+      await goTo('chat'); await goTo('studio')
+      const mark = page.locator(`${foundCard} .sd-default`)
+      await until(async () => await mark.count() === 1)
+      await opened(foundCard)
+      const at = await mark.evaluate((b: HTMLElement) => ({ name: b.closest('.sd-item')?.querySelector('.sd-name')?.textContent, text: b.textContent, key: b.dataset.key }))
+      if (at.name !== 'paint' || at.text !== 'default image engine' || at.key !== 'media-image') throw new Error('the mark: ' + JSON.stringify(at))
+      await mark.click()
+      await until(() => page.evaluate(() => document.body.dataset.view === 'settings'))
+      await until(() => page.evaluate(() => !!document.activeElement?.closest('#settings-rows .set-row[data-key="media-image"]')), 30000)
+        .catch(async () => { throw new Error('focus: ' + await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120))) })
+    } finally {
+      rmSync(images, { force: true })
+      if (before === null) rmSync(found, { force: true }); else writeFileSync(found, before)
+    }
   })
 
   await check('Settings points to Studio and draws none of its rows; Recent changes says the paid limit first set as off → $N, never started', async () => {

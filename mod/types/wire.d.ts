@@ -264,7 +264,8 @@ export type SettingRow = {
   view?: string
   /** the `studio` group's (settings.studio_rows, the Studio view): `page` How you work (`value` its text,
    * `version` sha256[:12] or "" for not written, `lines`, `max` bytes, `ts` the file's mtime, `edited` its newest
-   * logged change); `found` (`found` found.json or null, `age` seconds); `learned` (`notes`, newest first);
+   * logged change); `found` (`found` found.json or null, `age` seconds, `defaults` each media kind's default engine
+   * as Settings › GPU has it, #1751); `learned` (`notes`, newest first; `user_notes` wb notes, in their order, #1751);
    * `choose` (`choose` its lines, `ts`, `stale`: the page changed after they were written); `studio.asks` (kind
    * `asking`, Asking first, #1720, group `asking` in Settings: `level` the level (under Custom its base), `custom` whether every topic is the
    * user's to set (#1747), `drops` what choosing each level would drop now (lines, Settings choices), `levels` its
@@ -272,6 +273,7 @@ export type SettingRow = {
    * page's; `intro`, `precedence`, `who`: the view's words) */
   version?: string; lines?: number; choose?: string[]; max?: number; ts?: number | null; edited?: { ts: number; by: string } | null
   found?: StudioFound | null; age?: number | null; notes?: StudioNote[]; stale?: boolean
+  defaults?: MediaDefault[]; user_notes?: UserNote[]
   level?: string; custom?: boolean; drops?: Record<string, string[]>; levels?: SettingChoice[]; topics?: AskTopic[]; unknown?: string[]
   /** Asking first's card (group `asking`, in Settings since the owner-approved review, 2026-12-04): `mirror` the
    * Settings row drawn as a topic's control in place of its switch, `under` the rows drawn under a topic */
@@ -313,6 +315,10 @@ export type AskTopic = {
 }
 /** one of $WB_HOME/studio/notes.json's notes (studio.learn) */
 export type StudioNote = { id: string; ts: number; text: string }
+/** one of wb notes (notes.md, cli.user_notes, #1751): `id` its text's sha256[:6], which `wb notes drop` takes */
+export type UserNote = { id: string; text: string }
+/** a media kind's default engine as Settings › GPU's row has it (settings.media_defaults, #1751): `key` that row's */
+export type MediaDefault = { kind: string; label: string; name: string; key: string }
 /** `wb settings offers --json` (settings.offers): the web's changes due a word, with help (offers)
  * or without (notes) */
 export type SettingsOffers = {

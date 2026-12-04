@@ -65,6 +65,7 @@
     // the page's words, and wb's whole line for the row's Ask link
     const refused = new Map();
     let focusGroup = ''; // a group to bring into view at the next draw (the runs strip's tap)
+    let focusRow = ''; // a row to bring into view and focus at the next draw (Studio's default engine, #1751)
     let picking = ''; // the row whose choice opened its needed row's list under it (#1558)
     const filters = new Map(); // a filter box's text by its row, kept through a redraw (#1617)
     // Folded cards (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications
@@ -903,6 +904,13 @@
                 catch { }
             }
         }
+        if (focusRow && rows) { // its card is the row's group, opened as the runs strip's is
+            const want = rows.find(r => r.key === focusRow);
+            if (!want)
+                focusRow = ''; // no such row now (an engine taken out): Settings as it is
+            else if (!focusGroup)
+                focusGroup = want.group;
+        }
         if (focusGroup) { // opened too, when it is folded (the runs strip's tap)
             const card = root.querySelector(`.set-card[data-group="${CSS.escape(focusGroup)}"]`);
             if (card) {
@@ -912,6 +920,19 @@
                 }
                 focusGroup = '';
                 card.scrollIntoView({ block: 'start' });
+            }
+        }
+        if (focusRow) {
+            const at = root.querySelector(`.set-row[data-key="${CSS.escape(focusRow)}"]`);
+            if (at) {
+                const more = at.closest('details.set-more');
+                if (more && !more.open)
+                    more.open = true;
+                focusRow = '';
+                at.scrollIntoView({ block: 'center' });
+                const f = at.querySelector('select, input, button');
+                if (f)
+                    f.focus({ preventScroll: true });
             }
         }
         if (held) {
@@ -960,6 +981,9 @@
     // and a draw while it was hidden spent focusGroup on a scrollIntoView that did nothing, so a
     // second visit landed at the top, the card 2,000 px down (#1527, 2026-11-26); show() draws it
     document.addEventListener('wb-settings-group', e => { focusGroup = String(e.detail || ''); if (showing)
+        draw(); });
+    // Studio's default engine mark (#1751): Settings at that row, as the runs strip's tap brings its group
+    document.addEventListener('wb-settings-row', e => { focusRow = String(e.detail || ''); if (showing)
         draw(); });
     WB.view('settings', {
         mount(r) { root = r; },

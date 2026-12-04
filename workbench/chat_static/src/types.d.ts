@@ -42,6 +42,8 @@ type SettingChange = import('../../../mod/types/wire.js').SettingChange
 type StudioFound = import('../../../mod/types/wire.js').StudioFound
 type StudioItem = import('../../../mod/types/wire.js').StudioItem
 type StudioNote = import('../../../mod/types/wire.js').StudioNote
+type UserNote = import('../../../mod/types/wire.js').UserNote
+type MediaDefault = import('../../../mod/types/wire.js').MediaDefault
 type AskTopic = import('../../../mod/types/wire.js').AskTopic
 
 // ---- the views' API (app.ts's window.WB, frozen) ----

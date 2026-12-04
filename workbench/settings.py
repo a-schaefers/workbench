@@ -710,6 +710,17 @@ def _media_rows(m: dict | None) -> list[dict]:
     return out
 
 
+def media_defaults(media: dict | None = None) -> list[dict]:
+    """Each media kind's default engine as Settings › GPU's row has it (#1751: Studio's What <who>
+    can use marks it, read-only, linking to that row): [{kind, label, name, key}], a kind only while
+    its row is drawn (_media_rows: two engines or more; one alone is no choice). ``media`` is `wb
+    models --json`'s; None reads the engine files here (cli._media_json: small files, in-process)."""
+    media = cli._media_json() if media is None else media
+    rows = {r["key"]: r for r in _media_rows({"media": media})}
+    return [{"kind": kind, "label": label, "name": rows[key]["value"], "key": key}
+            for kind, label, _ in MEDIA if (key := f"media-{kind}") in rows]
+
+
 def _outbox_row(waiting: list[dict]) -> dict:
     """The posts waiting for the user (upstream.py), with Send all and Drop all."""
     n = len(waiting)
@@ -1152,14 +1163,18 @@ def setup_rows() -> list[dict]:
 # --set-file <tmp> --base <version>`, refused over a newer page, HTTP 409 with the page as it is
 # now), the paid limit (a `number` in dollars a request, through `wb studio limit`), what the driver
 # can use (`found`: found.json as `wb studio` wrote it from the driver's own shell, never probed
-# here), its notes (`learned`; each one's Drop the `studio.drop` action's choice: the click is the
-# yes, `wb studio learn --drop <id>`), How it will choose (`choose`, and whether the page changed
+# here, with `defaults`, each media kind's engine Settings › GPU has as the default, #1751), its
+# notes (`learned`: the driver's tool facts, each one's Drop the `studio.drop` action's choice, the
+# click the yes, `wb studio learn --drop <id>`; and `user_notes`, wb notes, Asking's answers to
+# offers and every declined one, each Drop the `studio.user-drop` action's, `wb notes drop <id>`,
+# #1751), How it will choose (`choose`, and whether the page changed
 # after it was written) and Asking first (`studio.asks`, kind `asking`: the level and every topic's
 # verdict, each topic's toggle writing its line in How you work; the level's row `studio.level`, in
 # Agents and roles: #1720).
 # Read from small files in-process, never a child: GET /api/settings?group=studio is this alone
 STUDIO_FOUND, STUDIO_NOTES, STUDIO_CHOOSE = "studio.found", "studio.learned", "studio.choose"
 STUDIO_DROP, STUDIO_ASKS, STUDIO_POINTER = "studio.drop", "studio.asks", "studio-pointer"
+STUDIO_USER_DROP = "studio.user-drop"  # a wb note's Drop, by its id (#1751)
 # Asking first's stops (#1720, the owner's, 2026-12-04): Never, Normal, Careful, and his words, studio.LEVEL_SAYS;
 # Custom (#1747), every topic's switch unlocked from the level it was on
 ASK_LEVEL_LABELS = {"never": "Never", "normal": "Normal (default)", "careful": "Careful", "custom": "Custom"}
@@ -1245,7 +1260,12 @@ def studio_rows(driver: str | None = None) -> list[dict]:
         except OSError:
             mtime = None
         found = studio.read_found()
+        try:
+            studio.move_declined()  # declined offers in one store, wb notes (#1751)
+        except OSError:
+            pass  # read as they are: the move waits for a write that can be made
         notes = list(reversed(studio.notes()))  # newest first, as the view and `wb studio learned` list them
+        yours = cli.user_notes()  # wb notes' order: the numbers `wb notes drop N` takes
     except OSError as e:
         return [_note("studio-why", "studio", f"Studio can't be read: {e}")]
     driver = driver or _driver_key(found.get("who") if isinstance(found, dict) else None)
@@ -1261,14 +1281,18 @@ def studio_rows(driver: str | None = None) -> list[dict]:
                 "pointer": ASKING_POINTER})
     now = store.now()
     out.append({"key": STUDIO_FOUND, "group": "studio", "label": f"What {who} can use", "kind": "found",
-                "value": None, "found": found,
+                "value": None, "found": found, "defaults": media_defaults(),
                 "age": max(0.0, now - float(found["ts"])) if found and isinstance(found.get("ts"), (int, float)) else None})
     out.append({"key": STUDIO_NOTES, "group": "studio", "label": f"{who}'s notes", "kind": "learned",
-                "value": None, "notes": notes})
+                "value": None, "notes": notes, "user_notes": yours})
     if notes:
         out.append({"key": STUDIO_DROP, "group": "studio", "label": f"Drop one of {who}'s notes", "kind": "action",
                     "text": f"Drop one of {who}'s notes (wb studio learn --drop <id>).",
                     "choices": [{"value": n["id"], "label": "Drop", "says": n["text"]} for n in notes]})
+    if yours:
+        out.append({"key": STUDIO_USER_DROP, "group": "studio", "label": "Drop one of your standing notes", "kind": "action",
+                    "text": "Drop one of your standing notes (wb notes drop <id>).",
+                    "choices": [{"value": n["id"], "label": "Drop", "says": n["text"]} for n in yours]})
     choose_ts = (found or {}).get("choose_ts")
     changed_at = max([t for t in (mtime, (edited or {}).get("ts")) if isinstance(t, (int, float))], default=None)
     out.append({"key": STUDIO_CHOOSE, "group": "studio", "label": f"How {who} will choose", "kind": "choose",
@@ -1479,6 +1503,8 @@ def _argv(row: dict, value) -> list[str]:
         return ["route", "driver", value]
     if key == STUDIO_DROP:  # a note's Drop, by its id: never a number, which a note added meanwhile moves
         return ["studio", "learn", "--drop", value]
+    if key == STUDIO_USER_DROP:  # a wb note's, by its id as well (#1751)
+        return ["notes", "drop", value]
     if head == "run":
         return ["run", "stop" if value == "stop" else "report", rest]
     if head == "mine":  # Customize (#1463 P6): mine-card-<name>, mine-flow-<name>

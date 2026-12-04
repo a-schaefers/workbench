@@ -4019,7 +4019,11 @@ the session's fixed prompt (#1569).
 (at most 300 characters, 20 notes) in `$WB_HOME/notes.md` (`- ` lines, `notes.lock`), handed to
 every workbench-mode session in a `user-notes` block (#540: `NOTES_NOTE`, `The user's delegation notes
 (\`wb notes\`):` and the notes; when to add or drop one is the skill's, no longer said with them, #1322);
-`wb notes drop N…`. One repo's facts go in its CLAUDE.md.
+`wb notes drop N…` (or an id, `cli.note_id`: the note's sha256[:6], which Studio's Drop sends, #1751). One already
+there word for word isn't added twice (`cli.add_note`). Answers to offers live here, the `declined: <offer>,
+<MM-DD>` lines too (#1751: one store for declined offers): one in studio/notes.json from before is moved here
+(`studio.move_declined`, *The studio*). Studio's notes card shows them, each with a Drop (*The Studio view
+(studio.ts)*). One repo's facts go in its CLAUDE.md.
 
 ## Waking the driver, exactly once
 
@@ -6955,8 +6959,8 @@ name no model (`tests/test_docs.py`); no tool, service or model is named in code
   it something, announced with "Change it any time in Studio". A recipe is written on its own after the
   third similar job (tested on 3 items, announced) and committed only on "commit". Still asked: Asking
   first's topics (at normal, the default: posting to GitHub, a merge, erasing the user's own files for good, a real person; at never none) and the consult's
-  triggers. `declined:` notes are for declined offers (a pull request, an install), each made once ever
-  (the `offers` topic). A job across sessions keeps `.workbench/job.md`, kept out of git through
+  triggers. A declined offer (a pull request, an install) is a `declined:` line in `wb notes` with the other
+  answers to offers, each made once ever (the `offers` topic; #1751: one store, which every session reads). A job across sessions keeps `.workbench/job.md`, kept out of git through
   `.git/info/exclude`.
 
 The ArtCraft apps have two community skill collections, named there to be used together:
@@ -7064,11 +7068,16 @@ ladder (`story.py` `studio.precedence`).
   row's but a role's and the cap's (`settings.dry_run`). The driver writes How you work on its own,
   logged `by` `claude` or `opencode` and toasted on the web app as any change it didn't make (`Claude
   changed How you work (+1 −0 lines).`); the limit only on the user's clear ask (the skill).
-- **The driver's notes** (`$WB_HOME/studio/notes.json`): tool facts that change a future choice, plus
-  `declined: <offer>, <date>` lines (a pull request, an install) so an offer isn't made twice. At most `NOTES_MAX` 30 (the 31st drops the
+- **The driver's notes** (`$WB_HOME/studio/notes.json`): tool facts that change a future choice. At most `NOTES_MAX` 30 (the 31st drops the
   oldest), `NOTE_CHARS` 200 each, one already there word for word kept as it was, each with an id
   (`sha256(text + ts)[:6]`, never two alike) so a Drop from the phone can't remove the wrong line. Not
-  settings, not logged.
+  settings, not logged. A declined offer isn't one (#1751, the owner-approved Studio vs Settings review,
+  2026-12-04: one store for them): `studio.learn` refuses a `declined:` line, `wb studio learn "declined: …"`
+  adds it to `wb notes` instead (`cli.add_note`, said in its line), and `studio.move_declined` moves any
+  `declined:` line already here into notes.md, each kept (past wb notes' 20 too: `cli.keep_notes`), notes.md
+  written first so a crash between leaves it in both, never neither. It runs from `wb notes`, `wb studio`
+  (bare, `learn`, `learned`: never an agent's `check`, whose lane can't write `$WB_HOME`), `wb scout`'s
+  section and the studio rows' read.
 - **Asking first** (#1720, the owner, 2026-12-03: how often the driver stops to ask before it acts): one
   level and the user's own lines, read through one function so every gate, the mods' dialogs and the
   driver's instructions agree and nothing asks about a topic the user turned off. The level is
@@ -7254,7 +7263,7 @@ ladder (`story.py` `studio.precedence`).
   first, off), is the third Settings write here, logged as the others (`settings.key_for`, `current` reads
   `studio.updates_mode`); its row sits in Agents and roles (`shared`), as the Studio view draws only its own.
 - **The weekly check**: `wb scout` has a Studio section (`studio.scout_lines`) only when found.json or the
-  page is there: the last look's counts and age, the page's lines and the limit, the `declined:` notes, and
+  page is there: the last look's counts and age, the page's lines and the limit, the `declined:` lines of `wb notes`, and
   the step (research better tools for what How you work says the user makes; at most 3 suggestions, retire
   or try, each backed by the user's own use; nothing changed without their yes; never one declined again;
   never a looser money limit). The weekly prompt (the mod's and the plugin's `SCOUT_NOTE`) says to act on
@@ -10203,8 +10212,13 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   Settings: its lines are kept in How you work's Asking section."; a value is JSON `{text, base}`, `base` the version it was edited from, 0-64 hex, the text at most
   `PAGE_MAX` bytes, written to a temp file `page-*.md` in `studio.state_dir()`, removed after the call →
   `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.found` (`found`: found.json as `wb studio` wrote it,
-  `age`); `studio.learned` (`learned`: `notes`, newest first) and, with any, `studio.drop` (an action, a `Drop`
-  choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting); `studio.choose` (`choose`: the
+  `age`, and `defaults`, `settings.media_defaults`: `[{kind, label, name, key}]`, each media kind's default engine as
+  its `media-<kind>` row in *gpu* has it, a kind only while that row is drawn, two engines or more, read in-process
+  through `cli._media_json`, #1751); `studio.learned` (`learned`: `notes`, newest first, and `user_notes`, wb notes
+  as `[{id, text}]` in their order, `cli.user_notes`, #1751) and, with any, `studio.drop` (an action, a `Drop`
+  choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting) and `studio.user-drop`
+  (`STUDIO_USER_DROP`, the same per wb note → `wb notes drop <id>`, not recorded); the read first moves any
+  `declined:` line left in studio/notes.json to wb notes (`studio.move_declined`); `studio.choose` (`choose`: the
   lines, `ts`, `stale` when the page changed after them). Then Asking first's two (`asking_rows`, group *asking*,
   drawn by Settings' card, studio.* keys written as these are): `studio.limit` (`number`, unit
   `usd-request`, its `says` `Off: no limit. Whether <Who> asks before spending is the switch above.` (the `spend`
@@ -10471,7 +10485,9 @@ alone, and a generic renderer: a new setting touches only Python.
   device's: localStorage `wb-settings-open` (`{<group>|changes|more:<role>: bool}`, read at each show, inside
   try/catch, a page without it still working; only the user's toggle is stored, never a default). The runs
   strip's tap (app.ts, a `wb-settings-group` event) brings the `workflows` card into view, opened, and Studio's
-  Open Asking first the `asking` card. A
+  Open Asking first the `asking` card; Studio's default-engine mark (a `wb-settings-row` event, its detail a row's key,
+  #1751) opens that row's card, scrolls the row to the middle and focuses its control (`focusRow`; a key no row has
+  now is dropped). A
   `hidden` row isn't drawn, a `fixed` one is its `says` alone (a role's, with no API provider). A
   `note` row is a muted line in its place, and the group's other rows are drawn beside it (with the
   routes unreadable, the shared group's note sits over Orchestrator coding and the rest); a group with no
@@ -10594,9 +10610,14 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   *What <who> can use* (`found`: who found it
   and when, each age refreshed in place; Look again and Ask; the counts; a legend; one `details.sd-group`
   per kind made, the first `GROUP_SHOWN` 5 rows then `and N more in <group>`, each row the name and its dim
-  tags, `new` in the accent text; the other how-tos and Recipes lines; an empty state per case: not looked
-  yet, nothing found, only ffmpeg), *<who>'s notes* (`learned`: the newest `NOTES_SHOWN` 5, each with its
-  number, day and a Drop sent at once by its id, then `and N more`; Ask about them). From 1100 px two
+  tags, `new` in the accent text; each media kind's default engine (the row's `defaults`, #1751) a `default <kind>
+  engine` tag on its item, read-only, a link (`.sd-default`) that opens Settings at that `media-<kind>` row (`wb-settings-row`),
+  and one this look didn't find said in a line with the same link; the other how-tos and Recipes lines; an empty state per case: not looked
+  yet, nothing found, only ffmpeg), *<who>'s notes* (`learned`: under `Every session reads` the user's standing
+  notes, wb notes (`user_notes`: Asking's answers to offers, the declined ones too, #1751), each a number and a Drop
+  sent at once by its id as `studio.user-drop`; then, under `About tools` when both are there, the driver's own,
+  the newest `NOTES_SHOWN` 5, each with its number, day and a Drop sent at once by its id, then `and N more`; Ask
+  about them). From 1100 px two
   columns (`.sd-two`, How you work and the notes left, How it will choose and what it can use right), else
   one in the phone's order: How it will choose, How you work, What it can use, the notes. Open from 601 px
   and closed on a phone until the user folds one: localStorage `wb-studio-open` (`{<card>: bool}`, the
@@ -10622,7 +10643,7 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   says in a line, as it keeps How you work. The card's hint says whose the page is: `Yours and <who>'s: <who>
   adds what it learns about how you work and tells you each change; edit anything.`
 
-`tests/e2e_studio.mts` checks it once per device: the layout (no Asking first card, no switch or number box; the widened opening line) and who keeps How you work, the pointer and its button opening Settings' Asking first card, a Save, typing kept while a Save is out, a clash, and Claude's own write toasted (*The tests*).
+`tests/e2e_studio.mts` checks it once per device: the layout (no Asking first card, no switch or number box; the widened opening line) and who keeps How you work, the pointer and its button opening Settings' Asking first card, a Save, typing kept while a Save is out, a clash, Claude's own write toasted, a standing note (wb notes) listed and dropped, and the default image engine's mark opening Settings at its row with its control focused (#1751) (*The tests*).
 
 ### The tour (tour.ts)
 
@@ -13503,7 +13524,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb skill retire <n> -m "…"` / `restore <n>` | | To and from `retired/`. |
 | `wb skill hand\|take <task> <n…>` | | From the task's next run. |
 | `wb lessons` / `wb lessons close <id…> -m "…"` | `--task`, `--all` | Open lessons, recurring first (12 unless `--all`). |
-| `wb notes` / `add "…"` / `drop N…` | | `notes.md`: at most 20 `- ` lines of 300 characters. |
+| `wb notes` / `add "…"` / `drop N\|ID…` | | `notes.md`: at most 20 `- ` lines of 300 characters (`add` of one already there keeps it once). `drop` takes a number or a note's id (`cli.note_id`, sha256[:6] of its text: Studio's Drop, #1751; an id no note has now, `no note <id>: it was dropped or changed since it was listed`). Each call first moves any `declined:` line left in studio/notes.json here (`studio.move_declined`, #1751). |
 | `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, recipe, asking: {level, custom, limit, inputs, asks: {<topic>: {ask, why, how}}}}`; `inputs` `studio.ask_inputs()`, `limit` the paid limit or null) | *The studio*: first `Asking first: <level> · asks before: <topics that ask, offers and merge left out>` (`studio.asking_line`, #1720), then looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` (`; its Asking section alone, the rest not written` when that is all it holds) and the page (or `How you work: not written`), `<Driver>'s notes (N):` (`studio.driver_name`) and the newest 20 as `<id> <Mon D> <text>`, `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day). |
 | `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`; an Asking line it set or turned for `github`, `coding` or `updates` writes its Settings row through, named after it: `(Settings › Keep tools up to date: tell me first)`), or `How you work unchanged`. A Settings write (`studio.page`). |
 | `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; `0,50` too; rounded to cents, at least $0.01 and at most `LIMIT_MAX` $100,000; a thousands comma, `1,000`, refused; else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |
@@ -13512,7 +13533,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb studio ask <topic> never\|always\|default` | `--said "<the user's words>"` (kept in the line's note; needed from a driver for any change, a default that removes a line or a row's choice too, else exit 2), `--base VERSION` (the page version read; another one now is refused, exit 3) | Writes the topic's line in How you work's `## Asking` section, nothing else on the page (`studio.set_ask`): `- never ask: <topic> (<date>: "<words>")`, or removes it for `default`; `github`, `coding` and `updates` write their Settings row through, `default` clearing its choice (*The studio*, Asking first). Prints one line: `Added to How you work: never ask about <topic>`, `Removed from How you work: never ask about <topic>`, either with ` (Settings › <row>: <choice>)` when the row moved, `Settings › <row>: as Asking first says` when only the row did, or `How you work unchanged: <topic> follows Asking first (normal)`; a never or always under a level makes it Custom from that level in the same write, the line ending `; Asking first: custom (from normal)` (#1747). An unknown topic exit 2; an agent's shell refused, exit 1. Logged as `studio.ask-<topic>` (`by` whoever ran it). |
 | `wb studio asks [<topic>]` | `--json` (`{<topic>: {ask, why, how, line}}`, every topic in `studio.TOPICS`' order, or the one named; `wb studio --json asks` the same) | Whether the driver asks before each topic, and why (`studio.asks`): `Asking first: <level>`, then `<topic>: asks (<why>)` or `<topic>: doesn't ask (<why>)` a line, then `In How you work, not a topic (ignored): <the lines' text as written>` when the section has one; an unknown topic exit 2. What every gate reads (#1720). |
 | `wb studio choose "<line>"…` | | Replaces found.json's `choose` and `choose_ts`: at most 5 lines of 80 characters, each ending with `(your page)`, `(your limit)`, `(found)`, `(note <id>)` (an id only: a number in `learned` moves), `(recipe)` or `(default)`, else exit 2; no found.json yet, exit 1. |
-| `wb studio learn "<text>"` / `wb studio learn --drop <id\|N>` / `wb studio learned` | | The driver's notes (`studio.learn`, `drop`: by id, or N in `learned`'s order, 1 the newest; refusals exit 2); `learned` prints them all, newest first. Not settings. |
+| `wb studio learn "<text>"` / `wb studio learn --drop <id\|N>` / `wb studio learned` | | The driver's notes (`studio.learn`, `drop`: by id, or N in `learned`'s order, 1 the newest; refusals exit 2); `learned` prints them all, newest first. Not settings. A `declined: …` text goes to `wb notes` (`Noted in wb notes, with the other answers to offers: <text>`, #1751), and any left here is moved there first. |
 | `wb studio check FILE…` | `--palette FILE` | One line a file (`studio.check_line`): an image's size, alpha, colours and colours off the palette; a sound's length, rate, channels, LUFS, true peak, peak, clipping; a video's length, size, fps, audio. Exit 1 when one is missing or unread (a sound or video nothing here reads too). |
 | `wb bench add <task>` | `--step N` (the last), `--hidden PATH…`, `--check CMD`, `--name CASE` | *Bench*. Refuses what no replay could pass (no test or hidden checks, ones the base passes or its commit fails). |
 | `wb bench rm <case…>` | | `bench.remove`; rows stay; refused for an unknown case or while a run goes (#740). |
@@ -13649,14 +13670,15 @@ $WB_HOME (~/.local/state/workbench)
   results.jsonl                  one row per closed task
   stats.json  stats.lock         the Stats' settings (the web app's)
   lessons.jsonl                  what each task taught, open until written into a skill or closed
-  notes.md  notes.lock           wb notes
+  notes.md  notes.lock           wb notes: `- ` lines, answers to offers and `declined:` ones among them (#1751)
   studio/found.json              what the driver can use (*The studio*), written only by wb studio from the driver's shell: {"v": 1, ts,
                                  who: "Claude"|"OpenCode"|"another driver" (`other`, 2026-12-02)|"you", where: "terminal", cwd, sees_images: true|false|null,
                                  counts: {apps, connected, commands, generators, howtos}, items: [{name, group: "pictures"|"3d"|"sound"|
                                  "video"|"other", how: ["connected"|"command"|"howto"|"generator"|"app"…], online?, paid?, files_to?,
                                  only_in?: "Claude Code"|"OpenCode", missing?, new}], howtos_other, recipes: [{path, seen}] (newest 10),
                                  choose: [≤5 lines of ≤80, each ending with its source tag], choose_ts}
-  studio/notes.json              the driver's notes: {"v": 1, notes: [{id (6 hex), ts, text (≤200)}]}, oldest first, at most 30;
+  studio/notes.json              the driver's notes: {"v": 1, notes: [{id (6 hex), ts, text (≤200)}]}, oldest first, at most 30, no
+                                 `declined:` line (moved to notes.md, #1751);
                                  lock: locks/studio.lock (the page's write and found.json's too)
   tuning.json                    optional pins ({"fresh_at": 0.6})
   speed.json  speed.lock         each model's measured write and read speeds

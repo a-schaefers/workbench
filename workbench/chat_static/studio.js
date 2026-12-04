@@ -7,8 +7,10 @@
 // driver's to keep up to date as it learns them: the owner, 2026-12-02) goes through
 // the one write path (POST /api/settings, `wb studio page --set-file`), logged in
 // Recent changes, the driver's own writes too; What the driver can use and How it will choose are found.json as
-// `wb studio` wrote it from the driver's own shell, never probed by the server; the driver's notes are
-// its own, each with a Drop (the click is the yes). Asking first and the paid limit are Settings' (the
+// `wb studio` wrote it from the driver's own shell, never probed by the server, each media kind's default
+// engine marked as Settings › GPU has it, a link to that row (#1751); the notes card holds the user's
+// standing notes (wb notes: Asking's answers to offers, every declined one too, #1751) and the driver's
+// notes on tools, each line with a Drop (the click is the yes). Asking first and the paid limit are Settings' (the
 // owner-approved Studio vs Settings review, 2026-12-04: a choice from a set or a number is Settings', what
 // the driver finds and learns is Studio's): How you work's card points there, as its Asking lines live in
 // its Asking section. Settings skips the group and points here.
@@ -24,7 +26,7 @@
     const PREVIEW_LINES = 5; // the phone's read-only preview of How you work
     const POLL_MS = 30000; // read again while shown: a look or a note changes no setting
     const OPEN_KEY = 'wb-studio-open', DRAFT_KEY = 'wb-studio-draft';
-    const PAGE = 'studio.page', DROP = 'studio.drop';
+    const PAGE = 'studio.page', DROP = 'studio.drop', USER_DROP = 'studio.user-drop';
     const GROUPS = [['pictures', 'Pictures', 'Pictures'], ['3d', '3D', '3D'],
         ['sound', 'Sound and music', 'Sound'], ['video', 'Video', 'Video'], ['other', 'Other', 'Other']];
     const COMMAND_ONLY = new Set(['ffmpeg', 'ffprobe']); // the lane's two: enough for cuts, not for drawing
@@ -146,7 +148,7 @@
     let saving = false;
     let refusal = ''; // a Save refused (not a clash), kept under the editor until the next
     let sheetOpen = false;
-    let dropping = ''; // the note whose Drop waits
+    let dropping = ''; // the note whose Drop waits: its row's key and its id
     let notesRefusal = '';
     function setDraft(text) {
         if (text === pageText() && (!draft || draft.base === version()))
@@ -225,13 +227,13 @@
         }
         update();
     }
-    async function drop(note) {
+    async function drop(key, note) {
         if (dropping)
             return;
-        dropping = note.id;
+        dropping = `${key}:${note.id}`;
         notesRefusal = '';
         update();
-        const r = await write(DROP, note.id);
+        const r = await write(key, note.id);
         dropping = '';
         if (r.ok)
             WB.toast(`Dropped: ${note.text.length > 48 ? note.text.slice(0, 47).trimEnd() + '…' : note.text}`);
@@ -588,23 +590,41 @@
             out.push({ t: 'new', cls: 'sd-new' });
         return out;
     }
-    function itemRow(it) {
+    // Settings › GPU's row for a default engine (#1751): Settings opened, the row brought into view
+    const openRow = (key) => {
+        location.hash = 'settings';
+        document.dispatchEvent(new CustomEvent('wb-settings-row', { detail: key }));
+    };
+    // a kind's default engine, read-only here: its words a link to the Settings row that sets it
+    const defaultMark = (d) => {
+        const b = button('plain sd-default', `default ${d.label.toLowerCase()}`, () => openRow(d.key));
+        b.dataset.key = d.key;
+        b.title = `Set in Settings › GPU › ${d.label}`;
+        return b;
+    };
+    function itemRow(it, defaults) {
         const li = el('li', 'sd-item');
         li.append(el('span', 'sd-name', it.name));
         const t = el('span', 'small sd-tags');
         tags(it).forEach((x, i) => { if (i)
             t.append(' · '); t.append(x.cls ? el('span', x.cls, x.t) : x.t); });
+        for (const d of defaults)
+            if (d.name === it.name) {
+                if (t.childNodes.length)
+                    t.append(' · ');
+                t.append(defaultMark(d));
+            }
         li.append(t);
         return li;
     }
     const projectOf = (path) => path.replace(/\/\.workbench\/recipe\.md$/, '').replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, '~');
     function fillFound() {
-        const r = row('studio.found'), f = r?.found || null, w = who();
+        const r = row('studio.found'), f = r?.found || null, w = who(), defaults = r?.defaults || [];
         foundCard.title.replaceChildren(el('span', 'sd-what', 'What '), `${w} can use`);
         // what it can make, Other aside: a phone's summary truncates at about 30 characters, the age last
         const present = f ? GROUPS.filter(([g]) => g !== 'other' && f.items.some(it => it.group === g)).map(([, , short]) => short) : [];
         foundCard.sum.textContent = !f ? 'not looked yet' : `${present.length ? present.join(', ') + ' · ' : ''}${ago(f.ts)}`;
-        fill(foundCard, JSON.stringify([f, w]), body => {
+        fill(foundCard, JSON.stringify([f, w, defaults]), body => {
             if (!f) {
                 body.append(para('small', `${w} hasn't looked yet. It looks the first time you ask for a picture, a sound or a video edit.`), askLink(`Ask ${w} to look now`, () => ASK.look));
                 return;
@@ -643,17 +663,25 @@
                 s.append(el('span', 'sd-gname', name), el('span', 'sd-gcount', String(items.length)), el('span', 'small sd-gnames', items.slice(0, 3).map(i => i.name).join(', ') + (items.length > 3 ? ' …' : '')));
                 box.append(s);
                 const list = el('ul', 'sd-items');
-                items.slice(0, GROUP_SHOWN).forEach(it => list.append(itemRow(it)));
+                items.slice(0, GROUP_SHOWN).forEach(it => list.append(itemRow(it, defaults)));
                 box.append(list);
                 if (items.length > GROUP_SHOWN) {
                     const more = el('details', 'sd-more');
                     more.append(el('summary', 'small', `and ${items.length - GROUP_SHOWN} more in ${name}`));
                     const rest = el('ul', 'sd-items');
-                    items.slice(GROUP_SHOWN).forEach(it => rest.append(itemRow(it)));
+                    items.slice(GROUP_SHOWN).forEach(it => rest.append(itemRow(it, defaults)));
                     more.append(rest);
                     box.append(more);
                 }
                 body.append(box);
+            }
+            // a default this look didn't find (an engine added since): said with its link all the same
+            const unseen = defaults.filter(d => !f.items.some(it => it.name === d.name));
+            if (unseen.length) {
+                const p = el('p', 'small sd-dim sd-defaults');
+                unseen.forEach((d, i) => { if (i)
+                    p.append(' · '); p.append(`${d.name}: `, defaultMark(d)); });
+                body.append(p);
             }
             if (f.howtos_other)
                 body.append(el('p', 'small sd-dim', `Other how-tos · ${f.howtos_other}: instructions that pair with no tool here`));
@@ -677,36 +705,52 @@
         });
     }
     function fillNotes() {
-        const r = row('studio.learned'), notes = r?.notes || [], w = who();
+        const r = row('studio.learned'), notes = r?.notes || [], yours = r?.user_notes || [], w = who();
+        const n = notes.length + yours.length;
         notesCard.title.textContent = `${w}'s notes`;
-        notesCard.sum.textContent = notes.length ? `${notes.length} · newest ${dayWord(notes[0].ts)}` : 'none';
-        fill(notesCard, JSON.stringify([notes, w, dropping, notesRefusal]), body => {
-            if (!notes.length) {
-                body.append(para('small', `None yet. When a tool surprises ${w}, it notes it here and tells you.`));
+        notesCard.sum.textContent = !n ? 'none' : notes.length ? `${n} · newest ${dayWord(notes[0].ts)}` : String(n);
+        fill(notesCard, JSON.stringify([notes, yours, w, dropping, notesRefusal]), body => {
+            if (!n) {
+                body.append(para('small', `None yet. When a tool surprises ${w}, it notes it here and tells you; your answers to its offers are kept here too.`));
                 return;
             }
-            body.append(el('p', 'small sd-dim', 'Notes about tools only. What you like goes in How you work.'));
-            const line = (n, i) => {
+            // a line: its number and (a tool note's) day, its text, and a Drop sent at once by its id
+            const line = (key, x, i, what) => {
                 const li = el('li', 'sd-note');
-                li.dataset.id = n.id;
-                const d = el('span', 'small sd-day', `${i + 1} · ${day(n.ts)}`);
-                d.title = when(n.ts);
-                const b = button('plain sd-drop', dropping === n.id ? 'Dropping…' : 'Drop', () => drop(n));
+                li.dataset.id = x.id;
+                const d = el('span', 'small sd-day', x.ts != null ? `${i + 1} · ${day(x.ts)}` : String(i + 1));
+                if (x.ts != null)
+                    d.title = when(x.ts);
+                const b = button('plain sd-drop', dropping === `${key}:${x.id}` ? 'Dropping…' : 'Drop', () => drop(key, x));
                 b.disabled = !!dropping;
-                b.setAttribute('aria-label', `Drop note ${i + 1}: ${n.text}`);
-                li.append(d, para('sd-note-text', n.text), b);
+                b.setAttribute('aria-label', `Drop ${what} ${i + 1}: ${x.text}`);
+                li.append(d, para('sd-note-text', x.text), b);
                 return li;
             };
-            const list = el('ol', 'sd-notes');
-            notes.slice(0, NOTES_SHOWN).forEach((n, i) => list.append(line(n, i)));
-            body.append(list);
-            if (notes.length > NOTES_SHOWN) {
-                const more = el('details', 'sd-more');
-                more.append(el('summary', 'small', `and ${notes.length - NOTES_SHOWN} more`));
-                const rest = el('ol', 'sd-notes');
-                notes.slice(NOTES_SHOWN).forEach((n, i) => rest.append(line(n, i + NOTES_SHOWN)));
-                more.append(rest);
-                body.append(more);
+            // the first NOTES_SHOWN, then "and N more" folded
+            const list = (cls, xs, key, what) => {
+                const ol = el('ol', `sd-notes ${cls}`);
+                xs.slice(0, NOTES_SHOWN).forEach((x, i) => ol.append(line(key, x, i, what)));
+                body.append(ol);
+                if (xs.length > NOTES_SHOWN) {
+                    const more = el('details', 'sd-more');
+                    more.append(el('summary', 'small', `and ${xs.length - NOTES_SHOWN} more`));
+                    const rest = el('ol', `sd-notes ${cls}`);
+                    xs.slice(NOTES_SHOWN).forEach((x, i) => rest.append(line(key, x, i + NOTES_SHOWN, what)));
+                    more.append(rest);
+                    body.append(more);
+                }
+            };
+            // wb notes (#1751): what every session reads, Asking's answers to offers and the declined ones among them
+            if (yours.length) {
+                body.append(el('h4', 'sd-notes-head', 'Every session reads'), el('p', 'small sd-dim', `Your answers to ${w}'s offers, and how you want work handed out: kept so no session asks again.`));
+                list('sd-yours', yours, USER_DROP, 'standing note');
+            }
+            if (notes.length) {
+                if (yours.length)
+                    body.append(el('h4', 'sd-notes-head', 'About tools'));
+                body.append(el('p', 'small sd-dim', 'Notes about tools only. What you like goes in How you work.'));
+                list('sd-tools', notes, DROP, 'note');
             }
             if (notesRefusal)
                 body.append(el('p', 'small set-refused', notesRefusal));
