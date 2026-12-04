@@ -64,12 +64,12 @@ DRIVERS: dict[str, dict[str, str]] = {
 }
 
 # Each sentence once. Keys by family: `purpose` (the chat's first-open line, #1341), `rule.*` (the
-# three rules), `state.*` (the driver's state line) and `next.*` (what to do about it), `wait.*`
+# rules), `state.*` (the driver's state line) and `next.*` (what to do about it), `wait.*`
 # (what a waiting dialog is, for `state.waiting`'s {what}), `note.*` (the thread's waiting row,
 # whose bytes the mod's tests and the phone's pushes know), `receipt.*` (a message's meta),
-# `lane` (Settings' How the chat works, beside `rule.terminal` and `rule.settings`: the three lines
-# that said "prompts wait in the terminal" five times over three cards, the web app's review,
-# 2026-11-26), `link.*` (wb's own
+# `lane` (Settings' How the chat works, beside `rule.terminal`: the lines that said "prompts wait in
+# the terminal" five times over three cards, the web app's review, 2026-11-26), `settings.lead`
+# (Settings' opening line, 2026-12-04), `link.*` (wb's own
 # lines on where the web app is: wb setup, wb chat on, wb doctor), `moved.deepmode` (`wb deepmode
 # --moved`'s one line, which both hosts toast once: a 2.1 Dynamic workflows on starts 2.2 off,
 # #1507), `refusal.*` (what a host tells
@@ -97,7 +97,12 @@ TEXTS: dict[str, str] = {
     "rule.terminal": "The terminal is where {who} lives, on this machine or over `ssh` + `tmux`: a prompt {who} "
                      "raises (a permission, a question, a plan) is answered there, never here, and the line at the "
                      "top of the chat says while one waits.",
-    "rule.settings": "The web app's Settings are the source of truth: {who} changes them when you ask, and tunes them as it learns how you work, telling you each change.",
+    # Settings' lead (the owner, 2026-12-04: "currently theres so much in the settings i cant find
+    # anything"): above its section bar, once; it took in `rule.settings`, which said half of it
+    # again in How the chat works
+    "settings.lead": "You don't need to set anything here. Tell {who} what you want in plain words: it changes "
+                     "these for you and tunes them as it learns how you work, telling you each change. Everything "
+                     "it set is shown here, and you can change any of it yourself.",
     "state.none": "No session is listening: messages wait.",
     "state.idle": "{Who} is listening in {where}.",
     "state.working": "{Who} is working in {where}.",
@@ -208,7 +213,7 @@ HOST: tuple[str, ...] = ("refusal.question", "refusal.plan", "refusal.consent", 
                          "tasks.pickup", "firstrun.note", "skill.asks")
 
 # What the web app's generated story.ts carries: the keys its page reads (`data-story`, app.ts; tour.ts's slides).
-PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "rule.settings", "receipt.blocked", "lane",
+PAGE: tuple[str, ...] = ("purpose", "rule.terminal", "settings.lead", "receipt.blocked", "lane",
                          "tour.welcome", "tour.terminal", "tour.chat", "tour.stats", "tour.studio", "tour.settings",
                          "tour.done")
 

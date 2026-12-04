@@ -6,7 +6,7 @@
 // the one write path (POST /api/settings, `wb studio page --set-file`), logged in
 // Recent changes, the driver's own writes too; What the driver can use and How it will choose are found.json as
 // `wb studio` wrote it from the driver's own shell, never probed by the server, each media kind's default
-// engine marked as Settings › GPU has it, a link to that row (#1751); the notes card holds the user's
+// engine marked as Settings › Studio and media has it, a link to that row (#1751); the notes card holds the user's
 // standing notes (wb notes: Asking's answers to offers, every declined one too, #1751) and the driver's
 // notes on tools, each line with a Drop (the click is the yes). Asking first and the paid limit are Settings' (the
 // owner-approved Studio vs Settings review, 2026-12-04: a choice from a set or a number is Settings', what
@@ -508,7 +508,7 @@
     if (it.new) out.push({ t: t('new'), cls: 'sd-new' })
     return out
   }
-  // Settings › GPU's row for a default engine (#1751): Settings opened, the row brought into view
+  // Settings › Studio and media's row for a default engine (#1751): Settings opened, the row brought into view
   const openRow = (key: string) => {
     location.hash = 'settings'
     document.dispatchEvent(new CustomEvent('wb-settings-row', { detail: key }))
@@ -517,7 +517,7 @@
   const defaultMark = (d: MediaDefault) => {
     const b = button('plain sd-default', t('default {what}', { what: t(d.label).toLowerCase() }), () => openRow(d.key))
     b.dataset.key = d.key
-    b.title = t('Set in Settings › GPU › {row}', { row: t(d.label) })
+    b.title = t('Set in Settings › Studio and media › {row}', { row: t(d.label) })
     return b
   }
   const ofService = (it: StudioItem, d: MediaDefault) => !!it.engine && d.name.startsWith(it.name + '/')

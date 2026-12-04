@@ -573,8 +573,12 @@ async function run(engine: string, device?: string) {
     const how = (await page.textContent('#how')).replace(/\s+/g, ' ')
     for (const want of ['This chat is a second lane to Claude', 'The terminal is where Claude lives',
                         'a prompt Claude raises (a permission, a question, a plan) is answered there, never here, and the line at the top of the chat says while one waits',
-                        'more so with Claude run with permissions granted', "Settings are the source of truth: Claude changes them when you ask, and tunes them as it learns how you work"])
+                        'more so with Claude run with permissions granted'])
       if (!how.includes(want)) throw new Error(how)
+    // Settings' rule is its lead, above the section bar, said once (settings.lead took in rule.settings, 2026-12-04)
+    const lead = (await page.textContent('#view-settings .set-lead')).replace(/\s+/g, ' ')
+    if (!lead.startsWith("You don't need to set anything here. Tell Claude what you want in plain words") || how.includes('source of truth'))
+      throw new Error('lead: ' + lead)
     // #1720 (2026-12-03): the user's ask is the yes, Settings' rule never promises a second one
     if (/say yes/.test(how)) throw new Error('Settings still wait on a yes: ' + how)
     if ((how.match(/answered there|in the terminal/g) || []).length !== 1) throw new Error('said more than once: ' + how)

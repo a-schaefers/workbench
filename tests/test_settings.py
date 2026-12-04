@@ -12,7 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from workbench import cli, context, models, routes, settings, store
+from workbench import cli, context, media, models, routes, settings, store
 from tests import test_workbench as tw  # the module: its test classes would run here too
 
 FREE_ID = "someprovider/a-model-no-menu-lists"
@@ -44,7 +44,10 @@ def expected(key: str, value) -> list[str]:
         return ["route", "undo", rest]
     if key in fixed:
         return fixed[key]
+    if head == "role" and value == "both":  # Runs on: Both, the GPU with its busy-GPU rule api (2026-12-04)
+        return ["route", rest, "gpu", "--busy", "api"]
     return {"role": ["route", rest, value], "gpu": ["route", rest, "--gpu", value],
+            "fallback": ["route", rest, "fallback", value],  # under a role's More (2026-12-04)
             "api": ["route", rest, "--api", value], "think": ["route", rest, "--thinking", value],
             "review": ["route", rest, "--thinking-review", value],  # #1059
             "skills": ["route", rest, "--skills", value],  # a role's Skills, Auto or Mine (#1652)
@@ -143,8 +146,8 @@ class Settings(Rows):
         self.routes.write_text(json.dumps(doc))
         rows = settings.rows(fresh=True)
         mine = [r for r in rows if r["group"] == "docs-fr"]
-        self.assertEqual(mine[0]["key"], "role-docs-fr")
-        self.assertEqual((mine[0]["card"], mine[0]["label"]), ("French docs", "French docs"))
+        role = next(r for r in mine if r["key"] == "role-docs-fr")
+        self.assertEqual((role["card"], role["label"], role["caption"]), ("French docs", "French docs", "Runs on"))
         used = next(r for r in mine if r["key"] == "usedfor-docs-fr")   # its Used for, a row of its own (#1652)
         self.assertEqual(used["fields"][0]["value"], "French translations")
         self.assertIn("gpu-docs-fr", [r["key"] for r in mine])
@@ -155,8 +158,9 @@ class Settings(Rows):
         groups = list(dict.fromkeys(r["group"] for r in rows))
         self.assertEqual(groups.index("docs-fr"), groups.index("writing") + 1)   # after the built-ins' cards
         add = next(r for r in rows if r["key"] == "add-role")
-        self.assertEqual((add["group"], add["kind"]), ("shared", "form"))
-        self.assertEqual([f["name"] for f in add["fields"]], ["name", "label", "about"])   # no Works as (#1652)
+        self.assertEqual((add["group"], add["kind"]), ("addrole", "form"))   # a card of its own, after the roles'
+        # the required two first, then its name (made from the label), what it does and its side (2026-12-04)
+        self.assertEqual([f["name"] for f in add["fields"]][:3], ["label", "about", "name"])
         self.assertEqual(settings._argv(add, json.dumps({"name": "tests", "label": "Tests", "about": "the tests"})),
                          ["route", "add", "tests", "--label", "Tests", "--used-for", "the tests"])
         for bad in ({"name": "Bad Name", "label": "x", "about": "x"}, {"name": "tests", "label": "Tests", "about": " "}):
@@ -197,7 +201,7 @@ class Settings(Rows):
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         self.assertEqual((by["skills-trivial"]["value"], by["skills-trivial"]["says"]),
                          ("mine", "Every task gets house-style."))
-        self.assertFalse(by["skillup-trivial"]["more"])
+        self.assertTrue(by["skillup-trivial"]["more"])                  # under More, as Skills is (2026-12-04)
         for bad in ("", "no frontmatter at all", "x" * (settings.SKILL_UPLOAD_MAX + 1)):
             with self.assertRaises(ValueError):
                 settings._argv(up, json.dumps({"skill": bad}))
@@ -217,13 +221,17 @@ class Settings(Rows):
                                                                          "kind": "sfx"}}))
             by = {r["key"]: r for r in settings.rows(fresh=True)}
             gen = by["gen-trivial"]
-            self.assertEqual((gen["group"], gen["value"], gen["more"]), ("trivial", "none", True))
+            # a built-in writes (2026-12-04): its engine row waits, for wb settings, and no What it does
+            self.assertEqual((gen["group"], gen["value"], gen.get("hidden")), ("trivial", "none", True))
+            self.assertNotIn("does-trivial", by)
             self.assertEqual([c["value"] for c in gen["choices"]], ["none", "image:sketch", "audio:boom"])
             self.assertEqual(settings._argv(gen, "audio:boom"), ["route", "trivial", "--generator", "audio:boom"])
             self.assertTrue(settings.apply("gen-trivial", "audio:boom")["ok"])
             by = {r["key"]: r for r in settings.rows(fresh=True)}
-            self.assertEqual((by["gen-trivial"]["value"], by["gen-trivial"]["more"]), ("audio:boom", False))
+            self.assertEqual((by["gen-trivial"]["value"], by["gen-trivial"].get("hidden"), by["gen-trivial"]["only"]),
+                             ("audio:boom", None, "audio"))                # its kind's engines alone on the card
             self.assertEqual(by["role-trivial"]["says"], "Makes audio with boom.")  # no command: the unslop pass, 2026-12-04
+            self.assertEqual((by["does-trivial"]["value"], by["does-trivial"]["says"]), ("audio", "Makes audio with boom (sound effects)."))
             self.assertEqual(settings.current("gen-trivial"), "audio:boom")
             self.assertEqual(settings.key_for(["route", "trivial", "--generator", "none"]), ("gen-trivial", "none"))
 
@@ -278,35 +286,201 @@ class Settings(Rows):
         for cmd in ("workflows", "deepmode"):
             self.assertEqual(settings.key_for([cmd, "side", "api"]), ("deep-side", "api"))
 
-    def test_each_role_has_a_card_its_own_sides_model_on_it_the_other_and_thinking_under_more_1553_1626(self):
-        # #1553 (2026-11-26): a role's GPU|API, GPU model, API model and thinking were in three
-        # cards, the API model 2,000 px below the choice that needed it; #1626 (2026-11-27): its GPU
-        # model under More read as a choice only Claude or Optimize could make
+    def test_each_role_card_shows_runs_on_and_only_the_pickers_that_choice_uses_the_rest_under_more(self):
+        # #1553 (2026-11-26): a role's settings were spread over three cards; the owner (2026-12-04): "it
+        # should be a choice one or the other … if i click GPU then it shows me my gpu models … if both is
+        # selected … gpu is the preferred and api the fallback", and "hard to tell whats required"
         rows = settings.rows()
         self.assertEqual(settings.GROUPS[:3], routes.ROLES)
         for name in routes.ROLES:                                   # every role on the GPU here
             mine = [r for r in rows if r["group"] == name]
-            self.assertEqual(mine[0]["key"], f"role-{name}")
-            self.assertFalse(mine[0].get("more"))
-            # its Used for, Skills and skill upload (#1652) after the side, then its models and thinking
-            self.assertEqual([r["key"] for r in mine[1:4]], [f"usedfor-{name}", f"skills-{name}", f"skillup-{name}"])
-            self.assertEqual({r["key"].partition("-")[0] for r in mine[4:]} - {"gpu", "api", "think", "review", "gen"}, set())
-            self.assertEqual([r["key"] for r in mine[1:] if not r.get("more")],
-                             [f"usedfor-{name}", f"skills-{name}", f"gpu-{name}"])   # the upload under More on Auto
-        doc = json.loads(self.routes.read_text())
-        doc["roles"]["trivial"]["via"] = "api"
-        self.routes.write_text(json.dumps(doc))
-        mine = [r for r in settings.rows(fresh=True) if r["group"] == "trivial"]
-        self.assertEqual([r["key"] for r in mine if not r.get("more")],
-                         ["role-trivial", "usedfor-trivial", "skills-trivial", "api-trivial"])
-        self.assertTrue(next(r for r in mine if r["key"] == "gpu-trivial").get("more"))
-        self.routes.write_text(json.dumps({**doc, "roles": {**doc["roles"], "trivial": {**doc["roles"]["trivial"], "via": "gpu"}}}))
-        rows = settings.rows(fresh=True)
+            shown = [r["key"] for r in mine if not r.get("more") and not r.get("hidden")]
+            self.assertEqual(shown, [f"role-{name}", f"gpu-{name}", f"api-{name}", f"usedfor-{name}"])
+            role = mine[0]
+            self.assertEqual(([c["value"] for c in role["choices"]], role["caption"]), (["gpu", "api", "both"], "Runs on"))
+            self.assertEqual((by := {r["key"]: r for r in mine})[f"gpu-{name}"]["on"], ["gpu", "both"])
+            self.assertEqual(by[f"api-{name}"]["on"], ["api", "both"])
+            self.assertTrue({f"skills-{name}", f"skillup-{name}"} <= {r["key"] for r in mine if r.get("more")})
         by = {r["key"]: r for r in rows}
-        for key in ("gpu-trivial", "api-trivial", "think-trivial", "review-trivial"):
-            self.assertEqual(by[key]["group"], "trivial", key)
-        self.assertEqual([r["group"] for r in rows if r["key"].startswith(("size-", "optimize"))],
+        self.assertEqual({by[f"{k}-trivial"]["on"][0] for k in ("think", "review")}, {"api"})   # the API side's
+        self.assertEqual((by["fallback-trivial"]["more"], by["fallback-trivial"]["on"]), (True, ["api"]))
+        self.assertNotIn("aside", by["gpu-trivial"])
+        # Both: the GPU preferred, its API model when the GPU is busy
+        doc = json.loads(self.routes.read_text())
+        doc["roles"]["trivial"]["busy"] = "api"
+        self.routes.write_text(json.dumps(doc))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual((by["role-trivial"]["value"], by["gpu-trivial"]["aside"], by["api-trivial"]["aside"]),
+                         ("both", "preferred", "when the GPU is busy"))
+        self.assertEqual([r["group"] for r in settings.rows() if r["key"].startswith(("size-", "optimize"))],
                          ["gpu"] * len([k for k in by if k.startswith(("size-", "optimize"))]))
+
+    def test_runs_on_writes_the_roles_side_and_busy_rule_and_reads_back_from_routes_json(self):
+        # 2026-12-04: Both is a role's own busy-GPU rule (routes.json roles.<role>.busy), GPU clears it
+        log = self.fake_wb()
+        row = {r["key"]: r for r in settings.rows()}["role-trivial"]
+        self.assertEqual(settings._argv(row, "both"), ["route", "trivial", "gpu", "--busy", "api"])
+        self.assertEqual(settings._argv(row, "api"), ["route", "trivial", "api"])
+        self.assertEqual(settings._argv(row, "gpu"), ["route", "trivial", "gpu"])
+        self.assertEqual(settings._argv({**row, "gpu_busy": "api"}, "gpu"), ["route", "trivial", "gpu", "--busy", "wait"])
+        self.assertEqual(settings.key_for(["route", "trivial", "gpu", "--busy", "api"]), ("role-trivial", "both"))
+        self.assertEqual(settings.key_for(["route", "trivial", "--busy", "wait"]), ("role-trivial", "gpu"))
+        self.assertEqual(settings.key_for(["route", "trivial", "gpu", "--api", "x/y", "--busy", "api"]), ("role-trivial", "both"))
+        self.assertIsNone(settings.key_for(["route", "trivial", "--busy", "sometimes"]))
+        self.assertEqual(settings.key_for(["route", "trivial", "api", "--api", "x/y"]), ("role-trivial", "api"))
+        self.assertEqual(settings.key_for(["route", "trivial", "fallback", "gpu"]), ("fallback-trivial", "gpu"))
+        self.assertTrue(settings.apply("role-trivial", "both")["ok"])
+        self.assertEqual(json.loads(log.read_text().splitlines()[-1]), ["route", "trivial", "gpu", "--busy", "api"])
+        doc = json.loads(self.routes.read_text())
+        doc["roles"]["trivial"]["busy"] = "api"
+        self.routes.write_text(json.dumps(doc))
+        self.assertEqual(settings.current("role-trivial"), "both")
+        doc = {**doc, "busy": "api", "roles": {"trivial": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}
+        self.routes.write_text(json.dumps(doc))
+        self.assertEqual(settings.current("role-trivial"), "both")         # the default rule, for a role without its own
+        doc["roles"]["trivial"]["busy"] = "wait"
+        self.routes.write_text(json.dumps(doc))
+        self.assertEqual(settings.current("role-trivial"), "gpu")
+
+    def test_add_a_role_makes_its_name_from_the_label_and_runs_the_add_then_its_side_in_one_more_call(self):
+        # the owner, 2026-12-04: "hard to tell whats required and whats optional"; the name is no longer
+        # asked first, and Runs on and the engine are the form's (settings.ts's nameFrom mirrors name_from)
+        self.assertEqual(routes.name_from("Art on VidLab"), "art-on-vidlab")
+        self.assertEqual(routes.name_from("3D Écran art!!"), "ecran-art")      # a name starts with a letter
+        self.assertEqual(routes.name_from("Auto"), "auto-2")                    # a reserved word
+        self.assertEqual(routes.name_from("Docs (fr)", ["docs-fr"]), "docs-fr-2")
+        self.assertEqual(routes.name_from("x"), "")                             # none: the user names it
+        self.assertEqual(routes.name_from("a" * 30, ["a" * 24]), "a" * 22 + "-2")
+        base = {"label": "Docs (fr)", "about": "French docs"}
+        add = ["route", "add", "docs-fr", "--label", "Docs (fr)", "--used-for", "French docs"]
+        self.assertEqual(settings._add_argvs(base), [add])                       # GPU, Auto: the add alone
+        self.assertEqual(settings._add_argvs({**base, "name": "fr"}), [[*add[:2], "fr", *add[3:]]])
+        self.assertEqual(settings._add_argvs({**base, "via": "api", "api": "x/y"}), [add, ["route", "docs-fr", "api", "--api", "x/y"]])
+        self.assertEqual(settings._add_argvs({**base, "via": "both", "api": "x/y", "gpu": "m1"}),
+                         [add, ["route", "docs-fr", "gpu", "--api", "x/y", "--busy", "api", "--gpu", "m1"]])
+        self.assertEqual(settings._add_argvs({**base, "via": "gpu", "gpu": "m1"}), [add, ["route", "docs-fr", "--gpu", "m1"]])
+        self.assertEqual(settings._add_argvs({**base, "does": "image", "engine-image": "sketch", "via": "api"}),
+                         [[*add, "--generator", "image:sketch"]])                # Makes images: nothing of a side
+        for bad in ({**base, "via": "both"}, {**base, "does": "image"}, {**base, "about": " "}, {"label": "!!", "about": "x"},
+                    {**base, "via": "sometimes"}, {**base, "via": "api", "api": "--help"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                settings._add_argvs(bad)
+        # the form: its required two first, the name made from the label, Runs on and its pickers by `when`
+        add_row = next(r for r in settings.rows() if r["key"] == "add-role")
+        fields = {f["name"]: f for f in add_row["fields"]}
+        self.assertEqual((fields["name"]["from"], fields["name"]["optional"]), ("label", True))
+        self.assertIn("significant", fields["name"]["taken"])
+        self.assertEqual([f.get("optional", False) for f in add_row["fields"][:2]], [False, False])
+        self.assertEqual(fields["api"]["when"]["via"], ["api", "both"])
+        # applied: the add, then its side, one line each
+        log = self.fake_wb()
+        got = settings.apply("add-role", json.dumps({**base, "via": "api", "api": "deepseek/deepseek-flash"}))
+        self.assertTrue(got["ok"], got)
+        self.assertEqual([json.loads(x) for x in log.read_text().splitlines()[-2:]],
+                         [add, ["route", "docs-fr", "api", "--api", "deepseek/deepseek-flash"]])
+
+    def test_a_role_that_makes_images_shows_its_engine_and_nothing_of_gpu_or_api(self):
+        # the owner (2026-12-04): "Art on VidLab" (generator image:vidlab-grok) showed GPU | API, a GPU
+        # model picker and "No API model yet: Art on VidLab runs on the GPU."
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "grok": {**cmd, "online": True, "key": "{env:K}",
+                                                                                      "label": "Grok art"}}))
+        doc = json.loads(self.routes.read_text())
+        doc["roles"]["art"] = {"custom": True, "label": "Art", "about": "art", "generator": "image:grok",
+                               "api": "deepseek/deepseek-flash"}
+        self.routes.write_text(json.dumps(doc))
+        mine = [r for r in settings.rows(fresh=True) if r["group"] == "art"]
+        shown = [r["key"] for r in mine if not r.get("hidden")]
+        self.assertEqual(shown, ["does-art", "gen-art", "usedfor-art", "remove-art"])
+        by = {r["key"]: r for r in mine}
+        for key in ("role-art", "gpu-art", "api-art", "think-art", "review-art", "fallback-art", "skills-art"):
+            self.assertTrue(by[key]["hidden"], key)                     # kept for wb settings, never drawn
+        does = by["does-art"]
+        self.assertEqual(([c["value"] for c in does["choices"]], does["value"], does["caption"]),
+                         (["write", "image"], "image", "What it does"))
+        self.assertEqual(does["says"], "Makes images with Grok art · paid, online.")
+        gen = by["gen-art"]
+        self.assertEqual((gen["only"], [c["label"] for c in gen["choices"] if c.get("kind") == "image"]),
+                         ("image", ["sketch", "Grok art · paid, online"]))
+        self.assertNotIn("No API model yet", " ".join(str(r.get("says")) for r in mine))
+        self.assertEqual(settings._argv(does, "write"), ["route", "art", "--generator", "none"])   # Writes again
+        self.assertEqual(settings._argv(does, "image"), ["route", "art", "--generator", "image:grok"])
+        self.assertEqual(settings.current("does-art"), "image")
+
+    def test_a_paid_engine_set_up_as_the_docs_say_is_marked_paid_and_has_one_name_and_one_sentence_on_the_page(self):
+        # the UX review (2026-12-04): `"paid": true` with no `key` (ARCHITECTURE.md's way, the owner's
+        # own engine) showed "· online"; Studio and media said "vidlab · off this GPU" where the role's
+        # Engine said "Grok art (Hosted) · online"; and Engine repeated What it does, cut at " ("
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({
+            "sketch": cmd, "grok": {**cmd, "online": True, "gpu": False, "paid": True, "label": "Grok art (Hosted)"},
+            "free": {**cmd, "online": True, "gpu": False, "key": "{env:K}", "paid": False}}))
+        self.assertEqual(media.listed("x", {"online": True, "gpu": False, "paid": True})["paid"], True)
+        self.assertEqual(media.listed("x", {"online": True, "key": "{env:K}"})["paid"], True)       # a key: paid, as before
+        self.assertEqual(media.listed("x", {"online": True, "key": "{env:K}", "paid": False})["paid"], False)
+        doc = json.loads(self.routes.read_text())
+        doc["roles"]["art"] = {"custom": True, "label": "Art", "about": "art", "generator": "image:grok"}
+        self.routes.write_text(json.dumps(doc))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual([c["label"] for c in by["media-image"]["choices"]],
+                         ["sketch", "Grok art (Hosted) · paid, online", "free · online"])
+        self.assertEqual([c["label"] for c in by["gen-art"]["choices"] if c.get("kind") == "image"],
+                         ["sketch", "Grok art (Hosted) · paid, online", "free · online"])
+        self.assertEqual(by["does-art"]["says"], "Makes images with Grok art (Hosted) · paid, online.")
+        self.assertEqual(by["gen-art"]["says"], "")                         # What it does says it, once
+        self.assertEqual(next(c["says"] for c in by["gen-art"]["choices"] if c["value"] == "image:grok"),
+                         "Makes images with Grok art (Hosted) · paid, online.")   # a pick's own, whole
+
+    def test_every_role_on_one_side_draws_the_pickers_of_the_side_a_role_really_runs_on(self):
+        # the correctness review (2026-12-04): Runs on is the role's own choice, but Every role on GPU
+        # ran a role-on-API on the GPU with its GPU model's picker not drawn, and API only the reverse
+        doc = json.loads(self.routes.read_text())
+        doc["roles"]["trivial"]["thinking"] = "off"
+        for use, want in (("gpu", {"gpu-trivial": ["gpu", "both", "api"], "api-trivial": ["api", "both"]}),
+                          ("api", {"gpu-trivial": ["gpu", "both"], "api-trivial": ["api", "both", "gpu"],
+                                   "think-trivial": ["api", "both", "gpu"], "review-trivial": ["api", "both", "gpu"],
+                                   "fallback-trivial": ["api", "gpu", "both"]}),
+                          ("both", {"gpu-trivial": ["gpu", "both"], "api-trivial": ["api", "both"], "fallback-trivial": ["api"]})):
+            with self.subTest(use=use):
+                self.routes.write_text(json.dumps({**doc, "use": use}))
+                by = {r["key"]: r for r in settings.rows(fresh=True)}
+                self.assertEqual({k: by[k].get("on") for k in want if k in by}, {k: v for k, v in want.items() if k in by})
+                self.assertIn("api-trivial", by)
+
+    def test_an_add_whose_side_is_refused_is_a_role_added_the_page_told_its_side_wasnt_set(self):
+        # the correctness review (2026-12-04): "Add a role wasn't changed: Added docs-fr … But: …"
+        # while the role was added; the page kept the form, its name taken, and one more Add made docs-fr-2
+        answers = iter([(0, "Added docs-fr.\n", ""), (3, "", "wb: deepseek is out of credit: wb route --help\n")])
+        settings.rows()                                                    # read first: the writes alone are faked
+        with mock.patch.object(settings, "_call", side_effect=lambda *a, **k: next(answers)):
+            got = settings.apply("add-role", json.dumps({"label": "Docs (fr)", "about": "French docs", "via": "api",
+                                                         "api": "deepseek/deepseek-flash"}))
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["said"], "Added docs-fr. But: wb: deepseek is out of credit: wb route --help")
+        self.assertEqual(got["page"], "Docs (fr) was added, but its Runs on and model weren't set: deepseek is out "
+                                      "of credit. Set it on its card.")
+        settings.rows()
+        with mock.patch.object(settings, "_call", return_value=(3, "", "wb: no.\n")):
+            self.assertFalse(settings.apply("add-role", json.dumps({"label": "Docs (fr)", "about": "French docs"}))["ok"])
+
+    def test_a_models_add_role_with_a_side_is_refused_naming_its_two_commands_and_both_takes_the_users_words(self):
+        # the correctness review (2026-12-04): the dialog was asked of the add alone, so the side's call
+        # was refused by the gate and the role left half set up; and Both is the busy-GPU spend
+        value = json.dumps({"label": "Docs (fr)", "about": "French docs", "via": "api", "api": "deepseek/deepseek-flash"})
+        log = self.fake_wb()
+        with mock.patch.object(settings.store, "under_model", return_value=True):
+            for call in (lambda: settings.apply("add-role", value, by="claude"), lambda: settings.dry_run("add-role", value)):
+                with self.assertRaisesRegex(ValueError, "two changes: run wb route add docs-fr --label 'Docs \\(fr\\)' "
+                                                        "--used-for 'French docs', then wb route docs-fr api --api "):
+                    call()
+            self.assertFalse(log.exists())                                 # nothing ran
+            self.assertTrue(settings.apply("add-role", json.dumps({"label": "Docs (fr)", "about": "French docs"}),
+                                           by="claude")["ok"])               # the add alone: one call
+        self.assertTrue(settings.apply("add-role", value, by="claude")["ok"])   # a terminal's: no gate, both run
+        self.assertEqual((settings.needs_said("role-trivial", "both"), settings.needs_said("role-trivial", "gpu"),
+                          settings.needs_said("busy", "wait"), settings.needs_said("coding", "ask")), (True, False, True, False))
 
     def test_a_role_with_no_api_model_has_no_thinking_row_as_it_has_no_self_review_row(self):
         # the web app's review (2026-11-26): think-<role> was drawn for a role with no API model,
@@ -337,10 +511,12 @@ class Settings(Rows):
         self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {}}))
         by = {x["key"]: x for x in settings.rows(fresh=True)}
         self.assertNotIn("gpu-only", by)
+        # the page-wide busy row is never drawn: each role's Runs on: Both says it (2026-12-04)
         self.assertEqual([k for k in ("agents", "busy", "cap") if by[k].get("hidden")], ["busy"])
+        self.assertTrue(by["agents"]["more"])                          # Every role on, under More
         self.assertFalse(any(by[f"role-{n}"].get("fixed") for n in routes.ROLES))
         self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {"trivial": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}))
-        self.assertFalse({x["key"]: x for x in settings.rows(fresh=True)}["busy"].get("hidden"))
+        self.assertTrue({x["key"]: x for x in settings.rows(fresh=True)}["busy"].get("hidden"))
 
     def test_with_no_gpu_model_a_gpu_role_says_its_tasks_cant_start_and_the_gpu_card_gives_a_next_step(self):
         # the web app's review (2026-11-26): a first `wb start` exited 3 and the page never said why
@@ -363,10 +539,12 @@ class Settings(Rows):
         self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {}}))
         by = {x["key"]: x for x in settings.rows(fresh=True)}
         api = next(c for c in by["role-trivial"]["choices"] if c["value"] == "api")
-        self.assertEqual((api["label"], api["needs"]), ("API (pick its model)", "api-trivial"))   # the page opens its list
+        self.assertEqual((api["label"], api["says"], api["needs"]), ("API", "Pick its API model.", "api-trivial"))   # the page opens its list
+        both = next(c for c in by["role-trivial"]["choices"] if c["value"] == "both")
+        self.assertEqual(both["needs"], "api-trivial")                    # Both too: the side waits for the pick
         got = settings.apply("role-trivial", "api")
         self.assertFalse(got["ok"])
-        self.assertEqual(got["page"], "Pick Trivial coding's API model first: tap API, or under More.")
+        self.assertEqual(got["page"], "Pick Trivial coding's API model first: tap API or Both and pick it in the list.")
         self.assertNotIn("wb route", got["page"])
         self.assertIn("wb route trivial", got["said"])                    # wb's whole line, for the driver
         self.assertNotIn("page", settings.apply("coding", "ask"))
@@ -378,7 +556,8 @@ class Settings(Rows):
         self.assertEqual(got["page"], "Complex coding API model wasn't changed: not in OpenCode's catalog.")
         self.assertTrue(got["said"].startswith("wb: not in OpenCode's catalog: wb models"))   # the driver's, whole
         self.assertEqual(settings.page_line("role-trivial", "trivial: API (Agents is GPU, so this applies once Agents is "
-                                                            "Both (wb route all both))", ok=True), "Set Subagents to Both for this to apply.")
+                                                            "Both (wb route all both))", ok=True),
+                         "This applies once Every role on (Models and spending, under More) is back to As each role says.")
         self.assertEqual(settings.page_line("coding", "Orchestrator coding: Ask me first.", ok=True), "")
         for key, said in (("gpu-trivial", "wb: x isn't a model trivial can use (wb models)"),
                           ("probe", "wb: probe: run `wb experiment probe` again")):
@@ -393,10 +572,9 @@ class Settings(Rows):
             "trivial": {"via": "api", "api": "deepseek/deepseek-flash"}}}))
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         api = next(c for c in by["role-trivial"]["choices"] if c["value"] == "api")
-        name = api["label"].removeprefix("API (").removesuffix(")")
-        self.assertNotIn("/", name)                                       # the catalog's name, not the id
+        self.assertEqual(api["label"], "API")                             # the model's name is its picker's
         self.assertEqual(by["role-trivial"]["says"], "Runs through the API: your code goes to DeepSeek.")
-        self.assertFalse(by["api-trivial"]["more"])                       # its model row on the card below it
+        self.assertFalse(by["api-trivial"].get("more"))                   # its model row on the card below it
         self.assertEqual(by["api-trivial"]["says"], "")                   # which says none of it again
         text = " ".join(by[k]["says"] for k in ("role-trivial", "api-trivial"))
         self.assertEqual((text.count("DeepSeek"), text.count("deepseek/")), (1, 0))
@@ -1281,7 +1459,7 @@ class OneWriter(Rows):
 
     def test_a_read_a_dry_run_or_a_combined_line_is_no_rows_write(self):
         for argv in (["route"], ["route", "--json"], ["route", "--dry-run", "cap", "5"], ["route", "trivial"],
-                     ["route", "significant", "api", "--api", "x"], ["route", "trivial", "fallback", "gpu"],
+                     ["route", "significant", "api", "--api", "x", "--thinking", "on"], ["route", "trivial", "fallback"],
                      ["coding"], ["settings", "set", "coding", "ask"], ["optimize", "start", "--if-due"],
                      ["chat", "log"], ["chat", "url"], ["experiment"], ["model", "sizes", "m", "--x"],
                      ["experiment", "probe", "--json"], ["image", "--default", "--list"]):
@@ -1378,7 +1556,7 @@ class StudioRows(Rows):
         self.assertTrue(page["intro"].endswith("and how you like that work done."))
         self.assertEqual(page["pointer"], "When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading.")
         # every row of the table carries the group, after What your agents get, with Agents and roles' pointer;
-        # Asking first is Settings' own card after the role cards (the owner-approved Studio vs Settings
+        # Asking first is Settings' own card, its own section after Models and spending (2026-12-04; the owner-approved Studio vs Settings
         # review, 2026-12-04): its level, its topics and the paid limit, never Studio's
         rows = settings.rows(fresh=True)
         self.assertEqual({r["key"] for r in rows if r["group"] == "studio"},
@@ -1388,9 +1566,9 @@ class StudioRows(Rows):
                          ["coding", "upstream", "tool-updates", settings.STUDIO_LEVEL, settings.STUDIO_ASKS,
                           settings.STUDIO_LIMIT])
         groups = list(dict.fromkeys(r["group"] for r in rows))
-        self.assertEqual(groups.index("asking"), groups.index("shared") - 1)  # after the role cards
+        self.assertEqual(groups.index("asking"), groups.index("api") + 1)  # its own section after Models and spending
         point = next(r for r in rows if r["key"] == settings.STUDIO_POINTER)
-        self.assertEqual((point["group"], point["view"], point["text"]), ("shared", "studio", "Pictures, sound and video have a view of their own."))
+        self.assertEqual((point["group"], point["view"], point["text"]), ("media", "studio", "Pictures, sound and video have a view of their own."))
         # `wb settings` says each in words: never the page's text
         lines = "\n".join(cli.settings_lines(rows))
         self.assertIn("studio.page: How you work: 2 lines, version", lines)
@@ -1524,7 +1702,7 @@ class StudioRows(Rows):
         self.assertEqual([c["value"] for c in by[settings.STUDIO_DROP]["choices"]], [tool["id"]])
 
     def test_what_the_driver_can_use_carries_each_kinds_default_engine_as_settings_gpu_row_has_it_1751(self):
-        # #1751: Studio marks the engine Settings › GPU has as the default, read-only, linking to that row
+        # #1751: Studio marks the engine Settings › Studio and media has as the default, read-only, linking to that row
         cmd = {"command": f"{sys.executable} -c pass {{out}}"}
         self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"], [])          # no engine: nothing marked
         Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd}))
@@ -1541,7 +1719,7 @@ class StudioRows(Rows):
         rows = {r["key"]: r for r in settings.rows(fresh=True)}
         for d in got:
             self.assertEqual(rows[d["key"]]["value"], d["name"])
-            self.assertEqual(rows[d["key"]]["group"], "gpu")
+            self.assertEqual(rows[d["key"]]["group"], "media")  # Studio and media's card (2026-12-04)
 
     def test_the_read_only_rows_and_a_page_value_of_any_other_shape_run_nothing(self):
         by = self.by()

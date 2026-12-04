@@ -7331,6 +7331,14 @@ test('#1023: the busy opt-in is in the roles\' summary, so a change of it alone 
   expect(routesSummary({ busy: 'wait' })).toBe(routesSummary({}))
 })
 
+test('a role\'s own busy-GPU rule (Runs on: Both, 2026-12-04) is in the roles\' summary as routes.summary says it', () => {
+  const both = { roles: { trivial: { api: 'deepseek/x', busy: 'api' } } }
+  expect(routesSummary(both)).toContain('trivial GPU (the router picks), API kept: deepseek/x, on it when the GPU is busy')
+  expect(routesSummary({ busy: 'api', roles: { trivial: { api: 'deepseek/x', busy: 'wait' } } }))
+    .toContain('API kept: deepseek/x, waits when the GPU is busy')
+  expect(routesSummary({ busy: 'api', roles: { trivial: { api: 'deepseek/x', busy: 'api' } } })).not.toContain('on it when')
+})
+
 // ---------------------------------------------------------------- the Tasks view (#1048)
 // Task files as the runner writes them: three tasks of one request on GPU 0, GPU 1 and DeepSeek
 const T0 = 1_800_000_000 // seconds, the clock's start

@@ -44,7 +44,7 @@ const STORY_DRIVERS = {
 const STORY_TEXTS = {
     "purpose": "Message {who} from anywhere: most work can run from here. A prompt it raises waits in its terminal, unless you run it with permissions granted.",
     "rule.terminal": "The terminal is where {who} lives, on this machine or over `ssh` + `tmux`: a prompt {who} raises (a permission, a question, a plan) is answered there, never here, and the line at the top of the chat says while one waits.",
-    "rule.settings": "The web app's Settings are the source of truth: {who} changes them when you ask, and tunes them as it learns how you work, telling you each change.",
+    "settings.lead": "You don't need to set anything here. Tell {who} what you want in plain words: it changes these for you and tunes them as it learns how you work, telling you each change. Everything it set is shown here, and you can change any of it yourself.",
     "receipt.blocked": "Waiting behind the prompt in the terminal",
     "lane": "This chat is a second lane to {who}, not a copy of the terminal: {who} answers here with what matters, and most work can run from here, more so with {who} run with permissions granted.",
     "tour.welcome": "In Workbench, {orchestrator_intro} hands work to subagents that run on your graphics card or on API models, then reviews what they make. This page follows that work.",

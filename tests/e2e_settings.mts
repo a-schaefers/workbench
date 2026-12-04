@@ -145,7 +145,7 @@ export async function check(page: any, ctx: E2eCtx) {
         .filter(({ r }) => r.width && (r.left < w.left - 1 || r.right > w.right + 1))
         .map(({ e, r }) => `${e.className || e.tagName} ${Math.round(r.left)}..${Math.round(r.right)}`)
       return { width: innerWidth, out, scroll: v.scrollWidth - v.clientWidth, page: document.documentElement.scrollWidth - innerWidth,
-        cols: Number(getComputedStyle(document.querySelector('#settings-rows .set-cards')!).columnCount) || 1 }  // CSS columns on a desktop
+        cols: Number(getComputedStyle(document.querySelector('#settings-rows .set-section .cards')!).columnCount) || 1 }  // CSS columns on a desktop
     })
     if (got.width !== width || got.out.length || got.scroll > 0 || got.page > 0) throw new Error(JSON.stringify(got))
     return got
@@ -157,27 +157,58 @@ export async function check(page: any, ctx: E2eCtx) {
   }, FOLDED)
   await openAll()
   try {
-    await ctx.check('Settings lists the admin rows above the device cards, a card per role first, its GPU model under More, then Asking first and "Orchestrator and subagents" (#1553)', async () => {
+    await ctx.check('Settings lists the admin rows in sections, a card per role first with Runs on on top and its skills and thinking under More, the device cards in Web app (#1553, 2026-12-04)', async () => {
       await reshow()
       await until(async () => (await page.locator('#settings-rows .set-card[data-group]').count()) > 0)
         .catch(async () => { throw new Error('no rows: ' + await view().textContent()) })
       const got = await page.evaluate(() => ({
-        groups: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card')].map(c => c.dataset.group + ':' + c.querySelector('h3')!.textContent),
-        above: !!(document.getElementById('settings-rows')!.compareDocumentPosition(document.getElementById('settings')!) & Node.DOCUMENT_POSITION_FOLLOWING),
+        groups: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card')].map(c => c.dataset.group + ':' + (c.querySelector('h3')?.textContent ?? '')),
+        // index.html's device cards right after Web app's section, the last (2026-12-04)
+        devices: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-section')].pop()?.dataset.section === 'web'
+          && document.getElementById('settings-rows')!.nextElementSibling?.id === 'settings',
         // Orchestrator coding is Asking first's coding topic (the owner-approved Studio vs Settings review, 2026-12-04)
         coding: !!document.querySelector('#settings-rows .set-card[data-group="asking"] .set-topic[data-topic="coding"] .set-row[data-key="coding"] [role="radio"]'),
-        // the role's own row unlabelled (its card says it), its models, thinking and (on Auto) skill upload (#1652) under a closed More
-        // and its generator while it has none (049770ec: the check had not learnt it, 2026-12-03)
-        role: !!document.querySelector('#settings-rows .set-card[data-group="significant"] > .set-row[data-key="role-significant"] [role="radio"]')
-          && !document.querySelector('.set-row[data-key="role-significant"] .set-label'),
+        // the role's own row captioned by what it sets (Runs on), its skills, upload and thinking under a closed More
+        role: document.querySelector('#settings-rows .set-card[data-group="significant"] > .set-row[data-key="role-significant"] .set-label')?.textContent,
         // the card's other rows by their own names, the role said once by the card (the unslop pass, 2026-12-04)
         named: document.querySelector('.set-row[data-key="skills-significant"] .set-label')?.textContent === 'Skills',
-        more: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card[data-group="significant"] details.set-more:not([open]) .set-row')].map(r => r.dataset.key) }))
-      if (got.groups.slice(0, 5).join() !== 'significant:Complex coding,trivial:Trivial coding,writing:English writing,asking:Asking first,shared:Orchestrator and subagents'
-        || !got.coding || !got.above || !got.role || !got.named || got.more.some((k: string) => !/^(gpu|api|think|review|skillup|gen)-significant$/.test(k))) throw new Error(JSON.stringify(got))
-      const order = ['significant', 'trivial', 'writing', 'asking', 'shared', 'gpu', 'api', 'setup', 'workflows', 'web', 'terminal', 'experimental']  // settings.GROUPS (the roles: #1553; web: #1719; asking: the review, 2026-12-04)
+        more: [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card[data-group="significant"] details.set-more:not([open]) .set-row')].map(r => r.dataset.key),
+        // the lead above the bar, said once (it took in rule.settings)
+        lead: !!(document.querySelector('.set-lead')!.compareDocumentPosition(document.getElementById('settings-bar')!) & Node.DOCUMENT_POSITION_FOLLOWING),
+        rule: document.querySelectorAll('[data-story="rule.settings"]').length }))
+      if (got.groups.slice(0, 3).join() !== 'significant:Complex coding,trivial:Trivial coding,writing:English writing'
+        || !got.coding || !got.devices || got.role !== 'Runs on' || !got.named || !got.lead || got.rule
+        || !got.more.includes('skills-significant') || got.more.some((k: string) => !/^(think|review|fallback|skills|skillup)-significant$/.test(k))) throw new Error(JSON.stringify(got))
+      // settings.GROUPS, the sections' order (the roles: #1553; web: #1719; the sections: 2026-12-04)
+      const order = ['significant', 'trivial', 'writing', 'addrole', 'setup', 'shared', 'gpu', 'api', 'asking', 'media', 'workflows', 'terminal', 'experimental', 'web']
       const idx = got.groups.map((g: string) => order.indexOf(g.split(':')[0]))
       if (idx.some((v: number, i: number) => v < 0 || (i && v <= idx[i - 1]))) throw new Error('the groups out of order: ' + got.groups.join())
+    })
+
+    await ctx.check('the section bar lists every section, stays at the top as the view scrolls, and a click brings its heading into view under it (2026-12-04)', async () => {
+      // the owner, 2026-12-04: "more usage of the topbar to click to various sections to jump around … so
+      // that i can get a lay of the land"
+      const sections = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#settings-rows .set-section')]
+        .map(s => `${s.dataset.section}:${s.querySelector('h2')!.id}:${s.querySelector('h2')!.textContent}`))
+      const listed = await page.locator('#settings-bar .set-jump').evaluateAll((bs: HTMLElement[]) => bs.map(b => `${b.dataset.section}:${b.textContent}`))
+      if (sections.map((x: string) => x.split(':')[0] + ':' + x.split(':')[2]).join() !== listed.join()
+          || !listed.length || sections.some((x: string) => !x.split(':')[1].startsWith('settings-'))) throw new Error(JSON.stringify({ sections, listed }))
+      for (const want of ['roles', 'models', 'asking', 'web']) if (!listed.some((x: string) => x.startsWith(want + ':'))) throw new Error(`no ${want}: ${listed.join()}`)
+      // one line under the bar: the first section's own made two, 13 px apart (the UX review, 2026-12-04)
+      const first = await page.evaluate(() => getComputedStyle(document.querySelector('#settings-rows .set-section')!).borderTopStyle)
+      if (first !== 'none') throw new Error('the first section draws a line under the bar\'s: ' + first)
+      for (const id of [listed[listed.length - 2].split(':')[0], 'models', 'roles']) {
+        await page.locator(`#settings-bar .set-jump[data-section="${id}"]`).click()
+        await until(() => page.evaluate((id: string) => {
+          const h = document.getElementById(`settings-${id}`)!.getBoundingClientRect(), bar = document.getElementById('settings-bar')!.getBoundingClientRect()
+          const v = document.getElementById('view-settings')!.getBoundingClientRect()
+          // stuck to the view's top past Roles, the heading just under it
+          return h.top >= bar.bottom - 1 && h.bottom <= v.bottom && (id === 'roles' || Math.abs(bar.top - v.top) <= 1)
+        }, id)).catch(async () => { throw new Error(`${id} not in view: ` + JSON.stringify(await page.evaluate((id: string) => [
+          document.getElementById(`settings-${id}`)!.getBoundingClientRect().top, document.getElementById('settings-bar')!.getBoundingClientRect().bottom], id))) })
+        const lit = await page.locator('#settings-bar .set-jump[aria-current="true"]').getAttribute('data-section')
+        if (lit !== id) throw new Error(`${id} clicked, ${lit} lit`)
+      }
     })
 
     await ctx.check('choosing Orchestrator coding → "Ask me first" lights at once, runs wb coding ask and writes coding.json; the toast says it in the page\'s words', async () => {
@@ -746,16 +777,85 @@ export async function check(page: any, ctx: E2eCtx) {
       if (await row('role-writing').locator('.set-pick').count()) throw new Error('the list stayed open')
     })
 
-    await ctx.check('a role of the user\'s own has its card after the built-ins\', by its label, and Add a role posts its fields as one JSON string (#1625)', async () => {
+    await ctx.check('Runs on GPU shows only the GPU model, API only the API model, Both both, the GPU preferred (2026-12-04)', async () => {
+      // the owner, 2026-12-04: "if i click GPU then it shows me my gpu models … if both is selected, it
+      // should show both … gpu is the preferred and api the fallback"
+      let roles: SettingRow[] = [
+        { key: 'role-writing', group: 'writing', label: 'English writing', caption: 'Runs on', kind: 'choice', value: 'gpu', other: false, says: 'On the GPU.',
+          choices: [{ value: 'gpu', label: 'GPU', says: 'On the GPU.' }, { value: 'api', label: 'API', says: 'Through the API.' },
+            { value: 'both', label: 'Both', says: 'The GPU, its API model while the GPU is busy.' }] },
+        { key: 'gpu-writing', group: 'writing', label: 'English writing GPU model', kind: 'choice', value: 'auto', other: false, on: ['gpu', 'both'],
+          choices: [{ value: 'auto', label: 'Auto (default)' }, { value: 'm1', label: 'Model one' }] },
+        { key: 'api-writing', group: 'writing', label: 'English writing API model', kind: 'choice', value: 'prov/a', other: true, on: ['api', 'both'],
+          choices: [{ value: 'prov/a', label: 'A model' }] },
+        ...MOCK_ROWS.filter(r => r.key !== 'api-writing')]
+      const aside = (both: boolean) => roles.map(r => !both || !r.on ? { ...r, aside: undefined } :
+        { ...r, aside: r.key.startsWith('gpu-') ? 'preferred' : 'when the GPU is busy' })
+      unmock()
+      mock(async (method: string, body: any) => {
+        if (method !== 'POST') return answer(200, { rows: roles, ts: 1 })
+        roles = aside(body.value === 'both').map(x => x.key === body.key ? { ...x, value: body.value } : x)
+        return answer(200, { ok: true, said: `${body.key}: ${body.value}`, rows: roles })
+      })
+      await reshow()
+      await until(async () => (await row('role-writing').count()) === 1)
+      const drawn = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#settings-rows .set-card[data-group="writing"] .set-row')]
+        .map(r => r.dataset.key + (r.querySelector('.set-aside') ? '|' + r.querySelector('.set-aside')!.textContent : '')).join())
+      if (await drawn() !== 'role-writing,gpu-writing') throw new Error('GPU: ' + await drawn())
+      for (const [value, want] of [['api', 'role-writing,api-writing'], ['both', 'role-writing,gpu-writing|preferred,api-writing|when the GPU is busy'],
+                                   ['gpu', 'role-writing,gpu-writing']]) {
+        await row('role-writing').locator(`[data-value="${value}"]`).click()
+        await until(async () => await drawn() === want).catch(async () => { throw new Error(`${value}: ` + await drawn()) })
+      }
+    })
+
+    await ctx.check('a role that makes images shows What it does and its engine picker, and no GPU or API control (2026-12-04)', async () => {
+      // the owner, 2026-12-04: "Art on VidLab" showed GPU | API, a GPU model picker and "No API model yet"
       const rows: SettingRow[] = [
         ...MOCK_ROWS,
-        { key: 'role-docs-fr', group: 'docs-fr', label: 'French docs', card: 'French docs', kind: 'choice', value: 'gpu', other: false,
+        { key: 'does-art', group: 'art', label: 'Art does', caption: 'What it does', kind: 'choice', value: 'image', other: false,
+          says: 'Makes images with Cloud art · paid, online.', pick: { image: 'cloud' },
+          choices: [{ value: 'write', label: 'Writes' }, { value: 'image', label: 'Makes images' }] },
+        { key: 'gen-art', group: 'art', label: 'Art generator', caption: 'Engine', kind: 'choice', value: 'image:cloud', other: false, only: 'image',
+          choices: [{ value: 'none', label: 'Chat model (GPU or API)' }, { value: 'image:sketch', label: 'sketch', kind: 'image' },
+            { value: 'image:cloud', label: 'Cloud art · paid, online', kind: 'image' }, { value: 'audio:boom', label: 'boom (sound effects)', kind: 'audio' }] },
+        { key: 'role-art', group: 'art', label: 'Art', card: 'Art', kind: 'choice', value: 'gpu', other: false, hidden: true,
+          choices: [{ value: 'gpu', label: 'GPU' }, { value: 'api', label: 'API' }] },
+        { key: 'gpu-art', group: 'art', label: 'Art GPU model', kind: 'choice', value: 'auto', other: false, hidden: true, on: ['gpu', 'both'],
+          choices: [{ value: 'auto', label: 'Auto (default)' }] },
+        { key: 'api-art', group: 'art', label: 'Art API model', kind: 'choice', value: null, other: true, hidden: true, on: ['api', 'both'], says: 'No API model yet.',
+          choices: [{ value: 'prov/a', label: 'A model' }] }]
+      unmock()
+      mock(async (method: string) => method === 'POST' ? null : answer(200, { rows, ts: 1 }))
+      await reshow()
+      await until(async () => (await row('gen-art').count()) === 1)
+      const got = await page.evaluate(() => {
+        const card = document.querySelector<HTMLElement>('#settings-rows .set-card[data-group="art"]')!
+        return { title: card.querySelector('h3')?.textContent, keys: [...card.querySelectorAll<HTMLElement>('.set-row')].map(r => r.dataset.key).join(),
+          labels: [...card.querySelectorAll('.set-label')].map(l => l.textContent).join(),
+          engines: [...card.querySelectorAll<HTMLElement>('.set-row[data-key="gen-art"] [role="radio"], .set-row[data-key="gen-art"] option')].map(b => b.textContent).join(),
+          text: card.textContent }
+      })
+      if (got.title !== 'Art' || got.keys !== 'does-art,gen-art' || got.labels !== 'What it does,Engine'
+          || got.engines !== 'sketch,Cloud art · paid, online' || /GPU|No API model/.test(got.text!)) throw new Error(JSON.stringify(got))
+    })
+
+    await ctx.check('a role of the user\'s own has its card after the built-ins\', by its label; Add a role waits for its required fields, makes the name from the label and posts the fields shown as one JSON string (#1625, 2026-12-04)', async () => {
+      const rows: SettingRow[] = [
+        ...MOCK_ROWS,
+        { key: 'role-docs-fr', group: 'docs-fr', label: 'French docs', card: 'French docs', caption: 'Runs on', kind: 'choice', value: 'gpu', other: false,
           says: 'On the GPU.', choices: [{ value: 'gpu', label: 'GPU', says: 'On the GPU.' }, { value: 'api', label: 'API', says: 'On API.' }] },
-        { key: 'add-role', group: 'shared', label: 'Add a role', kind: 'form', text: 'A role of your own.',
-          fields: [{ name: 'name', label: 'Name', kind: 'text', pattern: '^[a-z][a-z0-9-]{1,23}$', hint: 'lowercase, as tests' },
-            { name: 'label', label: 'Label', kind: 'text' },
-            { name: 'like', label: 'Works as', kind: 'select', choices: [{ value: 'significant', label: 'Complex coding' }, { value: 'trivial', label: 'Trivial coding' }] },
-            { name: 'about', label: 'What it\'s for', kind: 'text', optional: true }],
+        { key: 'add-role', group: 'addrole', label: 'Add a role', kind: 'form', text: 'A role of your own.',
+          fields: [{ name: 'label', label: 'Label', kind: 'text' }, { name: 'about', label: 'Used for', kind: 'text' },
+            { name: 'name', label: 'Its name', kind: 'text', optional: true, from: 'label', pattern: '^[a-z][a-z0-9-]{1,23}$', rule: '2 to 24 lowercase letters',
+              taken: ['docs-fr', 'significant', 'auto'] },
+            { name: 'does', label: 'What it does', kind: 'choice', value: 'write', choices: [{ value: 'write', label: 'Writes' }, { value: 'image', label: 'Makes images' }] },
+            { name: 'via', label: 'Runs on', kind: 'choice', optional: true, value: 'gpu', when: { does: ['write'] },
+              choices: [{ value: 'gpu', label: 'GPU' }, { value: 'api', label: 'API' }, { value: 'both', label: 'Both' }] },
+            { name: 'gpu', label: 'GPU model', kind: 'select', optional: true, value: 'auto', when: { does: ['write'], via: ['gpu', 'both'] },
+              choices: [{ value: 'auto', label: 'Auto (default)' }, { value: 'm1', label: 'Model one' }] },
+            { name: 'api', label: 'API model', kind: 'select', when: { does: ['write'], via: ['api', 'both'] }, choices: [{ value: 'prov/a', label: 'A model' }] },
+            { name: 'engine-image', label: 'Engine', kind: 'select', value: 'sketch', when: { does: ['image'] }, choices: [{ value: 'sketch', label: 'sketch' }] }],
           choices: [{ value: 'add', label: 'Add' }] }]
       const posts: any[] = []
       unmock()
@@ -767,20 +867,52 @@ export async function check(page: any, ctx: E2eCtx) {
       await reshow()
       await until(async () => (await row('role-docs-fr').count()) === 1)
       const cards = await page.locator('#settings-rows .set-card').evaluateAll((cs: Element[]) => cs.map(c => (c as HTMLElement).dataset.group))
-      if (cards.indexOf('docs-fr') !== cards.indexOf('writing') + 1) throw new Error(cards.join(' '))
+      if (cards.indexOf('docs-fr') !== cards.indexOf('writing') + 1 || cards.indexOf('addrole') !== cards.indexOf('docs-fr') + 1) throw new Error(cards.join(' '))
       const title = await page.locator('#settings-rows .set-card[data-group="docs-fr"] h3').textContent()
       if (title !== 'French docs') throw new Error(String(title))
       const form = row('add-role')
-      await form.locator('[data-field="name"]').fill('Bad Name')
-      await form.locator('[data-field="label"]').fill('Tests')
-      await form.locator('button').click()
+      const add = form.locator('button.plain')
+      const state = () => form.evaluate((f: HTMLElement) => ({
+        add: (f.querySelector('button.plain') as HTMLButtonElement).disabled,
+        // what it waits for, named under it, and drawn as waiting (the UX review, 2026-12-04: it looked
+        // and clicked as enabled, and said nothing)
+        waits: (f.querySelector('.set-waits') as HTMLElement).hidden ? '' : f.querySelector('.set-waits')!.textContent,
+        dim: getComputedStyle(f.querySelector('button.plain')!).opacity !== '1',
+        name: f.querySelector('.set-name code')?.textContent,
+        shown: [...f.querySelectorAll<HTMLElement>('.set-field')].filter(l => !l.hidden).map(l => l.querySelector('[data-field]')!.getAttribute('data-field')).join(),
+        optional: [...f.querySelectorAll<HTMLElement>('.set-field > span')].map(s => s.textContent).filter(t => t!.endsWith('(optional)')).join() }))
+      let s = await state()
+      // the required two first and the Add button waiting for them; the side's own fields say "(optional)"
+      if (!s.add || s.shown !== 'label,about,does,via,gpu' || s.optional !== 'Its name (optional),Runs on (optional),GPU model (optional)'
+          || s.waits !== 'Needed first: Label, Used for.' || !s.dim) throw new Error(JSON.stringify(s))
+      await form.locator('[data-field="label"]').fill('Docs (fr)')
+      s = await state()
+      if (!s.add || s.name !== 'docs-fr-2' || s.waits !== 'Needed first: Used for.') throw new Error('label alone: ' + JSON.stringify(s))  // docs-fr taken: routes.name_from's -2
+      await form.locator('[data-field="about"]').fill('French docs')
+      s = await state()
+      if (s.add || s.waits || s.dim) throw new Error('Add still waits with both given: ' + JSON.stringify(s))
+      await form.locator('[data-field="via"][data-value="api"]').click()
+      s = await state()
+      if (!s.add || s.shown !== 'label,about,does,via,api' || s.waits !== 'Needed first: API model.') throw new Error('API with no model: ' + JSON.stringify(s))
+      await form.locator('select[data-field="api"]').selectOption('prov/a')
+      if ((await state()).add) throw new Error('Add waits with its API model picked')
+      // its name changed: a refused one says the rule, nothing sent
+      await form.locator('[data-field="name-change"]').click()
+      await form.locator('input[data-field="name"]').fill('Bad Name')
+      await add.click()
       if (posts.length || !(await form.locator('.set-note').isVisible())) throw new Error('a bad name was sent, or unsaid')
-      await form.locator('[data-field="name"]').fill('tests')
-      await form.locator('[data-field="like"]').selectOption('trivial')
-      await form.locator('button').click()
+      await form.locator('input[data-field="name"]').fill('tests')
+      await add.click()
       await until(() => posts.length === 1)
       if (posts[0].key !== 'add-role' || JSON.stringify(JSON.parse(posts[0].value)) !==
-          JSON.stringify({ name: 'tests', label: 'Tests', like: 'trivial', about: '' })) throw new Error(JSON.stringify(posts))
+          JSON.stringify({ label: 'Docs (fr)', about: 'French docs', name: 'tests', does: 'write', via: 'api', api: 'prov/a' })) throw new Error(JSON.stringify(posts))
+      // sent: the form empty again, its draft gone; Makes images shows its engine, needed, and nothing of the side
+      await until(async () => (await form.locator('input[data-field="label"]').inputValue()) === '')
+      // its toast by the row's label, never the fields' JSON (2026-12-04)
+      await until(async () => (await toast()) === 'Add a role: done.').catch(async () => { throw new Error('toast: ' + await toast()) })
+      await form.locator('[data-field="does"][data-value="image"]').click()
+      s = await state()
+      if (s.shown !== 'label,about,does,engine-image' || !s.add) throw new Error('Makes images: ' + JSON.stringify(s))
     })
 
     await ctx.check('the toast hides by its look, never display:none, lasts 60 ms a character (3.5 s at least), and waits while hovered', async () => {
@@ -811,16 +943,18 @@ export async function check(page: any, ctx: E2eCtx) {
       await page.evaluate(() => { try { localStorage.removeItem('wb-settings-open') } catch {} })
       try {
         await reshow()
-        await until(async () => (await page.locator('#settings-rows details.set-card[data-group="terminal"]').count()) === 1)
+        await until(async () => (await page.locator('#settings-rows details.set-card[data-group="gpu"]').count()) === 1)
         const got = () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll<HTMLDetailsElement>('#settings-rows details.set-card')]
           .map(d => [d.dataset.group, `${d.open}|${d.querySelector('.set-sum') ? d.querySelector('.set-sum')!.textContent : ''}`])))
         const first = await got()
         const wide = await page.evaluate(() => innerWidth > 600)
-        if (first.terminal !== `${wide}|Opening animation: Enabled` || first.api !== `${wide}|Provider` || 'shared' in first)
+        // a section of one card named as it (Terminal) is drawn open with no title of its own: its heading says it (2026-12-04)
+        if (first.gpu !== `${wide}|Image generation: Off` || first.api !== `${wide}|Provider` || 'shared' in first || 'terminal' in first
+            || first.changes?.startsWith('true'))  // Recent changes closed until opened
           throw new Error(JSON.stringify(first))
-        await page.locator('#settings-rows details.set-card[data-group="terminal"] > summary').click()
+        await page.locator('#settings-rows details.set-card[data-group="gpu"] > summary').click()
         await reshow()
-        await until(async () => (await got()).terminal === `${!wide}|Opening animation: Enabled`)
+        await until(async () => (await got()).gpu === `${!wide}|Image generation: Off`)
           .catch(async () => { throw new Error(JSON.stringify(await got())) })
         if ((await got()).api !== `${wide}|Provider`) throw new Error('another card moved: ' + JSON.stringify(await got()))
       } finally { await openAll() }

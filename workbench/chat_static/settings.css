@@ -1,5 +1,30 @@
-/* The Settings view (#1286): the admin rows' cards, one per group, above the device cards; after
-   app.css, whose .card, .seg, .plain and .small these build on */
+/* The Settings view (#1286): the admin rows' cards, one per group, under a section's heading each, the
+   device cards in Web app's; after app.css, whose .card, .seg, .plain and .small these build on */
+
+/* its lead, its section bar and its sections (the owner, 2026-12-04: "no sections … i cant find
+   anything"): the bar stays at the top of the scrolled view, the section in view lit as a thread's
+   pill is (.th), one row that scrolls sideways on a phone; each section a divider and a heading */
+.view-in .set-lead { margin: 0 0 12px; max-width: 72ch; font-size: 15px; line-height: 1.45; color: var(--fg); }
+.set-bar[hidden] { display: none; }
+.set-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px;
+  padding: 8px 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+.view-in .set-jump { flex: none; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); color: var(--fg); font: 600 13.5px/1.2 var(--sans); cursor: pointer; white-space: nowrap; }
+.view-in .set-jump[aria-current="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.view-in .set-jump:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+@media (max-width: 600px) {
+  .set-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .set-bar::-webkit-scrollbar { display: none; }
+  .view-in .set-jump { min-height: 40px; }
+}
+.set-page > .set-changes { margin-bottom: 12px; }
+.set-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+/* the first section's own line under the bar's made two, 13 px apart (the UX review, 2026-12-04) */
+.set-section:first-of-type { margin-top: 0; border-top: 0; padding-top: 0; }
+.view-in .set-h2 { margin: 0 0 12px; font: 600 20px/1.25 var(--serif); letter-spacing: .01em; }
+.set-aside { color: var(--dim); font-weight: 400; font-size: 13px; }
+.set-aside::before { content: '\00B7\00A0'; }
+
 #settings-rows .set-card, #settings-rows .set-changes { display: flex; flex-direction: column; }
 /* overflow clipped: WebKit counted a select's longest option past the view, though the select fit */
 .set-row { padding: 10px 0; min-width: 0; overflow-x: clip; }
@@ -28,7 +53,7 @@
 .view-in .plain.set-off { min-width: 64px; }
 .view-in .plain.set-off[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .set-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.view-in .set-actions .plain:disabled { opacity: .55; cursor: default; }
+.view-in .set-actions .plain:disabled, .view-in .set-form .plain:disabled { opacity: .55; cursor: default; }
 .view-in .set-retry { align-self: flex-start; margin-top: 8px; }
 /* a group's name over its rows' names: the serif of the page's own title; the device cards below
    (index.html's #settings) in it too, one face for every card title of the view (the unslop pass, 2026-12-04) */
@@ -80,6 +105,15 @@
 .set-fold[open] > summary { margin-bottom: 2px; }
 .set-fold[open] > summary .set-sum { display: none; }
 .set-fold > summary + .set-row { padding-top: 4px; }
+/* Add a role (#1625; 2026-12-04, its required fields first, its name made from the label): one field
+   under another, as a role's card is; a role's Used for and skill upload in a row */
+.set-form.set-stack { flex-direction: column; align-items: stretch; }
+.set-form.set-stack .set-field { flex: none; }
+.set-form.set-stack > .plain { align-self: flex-start; }
+.set-field .seg.set-seg { margin: 2px 0 0; }
+.set-field[hidden], .set-name[hidden], .set-field .set-says[hidden], .set-waits[hidden] { display: none; }
+.set-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.view-in .set-name .set-ask { min-height: 32px; }
 /* Add a role (#1625): its fields stacked on a phone, in a row wider */
 .set-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
 .set-says + .set-form { margin-top: 8px; }  /* its fields' names apart from the sentence above them */

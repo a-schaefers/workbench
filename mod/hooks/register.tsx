@@ -1499,6 +1499,10 @@ export function routesSummary(doc: Row): string {
     if (row.via === 'api') return `${r}${own} API ${row.api}${backends}, ${thinkingSaid(row)}${fallback}`
     let text = `${r}${own} GPU ${gpu === 'auto' ? '(the router picks)' : gpu}`
     if (row.api) text += `, API kept: ${row.api}${backends}`
+    // its own busy-GPU rule (Settings' Runs on: Both, 2026-12-04), where it differs from the default's
+    // tail: routes.summary says the same
+    if (row.api && row.busy === 'api' && doc.busy !== 'api') text += ', on it when the GPU is busy'
+    else if (row.api && row.busy === 'wait' && doc.busy === 'api') text += ', waits when the GPU is busy'
     if (thinking === 'on') text += ', thinking on'
     else if (row.thinking_review === 'on') text += `, ${REVIEW_ONLY}`
     return text + fallback
@@ -1538,6 +1542,7 @@ function routesValid(doc: unknown): doc is Row {
   return Object.entries(d.roles as Row).every(([r, row]: [string, any]) => ((ROLES as readonly string[]).includes(r) || flow(r, row) || own(r, row)) &&
     row && typeof row === 'object' && described(row) && [undefined, 'gpu', 'api'].includes(row.via) &&
     [undefined, 'off', 'on'].includes(row.thinking) && [undefined, 'off', 'on'].includes(row.thinking_review) &&
+    [undefined, 'wait', 'api'].includes(row.busy) &&  // a role's own busy-GPU rule (2026-12-04)
     (row.via !== 'api' || (typeof row.api === 'string' && !!row.api)) &&
     (row.order == null || (Array.isArray(row.order) && row.order.every((b: unknown) => typeof b === 'string' && !!b.trim()))) &&
     (row.fallback == null || (typeof row.fallback === 'string' && !!row.fallback.trim() && row.fallback !== 'none')))

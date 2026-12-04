@@ -335,6 +335,19 @@ def online(e: dict) -> str:
     return "" if boxes(e) or shares_gpu(host) else host
 
 
+def listed(name: str, e: dict) -> dict:
+    """An engine as `wb models --json`'s media lists it (images|audio|videos.choices): its name,
+    whether it needs this GPU (on_gpu), its `label` when it has one, and `online` and `paid` (an
+    online engine marked `"paid": true`, the documented way, or with a key of its own and no
+    `"paid": false`) so Settings marks a service where a role picks its engine (2026-12-04: the
+    owner's "Art on VidLab" role showed nothing of where its art was made, and an engine set up as
+    the docs say, `paid` and no `key`, was still shown as only online)."""
+    away = bool(online(e))
+    paid = e.get("paid") is True or (e.get("paid") is not False and bool(e.get("key")))
+    return {"name": name, "gpu": on_gpu(e), **({"label": e["label"]} if isinstance(e.get("label"), str) and e["label"].strip() else {}),
+            "online": away, "paid": away and paid}
+
+
 def is_service(e: dict | None) -> bool:
     """Whether an engine is an online service's model (services.entry, 2026-12-04), not an entry of
     the user's engine files."""
@@ -342,9 +355,9 @@ def is_service(e: dict | None) -> bool:
 
 
 def choice(name: str, e: dict) -> dict:
-    """One engine of a kind's choices (`wb models --json`'s media, Settings' pickers): its name and
-    whether it needs this GPU; a service's model adds its service, label, price and online."""
-    out = {"name": name, "gpu": on_gpu(e)}
+    """One engine of a kind's choices (`wb models --json`'s media, Settings' pickers): `listed`'s
+    name, GPU, label, online and paid; a service's model adds its service and price."""
+    out = listed(name, e)
     if is_service(e):
         out.update(service=e["service"], label=e.get("label") or name, online=True, paid=True)
         if e.get("price"):

@@ -249,7 +249,9 @@ export type TaskPart = {
 
 /** `needs`: the row whose value this choice needs first (a role's API, its api-<role>, #1558);
  * `group`: an API model's provider, or "In use" (settings.IN_USE), drawn as an <optgroup> (#1617) */
-export type SettingChoice = { value: string; label: string; says?: string; needs?: string; group?: string }
+export type SettingChoice = { value: string; label: string; says?: string; needs?: string; group?: string
+  /** a role's engine's kind (image, audio, video), which its row's `only` draws alone (2026-12-04) */
+  kind?: string }
 /** one of settings.rows() (GET /api/settings, `wb settings --json`): `kind` choice, number (`value`
  * a float or null for off, `unit` usd or per_kwh), info (`text`), action (its choices buttons) or
  * note (one line for the whole group); `other`: any model id is taken; `group` a role's name for its
@@ -259,8 +261,12 @@ export type SettingChoice = { value: string; label: string; says?: string; needs
 /** one field of a `form` row (#1625): text (its `pattern`, `max`, `hint` the placeholder, `rule` what a value its
  * pattern refuses is told, `value` now, `lines` a box that many lines tall), a select of `choices`, or a file
  * (#1652: a SKILL.md, sent as its text, at most `max` characters) */
-export type SettingField = { name: string; label: string; kind: 'text' | 'select' | 'file'; pattern?: string; max?: number
-  hint?: string; rule?: string; lines?: number; optional?: boolean; choices?: SettingChoice[]; value?: string }
+export type SettingField = { name: string; label: string; kind: 'text' | 'select' | 'file' | 'choice'; pattern?: string; max?: number
+  hint?: string; rule?: string; lines?: number; optional?: boolean; choices?: SettingChoice[]; value?: string
+  /** Add a role's (2026-12-04): `choice` a segmented control; `when` the other fields' values that show this one
+   * (one not shown is neither required nor sent); `from` the field its value is made from while the user hasn't
+   * typed one (the role's name from its label: routes.name_from), `taken` the names it can't be */
+  when?: Record<string, string[]>; from?: string; taken?: string[] }
 export type SettingRow = {
   key: string; group: string; kind: string; label: string; value?: string | number | null; text?: string
   says?: string; choices?: SettingChoice[]; other?: boolean; unit?: string; more?: boolean; hidden?: boolean; fixed?: boolean
@@ -290,6 +296,14 @@ export type SettingRow = {
   about?: string
   /** a role of the user's own's row (#1625): its card's title, the role's label */
   card?: string
+  /** a role card's rows (2026-12-04): `caption` the name drawn over it in place of its label (Runs on, What it
+   * does, Engine); `on` the Runs on values (gpu, api, both) it is drawn for, read from that row's shown value;
+   * `aside` a word after its name (Both's GPU model "preferred", its API model "when the GPU is busy");
+   * `only` the choices' `kind` drawn (a role's engine); `pick` What it does' engine for each kind;
+   * `gpu_busy` its busy-GPU rule now (wait or api) */
+  caption?: string; on?: string[]; aside?: string; only?: string; pick?: Record<string, string>; gpu_busy?: string
+  /** the page's section a card is drawn in when not its group's own (a deep workflow's role: `workflows`) */
+  section?: string
   /** kind `form` (Add a role, #1625; a role's Used for and skill upload, #1652): its fields, posted together as one JSON string */
   fields?: SettingField[]
   /** what a folded card's one-line summary says of it ("" nothing; without it a choice's `label: choice`) */

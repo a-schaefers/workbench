@@ -177,7 +177,7 @@ export async function check(page: any, ctx: E2eCtx) {
     await until(async () => await line.count() === 0)
   })
 
-  await check('what Claude can use marks the default engine Settings › GPU has, and the mark opens that row (#1751)', async () => {
+  await check('what Claude can use marks the default engine Settings › Studio and media has, and the mark opens that row (#1751)', async () => {
     const images = env.WB_IMAGES!, found = join(env.WB_HOME!, 'studio', 'found.json')
     const before = existsSync(found) ? readFileSync(found, 'utf8') : null
     writeFileSync(images, JSON.stringify({ sketch: { command: 'true {out}' }, paint: { command: 'true {out}' }, default: 'paint' }))
