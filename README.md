@@ -116,9 +116,11 @@ Open Claude Code in your project, choose the strongest Claude model for the orch
 ## Using it
 
 After `/workbench`, talk to the orchestrator agent as you normally would; the first time, it asks a
-few questions to set things up. You don't need to learn the settings: ask for a change in plain
-words, and the orchestrator agent also tunes them as it learns how you work, telling you each change.
-It spends money, raises a limit or posts to GitHub only when you say so. The web app at `http://localhost:8090/#token=…`, linked from the
+few questions to set things up. You don't need to learn the settings or set up the Studio: the
+orchestrator agent runs both for you, tuning the settings and adding your tools as it learns what you
+want, and tells you each change. Change anything yourself whenever you like, or ask for a change in
+plain words: you work on it together. It spends money, raises a limit or posts to GitHub only when you
+say so. The web app at `http://localhost:8090/#token=…`, linked from the
 Workbench panel, has the same chat beside the subagents' tasks, your stats and settings. Turn on
 **New chat** in its Settings to start a conversation in one of your projects from the web app, with no
 terminal open.

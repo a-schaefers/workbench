@@ -274,6 +274,15 @@ class DocsMatchTheCode(unittest.TestCase):
         # the owner, 2026-12-04: "claude will tweak all the knobs for you as it learns from you just
         # talking to it and asking it to do things": unasked too, each change said with its way back;
         # spend, limits, GitHub posting and Asking first stay on the user's word
+        # the owner, 2026-12-04: "i expect claude/orchestrator to fully manage the settings and the
+        # studio on behalf of the user … we're a team": the README and the tour say it too
+        self.assertIn("**Settings and the Studio are the user's**, and you run both for them by default, as a team",
+                      skill)
+        readme = " ".join((ROOT / "README.md").read_text().split())
+        self.assertIn("You don't need to learn the settings or set up the Studio: the orchestrator agent runs both "
+                      "for you", readme)
+        from workbench import story
+        self.assertIn("You don't need to:", story.TEXTS["tour.settings"])
         for said in ("explain it from `wb settings`",
                      "**On their ask**, in any words: `wb settings set <key> <value>`", "Their ask is the yes.",
                      "**As you learn them**, unasked:", "change the setting yourself and say it in one line with its "

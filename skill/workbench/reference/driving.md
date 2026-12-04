@@ -73,7 +73,7 @@ any URL: allow it for the task, `--always` when the user wants it for every task
 While workbench mode is on in a session, the web chat is up: it is on by default, and only the user
 turns it off (`wb chat off`; change it only when they ask). Its link is on the pane's modeline, and
 nothing else carries it. The terminal stays primary; the chat is a second lane, for while they're
-away, beside the web app's Settings and Stats (settings: SKILL.md, *Settings are the user's*). They can reach you from their phone
+away, beside the web app's Settings and Stats (settings: SKILL.md, *Settings and the Studio are the user's*). They can reach you from their phone
 (a server on port 8090 (`wb chat on <port>` moves it) that listens on localhost only; from another device, through a tunnel or
 proxy of their own pointed at `localhost:<port>`, the link's token still the key; set one up for them
 only when they ask, and add the name it passes to `~/.config/workbench/chat.json`'s `hosts`, or
