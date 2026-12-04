@@ -77,7 +77,12 @@ overdue() {  # SUITE_DEADLINE passed: name where each process is before stopping
 }
 trap overdue USR2
 if [[ ${SUITE_DEADLINE:-0} =~ ^[1-9][0-9]*$ ]]; then
-  (sleep "$SUITE_DEADLINE"; kill -USR2 $$ 2>/dev/null) &
+  # no stdio of the shard's (a sleep holding its stdout pipe kept a caller's read open: the
+  # tests' own suite.sh under check.yml's SUITE_DEADLINE, 2026-12-04), and its sleep ends with it
+  ( exec </dev/null >/dev/null 2>&1
+    sleep "$SUITE_DEADLINE" & nap=$!
+    trap 'kill "$nap"; exit 0' TERM
+    wait "$nap" && kill -USR2 $$ ) &
   timer=$!
 fi
 

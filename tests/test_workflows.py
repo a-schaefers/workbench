@@ -349,7 +349,7 @@ class SuiteHooks(unittest.TestCase):
 
     def test_the_shards_deal_the_discovered_or_named_suite_test_by_test_with_none_lost(self):
         def ids(shard=None, named=False):
-            env = {k: v for k, v in os.environ.items() if k != "WB_TEST_SHARD"}
+            env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "SUITE_DEADLINE")}
             if shard:
                 env["WB_TEST_SHARD"] = shard
             with mock.patch.dict(os.environ, env, clear=True):
@@ -400,7 +400,7 @@ class SuiteHooks(unittest.TestCase):
             "        test.fail('told to fail: ' + name)\n"
             "class Many(unittest.TestCase):\n" + body)
         script = str(ROOT / "scripts" / "suite.sh")
-        env = {k: v for k, v in os.environ.items() if k != "WB_TEST_SHARD"}
+        env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "SUITE_DEADLINE")}
         r = subprocess.run(["bash", script, "2/3", "4"], cwd=tmp, env=env, capture_output=True,
                            text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -443,10 +443,12 @@ class SuiteHooks(unittest.TestCase):
             "    def test_fine(self):\n"
             "        pass\n")
         script = str(ROOT / "scripts" / "suite.sh")
-        env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "GITHUB_STEP_SUMMARY")}
+        env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "GITHUB_STEP_SUMMARY", "SUITE_DEADLINE")}
         env["GITHUB_STEP_SUMMARY"] = str(tmp / "summary")
-        r = subprocess.run(["bash", script, "1/1", "2"], cwd=tmp, env=env, capture_output=True,
-                           text=True, timeout=120)
+        # a deadline far off: its timer must hold no pipe of the shard's (its sleep kept this read
+        # open to the timeout under check.yml's SUITE_DEADLINE, #1805's CI, 2026-12-04)
+        r = subprocess.run(["bash", script, "1/1", "2"], cwd=tmp, env={**env, "SUITE_DEADLINE": "600"},
+                           capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("=== retry, alone: tests.test_flaky.Flaky.test_once", r.stdout)
         self.assertIn("::warning title=Flaky test::tests.test_flaky.Flaky.test_once failed in shard 1/1",
@@ -484,7 +486,7 @@ class SuiteHooks(unittest.TestCase):
             "class Stuck(unittest.TestCase):\n"
             "    def test_passes(self):\n"
             "        pass\n")
-        env = {k: v for k, v in os.environ.items() if k != "WB_TEST_SHARD"}
+        env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "SUITE_DEADLINE")}
         env.update(SUITE_DEADLINE="3", WB_TEST_HANG_SECS="60")
         started = time.monotonic()
         r = subprocess.run(["bash", str(ROOT / "scripts" / "suite.sh"), "1/1", "1"], cwd=tmp, env=env,
@@ -512,7 +514,7 @@ class SuiteHooks(unittest.TestCase):
                 "        open(os.path.join('pids', str(os.getpid())), 'w').close()\n"
                 "        time.sleep(120)\n" for i in range(2)))
         (tmp / "pids").mkdir()
-        env = {k: v for k, v in os.environ.items() if k != "WB_TEST_SHARD"}
+        env = {k: v for k, v in os.environ.items() if k not in ("WB_TEST_SHARD", "SUITE_DEADLINE")}
         # SIGINT back to its default first: run by suite.sh itself in CI, this test is a background
         # job's child, and a background job ignores SIGINT, which a shell started with it ignored
         # can't trap (#1370's CI, 2026-11-25: the cancel never reached suite.sh, timed out at 30 s).
