@@ -3978,16 +3978,18 @@ def route(repo=None, thread=None, name: str | None = None, rec: dict | None = No
 
 
 def _dispatch_repo(repo, rec: dict | None) -> str:
-    """The project a send names from a token that may make projects (`dispatch` with
-    `new_under`, #1748), when named_repo's walk up ends at a home kept in git: the path itself
-    when it is one to make (missing, which _make_project makes or refuses, or an empty directory
-    directly under a `new_under`, creatable), else RouteRefused (403 `not_allowed_here`), never
-    ~; "" for any other token or walk (named_repo's answer stands). The walk named ~ from a new
-    project's missing path, so nothing was made and the token's work opened in the home (#1775,
-    2026-12-04), and from ~/repos/new/sub or a directory of notes under a root it still did
-    while only a path directly under one was read first (its review): a conversation wb opened
-    there would read ~ as its project in every later step (the roster, wb attach), so none is."""
-    if not (isinstance(rec, dict) and rec.get("dispatch") is True and (roots := token_roots(rec))):
+    """The project a send names from a token that may dispatch (`dispatch`, #1748), when
+    named_repo's walk up ends at a home kept in git: the path itself when it is one to make
+    (missing, which _make_project makes, or refuses for a token with no `new_under`, or an empty
+    directory directly under a `new_under`, creatable), else RouteRefused (403 `not_allowed_here`),
+    never ~; "" for any other token or walk (named_repo's answer stands). The walk named ~ from a
+    new project's missing path, so nothing was made and the token's work opened in the home (#1775,
+    2026-12-04); from ~/repos/new/sub or a directory of notes under a root it still did while only
+    a path directly under one was read first (its review); and from a typo or a missing project of
+    a token with no `new_under` it still did while only a token with one was read (the second
+    review): a conversation wb opened there would read ~ as its project in every later step (the
+    roster, wb attach), so none is."""
+    if not (isinstance(rec, dict) and rec.get("dispatch") is True):
         return ""
     named = named_repo(repo)  # its refusals first: a path not absolute, too long
     p = os.path.realpath(Path(repo).expanduser())
@@ -3995,8 +3997,10 @@ def _dispatch_repo(repo, rec: dict | None) -> str:
         return ""  # no walk up, or one that ended at a repository of the path's own
     if not os.path.exists(p) or creatable(p, rec) == "":
         return p
+    roots = token_roots(rec)
     raise RouteRefused(403, f"{p} is in no git repository but your home's: this token works in a project of "
-                            f"its own, one there is or a new one directly under {', '.join(roots)}", "not_allowed_here")
+                            "its own" + (f", one there is or a new one directly under {', '.join(roots)}" if roots
+                                         else ", one there is"), "not_allowed_here")
 
 
 def named_repo_or_none(path) -> str | None:

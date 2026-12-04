@@ -693,6 +693,31 @@ class NewProject(FakeDrivers):
             self.assertEqual(chat.thread_record(got["thread"])["repo"], str(home / "repos" / "made"))
             self.settled(got["thread"], 2)
 
+    def test_a_dispatching_token_with_no_new_under_never_opens_a_conversation_in_a_home_kept_in_git(self):
+        # #1775's second review (2026-12-04): only a token with new_under read the walk up first,
+        # so a typo or a missing project from one without it named ~ (the dotfiles repository):
+        # 200, its headless conversation opened in the home; with a home not kept in git, 403
+        home = Path(self.tmp.name) / "home"
+        (home / "notes").mkdir(parents=True)
+        (home / "notes" / "todo.txt").write_text("x\n")
+        (home / "repos" / "real").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(home)], check=True)
+        subprocess.run(["git", "init", "-q", str(home / "repos" / "real")], check=True)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            tok = chat.agent_add("hermes", dispatch="claude")
+            code, got = self.send({"text": "build X", "repo": "~/repos/newproj"}, tok)
+            self.assertEqual((code, got.get("code")), (403, "not_allowed_here"))
+            self.assertIn("this token may create no project", got["error"])
+            code, got = self.send({"text": "build X", "repo": "~/notes"}, tok)
+            self.assertEqual((code, got.get("code")), (403, "not_allowed_here"))
+            self.assertNotIn("directly under", got["error"])
+            self.assertEqual(chat.threads(live=False), [])                     # nothing opened, in ~ or anywhere
+            self.assertFalse((home / "repos" / "newproj").exists())
+            code, got = self.send({"text": "go", "repo": "~/repos/real"}, tok)  # a project of its own still runs
+            self.assertEqual((code, got["routed"]), (200, "headless"))
+            self.assertEqual(chat.thread_record(got["thread"])["repo"], str(home / "repos" / "real"))
+            self.settled(got["thread"])
+
     def test_token_set_names_where_and_a_models_shell_never_does(self):
         tok = chat.agent_add("hermes", dispatch="claude")
         self.assertEqual(chat.token_roots(chat.agent_tokens()["hermes"]), [])
