@@ -4522,6 +4522,11 @@ def settings_lines(rows: list[dict]) -> list[str]:
         choices = r.get("choices") or []
         if kind == "action":
             out.append(f"  {r['key']}: {r['text']}")
+            if r["key"] == settings.STUDIO_USER_DROP:
+                # a Drop per wb note was up to 20 lines of 300 characters that the driver's
+                # user-notes block already holds (#1751's second review, 2026-12-04): the learned
+                # row's count says how many, `wb notes` lists them
+                continue
         else:
             out.append(f"  {r['key']}: {r['label']}: {r['value'] if r['value'] is not None else 'none'}")
             if r["value"] not in [c["value"] for c in choices] and r.get("says"):
@@ -8364,6 +8369,8 @@ def cmd_skill_import(a):
 
 
 NOTES_MAX, NOTE_CHARS = 20, 300  # the mod puts them in every workbench-mode prompt: keep them few
+DECLINED_MAX = 30  # `declined:` lines, apart from NOTES_MAX: the 31st drops the oldest one, as the studio's
+#                  notes held them before #1751 (its second review, 2026-12-04)
 
 
 def _notes() -> list[str]:
@@ -8402,7 +8409,12 @@ def _notes_lock():
 
 def add_note(text: str) -> tuple[str, bool]:
     """`wb notes add`'s note, under the lock: (the note, whether it is new; one already there word
-    for word is kept as it was). ValueError for an empty one, one past NOTE_CHARS, or a 21st."""
+    for word is kept as it was). ValueError for an empty one, one past NOTE_CHARS, or a 21st
+    preference. A declined offer (`declined: …`) counts apart, against DECLINED_MAX, and is never
+    refused: the newest DECLINED_MAX are kept, the oldest dropped. #1751's second review
+    (2026-12-04): counted with the preferences, a declined offer was refused at 20 (`wb studio
+    learn "declined: …"` had always succeeded), so the driver had to drop one of the user's own
+    notes or lose the no and make the offer again, and declined lines used up the user's 20."""
     text = " ".join(text.split())
     if not text:
         raise ValueError('wb notes add "<what the user wants, in any project>"')
@@ -8412,15 +8424,20 @@ def add_note(text: str) -> tuple[str, bool]:
         notes = _notes()
         if text in notes:
             return text, False
-        if len(notes) >= NOTES_MAX:
-            raise ValueError(f"{NOTES_MAX} notes already: drop or merge one first (wb notes drop N)")
+        if studio.is_declined(text):
+            old = [i for i, n in enumerate(notes) if studio.is_declined(n)]
+            gone = set(old[:max(0, len(old) - (DECLINED_MAX - 1))])
+            notes = [n for i, n in enumerate(notes) if i not in gone]
+        elif sum(not studio.is_declined(n) for n in notes) >= NOTES_MAX:
+            raise ValueError(f"{NOTES_MAX} notes already (declined offers not counted): drop or merge one "
+                             "first (wb notes drop N)")
         _write_notes(notes + [text])
     return text, True
 
 
 def keep_notes(texts: list[str]) -> list[str]:
     """``texts`` appended to notes.md under its lock, each one not already there word for word,
-    past NOTES_MAX too: a move into wb notes (studio.move_declined, #1751) loses no line. The ones
+    past NOTES_MAX and DECLINED_MAX too: a move into wb notes (studio.move_declined, #1751) loses no line. The ones
     appended."""
     with _notes_lock():
         notes = _notes()
@@ -12858,7 +12875,7 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("notes", help="what the driver learned about how the user wants delegation "
                        "run, carried into every project")
     s.add_argument("action", nargs="?", choices=["add", "drop"])
-    s.add_argument("args", nargs="*", help="the note (add), or its numbers (drop)")
+    s.add_argument("args", nargs="*", help="the note (add), or its numbers or ids (drop)")
     s.set_defaults(f=cmd_notes)
     s = sub.add_parser("studio", help="what the driver makes pictures, sound, video and 3D with: look and "
                        "report (found.json), How you work, the paid limit, tool updates, Asking first, its notes, How it will "

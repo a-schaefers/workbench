@@ -1375,6 +1375,17 @@ class StudioRows(Rows):
             settings.apply(settings.STUDIO_USER_DROP, "1")
         self.assertEqual(self.changes(), [])                                        # a Drop is no setting
 
+    def test_wb_settings_prints_the_wb_notes_drop_row_once_without_the_notes_the_driver_already_has_1751(self):
+        # #1751's second review (2026-12-04): a `<id>: Drop. <text>` line per wb note on every plain
+        # `wb settings`, up to 20 x 300 characters the driver's user-notes block already holds
+        for i in range(3):
+            cli.add_note(f"Reviews: keep them short, take {i}")
+        rows = [r for r in settings.studio_rows() if r["key"] in (settings.STUDIO_NOTES, settings.STUDIO_USER_DROP)]
+        lines = cli.settings_lines(rows)
+        self.assertIn(f"  {settings.STUDIO_USER_DROP}: Drop one of your standing notes (wb notes drop <id>).", lines)
+        self.assertTrue(any("standing notes: 3 (wb notes)" in ln for ln in lines))
+        self.assertFalse([ln for ln in lines if "Reviews: keep them short" in ln])
+
     def test_every_studio_row_and_each_field_it_carries_is_named_in_the_chat_api_docs_1751(self):
         # #1751's review (2026-12-04): `defaults`, `user_notes` and `studio.user-drop` were served but
         # docs/chat-api.md, the page another client is handed, still listed the rows without them

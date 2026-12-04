@@ -4017,7 +4017,8 @@ and the boundary compaction at `WB_COMPACT_AT` of the way to OpenCode's own (#13
 the session's fixed prompt (#1569).
 
 **What the driver learns about the user** (`wb notes`): cross-project preferences, `wb notes add "…"`
-(at most 300 characters, 20 notes) in `$WB_HOME/notes.md` (`- ` lines, `notes.lock`), handed to
+(at most 300 characters, 20 preferences, `NOTES_MAX`; `declined:` lines count apart, `DECLINED_MAX` 30, never
+refused: the 31st drops the oldest one, #1751's second review) in `$WB_HOME/notes.md` (`- ` lines, `notes.lock`), handed to
 every workbench-mode session in a `user-notes` block (#540: `NOTES_NOTE`, `The user's delegation notes
 (\`wb notes\`):` and the notes; when to add or drop one is the skill's, no longer said with them, #1322);
 `wb notes drop N…` (or an id, `cli.note_id`: the note's sha256[:6], which Studio's Drop sends, #1751). One already
@@ -7165,7 +7166,7 @@ ladder (`story.py` `studio.precedence`).
   settings, not logged. A declined offer isn't one (#1751, the owner-approved Studio vs Settings review,
   2026-12-04: one store for them): `studio.learn` refuses a `declined:` line, `wb studio learn "declined: …"`
   adds it to `wb notes` instead (`cli.add_note`, said in its line), and `studio.move_declined` moves any
-  `declined:` line already here into notes.md, each kept (past wb notes' 20 too: `cli.keep_notes`), notes.md
+  `declined:` line already here into notes.md, each kept (past wb notes' caps too: `cli.keep_notes`), notes.md
   written first so a crash between leaves it in both, never neither. It runs from `wb notes`, `wb studio`
   (bare, `learn`, `learned`: never an agent's `check`, whose lane can't write `$WB_HOME`), `wb scout`'s
   section and the studio rows' read.
@@ -10441,7 +10442,8 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   through `cli._media_json`, #1751); `studio.learned` (`learned`: `notes`, newest first, and `user_notes`, wb notes
   as `[{id, text}]` in their order, `cli.user_notes`, #1751) and, with any, `studio.drop` (an action, a `Drop`
   choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting) and `studio.user-drop`
-  (`STUDIO_USER_DROP`, the same per wb note → `wb notes drop <id>`, not recorded); the read first moves any
+  (`STUDIO_USER_DROP`, the same per wb note → `wb notes drop <id>`, not recorded; `wb settings` prints its one line
+  without the notes, which the driver's `user-notes` block holds: the `learned` line's `standing notes: N`); the read first moves any
   `declined:` line left in studio/notes.json to wb notes (`studio.move_declined`); `studio.choose` (`choose`: the
   lines, `ts`, `stale` when the page changed after them). Then Asking first's two (`asking_rows`, group *asking*,
   drawn by Settings' card, studio.* keys written as these are): `studio.limit` (`number`, unit
@@ -13769,7 +13771,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb skill retire <n> -m "…"` / `restore <n>` | | To and from `retired/`. |
 | `wb skill hand\|take <task> <n…>` | | From the task's next run. |
 | `wb lessons` / `wb lessons close <id…> -m "…"` | `--task`, `--all` | Open lessons, recurring first (12 unless `--all`). |
-| `wb notes` / `add "…"` / `drop N\|ID…` | | `notes.md`: at most 20 `- ` lines of 300 characters (`add` of one already there keeps it once). `drop` takes a number or a note's id (`cli.note_id`, sha256[:6] of its text: Studio's Drop, #1751; an id no note has now, `no note <id>: it was dropped or changed since it was listed`). Each call first moves any `declined:` line left in studio/notes.json here (`studio.move_declined`, #1751). |
+| `wb notes` / `add "…"` / `drop N\|ID…` | | `notes.md`: `- ` lines of 300 characters, at most 20 preferences (a 21st refused: `20 notes already (declined offers not counted): …`) and 30 `declined:` lines (`cli.DECLINED_MAX`: the 31st drops the oldest, never refused, #1751's second review) (`add` of one already there keeps it once). `drop` takes a number or a note's id (`cli.note_id`, sha256[:6] of its text: Studio's Drop, #1751; an id no note has now, `no note <id>: it was dropped or changed since it was listed`). Each call first moves any `declined:` line left in studio/notes.json here (`studio.move_declined`, #1751). |
 | `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, declined (wb notes' `declined:` lines, #1751), recipe, asking: {level, custom, limit, inputs, asks: {<topic>: {ask, why, how}}}}`; `inputs` `studio.ask_inputs()`, `limit` the paid limit or null) | *The studio*: first `Asking first: <level> · asks before: <topics that ask, offers and merge left out>` (`studio.asking_line`, #1720), then looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` (`; its Asking section alone, the rest not written` when that is all it holds) and the page (or `How you work: not written`), `<Driver>'s notes (N):` (`studio.driver_name`) and the newest 20 as `<id> <Mon D> <text>`, the `Declined offers (never made again; wb notes): …` line when wb notes hold any (`studio.declined_line`, #1751), `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day). |
 | `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`; an Asking line it set or turned for `github`, `coding` or `updates` writes its Settings row through, named after it: `(Settings › Keep tools up to date: tell me first)`), or `How you work unchanged`. A Settings write (`studio.page`). |
 | `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; `0,50` too; rounded to cents, at least $0.01 and at most `LIMIT_MAX` $100,000; a thousands comma, `1,000`, refused; else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |

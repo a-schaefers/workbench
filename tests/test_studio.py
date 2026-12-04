@@ -4,6 +4,7 @@ connected servers and how-tos, wb's engines), the user's page and paid limit (Se
 logged), the driver's notes, How it will choose, and the checks a text-only model reads. Each test
 runs in its own WB_HOME and WB_STUDIO, with a made-up XDG data directory, Claude Code and OpenCode
 configs and PNGs written here with zlib."""
+import argparse
 import io
 import itertools
 import json
@@ -696,6 +697,42 @@ class DeclinedOffers(tw.Base):
         self.assertEqual(len(cli._notes()), 1)
         with self.assertRaises(ValueError):                               # the store's own refusal, whoever calls it
             studio.learn("Declined: an install")
+
+    def test_a_declined_offer_is_kept_with_twenty_preferences_and_never_uses_up_their_slots(self):
+        # #1751's second review (2026-12-04): counted with the preferences, the 21st line was refused
+        # (`20 notes already`), so a newly declined offer could only be kept by dropping one of the
+        # user's own notes, or was lost and offered again; wb studio learn "declined: …" never failed
+        mine = [f"Preference {i}" for i in range(cli.NOTES_MAX)]
+        for t in mine:
+            self.assertEqual(self.wb("notes", "add", t)[0], 0)
+        code, out, err = self.wb("studio", "learn", "declined: a PR to the paint app, 12-03")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.startswith("Noted in wb notes"))
+        self.assertEqual(self.wb("notes", "add", "declined: an install, 12-04")[0], 0)
+        self.assertEqual(cli._notes(), mine + ["declined: a PR to the paint app, 12-03", "declined: an install, 12-04"])
+        code, _, err = self.wb("notes", "add", "Reviews: short")          # a 21st preference still refused
+        self.assertEqual(code, 1)
+        self.assertIn(f"{cli.NOTES_MAX} notes already", err)
+        cli._write_notes(mine[:-1] + ["declined: a PR to the paint app, 12-03"])
+        self.assertEqual(self.wb("notes", "add", "Reviews: short")[0], 0)  # declined lines take no preference's slot
+
+    def test_wb_notes_help_says_drop_takes_numbers_or_ids_as_the_code_does(self):
+        # #1751's second review (2026-12-04): the help (wb notes -h, wb completion, wb man) still said
+        # numbers only after drop learned a note's id
+        sub = next(a for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction))
+        args = next(a for a in sub.choices["notes"]._actions if a.dest == "args")
+        self.assertEqual(args.help, "the note (add), or its numbers or ids (drop)")
+
+    def test_the_thirty_first_declined_offer_drops_the_oldest_declined_one_never_a_preference(self):
+        # the cap the studio's notes gave declined offers before #1751 (the 31st drops the oldest)
+        no = [f"declined: offer {i}, 12-01" for i in range(cli.DECLINED_MAX)]
+        cli._write_notes(["Offers: schedules: no"] + no)
+        self.assertEqual(cli.add_note("declined: offer new, 12-04"), ("declined: offer new, 12-04", True))
+        self.assertEqual(cli._notes(), ["Offers: schedules: no"] + no[1:] + ["declined: offer new, 12-04"])
+        cli._write_notes(["Offers: schedules: no"] + no + ["declined: extra, 12-02"])  # a move kept past the cap
+        cli.add_note("declined: offer newer, 12-04")
+        self.assertEqual(cli._notes(), ["Offers: schedules: no"] + no[2:] + ["declined: extra, 12-02",
+                                                                             "declined: offer newer, 12-04"])
 
     def test_wb_notes_drop_takes_a_notes_id_and_refuses_one_no_note_has_now(self):
         for t in ("Offers: workbench patches: no", "Reviews: short", "Specs: one page"):
