@@ -15884,7 +15884,13 @@ tag). Each wait is `until` on its condition
 (20 s by default), never a fixed sleep: a sleep is only a claim that something does not happen or a span the
 page's own clock must pass, as a different check failed on each slow CI runner (#1223). The server's thread is
 held back by the page's own `fetch` while sessionStorage has `e2e-hold` (Playwright's routes stopped holding
-requests once the service worker was registered), and a click on a pair or a take waits until no
+requests once the service worker was registered), and the answer to the next POST to the path in `e2e-lose` is
+lost there too, once, the server having taken it (New chat's #1796 check: a route never saw that POST in WebKit,
+the page under its service worker). A check opens a conversation's view (`showThread`) once its chip shows and can
+take a message (an address set before that state goes with the list, and the last check's chips stay in the DOM,
+hidden), waits on the chip selected rather than the address (the view moves at the `hashchange` after it), and
+reloads with the outbox empty (`outboxEmpty`: a send not yet answered goes again from the next load, and its
+answer's state came before the held one). A click on a pair or a take waits until no
 `.bubble.flowing` grows above it. `no script errors` leaves out WebKit's "Fetch API cannot load … due to access
 control checks", its words for a same-origin fetch a reload cut off, which Playwright hands over as a page error.
 `WebChat` checks `/api/task` against `wb report`, `wb diff` and `wb log -v` on one task, its cuts, the agents' 403
