@@ -27611,7 +27611,8 @@ class Update(Base):
 # names a step that fails with a token in its message ("exists": the pull request is open already);
 # gh api answers from FAKE_GH_API ({endpoint: [exit, stdout]}), else someone's fork of upstream, else 404;
 # gh pr view answers FAKE_GH_PR_STATE (MERGED, CLOSED, OPEN; "fail": an error with a token; "hang":
-# no answer) and FAKE_GH_PR_MERGE as the merge commit's oid (#1005, 2026-11-22)
+# no answer), FAKE_GH_PR_MERGE as the merge commit's oid (#1005, 2026-11-22) and FAKE_GH_PR_HEAD as the
+# pull request's head, headRefOid (#1783)
 FAKE_GH = r"""import json, os, subprocess, sys, time
 a = sys.argv[1:]
 with open(os.environ["FAKE_GH_CALLS"], "a") as f:
@@ -27645,8 +27646,9 @@ elif a[:2] == ["pr", "view"]:
         sys.exit("HTTP 502: Bad Gateway (https://api.github.com/graphql) token ghp_abcDEF123456")
     if state == "hang":
         time.sleep(60)
-    merge = os.environ.get("FAKE_GH_PR_MERGE")
-    print(json.dumps({"state": state, "mergeCommit": {"oid": merge} if merge else None}))
+    merge, head = os.environ.get("FAKE_GH_PR_MERGE"), os.environ.get("FAKE_GH_PR_HEAD")
+    print(json.dumps({"state": state, "mergeCommit": {"oid": merge} if merge else None,
+                      **({"headRefOid": head} if head else {})}))
 else:
     sys.exit("fake gh: " + " ".join(a))
 """
@@ -29010,7 +29012,7 @@ class LocalPatches(Base):
                     "repo": "a-schaefers/workbench", "pr": n,
                     "url": f"https://github.com/a-schaefers/workbench/pull/{n}",
                     "author": "t", "email": "t@t", "subject": self.g(wt, "log", "-1", "--format=%s"),
-                    "date": int(self.g(wt, "log", "-1", "--format=%at", fix))})
+                    "date": int(self.g(wt, "log", "-1", "--format=%at", fix)), "pushed": fix})
         noted = store.read_json(store.home() / "patches.json")
         self.assertEqual((noted["source"], noted["upstream"]), (str(self.copy), "a-schaefers/workbench"))
 
@@ -29020,7 +29022,7 @@ class LocalPatches(Base):
         wt, body = self.sent_pr()
         old = self.g(self.copy, "rev-parse", "HEAD")
         self.commit(self.origin, "mine.txt", "mine\nand better\n", "Fix the thing, reworded (#7)")
-        os.environ["FAKE_GH_PR_STATE"] = "MERGED"
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=self.g(wt, "rev-parse", "HEAD"))
         out = self.wb("update")
         self.assertIn("your pull request #7 merged: dropped the local patch fix the thing\n", out)
         self.assertNotIn("no longer applies", out)
@@ -29033,11 +29035,93 @@ class LocalPatches(Base):
         self.assertEqual(self.g(self.copy, "branch", "--list", "pr/*"), "")
         self.assertIn(old, self.g(self.copy, "reflog", "show", "--format=%H", patches.BEFORE).splitlines())
         self.assertEqual(self.pr_views(), [["pr", "view", "7", "-R", "a-schaefers/workbench",
-                                            "--json", "state,mergeCommit"]])
+                                            "--json", "state,mergeCommit,headRefOid"]])
         self.assertEqual(self.worktrees(), 1)
         self.assertIn("already up to date", self.wb("update"))  # nothing left to ask about
         self.assertEqual(self.pr_views(), [["pr", "view", "7", "-R", "a-schaefers/workbench",
-                                            "--json", "state,mergeCommit"]])
+                                            "--json", "state,mergeCommit,headRefOid"]])
+
+    def test_a_merged_pull_requests_branch_with_a_commit_it_did_not_carry_is_kept_and_said_once(self):
+        # #1783, 2026-12-04: a review fix committed on pr/<slug>, its send waiting in the outbox,
+        # and the maintainer merged the pull request as it stood: wb update's branch -D took the
+        # fix with its reflog, in no ref anymore, and said only "removed pr/<slug>"
+        wt, body = self.sent_pr()
+        sent = self.g(wt, "rev-parse", "HEAD")
+        fix = self.commit(wt, "review.txt", "fixed\n", "review follow-up, not pushed yet")
+        self.commit(self.origin, "mine.txt", "mine\nand better\n", "Fix the thing, reworded (#7)")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=sent)
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged: dropped the local patch fix the thing\n", out)
+        self.assertIn("pull request #7 merged; pr/fix-thing has commits it didn't carry, so it is kept, "
+                      f"with {wt}", out)
+        self.assertNotIn("removed pr/fix-thing", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "refs/heads/pr/fix-thing"), fix)
+        self.assertTrue(wt.is_dir() and body.exists())
+        self.assertEqual(self.noted_sent(), {})
+        out = self.wb("update")                                 # said once, never retired by landing
+        self.assertNotIn("pr/fix-thing", out)
+        self.assertEqual(self.g(self.copy, "rev-parse", "refs/heads/pr/fix-thing"), fix)
+
+    def maintainers_commit_on(self, wt, refs=True):
+        """A maintainer's commit pushed onto pull request #7's branch (GitHub's allow edits by
+        maintainers), then squash-merged: gh's headRefOid, which the clone has never fetched;
+        GitHub's refs/pull/7/head names it (``refs``), the fetch's refs/heads/* don't."""
+        tip = self.g(wt, "rev-parse", "HEAD")
+        theirs = self.g(self.origin, "commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m", "maintainer's touch")
+        if refs:
+            self.g(self.origin, "update-ref", "refs/pull/7/head", theirs)
+        self.commit(self.origin, "mine.txt", "mine\nand better\n", "Fix the thing, squashed (#7)")
+        os.environ.update(FAKE_GH_PR_STATE="MERGED", FAKE_GH_PR_HEAD=theirs)
+        self.assertNotEqual(subprocess.run(["git", "-C", str(self.copy), "cat-file", "-e", theirs]).returncode, 0)
+        return theirs
+
+    def unpushed(self, slug="fix-thing"):
+        """The sent row as wb patch send kept it before it recorded the commit it pushed."""
+        with patches._noting() as noted:
+            noted["sent"][slug].pop("pushed")
+
+    def maintainers_merge_retires(self, pushed):
+        wt, body = self.sent_pr()
+        if not pushed:
+            self.unpushed()
+        self.maintainers_commit_on(wt, refs=not pushed)  # pushed: no fetch needed
+        out = self.wb("update")
+        self.assertIn("your pull request #7 merged: dropped the local patch fix the thing\n", out)
+        self.assertIn("pull request #7 merged, removed pr/fix-thing, its worktree and its body file", out)
+        self.assertNotIn("didn't carry", out)
+        self.assertEqual(self.g(self.copy, "branch", "--list", "pr/*"), "")
+        self.assertFalse(wt.exists() or body.exists())
+        self.assertEqual(self.noted_sent(), {})
+
+    def test_a_merged_pull_request_with_a_maintainers_commit_on_its_branch_retires_it(self):
+        # the #1783 review, 2026-12-04: gh's head was the maintainer's commit, never fetched here,
+        # so the branch read as holding commits the pull request didn't carry: kept, said falsely,
+        # listed by wb patch list and asked of gh by wb doctor for good. What wb patch send pushed
+        # is carried
+        self.maintainers_merge_retires(pushed=True)
+
+    def test_a_row_without_its_pushed_commit_fetches_the_maintainers_head_and_retires_the_branch(self):
+        # the #1783 review, 2026-12-04: a row sent before `pushed` was kept fetches the head from
+        # GitHub's refs/pull/<n>/head
+        self.maintainers_merge_retires(pushed=False)
+
+    def test_a_maintainers_head_that_cannot_be_fetched_keeps_the_branch_and_its_row_until_it_can(self):
+        # the #1783 review, 2026-12-04: not knowing is no proof of an uncarried commit, so the
+        # row stays for the next wb update rather than the branch kept for good
+        wt, body = self.sent_pr()
+        self.unpushed()
+        theirs = self.maintainers_commit_on(wt, refs=False)
+        out = self.wb("update")
+        self.assertIn("pull request #7 merged; couldn't fetch its head from origin to check pr/fix-thing "
+                      "against it, so it is kept for now", out)
+        self.assertNotIn("didn't carry", out)
+        self.assertTrue(wt.is_dir() and body.exists())
+        self.assertTrue(self.noted_sent()["fix-thing"]["merged"])
+        self.g(self.origin, "update-ref", "refs/pull/7/head", theirs)
+        out = self.wb("update")
+        self.assertIn("pull request #7 merged, removed pr/fix-thing, its worktree and its body file", out)
+        self.assertEqual(self.g(self.copy, "branch", "--list", "pr/*"), "")
+        self.assertEqual(self.noted_sent(), {})
 
     def test_a_merge_not_in_the_fetched_upstream_yet_keeps_the_patch_until_it_is(self):
         # #1005, 2026-11-22: dropping it then left the user without the fix until the next fetch

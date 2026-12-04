@@ -1561,11 +1561,12 @@ def send(root, kind, slug, title, body_file, draft=False, anyway=False, approved
     note_install(root)
     # an agent's send got here only on the dialog's yes (_approved, #1310): open_pr's own agent
     # refusal is for the outbox's sends, which never take one
-    link = open_pr(root, repo, target, pr, _out(root, "rev-parse", f"refs/heads/{pr}"), title, body_file, draft,
+    sha = _out(root, "rev-parse", f"refs/heads/{pr}")
+    link = open_pr(root, repo, target, pr, sha, title, body_file, draft,
                    remote=remote, st=st, cwd=wt, rerun=f"wb patch send {slug}", agent_ok=True, ask_push=False,
                    branch_guard=False)
     if link:
-        note_sent(root, slug, repo, link)
+        note_sent(root, slug, repo, link, pushed=sha)
     print("once it merges, the next wb update drops the local patch")
 
 
@@ -1719,12 +1720,13 @@ def _can_push(repo) -> bool:
     return isinstance(info, dict) and (info.get("permissions") or {}).get("push") is True
 
 
-def note_sent(root, slug, repo, url) -> None:
+def note_sent(root, slug, repo, url, pushed=None) -> None:
     """patches.json's `sent` row for pr/<slug>'s pull request: its repository, number and URL,
     and the ident of the local commit it carries, which wb update drops once it merged (a
     squashed, reworded or edited merge left the patch to conflict or double up: #1005,
     2026-11-22). The ident is wb patch upstream's `prepared` row; a branch prepared before it
-    kept one, the first commit pr/<slug> got after its cut."""
+    kept one, the first commit pr/<slug> got after its cut. ``pushed``: the commit this send
+    pushed, which retire_sent counts as carried (`_carried`, #1783)."""
     number = int(url.rsplit("/", 1)[-1])
     with _noting() as noted:
         ident = (noted.get("prepared") or {}).get(slug) if isinstance(noted.get("prepared"), dict) else None
@@ -1734,7 +1736,8 @@ def note_sent(root, slug, repo, url) -> None:
             ident = _ident(root, first[0]) if first else None
         if ident is not None:
             _table(noted, "sent")[slug] = {"repo": repo, "pr": number, "url": url,
-                                           **{k: ident[k] for k in ("author", "email", "date", "subject")}}
+                                           **{k: ident[k] for k in ("author", "email", "date", "subject")},
+                                           **({"pushed": pushed} if pushed else {})}
 
 
 # --- what became of a sent pull request (#1005, 2026-11-22) -------------------------------------
@@ -1745,28 +1748,31 @@ class Settled(NamedTuple):
     closed: list   # (slug, number, subject, ident row): closed unmerged, said by `closed_lines`
 
 
-def _pr_state(repo, number, up, root) -> tuple[str | None, str]:
+def _pr_state(repo, number, up, root) -> tuple[str | None, str, str | None]:
     """gh pr view's state of ``repo``'s pull request ``number``: MERGED, CLOSED, OPEN, PENDING (merged,
     but its merge commit isn't in the fetched upstream ``up`` yet: dropping the patch then left the
-    user without the fix until the next fetch), or None with why GitHub wasn't asked, scrubbed."""
+    user without the fix until the next fetch), or None with why GitHub wasn't asked, scrubbed; and
+    the pull request's head commit (gh's headRefOid), what it carried, when gh names one."""
     if shutil.which("gh") is None:
-        return None, "gh isn't installed"
+        return None, "gh isn't installed", None
     try:
-        r = _gh("pr", "view", str(number), "-R", repo, "--json", "state,mergeCommit", timeout=GH_SECS)
+        r = _gh("pr", "view", str(number), "-R", repo, "--json", "state,mergeCommit,headRefOid", timeout=GH_SECS)
     except subprocess.TimeoutExpired:
-        return None, f"no answer in {GH_SECS}s"
+        return None, f"no answer in {GH_SECS}s", None
     except OSError as e:
-        return None, scrub(str(e))[:120]
+        return None, scrub(str(e))[:120], None
     info = _json(r.stdout) if not r.returncode else None
     state = info.get("state") if isinstance(info, dict) else None
     if state not in ("MERGED", "CLOSED", "OPEN"):
-        return None, (scrub(r.stderr or r.stdout) or f"exit {r.returncode}")[:120]
+        return None, (scrub(r.stderr or r.stdout) or f"exit {r.returncode}")[:120], None
+    head = info.get("headRefOid")
+    head = head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40,64}", head) else None
     merge = info.get("mergeCommit")
     oid = merge.get("oid") if isinstance(merge, dict) else None
     if state == "MERGED" and isinstance(oid, str) and oid and not (up and _git(
             root, "merge-base", "--is-ancestor", oid, up, check=False).returncode == 0):
-        return "PENDING", ""
-    return state, ""
+        return "PENDING", "", head
+    return state, "", head
 
 
 def settle_sent(root) -> Settled:
@@ -1790,7 +1796,7 @@ def settle_sent(root) -> Settled:
         n, subject = row["pr"], row["subject"]
         sha = next((s for s, r in mine if r == ident), None)
         if not row.get("merged"):
-            state, why = _pr_state(row["repo"], n, up, root)
+            state, why, head = _pr_state(row["repo"], n, up, root)
             if state is None:
                 lines.append(f"couldn't ask GitHub about pull request #{n} ({why}): kept the local patch")
                 continue
@@ -1804,7 +1810,7 @@ def settle_sent(root) -> Settled:
                 elif not row.get("closed_said"):
                     closed.append((slug, n, subject, ident))
                 continue
-            marks[slug] = {"merged": True}
+            marks[slug] = {"merged": True, **({"head": head} if head else {})}  # retire_sent's measure
         if sha:
             skip.add(sha)
             dropped.append(f"your pull request #{n} merged: dropped the local patch {subject}")
@@ -1846,22 +1852,38 @@ def retire_sent(root) -> list[str]:
     """wb update's end: each merged pull request (`settle_sent` marked it) whose local commit is
     gone from PATCH_BRANCH forgotten, its pr/<slug> retired as retire_landed does. Only after the
     branch moved: a run that died before (another patch's conflict) left the row to drop the
-    commit next time, where forgetting it first would have left it to conflict for good."""
+    commit next time, where forgetting it first would have left it to conflict for good.
+    A pr/<slug> with commits the merged pull request didn't carry (a review fix committed but not
+    pushed, its send waiting in the outbox, or one added after the merge) is kept, its worktree
+    too, and said: branch -D took them with its reflog, in no ref anymore (#1783, 2026-12-04)."""
     sent = store.read_json(noted_path(), {})
     sent = sent.get("sent") if isinstance(sent, dict) else None
     if not isinstance(sent, dict):
         return []
     up = _upstream(root, PATCH_BRANCH)
     mine = {r for _, r in _sha_rows(root, f"{up}..refs/heads/{PATCH_BRANCH}")} if up else set()
+    remote, target = _tracked(root)
+    tracked = f"refs/remotes/{remote}/{target}"
     held_here, lines = dict(held(root)), []
     for slug, row in list(sent.items()):
         if not (isinstance(row, dict) and row.get("merged")) or _ident_row(row) in mine:
             continue
-        if slug in held_here:
-            lines.append(_retire(root, slug, held_here[slug], f"pull request #{row.get('pr')} merged"))
-        else:
+        if slug not in held_here:
             body_path(slug).unlink(missing_ok=True)
             _forget(slug)
+            continue
+        why, wt = f"pull request #{row.get('pr')} merged", held_here[slug]
+        carried = _landed_pr(root, slug, tracked) or _carried(root, slug, row, remote)
+        if carried:
+            lines.append(_retire(root, slug, wt, why))
+        elif carried is None:  # its head not fetched: the row kept, asked again at the next wb update
+            lines.append(f"{why}; couldn't fetch its head from {remote} to check pr/{slug} against it, "
+                         "so it is kept for now")
+        else:
+            with _noting() as noted:  # said once; retire_landed takes the branch once it lands
+                _table(noted, "sent").pop(slug, None)
+            lines.append(f"{why}; pr/{slug} has commits it didn't carry, so it is kept"
+                         + (f", with {wt}" if wt and wt.is_dir() else ""))
     return lines
 
 
@@ -1942,6 +1964,33 @@ def _landed_pr(root, slug, up) -> bool:
         return True
     theirs = set(_ident_rows(root, f"{cut}..{up}"))
     return all(row in theirs for row in mine)
+
+
+def _carried(root, slug, row, remote) -> bool | None:
+    """Whether pr/<slug> holds nothing its merged pull request (its `sent` ``row``) didn't carry:
+    its tip is the commit wb patch send pushed (`pushed`) or gh's headRefOid (`head`), or behind
+    one of them (#1783). A head this clone has never seen (a maintainer's commit pushed onto the
+    pull request's branch, then squash-merged) is fetched first from ``remote`` as
+    refs/pull/<n>/head: unknown, it read as uncarried and the branch was kept, said falsely to
+    hold commits the pull request didn't carry (the #1783 review, 2026-12-04). None: that fetch
+    failed, so it can't tell yet."""
+    pr = _out(root, "rev-parse", "-q", "--verify", f"refs/heads/pr/{slug}^{{commit}}", check=False)
+    oids = [c for c in (row.get("pushed"), row.get("head")) if isinstance(c, str) and re.fullmatch(r"[0-9a-f]{40,64}", c)]
+
+    def behind(c):
+        return pr == c or _git(root, "merge-base", "--is-ancestor", pr, c, check=False).returncode == 0
+    if not pr or any(behind(c) for c in oids):
+        return bool(pr)
+    head, n = row.get("head"), row.get("pr")
+    if (head not in oids or not isinstance(n, int)
+            or _git(root, "cat-file", "-e", f"{head}^{{commit}}", check=False).returncode == 0):
+        return False
+    try:
+        r = _git(root, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--", remote, f"refs/pull/{n}/head",
+                 check=False, env=_net_env(root), timeout=NET_SECS)
+    except gitops.GitError:  # no answer in NET_SECS
+        return None
+    return behind(head) if not r.returncode else None
 
 
 def retire_landed(root) -> list[str]:
