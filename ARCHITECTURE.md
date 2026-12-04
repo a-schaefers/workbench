@@ -15468,6 +15468,10 @@ with its own hash, `WB_TEST_SHARD=K/5`; shard 1 then runs `kernel.py fetch` and 
 `WSLENV` and sudo's `--preserve-env`). `check` and `wsl` ran the suite in one process until it outgrew their 60 minutes (cancelled in
 the last two runs before 2.1, run 45707953076, 2026-11-25). Not required, but a release waits for a green nightly
 on its commit (`docs/release-checklist.md`; the 2026-11-19 audit: macOS failed unseen, nothing ran WSL).
+Its last job, `retry-unstarted` (first attempt only), reads the run's jobs: when every one that didn't pass never
+started (no steps: GitHub gave it no machine, as macOS arm64 at capacity did to 4 of 5 shards on 2026-12-04), it starts
+`nightly-retry.yml` (`workflow_dispatch`, `run_id`), which waits for the run to end and asks GitHub to re-run its failed
+jobs once; a run with a real failure is never retried (the event policy needs nothing new: `workflow_dispatch` is allowed).
 `opencode.yml`: the suite daily on the newest OpenCode (the highest release, not GitHub's "Latest"), then the kernel's Bun goldens on it. Sharding:
 `tests/__init__.py`'s `load_tests` deals the i-th test of discovery's sorted order to shard i mod N, once, by the
 outermost `load_tests` (nested, it sharded twice); `python3 -m unittest tests` is sharded too, named modules, classes or
