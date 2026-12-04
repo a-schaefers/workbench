@@ -104,7 +104,7 @@ JUST_SHOWS = frozenset({"Viewer", "Player", "TV", "Tuner", "DiscBurning"})
 MAC_CATEGORIES = {"public.app-category.graphics-design": "pictures", "public.app-category.photography": "pictures",
                   "public.app-category.video": "video", "public.app-category.music": "sound"}
 # how the driver reaches a tool, most direct first: rows it drives come first in a group
-HOW_RANK = {"connected": 0, "command": 1, "howto": 2, "generator": 3, "app": 4}
+HOW_RANK = {"connected": 0, "command": 1, "howto": 2, "service": 3, "generator": 4, "app": 5}
 LAN_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".ts.net")
 
 
@@ -1127,6 +1127,41 @@ KIND_WORDS = frozenset({"sfx", "sound", "sounds", "audio", "music", "voice", "sp
                         "texture", "textures", "model", "models", "pixel", "paint", "draw", "game", "level", "map"})
 
 
+# A how-to's description's kind words, by the group they point to: a service's how-to (below) is
+# listed where its description says it makes things. `model` is left out: a service's "model" is
+# an AI model, not a 3D one (2026-12-04)
+KIND_GROUP = {**dict.fromkeys(("image", "images", "picture", "pictures", "photo", "art", "sprite", "sprites",
+                               "texture", "textures", "pixel", "paint", "draw", "2d"), "pictures"),
+              "3d": "3d",
+              **dict.fromkeys(("sfx", "sound", "sounds", "audio", "music", "voice", "speech", "tts"), "sound"),
+              **dict.fromkeys(("video", "videos"), "video")}
+# A how-to that pairs with no tool here but names an API key's variable is a paid service the
+# driver reaches through that skill alone (the owner's media API skill was only "Other how-tos: 1",
+# 2026-12-04). The variable's name only: its value is never read, stored or printed
+API_KEY_VAR = re.compile(r"\b[A-Z][A-Z0-9_]*_API_KEY\b")
+SERVICE_READ = 64 * 1024  # bytes of a SKILL.md read for its key and description
+
+
+def service_of(skill_md: Path) -> dict | None:
+    """A how-to's service: {"group", "key", "key_set"} when its SKILL.md (the first SERVICE_READ
+    bytes) names a `*_API_KEY` variable, else None. Whether the variable is set in this shell,
+    never its value; the user's shell rc files are never read."""
+    try:
+        with open(skill_md, "rb") as f:
+            text = f.read(SERVICE_READ).decode("utf-8", "replace").lstrip("\ufeff")
+    except OSError:
+        return None
+    m = API_KEY_VAR.search(text)
+    if not m:
+        return None
+    # the front matter's description, its folded lines too (`description: >`)
+    fm = re.match(r"---\r?\n(.*?)\r?\n---", text, re.S)
+    d = re.search(r"^description:(.*(?:\n[ \t].*)*)", fm.group(1), re.M) if fm else None
+    desc = d.group(1) if d else ""
+    group = next((KIND_GROUP[w] for w in re.split(r"[^a-z0-9]+", desc.lower()) if w in KIND_GROUP), "other")
+    return {"group": group, "key": m.group(0), "key_set": bool(os.environ.get(m.group(0)))}
+
+
 def pairs(a: frozenset, b: frozenset) -> bool:
     """Whether two names are one tool's: one's tokens all among the other's (`krita-mcp` and
     Krita; `godot` and Godot Engine), never a guess on a part of a word, and never on kind words
@@ -1578,12 +1613,14 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
             _join(hit, "connected", extra)
         else:
             add(_item(name, "other", ["connected"], **extra))
-    howtos = howto_names(cwd)
+    howtos = howto_dirs(cwd)
     other_howtos = 0
-    for name in howtos:
+    for name, (where, _listed_in) in howtos.items():
         hit = pair(name)
         if hit:
             _join(hit, "howto", {})
+        elif svc := service_of(where / "SKILL.md"):
+            add(_item(name, svc["group"], ["service"], key=svc["key"], key_set=svc["key_set"]))
         else:
             other_howtos += 1
     items = [it for it in items if not (it.pop("_shows_only", False) and it["how"] == ["app"])]
@@ -1603,7 +1640,7 @@ def discover(cwd: Path | None = None, page_text: str | None = None, before: dict
             "counts": {"apps": sum("app" in it["how"] for it in items), "connected": len(dict.fromkeys([*claude, *opencode])),
                        "commands": commands, "generators": sum("generator" in it["how"] and not it.get("missing")
                                                                for it in items),
-                       "howtos": len(howtos)},
+                       "howtos": len(howtos), "services": sum("service" in it["how"] for it in items)},
             "items": items, "howtos_other": other_howtos, "recipes": recipes}
 
 
@@ -1629,6 +1666,8 @@ def look(cwd: Path | None = None) -> tuple[dict, bool]:
 
 def _tags(it: dict) -> str:
     bits = [{"howto": "how-to"}.get(h, h) for h in it["how"]]
+    if "service" in it["how"] and it.get("key_set") is False:
+        bits.append("no key in this shell")
     if it.get("missing"):
         bits.append("named in How you work, not found here")
     if it.get("online"):
@@ -1648,7 +1687,8 @@ def report(doc: dict, written: bool) -> list[str]:
     name = driver_name()
     out = [f"What {name} can use (found now{'' if written else ', not saved: not the driver shell'}):",
            f"  {c['apps']} apps · {c['connected']} connected · {c['commands']} commands · "
-           f"{c['generators']} generators · {c['howtos']} how-tos"]
+           f"{c['generators']} generators · {c['howtos']} how-tos"
+           + (f" · {c['services']} services" if c.get("services") else "")]
     for g in GROUPS:
         rows = [it for it in doc["items"] if it["group"] == g]
         if not rows:

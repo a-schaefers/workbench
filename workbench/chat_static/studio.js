@@ -73,7 +73,7 @@
         return s < 60 ? t('just now') : s < 3600 ? t('{n} min ago', { n: Math.floor(s / 60) }) : s < 86400 ? t('{n} h ago', { n: Math.floor(s / 3600) }) : t('{n} d ago', { n: Math.floor(s / 86400) });
     };
     // a found item's kinds (found.json's `how`), the tags its row shows
-    const TAGS = { connected: t('connected'), command: t('command'), howto: t('how-to'), app: t('app') };
+    const TAGS = { connected: t('connected'), command: t('command'), howto: t('how-to'), service: t('service'), app: t('app') };
     // the local date and time, for an age's `title`: the age never changes colour or warns
     const when = (ts) => new Date(ts * 1000).toLocaleString(i18nLocales());
     const day = (ts) => new Date(ts * 1000).toLocaleDateString(lang() === 'en' ? 'en-US' : lang(), { month: 'short', day: 'numeric' });
@@ -581,6 +581,8 @@
             else
                 out.push({ t: TAGS[h] ?? h });
         }
+        if (it.how.includes('service') && it.key_set === false)
+            out.push({ t: t('no key in this shell') });
         if (it.missing)
             out.push({ t: t('named in How you work, not found here') });
         if (it.online)
@@ -651,7 +653,7 @@
             const c = f.counts;
             const counts = [[c.apps, tn('{count} app|{count} apps', c.apps)], [c.connected, t('{n} connected', { n: c.connected })],
                 [c.commands, tn('{count} command|{count} commands', c.commands)], [c.generators, tn('{count} generator|{count} generators', c.generators)],
-                [c.howtos, tn('{count} how-to|{count} how-tos', c.howtos)]].filter(([n]) => n).map(([, said]) => said);
+                [c.howtos, tn('{count} how-to|{count} how-tos', c.howtos)], [c.services ?? 0, tn('{count} service|{count} services', c.services ?? 0)]].filter(([n]) => n).map(([, said]) => said);
             if (counts.length)
                 body.append(el('p', 'small sd-counts', counts.join(' · ')));
             const legend = el('details', 'sd-legend');
@@ -659,6 +661,7 @@
             const dl = el('ul', 'small sd-legend-list');
             for (const [tag, d] of [[t('connected'), t('{who} drives it directly', { who: w })], [t('command'), t('{who} runs it', { who: w })],
                 [t('how-to'), t('instructions {who} follows', { who: w })],
+                [t('service'), t('an online service {who} reaches through a how-to and its API key', { who: w })],
                 [t('generator'), t('makes files, on this computer or online')], [t('app'), t('installed for you to work in')],
                 [t('online') + ' · ' + t('files go to {where}', { where: '…' }), t('runs on that service')], [t('new'), t('found in the latest look')]]) {
                 const li = el('li');

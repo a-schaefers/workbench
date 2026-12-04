@@ -228,6 +228,57 @@ class Studio(tw.Base):
         self.assertEqual((doc["counts"]["howtos"], doc["howtos_other"]), (3, 1))
         self.assertNotIn("write-release-notes", items)
 
+    def skill(self, name: str, text: str) -> None:
+        (self.claude / "skills" / name).mkdir(parents=True, exist_ok=True)
+        (self.claude / "skills" / name / "SKILL.md").write_text(text)
+
+    # A paid media service reached through a skill and an API key alone was only "Other how-tos: 1"
+    # on the owner's Studio page (2026-12-04)
+    PIXELFORGE = ("---\nname: pixelforge\ndescription: >\n  One API for AI images and video.\n---\n"
+                  "Send each request with `Authorization: Bearer $PIXELFORGE_API_KEY`.\n")
+
+    def test_a_howto_naming_an_api_key_is_a_service_in_the_group_its_description_says_and_counted(self):
+        self.skill("pixelforge", self.PIXELFORGE)
+        self.skill("write-release-notes", "---\nname: w\ndescription: release notes\n---\n")
+        with mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
+            doc = self.look()
+        items = {it["name"]: it for it in doc["items"]}
+        svc = items["pixelforge"]
+        self.assertEqual((svc["group"], svc["how"], svc["key"], svc["key_set"]),
+                         ("pictures", ["service"], "PIXELFORGE_API_KEY", True))
+        self.assertEqual((doc["counts"]["services"], doc["counts"]["howtos"], doc["howtos_other"]), (1, 2, 1))
+        self.assertEqual(studio._tags(svc), "service")
+        self.assertIn("· 1 services", studio.report(doc, True)[1])
+
+    def test_a_service_whose_key_this_shell_lacks_is_tagged_no_key_in_this_shell(self):
+        self.skill("pixelforge", self.PIXELFORGE.replace("images and video", "sound effects"))
+        with mock.patch.dict(os.environ, {"PIXELFORGE_API_KEY": ""}):
+            svc = {it["name"]: it for it in self.look()["items"]}["pixelforge"]
+        self.assertEqual((svc["group"], svc["key_set"]), ("sound", False))
+        self.assertEqual(studio._tags(svc), "service, no key in this shell")
+
+    def test_a_howto_naming_no_api_key_stays_a_plain_howto_and_one_pairing_a_tool_joins_it(self):
+        self.skill("pixelforge", "---\nname: pixelforge\ndescription: images\n---\nUse $PIXELFORGE_TOKEN.\n")
+        self.skill("krita", "---\nname: krita\ndescription: paint\n---\nKRITA_API_KEY for its plugin.\n")
+        doc = self.look()
+        items = {it["name"]: it for it in doc["items"]}
+        self.assertNotIn("pixelforge", items)
+        self.assertEqual(items["Krita"]["how"], ["howto", "app"])
+        self.assertNotIn("key", items["Krita"])
+        self.assertEqual((doc["counts"]["services"], doc["howtos_other"]), (0, 1))
+
+    def test_a_services_key_value_is_never_in_found_json(self):
+        self.skill("pixelforge", self.PIXELFORGE)
+        sentinel = "sk-sentinel-4f9a1c"
+        os.environ["CLAUDECODE"] = "1"
+        with mock.patch.dict(os.environ, PIXELFORGE_API_KEY=sentinel):
+            code, out, _ = self.wb("studio")
+        self.assertEqual(code, 0)
+        written = studio.found_path().read_text()
+        self.assertIn("PIXELFORGE_API_KEY", written)
+        self.assertNotIn(sentinel, written)
+        self.assertNotIn(sentinel, out)
+
     def test_a_server_only_one_driver_has_is_marked_whenever_both_drivers_are_here(self):
         (self.claude / ".claude.json").write_text(json.dumps({
             "mcpServers": {"pixelgen": {"type": "http", "url": "https://api.pixelgen.example/mcp"}}}))

@@ -7271,7 +7271,17 @@ ladder (`story.py` `studio.precedence`).
     each one's folder and the folder it was listed in, for `wb upstream outdated`): Claude Code's `skills/*/SKILL.md` under
     `context.claude_home()`, OpenCode's (`context.opencode_skills`), the project's
     (`context.PROJECT_SKILL_DIRS`, walking up to the repo's root). One that pairs with no tool is only
-    counted (`howtos_other`): listing every installed skill was cut.
+    counted (`howtos_other`): listing every installed skill was cut. Except a **service**
+    (`studio.service_of`, 2026-12-04): one that pairs with no tool and whose SKILL.md (its first
+    `SERVICE_READ` 64 KB) names a variable matching `API_KEY_VAR` (`[A-Z][A-Z0-9_]*_API_KEY`, the
+    first named) is a paid or online service the driver reaches through that skill alone (the owner's
+    media API skill was only counted). It becomes its own item, `how` `service`, in the group the
+    first kind word of its front matter's `description` points to (`KIND_GROUP`: image, sprite …
+    pictures; 3d; sound, music, voice … sound; video; `model` left out, a service's model being an AI
+    one), else `other`, with `key` (the variable's name) and `key_set` (whether this shell's
+    environment has it non-empty). The value is never read, stored or printed, and the user's shell
+    rc files are never read: `key_set` false says only that this shell lacks it (the tag `no key in
+    this shell`). Counted in `counts.services`, never in `howtos_other`.
   - **wb's own** (`studio.engines`): each engine of `wb image|audio|video` (image pictures, audio sound,
     video video; `how` `generator`; `online` and `files_to` from `media.online`, `paid` only when the
     entry says it), and a generator role's engine no config lists any more (`missing`).
@@ -7282,7 +7292,7 @@ ladder (`story.py` `studio.precedence`).
     (`KIND_WORDS`: sfx, sound, image, video, 3d, sprite …) pairs only exactly: the owner's `sfx` server once read as
     the moss-sfx generator, connected (the live trial, 2026-12-03). A guessed pairing would be a
     false fact, so never on a part of a word. Each item's `how` is sorted most direct first (`HOW_RANK`:
-    connected, command, howto, generator, app), and so are a group's rows.
+    connected, command, howto, service, generator, app), and so are a group's rows.
   - **`sees_images`**: Claude Code's driver true; an OpenCode driver's by its heartbeat's model
     (`driver.session_row`; the cached catalog only, `models.lookup(cached=True)`, and `models.takes_images`
     with 1 s for a local Ollama's answer, so the look never starts OpenCode; None when nothing says); a
@@ -11149,7 +11159,8 @@ Try again. Writes go one at a time through `POST /api/settings` (`WB.post`), eac
   per kind made, its name in sentence case and its count dim, the first `GROUP_SHOWN` 5 rows then `and N more in <group>`, each row the name and its dim
   tags, `new` in the accent text; each media kind's default engine (the row's `defaults`, #1751) a `default <kind>
   engine` tag on its item, read-only, a link (`.sd-default`) that opens Settings at that `media-<kind>` row (`wb-settings-row`),
-  and one this look didn't find said in a line with the same link; the other how-tos (`N how-tos go with no tool listed here`) and Recipes lines; an empty state per case: not looked
+  and one this look didn't find said in a line with the same link; a service's row tagged `service` (and `no key in this
+  shell` when `key_set` is false), `N services` in the counts line; the other how-tos (`N how-tos go with no tool listed here`) and Recipes lines; an empty state per case: not looked
   yet, nothing found, only ffmpeg), *<who>'s notes* (`learned`: under `From you` the user's standing
   notes, wb notes (the mod and the OpenCode plugin hand them only to a session in workbench mode) (`user_notes`: Asking's answers to offers, the declined ones too, #1751), each a number and a Drop
   sent at once by its id as `studio.user-drop`; then, under `From <who>` when both are there, the driver's own,
@@ -14201,7 +14212,7 @@ mark notes the last runner never delivered as taken (`_stale_notes`, *Notes*).
 | `wb skill hand\|take <task> <n…>` | | From the task's next run. |
 | `wb lessons` / `wb lessons close <id…> -m "…"` | `--task`, `--all` | Open lessons, recurring first (12 unless `--all`). |
 | `wb notes` / `add "…"` / `drop N\|ID…` | | `notes.md`: `- ` lines of 300 characters, at most 20 preferences (a 21st refused: `20 notes already (declined offers not counted): …`) and 30 `declined:` lines (`cli.DECLINED_MAX`: the 31st drops the oldest, never refused, #1751's second review) (`add` of one already there keeps it once). `drop` takes a number or a note's id (`cli.note_id`, sha256[:6] of its text: Studio's Drop, #1751; an id no note has now, `no note <id>: it was dropped or changed since it was listed`). Each call first moves any `declined:` line left in studio/notes.json here (`studio.move_declined`, #1751). |
-| `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, declined (wb notes' `declined:` lines, #1751), recipe, asking: {level, custom, limit, inputs, asks: {<topic>: {ask, why, how}}}}`; `inputs` `studio.ask_inputs()`, `limit` the paid limit or null) | *The studio*: first `Asking first: <level> · asks before: <topics that ask, offers and merge left out>` (`studio.asking_line`, #1720), then looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts, a line per group, `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` (`; its Asking section alone, the rest not written` when that is all it holds) and the page (or `How you work: not written`), `<Driver>'s notes (N):` (`studio.driver_name`) and the newest 20 as `<id> <Mon D> <text>`, the `Declined offers (never made again; wb notes): …` line when wb notes hold any (`studio.declined_line`, #1751), `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day). |
+| `wb studio` | `--json` (`{found, written, page: {version, lines, text}, notes, declined (wb notes' `declined:` lines, #1751), recipe, asking: {level, custom, limit, inputs, asks: {<topic>: {ask, why, how}}}}`; `inputs` `studio.ask_inputs()`, `limit` the paid limit or null) | *The studio*: first `Asking first: <level> · asks before: <topics that ask, offers and merge left out>` (`studio.asking_line`, #1720), then looks (`studio.look`), writes found.json from the driver's shell only, prints what was found in about 15 lines (`studio.report`: counts (`· N services` when any), a line per group, each item's tags (a service without its key `no key in this shell`), `+N more` past 8, other how-tos, whether the driver sees pictures), then `How you work (version V, N lines):` (`; its Asking section alone, the rest not written` when that is all it holds) and the page (or `How you work: not written`), `<Driver>'s notes (N):` (`studio.driver_name`) and the newest 20 as `<id> <Mon D> <text>`, the `Declined offers (never made again; wb notes): …` line when wb notes hold any (`studio.declined_line`, #1751), `Recipe: <path>` when one is found from the cwd, `toolupdates.studio_line()` (`Tools: N updates (wb upstream outdated)` or `Tools: not checked today (wb upstream outdated)`, from tool-updates.json alone, at most once a day). |
 | `wb studio page` | `--set-file F` (`-` stdin; UTF-8, 8,000 bytes at most), `--base VERSION` (needed with it; `''` or `none` for not written), `--allow-empty` | The page and its version; with `--set-file`, written over `--base` only: else exit 3, `How you work changed since version V (now W): read it again (wb studio page)`; empty text refused without `--allow-empty`; prints `version W` and `How you work saved: +A −D lines` (the log's `said`; an Asking line it set or turned for `github`, `coding` or `updates` writes its Settings row through, named after it: `(Settings › Keep tools up to date: tell me first)`), or `How you work unchanged`. A Settings write (`studio.page`). |
 | `wb studio limit [USD\|off]` | | Prints or sets the paid limit (`$2`, `0.50`, `off`; `0,50` too; rounded to cents, at least $0.01 and at most `LIMIT_MAX` $100,000; a thousands comma, `1,000`, refused; else exit 2): `Ask before paid media over: $2 a request, was off`. A Settings write (`studio.limit`), no dialog. |
 | `wb studio updates [auto\|ask\|off]` | | Prints or sets how the driver keeps the tools it uses up to date (studio.json's `tool_updates`, `studio.updates_mode`; missing or odd is `auto`): `Keep tools up to date: tell me first, was automatically`; another value exit 2. A Settings write (`tool-updates`), no dialog. *Keeping tools up to date*. |
@@ -14351,9 +14362,10 @@ $WB_HOME (~/.local/state/workbench)
   notes.md  notes.lock           wb notes: `- ` lines, answers to offers and `declined:` ones among them (#1751)
   studio/found.json              what the driver can use (*The studio*), written only by wb studio from the driver's shell: {"v": 1, ts,
                                  who: "Claude"|"OpenCode"|"another driver" (`other`, 2026-12-02)|"you", where: "terminal", cwd, sees_images: true|false|null,
-                                 counts: {apps, connected, commands, generators, howtos}, items: [{name, group: "pictures"|"3d"|"sound"|
-                                 "video"|"other", how: ["connected"|"command"|"howto"|"generator"|"app"…], online?, paid?, files_to?,
-                                 only_in?: "Claude Code"|"OpenCode", missing?, new}], howtos_other, recipes: [{path, seen}] (newest 10),
+                                 counts: {apps, connected, commands, generators, howtos, services}, items: [{name, group: "pictures"|"3d"|"sound"|
+                                 "video"|"other", how: ["connected"|"command"|"howto"|"service"|"generator"|"app"…], online?, paid?, files_to?,
+                                 only_in?: "Claude Code"|"OpenCode", missing?, key? (a service's API key variable's name, never
+                                 its value), key_set? (whether this shell has it set), new}], howtos_other, recipes: [{path, seen}] (newest 10),
                                  choose: [≤5 lines of ≤80, each ending with its source tag], choose_ts}
   studio/notes.json              the driver's notes: {"v": 1, notes: [{id (6 hex), ts, text (≤200)}]}, oldest first, at most 30, no
                                  `declined:` line (moved to notes.md, #1751);
@@ -15669,7 +15681,8 @@ questions on Ollama, a box there, 11 levels, a WebP take on an assets server, ei
 named in the state). `test_studio.py` (*The studio*, its own `WB_HOME`, `WB_STUDIO`, XDG data directory, `CLAUDE_CONFIG_DIR` and PATH: desktop
 entries grouped by category, hidden and unnamed ones left out; a connected server joining its app's row by name, a
 remote one's host, none online on localhost or the LAN, never a command or header in found.json; `only_in` whenever both
-drivers are here, none with one; the page's named commands, a missing one; how-tos joined or counted; `new`; `choose`
+drivers are here, none with one; the page's named commands, a missing one; how-tos joined or counted; a how-to naming an
+`*_API_KEY` a service in its description's group, `no key in this shell` when unset, its value never in found.json; `new`; `choose`
 and the recipes kept across looks, a choose written mid-look kept; an OpenCode driver's eyes from the cached catalog
 only; found.json never from an agent's shell or the web's child; macOS bundles by Info.plist; the page's exit 3, its log rows in line counts
 by who wrote it (a first one "from not written"; a driver's unasked write `by` `claude` or `opencode`, its rev
@@ -16358,7 +16371,7 @@ doc needs its own `!/` line).
   router, slices and tuning never read one) and `roster.tally`; **`LEARN_*`, `PROPOSE_*`** → *Roles that grow with use*.
 
 - **The studio** (`workbench/studio.py`, *The studio*): **found.json's keys** (`studio.discover`: `who`,
-  `counts`, `items[{name, group, how, online, paid, files_to, only_in, missing, new}]`, `howtos_other`,
+  `counts`, `items[{name, group, how, online, paid, files_to, only_in, missing, key, key_set, new}]`, `howtos_other`,
   `recipes`, `choose`, `choose_ts`) → the web app's Studio view and settings.py's `studio` group, which
   draw it without deciding anything, and *Files and formats*; **a group or a how** (`GROUPS`,
   `HOW_RANK`) → the view's names for them. **Asking first** (#1720): **a topic key** (`studio.TOPICS`: never
