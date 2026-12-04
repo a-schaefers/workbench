@@ -462,6 +462,9 @@ class Base(unittest.TestCase):
                           # the video engines (#1652, 2026-11-28): the test's own, so a user's
                           # videos.json never adds a row or a generator choice to a test's
                           WB_VIDEOS=str(tmp / "videos.json"),
+                          # the online services (2026-12-04): the test's own, so a user's services.json
+                          # never adds engines to a test's lists nor starts a refresh
+                          WB_SERVICES=str(tmp / "services.json"),
                           # the studio's page and paid limit: the test's own, so wb scout's Studio
                           # section never reads the user's How you work
                           WB_STUDIO=str(tmp / "studio"))

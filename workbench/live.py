@@ -39,6 +39,8 @@ HOME_FILES = {
     "hosted.json": frozenset({"settings", "stats", STATE}),    # the catalog: every API model's name
     "settings-changes.jsonl": _STUDIO,                         # Recent changes, each row's `changed`
     "notes.md": _STUDIO,                                       # wb notes: Studio lists them
+    # wb services: the online services' models, Studio's Online services and Settings' engine pickers
+    "service-models.json": frozenset({"studio", "settings"}),
     "stats.json": _STATS, "optimize.json": frozenset({"settings", "stats"}),
     "speed.json": _STATS, "speed-api.json": _STATS, "lessons.jsonl": _STATS,
     **{n: _SETTINGS for n in ("coding.json", "workflows.json", "splash.json", "experiments.json",

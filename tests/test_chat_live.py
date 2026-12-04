@@ -30,6 +30,7 @@ class Topics(Base):
         self.assertEqual(said(studio.notes_path()), {"settings", "studio"})                 # wb notes add
         self.assertEqual(said(home / "results.jsonl"), {"stats", live.STATE})               # wb accept
         self.assertEqual(said(home / "splash.json"), {"settings"})                          # wb splash
+        self.assertEqual(said(home / "service-models.json"), {"settings", "studio"})        # wb services refresh
         self.assertEqual(said(home / "runs" / "night" / "status.json"), {"settings", live.STATE})  # a run's phase
         self.assertEqual(said(home / "runs"), {"settings", live.STATE})                     # the first run's
         self.assertEqual(said(chat.chat_dir() / "messages.jsonl"), {"connect"})             # a token's latest

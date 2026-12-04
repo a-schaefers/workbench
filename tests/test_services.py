@@ -1,0 +1,242 @@
+"""Online media services as engines (`wb services`, workbench/services.py; the owner, 2026-12-04:
+"if I add APIs like … any number, i expect them to auto appear … that adds as a thing in the what
+Claude can use"). Each test has its own WB_HOME and services.json, and a made-up service,
+pixelforge, whose adapter is a Python script here: its `models` subcommand prints its list, `gen`
+writes a 1x1 PNG (or a WAV, an MP4 header) to {out}."""
+import io
+import json
+import os
+import sys
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from workbench import audio, cli, images, media, models, services, studio, videos
+from tests import test_workbench as tw  # the module: its test classes would run here too
+
+PNG = ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+ADAPTER = f'''import base64, json, os, sys
+if sys.argv[1] == "models":
+    if os.environ.get("PF_FAIL"):
+        sys.stderr.write("denied for key " + os.environ.get("PIXELFORGE_API_KEY", "") + "\\n")
+        sys.exit(1)
+    print(json.dumps(json.loads(os.environ.get("PF_MODELS") or "[]")))
+    sys.exit(0)
+model, out = sys.argv[2], sys.argv[3]
+if os.environ.get("PF_GEN_FAIL"):  # an adapter that echoes its request on an error
+    sys.stderr.write("Authorization: Bearer " + os.environ.get("PIXELFORGE_API_KEY", "") + "\\n")
+    sys.exit(2)
+open(out, "wb").write(base64.b64decode("{PNG}"))
+open(out + ".argv", "w").write(json.dumps(sys.argv[1:]))
+'''
+MODELS = [{"id": "flux-x", "kind": "image", "label": "Flux X", "price": "$0.04"},
+          {"id": "clip-1", "kind": "video", "price": "$0.10/s"},
+          {"id": "tune", "kind": "music"},
+          {"id": "bad id", "kind": "image"},       # a space: skipped
+          {"id": "mesh", "kind": "3d"},            # a kind wb doesn't make: skipped
+          "not an object"]
+
+
+class Services(tw.Base):
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.tmp.name)
+        # the engine files too: the test's own, never the user's (Base names only videos.json)
+        os.environ.update(WB_IMAGES=str(tmp / "images.json"), WB_AUDIO=str(tmp / "audio.json"))
+        self.adapter = tmp / "pixelforge.py"
+        self.adapter.write_text(ADAPTER)
+        self.cfg = Path(os.environ["WB_SERVICES"])
+        self.write({"pixelforge": self.entry()})
+        os.environ["PF_MODELS"] = json.dumps(MODELS)
+
+    def entry(self, **more) -> dict:
+        py = sys.executable
+        return {"label": "PixelForge", "key": "PIXELFORGE_API_KEY", "models": f"{py} {self.adapter} models",
+                "command": f"{py} {self.adapter} gen {{model}} {{out}} {{prompt}} {{width}} {{voice}}", **more}
+
+    def write(self, doc: dict) -> None:
+        self.cfg.write_text(json.dumps(doc))
+
+    def wb(self, *argv) -> tuple[int, str, str]:
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(list(argv))
+            except SystemExit as e:
+                code = e.code or 0
+        return code, out.getvalue(), err.getvalue()
+
+    # --- services.json ------------------------------------------------------------------------
+
+    def test_a_bad_entry_is_skipped_with_its_reason_and_the_good_ones_kept(self):
+        self.write({"//": "a comment", "pixelforge": self.entry(), "bad/name": self.entry(),
+                    "nomodels": {"command": "x {out}"}, "noout": self.entry(command="x {model}"),
+                    "keyvalue": self.entry(key="sk-live-123"), "slow": self.entry(timeout="10m")})
+        good, bad = services.load()
+        self.assertEqual(list(good), ["pixelforge"])
+        self.assertEqual(sorted(bad), ["bad/name", "keyvalue", "nomodels", "noout", "slow"])
+        self.assertIn("no '/'", bad["bad/name"])
+        self.assertIn("models is needed", bad["nomodels"])
+        self.assertIn("{out}", bad["noout"])
+        self.assertIn("never the key", bad["keyvalue"])
+        self.assertIn("seconds", bad["slow"])
+        self.cfg.write_text("{not json")
+        good, bad = services.load()
+        self.assertEqual(good, {})
+        self.assertIn("doesn't parse", bad["services.json"])
+
+    def test_a_models_list_keeps_only_what_wb_can_use(self):
+        got = services.parse_models(json.dumps(MODELS))
+        self.assertEqual([m["id"] for m in got], ["flux-x", "clip-1", "tune"])
+        self.assertEqual(got[0], {"id": "flux-x", "kind": "image", "label": "Flux X", "price": "$0.04"})
+        self.assertEqual(services.kind_of(got[2]), "audio")
+        for raw in ("{}", "nope"):
+            with self.assertRaises(ValueError):
+                services.parse_models(raw)
+
+    # --- the cache ----------------------------------------------------------------------------
+
+    def test_refresh_caches_the_list_and_a_day_later_it_is_due_again(self):
+        row = services.refresh()["pixelforge"]
+        self.assertEqual([m["id"] for m in row["models"]], ["flux-x", "clip-1", "tune"])
+        self.assertNotIn("error", row)
+        doc = json.loads(services.cache_path().read_text())
+        self.assertEqual(doc["v"], 1)
+        self.assertEqual(set(doc["services"]["pixelforge"]), {"ts", "ok_ts", "stamp", "models"})
+        e = services.load()[0]["pixelforge"]
+        self.assertFalse(services.due(e, row))
+        self.assertTrue(services.due(e, row, now=row["ts"] + services.TTL))
+        # a changed models command is a new list
+        self.assertTrue(services.due({**e, "models": e["models"] + " --all"}, row))
+
+    def test_a_failing_models_command_keeps_the_last_list_and_records_its_line_without_the_key(self):
+        services.refresh()
+        sentinel = "sk-sentinel-4f9a1c"
+        with mock.patch.dict(os.environ, PF_FAIL="1", PIXELFORGE_API_KEY=sentinel):
+            row = services.refresh(["pixelforge"])["pixelforge"]
+            code, out, _ = self.wb("services")
+        self.assertEqual([m["id"] for m in row["models"]], ["flux-x", "clip-1", "tune"])
+        self.assertIn("exited 1: denied for key [key]", row["error"])
+        self.assertNotIn(sentinel, services.cache_path().read_text())
+        self.assertNotIn(sentinel, out)
+        self.assertIn("last refresh failed", out)
+        e = services.load()[0]["pixelforge"]
+        self.assertFalse(services.due(e, row))   # tried again after RETRY, not on every read
+        self.assertTrue(services.due(e, row, now=row["ts"] + services.RETRY))
+
+    def test_a_stale_list_is_refreshed_once_in_the_background_never_waited_on(self):
+        with mock.patch.object(models, "_fake", return_value=False), \
+                mock.patch.object(services.subprocess, "Popen") as popen:
+            # a process without the key (the web app's server) leaves the list to the driver's shell
+            with mock.patch.object(services, "_spawned", False):
+                self.assertEqual(services.engines("image"), {})
+                self.assertEqual(popen.call_count, 0)
+            with mock.patch.object(services, "_spawned", False), \
+                    mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
+                self.assertEqual(services.engines("image"), {})  # nothing listed yet: answered at once
+                services.engines("video")
+                self.assertEqual(popen.call_count, 1)        # once a process
+                self.assertTrue(popen.call_args.kwargs["start_new_session"])
+        with mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
+            services.refresh_stale()  # the child's work: the stale lists refreshed
+        self.assertIn("pixelforge/flux-x", services.engines("image"))
+
+    # --- the engines ----------------------------------------------------------------------------
+
+    def test_each_model_is_an_engine_of_its_kind_online_paid_and_off_the_gpu(self):
+        services.refresh()
+        img, aud, vid = services.engines("image"), services.engines("audio"), services.engines("video")
+        self.assertEqual((list(img), list(aud), list(vid)), (["pixelforge/flux-x"], ["pixelforge/tune"],
+                                                             ["pixelforge/clip-1"]))
+        e = img["pixelforge/flux-x"]
+        self.assertEqual((e["label"], e["online"], e["paid"], media.on_gpu(e), media.online(e), e["price"]),
+                         ("Flux X · PixelForge", True, True, False, "pixelforge", "$0.04"))
+        self.assertEqual(audio.kind_of(aud["pixelforge/tune"]), "music")
+        # one command for every kind: {prompt} is audio's {text}, a placeholder the kind lacks is ""
+        argv = media.fill(aud["pixelforge/tune"]["command"], {"text": "a jig", "out": "o.wav", "seed": 1,
+                                                              "seconds": 5, "voice": "v1", "lyrics": ""})
+        self.assertEqual(argv[-5:], ["tune", "o.wav", "a jig", "", "v1"])
+        self.assertEqual(images.choices()["engines"],
+                         [{"name": "pixelforge/flux-x", "gpu": False, "service": "pixelforge",
+                           "label": "Flux X · PixelForge", "online": True, "paid": True, "price": "$0.04"}])
+
+    def test_wb_image_list_shows_them_and_engine_and_a_generator_role_take_one(self):
+        services.refresh()
+        code, out, _ = self.wb("image", "--list")
+        self.assertEqual(code, 0)
+        # never "ready" beside a missing key (the review, 2026-12-04)
+        self.assertIn("pixelforge/flux-x (online, paid): Flux X · PixelForge · $0.04 · needs PIXELFORGE_API_KEY, "
+                      "not set in this shell\n", out)
+        self.assertNotIn("ready", out)
+        with mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
+            self.assertIn("Flux X · PixelForge · $0.04 · ready\n", self.wb("image", "--list")[1])
+        self.assertEqual(cli._generator_why("image:pixelforge/flux-x"), "")
+        self.assertTrue(cli._online_gen("image:pixelforge/flux-x"))
+        self.assertIn("wb services", cli._generator_why("image:pixelforge/gone"))
+        outdir = Path(self.tmp.name) / "made"
+        code, out, err = self.wb("image", "a red fox", "--engine", "pixelforge/flux-x", "--out", str(outdir))
+        self.assertEqual(code, 0, err)
+        made = sorted(outdir.glob("*.png"))
+        self.assertEqual(len(made), 1)   # online: one candidate unless asked
+        self.assertEqual(json.loads(made[0].with_suffix(".json").read_text())["engine"], "pixelforge/flux-x")
+        self.assertIn("online: pixelforge made these", out)
+
+    # The review, 2026-12-04: only the models list's error was redacted; a generation runs the same
+    # adapter with the key in its environment, and its log's last lines went into wb's error
+    def test_a_failing_generation_says_no_key_in_its_error_or_its_log(self):
+        services.refresh()
+        sentinel = "sk-sentinel-7d2e0b"
+        outdir = Path(self.tmp.name) / "made"
+        with mock.patch.dict(os.environ, PF_GEN_FAIL="1", PIXELFORGE_API_KEY=sentinel):
+            code, out, err = self.wb("image", "a red fox", "--engine", "pixelforge/flux-x", "--out", str(outdir))
+        self.assertNotEqual(code, 0)
+        self.assertIn("Authorization: Bearer [key]", err)   # the adapter's line, said
+        logs = list(outdir.rglob("engine.log")) + list(Path(os.environ["WB_HOME"]).rglob("engine.log"))
+        self.assertTrue(logs)
+        for text in (out, err, *(f.read_text() for f in logs)):
+            self.assertNotIn(sentinel, text)
+
+    def test_a_local_engine_of_the_same_name_wins_and_a_service_model_is_never_the_default_unnamed(self):
+        services.refresh()
+        with self.assertRaisesRegex(KeyError, "no default image engine"):
+            images.engine(None)
+        local = Path(os.environ["WB_IMAGES"])
+        local.write_text(json.dumps({"pixelforge/flux-x": {"command": "true {out}"}, "mine": {"command": "true {out}"}}))
+        self.assertNotIn("service", images.pickable()["pixelforge/flux-x"])
+        self.assertEqual(images.engine(None)[0], "pixelforge/flux-x")  # the first of the user's own
+        local.write_text(json.dumps({"mine": {"command": "true {out}"}}))
+        self.assertEqual(images.engine(None)[0], "mine")
+        images.set_default("pixelforge/flux-x")  # named, it is the default
+        self.assertEqual(images.engine(None)[0], "pixelforge/flux-x")
+
+    # Every-engine loops read the user's own files only: wb scout's listing and licence check, the
+    # image servers' ports, studio's generator items, wb route seen's proposals (2026-12-04)
+    def test_no_every_engine_loop_runs_or_lists_a_services_models(self):
+        services.refresh()
+        self.assertEqual((images.engines(), audio.engines(), videos.engines()), ({}, {}, {}))
+        self.assertEqual(cli.image_lines(services=False), [])
+        self.assertEqual((audio.lines(services=False), videos.lines(services=False)), ([], []))
+        self.assertEqual(cli._ready_engines("image"), [])
+        self.assertEqual([e["name"] for e in studio.engines()], [])
+        self.assertIn("online services: 1 (pixelforge), 1 image, 1 audio, 1 video models", cli.services_scout_line())
+
+    # --- wb services -----------------------------------------------------------------------------
+
+    def test_wb_services_says_each_service_its_key_its_models_and_refresh_says_what_it_found(self):
+        code, out, _ = self.wb("services")
+        self.assertEqual(code, 0)
+        self.assertIn("pixelforge (PixelForge): key PIXELFORGE_API_KEY not set in this shell · no models listed · "
+                      "never listed", out)
+        self.assertIn("stale lists: wb services refresh", out)
+        code, out, _ = self.wb("services", "refresh")
+        self.assertEqual((code, out.strip()), (0, "pixelforge: 3 models (1 image, 1 audio, 1 video): "
+                                                  "wb image|audio|video --list shows them"))
+        with mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
+            code, out, _ = self.wb("services")
+        self.assertIn("key PIXELFORGE_API_KEY set · 1 image, 1 audio, 1 video models · listed just now", out)
+        self.assertEqual(self.wb("services", "refresh", "nope")[0], 2)
+        with mock.patch.dict(os.environ, PF_FAIL="1"):
+            code, out, _ = self.wb("services", "refresh", "pixelforge")
+        self.assertEqual(code, 1)
+        self.assertIn("pixelforge: refresh failed: the models command exited 1", out)
+        self.assertIn("kept the last list (1 image, 1 audio, 1 video)", out)

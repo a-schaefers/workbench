@@ -80,6 +80,7 @@
 .sd-name { font-weight: 600; }
 .sd-tags { display: block; color: var(--dim); }
 .view-in .sd-new { color: var(--accent-text); font-weight: 600; }
+.view-in .sd-warn { color: var(--warn-text); font-weight: 600; }  /* a role whose service model is gone (2026-12-04) */
 @media (min-width: 601px) {
   .sd-item { display: grid; grid-template-columns: minmax(7em, 12em) minmax(0, 1fr); gap: 12px; align-items: baseline; }
   .sd-tags { display: inline; }
