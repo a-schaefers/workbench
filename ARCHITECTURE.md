@@ -11153,14 +11153,19 @@ so against the user's settings and the shipped flows: refused whole, naming each
 `<key>: hidden character U+XXXX`: `scan.hidden_chars`, the skills scan's set: zero-width ones, bidi controls, tag
 characters, any other format character but the soft hyphen), a `card` or `schema` given as a path (the user's or
 the shipped ones by name only: a repo's card could carry tools, skills or MCP servers), a `role` or `escalate`
-entry that isn't one of the user's roles (never a model id), `skills` not a list of names, a `test` or `setup` that
-isn't one command line (they run in the agent's lane, as any flow's), a `file` param's default outside the repo
-(absolute, `~` or `..`: it is read into every spec), a `runs` param's default; and at the start
-(`runs.tighten`) for a stage on API in a local-only repo (`privacy.local_only`; wb start would refuse each item).
+entry that isn't one of the user's roles (never a model id), `skills` not a list of library skill names
+(`skills.NAME`), a `test` or `setup` that isn't one command line (they run in the agent's lane, as any flow's), a
+`file` param's default outside the repo (absolute, `~` or `..`: it is read into every spec), a `runs` param's
+default; and at the start for a `file` default that resolves outside the run's repo, symlinks followed (read from
+the run's repo, never the cwd: `runs.parse_params`' `confine`; a committed link to `~/.aws/credentials` passed the
+check by text, the review of 2026-12-03), and for a stage on API in a local-only repo (`runs.tighten`;
+`privacy.local_only`; wb start would refuse each item).
 Clamped, said in one line, `repo flow: <key> <was> -> <is> (why); …`, never asked (#1720): `budget_usd` to
 `--budget-usd`, else today's cap left (a lower one of the repo's stands), `budget_min` to `--budget-min`
-(`runs._budget`); a stage's `attempts` and `refix.max` to the shipped flows' most (`runs.shipped_most`: 3 and 2),
-`ask` to its card's (a report's 0, else `cli.ASK_DEFAULT` 2), `tools` to its card's when wider (none < read), and a
+(`runs._budget`; a `--budget-usd` past today's cap left without `--overnight` is told the cap pauses the run
+first, as any flow's: `runs._past_cap`); a stage's `attempts` and `refix.max` to the shipped flows' most (`runs.shipped_most`: 3 and 2),
+`ask` to its card's (a report's 0, else `cli.ASK_DEFAULT` 2; `validate` refuses any `ask` but a whole number, 0
+or more, so none passes the clamp as text), `tools` to its card's when wider (none < read), and a
 `role` that would move its stage from its card's GPU role to API dropped (the deepmode side and the roles decide
 the side, as for every flow; an `escalate` role may go to API, as the shipped fix-escalate does, inside the
 budget). The rest only narrows or shapes (`items`, `from`, `split`, `keep`, `batch`, `max_items`, `flow`,
@@ -12705,8 +12710,11 @@ the journal, `wb top --json`'s `runs`, `wb run feed` on a closed run, `wb flow i
 process with its command line));
 `test_flows_trust.py` (a repo's flow may only tighten: its budget clamped in one line and a user's same flow not, a
 role moving a stage to API dropped and a GPU-held deepmode left be, a stage on API in a local-only repo refused, a
-model id, a card or schema path and a file default outside the repo refused by key, a bidi, zero-width or tag
-character refused by code point, attempts, ask and tools clamped, the shipped flows loaded unchanged as `shipped`);
+model id, a card or schema path and a file default outside the repo refused by key, a file default through a
+symlink out of the repo refused and an in-repo one read from the run's repo whatever the cwd, a library skill
+named with a leading digit or past 32 letters not refused, a bidi, zero-width or tag character refused by code
+point, attempts, ask and tools clamped, an `ask` as text refused, the cap note on a budget past today's cap, the
+shipped flows loaded unchanged as `shipped`);
 `test_workbench.py` (end to end, one class per feature; `AgentSetup` and `RepoProfile`, #1295: each source's state
 and bytes, wb doctor's two lines, a global skill or AGENTS.md counted in `fixed_prompt`; a failing repo `test` sent back
 for a fix, the task's own after it, a report running neither, the parentheses, the repo's `skills` handed, the

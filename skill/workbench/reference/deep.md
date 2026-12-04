@@ -16,7 +16,8 @@ not on a repo's flow), `stages`. Each stage:
   `<run>-<id>-<n>`.
 - `card` (a role card) or `"kind": "code"`; `role` overrides the card's (significant, trivial,
   writing, a deep workflow's or the user's own). A report stage returns one object to `schema` (the card's unless given) with `tools`
-  read or none; a code stage changes code in its own worktree (`test`, `setup`, `ask`).
+  read or none; a code stage changes code in its own worktree (`test`, `setup`, `ask`: a whole
+  number of questions, 0 or more).
 - Its inputs: `items` (a list, or `"{params.<k>}"` of a list, files, runs or json param, never a
   string or file one: refused), or `from` an earlier stage,
   `split` a key of each earlier output that holds a list (one item per entry).
@@ -56,7 +57,8 @@ nothing.
 
 A plan file inside a git working tree (a repo's `.workbench/flows/`, or anywhere in a repo) is
 the repo's flow, not yours: it may only tighten. Hidden characters, a role that isn't one of the
-user's, a card or schema by path, or a `file` default outside the repo refuse it by key; a budget
+user's, a card or schema by path, or a `file` default outside the repo (read from the run's repo,
+links followed) refuse it by key; a budget
 over `--budget-usd` (else today's cap left), attempts or a refix past the shipped flows' (3, 2),
 `ask` or `tools` past its card's, or a `role` moving a GPU stage to API are clamped and said in
 one `repo flow:` line. Keep the flows you write in your scratch space, outside the repo.

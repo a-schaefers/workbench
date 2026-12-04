@@ -255,6 +255,7 @@ def repo_refusals(doc) -> list[str]:
     skills not a list of names; a test or setup not text; a `file` param's default outside the
     repo (it is read into every spec, and an API role sends it to the provider); a `runs` one (an
     earlier run's results: the orchestrator passes it)."""
+    from . import skills
     if not isinstance(doc, dict):
         return []
     errs = hidden_text(doc)
@@ -282,7 +283,9 @@ def repo_refusals(doc) -> list[str]:
                 errs.append(f"{where}: role {r!r} isn't one of your roles ({', '.join(roles)}): a repo's flow "
                             "names a role, never a model")
         sk = s.get("skills")
-        if sk is not None and not (isinstance(sk, list) and all(isinstance(x, str) and cards.NAME_RE.match(x)
+        # a library skill's name (skills.NAME: a leading digit, any length), not a card's: `3d-print`
+        # was refused (the review, 2026-12-03)
+        if sk is not None and not (isinstance(sk, list) and all(isinstance(x, str) and skills.NAME.match(x)
                                                                  for x in sk)):
             errs.append(f"{where}: skills is a list of your skills' names")
         for key in ("test", "setup"):
@@ -493,6 +496,10 @@ def validate(flow) -> list[str]:
             v = s.get(k)
             if v is not None and not (isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= top):
                 errs.append(f"{where}: {k} is a whole number from 1 to {top}")
+        # a stage's questions: a text "50" passed here and past tighten's clamp (it reads ints), then
+        # went to --ask-budget as was (the review, 2026-12-03)
+        if (v := s.get("ask")) is not None and not (isinstance(v, int) and not isinstance(v, bool) and v >= 0):
+            errs.append(f"{where}: ask is a whole number, 0 or more")
         if (s.get("batch") or 1) > 1 and s.get("flow") != "barrier":
             errs.append(f"{where}: a batch waits for all its inputs: flow barrier")
         if (s.get("batch") or 1) > 1 and code:
@@ -742,11 +749,15 @@ def _one_param(t: str, v, repo: Path | None, base: str | None):
     return v if isinstance(v, str) else str(v)
 
 
-def parse_params(flow: dict, given: list[str], repo: Path | None = None, base: str | None = None) -> dict:
+def parse_params(flow: dict, given: list[str], repo: Path | None = None, base: str | None = None,
+                 confine: Path | None = None) -> dict:
     """--param k=v, each by its declared type; RuntimeError with why. A list is JSON or comma
     separated; a file is read (16 KB); files is a pathspec matched at ``base`` in ``repo``
     (committed files only, each an item {file, name, stem, dir}); runs is an earlier run's final
-    results. One left out takes its `default`, or stays absent when `optional`."""
+    results. One left out takes its `default`, or stays absent when `optional`. With ``confine``
+    (a repo's flow: the run's repo), a `file` default is read from inside it only, symlinks
+    followed first: a committed `notes.txt -> ~/.aws/credentials`, or a relative default read from
+    the orchestrator's cwd, put a file from outside the repo in every spec (the review, 2026-12-03)."""
     decl = {k: param_decl(v) for k, v in (flow.get("params") or {}).items()}
     out = {}
     for kv in given or ():
@@ -760,6 +771,12 @@ def parse_params(flow: dict, given: list[str], repo: Path | None = None, base: s
             out[k] = d["default"]
             if d["type"] in ("string", "int", "list", "json"):
                 typed.add(k)
+            elif d["type"] == "file" and confine is not None:
+                inside = (confine / str(d["default"])).resolve()
+                if not _inside(inside, confine):
+                    raise RuntimeError(f"param {k}: default {d['default']!r} is outside the repo: a repo's flow "
+                                       f"reads only its own files (--param {k}=<file> passes one)")
+                out[k] = str(inside)
     for k in list(out):
         t = decl[k]["type"]
         try:
@@ -2909,6 +2926,11 @@ def need(name: str) -> Run:
     return run
 
 
+def _past_cap(usd_: float, left: float) -> str:
+    return (f"budget: {meter.usd(usd_)} asked, today's cap leaves {meter.usd(left)}: the cap pauses the run "
+            "first (--overnight goes on past midnight)")
+
+
 def _budget(flow: dict, a, said: list, clamped: list | None = None) -> tuple[float | None, float | None]:
     """(dollars, GPU minutes) the run may spend: --budget-usd, else the flow's, else what the day
     cap leaves today; never past the cap's rest (the cap still checks every start). A repo's flow
@@ -2925,6 +2947,8 @@ def _budget(flow: dict, a, said: list, clamped: list | None = None) -> tuple[flo
         usd_ = top if mine is None else mine if top is None else min(mine, top)
         if mine is None and a.budget_usd is None and left is not None:
             said.append(f"budget: today's cap left, {meter.usd(left)} (--budget-usd sets less)")
+        elif left is not None and usd_ is not None and usd_ > left and not a.overnight:
+            said.append(_past_cap(usd_, left))  # as a user's flow is told (the review, 2026-12-03)
         mins = flow.get("budget_min")
         if mins is not None and a.budget_min is not None and mins > a.budget_min:
             clamped.insert(1 if len(clamped) and clamped[0].startswith("budget ") else 0,
@@ -2936,8 +2960,7 @@ def _budget(flow: dict, a, said: list, clamped: list | None = None) -> tuple[flo
         if left is not None:
             said.append(f"budget: today's cap left, {meter.usd(left)} (--budget-usd sets less)")
     elif left is not None and usd_ > left and not a.overnight:
-        said.append(f"budget: {meter.usd(usd_)} asked, today's cap leaves {meter.usd(left)}: the cap "
-                    "pauses the run first (--overnight goes on past midnight)")
+        said.append(_past_cap(usd_, left))
     mins = a.budget_min if a.budget_min is not None else flow.get("budget_min")
     return usd_, mins
 
@@ -2971,7 +2994,7 @@ def cmd_start(a) -> None:
         _die(f"no commit {a.base or 'HEAD'} in {repo}")
     try:
         given = [*(parse_args(flow, a.args) if getattr(a, "args", None) else []), *(a.param or [])]
-        params = parse_params(flow, given, repo, base)
+        params = parse_params(flow, given, repo, base, repo if source == "repo" else None)
         for s in stages(flow):  # a json param that holds no list: refused, dry run or not (#1601)
             _items_of(s, Run("-"), params)
         exists = existing(flow, params, repo, base)

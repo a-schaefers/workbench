@@ -2,6 +2,7 @@
 from a repo's `.workbench/flows/`, or any --plan file in a git working tree, is someone else's
 text; what it asks past the user's settings and the shipped flows is clamped and said in one line,
 or refused by key (runs.flow_source, repo_refusals, tighten, _budget)."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -164,3 +165,49 @@ class RepoFlows(Base):
         (self.repo / "plan.json").write_text(json.dumps(AUDIT))
         self.assertEqual(runs.flow_source(plan=str(self.repo / "plan.json")), "repo")
         self.assertEqual(runs.flow_source(plan=str(self.repo_flow({**AUDIT, "name": "theirs"}))), "repo")
+
+    def test_a_repo_flows_file_default_is_read_from_the_runs_repo_and_never_through_a_symlink_out_of_it(self):
+        # the review, 2026-12-03: a committed `notes.txt -> ~/.aws/credentials` passed repo_refusals
+        # and its target went into every spec; a relative default was read from the caller's cwd
+        tmp = Path(self.tmp.name)
+        (tmp / "secret.txt").write_text("SECRET-TOKEN\n")
+        (self.repo / "notes.txt").symlink_to(tmp / "secret.txt")
+        flow = {**AUDIT, "name": "lnk", "params": {"areas": "list", "f": {"type": "file", "default": "notes.txt"}}}
+        code, _, err = self.start("rlnk", self.repo_flow(flow), "--param", "areas=a", "--dry-run")
+        self.assertEqual(code, 1, err)
+        self.assertIn("param f: default 'notes.txt' is outside the repo", err)
+        with contextlib.chdir(self.repo):  # a user's flow: read as before, from the cwd, the link followed
+            self.assertEqual(runs.parse_params(flow, ["areas=a"], self.repo)["f"], "SECRET-TOKEN\n")
+        # an in-repo default is the repo's file, whatever directory the start runs from
+        (self.repo / "brief.txt").write_text("the repo's brief\n")
+        (tmp / "brief.txt").write_text("the cwd's file\n")
+        flow["params"]["f"]["default"] = "brief.txt"
+        with contextlib.chdir(tmp):
+            got = runs.parse_params(flow, ["areas=a"], self.repo, confine=self.repo)
+        self.assertEqual(got["f"], "the repo's brief\n")
+        code, _, err = self.start("rbrief", self.repo_flow(flow), "--param", "areas=a")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(runs.Run("rbrief").spec["params"]["f"], "the repo's brief\n")
+
+    def test_a_stages_ask_as_text_is_refused_so_the_clamp_sees_every_one(self):
+        flow = json.loads(json.dumps(BUILD))
+        flow["stages"][0]["ask"] = "50"
+        self.assertIn("stage code: ask is a whole number, 0 or more", runs.validate(flow))
+        for bad in (-1, True, 1.5):
+            flow["stages"][0]["ask"] = bad
+            self.assertIn("stage code: ask is a whole number, 0 or more", runs.validate(flow))
+        flow["stages"][0]["ask"] = 0
+        self.assertEqual(runs.validate(flow), [])
+
+    def test_a_repo_flow_naming_a_library_skill_with_a_leading_digit_or_a_long_name_is_not_refused(self):
+        flow = json.loads(json.dumps(BUILD))
+        flow["stages"][0]["skills"] = ["3d-print", "a-skill-name-well-past-thirty-two-letters"]
+        self.assertEqual(runs.repo_refusals(flow), [])
+        flow["stages"][0]["skills"] = ["../x"]
+        self.assertIn("stage code: skills is a list of your skills' names", runs.repo_refusals(flow))
+
+    def test_a_repo_flow_started_with_a_budget_past_todays_cap_is_told_the_cap_pauses_it_first(self):
+        code, out, err = self.start("rcap", self.repo_flow({**AUDIT, "name": "cap"}), "--param", "areas=a",
+                                    "--budget-usd", "9")
+        self.assertEqual(code, 0, err)
+        self.assertIn("budget: $9.00 asked, today's cap leaves $5.00: the cap pauses the run first", out)
