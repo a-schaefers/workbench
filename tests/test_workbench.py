@@ -51239,6 +51239,154 @@ class ApiSpendKeyhole(_KeyholeTest):
         self.assertEqual(len(store.read_jsonl(meter.ledger_path())[0]), 1)
 
 
+
+class ApiSpendByReference(_KeyholeTest):
+    """#1809 (#1737's third scan, 2026-12-04): input the provider fetches by reference (a URL
+    document or image, a file id, Gemini's fileData, a stored context, a server-side tool) is
+    priced in the day cap's room at the model's whole window, never at its few bytes."""
+
+    URL = "https://example.com/400-page-manual.pdf"
+    TEXT = {"type": "text", "text": "summarise it"}
+    # each kind of reference, as its API spells it
+    REFS = {
+        "Anthropic's URL document": {"messages": [{"role": "user", "content": [
+            {"type": "document", "source": {"type": "url", "url": URL}}, TEXT]}]},
+        "Anthropic's URL image": {"messages": [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}]}]},
+        "Anthropic's file source": {"messages": [{"role": "user", "content": [
+            {"type": "document", "source": {"type": "file", "file_id": "file_011"}}]}]},
+        "a URL image in a tool result": {"messages": [{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": [
+                {"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}]}]}]},
+        "Chat's https image_url": {"messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}]},
+        "Chat's file id": {"messages": [{"role": "user", "content": [
+            {"type": "file", "file": {"file_id": "file-abc"}}]}]},
+        "a video_url": {"messages": [{"role": "user", "content": [
+            {"type": "video_url", "video_url": {"url": "https://example.com/v.mp4"}}]}]},
+        "Responses' input_image URL": {"input": [{"role": "user", "content": [
+            {"type": "input_image", "image_url": "https://example.com/a.png"}]}]},
+        "Responses' input_file URL": {"input": [{"role": "user", "content": [
+            {"type": "input_file", "file_url": URL}]}]},
+        "Responses' input_file id": {"input": [{"role": "user", "content": [
+            {"type": "input_file", "file_id": "file-abc"}]}]},
+        "previous_response_id": {"previous_response_id": "resp_123", "input": "go on"},
+        "a conversation": {"conversation": "conv_123", "input": "go on"},
+        "an item_reference": {"input": [{"type": "item_reference", "id": "rs_123"}]},
+        "a stored prompt": {"prompt": {"id": "pmpt_123"}, "input": "go on"},
+        "Gemini's YouTube fileData": {"contents": [{"role": "user", "parts": [
+            {"fileData": {"fileUri": "https://www.youtube.com/watch?v=x", "mimeType": "video/mp4"}}]}]},
+        "Gemini's file_data, snake_case": {"contents": [{"role": "user", "parts": [
+            {"file_data": {"file_uri": "gs://bucket/long.mp4", "mime_type": "video/mp4"}}]}]},
+        "Gemini's cached content": {"cachedContent": "cachedContents/abc", "contents": []},
+        "Converse's S3 document": {"messages": [{"role": "user", "content": [
+            {"document": {"format": "pdf", "name": "m", "source": {"s3Location": {"uri": "s3://b/m.pdf"}}}}]}]},
+        "Anthropic's web_search tool": {"messages": [], "tools": [
+            {"type": "web_search_20250305", "name": "web_search", "max_uses": 50}]},
+        "Anthropic's web_fetch tool": {"messages": [], "tools": [
+            {"type": "web_fetch_20250910", "name": "web_fetch"}]},
+        "OpenAI's file_search tool": {"input": "go", "tools": [{"type": "file_search"}]},
+        "Gemini's google_search tool": {"contents": [], "tools": [{"google_search": {}}]},
+        "Gemini's urlContext tool": {"contents": [], "tools": [{"urlContext": {}}]},
+        "Anthropic's MCP connector": {"messages": [], "mcp_servers": [{"type": "url", "url": "https://x"}]},
+        "OpenRouter's web plugin": {"messages": [], "plugins": [{"id": "web"}]},
+        "Chat's web_search_options": {"messages": [], "web_search_options": {}},
+    }
+    PNG = "iVBORw0KGgo" * 40
+    # what OpenCode sends: every file and image inline, and the model's own words naming URLs
+    PLAIN = {
+        "a data: URI image": {"messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PNG}"}}]}]},
+        "Responses' data: image and file": {"input": [{"role": "user", "content": [
+            {"type": "input_image", "image_url": f"data:image/png;base64,{PNG}"},
+            {"type": "input_file", "filename": "a.pdf", "file_data": "data:application/pdf;base64,JVBE"}]}],
+            "store": False},
+        "Anthropic's base64 image": {"messages": [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}}]}]},
+        "Gemini's inlineData": {"contents": [{"role": "user", "parts": [
+            {"inlineData": {"mimeType": "image/png", "data": PNG}}]}]},
+        "a webfetch call and its result": {"messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "webfetch",
+                                               "input": {"url": URL, "file_id": "x"}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                          "content": "fetched: " + URL}]}],
+            "tools": [{"name": "webfetch", "input_schema": {"type": "object", "properties": {
+                "url": {"type": "string"}, "source": {"type": "url"}}}}]},
+        "a Gemini functionCall naming a URI": {"contents": [{"role": "model", "parts": [
+            {"functionCall": {"name": "read", "args": {"fileUri": "gs://b/x"}}}]}],
+            "tools": [{"functionDeclarations": [{"name": "read"}]}]},
+        "Chat tools and a call's arguments": {"messages": [
+            {"role": "assistant", "tool_calls": [{"id": "c", "type": "function", "function": {
+                "name": "webfetch", "arguments": json.dumps({"url": URL})}}]}],
+            "tools": [{"type": "function", "function": {"name": "webfetch", "parameters": {
+                "type": "object", "properties": {"image_url": {"type": "string"}}}}}]},
+    }
+
+    def meter(self, cap=5):
+        from workbench import meter
+        store.write_json(Path(os.environ["WB_ROUTES"]), {"v": 1, "day_usd": cap, "roles": {}})
+        m = self.model()
+        m.config = {"cost": [{"input": 3, "output": 15}], "limit": {"context": 131072, "output": 32768}}
+        m.extra = {"catalog_limit": {"context": 200_000, "output": 64_000}}
+        mt = meter.Meter(self.task, m)
+        mt.begin(1)
+        return meter, m, mt
+
+    def test_each_input_the_provider_fetches_by_reference_is_found_and_opencodes_inline_bodies_are_not(self):
+        for name, body in self.REFS.items():
+            with self.subTest(name):
+                self.assertIsNotNone(self.kh_mod.by_reference({"model": "m", **body}))
+        for name, body in self.PLAIN.items():
+            with self.subTest(name):
+                self.assertIsNone(self.kh_mod.by_reference({"model": "m", **body}))
+
+    def test_a_body_holding_a_reference_is_priced_at_the_models_own_window_and_a_plain_one_as_before(self):
+        # the issue's body: a URL PDF and a web_search tool with max_tokens 1 held $0.0002
+        meter, m, mt = self.meter()
+        window = 200_000 * 3 / 1e6 + 1 * 15 / 1e6              # the catalog's window, not the layer's
+        for name, body in self.REFS.items():
+            body = {"model": m.name, "max_tokens": 1, **body}
+            size = len(json.dumps(body))
+            with self.subTest(name):
+                self.assertAlmostEqual(mt.worst(body, size), window)
+                self.assertAlmostEqual(mt.room(body, size), 5 - window)
+        for name, body in self.PLAIN.items():
+            body = {"model": m.name, "max_tokens": 1, **body}
+            size = len(json.dumps(body))
+            with self.subTest(name):
+                self.assertAlmostEqual(mt.worst(body, size),
+                                       (meter.body_tokens(body, size) * 3 + 15) / 1e6)
+                self.assertLess(mt.worst(body, size), 0.1)
+        m.extra = {}                                           # no catalog limit: the entry's
+        self.assertEqual(meter.ref_window(m), 131072)
+        m.config = {"cost": [{"input": 3, "output": 15}]}      # no window at all: the largest sold
+        self.assertEqual(meter.ref_window(m), meter.REF_WINDOW)
+
+    def test_parallel_url_documents_at_the_keyholes_port_never_pass_the_day_cap(self):
+        # the issue's scenario: 20 posts at once of a URL PDF the provider bills at 200K input
+        # tokens ($0.60 each) all went out on a $5 cap; each now holds $0.60 while it flies, so
+        # the ninth waits for those in flight to land and then finds no room
+        meter, m, mt = self.meter()
+        kh = self.keyhole(m, **mt.hooks())
+        self.up.mode, self.up.status, self.up.ctype, self.up.head = "raw", 200, "text/event-stream", 1.5
+        self.up.pieces = [b'data: {"model": "m", "usage": {"prompt_tokens": 200000, "completion_tokens": 1}}\n\n',
+                          b"data: [DONE]\n\n"]
+        body = {"model": m.name, "stream": True, "max_tokens": 1,
+                **self.REFS["Chat's https image_url"]}
+        codes = []
+
+        def send():
+            codes.append(self.post(kh, body=body)[0])
+        threads = [threading.Thread(target=send) for _ in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        self.assertEqual(len(self.up.seen), 8)                  # $4.80 sent of the 20's $12.00
+        self.assertEqual(sorted(codes), [200] * 8 + [400] * 12)
+        self.assertLessEqual(meter.today()["usd"], 5)
+        self.assertEqual(self.task.status["api_stop"]["guard"], "spend")
+
 class Privacy(_KeyholeTest):
     """Privacy for API roles (#1021): a per-repo or per-task local_only, a standing copy that
     holds a credential refused, token
