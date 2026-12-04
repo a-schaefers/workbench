@@ -14,8 +14,8 @@
   // the rest of the role under More; then the rows for every role, and the power groups
   // titles in English, as the server's rows name them; each said through t() where it is drawn
   const GROUPS = [['significant', i18nKey('Complex coding')], ['trivial', i18nKey('Trivial coding')], ['writing', i18nKey('English writing')],
-    ['asking', i18nKey('Asking first')], ['shared', i18nKey('Agents and roles')], ['gpu', i18nKey('GPU')], ['api', i18nKey('API')],
-    ['setup', i18nKey('What your agents get')], ['workflows', i18nKey('Deep workflows')], ['web', i18nKey('Web app')], ['terminal', i18nKey('Terminal')],
+    ['asking', i18nKey('Asking first')], ['shared', i18nKey('Orchestrator and subagents')], ['gpu', i18nKey('GPU')], ['api', i18nKey('API')],
+    ['setup', i18nKey('What subagents get')], ['workflows', i18nKey('Deep workflows')], ['web', i18nKey('Web app')], ['terminal', i18nKey('Terminal')],
     ['experimental', i18nKey('Experimental')]]
   const SEG_MAX = 4                     // a segmented control up to this many choices, a <select> past it
   const OTHER = '\u0000other'           // the select's "Other model…" (never a model id: a NUL)
@@ -95,7 +95,8 @@
     try { localStorage.setItem(OPEN_KEY, JSON.stringify(openState)) } catch {}
   }
   // who made a change, as settings-changes.jsonl's `by` says (store.caller_kind, or the web's click)
-  const BY: Record<string, string> = { web: t('the web app'), claude: 'Claude', opencode: 'OpenCode', terminal: t('the terminal'), agent: t('an agent'), other: t('another driver') }
+  // (an agent's call is a subagent's, WB_TASK; `other` another tool's orchestrator: never a bare "agent", the unslop rules)
+  const BY: Record<string, string> = { web: t('the web app'), claude: 'Claude', opencode: 'OpenCode', terminal: t('the terminal'), agent: t('a subagent'), other: t('another orchestrator agent') }
   const byWord = (by: string) => BY[by] || by || t('someone')
   const ago = (ts: number) => {
     const s = Math.max(0, Date.now() / 1000 - ts)
@@ -160,7 +161,9 @@
     if (row && row.kind === 'number' && row.unit === 'usd') return t('${amount}/day', { amount: v })
     if (row && row.kind === 'number' && row.unit === 'usd-request') return t('${amount} a request', { amount: v })
     const c = row && Array.isArray(row.choices) && row.choices.find(x => x.value === v)
-    return c ? t(plainLabel(c.label)) : String(v)
+    // a model list's choice by its name alone: its provider, window and price made a change line of
+    // two lines a side (the unslop pass, 2026-12-04)
+    return c ? t(plainLabel(row!.other ? c.label.split(' · ')[0] : c.label)) : String(v)
   }
   function okWords(before: SettingRow | undefined, after: SettingRow | undefined, value: unknown, body: any) {
     if (!before) return body.said ? t(body.said) : t('Done.')
@@ -209,7 +212,7 @@
         said = body.page ? t(body.page) : t("{label} wasn't changed: {why}", { label: before ? t(before.label) : key, why: sentence(t(raw.replace(/^wb: /, ''))) })
         refused.set(key, { line: said, said: raw })
       }
-    } catch { said = t("The computer didn't answer: Settings shows what it says now."); lost = true }
+    } catch { said = t("The computer didn't answer. Settings reads what it holds now."); lost = true }
     wrote = reads + 1
     lastWrite = Date.now()
     queue.shift()
@@ -399,13 +402,17 @@
 
   // Add a role (#1625), a role's Used for and skill upload (#1652): its fields, sent as one JSON
   // string by its button; a field left wrong says why under the form, nothing sent
-  function form(row: SettingRow, box: HTMLElement) {
+  // ``shown``: the label the row is drawn under: a lone field of that name is labelled by it, never
+  // again above its box ("Used for" twice under a role's, the unslop pass, 2026-12-04)
+  function form(row: SettingRow, box: HTMLElement, shown = '') {
     if (row.text) box.append(para('small set-says', t(row.text)))
     const got: Record<string, () => string> = {}
     const line = el('div', 'set-form')
+    const lone = (row.fields ?? []).length === 1 && row.fields![0].label === shown
     for (const f of row.fields ?? []) {
       const lab = el('label', 'set-field')
-      lab.append(el('span', 'small', f.optional ? t('{label} (optional)', { label: t(f.label) }) : t(f.label)))
+      if (lone) lab.setAttribute('aria-label', t(f.label))
+      else lab.append(el('span', 'small', f.optional ? t('{label} (optional)', { label: t(f.label) }) : t(f.label)))
       if (f.kind === 'select') {
         const sel = el('select', 'set-select')
         for (const c of f.choices ?? []) { const o = el('option', '', t(c.label)); o.value = c.value; if (c.says) o.title = t(c.says); sel.append(o) }
@@ -427,14 +434,26 @@
         lab.append(input)
         got[f.name] = () => text
       } else {
-        const input = el('input', 'set-text')
-        input.type = 'text'
+        // `lines`: a box that tall, its text shown whole where one line cut it (a role's Used for);
+        // still one line of text, as the input it replaced kept it: Enter adds none, and a pasted
+        // line break is a space (the unslop judge, 2026-12-04: a multi-line Used for reached routes.json)
+        const input = f.lines ? el('textarea', 'set-text set-area') : el('input', 'set-text')
+        if (input instanceof HTMLTextAreaElement) {
+          input.rows = f.lines!
+          input.addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault() })
+          input.addEventListener('input', () => {
+            if (!input.value.includes('\n')) return
+            const at = input.selectionStart
+            input.value = input.value.replace(/\n/g, ' ')  // one for one: the caret stays where it was
+            input.setSelectionRange(at, at)
+          })
+        } else input.type = 'text'
         input.dataset.field = f.name
         if (f.max) input.maxLength = f.max
         if (f.hint) input.placeholder = t(f.hint)
         if (f.value) input.value = f.value  // a role's Used for as it is (#1652)
         lab.append(input)
-        got[f.name] = () => input.value.trim()
+        got[f.name] = () => input.value.replace(/[\r\n]+/g, ' ').trim()
       }
       line.append(lab)
     }
@@ -450,7 +469,8 @@
       const bad = (row.fields ?? []).find(f => !f.optional && !v[f.name]
         || f.pattern && v[f.name] && !new RegExp(f.pattern).test(v[f.name]!))
       why.hidden = !bad
-      if (bad) { why.textContent = `${t(bad.label)}: ${bad.hint ? `${t(bad.hint)}.` : t('needed.')}`; return }
+      // a value given but refused by its pattern says the rule (`rule`); one missing, that it's needed
+      if (bad) { why.textContent = `${t(bad.label)}: ${v[bad.name] && (bad.rule || bad.hint) ? `${t((bad.rule || bad.hint)!)}.` : t('needed.')}`; return }
       send(row.key, JSON.stringify(v))
     })
     line.append(b)
@@ -475,7 +495,12 @@
   }
 
   // ``via``: where a choice's click goes instead of send (Asking first's card: a mirrored row under a level, #1747)
-  function drawRow(row: SettingRow, title = '', via?: (key: string, value: string) => void) {
+  // A row on a role's card named without the role (``base``, its label): "Complex coding skills" under
+  // the card "Complex coding" said the role on every row (the unslop pass, 2026-12-04). The label
+  // kept whole for the screen reader's name, the toasts and Recent changes
+  const ownName = (label: string, base: string) =>
+    base && label.startsWith(base + ' ') ? label.charAt(base.length + 1).toUpperCase() + label.slice(base.length + 2) : label
+  function drawRow(row: SettingRow, title = '', via?: (key: string, value: string) => void, base = '') {
     const box = el('div', 'set-row')
     box.dataset.key = row.key
     box.dataset.kind = row.kind
@@ -495,11 +520,12 @@
     if (row.kind === 'note') { box.append(para('small set-note', t(row.text || row.label))); return ask(row.text || row.label) }
     // a role's GPU|API with no API provider: its sentence alone (the shared group's line says how to add one)
     if (row.fixed) { if (row.says) box.append(para('small set-says', t(row.says))); return box }
-    if (row.label && row.label !== title) box.append(el('div', 'set-label', t(row.label)))  // a role's own row: its card's name
+    const named = ownName(row.label, base)
+    if (row.label && row.label !== title) box.append(el('div', 'set-label', t(named)))  // a role's own row: its card's name
     if (row.kind === 'choice') choice(row, box, via)
     else if (row.kind === 'number') number(row, box)
     else if (row.kind === 'action') action(row, box)
-    else if (row.kind === 'form') form(row, box)
+    else if (row.kind === 'form') form(row, box, named)
     else if (row.text) box.append(para('small', t(row.text)))
     if (row.changed) box.append(el('p', 'small set-changed', t('Changed by {who}', { who: byWord(row.changed.by) }) + ` · ${ago(row.changed.ts)}`))
     const no = refused.get(row.key)
@@ -590,7 +616,7 @@
         b.type = 'button'
         b.setAttribute('role', 'switch')
         b.setAttribute('aria-checked', String(tp.ask))
-        b.setAttribute('aria-label', t('{topic}: ask first', { topic: tp.topic }))
+        b.setAttribute('aria-label', t('{topic}: ask first', { topic: t(tp.about) }))
         b.dataset.value = tp.topic
         if (locked) b.title = t('{level} sets this: a click switches to Custom, from {level}', { level: levelName(level) })
         b.disabled = busy
@@ -604,14 +630,18 @@
         if (locked) m.classList.add('set-locked')
         li.append(m)
       }
-      li.append(el('p', 'small set-why', `${tp.topic} · ${t(tp.why)}`))
+      // the why alone (the unslop pass, 2026-12-04): the topic's key read as code ("github · …"), under a
+      // mirrored row it repeated the choice drawn above it ("Settings › Posting to GitHub: Automatic"), and the level's
+      // own name ("normal level") under every switch said the level drawn above them all
+      const why = String(tp.why || '').replace(new RegExp(`^${level} level(?:: |; |$)`), '')
+      if (!mirror && why) li.append(el('p', 'small set-why', why.charAt(0).toUpperCase() + why.slice(1)))
       for (const k of r.under?.[tp.topic] || []) { const u = by(k); if (u) li.append(drawRow(u, '')) }
       list.append(li)
     }
     card.append(list)
     if (r.unknown?.length) card.append(para('small set-why', t('In How you work, not a topic (ignored): {topics}', { topics: r.unknown.join(', ') })))
     card.append(para('small set-why set-ask-foot', custom
-      ? t("Each switch you set is a line in How you work's Asking section (in Studio), which beats the level. Choosing a level again drops them. {who} adds one when you tell it, and says so.", { who: r.who || who })
+      ? t('Each switch you set is saved as a line in How you work (Studio) and beats the level. Choosing a level again clears them. {who} adds a line when you tell it to.', { who: r.who || who })
       : t("The grayed controls are {level}'s. Click one, or choose Custom, to set each topic yourself, starting from {level}.", { level: levelName(level) })))
     return card
   }
@@ -680,14 +710,15 @@
         card.classList.add('set-card')
         card.dataset.group = g
         if (!FOLD.has(g)) card.append(el('h3', '', t(title)))
-        for (const r of mine) if (!r.more) card.append(drawRow(r, title))
+        const base = mine.find(r => r.key === `role-${g}`)?.label || ''  // a role's card: its rows by their own names
+        for (const r of mine) if (!r.more) card.append(drawRow(r, title, undefined, base))
         const more = mine.filter(r => r.more)
         if (more.length) {
           const k = `more:${g}`, fold = el('details', 'set-more')
           fold.open = isOpen(k, false)
           fold.append(el('summary', '', t('More')))
           fold.addEventListener('toggle', () => { if (fold.open !== isOpen(k, false)) setOpen(k, fold.open) })
-          for (const r of more) fold.append(drawRow(r, title))
+          for (const r of more) fold.append(drawRow(r, title, undefined, base))
           card.append(fold)
         }
         out.append(card)

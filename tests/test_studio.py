@@ -945,7 +945,7 @@ class AskingFirst(tw.Base):
         self.assertIn('"stop asking me about money")', text)
         [row] = self.changes()
         self.assertEqual((row["key"], row["label"], row["from"], row["to"], row["by"], row["said"], row["version"]),
-                         ("studio.ask-spend", "Asking first: spend", "default", "never", "claude",
+                         ("studio.ask-spend", "Asking first: Spending money", "default", "never", "claude",
                           "Added to How you work: never ask about spend; Asking first: custom (from normal)",
                           studio.page()[1]))
         self.assertEqual(self.wb("studio", "ask", "spend", "default", "--said", "ask me about money again")[1],

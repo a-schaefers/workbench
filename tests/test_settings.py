@@ -120,20 +120,20 @@ class Settings(Rows):
         self.assertEqual((by["cap"]["kind"], by["cap"]["value"], by["cap"]["unit"]), ("number", 5.0, "usd"))
         self.assertTrue(by["api-trivial"]["other"])
         self.assertEqual(by["api-trivial"]["value"], "deepseek/deepseek-flash")
-        self.assertEqual(by["role-trivial"]["says"], "Trivial coding runs on this machine's GPU.")
+        self.assertEqual(by["role-trivial"]["says"], "Runs on this machine's GPU: your code stays here.")
 
     def test_the_cap_row_says_todays_api_spend_once_a_role_is_on_api_and_no_row_of_its_own_does(self):
         # #1339's UX review (2026-11-26): the day's spend, which decides whether API tasks stop,
         # was its own "Spend today" row 3.4k px down the page from the cap it is checked against
         says = lambda: {r["key"]: r for r in settings.rows(fresh=True)}["cap"]["says"]
-        self.assertEqual(says(), "API tasks stop for the day at $5 of spend.")  # all GPU, nothing spent
+        self.assertEqual(says(), "API tasks stop for the day at $5.")  # all GPU, nothing spent
         doc = json.loads(self.routes.read_text())
         doc["roles"]["trivial"]["via"] = "api"
         self.routes.write_text(json.dumps(doc))
-        self.assertEqual(says(), "API tasks stop for the day at $5 of spend: $0 so far today.")
+        self.assertEqual(says(), "API tasks stop for the day at $5. Spent today: $0.")
         store.append_jsonl(store.home() / "spend-api.jsonl",
                            {"day": time.strftime("%Y-%m-%d"), "kind": "step", "provider": "deepseek", "usd": 0.12})
-        self.assertEqual(says(), "API tasks stop for the day at $5 of spend: ≈$0.12 so far today.")
+        self.assertEqual(says(), "API tasks stop for the day at $5. Spent today: ≈$0.12.")
         self.assertNotIn("api-spend", [r["key"] for r in settings.rows(fresh=True)])
 
     def test_a_role_of_the_users_own_has_a_card_by_its_label_a_remove_and_agents_and_roles_adds_one_1625(self):
@@ -196,7 +196,7 @@ class Settings(Rows):
         self.assertEqual(routes.skills_of("trivial"), ("mine", ["house-style"]))
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         self.assertEqual((by["skills-trivial"]["value"], by["skills-trivial"]["says"]),
-                         ("mine", "This role's skills: house-style."))
+                         ("mine", "Every task gets house-style."))
         self.assertFalse(by["skillup-trivial"]["more"])
         for bad in ("", "no frontmatter at all", "x" * (settings.SKILL_UPLOAD_MAX + 1)):
             with self.assertRaises(ValueError):
@@ -223,7 +223,7 @@ class Settings(Rows):
             self.assertTrue(settings.apply("gen-trivial", "audio:boom")["ok"])
             by = {r["key"]: r for r in settings.rows(fresh=True)}
             self.assertEqual((by["gen-trivial"]["value"], by["gen-trivial"]["more"]), ("audio:boom", False))
-            self.assertEqual(by["role-trivial"]["says"], "Trivial coding makes audio with boom (wb audio --role trivial).")
+            self.assertEqual(by["role-trivial"]["says"], "Makes audio with boom.")  # no command: the unslop pass, 2026-12-04
             self.assertEqual(settings.current("gen-trivial"), "audio:boom")
             self.assertEqual(settings.key_for(["route", "trivial", "--generator", "none"]), ("gen-trivial", "none"))
 
@@ -240,7 +240,7 @@ class Settings(Rows):
         self.assertTrue(settings.apply("gen-trivial", "video:motion")["ok"])
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         self.assertEqual(by["gen-trivial"]["value"], "video:motion")
-        self.assertEqual(by["role-trivial"]["says"], "Trivial coding makes video with motion (wb video --role trivial).")
+        self.assertEqual(by["role-trivial"]["says"], "Makes video with motion.")
         media = by["media-video"]
         self.assertEqual((media["label"], media["value"], [c["value"] for c in media["choices"]]),
                          ("Video engine", "motion", ["motion", "still"]))
@@ -331,7 +331,7 @@ class Settings(Rows):
         self.assertEqual([k for k in ("agents", "busy", "cap", "driver") if by[k].get("hidden")], ["agents", "busy", "cap", "driver"])
         for name in routes.ROLES:
             self.assertTrue(by[f"role-{name}"]["fixed"], name)
-            self.assertEqual(by[f"role-{name}"]["says"], f"{routes.LABELS[name]} runs on this machine's GPU.")
+            self.assertEqual(by[f"role-{name}"]["says"], "Runs on this machine's GPU: your code stays here.")
         self.assertEqual(by["api-none"]["text"], settings.NO_PROVIDER)
         # a provider connected: the controls are drawn, but When the GPU is busy waits for a role's API model
         self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {}}))
@@ -349,13 +349,13 @@ class Settings(Rows):
         with mock.patch.object(settings, "_read_json", lambda argv: ({**m, "gpu": []}, "") if argv == ["models", "--json"] else real(argv)):
             by = {x["key"]: x for x in settings.rows(fresh=True)}
         self.assertEqual(by["role-significant"]["says"],
-                         "Complex coding runs on the GPU, which has no model yet: its tasks can't start.")
+                         "The GPU has no model yet: its tasks can't start.")
         self.assertEqual((by["gpu-none"]["text"], by["gpu-none"]["ask"]),
-                         ("No GPU model yet: pick an API model for a role above (its More), or ask Claude or OpenCode to set up a "
+                         ("No GPU model yet: pick an API model on a role's card, or ask Claude or OpenCode to set up a "
                           "local one.", "Help me set up a local model"))
         self.assertNotIn("gpu-significant", by)
         self.assertEqual({x["key"]: x for x in settings.rows(fresh=True)}["role-significant"]["says"],
-                         "Complex coding runs on this machine's GPU.")      # with a model: as before
+                         "Runs on this machine's GPU: your code stays here.")      # with a model: as before
 
     def test_a_role_put_on_api_before_it_has_a_model_is_told_to_pick_one_by_its_label_1558(self):
         # #1558 (2026-11-26): the refusal the page toasted was `wb: trivial has no API model yet:
@@ -378,7 +378,7 @@ class Settings(Rows):
         self.assertEqual(got["page"], "Complex coding API model wasn't changed: not in OpenCode's catalog.")
         self.assertTrue(got["said"].startswith("wb: not in OpenCode's catalog: wb models"))   # the driver's, whole
         self.assertEqual(settings.page_line("role-trivial", "trivial: API (Agents is GPU, so this applies once Agents is "
-                                                            "Both (wb route all both))", ok=True), "Set Agents to Both for this to apply.")
+                                                            "Both (wb route all both))", ok=True), "Set Subagents to Both for this to apply.")
         self.assertEqual(settings.page_line("coding", "Orchestrator coding: Ask me first.", ok=True), "")
         for key, said in (("gpu-trivial", "wb: x isn't a model trivial can use (wb models)"),
                           ("probe", "wb: probe: run `wb experiment probe` again")):
@@ -386,12 +386,81 @@ class Settings(Rows):
             self.assertTrue(line.startswith(f"{settings.label_of(key)} wasn't changed"), line)
             self.assertNotRegex(line, r"wb |`|\btrivial\b")
 
+    def test_a_role_on_api_names_its_model_and_provider_once_on_its_card(self):
+        # the unslop pass (2026-12-04): the card said "runs on deepinfra/…; your code goes to its
+        # provider" and, a row below, "uses deepinfra/… on API; your code goes to Deep Infra"
+        self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {
+            "trivial": {"via": "api", "api": "deepseek/deepseek-flash"}}}))
+        by = {r["key"]: r for r in settings.rows(fresh=True)}
+        api = next(c for c in by["role-trivial"]["choices"] if c["value"] == "api")
+        name = api["label"].removeprefix("API (").removesuffix(")")
+        self.assertNotIn("/", name)                                       # the catalog's name, not the id
+        self.assertEqual(by["role-trivial"]["says"], "Runs through the API: your code goes to DeepSeek.")
+        self.assertFalse(by["api-trivial"]["more"])                       # its model row on the card below it
+        self.assertEqual(by["api-trivial"]["says"], "")                   # which says none of it again
+        text = " ".join(by[k]["says"] for k in ("role-trivial", "api-trivial"))
+        self.assertEqual((text.count("DeepSeek"), text.count("deepseek/")), (1, 0))
+
+    def test_a_models_window_is_said_once_when_its_label_already_ends_with_it(self):
+        # the unslop pass (2026-12-04): "Qwen3.8 27B UD-Q3_K_XL (Ollama) (40K) (40K)"
+        self.assertEqual(settings._window(40960, "Qwen (Ollama) (40K)"), "")
+        self.assertEqual(settings._window(40960, "Qwen (Ollama)"), " (40K)")
+        stops = settings._gpu_stops("Trivial coding", [{"id": "q", "label": "Qwen (Ollama) (40K)", "window": 40960}], "auto")
+        self.assertEqual(stops[1][1], "Qwen (Ollama) (40K)")
+
+    def test_a_gpu_models_tasks_row_names_its_window_as_its_gpu_choice_does(self):
+        # the unslop judge (2026-12-04): "MiMo-V2.6 9B Q8 (Ollama) tasks" beside "Qwen3.8 … (Ollama) (40K)
+        # tasks": only the model whose own name ended in its window said one
+        gpu = [{"id": "m", "label": "MiMo (Ollama)", "window": 32768}, {"id": "q", "label": "Qwen (Ollama) (40K)", "window": 40960}]
+        real = settings._read_json
+        with mock.patch.object(settings, "_read_json", lambda argv: ({"gpu": gpu, "api": []}, "") if argv == ["models", "--json"]
+                               else real(argv)):
+            by = {r["key"]: r for r in settings.rows(fresh=True)}
+        self.assertEqual((by["size-m"]["label"], by["size-q"]["label"]), ("MiMo (Ollama) (32K) tasks", "Qwen (Ollama) (40K) tasks"))
+
+    def test_the_connected_line_names_each_provider_that_runs_and_says_why_only_for_one_that_cant(self):
+        # the unslop judge (2026-12-04): "(key stored)", "(key from $XAI_API_KEY)" and Zen's "(no key: its
+        # free models need none; /connect …)" said how each was connected, and an Ask sat under a line with
+        # nothing wrong in it
+        provs = {"opencode": {"name": "opencode", "key": "none", "why": "no key: its free models need none"},
+                 "deepinfra": {"name": "Deep Infra", "key": "stored"},
+                 "xai": {"name": "xAI", "key": "env", "why": "key from $XAI_API_KEY", "runs": True}}
+        self.assertEqual(settings._connected_line({"providers": provs}),
+                         "Connected: opencode (free models only) · Deep Infra · xAI")
+        cant = {**provs, "google": {"name": "Google", "key": "none", "why": "can't run: no key wb can hold"}}
+        self.assertEqual(settings._connected_line({"providers": cant}),
+                         "Connected: opencode (free models only) · Deep Infra · xAI · Google (can't run: no key wb can hold)")
+        self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {}}))
+        r, _ = settings._read_json(["route", "--json"])
+        real = settings._read_json
+        for given, ask in ((provs, None), (cant, True)):
+            doc = {**r, "providers": given}
+            with mock.patch.object(settings, "_read_json", lambda argv: (doc, "") if argv == ["route", "--json"] else real(argv)):
+                row = next(x for x in settings.rows(fresh=True) if x["key"] == "api-connected")
+            self.assertEqual(row.get("ask"), ask, given)
+
+    def test_a_spend_under_a_cent_reads_under_a_cent(self):
+        # the unslop rules (2026-12-04): approximate money reads "under $0.01", never "≈<$0.01"
+        self.assertEqual(settings._money(0.004, "catalog"), "under $0.01")
+        self.assertEqual(settings._money(0.12, "catalog"), "≈$0.12")
+
+    def test_add_a_roles_placeholders_are_short_and_a_refused_name_is_told_the_rule(self):
+        # the unslop pass (2026-12-04): "lowercase, as tes…" and "what the orchest…" cut in a field a
+        # third of the card wide; a name its pattern refuses is told the rule, never the example
+        form = next(r for r in settings.rows() if r["key"] == "add-role")
+        self.assertTrue(all(len(f.get("hint") or "") <= 16 for f in form["fields"]), form["fields"])
+        name = next(f for f in form["fields"] if f["name"] == "name")
+        self.assertIn("lowercase", name["rule"])
+        self.assertNotIn("starts on the GPU", form["text"])
+        used = next(r for r in settings.rows() if r["key"] == "usedfor-trivial")
+        self.assertEqual(used["fields"][0]["lines"], 2)                   # its value shown whole, never cut
+
     def test_a_folded_cards_line_comes_from_its_rows_briefs(self):
         # the web app's review (2026-11-26): the power groups fold, each with one line of its state
         by = {r["key"]: r for r in settings.rows()}
         # today's spend on the Connected row: its Spend today row went to the cap's note (#1339)
         self.assertTrue(by["api-connected"]["brief"].endswith(" · today $0 of $5"), by["api-connected"]["brief"])
-        self.assertRegex(by["optimize"]["brief"], r"^\d+ models?, (not run yet|measured .+|measuring now)$")
+        self.assertRegex(by["optimize"]["brief"], r"^\d+ models?, (not measured|measured( .+)?|measuring)$")
         self.assertRegex(by["setup-size"]["brief"], r"^about \d+\.\dK tokens$")
         self.assertTrue(all(r["brief"] == "" for k, r in by.items() if k.startswith("size-")))
         self.assertTrue(by["api-connected"]["brief"])
@@ -425,15 +494,15 @@ class Settings(Rows):
         self.assertIn("and what Claude or OpenCode hands a task from the skill library (0)", by["setup-skills"]["text"])
         # short, and saying the driver itself still has them (the UX panel's spec, 2026-12-02: Studio lists them)
         self.assertRegex(by["setup-kept"]["text"],
-                         r"^Kept from agents: 1 skill\. (Claude|OpenCode|Claude or OpenCode) itself can still use them: see Studio\.$")
+                         r"^Kept from subagents: 1 skill\. (Claude|OpenCode|Claude or OpenCode) itself still has them \(Studio\)\.$")
         # the driver Studio names, never only the installed plugin's (the PR B review, 2026-12-02)
         from workbench import chat
         for listening, who in (("claude-code", "Claude"), ("opencode", "OpenCode")):
             with self.subTest(listening=listening), mock.patch.object(settings, "_opencode_path", return_value=True), \
                     mock.patch.object(chat, "driver_state", return_value={"driver": listening}):
                 kept = {r["key"]: r for r in settings.setup_rows()}["setup-kept"]["text"]
-                self.assertIn(f". {who} itself can still use them", kept)
-        self.assertRegex(by["setup-size"]["text"], r"^About \d+\.\dK tokens, with OpenCode's own")
+                self.assertIn(f". {who} itself still has them", kept)
+        self.assertRegex(by["setup-size"]["text"], r"^A task starts at about \d+\.\dK tokens with OpenCode's own")
         self.assertNotIn("setup-plugins", by)  # none: no row
         with self.assertRaises(ValueError):
             settings.apply("setup-skills", "x")
@@ -598,9 +667,10 @@ class Settings(Rows):
         r, _ = settings._read_json(["route", "--json"])
         why = "not in OpenCode's catalog now: OpenCode lists a provider's models only once it holds its key"
         for status, says in (({"available": False, "resident": False, "why": why},
-                              f"Complex coding can't run on anthropic/claude-haiku-5-5: {why}."),
+                              f"Can't run on claude-haiku-5-5: {why}."),  # by its catalog name
                              ({"available": True, "resident": True, "why": "API (Anthropic)"},
-                              "Complex coding runs on anthropic/claude-haiku-5-5; your code goes to its provider.")):
+                              # the model named on its API choice, the provider here (the unslop pass, 2026-12-04)
+                              "Runs through the API: your code goes to Anthropic.")):
             roles = {**r["roles"], "significant": {**r["roles"]["significant"], "via": "api",
                                                    "api": "anthropic/claude-haiku-5-5", "api_status": status}}
             doc = {**r, "roles": roles}
@@ -622,7 +692,7 @@ class Settings(Rows):
             row = next(r for r in settings.rows() if r["key"] == "probe")
         self.assertTrue(got["ok"], got)
         self.assertIn("not set up", got["said"])
-        self.assertTrue(got["help"].startswith("Agent code navigation (the probe experiment) is on, but it can't "
+        self.assertTrue(got["help"].startswith("Subagent code navigation (the probe experiment) is on, but it can't "
                                                "work yet. wb says: probe: on, but not set up"), got["help"])
         # set up, said: never a second yes (#1720, the nagcheck, 2026-12-03)
         self.assertIn("set it up now, and say what you did in one line", got["help"])
@@ -675,10 +745,10 @@ class ApiMenu(unittest.TestCase):
         self.assertEqual([s[0] for s in stops if s[3] == "xAI"], ["xai/grok-2", "xai/grok-4"])  # by name
         self.assertEqual([s[0] for s in stops if s[3] == "DeepInfra"], [f"deepinfra/m-{c}" for c in "abcdef"])
         self.assertEqual(stops[0][1:3], ("DS · DeepInfra (160K) · $0.1/$0.2 per M",  # the option's text as before
-                                        "Complex coding uses deepinfra/ds on API; your code goes to DeepInfra."))
+                                        "On API, your code goes to DeepInfra."))  # the card's title names the role
         row = settings._choice("api-significant", "significant", "API model", stops, "deepinfra/ds", other=True)
         self.assertEqual(row["choices"][-1], {"value": "xai/grok-4", "label": "Grok 4 · xAI (160K)",
-                                              "says": "Complex coding uses xai/grok-4 on API; your code goes to xAI.",
+                                              "says": "On API, your code goes to xAI.",
                                               "group": "xAI"})
         self.assertNotIn("group", settings._choice("x", "shared", "X", [("a", "A", "says a")], "a")["choices"][0])
 
@@ -866,7 +936,7 @@ class RunRows(Rows):
             self.assertEqual([c["value"] for c in find["choices"]], ["diff", "reset"])
             self.assertTrue(find["ask"].startswith(f"Help me change my card find ({mine})"))
             night = by["mine-flow-night"]
-            self.assertEqual((night["kind"], night["text"].split(":")[0]), ("info", "Yours, your own"))
+            self.assertEqual((night["kind"], night["text"].split(":")[0]), ("info", "Your own"))
             self.assertEqual(settings._argv(find, "diff"), ["card", "diff", "find"])
             self.assertEqual(settings.key_for(["flow", "reset", "night"]), ("mine-flow-night", "reset"))
             self.assertEqual(settings.label_of("mine-flow-night"), "Flow night")
@@ -924,11 +994,11 @@ class LearnedRoles(Rows):
         day = time.strftime("%m-%d")
         undo = by["undo-trivial"]
         self.assertEqual((undo["group"], undo["kind"], undo.get("more")), ("trivial", "action", None))  # on the card
-        self.assertEqual(undo["text"], f"Learned {day}: the orchestrator changed this role's model, on this evidence: "
+        self.assertEqual(undo["text"], f"Learned {day}: the orchestrator agent changed this role's model, on this evidence: "
                                        "accepted 4/4 vs 1/4 on trivial.")
         self.assertEqual([c["value"] for c in undo["choices"]], ["undo"])
         self.assertEqual(undo["label"], "Undo Trivial coding's learned change")
-        self.assertIn("the orchestrator added this role", by["undo-sprite-edit"]["text"])
+        self.assertIn("the orchestrator agent added this role", by["undo-sprite-edit"]["text"])
         self.assertTrue(by["undo-sprite-edit"]["choices"][0]["says"].startswith("Removes the role"))
         self.assertNotIn("undo-significant", by)                       # the user's own: as it always was
         self.assertNotIn("undo-writing", by)
@@ -1037,7 +1107,7 @@ class ClaudeSets(Rows):
                     self.assertIn(f"      or any of the {len(rest)} other API models' exact provider/model id "
                                   "(wb models lists them)", lines)
         self.assertIn("  coding: Orchestrator coding: decide", lines)
-        self.assertIn("  cap: API day cap: $5. API tasks stop for the day at $5 of spend. Takes a number, or off.", lines)
+        self.assertIn("  cap: API day cap: $5. API tasks stop for the day at $5. Takes a number, or off.", lines)
         # #1720 (the nagcheck's settings-change-needs-ask-and-yes): the user's ask is the yes
         self.assertTrue(lines[-1].startswith("wb settings set <key> <value> changes one"), lines[-1])
         self.assertNotIn("yes", lines[-1])
@@ -1048,14 +1118,14 @@ class ClaudeSets(Rows):
         # it was in Agents and roles; and off, with a role on API, is the user's to choose
         cap = next(r for r in settings.rows() if r["key"] == "cap")
         self.assertEqual((cap["group"], cap["kind"], cap["value"]), ("api", "number", 5.0))
-        self.assertTrue(cap["says"].startswith("API tasks stop for the day at $5 of spend"), cap["says"])
+        self.assertTrue(cap["says"].startswith("API tasks stop for the day at $5."), cap["says"])
         doc = json.loads(self.routes.read_text())
         self.routes.write_text(json.dumps({**doc, "day_usd": None, "no_cap": True}))
         cap = next(r for r in settings.rows(fresh=True) if r["key"] == "cap")
         self.assertEqual(cap["value"], None)
-        self.assertTrue(cap["says"].startswith("Off: API tasks spend with no daily limit"), cap["says"])
+        self.assertTrue(cap["says"].startswith("Off: API tasks have no daily limit"), cap["says"])
         self.routes.write_text(json.dumps({**doc, "day_usd": None}))
-        self.assertIn("None yet: the first API role takes $5",
+        self.assertIn("None yet: the first API role sets $5",
                       next(r for r in settings.rows(fresh=True) if r["key"] == "cap")["says"])
 
     def test_wb_settings_set_applies_the_change_and_records_it_by_claude(self):
@@ -1134,7 +1204,7 @@ class ClaudeSets(Rows):
             out = tw.run_wb("settings", "set", "probe", "on")
         said, _, note = out.partition("\n")
         self.assertTrue(said.startswith("probe: on, but not set up"), out)
-        self.assertTrue(note.startswith("Agent code navigation (the probe experiment) is on, but it can't work yet."), out)
+        self.assertTrue(note.startswith("Subagent code navigation (the probe experiment) is on, but it can't work yet."), out)
         self.assertIn("set it up now, and say what you did in one line", note)
         self.assertNotIn("without their yes", note)  # #1720: set up, said in one line
         [row] = self.changes()
@@ -1304,9 +1374,9 @@ class StudioRows(Rows):
         asks = by[settings.STUDIO_ASKS]
         self.assertEqual((asks["kind"], asks["level"]), ("asking", "normal"))  # Asking first's card (#1720)
         # Studio's opening line says what it holds: what the driver finds and learns (the review, 2026-12-04)
-        self.assertTrue(page["intro"].startswith("Pictures, sound, video and 3D"))
-        self.assertTrue(page["intro"].endswith("has learned about how you work."))
-        self.assertEqual(page["pointer"], "Asking first is in Settings: its lines are kept in How you work's Asking section.")
+        self.assertTrue(page["intro"].startswith("The tools "))
+        self.assertTrue(page["intro"].endswith("and how you like that work done."))
+        self.assertEqual(page["pointer"], "When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading.")
         # every row of the table carries the group, after What your agents get, with Agents and roles' pointer;
         # Asking first is Settings' own card after the role cards (the owner-approved Studio vs Settings
         # review, 2026-12-04): its level, its topics and the paid limit, never Studio's
@@ -1320,7 +1390,7 @@ class StudioRows(Rows):
         groups = list(dict.fromkeys(r["group"] for r in rows))
         self.assertEqual(groups.index("asking"), groups.index("shared") - 1)  # after the role cards
         point = next(r for r in rows if r["key"] == settings.STUDIO_POINTER)
-        self.assertEqual((point["group"], point["view"], point["text"]), ("shared", "studio", "Pictures, sound and video: see Studio."))
+        self.assertEqual((point["group"], point["view"], point["text"]), ("shared", "studio", "Pictures, sound and video have a view of their own."))
         # `wb settings` says each in words: never the page's text
         lines = "\n".join(cli.settings_lines(rows))
         self.assertIn("studio.page: How you work: 2 lines, version", lines)
@@ -1542,14 +1612,17 @@ class StudioRows(Rows):
         self.assertEqual((row["label"], row["kind"], row["group"], row["value"]), ("Asking first", "choice", "asking", "normal"))
         self.assertEqual([(c["value"], c["label"]) for c in row["choices"]],
                          [("never", "Never"), ("normal", "Normal (default)"), ("careful", "Careful"), ("custom", "Custom")])
+        # in the page's voice, the driver by name, as the row's `about` says it (the unslop judge,
+        # 2026-12-04: the owner's first-person words under "How often Claude stops to ask" switched voice)
+        who = row["about"].removeprefix("How often ").partition(" stops")[0]
         self.assertEqual([c["says"] for c in row["choices"]], [
-            "I never stop to ask; I tell you what I did.",
-            "I ask only before posting to GitHub, merging, using a real person's likeness, or erasing something for good.",
-            "I also ask before anything that spends, installs, changes a setting or runs long on the GPU.",
+            f"{who} never stops to ask: it tells you what it did.",
+            f"{who} asks only before posting to GitHub, merging, using a real person's likeness, or erasing something for good.",
+            f"{who} also asks before anything that spends, installs, changes a setting or runs long on the GPU.",
             "You set each topic yourself; one you haven't set follows the level you started from."])
         self.assertEqual(row["brief"], "Asking first: Normal")
-        self.assertEqual(row["says"], "I ask only before posting to GitHub, merging, using a real person's likeness, "
-                                      "or erasing something for good.")
+        self.assertEqual(row["says"], f"{who} asks only before posting to GitHub, merging, using a real person's "
+                                      "likeness, or erasing something for good.")
         got = settings.apply(settings.STUDIO_LEVEL, "careful")
         self.assertTrue(got["ok"], got)
         self.assertEqual(self.studio.ask_level(), "careful")
@@ -1583,7 +1656,10 @@ class StudioRows(Rows):
         self.assertTrue(github["why"].startswith("your line in How you work: never ask"))
         row = self.changes()[-1]
         self.assertEqual((row["key"], row["label"], row["from"], row["to"], row["by"]),
-                         ("studio.ask-github", "Asking first: github", "default", "never", "web"))
+                         ("studio.ask-github", "Asking first: Posting to GitHub for you", "default", "never", "web"))
+        # Recent changes says it in the switch's words, not How you work's keys (the unslop judge, 2026-12-04)
+        self.assertEqual({k: settings.changes()[0][k] for k in ("label", "from", "to")},
+                         {"label": "Asking first: Posting to GitHub for you", "from": "as the level sets", "to": "Don't ask"})
         self.assertEqual(self.by()[settings.STUDIO_PAGE]["edited"]["by"], "web")  # the page's own row says who
         # over a page changed since the card was read: refused, as a Save is
         stale = settings.apply(settings.STUDIO_ASKS, json.dumps({"topic": "spend", "mode": "always", "base": card["version"]}))
@@ -1597,6 +1673,33 @@ class StudioRows(Rows):
         lines = "\n".join(cli.settings_lines(settings.asking_rows()))
         self.assertIn("Asking first\n  studio.level: Asking first: custom", lines)
         self.assertIn("studio.asks: Asking first: Custom (from Normal). Asks before: delete, real-person.", lines)
+
+    def test_the_asking_cards_words_name_no_command_flag_or_row_the_page_renamed(self):
+        # the unslop judge (2026-12-04): "wb patch send", "--model", "wb optimize apply", "Agents" and
+        # "the driver pin" on the card, and Posting to GitHub's Automatic naming `wb upstream` and a bare
+        # "orchestrator"
+        card = self.by()[settings.STUDIO_ASKS]
+        upstream = next(r for r in settings.rows(fresh=True) if r["key"] == "upstream")
+        said = [t["about"] for t in card["topics"]] + [c["says"] for c in upstream["choices"]]
+        for line in said:
+            with self.subTest(line=line):
+                self.assertNotRegex(line, r"\bwb |--|\bAgents\b|\bdriver\b|\bYour orchestrator\b")
+        self.assertEqual(card["topics"][0]["about"], settings.ASK_ABOUT["github"])
+        self.assertTrue(upstream["choices"][0]["says"].startswith(f"{card['who']} posts issues"), upstream["choices"][0])
+
+    def test_recent_changes_leave_out_a_row_that_changed_nothing_and_name_an_old_level_as_it_reads_now(self):
+        # the unslop judge (2026-12-04): "Complex coding API model: DeepSeek → DeepSeek" from an older wb,
+        # and "Asking first: low → medium", levels the page no longer has (both read as Normal)
+        from workbench import chat
+        rows = [{"ts": 1.0, "key": "api-significant", "label": "Complex coding API model", "from": "x/a", "to": "x/a", "by": "web"},
+                {"ts": 2.0, "key": "studio.level", "label": "Asking first", "from": "medium", "to": "low", "by": "web"},
+                {"ts": 3.0, "key": "studio.level", "label": "Asking first", "from": "high", "to": "never", "by": "web"},
+                {"ts": 4.0, "key": "studio.page", "label": "How you work", "from": "6 lines", "to": "6 lines",
+                 "said": "How you work saved: +1 −1 lines", "by": "web"}]
+        for r in rows:
+            store.append_jsonl(chat.changes_path(), r)
+        self.assertEqual([(c["key"], c["from"], c["to"]) for c in settings.changes()],
+                         [("studio.page", "6 lines", "6 lines"), ("studio.level", "careful", "never")])
 
     def test_custom_on_the_card_is_the_base_level_unlocked_and_a_level_again_names_what_it_drops(self):
         # #1747 (the owner, 2026-12-04): a grayed switch clicked under a level is Custom from it and
@@ -1643,7 +1746,7 @@ class StudioRows(Rows):
         rows = {r["key"]: r for r in settings.rows(fresh=True)}
         self.assertEqual({rows[k]["group"] for k in card["mirror"].values()}, {"asking"})
         self.assertEqual(rows[settings.STUDIO_LIMIT]["says"],
-                         f"Off: no limit. Whether {card['who']} asks before spending is the switch above.")
+                         f"Off: the switch above decides whether {card['who']} asks before spending.")
         self.assertEqual(settings._outbox_row([{"id": "x", "kind": "issue", "repo": "a/b", "title": "t"}])["group"], "asking")
         # Settings draws the answer whole: an Asking first write answers with every row, a Studio write with Studio's
         for key in settings.ASKING_KEYS:

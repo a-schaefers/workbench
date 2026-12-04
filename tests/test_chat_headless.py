@@ -368,7 +368,7 @@ class Headless(FakeDrivers):
         self.assertEqual((turn["outcome"], turn["why"]), ("error", "claude (Claude Code) isn't on this PATH"))
         said = chat.wait_state(mid, "hermes")
         self.assertEqual(said["done"], True)
-        self.assertIn("turn didn't run: claude (Claude Code) isn't on this PATH", said["replies"][-1]["text"])
+        self.assertIn("Workbench couldn't run the turn: claude (Claude Code) isn't on this PATH", said["replies"][-1]["text"])
         self.assertFalse(headless.doctor_lines()[0][0])
 
 
@@ -855,7 +855,7 @@ class Recover(FakeDrivers):
         said = chat.wait_state(mid, "hermes")
         self.assertTrue(said["done"])
         self.assertEqual(len(said["replies"]), 1)
-        self.assertTrue(said["replies"][0]["text"].startswith("(wb) Cut off by a restart: the turn that began at "))
+        self.assertTrue(said["replies"][0]["text"].startswith("Workbench: a restart cut off the turn that began at "))
         self.assertIn("Send anything to carry on", said["replies"][0]["text"])
         self.assertFalse((headless.thread_dir(tid) / "turn.json").exists())
         self.assertFalse(headless.running(tid))
@@ -889,7 +889,7 @@ class Recover(FakeDrivers):
         self.assertEqual(len(self.calls()), 1)
         self.assertIn("[agent hermes] build the parser", self.calls()[0]["argv"][-1])
         texts = [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
-        self.assertIn("It carries on now", texts[0])
+        self.assertIn("A new turn carries on now", texts[0])
         self.assertEqual(texts[-1], "Done: added --json.")
 
 
@@ -945,7 +945,7 @@ class ThreadState(FakeDrivers):
         self.assertEqual(st["say"], f"Cut off by a restart in {chat._tilde(self.app)}: send anything to carry on. "
                                     f"At your computer: cd {self.app} && wb attach")
         said = chat.wait_state(chat.thread_rows(tid)[0]["id"], "hermes")["replies"][0]["text"]
-        self.assertIn(f"(At the computer, cd {self.app} && wb attach continues it.)", said)
+        self.assertIn(f"At the computer, cd {self.app} && wb attach continues it.", said)
         root = Path(self.tmp.name) / "repos"
         root.mkdir()
         made = chat.agent_add("maker", dispatch="claude", new_under=[str(root)])
@@ -1303,7 +1303,7 @@ class OpenCodeService(FakeDrivers):
         last = self.settled(tid, 2)[-1]
         self.assertEqual((last["outcome"], last["why"]), ("interrupted", "interrupted in OpenCode"))
         self.assertEqual(chat.thread_state(chat.thread_record(tid))["state"], "interrupted")
-        self.assertIn("didn't run: interrupted in OpenCode", chat.wait_state(mid, "hermes")["replies"][0]["text"])
+        self.assertIn("couldn't run the turn: interrupted in OpenCode", chat.wait_state(mid, "hermes")["replies"][0]["text"])
 
     def test_typing_in_a_tui_takes_it_over_with_the_agents_own_rules_and_wb_takes_it_back_once_none_shows_it(self):
         tok = chat.agent_add("hermes", dispatch="opencode")
@@ -1413,7 +1413,7 @@ class OpenCodeService(FakeDrivers):
         self.assertEqual((row["outcome"], row["host"]), ("error", "service"))
         replies = [r["text"] for r in chat.wait_state(mid, "hermes")["replies"]]
         self.assertEqual(len(replies), 1)
-        self.assertTrue(replies[0].startswith("(wb) This headless conversation's turn didn't run: "
+        self.assertTrue(replies[0].startswith("Workbench couldn't run the turn: "
                                               "OpenCode's service refused session.prompt"), replies[0])
 
     def test_recover_answers_a_turn_the_service_finished_and_says_a_cut_ones_question_was_lost(self):
@@ -2025,7 +2025,7 @@ class TmuxHost(FakeDrivers):
         self.assertEqual([(r["outcome"], r["ids"], r["host"]) for r in headless.turns(tid)], [("interrupted", [mid], "tmux")])
         said = chat.wait_state(mid, "hermes")
         self.assertTrue(said["done"])
-        self.assertTrue(said["replies"][0]["text"].startswith("(wb) Cut off by a crash"))
+        self.assertTrue(said["replies"][0]["text"].startswith("Workbench: a crash cut off"))
         self.assertEqual(chat.thread_state(chat.thread_record(tid))["state"], "interrupted")
         nxt = self.send({"text": "again", "repo": self.app}, tok)[1]          # wb hosts it again: a new tmux host
         h2 = self.hosted(nxt["thread"])

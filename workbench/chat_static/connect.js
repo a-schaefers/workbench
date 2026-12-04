@@ -4,7 +4,7 @@
 // where a builder sees which way into Workbench fits their job (the HTTP API, the MCP server, A2A,
 // the skill, the wb CLI, the Claude Code mod, the OpenCode plugin), what each can do at each authority,
 // and how to set it up on this machine, and where the tokens are made, listed and revoked. Two
-// audiences: a person reads it; an agent is handed one block of it ("Give this to your agent", plain
+// audiences: a person reads it; an AI tool is handed one block of it ("Copy for an AI tool", plain
 // Markdown it can act on alone). Everything it lists comes from GET /api/connect (chat.connect_data),
 // which the server builds from its own tables (ROUTES, agent_may, owner_only, the MCP server's TOOLS
 // and TIER), so the page can't drift from what runs; the copy-paste blocks are the server's too
@@ -64,22 +64,23 @@
         }
         WB.toast(t('Copied {what}', { what }));
     }
-    // ---- the info bubbles: a small `?` opening one plain paragraph, never in the way ----
+    // ---- the info bubbles: a small `?` beside the word it explains (a card's title, the Tokens
+    // line), opening one plain paragraph under it. The unslop pass (owner, 2026-12-04): a row of nine
+    // of them under the intro was a glossary read before any of its terms was used.
     const INFO = {
-        token: t('A secret a client sends as `Authorization: Bearer …`. Each has a name, is shown once when made, and is revoked at once. Only its hash is kept (chat-agents.json).'),
-        authority: t('What a token may do. An agent\'s token is a teammate\'s: it sends requests and reads its own conversation, never the user\'s yes. A token that speaks as you reaches what your own link does.'),
-        user: t('Its holder\'s words count as yours, a model\'s included: its messages reach the driver as `[web chat] (via <name>)`, it may change Settings and answer the prompts the driver waits on (each answer recorded with its name), and it reads the whole thread. It never makes or revokes tokens, and never marks you away. Give one only to a client you trust as you trust your own terminal.'),
-        orchestrator: t('The driver (the Claude Code or OpenCode session in workbench mode) never gets a token that speaks as you: it could then approve its own asks. The hosts refuse it the key, `wbu-` tokens and chat-agents.json, and `--as-user` is refused in a model\'s shell.'),
-        a2a: t('Agent2Agent (A2A): an open protocol by which agents find each other by an Agent Card (a JSON file at a well-known path) and hand each other tasks over JSON-RPC. Workbench\'s is a second door onto this same API: the same tokens and checks.'),
-        mcp: t('The Model Context Protocol: a client (Claude Code, OpenCode, Cursor, a desktop chat app, another agent) starts a small server and calls its tools. Workbench\'s is one Python file, standard library only, that calls this API.'),
-        skill: t('A folder with a SKILL.md an agent reads when the job fits: how to hand work to Workbench, with a client script. Agents that read skills (Claude Code, OpenCode and others) pick it up by itself.'),
-        loopback: t('The web app listens on 127.0.0.1 only, this machine. An agent token works only from this machine; your own token and one that speaks as you work wherever your link does, a tunnel of yours too.'),
-        origin: t('Every request from a browser page that isn\'t this app\'s own is refused (its Origin or Sec-Fetch-Site), and the Host must be this machine\'s: another web page can\'t act on Workbench, even on localhost.'),
+        token: t('A secret a program sends in the `Authorization: Bearer …` header. It is shown once, when made, and Workbench keeps only its hash. A program token works only from this machine; your own link and a token that speaks as you also work through a tunnel you set up. A revoked token stops working at once.'),
+        user: t('Its messages count as yours, a model\'s included: they reach the orchestrator agent marked `[web chat] (via <name>)`. It can change Settings, answer the prompts the orchestrator agent waits on (each answer recorded with the token\'s name) and read every conversation. It can\'t make or revoke tokens. The orchestrator agent never gets one, so it can\'t approve its own requests. Give one only to a program you trust as you trust your own terminal.'),
+        mcp: t('The Model Context Protocol: an MCP client starts a small server and calls its tools. Workbench\'s is one Python script that calls the HTTP API.'),
+        a2a: t('Agent2Agent, an open protocol: AI tools find each other through an Agent Card, a JSON file at a well-known path, and hand each other tasks over JSON-RPC.'),
+        skill: t('A folder with a SKILL.md that an AI tool reads when a job fits it. Claude Code, OpenCode and other tools that read skills pick it up on their own.'),
     };
     let bubbleN = 0;
+    // the `?` and its paragraph: the caller puts the button beside the word and the paragraph under it
     function info(key, label) {
-        const wrap = el('span', 'cn-info');
         const id = `cn-info-${++bubbleN}`;
+        const pop = para('cn-pop', INFO[key] || '');
+        pop.id = id;
+        pop.hidden = true;
         const b = button('cn-q', '?', () => {
             const open = b.getAttribute('aria-expanded') === 'true';
             b.setAttribute('aria-expanded', String(!open));
@@ -88,17 +89,19 @@
         b.setAttribute('aria-expanded', 'false');
         b.setAttribute('aria-controls', id);
         b.setAttribute('aria-label', t('What is {term}?', { term: label }));
-        const pop = para('cn-pop', INFO[key] || '');
-        pop.id = id;
-        pop.hidden = true;
-        wrap.append(b);
-        return Object.assign(wrap, { pop });
+        return [b, pop];
     }
-    // a term with its bubble: the term, the `?`, and the paragraph opening under the line
-    function term(host, text, key) {
-        const i = info(key, text);
-        host.append(el('span', 'cn-term', text), i);
-        return i.pop;
+    // a card's title, with its `?` beside it when it has one: [the title row, the paragraph or null]
+    function title(text, id, key) {
+        const row = el('div', 'cn-head');
+        const h = el('h3', '', text);
+        h.id = id;
+        row.append(h);
+        if (!key)
+            return [row, null];
+        const [b, pop] = info(key, text);
+        row.append(b);
+        return [row, pop];
     }
     // ---- state ----
     let root = null;
@@ -108,12 +111,14 @@
     let failed = '';
     let checkTok = ''; // the live check's token: typed, or the one just made; never stored
     const fill = (text) => text.split('{name}').join(fresh?.name || 'my-agent');
-    const tierWord = (tier) => tier === 'user' ? t('speaks as you') : t('agent');
-    // ---- the live check: reachable / no token / refused ----
+    // the README's words (*Connecting other apps*): program tokens, and user tokens, "speaks as you" here
+    const tierWord = (tier) => tier === 'user' ? t('speaks as you') : t('program');
+    // ---- the live check: works / refused / not reachable, in Check a token alone (each way's card
+    // said it again, and with no token each said "No token checked", five times: the unslop pass) ----
     async function check(out) {
         out.className = 'cn-check';
         if (!checkTok) {
-            out.textContent = t('No token checked: make one under Tokens, or paste one under Check a token.');
+            out.textContent = t('Paste a token first.');
             out.classList.add('cn-none');
             return;
         }
@@ -125,8 +130,11 @@
             const r = await fetch('/api/v1/health', { headers: { Authorization: 'Bearer ' + checkTok }, credentials: 'omit', cache: 'no-store', signal: ctl.signal });
             const j = await r.json().catch(() => ({}));
             if (r.ok) {
-                const who = j.caller?.name ? `${j.caller.name} (${tierWord(j.caller.tier)})` : t('your own key');
-                out.textContent = t('Reachable: the token works, as {who}.', { who }) + ' ' + (j.listening ? t('A driver is listening.') : t('No driver is listening now: requests wait in the queue.'));
+                // a sentence per kind: "speaks as you" slotted into "{kind} token" read wrong (the reader judge, 2026-12-04)
+                const who = !j.caller?.name ? t('Works: your own key.')
+                    : j.caller.tier === 'user' ? t('Works: {name}, a token that speaks as you.', { name: j.caller.name })
+                        : t('Works: {name}, a program token.', { name: j.caller.name });
+                out.textContent = who + ' ' + (j.listening ? t('The orchestrator agent is listening.') : t('The orchestrator agent isn\'t listening: requests wait until it is.'));
                 out.classList.add('cn-ok');
             }
             else {
@@ -168,14 +176,18 @@
         const table = el('table', 'cn-table');
         const cap = el('caption', 'sr-only', t('Each route, and which tokens may call it'));
         const head = el('tr');
-        for (const h of [t('Route'), t('What it does'), t('Agent'), t('As you')])
+        for (const h of [t('Route'), t('What it does'), t('Program'), t('Speaks as you')])
             head.append(el('th', '', h));
         table.append(cap, el('thead'), el('tbody'));
         table.tHead.append(head);
         for (const r of routes) {
             const row = el('tr');
+            // the path may break after a slash on a phone, so the table fits without scrolling sideways
+            const code = el('code', '', `${r.method} `);
+            r.path.split('/').forEach((part, i) => { if (i)
+                code.append('/', document.createElement('wbr')); code.append(part); });
             const c = el('td');
-            c.append(el('code', '', `${r.method} ${r.path}`));
+            c.append(code);
             row.append(c, el('td', '', t(r.says)), el('td', r.agent ? 'cn-yes' : 'cn-no', r.agent ? t('yes') : t('no')), el('td', r.delegate ? 'cn-yes' : 'cn-no', r.delegate ? t('yes') : t('your own key only')));
             table.tBodies[0].append(row);
         }
@@ -209,11 +221,11 @@
         const lines = [
             `# Workbench: ${way}`,
             '',
-            'Workbench runs coding agents on this machine and hands bigger work to its driver, a Claude Code or OpenCode session in workbench mode (the orchestrator). You reach it through its local web chat API.',
+            'Workbench\'s orchestrator agent, a Claude Code or OpenCode session on this machine, takes requests and hands coding work to its subagents. You reach it through Workbench\'s local web API.',
             '',
             `- **URL:** ${d.url} (this machine only; every path also under /api/v1/)`,
             `- **Auth:** ${auth}`,
-            `- **Authority:** ${tier === 'user' ? 'this token speaks as the user: your words count as theirs. Act only as they asked.' : 'an agent\'s: your requests are a teammate\'s, never the user\'s yes. The driver asks the user itself before anything that needs it (spending, pushing, deleting).'}`,
+            `- **Authority:** ${tier === 'user' ? 'this token speaks as the user: your messages count as theirs. Act only as they asked.' : 'a program token: your requests are a teammate\'s and never approve anything for the user. The orchestrator agent asks the user itself before anything that needs approval (spending, pushing, deleting).'}`,
             `- **Calls:** ${may.map(r => `${r.method} ${r.path}`).join(', ')}`,
         ];
         const ex = {
@@ -224,70 +236,63 @@
             lines.push(`- **Agent Card:** ${d.a2a.card} (no token); its endpoint ${d.a2a.endpoint}: SendMessage, SendStreamingMessage, GetTask, CancelTask`);
         if (way === 'the MCP server')
             lines.push(`- **Tools:** ${d.tools.filter(t => t.tier === 'agent' || tier === 'user').map(t => `${t.name} (${t.says})`).join('; ')}`);
-        lines.push('- **Example:**', '', '```', fill(ex[way] || d.blocks.curl), '```', '', '- **When refused:** 401 `bad_token`: ask the user for a token; 401 `token_revoked`: ask for a new one; 403 `agent_forbidden`: that call is the user\'s alone; 403 `not_local`: agent tokens work only from this machine; 429: wait `retry_after` seconds.', `- **More:** ${d.links.api} (the API), ${d.links.openapi} (OpenAPI), ${d.links.skill} (the skill)`);
+        lines.push('- **Example:**', '', '```', fill(ex[way] || d.blocks.curl), '```', '', '- **When refused:** 401 `bad_token`: ask the user for a token; 401 `token_revoked`: ask for a new one; 403 `agent_forbidden`: that call is the user\'s alone; 403 `not_local`: program tokens work only from this machine; 429: wait `retry_after` seconds.', `- **More:** ${d.links.api} (the API), ${d.links.openapi} (OpenAPI), ${d.links.skill} (the skill)`);
         return lines.join('\n');
     }
     const listening = (d, tool, out) => {
         const on = d.found.listening?.tool === tool;
+        const drv = STORY_DRIVERS[tool === 'claude' ? 'claude-code' : 'opencode'] || STORY_DRIVERS['any'];
         out.className = `cn-check ${on ? 'cn-ok' : 'cn-none'}`;
-        out.textContent = on ? (d.found.listening?.model ? t('Listening now ({model}).', { model: d.found.listening.model }) : t('Listening now.'))
-            : t('Not listening now: start it in workbench mode to take the chat.');
+        out.textContent = on ? (d.found.listening?.model ? t('Listening ({model}).', { model: d.found.listening.model }) : t('Listening.'))
+            : t('Not listening. Start {app} {listen}.', { app: drv.app, listen: drv.listen });
     };
-    const tokenCheck = (_d, out) => { void check(out); };
-    // `label` names the way in the handoff, which an agent reads: English, as the handoff is
+    const nothing = () => { }; // a way the token check covers: Check a token says it, once
+    // `label` names the way in the handoff, which an AI tool reads: English, as the handoff is
     const WAYS = [
-        { key: 'http', title: t('HTTP API'), label: 'the HTTP API', for: t('Scripts, services and agents that make HTTP calls (Hermes-style agents, a bot, a CI job).'),
-            can: d => [para('', t('One JSON API, bearer auth, the same for the page and every client. What each token may call:')), routeTable(d.routes)],
+        { key: 'http', title: t('HTTP API'), label: 'the HTTP API', for: t('For scripts and services that make HTTP calls, such as a bot or a CI job.'),
+            can: d => [para('', t('A JSON API with the token in a bearer header: the API this page uses. A request from another web page is refused, even on localhost. What each token can call:')), routeTable(d.routes)],
             setup: d => [block(t('Environment'), fill(d.blocks.env), t('the environment')), block('curl', fill(d.blocks.curl)), block('Python', fill(d.blocks.python))],
-            live: tokenCheck },
-        { key: 'mcp', title: t('MCP server'), label: 'the MCP server', for: t('Any MCP client: Claude Code or OpenCode used as a client, Cursor, desktop chat apps, other agents.'),
-            can: d => [para('', t('At most five tools, so every client keeps its context. The tools a client sees follow its token:')), toolList(d.tools)],
+            live: nothing },
+        { key: 'mcp', title: t('MCP server'), info: 'mcp', label: 'the MCP server', for: t('For MCP clients, such as Cursor or Gemini CLI.'),
+            can: d => [para('', t('Which tools a client sees depends on its token:')), toolList(d.tools)],
             setup: d => [block('Claude Code', fill(d.blocks.claude_mcp), t('the claude mcp add line')), block(t('OpenCode (opencode.json)'), fill(d.blocks.opencode_json), t('the OpenCode block')),
                 block(t('Any client with an mcpServers map'), fill(d.blocks.generic_json), t('the JSON'))],
-            live: tokenCheck },
-        { key: 'a2a', title: 'A2A', label: 'A2A', for: t('Any A2A client: an agent framework or another agent that finds agents by their Agent Card.'),
-            can: d => [para('', t("The Agent Card, `{card}` (no token), names Workbench's skill and its endpoint, `{endpoint}`: SendMessage, SendStreamingMessage, GetTask and CancelTask (A2A {versions}), each the API route it maps to, at its token's authority. An agent's token cancels nothing; one that speaks as you takes a request back as Withdraw does.", { card: d.a2a.card, endpoint: d.a2a.endpoint, versions: d.a2a.versions.join(' ' + t('and') + ' ') }))],
-            setup: d => [block(t('The Agent Card'), fill(d.blocks.a2a_card), t('the card line')), block(t('A request, with curl'), fill(d.blocks.a2a_send), t('the request'))],
-            live: tokenCheck },
-        { key: 'skill', title: t('The skill'), label: 'the skill', for: t('An agent that reads skills: it learns when to hand work over and how, with a client script.'),
-            can: () => [para('', t('Teaches the agent to send one request with the repository and the goal, wait for the driver\'s reply, and follow up. It can do what its token can.'))],
-            setup: d => [para('small', t('It lives in `{path}`.', { path: d.paths.skill || 'skill/agents/ask-workbench' })), block('Claude Code', fill(d.blocks.skill_claude), t('the install line')),
-                block(t('Its client, from any shell'), fill(d.blocks.skill_client), t('the client line'))],
-            live: tokenCheck },
-        { key: 'cli', title: t('The wb CLI'), label: 'the wb CLI', for: t('Your shell and your own scripts: everything at your terminal\'s authority, no token needed.'),
-            can: () => [para('', t('Every `wb` command. In a model\'s shell the gates still ask the user (API roles, sends upstream, tokens that speak as you).'))],
+            live: nothing },
+        { key: 'a2a', title: 'A2A', info: 'a2a', label: 'A2A', for: t('For AI tools and frameworks that speak A2A.'),
+            can: d => [para('', t('Workbench\'s Agent Card, `{card}`, needs no token. Its endpoint, `{endpoint}`, takes SendMessage, SendStreamingMessage, GetTask and CancelTask (A2A {versions}), each with the same access as the HTTP API route it maps to. Only a token that speaks as you can cancel a request.', { card: d.a2a.card, endpoint: d.a2a.endpoint, versions: d.a2a.versions.join(' ' + t('and') + ' ') }))],
+            setup: d => [block(t('The Agent Card'), fill(d.blocks.a2a_card), t('the card line')), block(t('Send a message'), fill(d.blocks.a2a_send), t('the request'))],
+            live: nothing },
+        { key: 'skill', title: t('The ask-workbench skill'), info: 'skill', label: 'the skill', for: t('For AI tools that read skills, such as Hermes Agent.'),
+            can: () => [para('', t('It teaches the tool when to hand work over and gives it a script that sends one request, with the repository and the goal, and waits for the orchestrator agent\'s reply. It can do what its token can.'))],
+            setup: d => [para('small', t('Its folder: `{path}`', { path: d.paths.skill || 'skill/agents/ask-workbench' })), block('Claude Code', fill(d.blocks.skill_claude), t('the install line')),
+                block(t('Its script, from any shell'), fill(d.blocks.skill_client), t('the script line'))],
+            live: nothing },
+        { key: 'cli', title: t('The wb CLI'), label: 'the wb CLI', for: t('For your own shell and scripts. It needs no token.'),
+            can: () => [para('', t('Every `wb` command, with your terminal\'s access. Run from a model\'s shell, a command that needs your approval still asks you.'))],
             setup: d => [block(t('Try it'), fill(d.blocks.wb), t('the commands'))],
-            live: (d, out) => { out.className = `cn-check ${d.found.wb ? 'cn-ok' : 'cn-none'}`; out.textContent = d.found.wb ? t('wb is on the server\'s PATH.') : t('wb isn\'t on the server\'s PATH: run {path}, or add it.', { path: d.paths.wb || 'bin/wb' }); } },
-        { key: 'mod', title: t('Claude Code mod'), label: 'the Claude Code mod', for: t('Claude Code as the driver: workbench mode (/workbench), the pane, the web chat.'),
-            can: () => [para('', t('Claude Code delegates to agents, reviews and accepts; this chat\'s messages reach it as `[web chat]`.'))],
+            live: (d, out) => { out.className = `cn-check ${d.found.wb ? 'cn-ok' : 'cn-none'}`; out.textContent = d.found.wb ? t('wb is on this machine\'s PATH.') : t('wb isn\'t on this machine\'s PATH: run {path}, or add its folder to the PATH.', { path: d.paths.wb || 'bin/wb' }); } },
+        { key: 'mod', title: t('Claude Code plugin'), label: 'the Claude Code plugin', for: t('Runs the orchestrator agent in Claude Code.'),
+            can: () => [para('', t('Claude Code hands work to subagents, reviews it and accepts it. Messages from this web app reach it marked `[web chat]`.'))],
             setup: d => [block(t('Install'), fill(d.blocks.mod), t('the install lines'))],
             live: (d, out) => listening(d, 'claude', out) },
-        { key: 'opencode', title: t('OpenCode plugin'), label: 'the OpenCode plugin', for: t('OpenCode as the driver, with any model it runs: the Workbench agent, its tools and the web chat.'),
-            can: () => [para('', t('The same procedure as Claude Code\'s, native to OpenCode; this chat\'s messages reach it as `[web chat]`.'))],
+        { key: 'opencode', title: t('OpenCode plugin'), label: 'the OpenCode plugin', for: t('Runs the orchestrator agent in OpenCode, with any model OpenCode runs.'),
+            can: () => [para('', t('The same work as in Claude Code, as OpenCode\'s Workbench agent. Messages from this web app reach it marked `[web chat]`.'))],
             setup: d => [block(t('Install'), fill(d.blocks.opencode_plugin), t('the install line'))],
             live: (d, out) => listening(d, 'opencode', out) },
     ];
     // ---- drawing ----
     function drawHead(at, d) {
         at.append(el('h1', 'cn-title', t('Connect')));
-        const intro = para('cn-intro', t('Build on Workbench from a script, another agent or an MCP client. Each block below is filled in for this machine: `{url}`.', { url: d.url }));
+        const intro = para('cn-intro', t('Let scripts and AI tools talk to the orchestrator agent. The setup below is filled in for this machine, at `{url}`.', { url: d.url }));
         at.append(intro);
-        const terms = el('p', 'cn-terms small');
-        const pops = [];
-        for (const [word, k] of [[t('tokens'), 'token'], [t('authority'), 'authority'], [t('speaks as you'), 'user'], [t('the orchestrator'), 'orchestrator'], ['MCP', 'mcp'], ['A2A', 'a2a'], [t('skill'), 'skill'], [t('loopback'), 'loopback'], [t('Origin check'), 'origin']]) {
-            pops.push(term(terms, word, k));
-            terms.append(' ');
-        }
-        at.append(terms, ...pops);
         const links = el('p', 'cn-links small');
-        links.append(t('Read more:') + ' ', link(t('the API'), d.links.api), ' · ', link(t('OpenAPI file'), d.links.openapi), ' · ', link(t('the skill\'s README'), d.links.skill), ' · ', link('A2A', d.links.a2a), ' · ', link(t('how the web chat works'), d.links.architecture));
+        links.append(t('Docs:') + ' ', link(t('the HTTP API'), d.links.api), ' · ', link(t('its OpenAPI file'), d.links.openapi), ' · ', link(t('the skill'), d.links.skill), ' · ', link('A2A', d.links.a2a), ' · ', link(t('how the web app works'), d.links.architecture));
         at.append(links);
     }
     function drawCheck(at) {
         const card = el('section', 'card cn-card');
         card.setAttribute('aria-labelledby', 'cn-check-h');
-        const h = el('h3', '', t('Check a token'));
-        h.id = 'cn-check-h';
+        const [head] = title(t('Check a token'), 'cn-check-h');
         const row = el('div', 'cn-row');
         const box = el('input', 'set-text cn-tok');
         box.type = 'password';
@@ -302,56 +307,63 @@
         box.addEventListener('keydown', e => { if (e.key === 'Enter')
             void check(out); });
         row.append(box, button('plain', t('Check'), () => void check(out)));
-        card.append(h, para('small', t('Reachable, no token, or refused: what a client with this token gets. Never stored.')), row, out);
+        card.append(head, para('small', t('See whether a program using this token gets through. The page doesn\'t keep it.')), row, out);
         at.append(card);
+        if (checkTok)
+            void check(out); // a token just made: checked at once
     }
     function drawWay(w, d) {
         const card = el('section', 'card cn-card cn-way');
         card.id = `cn-${w.key}`;
-        const h = el('h3', 'cn-way-h', w.title);
-        h.id = `cn-${w.key}-h`;
-        card.setAttribute('aria-labelledby', h.id);
+        const [head, pop] = title(w.title, `cn-${w.key}-h`, w.info);
+        card.setAttribute('aria-labelledby', `cn-${w.key}-h`);
         const live = el('p', 'cn-check');
         live.setAttribute('role', 'status');
         w.live(d, live);
-        card.append(h, para('cn-for', w.for), live);
+        card.append(head, ...(pop ? [pop] : []), para('cn-for', w.for), live);
         const can = el('details', 'cn-more');
         can.append(el('summary', '', t('What it can do')), ...w.can(d));
         const setup = el('details', 'cn-more');
         setup.open = true;
         setup.append(el('summary', '', t('Set it up')), ...w.setup(d));
-        // Give this to your agent: the handoff, the token only on a tick, only one just made
+        // Copy for an AI tool: the handoff, the token only on a tick, only one just made; no tick
+        // without one (a disabled "make one under Tokens first" in every card: the unslop pass)
         const give = el('div', 'cn-give');
-        const tick = el('label', 'cn-tick');
         const cb = el('input');
         cb.type = 'checkbox';
-        cb.disabled = !fresh;
-        tick.append(cb, ' ' + (fresh ? t('Include the token ({name}, just made)', { name: fresh.name }) : t('Include the token (make one under Tokens first)')));
-        give.append(button('plain cn-give-b', t('Give this to your agent'), () => copy(handoff(w.label, d, cb.checked && !!fresh), t('the handoff'))), tick);
+        give.append(button('plain cn-give-b', t('Copy for an AI tool'), () => copy(handoff(w.label, d, cb.checked && !!fresh), t('the instructions'))));
+        if (fresh) {
+            const tick = el('label', 'cn-tick');
+            tick.append(cb, ' ' + t('Include {name}\'s token', { name: fresh.name }));
+            give.append(tick);
+        }
         card.append(can, setup, give);
         return card;
     }
     function drawTokens(at, d) {
         const card = el('section', 'card cn-card cn-tokens');
         card.id = 'cn-tokens';
-        const h = el('h3', '', t('Tokens'));
-        h.id = 'cn-tokens-h';
-        card.setAttribute('aria-labelledby', h.id);
-        card.append(h, para('small', t('Each client gets its own: revoke one and the others go on. Only you make them: here, or `wb chat token add <name>` in your terminal.')));
+        const [head, pop] = title(t('Tokens'), 'cn-tokens-h', 'token');
+        card.setAttribute('aria-labelledby', 'cn-tokens-h');
+        // the README's two kinds (*Access and approval*): program tokens, and user tokens ("speaks as you")
+        const kinds = para('small', t('Make one for each program, so revoking one leaves the others working. A program token sends requests and reads the replies in its own conversations. A token that speaks as you can also approve actions and change Settings.'));
+        const [q, more] = info('user', t('a token that speaks as you'));
+        kinds.append(' ', q);
+        card.append(head, pop, kinds, more);
         // make one: a name, then an authority
         const form = el('form', 'cn-make');
         const name = el('input', 'set-text cn-name');
-        name.placeholder = t('a name: hermes, ci-bot');
+        name.placeholder = t('Name, such as ci-bot');
         name.autocomplete = 'off';
         name.spellcheck = false;
-        name.setAttribute('aria-label', t('The token\'s name: 1 to 32 of a-z, 0-9 and -'));
+        name.setAttribute('aria-label', t('The token\'s name: up to 32 lowercase letters, digits and hyphens'));
         name.maxLength = 32;
         const seg = el('div', 'seg cn-seg');
         seg.setAttribute('role', 'radiogroup');
-        seg.setAttribute('aria-label', t('Authority'));
+        seg.setAttribute('aria-label', t('Access'));
         let tier = 'agent';
         const opts = [];
-        for (const [v, label] of [['agent', t('An agent\'s')], ['user', t('Speaks as you')]]) {
+        for (const [v, label] of [['agent', t('Program')], ['user', t('Speaks as you')]]) {
             const b = button('', label, () => { tier = v; for (const o of opts)
                 o.setAttribute('aria-checked', String(o === b)); for (const o of opts)
                 o.tabIndex = o === b ? 0 : -1; });
@@ -369,7 +381,7 @@
             e.preventDefault();
             const n = name.value.trim();
             if (!NAME_RE.test(n)) {
-                WB.toast(t('A name is 1 to 32 of a-z, 0-9 and -'), { error: true });
+                WB.toast(t('A name is up to 32 lowercase letters, digits and hyphens'), { error: true });
                 name.focus();
                 return;
             }
@@ -378,7 +390,7 @@
                 const r = await WB.post('/api/tokens', { name: n, authority: tier });
                 const j = await r.json().catch(() => ({}));
                 if (!r.ok) {
-                    WB.toast(j.error ? t(String(j.error)) : t('Not made (HTTP {status})', { status: r.status }), { error: true });
+                    WB.toast(j.error ? t(String(j.error)) : t('Couldn\'t make it (HTTP {status})', { status: r.status }), { error: true });
                     return;
                 }
                 fresh = { name: j.name, tier: j.authority, token: j.token };
@@ -390,7 +402,7 @@
                 document.getElementById('cn-shown')?.focus();
             }
             catch {
-                WB.toast(t('Not made: the computer didn\'t answer'), { error: true });
+                WB.toast(t('Couldn\'t make it: the computer didn\'t answer'), { error: true });
             }
             finally {
                 make.disabled = false;
@@ -402,9 +414,9 @@
             const shown = el('div', 'cn-shown');
             shown.id = 'cn-shown';
             shown.tabIndex = -1;
-            shown.append(para('', (fresh.tier === 'user' ? t('{name}\'s token, shown this once: it speaks as you, so its holder\'s words count as yours.', { name: fresh.name })
-                : t('{name}\'s token, shown this once.', { name: fresh.name })) + ' ' +
-                t('Save it in a file only you read, such as `{file}` (mode 600), and give clients that path as WORKBENCH_TOKEN_FILE.', { file: fill(d.token_file) })), block(t('Token'), fresh.token, t('the token')), button('cn-ask', t('Done: hide it'), () => { fresh = null; draw(); }));
+            shown.append(para('', (fresh.tier === 'user' ? t('{name}\'s token speaks as you. It is shown only this once.', { name: fresh.name })
+                : t('{name}\'s token is shown only this once.', { name: fresh.name })) + ' ' +
+                t('Save it in a file only you can read, such as `{file}` (mode 600), and give the program that path as `WORKBENCH_TOKEN_FILE`.', { file: fill(d.token_file) })), block(t('Token'), fresh.token, t('the token')), button('cn-ask', t('Hide'), () => { fresh = null; draw(); }));
             card.append(shown);
         }
         // the list
@@ -419,7 +431,7 @@
                     const r = await WB.post('/api/tokens', { revoke: tok.name });
                     const j = await r.json().catch(() => ({}));
                     if (!r.ok) {
-                        WB.toast(j.error ? t(String(j.error)) : t('Not revoked (HTTP {status})', { status: r.status }), { error: true });
+                        WB.toast(j.error ? t(String(j.error)) : t('Couldn\'t revoke it (HTTP {status})', { status: r.status }), { error: true });
                         return;
                     }
                     if (fresh?.name === tok.name)
@@ -430,7 +442,7 @@
                     draw();
                 }
                 catch {
-                    WB.toast(t('Not revoked: the computer didn\'t answer'), { error: true });
+                    WB.toast(t('Couldn\'t revoke it: the computer didn\'t answer'), { error: true });
                 }
                 finally {
                     rev.disabled = false;
@@ -441,16 +453,16 @@
             const meta = el('p', 'small cn-meta');
             const made = el('span', '', t('made {when}', { when: ago(tok.made) }));
             made.title = when(tok.made);
-            const used = el('span', '', t('last used {when}', { when: ago(tok.used) }));
+            const used = el('span', '', tok.used ? t('last used {when}', { when: ago(tok.used) }) : t('never used'));
             used.title = when(tok.used);
-            meta.append(made, ' · ', used, ' · ', tn('{count} message lately|{count} messages lately', tok.sent));
+            meta.append(made, ' · ', used, ...(tok.sent ? [' · ', tn('{count} recent message|{count} recent messages', tok.sent)] : []));
             li.append(top, meta);
             if (tok.last)
                 li.append(el('p', 'small cn-last', t('Latest: {text}', { text: tok.last.text })));
             list.append(li);
         }
         if (!d.tokens.length)
-            list.append(el('li', 'small', t('No tokens yet.')));
+            list.append(el('li', 'small', t('Tokens you make appear here.')));
         card.append(list);
         at.append(card);
     }

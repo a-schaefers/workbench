@@ -82,8 +82,8 @@ class Catalogs(Base):
         # levels are studio.py's, which the card shows and the server-module scan never read
         from workbench import studio
         listed = web.strings()
-        for said, where in (("Give this to your agent", "src/connect.ts"), ("Allow once", "src/asks.ts"),
-                            ("Started in {repo}: {driver} runs it headless.", "src/app.ts"),
+        for said, where in (("Copy for an AI tool", "src/connect.ts"), ("Allow once", "src/asks.ts"),
+                            ("Started in {repo}: {driver} runs it in the background.", "src/app.ts"),
                             ("Switch to {level}", "src/settings.ts"), ("Open Asking first", "src/studio.ts"),
                             (studio.LEVEL_SAYS["normal"], "studio.py"), (studio.TOPICS["github"][0], "studio.py"),
                             (studio._level_why("github", "never"), "studio.py")):
@@ -108,7 +108,7 @@ class Catalogs(Base):
             "Not sent: {why}": "Nicht gesendet: {grund}",                        # another placeholder
             "{count} task|{count} tasks": {"one": "{count} Aufgabe"},            # no `other`
             "Copy": {"one": "Kopie", "other": "Kopien"},                         # a plural for a t() source
-            "retry": "",                                                         # blank
+            "Allow once": "",                                                    # blank
             "a string the page never says": "egal"}))                            # stale: counted, not wrong
         (d / "ar.json").write_text(json.dumps({"{count} task|{count} tasks": {"one": "مهمة", "other": "{count} مهام"}}))
         (d / "xx.json").write_text("{}")

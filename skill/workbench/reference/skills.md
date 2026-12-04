@@ -77,7 +77,7 @@ format: a skill as a library skill (`wb skill import <path>`, then `wb skill add
 role card in `~/.config/workbench/roles/`, a command as a flow (`wb flow import <file>`). Add them
 without asking one by one, then list them in one line with how to drop one (`wb skill retire
 <name>`). A global OpenCode skill reaches every agent until the user turns it off (`wb skill opencode
-<name> off`, or Settings' What your agents get).
+<name> off`, or Settings' What subagents get).
 
 **From outside.** A public skill (anthropics/skills, Hermes Agent's, a project's) can seed one
 you'd otherwise write (where they come from and how to vet one: `reference/landscape.md`): `wb skill import <url|owner/repo|path> [--path <dir>]` lists a repo's

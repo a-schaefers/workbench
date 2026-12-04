@@ -53,10 +53,10 @@ export async function check(page: any, ctx: E2eCtx) {
     // Settings' (a choice from a set, a number); Studio holds what the driver finds and learns
     if (got.fixed || got.cards.includes('asking') || await page.locator('#studio-body input[type="number"], #studio-body [role="switch"]').count())
       throw new Error('Asking first in Studio: ' + JSON.stringify(got))
-    if (!got.intro.endsWith('has learned about how you work.')) throw new Error('the opening line: ' + got.intro)
+    if (!got.intro.endsWith('and how you like that work done.')) throw new Error('the opening line: ' + got.intro)
     // the owner, 2026-12-02: Claude keeps How you work as it learns the user, no yes asked, and says so
     const hint = await page.evaluate(() => document.querySelector('#studio-body .sd-hint')?.textContent || '')
-    if (!hint.includes('adds what it learns about how you work and tells you each change') || /only you change it|unless you ask/.test(hint))
+    if (!hint.includes('adds what it learns, telling you each change') || /only you change it|unless you ask/.test(hint))
       throw new Error('who keeps How you work: ' + JSON.stringify({ hint }))
     if (got.scroll > got.w) throw new Error('the page scrolls sideways: ' + JSON.stringify(got))
     const at = (c: string) => got.lefts[got.cards.indexOf(c)]
@@ -71,7 +71,7 @@ export async function check(page: any, ctx: E2eCtx) {
   await check('How you work points at Asking first in Settings, and its button opens that card there', async () => {
     if (!(await page.locator(pageCard).evaluate((d: HTMLDetailsElement) => d.open))) await page.click(`${pageCard} > summary`)
     const said = await page.locator(`${pageCard} .sd-asking`).textContent()
-    if (said !== "Asking first is in Settings: its lines are kept in How you work's Asking section.") throw new Error('the pointer: ' + said)
+    if (said !== 'When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading.') throw new Error('the pointer: ' + said)
     await page.click(`${pageCard} .sd-asking-open`)
     const card = '#settings-rows .set-card[data-group="asking"]'
     await until(async () => await page.locator(card).isVisible())
@@ -170,7 +170,7 @@ export async function check(page: any, ctx: E2eCtx) {
     const line = page.locator(`${notesCard} .sd-yours li`, { hasText: mine })
     await until(async () => await line.count() === 1)
     await opened(notesCard)
-    if (await page.locator(`${notesCard} .sd-notes-head`).first().textContent() !== 'Sessions in workbench mode read')
+    if (await page.locator(`${notesCard} .sd-notes-head`).first().textContent() !== 'From you')
       throw new Error('the standing notes\' heading: ' + await page.locator(`${notesCard} .sd-notes-head`).allTextContents())
     await line.locator('.sd-drop').click()
     await until(() => !wbNotes().includes(mine))

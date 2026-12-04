@@ -24,7 +24,7 @@
   <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="/icon.svg#spark"/></svg></div>
   <div class="who">
     <div class="name">Workbench</div>
-    <div class="presence" id="presence"><span class="dot"></span><span id="presence-text">connecting…</span></div>
+    <div class="presence" id="presence"><span class="dot"></span><span id="presence-text">Connecting…</span></div>
   </div>
 </header>
 <div class="net" id="net" hidden></div>
@@ -54,18 +54,16 @@
     </div>
   </section>
   <div class="purpose" id="hint" hidden>
-    <p id="hint-text" data-story="purpose">Message Claude or OpenCode from anywhere: most work can run from here. A prompt Claude or OpenCode raises
-    waits in its terminal (<code>ssh</code> + <code>tmux</code>); run Claude or OpenCode with permissions granted to skip those.
-    Your settings live here too.</p>
+    <p id="hint-text" data-story="purpose">Message Claude or OpenCode from anywhere: most work can run from here. A prompt it raises
+    waits in its terminal, unless you run it with permissions granted.</p>
     <button id="hint-x" type="button" aria-label="Dismiss this hint">✕</button>
   </div>
   <main id="scroll">
     <div class="thread" id="thread">
       <div class="intro" id="intro">
         <div class="intro-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="/icon.svg#spark"/></svg></div>
-        <p data-story="purpose">Message Claude or OpenCode from anywhere: most work can run from here. A prompt Claude or OpenCode raises
-        waits in its terminal (<code>ssh</code> + <code>tmux</code>); run Claude or OpenCode with permissions granted to skip those.
-        Your settings live here too.</p>
+        <p data-story="purpose">Message Claude or OpenCode from anywhere: most work can run from here. A prompt it raises
+        waits in its terminal, unless you run it with permissions granted.</p>
         <div class="chips"><button class="chip" type="button">Status?</button><button class="chip" type="button">What needs me?</button><button class="chip" type="button">What are you working on?</button></div>
       </div>
     </div>
@@ -73,7 +71,7 @@
   <button class="jump" id="jump" hidden aria-label="Jump to the newest message">
     <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
   </button>
-  <div class="asks" id="asks" role="region" aria-label="OpenCode's prompts" hidden></div>
+  <div class="asks" id="asks" role="region" aria-label="Prompts waiting for an answer" hidden></div>
   <div class="about" id="about" hidden>
     <span id="about-text"></span>
     <button id="about-x" type="button" aria-label="Not about this">✕</button>
