@@ -2606,7 +2606,10 @@ deliberately hostile process.
   `/proc`; the build caches and toolchain homes under `$HOME` (`TOOL_HOMES`: `.cache`, `.cargo`, `.m2`,
   `.android` (split around `adbkey`), `.texlive*/texmf-var` (each match; not `texmf-config`, which
   every later run reads), caches, never a tool's keystores or settings…; of `go`, `.bun`, `.deno`
-  and pnpm's home only their caches, pnpm's store `.local/share/pnpm/store` or macOS's
+  and pnpm's home only their caches, of `~/.yarn` only Berry's global folder `.yarn/berry` (the
+  rest is Yarn classic's install, `bin/` and `lib/`, its global bin and Yarn Switch's
+  `switch/bin`, all run later: an agent planted `~/.yarn/bin/git` and wb's next git ran it as the
+  user, #1808), pnpm's store `.local/share/pnpm/store` or macOS's
   `Library/pnpm/store`; the `.local/share|state` ones under
   `$XDG_DATA_HOME`/`$XDG_STATE_HOME` when set, `tool_homes`), Flutter's `bin/cache`
   (`flutter_caches`: every flutter command locks it), wherever `TOOL_HOME_VARS` moved them
@@ -2640,8 +2643,15 @@ deliberately hostile process.
   `credentials.toml`, hidden), #1194's fourth review: Seatbelt's whole `~/.cargo` let the agent
   make one, Landlock's split granted one already there; macOS's `Library/Caches/com.apple.python`, where Apple's
   `/usr/bin/python3` keeps its stdlib's bytecode, `sys.pycache_prefix`, and loads a planted `.pyc`
-  at every later python3, #1194's review; and `VAR_NOT_WRITABLE` under the variables), made or
-  not, and OpenCode's package cache (`ocplugin.package_caches`: `.cache/opencode/npm`, and
+  at every later python3, #1194's review; the other tool homes' bin directories users put on PATH,
+  #1808: `.yarn/bin`, `.yarn/lib` and `.yarn/switch` against a grant of `~/.yarn`,
+  `.pub-cache/bin`, `.julia/bin`, `.mix/escripts`, `.gem/ruby/*/bin` (each match), PlatformIO's
+  `.platformio/penv` and hatch's `.local/share/hatch/pythons` (under `$XDG_DATA_HOME` when set);
+  and `VAR_NOT_WRITABLE` under the variables, `PUB_CACHE`'s, `MIX_HOME`'s, `PLATFORMIO_CORE_DIR`'s
+  and `HATCH_DATA_DIR`'s among them), made or not; each directory on the runner's PATH inside a
+  home the lane grants (`context.path_bins`: what `NOT_WRITABLE` doesn't name, a `DENO_DIR` of
+  `~/.deno` with its `bin/`), never a home that is itself on PATH (`~/.dotnet`, the trade below),
+  and with Landlock only where it exists; and OpenCode's package cache (`ocplugin.package_caches`: `.cache/opencode/npm`, and
   `$XDG_CACHE_HOME/opencode/npm`) only while it holds the OpenCode plugin or
   is about to (`context.plugin_caches`, `ocplugin.in_cache`: a generation of `opencode-workbench`
   there, or a Git or npm `plugins` entry of it, which OpenCode installs at its next start)
@@ -2667,8 +2677,10 @@ deliberately hostile process.
   home (`~/.cargo`, `CARGO_HOME`) is split always, around its `VAR_NOT_WRITABLE` places made or
   not, so a new `bin/`, `env` or config there is refused: a distro's cargo (Arch's, Debian's,
   Fedora's) makes only `registry/`, and a split only when one was there granted `~/.cargo` whole
-  and let the agent make a `config.toml` (#1194's fifth review); rustup's and nimble's are made
-  first (`MADE_FIRST`), and OpenCode's `npm/` while it is kept out (so no generation is planted
+  and let the agent make a `config.toml` (#1194's fifth review); rustup's, nimble's, Dart's,
+  Julia's, Mix's and each user gem home's (`.gem/ruby/*`: a `*` key is each match) are made
+  first (`MADE_FIRST`; not PlatformIO's `penv` nor hatch's `pythons/`, installs an empty one
+  would confuse), and OpenCode's `npm/` while it is kept out (so no generation is planted
   before OpenCode installs one), so with Landlock `~/.cache` is split then, and only then: its
   existing entries granted, a tool's first new one refused and named with its grant
   (`wb allow --path ~/.cache/<it>`), `CACHE_MADE`'s made first (uv's, pip's, Go's and pre-commit's, #825,
@@ -2676,7 +2688,8 @@ deliberately hostile process.
   plugin user's first build is not refused: #1311's third review), and in OpenCode's cache directory
   `OPENCODE_CACHE_MADE`'s `bin/` (where it downloads ripgrep when none is on PATH,
   `core/src/ripgrep/binary.ts`), itself left in the lane as a trade like pre-commit's hooks (#1311's review); the rest are split around once made (`.dotnet/tools`, `.cabal/bin`,
-  `.ghcup/bin` not made yet can be made there, their homes kept whole until then); the user's active Python environments (`context.python_envs`:
+  `.ghcup/bin`, `.platformio/penv`, hatch's `pythons/` not made yet can be made there, their
+  homes kept whole until then); the user's active Python environments (`context.python_envs`:
   `VIRTUAL_ENV`, `CONDA_PREFIX`, each PATH `bin` beside `pyvenv.cfg` or `conda-meta`, #490). So
   `cargo install`, a new rustup toolchain, a pip install into the user's env are Claude's: no grant
   reaches them (`context.kept_out`, #912).
@@ -2689,9 +2702,12 @@ deliberately hostile process.
   rustup install refused every build with a dependency, the 0.90 review; made in every cargo
   home that exists, which Landlock always splits, #1194's fifth review), `NIMBLE_MADE` with
   `MADE_TEXT` (nimble parses its data file, #911; its first `nimble refresh` is Claude's),
-  `SPLIT_MADE` (`~/.m2`). The agent's poetry and pipenv make their venv in the worktree.
+  `SPLIT_MADE` (`~/.m2`; and #1808's homes split around a bin directory: pub's `hosted/`,
+  `git/`, `_temp/`…, Julia's depot entries, Mix's `archives/` and `elixir/`, PlatformIO's
+  `packages/` and `platforms/`, hatch's `env/`; a tool's entry not listed is refused and named
+  with its grant). The agent's poetry and pipenv make their venv in the worktree.
   A home kept whole is a documented trade, like `/tmp`: it can hold a program the user's tools run
-  later outside the lane (`.dotnet`, `.ghcup`, `.julia`, `~/.cache`'s pre-commit hooks and
+  later outside the lane (`.dotnet`, `.ghcup`, `.julia`'s packages, `~/.cache`'s pre-commit hooks and
   OpenCode's `bin/`, OpenCode's `npm/` while the plugin isn't there (a generation planted under
   the key OpenCode would install it at, which `npm.add` then trusts), cargo's registry sources,
   `.tflint.d`'s plugins); splitting would refuse a build's first new entry.

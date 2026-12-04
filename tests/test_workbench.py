@@ -15468,11 +15468,11 @@ class Lane(Base):
         os.environ["GOPATH"] = str(home / "src")      # a GOPATH that holds every project
         task = self.bare_task("t-tools", home / "src" / "app")
         w = self.writable_as("landlock", task)
-        caches = (".cargo/registry", ".cargo/.package-cache", "go/pkg", ".pub-cache")
+        caches = (".cargo/registry", ".cargo/.package-cache", "go/pkg", ".pub-cache/hosted")
         for p in caches:
             self.assertIn(str(home / p), w)
         out = (".cargo/bin", ".cargo/env", ".cargo/credentials.toml", "go/bin", ".local/lib",
-               "src")                               # the PATH, the shell's startup, user site
+               "src", ".pub-cache/bin")             # the PATH, the shell's startup, user site
         for p in out:
             self.assertFalse([q for q in w if q == str(home / p) or q.startswith(f"{home / p}/")
                               or str(home / p).startswith(q + "/")], p)
@@ -15672,6 +15672,127 @@ class Lane(Base):
                               or str(home / p).startswith(q + "/")], p)
         self.assertTrue((moved / "toolchains").is_dir())
         self.seatbelt_keeps_out(task, [home / p for p in out], [home / p for p in kept])
+
+    def assert_out_of(self, w, home, places):
+        """None of ``places`` (under ``home``) is in the lane ``w``, nor holds or is held by an entry."""
+        for p in places:
+            self.assertFalse([q for q in w if q == str(home / p) or q.startswith(f"{home / p}/")
+                              or str(home / p).startswith(q + "/")], p)
+
+    @home_outside_the_lane
+    def test_yarns_global_bin_install_and_switch_stay_out_of_the_lane_and_berrys_cache_is_in(self):
+        # #1808 (#1737's round 3, 2026-12-04): TOOL_HOMES granted ~/.yarn whole, so an agent wrote
+        # ~/.yarn/bin/git, Yarn's global bin on the user's PATH, and wb's next git ran it as the
+        # user outside the lane; ~/.yarn/lib is the classic yarn that bin/yarn runs, switch/bin
+        # Yarn Switch's. Only Berry's global folder, its cache, is a cache
+        home = self.fake_home()
+        for d in (".yarn/bin", ".yarn/lib", ".yarn/switch/bin", ".yarn/global/node_modules/.bin",
+                  ".yarn/berry/cache"):
+            (home / d).mkdir(parents=True)
+        task = self.bare_task("t-1808-yarn", self.repo)
+        w = self.writable_as("landlock", task)
+        self.assertIn(str(home / ".yarn/berry"), w)
+        out = (".yarn/bin", ".yarn/lib", ".yarn/switch/bin", ".yarn/global/node_modules/.bin")
+        self.assert_out_of(w, home, out)
+        self.seatbelt_keeps_out(task, [home / p for p in out], [home / ".yarn/berry/cache/x"])
+        for p in (".yarn/bin", ".yarn/switch", ".yarn/lib/cli.js"):   # never by a grant either
+            self.assertTrue(context.kept_out(str(home / p)), p)
+            self.assertIsNone(runner.lane_grant(f"{home / p}/git"), p)
+        shutil.rmtree(home / ".yarn/berry")         # not made yet: the grant names Berry's folder
+        self.assertEqual(runner.lane_grant(f"{home}/.yarn/berry/cache/x.zip"), f"{home}/.yarn/berry")
+
+    @home_outside_the_lane
+    def test_darts_julias_mixs_and_gems_bin_directories_are_split_out_made_or_not(self):
+        # #1808: ~/.pub-cache/bin (`dart pub global activate`), ~/.julia/bin (Pkg apps),
+        # ~/.mix/escripts (`mix escript.install`) and ~/.gem/ruby/<v>/bin (--user-install) go on
+        # the user's PATH, and their homes were granted whole: made first and split out, what
+        # each tool makes at its home's top made first too, so a build there still runs
+        home = self.fake_home()
+        for d in (".pub-cache/hosted", ".julia/packages", ".mix/archives", ".gem/ruby/3.3.0/gems",
+                  ".gem/ruby/3.4.0/bin", ".gem/specs", "pubcache/hosted", "mixhome/archives"):
+            (home / d).mkdir(parents=True)
+        env = {"PUB_CACHE": str(home / "pubcache"), "MIX_HOME": str(home / "mixhome")}
+        task = self.bare_task("t-1808-bins", self.repo)
+        with mock.patch.dict(os.environ, env):
+            w = self.writable_as("landlock", task)
+            out = (".pub-cache/bin", ".julia/bin", ".mix/escripts", ".gem/ruby/3.3.0/bin",
+                   ".gem/ruby/3.4.0/bin", "pubcache/bin", "mixhome/escripts")
+            self.assert_out_of(w, home, out)
+            kept = (".pub-cache/hosted", ".pub-cache/_temp", ".julia/packages", ".julia/compiled",
+                    ".mix/archives", ".mix/elixir", ".gem/ruby/3.3.0/gems", ".gem/specs",
+                    "pubcache/hosted", "pubcache/global_packages", "mixhome/archives")
+            for p in kept:
+                self.assertIn(str(home / p), w, p)
+            for p in out:
+                self.assertTrue((home / p).is_dir(), p)          # made, so split out
+            self.seatbelt_keeps_out(task, [home / p for p in out], [home / p for p in kept])
+            self.assertIsNone(runner.lane_grant(f"{home}/.gem/ruby/3.3.0/bin/git"))
+
+    @home_outside_the_lane
+    def test_platformios_virtualenv_and_hatchs_pythons_stay_out_of_the_lane(self):
+        # #1808: PlatformIO's installer puts ~/.platformio/penv/bin on PATH (its python runs
+        # every `pio`), and `hatch python install` puts its Pythons there, under
+        # $XDG_DATA_HOME/hatch when that is set; both homes were granted whole
+        home = self.fake_home()
+        for d in (".platformio/penv/bin", ".platformio/packages", "data/hatch/pythons/3.12/python/bin",
+                  "data/hatch/env/virtual"):
+            (home / d).mkdir(parents=True)
+        task = self.bare_task("t-1808-penv", self.repo)
+        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(home / "data")}):
+            w = self.writable_as("landlock", task)
+            out = (".platformio/penv", "data/hatch/pythons")
+            self.assert_out_of(w, home, out)
+            kept = (".platformio/packages", ".platformio/platforms", "data/hatch/env")
+            for p in kept:
+                self.assertIn(str(home / p), w, p)
+            self.seatbelt_keeps_out(task, [home / p for p in out], [home / p for p in kept])
+
+    @home_outside_the_lane
+    def test_a_directory_on_path_inside_a_tool_home_is_kept_out_of_the_lane(self):
+        # #1808: what NOT_WRITABLE doesn't name, the runner's PATH does: a bin directory there
+        # inside a granted home (a DENO_DIR of ~/.deno, whose bin/ `deno install` fills) is split
+        # out, made or not under Seatbelt; a home that is itself on PATH (~/.dotnet) stays whole,
+        # the documented trade
+        home = self.fake_home()
+        for d in (".deno/bin", ".deno/deps", ".cache/tool/bin", ".cache/other", ".dotnet/sdk"):
+            (home / d).mkdir(parents=True)
+        path = os.pathsep.join([str(home / ".deno/bin"), str(home / ".cache/tool/bin"),
+                                str(home / ".cache/later/bin"), str(home / ".dotnet"), "/usr/bin"])
+        task = self.bare_task("t-1808-path", self.repo)
+        with mock.patch.dict(os.environ, {"PATH": path, "DENO_DIR": str(home / ".deno")}):
+            w = self.writable_as("landlock", task)
+            out = (".deno/bin", ".cache/tool/bin")
+            self.assert_out_of(w, home, out)
+            for p in (".deno/deps", ".cache/other", ".dotnet"):
+                self.assertIn(str(home / p), w, p)
+            self.seatbelt_keeps_out(task, [home / p for p in (*out, ".cache/later/bin")],
+                                    [home / p for p in (".deno/deps", ".cache/other", ".dotnet/x")])
+            self.assertTrue(context.kept_out(str(home / ".cache/tool/bin")))
+
+    @home_outside_the_lane
+    def test_the_global_bins_of_pnpm_bun_deno_go_npm_and_local_bin_stay_out_of_the_lane(self):
+        # #1808's sweep: each global bin on the user's PATH, beside the cache the lane grants,
+        # not in it (pnpm's PNPM_HOME, bun's ~/.bun/bin, deno's ~/.deno/bin, Go's ~/go/bin,
+        # an npm prefix's ~/.npm-global/bin, ~/.local/bin), by the lists alone: the runner's
+        # PATH (a chat service's, a schedule's) may not name them where the user's shell does
+        home = self.fake_home()
+        bins = (".local/share/pnpm", ".bun/bin", ".deno/bin", "go/bin", ".npm-global/bin",
+                ".local/bin")
+        for d in (*bins, ".local/share/pnpm/store", ".bun/install/cache", ".cache/deno", "go/pkg",
+                  ".npm/_cacache"):
+            (home / d).mkdir(parents=True, exist_ok=True)
+        env = {"PATH": "/usr/bin:/bin", "PNPM_HOME": str(home / ".local/share/pnpm"),
+               "BUN_INSTALL": str(home / ".bun")}
+        task = self.bare_task("t-1808-sweep", self.repo)
+        with mock.patch.dict(os.environ, env):
+            w = self.writable_as("landlock", task)
+            for p in (".local/share/pnpm/store", ".bun/install/cache", ".cache", "go/pkg", ".npm"):
+                self.assertIn(str(home / p), w, p)
+            self.assertFalse([q for q in w if q == str(home / ".local/share/pnpm")])
+            for b in bins:
+                real = str(home / b)
+                self.assertFalse([q for q in w if q == real or real.startswith(q + "/")], b)
+            self.seatbelt_keeps_out(task, [home / b / "git" for b in bins])
 
     @home_outside_the_lane
     def test_nim_elm_and_clojure_homes_and_caches_moved_by_their_variables_are_in_the_lane(self):

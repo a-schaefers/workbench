@@ -1418,10 +1418,14 @@ def shell_rules(task: store.Task) -> list[dict]:
 # site-packages, whose .pth files every python runs; ~/.cargo/bin; GOPATH holding the repo itself).
 # Nor uv's tools and Pythons (~/.local/share/uv: every `uv run` and `uv tool` program runs from
 # there; its cache is ~/.cache/uv) or rustup's toolchains (what ~/.cargo/bin's proxies exec), the
-# 0.90 review. The rest is a trade, documented: a home kept whole (.dotnet, .ghcup, .julia,
+# 0.90 review. The rest is a trade, documented: a home kept whole (.dotnet, .ghcup, .julia's packages,
 # .cache with pre-commit's hooks and poetry's virtualenvs) can hold a program the user's own tools
 # run later, and splitting it would refuse the first new entry every build makes there.
-TOOL_HOMES = (".cache", ".cargo", ".rustup", "go/pkg", ".npm", ".bun/install/cache", ".yarn",
+# Of ~/.yarn only Berry's global folder (its cache): the rest is Yarn classic as its installer
+# unpacks it (bin/, lib/), its global bin (`yarn global bin`, on the user's PATH) and Yarn
+# Switch's (switch/bin), each run later outside the lane; classic's cache is ~/.cache/yarn.
+# Granted whole, an agent planted ~/.yarn/bin/git and wb's next git ran it as the user (#1808)
+TOOL_HOMES = (".cache", ".cargo", ".rustup", "go/pkg", ".npm", ".bun/install/cache", ".yarn/berry",
               ".pnpm-store", ".local/share/pnpm/store", ".gradle", ".m2",
               ".nuget", ".dotnet", ".gem", ".julia", ".cabal", ".stack", ".ghcup", ".platformio",
               ".conan2", ".hex", ".mix", ".sbt", ".ivy2", ".pub-cache", ".konan",
@@ -1500,15 +1504,29 @@ NOT_WRITABLE = (".cargo/bin", ".cargo/env", ".dotnet/tools", ".cabal/bin", ".ghc
                 # one planted in the writable Library/Caches ran as the user, outside the lane,
                 # at the next node-gyp, Xcode build script or shell's python3. Seatbelt denies
                 # its writes inside the whole Library/Caches (write_denied), made or not
-                "Library/Caches/com.apple.python")
+                "Library/Caches/com.apple.python",
+                # #1808 (#1737's round 3, 2026-12-04): the other tool homes' bin directories the
+                # user puts on PATH, where a planted `git` ran at wb's next git call: Yarn's
+                # (TOOL_HOMES grants only .yarn/berry; these keep a grant of ~/.yarn off them),
+                # Dart's `pub global activate`, Julia's Pkg apps, `mix escript.install`, gem's
+                # --user-install (each Ruby's: `*` is each match), PlatformIO's own virtualenv
+                # (`pio`), hatch's Pythons (`hatch python install` puts them on PATH)
+                ".yarn/bin", ".yarn/lib", ".yarn/switch", ".pub-cache/bin", ".julia/bin",
+                ".mix/escripts", ".gem/ruby/*/bin", ".platformio/penv",
+                ".local/share/hatch/pythons")
 # and the same places in the homes TOOL_HOME_VARS moved: nimble and cabal install programs into
-# their bin/ (#911)
+# their bin/ (#911); Dart's, Mix's, PlatformIO's and hatch's theirs (#1808)
 VAR_NOT_WRITABLE = {"CARGO_HOME": ("bin", "env", "config.toml", "config"),
-                    "RUSTUP_HOME": ("toolchains",), "NIMBLE_DIR": ("bin",), "CABAL_DIR": ("bin",)}
+                    "RUSTUP_HOME": ("toolchains",), "NIMBLE_DIR": ("bin",), "CABAL_DIR": ("bin",),
+                    "PUB_CACHE": ("bin",), "MIX_HOME": ("escripts",),
+                    "PLATFORMIO_CORE_DIR": ("penv",), "HATCH_DATA_DIR": ("pythons",)}
 # a home holding one is made with it first, so the split keeps it out before the tool makes it
-# (else the agent could make it and plant a program there)
+# (else the agent could make it and plant a program there); a `*` key is each home it matches.
+# Not PlatformIO's penv nor hatch's pythons/: installs, not a bare bin/, which their installers
+# would find empty
 MADE_FIRST = {".rustup": "toolchains", ".nimble": "bin", "RUSTUP_HOME": "toolchains",
-              "NIMBLE_DIR": "bin"}
+              "NIMBLE_DIR": "bin", ".pub-cache": "bin", ".julia": "bin", ".mix": "escripts",
+              ".gem/ruby/*": "bin", "PUB_CACHE": "bin", "MIX_HOME": "escripts"}
 # OpenCode's package cache (packages/util/src/npm.ts: global.cache/npm/<key>/<generation>/
 # node_modules), under ~/.cache and where XDG_CACHE_HOME moves it (ocplugin.package_caches;
 # plugin_caches, below): kept out like NOT_WRITABLE's places only when it holds
@@ -1568,6 +1586,15 @@ SPLIT_MADE = {".m2": ("repository/", "wrapper/"),
               ".gradle": ("caches/", "daemon/", "native/", "wrapper/", "jdks/", "notifications/",
                           ".tmp/", "build-scan-data/"),
               ".hex": ("packages/",), ".nuget": ("packages/",),
+              # and the homes split around a bin directory on the user's PATH (#1808): what Dart's
+              # pub, Julia's Pkg, Mix, PlatformIO and hatch make at their top
+              ".pub-cache": ("hosted/", "git/", "hosted-hashes/", "global_packages/", "_temp/",
+                             "log/"),
+              ".julia": ("artifacts/", "clones/", "compiled/", "config/", "conda/", "datadeps/",
+                         "dev/", "environments/", "logs/", "packages/", "prefs/", "registries/",
+                         "scratchspaces/"),
+              ".mix": ("archives/", "elixir/"), ".platformio": ("packages/", "platforms/", ".cache/"),
+              ".local/share/hatch": ("env/",),
               # and ~/.cache, split around Hugging Face's token (#1092) or anything hidden there
               # (HISTFILE=~/.cache/zsh/history, on the GPU too): its common tools' caches, and in
               # Hugging Face's home, split only around its own token, its caches. Keyed apart:
@@ -1579,7 +1606,11 @@ SPLIT_MADE = {".m2": ("repository/", "wrapper/"),
 # API_HIDDEN_VARS hides the file inside those too
 SPLIT_MADE_VARS = (("GRADLE_USER_HOME", "", ".gradle"), ("HEX_HOME", "", ".hex"),
                    ("XDG_CACHE_HOME", "", ".cache"), ("HF_HOME", "", ".cache/huggingface"),
-                   ("XDG_CACHE_HOME", "huggingface", ".cache/huggingface"))
+                   ("XDG_CACHE_HOME", "huggingface", ".cache/huggingface"),
+                   ("PUB_CACHE", "", ".pub-cache"), ("MIX_HOME", "", ".mix"),
+                   ("PLATFORMIO_CORE_DIR", "", ".platformio"),
+                   ("HATCH_DATA_DIR", "", ".local/share/hatch"),
+                   ("XDG_DATA_HOME", "hatch", ".local/share/hatch"))
 # The device nodes builds use, not /dev: the user's terminals, input devices (/dev/uinput) and
 # security keys were open to the agent (the 2026-11-16 audit). /dev/shm stays, a trade-off:
 # multiprocessing's semaphores, Chromium and many test runners need it, and Landlock can't tell
@@ -1839,14 +1870,17 @@ def tool_homes() -> list[Path]:
     """TOOL_HOMES' places: under the home, or under XDG_DATA_HOME and XDG_STATE_HOME where those
     are set (pnpm's store, hatch's and cabal's were refused there, #911). An entry with a `*` is
     each place it matches (TeX Live's `.texlive2025`, #994)."""
-    home, out = Path.home(), []
-    for t in TOOL_HOMES:
-        var = next((v, b) for v, b in (*XDG_BASES, (None, "")) if t.startswith(b))
-        base, rel = (Path(os.environ[var[0]]), t[len(var[1]):]) \
-            if var[0] and os.environ.get(var[0]) else (home, t)
-        out += [Path(g) for g in sorted(glob.glob(f"{glob.escape(str(base))}/{rel}"))] \
-            if "*" in rel else [base / rel]
-    return out
+    return [p for t in TOOL_HOMES for p in _home_places(t)]
+
+
+def _home_places(t: str) -> list[Path]:
+    """The place ``t`` (relative to the home) names: under XDG_DATA_HOME or XDG_STATE_HOME where
+    those are set and it is a `.local/share|state` one, each match for a `*`."""
+    var = next((v, b) for v, b in (*XDG_BASES, (None, "")) if t.startswith(b))
+    base, rel = (Path(os.environ[var[0]]), t[len(var[1]):]) \
+        if var[0] and os.environ.get(var[0]) else (Path.home(), t)
+    return [Path(g) for g in sorted(glob.glob(f"{glob.escape(str(base))}/{rel}"))] \
+        if "*" in rel else [base / rel]
 
 
 def pnpm_store(task: store.Task) -> Path | None:
@@ -1926,12 +1960,29 @@ def plugin_caches() -> list[Path]:
 
 
 def not_writable_paths() -> list[Path]:
-    """NOT_WRITABLE's places under the home and VAR_NOT_WRITABLE's in the homes those variables
-    name, made or not, and OpenCode's package caches when they hold the OpenCode plugin
-    (plugin_caches)."""
-    return [*(Path.home() / h for h in NOT_WRITABLE),
+    """NOT_WRITABLE's places under the home (a `*` one each match, a `.local/share` one under
+    XDG_DATA_HOME where set) and VAR_NOT_WRITABLE's in the homes those variables name, made or
+    not, OpenCode's package caches when they hold the OpenCode plugin (plugin_caches), and the
+    directories on PATH inside a toolchain home (path_bins)."""
+    return [*(p for h in NOT_WRITABLE for p in _home_places(h)),
             *(Path(os.environ[v]) / n for v, names in VAR_NOT_WRITABLE.items()
-              if os.environ.get(v) for n in names), *plugin_caches()]
+              if os.environ.get(v) for n in names), *plugin_caches(), *path_bins()]
+
+
+def path_bins() -> list[Path]:
+    """The directories on PATH (this process's: the runner's, whose git and opencode run by
+    name) that lie inside a toolchain home the lane grants (TOOL_HOMES, TOOL_HOME_VARS',
+    XDG_CACHE_HOME), never one that is the home itself (~/.dotnet, a documented trade): a
+    program planted there runs later outside the lane, as the user. NOT_WRITABLE names the
+    common ones made or not; this catches the rest where they exist (#1808: ~/.yarn/bin)."""
+    homes = {os.path.realpath(h) for h in (*tool_homes(), *tool_var_homes(),
+                                            os.environ.get("XDG_CACHE_HOME") or "") if h}
+    homes -= {"/", os.path.realpath(Path.home())}
+    out = []
+    for d in dict.fromkeys((os.environ.get("PATH") or "").split(os.pathsep)):
+        if os.path.isabs(d) and any(_under(os.path.realpath(d), h) for h in homes):
+            out.append(Path(d))
+    return out
 
 
 def not_writable(made_only: bool = True) -> set[str]:
@@ -2032,12 +2083,12 @@ def writable(task: store.Task) -> list[str] | None:
             _make_first(c, NIMBLE_MADE)
     hidden = _hidden() | {h for h in api_hidden(task) if os.path.lexists(h)}  # #1021
     for k, n in MADE_FIRST.items():  # ~/.rustup's toolchains/, ~/.nimble's bin/ (#911)
-        r = os.environ.get(k) if k.isupper() else str(home / k)
-        if r and os.path.isabs(r) and os.path.isdir(r):  # made, so it is split out: else the
-            try:                                         # agent could make it and plant one
-                os.makedirs(os.path.join(r, n), exist_ok=True)
-            except OSError:
-                pass
+        for r in [os.environ.get(k)] if k.isupper() else map(str, _home_places(k)):
+            if r and os.path.isabs(r) and os.path.isdir(r):  # made, so it is split out: else
+                try:                                         # the agent could make it and
+                    os.makedirs(os.path.join(r, n), exist_ok=True)  # plant one
+                except OSError:
+                    pass
     for npm in plugin_caches():  # the OpenCode plugin's there or about to be: made first, so
         try:                      # split out, and OpenCode's own bin/ beside it (#1311's review)
             npm.mkdir(parents=True, exist_ok=True)
