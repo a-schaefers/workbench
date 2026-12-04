@@ -162,10 +162,11 @@ export function openRuns(io: Io, home: string): string[] {
 }
 
 // What wb status says is open: all of it, or with no task open its runs' lines alone (they come
-// after `no open tasks`, and dropping the whole text hid a run: #1491); '' for nothing. The mod's
-// prompt.context reads it the same way
+// after `no open tasks`, and dropping the whole text hid a run: #1491) and its `owed:` line (the web
+// chat messages the session still owes an answer: #1705); '' for nothing. The mod's prompt.context
+// reads it the same way
 export const openListed = (status: string): string =>
-  status.startsWith('no open tasks') ? (status.match(/^run [\s\S]*/m)?.[0] ?? '') : status
+  status.startsWith('no open tasks') ? (status.match(/^(?:run |owed: )[\s\S]*/m)?.[0] ?? '') : status
 
 // The roles' file as wb reads it (WB_ROUTES, `~` expanded, else ~/.config/workbench/routes.json)
 export function routesPath(env: Record<string, string | undefined>): string {

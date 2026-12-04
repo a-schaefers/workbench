@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import * as core from '../../mod/hooks/core.ts'
 import { ChatLane, lane } from '../chat.ts'
-import { autoCeiling, AWAY_NOTE, blocksOf, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openRuns, openTasks, promptTokens, routesSaid, Upkeep,
+import { autoCeiling, AWAY_NOTE, blocksOf, CODING_RULES, KEEP_ON_COMPACT, MODE_NOTE, openListed, openRuns, openTasks, promptTokens, routesSaid, Upkeep,
   TASKS_NOTE, upkeep, WAKE_OFF_NOTE, WORKFLOWS_RULE, type Io, type UpkeepHost } from '../upkeep.ts'
 import { CLAUDE_CODE } from '../../mod/hooks/story.ts'
 
@@ -158,6 +158,13 @@ test('#1491: a run waiting at review with no task open is said in the workbench 
   const v = new Upkeep(core, entriesHost().host, quiet.io, HOME)
   await v.refresh('s1')
   expect(v.sess('s1').put?.has('workbench') ?? false).toBe(false)
+})
+
+test('#1705: with no task open, the owed line is kept, so the session still knows a web chat message waits on it', () => {
+  const owed = 'owed: 1800000000000-abc123 (agent hermes): answer each with `wb chat reply --to <id>` (wb chat owed lists them)'
+  expect(openListed(`no open tasks (wb status --all shows closed ones)\n${owed}`)).toBe(owed)
+  expect(openListed('no open tasks (wb status --all shows closed ones)\nrun aud · review\n' + owed)).toBe(`run aud · review\n${owed}`)
+  expect(openListed('no open tasks (wb status --all shows closed ones)')).toBe('')
 })
 
 test("without OpenCode's entries API the blocks go into the session's own requests' system prompt", async () => {

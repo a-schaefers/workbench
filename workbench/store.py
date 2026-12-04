@@ -1452,6 +1452,15 @@ class Task:
         # notice is news for, once the chat has more than one
         if "thread" not in extra and (tid := thread_of(self.spec.get("session"))):
             extra = {**extra, "thread": tid}
+        # a web chat message the task was started for, still owed (#1705): said to whoever owns
+        # the task when it wakes them, whatever their conversation forgot since (a compaction, a
+        # /clear, a crash, an adoption)
+        if kind in ("review", "stuck", "failed") and self.spec.get("chat"):
+            from . import chat  # only here: chat imports store
+            try:
+                text += chat.owed_note(self)
+            except (OSError, ValueError):
+                pass
         row = append_jsonl(path, {"ts": now(), "task": self.name, "kind": kind, "text": text, **extra},
                            after=acked if math.isfinite(acked) else 0.0)
         # each named task's newest notice, in its own directory: the mod's idle net read it from
