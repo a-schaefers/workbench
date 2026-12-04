@@ -471,6 +471,14 @@
             return;
         const at = root;
         const keep = at.querySelector(':focus')?.id;
+        // what the reader opened, folded or typed, by its card: the stream's `changed` draws the page
+        // again while it is read (app.ts's liveView, the owner, 2026-12-04), and a token's name half
+        // typed or a section opened went back to how it starts
+        const kept = new Map();
+        for (const c of at.querySelectorAll('.cn-card[id]')) {
+            c.querySelectorAll('details').forEach((d, i) => kept.set(`${c.id} ${i}`, d.open));
+            c.querySelectorAll('input.cn-name').forEach((n, i) => kept.set(`${c.id} name ${i}`, n.value));
+        }
         at.textContent = '';
         if (!data) {
             at.append(el('h1', 'cn-title', t('Connect')), el('p', 'small', failed || t('Loading…')));
@@ -485,13 +493,25 @@
         for (const w of WAYS)
             cols.append(drawWay(w, data));
         at.append(cols);
+        for (const c of at.querySelectorAll('.cn-card[id]')) {
+            c.querySelectorAll('details').forEach((d, i) => { const o = kept.get(`${c.id} ${i}`); if (typeof o === 'boolean')
+                d.open = o; });
+            c.querySelectorAll('input.cn-name').forEach((n, i) => { const v = kept.get(`${c.id} name ${i}`); if (typeof v === 'string')
+                n.value = v; });
+        }
         if (keep)
             document.getElementById(keep)?.focus();
     }
+    // a read asked for while one is out goes after it (`again`): the one out may have left before the
+    // change it was asked for; one that brings what is drawn already draws nothing
+    let again = false;
     async function load() {
-        if (loading)
+        if (loading) {
+            again = true;
             return;
+        }
         loading = true;
+        const was = data && !failed ? JSON.stringify(data) : '';
         try {
             const r = await WB.api('/api/connect');
             if (!r.ok) {
@@ -509,7 +529,12 @@
         }
         finally {
             loading = false;
-            draw();
+            if (!was || failed || JSON.stringify(data) !== was)
+                draw();
+            if (again) {
+                again = false;
+                void load();
+            }
         }
     }
     WB.view('connect', {

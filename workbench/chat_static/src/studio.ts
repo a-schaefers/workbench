@@ -21,7 +21,7 @@
   const NOTES_SHOWN = 5          // the newest notes, then "and N more" folded
   const GROUP_SHOWN = 5          // a group's rows, then "and N more in <group>"
   const PREVIEW_LINES = 5        // the phone's read-only preview of How you work
-  const POLL_MS = 30000          // read again while shown: a look or a note changes no setting
+  const POLL_MS = 30000          // the cards' ages again while shown (their data: the stream's `changed`, app.ts)
   const OPEN_KEY = 'wb-studio-open', DRAFT_KEY = 'wb-studio-draft'
   const PAGE = 'studio.page', DROP = 'studio.drop', USER_DROP = 'studio.user-drop'
   const GROUPS: [string, string, string][] = [['pictures', t('Pictures'), t('Pictures')], ['3d', '3D', '3D'],
@@ -743,7 +743,7 @@
 
   // ---- when to read ----
   let shown = false, timer = 0
-  const poll = () => { clearInterval(timer); timer = shown ? setInterval(() => { if (!document.hidden) load() }, POLL_MS) : 0 }
+  const poll = () => { clearInterval(timer); timer = shown ? setInterval(refreshAges, POLL_MS) : 0 }
   addEventListener('focus', () => { if (shown) load() })
   columns.addEventListener('change', () => { if (rows) update() })
   matchMedia('(min-width: 601px)').addEventListener('change', () => { if (wide()) closeSheet(); if (rows) update() })
