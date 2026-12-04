@@ -1499,6 +1499,8 @@ class TmuxHost(FakeDrivers):
             tty.isatty.return_value = True
             cli.main(["attach"])                                               # in the user's own tmux too
         self.assertEqual(ran, [([str(self.bin / "tmux"), "-L", "wb", "attach-session", "-t", f"=wb-{sid}"], False)])
+        chat.ack(got["message"]["id"], sid, "now", tid)                       # its mod took the batch and answered
+        chat.turn_ended([got["message"]["id"]], by=sid, thread=tid)
         pane.write_text("❯ \n  ⏸ manual mode on · ? for shortcuts\n")              # idle: opened in this terminal
         with contextlib.chdir(self.app):
             out, _, code = self.attach("--print")
@@ -1572,8 +1574,10 @@ class TmuxHost(FakeDrivers):
 
     def test_attach_while_the_tmux_host_starts_joins_it_there_and_never_resumes_a_second_claude_beside_it(self):
         # #1772: attach during the host's start-up took the -p path, followed the driver, and once
-        # the pane registered exec'd `claude --resume` beside the live tmux Claude Code: two writers
-        os.environ["FAKE_TMUX_SCREEN"] = "✻ Cultivating… (3s)\n  ⏸ manual mode on · esc to interrupt\n"
+        # the pane registered exec'd `claude --resume` beside the live tmux Claude Code: two writers.
+        # Its review: the pane shows its idle prompt as it registers (the mod takes the batch the
+        # driver handed it at its next poll), and the first fix ended that session there
+        os.environ["FAKE_TMUX_SCREEN"] = "❯ \n  ⏸ manual mode on · ? for shortcuts\n"
         tid, mid = self.starting("1.5")
         sid = tid.partition(":")[2]
         with contextlib.chdir(self.app):
@@ -1588,7 +1592,6 @@ class TmuxHost(FakeDrivers):
         self.assertEqual((len(self.tuis()), self.calls()), (1, []))            # one Claude Code, no -p turn
         self.assertIn(mid, chat.open_work()["messages"])                       # its mod delivers the batch
         chat.ack(mid, "key", "now", tid)                                      # it took it; its turn not begun
-        os.environ["FAKE_TMUX_SCREEN"] = "❯ \n  ⏸ manual mode on · ? for shortcuts\n"
         with contextlib.chdir(self.app):
             out, err, code = self.attach("--print")
         self.assertEqual((code, out.splitlines()[-1]), (0, lines[-1]), err)   # busy: joined, never ended
@@ -1638,6 +1641,67 @@ class TmuxHost(FakeDrivers):
         self.assertEqual((headless.host_record(tid), headless.running(tid)), ({}, False))
         self.assertIn(mid, chat.open_work()["messages"])                       # the terminal's mod delivers it
         self.assertEqual(self.calls(), [])                                    # never run as -p
+
+    def test_a_message_its_mod_takes_as_idle_attach_ends_the_session_is_answered_as_stopped(self):
+        # the #1772 review: a take between _attach_tmux's look (nothing owed) and its kill-session
+        # was ended by no one, so the agent's wait on it never ended
+        tok = chat.agent_add("hermes", dispatch="claude")
+        got = self.send({"text": "go", "repo": self.app}, tok)[1]
+        tid, first = got["thread"], got["message"]["id"]
+        sid = tid.partition(":")[2]
+        self.hosted(tid)
+        chat.ack(first, sid, "now", tid)
+        chat.turn_ended([first], by=sid, thread=tid)                          # answered: the pane is idle
+        late = []
+        real = headless.tmux_stop
+
+        def taken_meanwhile(t, why="", **kw):
+            m = self.send({"text": "and?", "repo": self.app}, tok)[1]["message"]["id"]
+            chat.ack(m, sid, "now", tid)                                       # its mod took it just now
+            late.append(m)
+            return real(t, why, **kw)
+        with contextlib.chdir(self.app), mock.patch.object(headless, "tmux_stop", taken_meanwhile):
+            out, err, code = self.attach("--print")
+        self.assertEqual((code, out.splitlines()[-1]),
+                         (0, f"cd {self.app} && claude --permission-mode default --resume {sid}"), err)
+        st = chat.wait_state(late[0], "hermes")
+        self.assertEqual(([r["text"] for r in st["replies"]], st["done"]), ([headless.STOP_REPLY], True))
+        self.assertEqual(headless.turns(tid)[-1]["outcome"], "stopped")
+
+    def test_stop_as_the_starting_pane_registers_leaves_the_thread_stood_by_for_the_terminal(self):
+        # the #1772 review: the pane's registration, after the stand-by, was the roster's newest row;
+        # once kill ended that pane the thread read as wb's again, release left it so (the row has a
+        # pid), and the next agent message ran a -p turn beside the terminal
+        with mock.patch.object(headless, "unavailable", lambda d: ""):
+            t = headless.open_thread(self.app, "hermes", {"dispatch": True, "driver": "claude"})
+        tid, sid = t["thread"], t["session"]
+        m = chat.send("go", "hermes", role="agent", thread=tid, held=True)
+        driver = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        self.addCleanup(driver.kill)
+        store.write_json(headless.thread_dir(tid) / "turn.json",
+                         {"pid": driver.pid, "start": chat._started(driver.pid), "ts": store.now(),
+                          "pgid": driver.pid, "host": "tmux"})
+        name = headless.tmux_name(t)
+        headless._tmux("new-session", "-d", "-s", name, "-c", self.app, "--",
+                       sys.executable, "-c", "import time; time.sleep(60)")
+        pane = json.loads((self.tmux / f"{name}.json").read_text())["pid"]
+        real = headless.kill
+
+        def registers_first(tid_, **kw):
+            chat.thread_register("claude", sid, pane, cwd=self.app)           # its mod, after the stand-by
+            return real(tid_, **kw)
+        with mock.patch.object(headless, "kill", registers_first), contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(cli._attach_take_over(chat.thread_record(tid), 0, "wb attach", "again", stop=True))
+        driver.wait(10)
+        deadline = time.time() + 5
+        while chat._alive(pane, None) and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(chat._alive(pane, None))                              # its Claude Code ended
+        rec = chat.thread_record(tid)
+        self.assertEqual((rec["state"], rec.get("pid"), rec.get("attaching")), ("standby", None, None))
+        self.assertFalse(chat.dispatched(rec))                                 # the terminal's, not wb's
+        self.assertTrue(headless._stood_by(rec))
+        self.assertIn(m["id"], chat.open_work()["messages"])                   # the terminal's mod delivers it
 
     def test_a_host_that_fails_to_start_after_a_stand_by_hands_the_batch_to_the_terminal_and_runs_no_print_turn(self):
         # #1772: the driver's -p fallback took the batch even when an attach had stood the thread by

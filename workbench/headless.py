@@ -1010,14 +1010,16 @@ STOP_HANDED = " What was sent since waits for that terminal: its answer comes fr
 STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SIGKILL
 
 
-def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False) -> bool:
+def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False,
+         holder: int | None = None) -> bool:
     """`wb attach --stop` (#1748): end the turn running in thread ``tid`` now. Its driver and the
     driver's turn (turn.json `pgid`, `child`) get SIGTERM, then SIGKILL past STOP_GRACE; then, as
     recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
     unanswered, and their turn end; stood by (``hand_off``: `wb attach`'s, which stood it by), what
     came meanwhile goes to the hosts, the terminal's (#1771: the driver that would have handed it off
     is gone), STOP_HANDED saying so, and the reply names them (`handed`: a wait on one goes on to
-    the terminal's answer). A tmux host it was starting is ended too (#1772). Its tasks run
+    the terminal's answer). A tmux host it was starting is ended too (#1772), and one that
+    registered meanwhile leaves the thread stood by again (for ``holder``, stop's). Its tasks run
     on. False when no turn ran."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
@@ -1038,7 +1040,15 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
             # its driver was starting the tmux host (tmux_start), outside its own process group:
             # that session goes too, or a Claude Code nothing ends (recover keys on host.json, which
             # only a registration writes) would write the conversation beside the terminal's (#1772)
-            _end_starting(t)
+            if _end_starting(t, float(cur.get("ts") or 0)) and hand_off:
+                # its Claude Code registered (after the stand-by, or just before it, so none was
+                # written) and is gone: the thread read as wb's again, release left it so (the row
+                # has a pid), and the next send ran a -p turn beside the terminal (the #1772 review)
+                chat._thread_row("dispatch", tid, {k: t.get(k) for k in chat.THREAD_FIELDS
+                                                   if k not in ("follows", *chat.HOST_FIELDS)}
+                                 | {"driver": t["driver"], "headless": True})
+                _standby(chat.thread_record(tid), holder)
+                t = chat.thread_record(tid) or t
         began = float(cur.get("turn_ts") or cur.get("ts") or store.now())
         ids = [i for i in cur.get("ids") or [] if isinstance(i, str)]
         # stood by for a terminal: the caller's word, as a tmux host that registered meanwhile (and
@@ -1066,20 +1076,34 @@ def tmux_starting(tid: str) -> bool:
     return isinstance(cur, dict) and cur.get("host") == "tmux" and chat._alive(cur.get("pid"), cur.get("start"))
 
 
-def _end_starting(t: dict, wait: float = STOP_GRACE) -> None:
-    """End the tmux host thread ``t``'s driver was starting (kill's): its session by name, its
-    Claude Code (host.json's, when it registered) past ``wait``, and host.json."""
-    name, h = tmux_name(t), host_record(t["thread"])
+def _end_starting(t: dict, since: float, wait: float = STOP_GRACE) -> bool:
+    """End the tmux host thread ``t``'s driver was starting (since ``since``; kill's): its session
+    by name, its Claude Code past ``wait`` (host.json's, or the pane's that registered before the
+    driver could write it), and host.json. True when its Claude Code had registered (the roster's
+    newest row since ``since``) and is gone now."""
+    tid, name, h = t["thread"], tmux_name(t), host_record(t["thread"])
+    procs = [(h.get("pid"), h.get("start"))] if h.get("host") == "tmux" and h.get("name") == name else []
     if tmux_alive(name):
+        p = _tmux("display-message", "-p", "-t", f"={name}:", "#{pane_pid}")
+        pane = (p.stdout.strip() if p and p.returncode == 0 else "")
         _tmux("kill-session", "-t", f"={name}")
-    if h.get("host") == "tmux" and h.get("name") == name:
-        deadline = time.monotonic() + max(0.0, wait)
-        while chat._alive(h.get("pid"), h.get("start")) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        if chat._alive(h.get("pid"), h.get("start")):
+    else:
+        pane = ""
+    rec = chat.thread_record(tid) or {}
+    reg = (rec["pid"], rec.get("start")) if rec.get("pid") and rec.get("state") == "on" \
+        and float(rec.get("ts") or 0) >= since else None
+    if reg and (str(reg[0]) == pane or reg in procs):
+        procs.append(reg)
+    deadline = time.monotonic() + max(0.0, wait)
+    while any(chat._alive(*x) for x in procs) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    for x in procs:
+        if chat._alive(*x):
             with contextlib.suppress(OSError):
-                os.kill(h["pid"], signal.SIGKILL)
-        (thread_dir(t["thread"]) / HOST).unlink(missing_ok=True)
+                os.kill(x[0], signal.SIGKILL)
+    if procs:
+        (thread_dir(tid) / HOST).unlink(missing_ok=True)
+    return bool(reg) and not chat._alive(*reg)
 
 
 def _group_alive(pgid: int) -> bool:
@@ -1394,6 +1418,16 @@ def _taken_open(tid: str, since: float = 0.0) -> dict[str, float]:
             last[r["id"]] = r
     return {i: float(r.get("ts") or 0) for i, r in last.items() if r.get("how") == "now"
             and r.get("thread") == tid and float(r.get("ts") or 0) >= since and i not in ended}
+
+
+def host_owes(tid: str, since: float) -> list[str]:
+    """What thread ``tid``'s tmux host (registered at ``since``) has yet to answer: what waits for
+    its mod in open.json (handed to it, never taken yet: the driver hands its batch over the moment
+    the pane registers, and the mod takes it at its next poll), then what it took (a `now` receipt
+    since ``since``) that no ended turn lists. Read in that order, a message taken in between is
+    in the second."""
+    handed = [i for i, r in chat.open_work()["messages"].items() if isinstance(r, dict) and r.get("thread") == tid]
+    return list(dict.fromkeys([*handed, *_taken_open(tid, since)]))
 
 
 def tmux_stop(t: dict, why: str = "", wait: float = STOP_GRACE) -> bool:

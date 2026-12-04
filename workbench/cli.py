@@ -9876,7 +9876,7 @@ def _attach_take_over(t: dict, wait: float | None, who: str, then: str, stop: bo
     try:
         if headless.running(tid):
             if stop:
-                headless.kill(tid, hand_off=True)
+                headless.kill(tid, hand_off=True, holder=me)
                 print(f"{tid}: its turn is stopped; what it was asked waits here")
             else:
                 try:
@@ -10065,10 +10065,11 @@ def _attach_tmux(t: dict, name: str, a, here: bool) -> bool:
     conversation the caller's to open in this terminal."""
     from . import headless
     view, users = headless.screen(headless.pane_text(name)), headless.attached(name)
-    # what its mod took and no turn of it has ended yet (recover's test too): busy, whatever the pane
-    # shows between the take and the turn's start (#1772: joined just as it registered, it was idle)
-    took = headless._taken_open(t["thread"], float(headless.host_record(t["thread"]).get("ts") or 0))
-    if a.live or (not a.own and not a.stop and (view in ("running", "waiting") or users or took)):
+    # what its mod has yet to answer, handed to it or taken (recover's test too): busy, whatever the
+    # pane shows. Joined as it registers (#1772), it shows its idle prompt: the driver handed the
+    # batch over, and the mod takes it at its next poll
+    owes = headless.host_owes(t["thread"], float(headless.host_record(t["thread"]).get("ts") or 0))
+    if a.live or (not a.own and not a.stop and (view in ("running", "waiting") or users or owes)):
         argv = headless.tmux_attach_argv(name)
         if not here:
             print(shlex.join(argv))
@@ -10084,7 +10085,9 @@ def _attach_tmux(t: dict, name: str, a, here: bool) -> bool:
         return True
     if users:
         die(f"wb attach: {users} terminal(s) are attached to its tmux session: detach there first, or wb attach --live")
-    headless.tmux_stop(t, "taken over in a terminal" if a.stop else "")
+    # what it took since (by --stop or --own, or just now: a take between the look above and this)
+    # is answered as a stopped turn's, or the wait on it would never end (the #1772 review)
+    headless.tmux_stop(t, "taken over in a terminal")
     print(f"{t['thread']}: its tmux session ended; it opens in this terminal")
     return False
 
