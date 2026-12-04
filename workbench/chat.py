@@ -1509,13 +1509,16 @@ def wait_state(after: str, caller: str) -> dict | None:
     # reply that says this message waits for a terminal (`handed`: wb attach --stop's, #1771)
     # answers it nothing: its wait goes on to that terminal's turn, never done by the stop's end
     mine = [r for r in replies if after not in (r.get("handed") or ())]
-    me, turns = (mine or rows[at:at + 1])[-1], _turns()
-    # a reply's: a turn of the session that wrote it (`turn_by`; an older or another session's
-    # row has none: any), never another session's turn ending meanwhile (#1303)
+    return {"replies": replies, "done": turn_done((mine or rows[at:at + 1])[-1], _turns())}
+
+
+def turn_done(me: dict, turns: list[dict]) -> bool:
+    """Whether a turn has ended since row ``me``: for a message to the driver, a turn that took
+    it; for a reply, a turn of the session that wrote it (`turn_by`; an older or another session's
+    row has none: any), never another session's turn ending meanwhile (#1303)."""
     by = me.get("turn_by")
-    done = (any(me["id"] in (t.get("ids") or []) for t in turns) if _inbound(me)
+    return (any(me["id"] in (t.get("ids") or []) for t in turns) if _inbound(me)
             else any(t.get("ended", 0) >= me.get("ts", 0) and (not by or t.get("by") == by) for t in turns))
-    return {"replies": replies, "done": done}
 
 
 def _wait_thread_state(after: str) -> dict:
@@ -5101,8 +5104,9 @@ def tokens_post(body) -> tuple[int, dict]:
 # which the issue named, in 0.3's (`kind`, lowercase states), the card listing both versions.
 # - SendMessage (message/send) is POST /api/send: its text parts the text, messageId the cid and
 #   the Idempotency-Key (a retry lands once), contextId the conversation (`thread`) when this token
-#   may name it, else metadata's `repo` or `thread`. Workbench's work takes minutes to hours, so it
-#   answers at once with the task as it stands, whatever returnImmediately says.
+#   may name it, else metadata's `repo` or `thread`, else that conversation's project (`repo`).
+#   Workbench's work takes minutes to hours, so it answers at once with the task as it stands,
+#   whatever returnImmediately says.
 # - SendStreamingMessage (message/stream) is that send, then GET /api/wait held: the task, a status
 #   update for each reply to it, and the last one at its end (closed by A2A_STREAM_MAX: the client
 #   subscribes again). SubscribeToTask (tasks/resubscribe) is the same hold on a task sent before.
@@ -5114,8 +5118,8 @@ A2A_CARD = "/.well-known/agent-card.json"
 A2A_VERSIONS = {(1, 0): "1.0", (0, 3): "0.3"}  # what A2A-Version may say (missing: by the method's name)
 A2A_CONTEXT = "workbench"     # a task's contextId when it went to no conversation (the queue)
 A2A_STREAM_MAX = 3600         # seconds a stream holds before it closes: the client subscribes again
-A2A_ALONE = 10.0              # a reply with nobody listening is the answer once this old (mcp_server's ALONE_GRACE)
-A2A_LOOK = 5.0                # a held stream looks again this often without news (A2A_ALONE needs a clock)
+A2A_ALONE = 10.0              # a reply with nobody listening is "replied" once this old (mcp_server's ALONE_GRACE)
+A2A_LOOK = 5.0                # a held stream looks again this often without news (a revoked token, the clock)
 A2A_METHODS = {"SendMessage": "send", "message/send": "send", "SendStreamingMessage": "stream",
                "message/stream": "stream", "GetTask": "get", "tasks/get": "get", "CancelTask": "cancel",
                "tasks/cancel": "cancel", "SubscribeToTask": "subscribe", "tasks/resubscribe": "subscribe"}
@@ -5213,27 +5217,34 @@ def may_name(tid, name: str | None, rec: dict | None) -> bool:
 def a2a_task(rid, caller: str, history: int | None = None) -> dict | None:
     """Request ``rid`` as an A2A 1.0 Task for ``caller`` ("user", a delegate too, or an agent's
     name), or None when it is no request in the caller's view: its state (SUBMITTED unread, WORKING,
-    COMPLETED once the turn that took it ended or a reply has stood A2A_ALONE with nobody listening,
-    FAILED expired unread, CANCELED withdrawn), the newest reply (or what it waits on) as the
-    status's message, the request and its replies as the history (the newest ``history`` of them),
-    the replies as the `reply` artifact once complete, and metadata.workbench `{status (the MCP
-    server's word), listening, thread, routed, resume}`."""
+    COMPLETED once the turn that took it ended, FAILED expired unread, CANCELED withdrawn; a reply
+    that has stood A2A_ALONE with nobody listening stays WORKING, its word "replied"), the newest
+    reply (or what it waits on) as the status's message, the request and its replies as the
+    history (the newest ``history`` of them), the replies as the `reply` artifact once complete,
+    and metadata.workbench `{status (the MCP server's word), listening, thread, routed, resume}`."""
     if not (isinstance(rid, str) and 0 < len(rid) <= 64):
         return None
     got = wait_state(rid, caller)
     req = next(iter(thread(keep=lambda r: isinstance(r, dict) and r.get("id") == rid, stamps=True)), None)
     if got is None or req is None or not _inbound(req):
         return None
-    replies = got["replies"]
+    replies, turns = got["replies"], _turns()
     mine = [r for r in replies if rid in (r.get("re") or [])]
     n = max((k for k, r in enumerate(replies) if rid in (r.get("re") or [])), default=-1)
-    if n == len(replies) - 1:
-        done = bool(got.get("done"))
-    else:  # a later reply: a turn ended after it ended this one's too; one to a later request is a later turn
-        at = float(req.get("ts") or 0)
-        later = {i for r in replies[n + 1:] for i in r.get("re") or [] if i != rid}
-        done = (n >= 0 and bool(got.get("done"))) or any(
-            float((inbound_at(i) or {}).get("ts") or 0) > at for i in later)
+    at, line = float(req.get("ts") or 0), (req.get("thread") or "", *(req.get(k) for k in ("from", "role", "via")))
+
+    def later(m) -> bool:
+        # a request of the same sender's to the same conversation, sent after this one: its reply
+        # came from a later turn of that conversation (one runs at a time). Only those: a user-tier
+        # caller sees every reply to the user, and one to what the user typed on the page, or to
+        # a request in another conversation, said nothing of this one (the #1724 review)
+        return isinstance(m, dict) and float(m.get("ts") or 0) > at and \
+            (m.get("thread") or "", *(m.get(k) for k in ("from", "role", "via"))) == line
+    # done: a turn that took it ended, or one of the session that wrote its newest reply ended
+    # after it (never the newest reply of the caller's whole view: another conversation's), or
+    # its sender's later request in the same conversation was answered
+    done = turn_done(req, turns) or bool(mine and turn_done(mine[-1], turns)) or any(
+        later(inbound_at(i)) for r in replies[n + 1:] for i in r.get("re") or [] if i != rid)
     lst = listener()
     ctx = req.get("thread") if isinstance(req.get("thread"), str) and req.get("thread") else A2A_CONTEXT
     note = None
@@ -5245,7 +5256,11 @@ def a2a_task(rid, caller: str, history: int | None = None) -> dict | None:
     elif done:
         state, word = "TASK_STATE_COMPLETED", "done"
     elif mine and lst is None and store.now() - float(mine[-1].get("ts") or 0) >= A2A_ALONE:
-        state, word = "TASK_STATE_COMPLETED", "replied"  # no turn's end comes with nobody listening
+        # nobody listens, so no turn's end may come: its reply is the answer so far, as the MCP
+        # server's non-final "replied". Never a terminal state: the real answer can still come (an
+        # interim "On it" was the artifact, its stream closed and SubscribeToTask refused, the
+        # #1724 review); a headless turn records its end and completes it
+        state, word = "TASK_STATE_WORKING", "replied"
     elif not mine and not req.get("received"):
         state, word = "TASK_STATE_SUBMITTED", "queued"
     else:
@@ -6508,6 +6523,12 @@ class Handler(BaseHTTPRequestHandler):
             body["thread"] = meta["thread"]
         elif isinstance(meta.get("repo"), str):
             body["repo"] = meta["repo"]
+        elif ctx and (t := thread_record(ctx)):
+            # a conversation this token may not name: a stock client continues with the contextId
+            # alone, as the task it got back said, and fell to the queue, whichever session listens,
+            # maybe in another project (the #1724 review). Its project's live one, as the send that
+            # found it by repo; with no project, route()'s own refusal (403 not_yours), as /api/send's
+            body["repo" if _where(t) else "thread"] = _where(t) or ctx
         key = mid if IDEM_KEY.fullmatch(mid or "") else ""
         body["cid"] = cid = (key if len(key) <= 64 else hashlib.sha256(key.encode()).hexdigest()[:32]) if key else None
         if cid is None:

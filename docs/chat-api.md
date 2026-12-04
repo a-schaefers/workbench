@@ -423,14 +423,15 @@ agent token's allow-list), and an A2A caller is an agent unless its token is a d
     (another part is `-32005`: a file goes through `PUT /api/v1/upload/<id>`), its `messageId`
     the `cid` and the `Idempotency-Key` (the same id again lands once), its `contextId` the
     conversation when this token may name it (*Where a send goes*), else `metadata.thread` or
-    `metadata.repo`. It answers at once with the task as it stands (`{task}` in 1.0, the task in
+    `metadata.repo`, else that conversation's project as `repo` (a conversation it may not name:
+    its project's live one, never the queue). It answers at once with the task as it stands (`{task}` in 1.0, the task in
     0.3), whatever `returnImmediately` says: the work takes minutes to hours.
   - `GetTask` (`tasks/get`, `historyLength?`) is the request's state, read as `GET /api/wait`
     reads it: `SUBMITTED` (not read yet), `WORKING` (its replies so far; the status's message
-    says when it waits on the user's yes), `COMPLETED` (the turn that took it ended, or a reply
-    has stood 10 s with no driver listening; its replies are the `reply` artifact too), `FAILED`
-    (unread past 6 hours) or `CANCELED` (withdrawn). `metadata.workbench` has `status` (the MCP
-    server's word), `listening`, `thread`, `routed` and `resume`.
+    says when it waits on the user's yes; a reply that has stood 10 s with no driver listening
+    stays `WORKING`, its word `replied`, as the real answer can still come), `COMPLETED` (the turn
+    that took it ended; its replies are the `reply` artifact too), `FAILED` (unread past 6 hours)
+    or `CANCELED` (withdrawn). `metadata.workbench` has `status` (the MCP server's word), `listening`, `thread`, `routed` and `resume`.
   - `SendStreamingMessage` (`message/stream`) is that send held as `GET /api/wait` holds:
     server-sent events, each a JSON-RPC answer, the task first, then a status update for each
     reply and each change of state, the last at its end (0.3's `final: true`). It closes after an

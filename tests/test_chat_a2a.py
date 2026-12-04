@@ -7,11 +7,13 @@ standard library only, against a server on this test's own WB_HOME."""
 import http.client
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
@@ -197,6 +199,82 @@ class Methods(Door):
         said = [(e["statusUpdate"]["status"]["state"], e["statusUpdate"]["status"]["message"]["parts"][0]["text"])
                 for e in events[1:]]
         self.assertEqual(said, [("TASK_STATE_WORKING", "On it"), ("TASK_STATE_COMPLETED", "Done")])
+
+
+class Ends(Door):
+    """When a task is done (the #1724 review): only its own turn, its own conversation's later
+    request of the same sender, never a reply the caller sees to someone else's message."""
+
+    def test_a_reply_to_what_the_user_typed_never_completes_a_delegates_task(self):
+        wbu = chat.agent_add("helper", as_user=True)
+        self.listening()
+        a = self.rpc("SendMessage", self.msg("In /tmp/app: add --json", "d-1"), wbu)["result"]["task"]["id"]
+        b = chat.send("and the weather?", "user")["id"]            # typed on the page after it
+        chat.ack(a, "s1")
+        chat.ack(b, "s1")
+        chat.send("Sunny", "claude", None, re=[b], to=["user"])   # the driver answers B; no turn ended
+        got = self.rpc("GetTask", {"id": a}, wbu)["result"]
+        self.assertEqual(got["status"]["state"], "TASK_STATE_WORKING")
+        self.assertNotIn("artifacts", got)
+        chat.send("Done: on branch json", "claude", None, re=[a], to=["user"])
+        chat.turn_ended([a, b])
+        got = self.rpc("GetTask", {"id": a}, wbu)["result"]
+        self.assertEqual((got["status"]["state"], got["artifacts"][0]["parts"][0]["text"]),
+                         ("TASK_STATE_COMPLETED", "Done: on branch json"))
+
+    def test_a_reply_to_an_agents_request_in_another_conversation_never_completes_its_earlier_one(self):
+        self.listening()
+        a = chat.send("one", "hermes", role="agent")["id"]                          # the queue
+        b = chat.send("two", "hermes", role="agent", thread="claude:other")["id"]  # another conversation
+        chat.ack(a, "s1")
+        chat.ack(b, "s1")
+        chat.send("two's answer", "claude", None, re=[b], to=["hermes"])
+        self.assertEqual(chat.a2a_task(a, "hermes")["status"]["state"], "TASK_STATE_WORKING")
+        c = chat.send("three", "hermes", role="agent")["id"]                        # its own, after it, the queue
+        chat.ack(c, "s1")
+        chat.send("three's answer", "claude", None, re=[c], to=["hermes"])
+        self.assertEqual(chat.a2a_task(a, "hermes")["status"]["state"], "TASK_STATE_COMPLETED")  # a later turn
+
+    def test_a_reply_with_nobody_listening_is_replied_but_never_ends_the_task(self):
+        tok = chat.agent_add("hermes")
+        rid = self.rpc("SendMessage", self.msg("go", "q-1"), tok)["result"]["task"]["id"]
+        chat.ack(rid, "s1")
+        chat.send("On it: started task t-1", "claude", None, re=[rid], to=["hermes"])
+        with mock.patch.object(chat, "A2A_ALONE", 0):
+            got = self.rpc("GetTask", {"id": rid}, tok)["result"]
+        self.assertEqual((got["status"]["state"], got["metadata"]["workbench"]["status"]),
+                         ("TASK_STATE_WORKING", "replied"))                    # not terminal: the answer can come
+        self.assertNotIn("artifacts", got)
+        self.assertEqual(got["status"]["message"]["parts"][0]["text"], "On it: started task t-1")
+        chat.send("Done: t-1 accepted", "claude", None, re=[rid], to=["hermes"])
+        chat.turn_ended([rid])
+        got = self.rpc("GetTask", {"id": rid}, tok)["result"]
+        self.assertEqual((got["status"]["state"], got["artifacts"][0]["parts"][0]["text"]),
+                         ("TASK_STATE_COMPLETED", "On it: started task t-1\n\nDone: t-1 accepted"))
+
+
+class Context(Door):
+    def project(self, name) -> str:
+        d = Path(self.tmp.name) / "src" / name
+        (d / ".git").mkdir(parents=True)
+        return str(d.resolve())
+
+    def proc(self) -> int:
+        p = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p.pid
+
+    def test_a_context_id_the_token_may_not_name_continues_in_that_conversations_project_not_the_queue(self):
+        app = self.project("app")
+        t = chat.thread_register("claude", "s-user", self.proc(), events=self.proc(), cwd=app)[0]
+        tok = chat.agent_add("hermes")
+        first = self.rpc("SendMessage", self.msg("In app: add --json", "c-1", metadata={"repo": app}), tok)
+        self.assertEqual(first["result"]["task"]["contextId"], t)              # found by its project
+        self.assertFalse(chat.may_name(t, "hermes", chat.agent_tokens()["hermes"]))  # the user's, not lent
+        again = self.rpc("SendMessage", self.msg("and the tests?", "c-2", contextId=t), tok)["result"]["task"]
+        self.assertEqual(again["contextId"], t)                                 # as a stock client continues
+        self.assertEqual(next(m for m in chat.thread(stamps=True) if m["id"] == again["id"])["thread"], t)
 
 
 class Checks(Door):
