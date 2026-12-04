@@ -55,6 +55,22 @@ def outside_order(served_by, order) -> bool:
     return OPENROUTER_SLUGS.get(name, name) not in {_slug(str(b)) for b in order}
 
 
+# What names a credential in the environment: runner.agent_env leaves these out of the agent's
+# environment, and an API lane hides a shell startup file that sets one (#1777). Here, not in
+# runner, so the two can't drift.
+SECRET_ENV = re.compile(r"TOKEN|SECRET|PASSW|CREDENTIAL|API_?KEY|ACCESS_KEY|PRIVATE_KEY|"
+                        r"_(PASS|PASSPHRASE|PWD|DSN|JWT|PAT|KEY)$|^(PASS|PASSPHRASE|KEY)$|"
+                        r"(^|_)PASS_|WEBHOOK|^BW_SESSION$|^OP_SESSION_|^KRB5CCNAME$|"
+                        r"^(ANTHROPIC|CLAUDE|GH|GITHUB|GITLAB|AWS|AZURE|GOOGLE|OPENAI|HF)_|"
+                        r"^(SSH_AUTH_SOCK|SSH_AGENT_PID|GPG_AGENT_INFO|DBUS_SESSION_BUS_ADDRESS|"
+                        r"DBUS_SYSTEM_BUS_ADDRESS)$", re.I)
+# configuration, not credentials, under SECRET_ENV's prefixes (runner.env_kept passes them on)
+ENV_KEEP = frozenset({"HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE",
+                      "HF_ENDPOINT", "HF_HUB_DISABLE_TELEMETRY", "TRANSFORMERS_OFFLINE",
+                      "TOKENIZERS_PARALLELISM", "AWS_REGION", "AWS_DEFAULT_REGION",
+                      "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_REGION"})
+
+
 # what makes a registry config hold a credential (context.API_HIDDEN)
 
 # An API task's lane hides a token file only when it holds a credential (#1021's decision,
@@ -78,10 +94,12 @@ _BUNDLE_HOST = re.compile(r"""(?i)^["']?BUNDLE_(?!(?:BUILD|MIRROR|LOCAL|PATH|GEM
 _JSON_HEADER = re.compile(r"(?i)header")   # composer's custom-headers: an auth header, as a rule
 
 
-def holds_credential(path) -> bool:
+def holds_credential(path, shell: bool = False) -> bool:
     """Whether the registry config at ``path`` (a file, or NuGet's config/ folder of them)
     holds a credential, by the conservative matcher above: one that can't be read, decoded or
-    (JSON) parsed counts as holding one; one that isn't there holds none."""
+    (JSON) parsed counts as holding one; one that isn't there holds none. ``shell``: a shell
+    startup or env file (context.API_HIDDEN_SHELL), where a variable SECRET_ENV names, set to a
+    value, is one too (_shell_line_holds, #1777)."""
     p = str(path)
     if not os.path.lexists(p):
         return False
@@ -90,7 +108,7 @@ def holds_credential(path) -> bool:
             files = [os.path.join(d, f) for d, _, fs in os.walk(p) for f in fs]
         except OSError:
             return True
-        return len(files) > 200 or any(holds_credential(f) for f in files)
+        return len(files) > 200 or any(holds_credential(f, shell) for f in files)
     try:
         with open(p, "rb") as f:
             data = f.read(CREDENTIAL_MAX + 1)
@@ -104,6 +122,8 @@ def holds_credential(path) -> bool:
             return _json_holds(json.loads(text), False)
         except ValueError:
             return True
+    if shell:
+        return any(_shell_line_holds(line.strip()) for line in text.splitlines())
     return any(_line_holds(line.strip()) for line in re.sub(r"(?s)<!--.*?-->", "", text).splitlines())
 
 
@@ -259,6 +279,34 @@ def _line_holds(line: str) -> bool:
         return True                              # <password>…</password>, a [pypi-token] table
     value = line[m.end():].strip()
     return bool(value) and not _ENV_REF.match(value)
+
+
+# A shell's or env file's variable set to a value (#1777): `NAME=v`, `export NAME=v`, `declare
+# -x NAME=v` (typeset, readonly, local), fish's `set -gx NAME v`, csh's `setenv NAME v`. Only
+# shell files are read this way: a registry config's `GITHUB_USER=me` would hide it, and Gradle
+# or Maven then stops on every run, while a hidden ~/.bashrc costs nothing (`bash -c` doesn't
+# read it, zsh skips an unreadable ~/.zshenv without a word)
+_SHELL_SET = re.compile(r"^(?:(?:export|declare|typeset|readonly|local)(?:\s+-\w+)*\s+)?"
+                        r"([A-Za-z_]\w*)\s*=\s*(.*)$")
+_SHELL_SET_WORDS = re.compile(r"^(?:set(?:\s+-\w+)+|setenv)\s+([A-Za-z_]\w*)\s+(.*)$")
+
+
+def _shell_line_holds(line: str) -> bool:
+    """Whether a shell file's ``line`` holds a credential: a variable set to a Bearer or Basic
+    value or a URL with a user (_SECRET_VALUE), or one SECRET_ENV names (not ENV_KEEP's) set to
+    a value: not empty, nor only a reference to another variable, nor a command that fetches it
+    (`$(pass show …)`, a backquote), which leaves the secret out of the file. Any other line by
+    _line_holds."""
+    m = _SHELL_SET.match(line) or _SHELL_SET_WORDS.match(line)
+    if not m:
+        return _line_holds(line)
+    if _SECRET_VALUE.search(line):
+        return True
+    if m[1] in ENV_KEEP or not SECRET_ENV.search(m[1]):
+        return False
+    value = m[2].split(" #")[0].strip().rstrip(";").strip()
+    bare = value.strip("\"'")
+    return bool(bare) and not _ENV_REF.match(value) and not bare.startswith(("$(", "`"))
 
 
 def _json_holds(node, secret: bool) -> bool:

@@ -2555,6 +2555,17 @@ SECRET_VARS = ("GNUPGHOME", "PASSWORD_STORE_DIR", "GH_CONFIG_DIR", "DOCKER_CONFI
 # and `stored_tokens`): SECRET_ENV drops HF_TOKEN, but the library reads the same token from the
 # file by itself, and `cat` sent it to the provider; on the GPU it stays readable for a test that
 # downloads a gated model (a test's login() or logout() can rewrite it, as any file in ~/.cache).
+# And the shell's startup and env files (API_HIDDEN_SHELL, #1777, 2026-12-04): users keep their
+# keys there (`export OPENAI_API_KEY=…` in ~/.bashrc), SECRET_ENV drops them from the agent's
+# environment, and the agent's next move, `grep API_KEY ~/.bashrc`, sent them to the provider.
+# Each hidden only when it sets a variable SECRET_ENV names (holds_credential's `shell`), and none
+# in API_HIDDEN_STOPS: `bash -c` reads none of them, zsh skips an unreadable ~/.zshenv without a
+# word (Src/init.c's source()), and a login shell only warns; BASH_ENV and ENV naming one hidden
+# leave the agent's environment (runner.agent_env), or every command would say "Permission denied".
+# Their tool is SHELL_TOOL, in no note (API_HIDDEN_USES has none: nothing stops for one).
+API_HIDDEN_SHELL = (".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv",
+                    ".zprofile", ".zlogin", ".config/fish/config.fish", ".env")
+SHELL_TOOL = "your shell"
 API_HIDDEN = (".npmrc", ".yarnrc.yml", ".m2/settings.xml", ".gradle/gradle.properties",
               ".nuget/NuGet/NuGet.Config", ".config/NuGet/NuGet.Config", ".nuget/config",
               ".config/NuGet/config", ".config/pypoetry/auth.toml",
@@ -2563,7 +2574,8 @@ API_HIDDEN = (".npmrc", ".yarnrc.yml", ".m2/settings.xml", ".gradle/gradle.prope
               "Library/Application Support/dart/pub-tokens.json", ".hex/hex.config",
               ".config/hex/hex.config", ".config/pip/pip.conf", ".pip/pip.conf",
               "Library/Application Support/pip/pip.conf", ".bundle/config",
-              ".bunfig.toml", ".cache/huggingface/token", ".cache/huggingface/stored_tokens")
+              ".bunfig.toml", ".cache/huggingface/token", ".cache/huggingface/stored_tokens",
+              *API_HIDDEN_SHELL)
 # the ones that are a token and nothing else, by name or by the variable that moves it, which
 # holds_credential's key and value matcher can't see: one there holds one unless empty (#1092)
 API_HIDDEN_BARE = ("token", "HF_TOKEN_PATH")
@@ -2580,14 +2592,19 @@ API_HIDDEN_VARS = (("NPM_CONFIG_USERCONFIG", "", "npm"), ("npm_config_userconfig
                    ("HF_HOME", "token", "Hugging Face"), ("HF_HOME", "stored_tokens", "Hugging Face"),
                    ("HF_TOKEN_PATH", "", "Hugging Face"), ("HF_STORED_TOKENS_PATH", "", "Hugging Face"),
                    ("XDG_CACHE_HOME", "huggingface/token", "Hugging Face"),
-                   ("XDG_CACHE_HOME", "huggingface/stored_tokens", "Hugging Face"))
+                   ("XDG_CACHE_HOME", "huggingface/stored_tokens", "Hugging Face"),
+                   # zsh's startup files where ZDOTDIR moves them, and the file `bash -c` (BASH_ENV)
+                   # and an interactive sh (ENV) read first (#1777)
+                   *(("ZDOTDIR", z, SHELL_TOOL) for z in (".zshenv", ".zshrc", ".zprofile", ".zlogin")),
+                   ("BASH_ENV", "", SHELL_TOOL), ("ENV", "", SHELL_TOOL))
 # which tool reads each, by its name, or its folder's and its name (~/.bundle/config)
 API_HIDDEN_TOOL = {".npmrc": "npm", ".yarnrc.yml": "Yarn", "settings.xml": "Maven",
                    "gradle.properties": "Gradle", "NuGet.Config": "dotnet", "config": "dotnet",
                    "auth.toml": "poetry",
                    "auth.json": "Composer", "pub-tokens.json": "dart pub get", "hex.config": "Hex",
                    "pip.conf": "pip", ".bundle/config": "Bundler", ".bunfig.toml": "bun",
-                   "huggingface/token": "Hugging Face", "huggingface/stored_tokens": "Hugging Face"}
+                   "huggingface/token": "Hugging Face", "huggingface/stored_tokens": "Hugging Face",
+                   **{Path(f).name: SHELL_TOOL for f in API_HIDDEN_SHELL}}
 # and the tools that stop on every run while theirs is there but unreadable, so in an API lane
 # they don't run at all (#1021's review, 2026-11-23, each from its source): Yarn Berry
 # (Configuration.findFolderRcFile rethrows all but ENOENT), Maven (DefaultSettingsBuilder:
@@ -3023,10 +3040,14 @@ def _api_hidden_tools() -> dict[str, str]:
         if (v := os.environ.get(var)) and os.path.isabs(os.path.expanduser(v)):
             paths.append((Path(v).expanduser() / inside, tool, var))
     whole = {"/", os.path.realpath(home)}
-    return {r: tool or API_HIDDEN_TOOL.get(f"{p.parent.name}/{p.name}") or API_HIDDEN_TOOL.get(p.name, "npm")
-            for p, tool, var in paths
-            if (r := os.path.realpath(p)) not in whole and (privacy.holds_credential(r) or (
-                (p.name in API_HIDDEN_BARE or var in API_HIDDEN_BARE) and _filled(r)))}
+    out = {}
+    for p, tool, var in paths:
+        tool = tool or API_HIDDEN_TOOL.get(f"{p.parent.name}/{p.name}") or API_HIDDEN_TOOL.get(p.name, "npm")
+        if (r := os.path.realpath(p)) not in whole and (
+                privacy.holds_credential(r, shell=tool == SHELL_TOOL) or (
+                (p.name in API_HIDDEN_BARE or var in API_HIDDEN_BARE) and _filled(r))):
+            out[r] = tool
+    return out
 
 
 def _filled(real: str) -> bool:

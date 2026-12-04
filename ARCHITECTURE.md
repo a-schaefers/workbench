@@ -2753,7 +2753,24 @@ deliberately hostile process.
   `GRADLE_USER_HOME`, `POETRY_CONFIG_DIR`, `COMPOSER_HOME`, `HEX_HOME`, `PIP_CONFIG_FILE`,
   `BUNDLE_CONFIG`, `BUNDLE_USER_CONFIG`, `BUNDLE_USER_HOME`, `XDG_CONFIG_HOME` for bun's
   `.bunfig.toml`, and `HF_HOME`, `HF_TOKEN_PATH`, `HF_STORED_TOKENS_PATH`, `XDG_CACHE_HOME` for
-  Hugging Face's). The trade is more than private installs: with its file there but unreadable,
+  Hugging Face's). And the shell's startup and env files (`API_HIDDEN_SHELL`, #1777): `.bashrc`,
+  `.bash_profile`, `.bash_login`, `.profile`, `.zshrc`, `.zshenv`, `.zprofile`, `.zlogin` (and
+  those four under `ZDOTDIR`), `.config/fish/config.fish` (under `XDG_CONFIG_HOME` when set), a
+  home `.env`, and the files `BASH_ENV` and `ENV` name: users export their keys there, `SECRET_ENV`
+  drops them from the agent's environment, and `grep API_KEY ~/.bashrc` sent them to the provider.
+  Their tool is `SHELL_TOOL` ("your shell"), read with `holds_credential`'s `shell` rule
+  (`privacy._shell_line_holds`): besides the matcher above, a variable set to a value (`NAME=v`,
+  `export`, `declare -x`/`typeset`/`readonly`/`local`, fish's `set -gx NAME v`, csh's `setenv`)
+  holds one when `SECRET_ENV` names it (not `ENV_KEEP`'s) or its value is a Bearer, Basic or a URL
+  with a user, unless the value is empty, only a reference (`"${GH}"`) or a command that fetches it
+  (`$(pass show …)`, a backquote); only for these files, so a registry config's `GITHUB_USER=me`
+  stops no Gradle. `SECRET_ENV` and `ENV_KEEP` are `privacy`'s (`runner`'s are the same objects),
+  so what the environment drops and what the lane hides can't drift. None stops anything (no
+  `API_HIDDEN_USES` entry, so no note): `bash -c` reads none of them, zsh skips an unreadable
+  startup file without a word (`Src/init.c`'s `source()`), a login shell only warns; a `BASH_ENV`
+  or `ENV` naming one hidden leaves the agent's environment (`runner.agent_env`), or every
+  command printed "Permission denied" first. Seatbelt's read rules deny them as Landlock's list
+  leaves them out (one walk, `_read_walk`). The trade is more than private installs: with its file there but unreadable,
   Yarn Berry, Maven, Gradle, NuGet (every dotnet restore, build and test), poetry, composer,
   `dart pub get` and Bundler (`Settings#load_config`: EACCES is a `PermissionError`) stop on every
   run (`API_HIDDEN_STOPS`, each from its source, 2026-11-23), so in an API lane they don't run at
@@ -2965,7 +2982,7 @@ kept: Desktop's `OPENCODE_EXPERIMENTAL_ICON_DISCOVERY` and `OPENCODE_EXPERIMENTA
 reads neither of (flags come through `OPENCODE_FLAGS`), `TERM`, and `NO_PROXY` with the loopback hosts, which OpenCode adds to its own; the server's
 `OPENCODE_PASSWORD` and `OPENCODE_SERVER_PASSWORD` never reach a shell, OpenCode's `Env.session`
 leaving them out, and fall to `SECRET_ENV` by name), the runner's own
-`PYTHONPATH` (`python_path`, below) and credentials: `SECRET_ENV` (names holding `TOKEN`,
+`PYTHONPATH` (`python_path`, below) and credentials: `SECRET_ENV` (`privacy.SECRET_ENV`, #1777; names holding `TOKEN`,
 `SECRET`, `PASSW`, `CREDENTIAL`, `API_KEY`, `WEBHOOK` and the like; the `ANTHROPIC_`, `CLAUDE_`,
 `GH_`, `GITHUB_`, `AWS_`, `GOOGLE_`, `OPENAI_`, `HF_`… prefixes; the SSH and GPG agents and the
 D-Bus addresses) and any value that is a URL with a password (`USERINFO`), except `ENV_KEEP`
@@ -15312,7 +15329,9 @@ doc needs its own `!/` line).
   added to either side → the API lane test in `Privacy` and #992's in `Lane`, `API_HIDDEN_TOOL` (its tool) and, when
   that tool stops on an unreadable one, `API_HIDDEN_STOPS` (or `API_HIDDEN_FAILS`, what fails for one that installs
   nothing); a file that is a token alone → `API_HIDDEN_BARE`; a new file's credential syntax →
-  `privacy.holds_credential`'s matcher and `Privacy.WITH_AND_WITHOUT` (a file with one and without); a hidden file in a writable tool home → `SPLIT_MADE`, and
+  `privacy.holds_credential`'s matcher and `Privacy.WITH_AND_WITHOUT` (a file with one and without); a shell startup or env
+  file → `API_HIDDEN_SHELL` (and `API_HIDDEN_VARS` when a variable moves it), `Privacy.SHELL_KEYS`/`SHELL_PLAIN`, and
+  `SECRET_ENV`'s names are its matcher too (#1777); a hidden file in a writable tool home → `SPLIT_MADE`, and
   `SPLIT_MADE_VARS` when a variable moves that home. **`privacy.OPENROUTER_SLUGS`** follows OpenRouter's provider list
   (`/api/v1/providers`: a display name that doesn't fold to its slug). The
   route dialog's text is `routes.change`'s line, which the mod reads from `wb route … --dry-run --json` (#1014's), never words of its own. **The local_only edit guard**

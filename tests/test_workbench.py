@@ -50488,6 +50488,104 @@ class Privacy(_KeyholeTest):
                 self.assertIn("in its lane Gradle and dotnet stop on every run, and Hex installs from a "
                               "private registry fail", context.api_hidden_note(self.bare("t-mv-note", "api")))
 
+    # #1777 (2026-12-04): SECRET_ENV dropped OPENAI_API_KEY from the agent's environment, a test
+    # failed "OPENAI_API_KEY not set", and `grep API_KEY ~/.bashrc` read the key out of the file
+    # the user exports it from, into the provider's request
+    SHELL_KEYS = {".bashrc": "export OPENAI_API_KEY=sk-proj-FAKEFAKE\n",
+                  ".zshrc": "alias ll='ls -l'\nexport VIDLAB_KEY=abc123\n",
+                  ".env": "ANTHROPIC_API_KEY='sk-ant-FAKE' # mine\n",
+                  ".config/fish/config.fish": "set -gx VIDLAB_KEY abc123\n",
+                  ".bash_profile": "export DATABASE_URL=postgres://u:p@db.example/app\n"}
+    # and what sets no key: nothing to hide, nothing changes for the user
+    SHELL_PLAIN = ("export PATH=$HOME/bin:$PATH\nexport EDITOR=vim\n",
+                   "# export OPENAI_API_KEY=sk-proj-FAKE\n",
+                   "export OPENAI_API_KEY=\n",
+                   "export OPENAI_API_KEY=$(pass show openai)\n",
+                   "export OPENAI_API_KEY=`pass show openai`\n",
+                   'export GITHUB_TOKEN="${GH_TOKEN_FROM_ELSEWHERE}"\n',
+                   "export HF_HOME=/data/hf\nexport AWS_REGION=us-east-1\n",
+                   "setopt autocd\n")
+
+    def test_a_shell_file_that_sets_a_key_is_hidden_from_an_api_task_and_read_on_the_gpu(self):
+        home = Path(self.tmp.name) / "home"
+        zdot = Path(self.tmp.name) / "zdot"
+        zdot.mkdir()
+        (zdot / ".zshenv").write_text("export GH_TOKEN=ghp_FAKEFAKE\n")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "ZDOTDIR": str(zdot)}):
+            for v in ("XDG_CONFIG_HOME", "BASH_ENV", "ENV"):
+                os.environ.pop(v, None)
+            for rel, text in self.SHELL_KEYS.items():
+                (home / rel).parent.mkdir(parents=True, exist_ok=True)
+                (home / rel).write_text(text)
+            (home / ".profile").write_text(self.SHELL_PLAIN[0])
+            api, gpu = self.bare("t-sh-api", "api"), self.bare("t-sh-gpu", "gpu")
+            hidden = context.api_hidden(api)
+            for f in [home / r for r in self.SHELL_KEYS] + [zdot / ".zshenv"]:
+                self.assertIn(os.path.realpath(f), hidden, f)
+            self.assertNotIn(os.path.realpath(home / ".profile"), hidden)
+            self.assertEqual(context.api_hidden(gpu), set())
+            # Landlock's list and Seatbelt's rules, from the one walk
+            seen = {via: context.readable(t) for via, t in (("api", api), ("gpu", gpu))}
+            self.assertNotIn(str(home / ".bashrc"), seen["api"])
+            self.assertIn(str(home / ".profile"), seen["api"])
+            self.assertIn(str(home / ".bashrc"), seen["gpu"])
+            self.assertIn(("deny", os.path.realpath(home / ".bashrc")), context.read_rules(api))
+            self.assertNotIn(("deny", os.path.realpath(home / ".bashrc")), context.read_rules(gpu))
+            # in no start note: nothing stops for a hidden shell file
+            self.manifests("package.json", "requirements.txt")
+            with mock.patch.object(lane, "abi", return_value=6):
+                self.assertNotIn("your shell", context.api_hidden_note(self.bare("t-sh-note", "api")))
+            # a reference, a fetch, a comment, an empty value or configuration is no credential
+            for text in self.SHELL_PLAIN:
+                (home / ".bashrc").write_text(text)
+                self.assertFalse(context.privacy.holds_credential(home / ".bashrc", shell=True), text)
+            # and a registry config's matcher is as it was: no shell rule outside the shell's files
+            (home / ".npmrc").write_text("VIDLAB_KEY=abc123\n")
+            self.assertNotIn(os.path.realpath(home / ".npmrc"), context.api_hidden(api))
+
+    def runnable(self, name, via):
+        """bare's task with a model, for agent_env's config layer."""
+        task = self.bare(name, via)
+        (task.dir / "task.json").write_text(json.dumps({**task.spec, "model": "m", "opencode_model": "ollama/m"}))
+        return store.Task(name)
+
+    def test_bash_env_naming_a_hidden_shell_file_leaves_an_api_agents_environment(self):
+        """bash -c reads BASH_ENV first: naming a file the lane hides, every command printed
+        "Permission denied" (#1777)."""
+        home = Path(self.tmp.name) / "home"
+        home.mkdir()
+        (home / ".bashrc").write_text("export OPENAI_API_KEY=sk-proj-FAKEFAKE\n")
+        (home / ".shenv").write_text("export EDITOR=vim\n")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "BASH_ENV": str(home / ".bashrc"),
+                                          "ENV": str(home / ".shenv")}):
+            env = runner.agent_env(self.runnable("t-be-api", "api"))
+            self.assertNotIn("BASH_ENV", env)
+            self.assertEqual(env["ENV"], str(home / ".shenv"))            # one with no key stays
+            self.assertEqual(runner.agent_env(self.runnable("t-be-gpu", "gpu"))["BASH_ENV"], str(home / ".bashrc"))
+
+    @unittest.skipUnless(lane.abi(), "needs Landlock")
+    @home_outside_the_lane
+    def test_an_api_lane_refuses_a_shell_file_with_a_key_and_the_shells_still_run_clean(self):
+        """#1777: `cat ~/.bashrc` is refused in an API lane and read on the GPU, and bash and zsh
+        (where there is one) run a command without a word about the files they can't read."""
+        home = Lane.fake_home(self)
+        for rel in (".bashrc", ".zshenv", ".zshrc"):
+            (home / rel).write_text("export OPENAI_API_KEY=sk-proj-FAKEFAKE\n")
+        os.environ["BASH_ENV"] = str(home / ".bashrc")
+        self.addCleanup(os.environ.pop, "BASH_ENV", None)
+        shells = [s for s in ("bash", "zsh") if shutil.which(s)]
+        for via, want in (("api", "refused"), ("gpu", "read")):
+            task = self.runnable(f"t-shl-{via}", via)
+            wrap = context.lane_wrap(task)
+            env = runner.agent_env(task)
+            out = subprocess.run(wrap(["sh", "-c", f"cat {home}/.bashrc >/dev/null 2>&1 && echo read || echo refused"]),
+                                 capture_output=True, text=True, timeout=20, env=env, cwd=self.repo)
+            self.assertEqual(out.stdout.split(), [want], (via, out.stderr))
+            for sh in shells:
+                out = subprocess.run(wrap([shutil.which(sh), "-c", "echo ok"]), capture_output=True,
+                                     text=True, timeout=20, env=env, cwd=self.repo)
+                self.assertEqual((out.stdout, out.stderr), ("ok\n", ""), (via, sh))
+
     @unittest.skipUnless(lane.abi(), "needs Landlock")
     @home_outside_the_lane
     def test_the_hugging_face_token_is_out_of_an_api_lane_and_its_cache_stays_writable(self):
