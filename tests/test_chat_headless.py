@@ -8,6 +8,7 @@ import http.client
 import io
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -40,6 +41,7 @@ FAKE_CLAUDE = textwrap.dedent(f"""\
         with open(os.environ["FAKE_CLAUDE_LOG"], "a") as f:
             f.write(json.dumps({{"tui": a, "cwd": os.getcwd(), "pid": os.getpid(),
                                 "env": {{k: os.environ.get(k) for k in ("WB_HEADLESS", "PWD", "TMUX")}}}}) + "\\n")
+        time.sleep(float(os.environ.get("FAKE_TUI_DELAY") or 0))  # a Claude Code slow to start (#1772)
         if os.environ.get("FAKE_TUI_REGISTER", "1") == "1":
             sys.path.insert(0, {str(Path(__file__).resolve().parent.parent)!r})
             from workbench import cli
@@ -1531,6 +1533,109 @@ class TmuxHost(FakeDrivers):
         self.assertEqual(headless.host_record(t["thread"])["host"], "print")
         self.assertEqual(headless.claude_host(t), "print")
         self.assertTrue(headless.tmux_line()[0])                              # found and on: ok
+
+    def starting(self, delay: str, tok: str | None = None) -> tuple[str, str]:
+        """A dispatch whose tmux host is still starting (its Claude Code registers ``delay`` s in)."""
+        os.environ["FAKE_TUI_DELAY"] = delay
+        got = self.send({"text": "go", "repo": self.app}, tok or chat.agent_add("hermes", dispatch="claude"))[1]
+        tid = got["thread"]
+        deadline = time.time() + 30
+        while not headless.tmux_starting(tid) and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(headless.tmux_starting(tid))
+        self.assertEqual(headless.tmux_hosted(chat.thread_record(tid)), "")   # host.json not written yet
+        return tid, got["message"]["id"]
+
+    def tuis(self) -> list[dict]:
+        return [json.loads(x) for x in self.log.read_text().splitlines() if '"tui"' in x] if self.log.exists() else []
+
+    def test_attach_while_the_tmux_host_starts_joins_it_there_and_never_resumes_a_second_claude_beside_it(self):
+        # #1772: attach during the host's start-up took the -p path, followed the driver, and once
+        # the pane registered exec'd `claude --resume` beside the live tmux Claude Code: two writers
+        os.environ["FAKE_TMUX_SCREEN"] = "✻ Cultivating… (3s)\n  ⏸ manual mode on · esc to interrupt\n"
+        tid, mid = self.starting("1.5")
+        sid = tid.partition(":")[2]
+        with contextlib.chdir(self.app):
+            out, err, code = self.attach("--print")
+        lines = out.splitlines()
+        self.assertEqual(code, 0, err)
+        self.assertIn(cli.TMUX_STARTING.format(tid=tid), lines)
+        self.assertEqual(lines[-1], f"{self.bin / 'tmux'} -L wb attach-session -t =wb-{sid}")
+        self.assertNotIn("--resume", out)
+        h = self.hosted(tid)
+        self.assertTrue(chat._alive(h["pid"], h["start"]))                     # the one writer, alive
+        self.assertEqual((len(self.tuis()), self.calls()), (1, []))            # one Claude Code, no -p turn
+        self.assertIn(mid, chat.open_work()["messages"])                       # its mod delivers the batch
+        chat.ack(mid, "key", "now", tid)                                      # it took it; its turn not begun
+        os.environ["FAKE_TMUX_SCREEN"] = "❯ \n  ⏸ manual mode on · ? for shortcuts\n"
+        with contextlib.chdir(self.app):
+            out, err, code = self.attach("--print")
+        self.assertEqual((code, out.splitlines()[-1]), (0, lines[-1]), err)   # busy: joined, never ended
+        self.assertTrue(chat._alive(h["pid"], h["start"]))
+
+    def test_a_tmux_host_that_comes_up_while_attach_follows_is_joined_and_thread_attach_names_it(self):
+        # #1772: the driver took the live branch after attach's first look; re-read once the wait ends
+        os.environ["FAKE_TMUX_SCREEN"] = "✻ Cultivating… (3s)\n  ⏸ manual mode on · esc to interrupt\n"
+        tok = chat.agent_add("hermes", dispatch="claude")
+        tid, _ = self.starting("1.0", tok)
+        sid = tid.partition(":")[2]
+        join = shlex.join(headless.tmux_attach_argv(f"wb-{sid}"))
+        with mock.patch.object(headless, "tmux_starting", lambda _tid: False):   # its first look missed it
+            out, err, code = said("chat", "thread", "attach", tid)
+        self.assertEqual((code, out.splitlines()[-1]), (0, join), err)
+        self.assertNotIn("--resume", out)
+        self.assertEqual((len(self.tuis()), self.calls()), (1, []))
+        headless.tmux_stop(chat.thread_record(tid))                           # ended: the next send starts another
+        self.assertEqual(self.starting("1.0", tok)[0], tid)
+        with mock.patch.object(headless, "tmux_starting", lambda _tid: False), contextlib.chdir(self.app):
+            out, err, code = self.attach("--print")
+        self.assertEqual((code, out.splitlines()[-1]), (0, join), err)        # wb attach re-reads it too
+        self.assertNotIn("--resume", out)
+        self.assertEqual((len(self.tuis()), self.calls()), (2, []))
+
+    def test_stop_while_the_tmux_host_starts_ends_its_session_and_hands_the_batch_to_the_terminal(self):
+        # #1772: --stop killed the driver inside tmux_start, so host.json never came and the session
+        # outlived it, a Claude Code nothing ended, and the batch, never taken, stayed held
+        os.environ["FAKE_TUI_REGISTER"] = "0"
+        tid, mid = self.starting("0")
+        sid = tid.partition(":")[2]
+        deadline = time.time() + 10
+        while not self.tuis() and time.time() < deadline:
+            time.sleep(0.02)
+        pane = self.tuis()[0]["pid"]
+        driver = store.read_json(headless.thread_dir(tid) / "turn.json", {})["pid"]
+        with contextlib.chdir(self.app):
+            out, err, code = self.attach("--stop", "--print")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[-1], f"cd {self.app} && claude --permission-mode default --resume {sid}")
+        self.assertIn(["-L", "wb", "kill-session", "-t", f"=wb-{sid}"], self.tmux_calls())
+        for pid in (pane, driver):
+            deadline = time.time() + 5
+            while chat._alive(pid, None) and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(chat._alive(pid, None), pid)                     # its Claude Code and driver ended
+        self.assertEqual((headless.host_record(tid), headless.running(tid)), ({}, False))
+        self.assertIn(mid, chat.open_work()["messages"])                       # the terminal's mod delivers it
+        self.assertEqual(self.calls(), [])                                    # never run as -p
+
+    def test_a_host_that_fails_to_start_after_a_stand_by_hands_the_batch_to_the_terminal_and_runs_no_print_turn(self):
+        # #1772: the driver's -p fallback took the batch even when an attach had stood the thread by
+        with mock.patch.object(headless, "unavailable", lambda d: ""):
+            t = headless.open_thread(self.app, "hermes", {"dispatch": True, "driver": "claude"})
+        tid = t["thread"]
+        m = chat.send("go", "hermes", role="agent", thread=tid, held=True)
+        store.write_json(headless.thread_dir(tid) / "turn.json",
+                         {"pid": os.getpid(), "start": chat._started(os.getpid()), "ts": store.now()})
+
+        def failed(t, msgs):
+            headless.stop(tid, 0)                                              # an attach, while it starts
+            return "its Claude Code didn't register"
+        with mock.patch.object(headless, "tmux_start", failed), mock.patch.object(headless, "turn") as turn:
+            self.assertEqual(headless.drive(tid), 0)
+        turn.assert_not_called()
+        self.assertIn(m["id"], chat.open_work()["messages"])
+        self.assertIsNone(chat.message(m["id"]).get("received"))              # wb took nothing for it
+        self.assertFalse((headless.thread_dir(tid) / "turn.json").exists())
 
     def test_a_host_gone_with_a_turn_it_took_is_cut_once_and_an_idle_one_is_ended(self):
         tok = chat.agent_add("hermes", dispatch="claude")

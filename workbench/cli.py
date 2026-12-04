@@ -9847,6 +9847,10 @@ def chat_attach(tid: str | None, wait: float | None) -> None:
     if not _attach_take_over(t, headless.ATTACH_WAIT if wait is None else wait, "wb chat thread attach",
                       "run this again once it ends"):
         _other_host_note(t)
+    if name := headless.tmux_hosted(chat.thread_record(tid)):  # came up while it waited (#1772)
+        print(TMUX_DETACH)
+        print(shlex.join(headless.tmux_attach_argv(name)))
+        return
     print(cmd)
 
 
@@ -9872,7 +9876,7 @@ def _attach_take_over(t: dict, wait: float | None, who: str, then: str, stop: bo
     try:
         if headless.running(tid):
             if stop:
-                headless.kill(tid)
+                headless.kill(tid, hand_off=True)
                 print(f"{tid}: its turn is stopped; what it was asked waits here")
             else:
                 try:
@@ -9956,17 +9960,26 @@ def cmd_attach(a):
     # joined there (or its session ended and opened here); any other is taken over as PR 3's
     if t.get("dispatch") and headless.on_service(t):  # OpenCode's background service: live (PR 4)
         return _attach_live(t, how, here, a.stop)
+    wait = a.wait if a.wait is not None else (None if here else headless.ATTACH_WAIT)
+    if not a.stop and headless.tmux_starting(t["thread"]):
+        # its tmux host is starting (#1772): that Claude Code hosts it once it registers, so this
+        # joins it there, never a second `claude --resume` beside it; `--stop` ends it (kill)
+        t = _tmux_started(t, wait)
     if name := headless.tmux_hosted(t):
         if _attach_tmux(t, name, a, here):
             return
         t = chat.thread_record(t["thread"]) or t  # its tmux host ended: wb's again, opened here
     elif a.live:
         die(f"wb attach --live: {t['thread']} doesn't run in tmux (wb chat live on runs Claude's there)")
-    wait = a.wait if a.wait is not None else (None if here else headless.ATTACH_WAIT)
     taken = _attach_take_over(t, wait, "wb attach", "wb attach --stop ends it now, or run this again once it ends",
                        stop=a.stop, follow=True)
     if not taken:
         _other_host_note(t)
+    t = chat.thread_record(t["thread"]) or t
+    if name := headless.tmux_hosted(t):  # a tmux host that came up while it followed (#1772)
+        if _attach_tmux(t, name, a, here):
+            return
+        t = chat.thread_record(t["thread"]) or t
     cwd, argv = how
     # a project wb made, or any Claude Code hasn't been told to trust (E19: one under a trusted
     # directory still asks), opens at its trust dialog
@@ -10025,13 +10038,37 @@ TMUX_NESTED = ("--  this terminal runs in tmux already: wb's session opens insid
 TMUX_DETACH = "--  detaching (prefix d) leaves it running; wb attach joins it again"
 
 
+TMUX_STARTING = "{tid}: its Claude Code is starting in tmux; it opens there once it has"
+
+
+def _tmux_started(t: dict, wait: float | None) -> dict:
+    """Wait up to ``wait`` s (None: no limit) for the tmux host thread ``t``'s driver is starting
+    (#1772): the thread as it is then, hosted there or (it failed) running as -p. Still starting,
+    or Ctrl-C: dies, nothing opened."""
+    from . import headless
+    tid = t["thread"]
+    print(TMUX_STARTING.format(tid=tid))
+    deadline = None if wait is None else time.monotonic() + max(0.0, wait)
+    try:
+        while headless.tmux_starting(tid) and (deadline is None or time.monotonic() < deadline):
+            time.sleep(0.1)
+    except KeyboardInterrupt:
+        die("wb attach: its Claude Code starts on in tmux; wb attach joins it there")
+    if headless.tmux_starting(tid):
+        die("wb attach: its Claude Code is still starting in tmux: run this again in a moment, or wb attach --stop")
+    return chat.thread_record(tid) or t
+
+
 def _attach_tmux(t: dict, name: str, a, here: bool) -> bool:
     """`wb attach` on a conversation its tmux host runs: True once joined there (or its command
     printed); False once that host is ended (`--own`, `--stop`, or idle with nobody attached), the
     conversation the caller's to open in this terminal."""
     from . import headless
     view, users = headless.screen(headless.pane_text(name)), headless.attached(name)
-    if a.live or (not a.own and not a.stop and (view in ("running", "waiting") or users)):
+    # what its mod took and no turn of it has ended yet (recover's test too): busy, whatever the pane
+    # shows between the take and the turn's start (#1772: joined just as it registered, it was idle)
+    took = headless._taken_open(t["thread"], float(headless.host_record(t["thread"]).get("ts") or 0))
+    if a.live or (not a.own and not a.stop and (view in ("running", "waiting") or users or took)):
         argv = headless.tmux_attach_argv(name)
         if not here:
             print(shlex.join(argv))

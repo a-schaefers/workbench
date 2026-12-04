@@ -1010,13 +1010,14 @@ STOP_HANDED = " What was sent since waits for that terminal: its answer comes fr
 STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SIGKILL
 
 
-def kill(tid: str, why: str = "taken over in a terminal") -> bool:
+def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False) -> bool:
     """`wb attach --stop` (#1748): end the turn running in thread ``tid`` now. Its driver and the
     driver's turn (turn.json `pgid`, `child`) get SIGTERM, then SIGKILL past STOP_GRACE; then, as
     recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
-    unanswered, and their turn end; stood by (`wb attach`), what came meanwhile goes to the hosts,
-    the terminal's (#1771: the driver that would have handed it off is gone), STOP_HANDED saying so.
-    Its tasks run on. False when no turn ran."""
+    unanswered, and their turn end; stood by (``hand_off``: `wb attach`'s, which stood it by), what
+    came meanwhile goes to the hosts, the terminal's (#1771: the driver that would have handed it off
+    is gone), STOP_HANDED saying so. A tmux host it was starting is ended too (#1772). Its tasks run
+    on. False when no turn ran."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
         cur = store.read_json(d / "turn.json", None)
@@ -1032,9 +1033,16 @@ def kill(tid: str, why: str = "taken over in a terminal") -> bool:
         for g in groups:
             _killpg(g, signal.SIGKILL)
         t = chat.thread_record(tid) or {}
+        if cur.get("host") == "tmux" and t:
+            # its driver was starting the tmux host (tmux_start), outside its own process group:
+            # that session goes too, or a Claude Code nothing ends (recover keys on host.json, which
+            # only a registration writes) would write the conversation beside the terminal's (#1772)
+            _end_starting(t)
         began = float(cur.get("turn_ts") or cur.get("ts") or store.now())
         ids = [i for i in cur.get("ids") or [] if isinstance(i, str)]
-        handed = waiting(tid) if t and not chat.dispatched(t) else []  # OpenCode's service: wb's still
+        # stood by for a terminal: the caller's word, as a tmux host that registered meanwhile (and
+        # was just ended) is the roster's newest; else OpenCode's service, where wb runs it still
+        handed = waiting(tid) if t and (hand_off or not chat.dispatched(t)) else []
         if not any(float(r.get("ts") or 0) >= began for r in turns(tid)):  # its own end raced this one: said
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})
@@ -1047,6 +1055,29 @@ def kill(tid: str, why: str = "taken over in a terminal") -> bool:
         _hand_off(handed)
         (d / "turn.json").unlink(missing_ok=True)
     return True
+
+
+def tmux_starting(tid: str) -> bool:
+    """Whether thread ``tid``'s driver is starting its tmux host now (turn.json `host: tmux`, the
+    driver alive): its Claude Code may register any moment, and then hosts it (#1772)."""
+    cur = store.read_json(thread_dir(tid) / "turn.json", None)
+    return isinstance(cur, dict) and cur.get("host") == "tmux" and chat._alive(cur.get("pid"), cur.get("start"))
+
+
+def _end_starting(t: dict, wait: float = STOP_GRACE) -> None:
+    """End the tmux host thread ``t``'s driver was starting (kill's): its session by name, its
+    Claude Code (host.json's, when it registered) past ``wait``, and host.json."""
+    name, h = tmux_name(t), host_record(t["thread"])
+    if tmux_alive(name):
+        _tmux("kill-session", "-t", f"={name}")
+    if h.get("host") == "tmux" and h.get("name") == name:
+        deadline = time.monotonic() + max(0.0, wait)
+        while chat._alive(h.get("pid"), h.get("start")) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if chat._alive(h.get("pid"), h.get("start")):
+            with contextlib.suppress(OSError):
+                os.kill(h["pid"], signal.SIGKILL)
+        (thread_dir(t["thread"]) / HOST).unlink(missing_ok=True)
 
 
 def _group_alive(pgid: int) -> bool:
@@ -1479,6 +1510,9 @@ def drive(tid: str) -> int:
                     (d / "turn.json").unlink(missing_ok=True)
                     return 0
                 t, msgs = chat.thread_record(tid), waiting(tid)  # this batch runs as -p after all
+                if msgs and not chat.dispatched(t):  # stood by meanwhile (#1772: wb attach): the terminal's
+                    _hand_off(msgs)
+                    msgs = []
                 for m in msgs:
                     chat.ack(m["id"], t["session"], "now", tid)
                 store.write_json(d / "turn.json", {**cur, "ids": [m["id"] for m in msgs], "turn_ts": store.now()})
