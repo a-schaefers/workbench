@@ -24,7 +24,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
 from workbench import chat, driver, models, store  # noqa: E402
-from tests.test_workbench import Base, run_wb  # noqa: E402
+from tests.test_workbench import Base, run_wb, wait_phase  # noqa: E402
 
 ME = os.getpid()
 
@@ -763,6 +763,132 @@ class Addressed(Base):
         self.assertEqual(chat.unstamped({**plain, "thread": "claude:s-a"})["thread"], "claude:s-a")
         self.assertNotIn("thread", chat.unstamped({"id": "1", "from": "claude", "text": "x", "thread": "claude:s-a"}))
         self.assertNotIn("thread", self.row(plain["id"]))
+
+
+class Owed(Base):
+    """Owed answers on disk (#1705, the threads plan's durable obligations): what a conversation
+    still owes the web chat is read from the files (its receipts, the tasks it started), never its
+    host's memory alone, so a compaction, a /clear, a crash or an adoption keeps it; `wb chat owed`
+    lists it, `wb status` says it in one `owed:` line only when something is owed, and a task's
+    notice says it to whoever owns the task. The hosts' halves: register.test.tsx's and
+    upkeep.test.ts's #1705 tests (the line kept with no task open)."""
+
+    def setUp(self):
+        super().setUp()
+        chat.chat_dir()
+        self.claude = self.proc()                       # the conversation's Claude Code process
+        chat.thread_register("claude", "s1", self.claude, events=self.proc(), cwd=str(self.repo))
+        self.tid = "claude:s1"
+
+    def proc(self) -> int:
+        p = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p.pid
+
+    def shell(self, session="s1", pid=None) -> dict:
+        """Claude Code's Bash in that session."""
+        return {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": session, "CLAUDE_PID": str(pid or self.claude)}
+
+    def wb(self, *argv, session="s1", pid=None) -> str:
+        with mock.patch.dict(os.environ, self.shell(session, pid)):
+            return run_wb(*argv)
+
+    def given(self, text, frm="hermes", how="now") -> str:
+        """A message the conversation's host delivered (the mod's ack: its key, --thread)."""
+        m = chat.send(text, frm, **({} if frm == "user" else {"role": "agent"}))
+        chat.ack(m["id"], "key-1", how, self.tid)
+        return m["id"]
+
+    def status_lines(self, *argv, **kw) -> list[str]:
+        return [x for x in self.wb("status", *argv, **kw).splitlines() if x.startswith("owed:")]
+
+    def test_an_agents_message_delivered_into_a_busy_turn_is_owed_until_a_reply_to_it(self):
+        mid = self.given("status of the login fix?", how="into")
+        self.assertEqual([o["id"] for o in json.loads(self.wb("chat", "owed", "--json"))], [mid])
+        out = self.wb("chat", "owed")
+        self.assertIn(f"{mid} agent hermes", out)
+        self.assertIn('"status of the login fix?"', out)
+        self.assertEqual(len(lines := self.status_lines()), 1)
+        self.assertTrue(lines[0].startswith(f"owed: {mid} (agent hermes): answer each with `wb chat reply --to <id>`"))
+        self.wb("chat", "reply", "--text", "a report to the user")       # the turn's plain reply: the user's
+        self.assertEqual([o["id"] for o in json.loads(self.wb("chat", "owed", "--json"))], [mid])
+        # a resume in a new process (a crash): the same conversation, still owed
+        again = self.proc()
+        self.assertEqual(chat.thread_register("claude", "s1", again, events=self.proc())[1], "attach")
+        self.assertIn(mid, self.wb("chat", "owed", pid=again))
+        self.wb("chat", "reply", "--to", mid, "--text", "merged in abc123", pid=again)
+        self.assertEqual(self.wb("chat", "owed", pid=again), "nothing owed\n")
+        self.assertEqual(self.status_lines(pid=again), [])
+
+    def test_nothing_owed_says_nothing_and_the_users_own_message_is_owed_only_while_away(self):
+        # the GPU-only guarantee (#1694): a message answered, or none, adds no line to wb status
+        before = self.wb("status")
+        self.assertNotIn("owed", before)
+        mid = self.given("status?", frm="user")
+        self.wb("chat", "reply", "--text", "all green")                  # the turn's reply: re it
+        chat.went_away("key-1")
+        self.assertEqual(self.wb("status"), before)
+        self.assertEqual(self.wb("chat", "owed"), "nothing owed\n")
+        self.assertEqual(self.wb("chat", "owed", "--json"), "[]\n")
+        # one the turn ended without answering (an interrupt): owed while the user is away
+        late = self.given("and the docs?", frm="user")
+        self.assertEqual([o["id"] for o in json.loads(self.wb("chat", "owed", "--json"))], [late])
+        chat.back()                                                     # back at the terminal: answered there
+        self.assertEqual(self.wb("status"), before)
+        self.assertNotIn(mid, self.wb("chat", "owed"))
+
+    def test_a_task_started_for_a_message_records_it_and_owes_it_past_a_compaction_and_a_clear_until_the_work_ends(self):
+        mid = self.given("fix the login bug in ~/src/app")
+        self.wb("chat", "reply", "--to", mid, "--text", "On it")         # answered for now
+        self.assertEqual(self.wb("chat", "owed"), "nothing owed\n")
+        os.environ["FAKE_SCENARIO"] = "ok"
+        self.wb("start", "t1", "--spec", str(self.spec), "--repo", str(self.repo), "--model", "mimo")
+        spec = store.Task("t1").spec
+        self.assertEqual((spec["chat"], spec["asked_by"]), ([mid], "hermes"))
+        # owed while the work runs, whatever the conversation forgot: a compaction's first block
+        # is the mod's `wb status` (its own call: --repo and the session's ids, no Claude variables)
+        line = [x for x in run_wb("status", "--repo", str(self.repo), "--session", "s1").splitlines()
+                if x.startswith("owed:")]
+        self.assertEqual(line, [f"owed: {mid} (agent hermes; when t1 ends): answer each with `wb chat reply --to <id>` "
+                                "(wb chat owed lists them)"])
+        # a /clear: a new session id in the same process, the same conversation
+        self.assertEqual(chat.thread_register("claude", "s1b", self.claude, events=self.proc())[1], "alias")
+        self.assertIn("its task t1 is open: answer once it ends", self.wb("chat", "owed", session="s1b"))
+        wait_phase("t1", {"review"})
+        row = [r for r in store.notices() if r.get("task") == "t1" and r["kind"] == "review"][-1]
+        self.assertIn(f"Asked from the web chat: {mid} (agent hermes) waits for this work's outcome", row["text"])
+        self.assertIn(f"`wb chat reply --to {mid} --text", row["text"])
+        store.Task("t1").set_status(phase="discarded")
+        self.assertIn("its task t1 ended", self.wb("chat", "owed", session="s1b"))   # "On it" came before the end
+        self.wb("chat", "reply", "--to", mid, "--text", "fixed: branch wb/t1", session="s1b")
+        self.assertEqual(self.wb("chat", "owed", session="s1b"), "nothing owed\n")
+
+    def test_an_adopting_session_owes_what_the_gone_sessions_task_recorded(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        mid = self.given("refactor the parser")
+        t = store.Task("t-orphan")
+        t.dir.mkdir(parents=True)
+        store.write_json(t.dir / "task.json", {"name": "t-orphan", "created_at": store.now(), "repo": str(self.repo),
+                                               "cwd": str(self.repo), "session": "s1", "claude_pid": gone.pid,
+                                               "chat": [mid], "asked_by": "hermes"})
+        t.set_status(phase="running", round=1)
+        b = self.proc()                                                  # a fresh `claude`: its own conversation
+        chat.thread_register("claude", "s2", b, events=self.proc(), cwd=str(self.repo))
+        self.assertIn("adopted t-orphan", run_wb("adopt", "t-orphan", "--session", "s2", "--pid", str(b)))
+        got = json.loads(self.wb("chat", "owed", "--json", session="s2", pid=b))
+        self.assertEqual([(o["id"], o["tasks"]) for o in got], [(mid, ["t-orphan"])])
+        # an answer while the work still runs ("picked it up") leaves its outcome owed
+        self.wb("chat", "reply", "--to", mid, "--text", "picked it up", session="s2", pid=b)
+        self.assertEqual([o["id"] for o in json.loads(self.wb("chat", "owed", "--json", session="s2", pid=b))], [mid])
+        self.assertEqual(len(self.status_lines("--repo", str(self.repo), "--session", "s2")), 1)
+        # its notice says it to the session that owns it now
+        self.assertIn(f"--to {mid}", t.notify("review", "task t-orphan: done")["text"])
+        # another conversation's own receipts are never this one's
+        other = self.given("only s1's", how="into")
+        self.assertNotIn(other, self.wb("chat", "owed", session="s2", pid=b))
+        self.assertIn(other, self.wb("chat", "owed", "--thread", self.tid))
 
 
 if __name__ == "__main__":

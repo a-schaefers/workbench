@@ -4192,8 +4192,10 @@ export const register: Register = (on, options) => {
     if (!ok && !aborted) warnOnce($, 'status', `wb status failed: ${brief(status)}; wb doctor`)
     // with no task open, a run's lines still count: wb status prints them after `no open tasks`, and
     // dropping the whole text hid a run waiting at review after /clear or overnight, a scheduled
-    // flow's (#1491, 2026-11-26); the OpenCode plugin's upkeep reads them the same way
-    const open = status.startsWith('no open tasks') ? (status.match(/^run [\s\S]*/m)?.[0] ?? '') : status
+    // flow's (#1491, 2026-11-26); the OpenCode plugin's upkeep reads them the same way. So does the
+    // `owed:` line, the web chat messages this conversation still owes an answer, which a compaction,
+    // a /clear or an adoption must not forget (#1705)
+    const open = status.startsWith('no open tasks') ? (status.match(/^(?:run |owed: )[\s\S]*/m)?.[0] ?? '') : status
     if (!ok || !open) return { blocks }
     return {
       blocks: [...blocks, {

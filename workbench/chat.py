@@ -2702,6 +2702,167 @@ def owed(ids, session: str) -> list[str]:
     return out
 
 
+# ---- owed answers, on disk (#1705, 2026-12-03; the threads plan's durable obligations, #1694) ----
+# Which messages a conversation still owed an answer lived in its host's memory alone (the mod's
+# `chatOwed`, the plugin's `owed`), and the receipt, written at delivery, took the message out of
+# open.json: after a compaction, a /clear, a crash or another session's adoption of its tasks,
+# nothing said that the user or an agent (Hermes) was waiting, and an agent's `--after` waited for
+# good. Now it is read from the files. A message is owed by the conversation its receipt names
+# (`now`, `into` or `queued`, the newest per id, under MESSAGE_EXPIRE) until a row of Claude's
+# answers it (`answers`). A task `wb start` began while its conversation had a message (in the
+# turn that took it, or owed) records it, task.json `chat` (ids) and `asked_by` (the agent, if
+# any): owed while that task is open, whoever owns it by then (an adoption hands it on), and once
+# it closes until an answer after its last notice (the work's end; the turn's "On it" settles
+# only the receipt's). The user's own message is owed only while they are away (away.json): back at
+# the terminal they are answered there, as the mod's `userOwedClear` says; an agent's, or a
+# delegate's (`via`), always. Read by `wb chat owed`, `wb status`'s `owed:` line (only when
+# something is owed: the post-compaction block and an adopting session's first block carry it)
+# and a task's notice (`owed_note`).
+OWED_HOW = ("now", "into", "queued")
+OWED_TEXT = 80  # characters of a message's text `wb chat owed` shows
+
+
+def newest_receipts() -> dict[str, dict]:
+    """Each message's newest receipt, by id, from receipts.jsonl's tail."""
+    last: dict[str, dict] = {}
+    for r in store.read_jsonl_tail(chat_dir() / "receipts.jsonl", THREAD_BYTES):
+        if isinstance(r, dict) and isinstance(r.get("id"), str):
+            last.pop(r["id"], None)
+            last[r["id"]] = r
+    return last
+
+
+def sender(m: dict) -> str:
+    """Who a message to the driver is from, as a reply's `to` names them: "user", else the agent."""
+    return "user" if m.get("from") == "user" else str(m.get("from"))
+
+
+def answers(r: dict, m: dict, since: float, threads=()) -> bool:
+    """Whether Claude's row ``r`` answers message ``m``, given to the driver at ``since``: written
+    at or after it, naming it (`re`), or, not a host's own post (`auto`), written in one of
+    ``threads`` (the conversations that had it) to its sender (`to`; none: the user's). As
+    `owed` and the mod's `owedAtTurnEnd` judge it, by conversation instead of process."""
+    if r.get("from") != "claude" or r.get("ts", 0) < since:
+        return False
+    if m.get("id") in (r.get("re") or []):
+        return True
+    return not r.get("auto") and r.get("thread") in threads and sender(m) in (r.get("to") or ["user"])
+
+
+def _waits(m: dict) -> bool:
+    """Whether the sender of ``m`` waits on the chat for its answer: an agent or a delegate always;
+    the user only while away from the terminal."""
+    return m.get("from") != "user" or bool(m.get("via")) or away_at() > 0
+
+
+def _claude_rows(threads) -> list[dict]:
+    """Claude's rows: the messages' tail, and each of ``threads``'s own past it (a quiet one's)."""
+    rows = {r.get("id"): r for r in store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
+            if isinstance(r, dict) and r.get("from") == "claude"}
+    for tid in threads:
+        rows.update({r.get("id"): r for r in thread_rows(tid) if r.get("from") == "claude" and r.get("id") not in rows})
+    return list(rows.values())
+
+
+def asked_in(tid: str) -> list[dict]:
+    """What `wb start` records for a task conversation ``tid`` starts: the messages it was given
+    (`now`, `into`, `queued`) under MESSAGE_EXPIRE old that its turn hasn't ended (the request the
+    task is for, answered "On it" or not), and those it still owes; oldest first, each `{id,
+    from}`."""
+    if not tid:
+        return []
+    now = store.now()
+    given = {i: r for i, r in newest_receipts().items()
+             if r.get("how") in OWED_HOW and r.get("thread") == tid and now - r.get("ts", 0) <= MESSAGE_EXPIRE}
+    if not given:
+        return []
+    ended = {i for t in _turns() for i in t.get("ids") or [] if isinstance(i, str)}
+    owes = {o["id"] for o in owed_list(tid)} if any(i in ended for i in given) else set()
+    out = []
+    for i, r in sorted(given.items(), key=lambda x: x[1].get("ts", 0)):
+        m = inbound_at(i)
+        if m and _inbound(m) and (i not in ended or i in owes):
+            out.append({"id": i, "from": sender(m)})
+    return out
+
+
+def owed_list(tid: str, tasks=()) -> list[dict]:
+    """What conversation ``tid`` owes (above), with what ``tasks`` (the caller's, as `wb status`
+    scopes them) recorded: `{id, from, ts, text, tasks (open ones it waits for), done (closed
+    ones)}`, oldest first; [] for nothing."""
+    now = store.now()
+    given = {i: r for i, r in newest_receipts().items()
+             if r.get("how") in OWED_HOW and r.get("thread") == tid and now - r.get("ts", 0) <= MESSAGE_EXPIRE} \
+        if tid else {}
+    held: dict[str, list[tuple[str, bool, float, str]]] = {}  # id: (task, open, since, its thread)
+    for t in tasks:
+        ids = t.spec.get("chat")
+        if not isinstance(ids, list) or not ids:
+            continue
+        st = t.status
+        closed = st.get("phase") in store.CLOSED
+        if closed and now - float(st.get("updated_at") or 0) > MESSAGE_EXPIRE:
+            continue
+        try:  # its newest notice (Task.notify's mark): the work's end, which a review wakes for
+            since = float((t.dir / "noticed").read_text() or 0)
+        except (OSError, ValueError):
+            since = 0.0
+        since = since or float(st.get("updated_at") or 0)
+        for i in ids:
+            if isinstance(i, str):
+                held.setdefault(i, []).append((t.name, not closed, since, store.thread_of(t.spec.get("session"))))
+    if not given and not held:
+        return []
+    rows: list[dict] | None = None
+    out = []
+    for i in dict.fromkeys([*given, *held]):
+        m = inbound_at(i)
+        if not m or not _inbound(m) or not _waits(m):
+            continue
+        opened = [n for n, o, _, _ in held.get(i, []) if o]
+        if not opened:
+            if rows is None:
+                rows = _claude_rows([x for x in {tid, *(h[3] for hs in held.values() for h in hs)} if x])
+            r = given.get(i)
+            due = r is not None and not any(answers(c, m, r.get("ts", 0), {tid, r.get("thread")} - {""}) for c in rows)
+            due = due or any(not any(answers(c, m, since, {tid, th, (r or {}).get("thread")} - {"", None}) for c in rows)
+                             for _, _, since, th in held.get(i, []))
+            if not due:
+                continue
+        out.append({"id": i, "from": sender(m), "ts": m.get("ts", 0), "text": str(m.get("text") or "")[:OWED_TEXT],
+                    "tasks": opened, "done": [n for n, o, _, _ in held.get(i, []) if not o]})
+    return sorted(out, key=lambda x: x["ts"])
+
+
+def owed_who(o: dict) -> str:
+    """Who an owed message is from, in a line: "the user", else "agent <name>"."""
+    return "the user" if o["from"] == "user" else f"agent {o['from']}"
+
+
+def owed_line(items: list[dict]) -> str:
+    """`wb status`'s line for what the conversation owes; "" for nothing (no line at all)."""
+    if not items:
+        return ""
+    each = ", ".join(f"{o['id']} ({owed_who(o)}" + (f"; when {', '.join(o['tasks'])} ends" if o["tasks"] else "") + ")"
+                     for o in items)
+    return f"owed: {each}: answer each with `wb chat reply --to <id>` (wb chat owed lists them)"
+
+
+def owed_note(task) -> str:
+    """The line a task's notice ends with while a message it records is owed (`owed_list`), so
+    whoever owns the task when it wakes (after a compaction, a /clear, a crash, an adoption)
+    answers it; "" for none."""
+    if not task.spec.get("chat"):
+        return ""
+    items = [o for o in owed_list("", [task]) if task.name in o["tasks"]]
+    if not items:
+        return ""
+    ids = " ".join(f"--to {o['id']}" for o in items)
+    whom = ", ".join(f"{o['id']} ({owed_who(o)})" for o in items)
+    return (f"\n\nAsked from the web chat: {whom} waits for this work's outcome; once it ends, "
+            f"answer with `wb chat reply {ids} --text \"…\"`.")
+
+
 # ---- threads (#1702, 2026-12-03): the roster of orchestrator conversations ----
 # The chat was one conversation per machine with one listener; with several sessions, two drivers
 # and outside callers, nothing named the conversation a row belongs to (#1694, the threads plan).

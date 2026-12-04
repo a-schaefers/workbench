@@ -1983,6 +1983,19 @@ def _owner_keys() -> dict:
     }
 
 
+def _chat_asked() -> dict:
+    """task.json's `chat` (message ids) and `asked_by` (the agent of the newest of them, if any) for
+    a task the caller's conversation starts while it has web chat messages in its turn or owes
+    them an answer (chat.asked_in, #1705): whoever owns the task when it ends answers them. {} for
+    none, or for a caller in no conversation (a terminal, an agent)."""
+    try:
+        got = chat.asked_in(chat.writer_thread())
+    except (OSError, ValueError):
+        return {}
+    agents = [o["from"] for o in got if o["from"] != "user"]
+    return {"chat": [o["id"] for o in got], **({"asked_by": agents[-1]} if agents else {})} if got else {}
+
+
 # A scheduled fire's OpenCode session (#1699, 2026-12-03): `opencode run --standalone` exits with
 # the fire, its beat with it, and an OpenCode owner was gone only once a beat of its store left
 # the session out (store.driver_server), which a session nobody deletes never is: the morning's
@@ -2229,6 +2242,7 @@ def cmd_start(a):
         # the repository's own git dir: where its branch is once `repo` is removed (#498)
         **({"git_common": str(common)} if (common := gitops.common_dir(repo)) else {}),
         **_owner_keys(),  # whose task it is: the session, its process, or an OpenCode driver's
+        **_chat_asked(),  # the web chat messages it answers (#1705)
         # where wb accept --merge lands; a run's item, the run's (#1541: its --base is a sha)
         "base_branch": _start_branch(a, repo),
         # the weights behind the id: a record on other weights under it isn't this model's (#726)
@@ -2497,7 +2511,7 @@ def _start_generator(a, role: str, gen: tuple[str, str]) -> None:
     store.write_json(task.dir / "task.json", {
         "name": a.name, "repo": str(repo), "cwd": os.getcwd(), "base": base, "base_ref": a.base,
         **({"git_common": str(common)} if (common := gitops.common_dir(repo)) else {}),
-        **_owner_keys(), "base_branch": _start_branch(a, repo), "branch": gitops.branch_name(a.name),
+        **_owner_keys(), **_chat_asked(), "base_branch": _start_branch(a, repo), "branch": gitops.branch_name(a.name),
         # no `model`: no router, slice, tuning or OpenCode reads a generator's task (#1652). Its
         # label is what wb status, wb top and the web app's task list show in a model's place
         "role": role, "via": "generator", "generator": f"{kind}:{engine}", "n": n,
@@ -3590,11 +3604,34 @@ def status_model(sp: dict) -> tuple[str, str]:
     return "api", f"{pid}/…{name[-room:]}" if room > 0 else f"{pid}/…"
 
 
+def _caller_thread(sessions) -> str:
+    """The conversation (chat.threads) the caller's sessions (_caller's: the current one last)
+    are in; "" for none."""
+    rows = store.thread_rows() if sessions else []
+    for s in reversed(sessions or []):
+        if tid := store.thread_of(s, rows):
+            return tid
+    return ""
+
+
+def _owed(caller, every=None) -> list[dict]:
+    """What the caller's conversation owes the web chat (chat.owed_list, #1705): its own receipts'
+    messages, and those its tasks recorded (`chat`), the tasks scoped as `wb status` scopes them
+    (a task it adopted is its own). Read only where a task records one or a conversation is known."""
+    held = [t for t in (store.all_tasks() if every is None else every) if t.spec.get("chat")]
+    tid = _caller_thread(caller[1])
+    if not tid and not held:
+        return []
+    return chat.owed_list(tid, _scope(held, *caller)[0] if held else [])
+
+
 def cmd_status(a):
-    tasks = [need(a.name)] if a.name else [t for t in store.all_tasks()  # replays: wb bench report
+    every = None if a.name else store.all_tasks()
+    tasks = [need(a.name)] if a.name else [t for t in every  # replays: wb bench report
                                            if a.all or (t.status.get("phase") not in store.CLOSED
                                                         and not t.spec.get("bench"))]
     caller = (None, None, None) if a.name else _caller(a)
+    owed = "" if a.name else chat.owed_line(_owed(caller, every))  # only when something is (#1705)
     tasks, others = (tasks, []) if a.name else _scope(tasks, *caller)
     parked = [] if a.name or a.all else [t for t in tasks if store.parked(t.status)]
     tasks = [t for t in tasks if t not in parked]
@@ -3607,6 +3644,7 @@ def cmd_status(a):
         _say(_elsewhere_line(others, caller[2]))
         if not a.name:
             _run_lines(a)
+        _say(owed)
         return
     print(f"{'task':22} {'phase':9} {'rnd':>3} {'via':3} {'model':24} {'age':>5} {'idle':>5}  last")
     for t in tasks:
@@ -3623,6 +3661,7 @@ def cmd_status(a):
               f"{(on + (st.get('last') or ''))[:70]}")
     if not a.name:
         _run_lines(a)
+    _say(owed)
     if a.name and tasks[0].worktree.is_dir():
         print(f"worktree: {tasks[0].worktree}")
     if a.name and (line := use_line(tasks[0])):
@@ -9415,6 +9454,8 @@ def cmd_chat(a):
     elif a.action == "pending":
         for r in chat.pending():
             print(json.dumps(r))
+    elif a.action == "owed":  # what the caller's conversation still owes an answer (#1705)
+        chat_owed(a)
     elif a.action == "notice":  # the mod: a dialog waits in the terminal (#959, #1350)
         if a.done:  # and settled there: no push for it, and the page's line clears
             if not chat.notice_done(a.done, a.thread):
@@ -9434,6 +9475,30 @@ def cmd_chat(a):
             files = "".join(f" [attached: {f.get('path')}]" for f in r.get("files") or [] if isinstance(f, dict))
             print(f"{time.strftime('%H:%M', time.localtime(r['ts']))} {who}: {r['text']}{files}")
         print(chat.driver_state()["line"])  # the page's state line, word for word (#1355)
+
+
+def chat_owed(a) -> None:
+    """`wb chat owed`: the web chat messages the caller's conversation (or `--thread`'s) still owes
+    an answer, oldest first (chat.owed_list, #1705): its own, and those its tasks recorded, a task
+    adopted from a gone session's included. One line each, then how to answer; `--json`: the list."""
+    if a.thread:
+        if not store.THREAD_RE.fullmatch(a.thread):
+            die(f"wb chat owed: no conversation {a.thread[:80]} (wb chat thread list)")
+        items = chat.owed_list(a.thread, [t for t in store.all_tasks() if t.spec.get("chat")
+                                          and store.thread_of(t.spec.get("session")) == a.thread])
+    else:
+        items = _owed(_caller(SimpleNamespace()))
+    if a.json:
+        print(json.dumps(items))
+        return
+    if not items:
+        print("nothing owed")
+        return
+    for o in items:
+        about = (f"; its task {', '.join(o['tasks'])} is open: answer once it ends" if o["tasks"]
+                 else f"; its task {', '.join(o['done'])} ended" if o["done"] else "")
+        print(f"{o['id']} {chat.owed_who(o)}, {ago(o['ts'])} ago{about}: {json.dumps(o['text'], ensure_ascii=False)}")
+    print("answer each with `wb chat reply --to <id> --text \"…\"`")
 
 
 def chat_thread(a) -> None:
@@ -12246,7 +12311,8 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("chat", help="the web chat: turn it on or off (on starts a server; kept as "
                        "left), serve it, its link, reply to the user there, takes or images for "
                        "the user to pick by ear or eye (listen), "
-                       "the thread (log), receipts (ack, claim), what waits (pending), the line "
+                       "the thread (log), receipts (ack, claim), what waits (pending), what this conversation still owes "
+                       "an answer (owed), the line "
                        "that a dialog waits in the terminal (notice: the mod's), other agents' tokens "
                        "(token add|list|revoke|lend|unlend; add --as-user: one that speaks as you), a turn's end (ended: the mod's), the "
                        "OpenCode plugin's claim on it (listener), away and back, its theme (theme), the web app's New chat "
@@ -12254,7 +12320,7 @@ def parser() -> argparse.ArgumentParser:
                        "prompts (answers on|off) and the plugin's cards for them (ask; ask list)")
     s.add_argument("action", choices=["serve", "url", "on", "off", "reply", "listen", "log", "ack",
                                       "claim", "pending", "notice", "token", "ended", "listener",
-                                      "away", "back", "theme", "newchat", "thread", "answers", "ask"], nargs="?",
+                                      "away", "back", "theme", "newchat", "thread", "answers", "ask", "owed"], nargs="?",
                    default="log")
     s.add_argument("id", nargs="?", help="ack, claim: the message id; listen: the files (wb "
                    "audio's takes, or PNG, JPEG, GIF or WebP images, up to 8, one kind); token: add, "
@@ -12282,7 +12348,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--done", metavar="ID", help="notice: the notice whose dialog settled in the "
                    "terminal (no push for it; the page's line clears)")
     s.add_argument("--json", action="store_true", help="url: {url, state: "
-                   "up|started|off|blocked|failed, why} (the mod's)")
+                   "up|started|off|blocked|failed, why} (the mod's); owed: the list")
     s.add_argument("--port", type=int, help=f"on: the port to keep, as `wb chat on <port>`; default: "
                    f"the running server's (chat/port.json), else the one kept, else {chat.PORT}")
     s.add_argument("--text", help="reply, notice, listen: the text"); s.add_argument("--message", help="reply: file, or -")
@@ -12300,7 +12366,7 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--if-owed", action="store_true", help=argparse.SUPPRESS)  # reply: owed ones only
     # the hosts' (#1702): their conversation's registration (thread), and its id on the rows they write
     s.add_argument("--thread", help="token lend|unlend: the conversation (wb chat thread list); the hosts' "
-                   "reply, ack, ended and notice: the writer's; claim: the one it delivers into (#1704)")
+                   "reply, ack, ended and notice: the writer's; claim: the one it delivers into (#1704); owed: whose")
     s.add_argument("--session", help=argparse.SUPPRESS)  # thread: the Claude Code session
     s.add_argument("--events", type=int, help=argparse.SUPPRESS)  # thread: the mod's `wb events` child
     s.add_argument("--cwd", help=argparse.SUPPRESS)  # thread: the session's directory

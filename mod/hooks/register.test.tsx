@@ -685,6 +685,27 @@ test('#1491: a run done hours before the session started wakes it once, and its 
   expect(woken).toHaveLength(1)                                     // once
 })
 
+test('#1705: with no task open, the web chat messages still owed reach the first context block of a compacted or cleared conversation', async ($, on) => {
+  // which messages a conversation owed lived in the mod's memory alone (chatOwed): a compaction,
+  // a /clear or a crash forgot that an agent waited. wb status says them in its `owed:` line, which
+  // comes after `no open tasks` as a run's lines do (#1491)
+  mock.clock(on, { now: 1_800_000_000_000 })
+  const files: Record<string, string> = {}
+  fakeTasks(on, files, [])
+  const OWED = 'owed: 1800000000000-abc123 (agent hermes): answer each with `wb chat reply --to <id>` (wb chat owed lists them)'
+  let status = `no open tasks (wb status --all shows closed ones)\n${OWED}`
+  on('process.run', (_: any, e: any) => ({ value: { exitCode: 0, stdout: e.argv[1] === 'status' ? status : '', stderr: '' } }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('prompt.context', (_: any, e: any) => ({ blocks: e.blocks }))
+  await $.session.start({ cwd: '/home/u/a', surface: 'terminal', isInteractive: true })
+  const block = async () => (await $.prompt.context({ blocks: [] })).blocks.find((b: any) => b.name === 'workbench')?.text ?? ''
+  const said = await block()
+  expect(said).toContain(OWED)
+  expect(said).not.toContain('no open tasks')
+  status = 'no open tasks (wb status --all shows closed ones)'   // nothing owed: no block at all
+  expect(await block()).toBe('')
+})
+
 test('a new Claude Code process in the project adopts the tasks of one that is gone', async ($, on) => {
   // the 0.90 review: Claude Code exited (a crash, an update) and plain `claude` in the same repo
   // got a new session id: none of the earlier process's tasks woke it, and its quit skipped them
