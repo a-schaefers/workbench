@@ -108,7 +108,7 @@ class Catalogs(Base):
             "Not sent: {why}": "Nicht gesendet: {grund}",                        # another placeholder
             "{count} task|{count} tasks": {"one": "{count} Aufgabe"},            # no `other`
             "Copy": {"one": "Kopie", "other": "Kopien"},                         # a plural for a t() source
-            "retry": "",                                                         # blank
+            "Allow once": "",                                                    # blank
             "a string the page never says": "egal"}))                            # stale: counted, not wrong
         (d / "ar.json").write_text(json.dumps({"{count} task|{count} tasks": {"one": "مهمة", "other": "{count} مهام"}}))
         (d / "xx.json").write_text("{}")
