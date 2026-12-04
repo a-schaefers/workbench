@@ -11492,7 +11492,8 @@ comes up; at the terminal both pass through.
 
 **Dialogs: the waiting line** (#1350). `classic.PermissionRequest` (its `kind` from `DIALOG_KIND`:
 ExitPlanMode a `plan`, AskUserQuestion a `question`, else a `permission` with the input's command,
-file_path, url, path or pattern, else its JSON, cut at 1500, `askText`) and `classic.Elicitation`
+file_path, url, path or pattern, else its JSON, up to `ASK_SENT` 4,000 characters, `askText`: past
+`chat.ASK_TEXT`, so wb sees a long one cut and marks its card, #1813) and `classic.Elicitation`
 (`elicitation`, its tool `mcp:<server>`, its message) note a dialog (`dialogUp`), unless a settings
 hook decided or the session isn't delegating with the chat on: `mem.termDialogs` (`{tool, agent,
 input, at, due, kind, text, id}`, `due` at once while away, else `NOTICE_AFTER_MS` 30 s on). The hook
@@ -12842,7 +12843,8 @@ session `dir` is the other source, which the plugin's beats carry since #1316: #
   `ctx.permission.reply` in the asking session's path, never `always`; answered at the terminal first, the user
   back; a web Reject's cascade settled as the web's; a question's answers and dismissal through `opencode api`;
   off, nothing more; refused, cancelled; #1776: a row appended by hand never handed on, only the answer
-  `wb chat ask --answer-of` gives, asked again only on a new row or when wb didn't answer; wb's side in
+  `wb chat ask --answer-of` gives, asked again only on a new row or when wb didn't answer; #1813: a
+  command past `chat.ASK_TEXT` handed to wb whole, a huge one up to `TEXT_SENT`; wb's side in
   `tests/test_chat_answers.py`),
   `opencode-plugin/test/deep.test.ts` (#1278: every `tests/fixtures/keywords.json` case on the shared
   module; the rule and the toggle's line on that prompt's requests alone; no other plugin's prompt, agent's
@@ -13282,7 +13284,13 @@ hook, `driver: "claude"` on the card).
   thread), which prints the card's id, or `off` (nothing more is asked of wb for it). The poll runs
   it before the claim's checks, so a registered thread whose server doesn't hold the claim gets cards
   too. A question's questions are its fields `q<n>` (`questionsOf`: header, question, `multiple` for a
-  multiselect, `custom` for a typed answer, the options' labels).
+  multiselect, `custom` for a typed answer, the options' labels). The text is the ask's resources
+  joined, up to `TEXT_SENT` 4,000 characters (`chat.ASK_SENT`): past `chat.ASK_TEXT`, so wb sees a
+  long one cut. `chat.ask_open` cuts a text past `ASK_TEXT` (2,000) there, ending `…`, and marks the
+  row `cut: true`, whoever posts it (the plugin, the mod, a headless turn's `permit.Ask`, which hand
+  it at least `ASK_SENT`); the waiting line's `what` (`chat.notice`) ends `…` too (#1813, 2026-12-04:
+  cut at 2000 unmarked, a card showed a long benign prefix and Allow once ran the tail it never
+  showed, `; curl … | sh`).
 - **The answer** is POST `/api/ask` (`chat.ask_answer`), the user's (an agent's token is 403
   `agent_forbidden`: an answer is the user's yes; a delegate's answers as the user, #1724, its row
   `via: <name>`):
@@ -13291,7 +13299,9 @@ hook, `driver: "claude"` on the card).
   is 400, `chat.ALWAYS_WITHHELD`: it saves a rule for the project, the terminal's to make. Under
   asks.jsonl's lock (`store.append_locked`) the first answer is written, with `sig` (`chat.answer_sig`:
   HMAC-SHA256 of `<id>\n<reply>` under the user's web app key, #1712); a card answered, settled or
-  gone is 409 with its `how`; with the row off, 409. Every reader folds only the rows the server
+  gone is 409 with its `how`; with the row off, 409; Allow once on a `cut` card is 409 `too_long`
+  (`chat.ASK_CUT`, a headless turn's `ASK_CUT_HEADLESS`: no terminal, so Reject it or let it close),
+  nothing written: what a yes from the web covers is what its card showed (#1813). Every reader folds only the rows the server
   signed (`chat._asks`, `_signed`, #1776): one a model's shell appended by hand is no answer, so the card
   stays open and the user's own answer still goes through.
 - **Handed on**: each poll, while a posted card waits, the plugin reads asks.jsonl's tail
@@ -13316,7 +13326,7 @@ hook, `driver: "claude"` on the card).
   `opencode api` doesn't reach). wb itself settles `gone` a card whose server ended (pid and start,
   this machine: a service restart drops its asks with no event, E6) or older than `ASK_OPEN_MAX` a day.
 - **The state's `asks`** (`chat.asks_view`, while the row is on: `[]` for none): each card open, and
-  each settled within `ASK_SHOWN_FOR` 5 min, oldest first, `{id, ask, tool, text, questions?,
+  each settled within `ASK_SHOWN_FOR` 5 min, oldest first, `{id, ask, tool, text, cut?, questions?,
   thread?, driver? (`claude`: a Claude Code permission's, #1712), title (its thread's,
   chat.thread_title; else OpenCode, or Claude Code by `chat.ASK_DRIVERS`), where (its repository's or
   directory's name), state: open|answering|settled, answer? (`via`: a delegate's, #1724), how?,
@@ -13325,6 +13335,8 @@ hook, `driver: "claude"` on the card).
   Reject with "Reject also rejects this session's other waiting asks" (not on Claude Code's, whose
   Reject is that prompt's alone; its card names Claude Code, `who`) and that Always is the
   terminal's, or the questions' options and a typed answer with Send and Dismiss; then how it ended.
+  A `cut` card (#1813) offers Reject alone, with `.ask-cut`'s line: too long to show here in full,
+  so answer it in the terminal (a headless turn's: Reject it, or nobody answering refuses it).
   In a thread's view (`#t/<id>`) only that thread's cards. A question's typed text survives the
   state's redraws (a card is drawn again only when its state changes).
 - **Left to the dispatch issue**: Workbench's own consent forms stay TUI-created; one for a session no
@@ -14271,7 +14283,7 @@ $WB_HOME (~/.local/state/workbench)
                                  headless/service.lock (one start of OpenCode's background service at a time, headless.service_up, #1748)
                                  offsets.json ({key, at, threads: {<thread>: [offsets]}, ids: {<id>: offset}}: messages.jsonl's per-thread index, a cache; #1702)
                                  mutes.jsonl ({thread, muted, ts}: the page's Mute, POST /api/thread; a thread's newest row stands; #1703)
-                                 asks.jsonl asks.jsonl.lock (the prompts the web may answer, #1708, #1712: {kind: open, id, ask: permission|question, tool, text, questions?, session, pid, start, machine, driver?: claude, thread?, ts} the plugin's card, or the mod's (`driver: claude`, `pid` its Claude Code), wb chat ask; {kind: answer, id, reply: once|reject|answer, answers?, by: web, via?: <a delegate's name, #1724>, sig, ts} the page's (`sig`: chat.answer_sig; every reader folds only signed rows, chat._asks, #1776), POST /api/ask, the first a card's under the lock; {kind: settled, id, how: web|terminal|cancelled|refused|gone|unanswered, reply?, ts}, the first stands; an open row's headless: true and closes: a headless turn's ask, #1710, its Claude Code card a question too; an answer's sig covers a question's answers)
+                                 asks.jsonl asks.jsonl.lock (the prompts the web may answer, #1708, #1712: {kind: open, id, ask: permission|question, tool, text, cut?: true (text past chat.ASK_TEXT, cut there ending …, #1813: no Allow once from the web), questions?, session, pid, start, machine, driver?: claude, thread?, ts} the plugin's card, or the mod's (`driver: claude`, `pid` its Claude Code), wb chat ask; {kind: answer, id, reply: once|reject|answer, answers?, by: web, via?: <a delegate's name, #1724>, sig, ts} the page's (`sig`: chat.answer_sig; every reader folds only signed rows, chat._asks, #1776), POST /api/ask, the first a card's under the lock; {kind: settled, id, how: web|terminal|cancelled|refused|gone|unanswered, reply?, ts}, the first stands; an open row's headless: true and closes: a headless turn's ask, #1710, its Claude Code card a question too; an answer's sig covers a question's answers)
                                  idempotency.json idempotency.lock (POST /api/send's Idempotency-Key: caller and key's sha256 → {ts, req, id}; #1138)
                                  settings-rev.json ({ts, key, label, to, by, said?}: the newest Settings change, settings.record's stamp, the state's `settings`; #1355;
                                  `said` How you work's line counts, for the page's toast)
@@ -15342,7 +15354,7 @@ OpenCode in the lane); `test_gpu.py` (sharing, `can_share`, the budget);
 turn's answer posted into its own conversation for both drivers' calls, never an agent's; never twice: the turn's
 `wb chat reply`, the host's `--turn-answer`, a retry; another conversation's reply meanwhile doesn't keep it out;
 anything key-shaped replaced while a commit hash stays, cut at `TURN_ANSWER_MAX`; no push, no wait's reply, in no
-agent's view, nor what a headless turn owes); `test_chat_answers.py` (#1708, OpenCode's prompts answered from the web: off by default with no `asks` in the state and nothing written; `wb chat answers` keeping chat.json's other keys; the first answer wins and `always` is 400; a terminal's settling refuses the web's; a question's answers' shape; gone with its server, a settled card leaving after `ASK_SHOWN_FOR`; `wb chat ask` never an agent's, with its own server's pid; a card's thread and directory; POST `/api/ask` the user's, an agent's 403 with no `asks` in its state, a delegate's answering as the user with `via` on the card (#1724); the Settings row read back from its command line, shown on either driver's path; #1712's `ClaudeCard`: a Claude Code card named so, a permission only, the web's signed answer read by `wb chat ask --wait`, an answer row without the server's mark no answer (`waiting`), `waiting` after its wait and `settled` once settled; #1776's `Forged`: a row appended by hand, unsigned or with a wrong mark, `none` to `--answer-of`, the card open and the user's own answer still first, a question's signed answers, `settled`, no card or an agent's call exit 1); `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
+agent's view, nor what a headless turn owes); `test_chat_answers.py` (#1708, OpenCode's prompts answered from the web: off by default with no `asks` in the state and nothing written; `wb chat answers` keeping chat.json's other keys; the first answer wins and `always` is 400; a terminal's settling refuses the web's; a question's answers' shape; gone with its server, a settled card leaving after `ASK_SHOWN_FOR`; `wb chat ask` never an agent's, with its own server's pid; a card's thread and directory; POST `/api/ask` the user's, an agent's 403 with no `asks` in its state, a delegate's answering as the user with `via` on the card (#1724); the Settings row read back from its command line, shown on either driver's path; #1712's `ClaudeCard`: a Claude Code card named so, a permission only, the web's signed answer read by `wb chat ask --wait`, an answer row without the server's mark no answer (`waiting`), `waiting` after its wait and `settled` once settled; #1776's `Forged`: a row appended by hand, unsigned or with a wrong mark, `none` to `--answer-of`, the card open and the user's own answer still first, a question's signed answers, `settled`, no card or an agent's call exit 1; #1813's `Cut`: a card past `ASK_TEXT` ending `…` and `cut`, Allow once 409 `too_long` with nothing written and Reject taken, one that fits as before, a headless turn's its own words, and the plugin's `TEXT_SENT`, the mod's `ASK_SENT`, `permit.describe` and the waiting line handing on more than the card shows); `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
 `test_chat_threads.py` (the web chat's threads, #1702: /clear aliases, a resume attaches, a fork opens; an OpenCode subagent folds to its root and /new follows the old; liveness per driver; `wb chat thread`; the stamps; `repo` and `thread` on the tasks only with two live threads; #1703's list in the state only with two, each thread's status, an OpenCode title from its beat, Mute's pushes held back only while listed and `POST /api/thread` (`Mute`, never an agent's); the offsets index past the tail; `Addressed` (#1704: the plan's acceptance, two sessions answered in reverse order, each answer once in its own session and each reply in its own thread, for Claude/Claude, OpenCode/OpenCode on one server and Claude/OpenCode, with `Host`, a fake of both hosts' delivery through `wb`; `wb chat claim`'s fence, an older host's included; withdrawn, on its way, expired); `Owed` (#1705: an agent's message delivered `into` a busy turn owed until a reply to it, across a resume; nothing owed adds nothing to `wb status`, and the user's own message owed only while away; a task started for a message records it (`chat`, `asked_by`) and owes it past a compaction's and a /clear's first block and its review notice until an answer after the work ends; an adopter owes what the gone session's task recorded, never that session's own); `GpuOnly`, the byte-identical API with one thread against `tests/fixtures/chat_gpu_only.json`, the base's replies, rewritten only on purpose with `WB_GOLDEN_WRITE=1`);
 `test_chat_a2a.py` (#1724's A2A door: the card with no token, both versions and bearer auth, the
 Host check; SendMessage once per messageId and GetTask to its reply and artifact; CancelTask never an
@@ -15358,7 +15370,7 @@ held while attach follows a turn past `STANDBY_GRACE`, a send meanwhile `routed:
 a live tmux conversation's asks through `wb chat ask --headless`, the mod's hook's calls: carded with the
 thread's two rows and refused unanswered at `ASK_WAIT`, `interrupt` and failed.json under `fail`, the
 user's Allow once and a question's answers the only allows, a row without the server's mark `waiting` until the user's own, with answers off
-a deny at once, another thread's card and a call outside one refused; an answer past `closes` `too_late` before anything settles the card, and one in time never overruled at the close; MCP progress on a long wait), `Unattended` (a repo's flow only tightens it, a user's flow sets it), `ServiceAsks` (a service ask a card, the answer back over `opencode api` under rules that ask; unanswered a reject, under `fail` the turn ends; an ask a service restart dropped `gone`; answers off keeps the deny-first rules, and a session still under ask rules has its ask refused at once), `ServicePoll` (`_ServiceAsks.poll` against the OpenCode plugin's cards, replies stubbed: one ask's deadline settles its own plugin card and never a younger ask's; wb cards an ask only once the plugin had its chance, one card an ask); `fake_opencode.py` answers `api POST|DELETE /api/session/<s>/(permission|form)/<id>[/reply]`, logging `replies.jsonl`);
+a deny at once, another thread's card and a call outside one refused; an answer past `closes` `too_late` before anything settles the card, and one in time never overruled at the close; MCP progress on a long wait), `Unattended` (a repo's flow only tightens it, a user's flow sets it), `ServiceAsks` (a service ask a card, the answer back over `opencode api` under rules that ask; unanswered a reject, under `fail` the turn ends; an ask a service restart dropped `gone`; answers off keeps the deny-first rules, and a session still under ask rules has its ask refused at once), `ServicePoll` (`_ServiceAsks.poll` against the OpenCode plugin's cards, replies stubbed: one ask's deadline settles its own plugin card and never a younger ask's; wb cards an ask only once the plugin had its chance, one card an ask; a long ask's cut card still its own, by its start, #1813); `fake_opencode.py` answers `api POST|DELETE /api/session/<s>/(permission|form)/<id>[/reply]`, logging `replies.jsonl`);
 `test_chat_opencode.py` (the web chat on OpenCode's path, wb's side: an OpenCode server's claim and its heartbeat, `wb chat listener`, a dropped claim a Claude Code one stands after (#1696), `caller_listens` by session, an OpenCode row's stamps, `--if-owed`, away and back, the waiting line in OpenCode's words, #1319);
 `test_chat_admin.py` (*The admin endpoints*, a real `wb chat serve` on a temp `WB_HOME`: GET and POST /api/settings
 round-tripping a `coding` change and its settings-changes.jsonl row, probe turned on without `probe` carrying `help`,

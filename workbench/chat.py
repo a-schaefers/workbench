@@ -2269,7 +2269,7 @@ def notice(tool: str, what: str, kind: str = "permission", driver: str = "", thr
         return None
     line = story.text("note.waiting", story.driver_of(driver)) if driver in DRIVER_NAMES else WAITING
     return send(line, "notice",
-                tool=tool[:200], kind=kind, what=what[:ASK_TEXT], thread=thread,
+                tool=tool[:200], kind=kind, what=what[:ASK_TEXT - 1] + "…" if len(what) > ASK_TEXT else what, thread=thread,
                 **({"driver": {"tool": driver}} if driver in DRIVER_NAMES else {}))
 
 
@@ -2329,6 +2329,16 @@ ASK_WAIT_S = 10           # one `wb chat ask --wait`: the mod's hook asks again,
 ASK_DRIVERS = {"opencode": "OpenCode", "claude": "Claude Code"}  # whose card, by the open row's `driver`
 ALWAYS_WITHHELD = ("Always isn't offered from the web: it saves a rule for the project. "
                    "Allow once here, or answer it in the terminal")
+# A permission whose text runs past ASK_TEXT (#1813, 2026-12-04): its card was cut there unmarked,
+# so Allow once approved a command's tail the card never showed (a long benign prefix, then `; curl
+# … | sh`). Now the card ends "…" and says `cut`, and the web may only Reject it: Allow once is the
+# terminal's (a headless turn's has none, so Reject, or it is refused at `closes`). Callers hand
+# ask_open the whole text, or at least ASK_SENT of it, so the cut is seen here.
+ASK_SENT = 2 * ASK_TEXT
+ASK_CUT = ("Too long to show here in full, so it can't be allowed from the web: "
+           "answer it in the terminal, or Reject it")
+ASK_CUT_HEADLESS = ("Too long to show here in full, so it can't be allowed from the web: "
+                    "Reject it, or nobody answering refuses it")
 
 
 def answers_on() -> bool:
@@ -2373,7 +2383,8 @@ def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=
     server, whose end makes the card gone (a restarted service drops its asks with no event, E6).
     ``driver`` "claude": the mod's, a Claude Code permission (#1712), ``pid`` its Claude Code.
     ``headless``: a headless turn's ask (#1710, permit.py), no terminal behind it, refused unanswered
-    at ``closes``; a Claude Code one may be a question (AskUserQuestion, E4)."""
+    at ``closes``; a Claude Code one may be a question (AskUserQuestion, E4). A ``text`` past
+    ASK_TEXT is cut there, ending "…", and the row says `cut: true`: no Allow once from the web (#1813)."""
     if kind not in ASK_KINDS:
         raise ValueError(f"kind: one of {', '.join(ASK_KINDS)}")
     if driver not in ASK_DRIVERS or driver == "claude" and kind != "permission" and not headless:
@@ -2381,8 +2392,10 @@ def ask_open(kind: str, tool: str, text: str, session: str, pid: int, questions=
     if not answers_on():
         return None
     qs = _ask_questions(questions) if kind == "question" else None
+    cut = len(text) > ASK_TEXT  # marked, and never Allow once from the web (#1813)
     row = {"kind": "open", "id": f"{int(time.time() * 1000)}-{secrets.token_hex(3)}", "ask": kind,
-           "tool": tool[:200], "text": text[:ASK_TEXT], **({"questions": qs} if qs else {}),
+           "tool": tool[:200], "text": text[:ASK_TEXT - 1] + "…" if cut else text, **({"cut": True} if cut else {}),
+           **({"questions": qs} if qs else {}),
            "session": session, "pid": pid, "start": _started(pid), "machine": store.machine(),
            **({"driver": driver} if driver != "opencode" else {}), **stamp(thread),
            **({"headless": True, "closes": closes} if headless else {}), "ts": store.now()}
@@ -2543,7 +2556,7 @@ def ask_answer(body: dict, via: str | None = None) -> tuple[int, dict]:
     """POST /api/ask (#1708): the web's answer to a card, `{id, reply: once|reject}` for a
     permission, `{id, answers: [[label or typed text], …]}` (one list a question) or `{id, reply:
     reject}` for a question form. The first answer wins, the terminal's included: a card answered
-    or settled is 409, saying how. ``via``: the delegate that answered as the user (#1724), on the
+    or settled is 409, saying how; Allow once on a `cut` card is 409 `too_long` (#1813). ``via``: the delegate that answered as the user (#1724), on the
     row and the card ("answered by <name> (as you)"). (status, body)."""
     if not answers_on():
         return 409, {"error": "answering prompts from the web is off: Settings, Web app"}
@@ -2579,6 +2592,8 @@ def ask_answer(body: dict, via: str | None = None) -> tuple[int, dict]:
                 return 400, {"error": "answers: one list of labels a question, one label where it takes one"}
         elif c.get("ask") == "question" and reply == "once":
             return 400, {"error": "a question is answered with answers, or reject to dismiss it"}
+        elif c.get("cut") and reply == "once":  # the card never showed all it allows (#1813)
+            return 409, {"error": ASK_CUT_HEADLESS if c.get("headless") else ASK_CUT, "code": "too_long"}
         row = {"kind": "answer", "id": ask_id, "reply": reply or "answer",
                **({"answers": answers} if answers is not None else {}), "by": "web", **({"via": via} if via else {}),
                # taken only signed (#1712, #1776); a question's answers signed with it (#1710)
@@ -2590,7 +2605,7 @@ def ask_answer(body: dict, via: str | None = None) -> tuple[int, dict]:
 def asks_view() -> list[dict] | None:
     """The state's `asks` (#1708): None while the web's answers are off (no key: the GPU-only
     guarantee), else each card still open and each settled within ASK_SHOWN_FOR, oldest first:
-    `{id, ask, tool, text, questions?, thread?, driver?, title, where, state: open|answering|settled,
+    `{id, ask, tool, text, cut?, questions?, thread?, driver?, title, where, state: open|answering|settled,
     answer?, how?, reply?, ts}` (`driver: "claude"` on a Claude Code permission's, #1712). A card whose ask can't be waiting any more is settled `gone` here,
     once, so it says so a while and then leaves."""
     if not answers_on():
@@ -2609,8 +2624,8 @@ def asks_view() -> list[dict] | None:
         if done and now - float(done.get("ts") or 0) > ASK_SHOWN_FOR:
             continue
         t = roster.get(c.get("thread") or "")
-        out.append({k: c[k] for k in ("id", "ask", "tool", "text", "questions", "thread", "driver", "headless", "closes",
-                                      "ts") if k in c}
+        out.append({k: c[k] for k in ("id", "ask", "tool", "text", "cut", "questions", "thread", "driver", "headless",
+                                      "closes", "ts") if k in c}
                    | {"title": thread_title(t) if t else ASK_DRIVERS.get(c.get("driver") or "opencode", "OpenCode"),
                       "where": Path((t or {}).get("repo") or (t or {}).get("cwd") or "").name,
                       "state": "settled" if done else "answering" if "answer" in c else "open"}
@@ -5582,7 +5597,8 @@ ERRORS_SAID = ("token_revoked", "not_local", "unknown_host", "agent_forbidden", 
                "not_allowed_here", "bad_name", "name_the_project", "cannot_create",  # a new project (#1748)
                "new_chat_off", "unknown_project", "driver_unavailable",  # New chat's (#1713)
                "cid_reused",  # New chat's cid sent again with another request (#1796)
-               "too_late")  # an answer to a headless turn's ask after it closed unanswered (#1710)
+               "too_late",  # an answer to a headless turn's ask after it closed unanswered (#1710)
+               "too_long")  # Allow once from the web on a card too long to show in full (#1813)
 API_V1 = "/api/v1/"  # every /api/<x> is also /api/v1/<x>, the same handler (#1138)
 # Every API route, by method (#1138): docs/chat-api.yaml describes exactly these, under /api/v1/,
 # and a test checks it both ways and that each is a branch of its do_<method>; a route ending in

@@ -922,7 +922,7 @@ class _ServiceAsks:
         else:
             what = " ".join(str(x) for x in r.get("resources") or r.get("patterns") or [] if isinstance(x, str))
             a = permit.Ask(thread_dir(self.tid), self.mode, permit.ASK_WAIT, self.tid,
-                           str(r.get("action") or r.get("permission") or "permission")[:200], what[:chat.ASK_TEXT],
+                           str(r.get("action") or r.get("permission") or "permission")[:200], what[:chat.ASK_SENT],
                            session=self.sid, pid=service_pid(), driver="opencode")
         if at is not None:
             a.at = at
@@ -937,7 +937,9 @@ class _ServiceAsks:
         mine = [c for c in chat.asks_open() if c.get("session") == self.sid and not c.get("headless")
                 and c.get("ask", "permission") == kind and c.get("id") not in self.claimed
                 and float(c.get("ts") or 0) >= since - POLL_S - 1]
-        named = lambda c: 0 if what and what in str(c.get("text") or "") else 1  # noqa: E731
+        def named(c: dict) -> int:  # a card cut at ASK_TEXT ends "…" (#1813): it names ``what`` by its start
+            text = str(c.get("text") or "")
+            return 0 if what and (what in text or c.get("cut") and what.startswith(text[:-1])) else 1
         return min(mine, key=lambda c: (named(c), float(c.get("ts") or 0)))["id"] if mine else ""
 
     def _off(self, now: dict) -> None:

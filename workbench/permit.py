@@ -136,7 +136,7 @@ def describe(tool: str, inp: dict) -> str:
     for k in ("command", "file_path", "path", "url", "pattern"):
         if isinstance(inp.get(k), str) and inp[k]:
             return inp[k]
-    return json.dumps(inp, ensure_ascii=False)[:chat.ASK_TEXT] if inp else ""
+    return json.dumps(inp, ensure_ascii=False)[:chat.ASK_SENT] if inp else ""
 
 
 def questions_of(inp: dict) -> list[dict]:
@@ -338,7 +338,7 @@ def hook_open(t: dict, tool: str, text: str, questions: str | None, pid: int, se
         except ValueError:
             raw = None
         qs = questions_of({"questions": raw}) if isinstance(raw, list) else None
-    ask = Ask(thread_dir(tid), thread_mode(t), ASK_WAIT, tid, tool[:200], "" if qs else text[:chat.ASK_TEXT],
+    ask = Ask(thread_dir(tid), thread_mode(t), ASK_WAIT, tid, tool[:200], "" if qs else text[:chat.ASK_SENT],
               "question" if qs else "permission", qs, session=session or t.get("session") or "", pid=pid,
               driver="claude")
     try:

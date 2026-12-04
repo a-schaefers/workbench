@@ -2873,11 +2873,15 @@ export function sameCall(input: Record<string, unknown>, e: Record<string, unkno
     && keys.every(k => JSON.stringify(input[k]) === JSON.stringify(e[k]))
 }
 
-function askText(input: unknown): string {
+// What a card or notice names: up to ASK_SENT, past chat.ASK_TEXT (2000), so wb sees a long one cut,
+// ends it "…" and lets the web only Reject it (#1813, 2026-12-04: cut here at 1500, the card still
+// offered Allow once for a command it never showed whole); chat.ASK_SENT
+export const ASK_SENT = 4000
+export function askText(input: unknown): string {
   const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
   const what = [i.command, i.file_path, i.url, i.path, i.pattern].find(v => typeof v === 'string')
   const text = typeof what === 'string' ? what : JSON.stringify(i)
-  return text.length > 1500 ? text.slice(0, 1500) + '…' : text
+  return text.slice(0, ASK_SENT)
 }
 
 // While the user is away, a question or a plan is refused into the web chat, never a dialog (#1351,
