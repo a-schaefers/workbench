@@ -217,11 +217,15 @@ def changed_lines(old: str, new: str) -> tuple[int, int]:
     return added, dropped
 
 
-def write_page(text: str, base: str, allow_empty: bool = False) -> tuple[str, str, int, int]:
+def write_page(text: str, base: str, allow_empty: bool = False) -> tuple[str, str, int, int, list[str]]:
     """Write the user's page if it is still at version ``base`` ("" for never written): (old
-    version, new version, lines added, lines dropped). Clash(base, now) when it moved on;
-    ValueError for empty text (unless ``allow_empty``) or more than PAGE_MAX bytes. Under the
-    studio lock, so two writers can't both pass the check."""
+    version, new version, lines added, lines dropped, the Settings rows it changed). Clash(base,
+    now) when it moved on; ValueError for empty text (unless ``allow_empty``) or more than PAGE_MAX
+    bytes. Under the studio lock, so two writers can't both pass the check. A MAPPED topic's
+    Asking line the edit set or turned (never, always) is written through to its Settings row, as
+    set_ask's (#1758, 2026-12-04: a line turned in the page's editor left tool_updates, coding.json
+    and upstream.json saying the opposite, and their gates acted on those); a line removed leaves
+    the row, which then decides, as the card says."""
     data = text.encode("utf-8")
     if not text.strip() and not allow_empty:
         raise ValueError("the text is empty: --allow-empty empties How you work")
@@ -233,10 +237,13 @@ def write_page(text: str, base: str, allow_empty: bool = False) -> tuple[str, st
         if now != base:
             raise Clash(base, now)
         new = version_of(data)
+        was = (old or b"").decode("utf-8", errors="replace")
         if new != now:
             store.replace_bytes(page_path(), data)
-        added, dropped = changed_lines((old or b"").decode("utf-8", errors="replace"), text)
-    return now, new, added, dropped
+        settings = [said for topic in MAPPED if (m := line_mode(topic, text)) != "default"
+                    and m != line_mode(topic, was) and (said := _write_through(topic, m))]
+        added, dropped = changed_lines(was, text)
+    return now, new, added, dropped, settings
 
 
 def limit() -> float | None:
@@ -300,11 +307,12 @@ UPDATES_WORDS = {"auto": "automatically", "ask": "tell me first", "off": "off"}
 def updates_mode() -> str:
     """studio.json's `tool_updates`: auto, ask or off as chosen; none chosen (missing, unreadable or
     odd) is Asking first's `updates` verdict, ask at Careful, else auto (UPDATES_DEFAULT): toolupdates
-    reads this, so Careful's "asks" is what it does (the core's review, 2026-12-03)."""
+    reads this, so Careful's "asks" is what it does (the core's review, 2026-12-03). A choice is read
+    with the user's Asking line over it (row_as_read, #1758)."""
     doc = store.read_json(config_path(), {}) or {}
     v = doc.get("tool_updates") if isinstance(doc, dict) else None
     if v in UPDATES:
-        return v
+        return row_as_read("updates", v)
     return "ask" if asks("updates")[0] else UPDATES_DEFAULT
 
 
@@ -602,6 +610,20 @@ def _settings_override(topic: str) -> tuple[bool, str] | None:
         ask, word = said[m]
         return ask, f"Settings › {label}: {word}"
     return None
+
+
+def row_as_read(topic: str, value: str, text: str | None = None) -> str:
+    """A MAPPED topic's Settings row value ``value`` as its gate reads it: the user's line in How
+    you work wins where it says the opposite (never: the row's doesn't-ask value; always: its asking
+    one), as asks() reads them, else ``value`` (#1758, 2026-12-04: updates_mode and coding_mode read
+    the row first, so a line written past wb studio ask, by hand or in the page's editor, said
+    "asks" while the gate didn't ask). What _write_through would write, read without writing."""
+    mode = line_mode(topic, text)
+    if topic not in MAPPED or mode == "default":
+        return value
+    want = mode == "always"
+    said = MAPPED[topic][2]
+    return value if value in said and said[value][0] == want else _THROUGH[topic][1 if want else 0]
 
 
 def _write_through(topic: str, mode: str) -> str:
@@ -1531,6 +1553,7 @@ def cmd_studio(a) -> None:
             return
         if store.caller_kind() == "agent":
             die(AGENT_REFUSED)
+        user_decides("Keep tools up to date changes", f"wb studio updates {a.value}")
         if a.value not in UPDATES:
             die(f"wb studio updates {'|'.join(UPDATES)}", 2)
         was = updates_mode()
@@ -1560,7 +1583,7 @@ def cmd_studio(a) -> None:
             die("the Asking section's never/always lines change only through wb studio ask <topic> "
                 "never|always|default --said \"<the user's words>\": keep them as they are here", 2)
         try:
-            old, new, added, dropped = write_page(text, base, a.allow_empty)
+            old, new, added, dropped, changed = write_page(text, base, a.allow_empty)
         except Clash as e:
             was, now = e.args
             die(f"How you work changed since version {was or 'not written'} (now {now or 'not written'}): "
@@ -1571,7 +1594,9 @@ def cmd_studio(a) -> None:
             print(f"How you work unchanged (version {new})")
             return
         print(f"version {new}")
-        print(f"How you work saved: +{added} −{dropped} lines")
+        # the Settings rows a turned Asking line wrote through (#1758) on the same line: the log's
+        # `said`, which Recent changes reads for its counts
+        print(f"How you work saved: +{added} −{dropped} lines" + (f" ({'; '.join(changed)})" if changed else ""))
         return
     if sub == "limit":
         if a.value is None:
@@ -1579,6 +1604,7 @@ def cmd_studio(a) -> None:
             return
         if store.caller_kind() == "agent":
             die(AGENT_REFUSED)
+        user_decides("the paid limit changes", f"wb studio limit {a.value}")
         try:
             v = parse_limit(a.value)
         except ValueError as e:
@@ -1640,6 +1666,16 @@ def cmd_studio(a) -> None:
 AGENT_REFUSED = "an agent can't change what the user is asked: the driver writes it on the user's own words"
 
 
+def user_decides(what: str, command: str) -> None:
+    """Refuse a write of what the user is asked, or of what they pay for, where nobody at the
+    computer answers for them (store.unattended, #1762, 2026-12-04): a headless conversation
+    another agent opened could set the level to never, which drops every ask, posting to GitHub's
+    and merging's too; a scheduled fire's backlog text is no more the user's word. Exit 3."""
+    from .cli import die, user_decides as refusal
+    if why := refusal(what, command):
+        die(why, 3)
+
+
 def _cmd_asking(a, sub: str) -> None:
     """wb studio level|ask|asks (#1720)."""
     from .cli import die
@@ -1667,6 +1703,7 @@ def _cmd_asking(a, sub: str) -> None:
             return
         if store.caller_kind() == "agent":
             die(AGENT_REFUSED)
+        user_decides("Asking first's level changes", f"wb studio level {a.value}")
         # an old name (low, medium, high) taken as its new one; custom unlocks every topic (#1747)
         if (value := CUSTOM if a.value == CUSTOM else level_of(a.value)) is None:
             die(f"wb studio level {'|'.join(CHOICES)}", 2)
@@ -1683,6 +1720,7 @@ def _cmd_asking(a, sub: str) -> None:
     # sub == "ask"
     if store.caller_kind() == "agent":
         die(AGENT_REFUSED)
+    user_decides("an Asking line changes", f"wb studio ask {a.topic} {a.mode}")
     if a.topic not in TOPICS:
         die(f"no topic {a.topic!r}: {', '.join(TOPICS)}", 2)
     if a.mode not in ASK_MODES:

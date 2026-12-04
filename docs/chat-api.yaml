@@ -1148,7 +1148,8 @@ components:
         works only from this machine and sees only its own conversation, and is 403 agent_forbidden
         on every route that answers for the user (a prompt, a form, a consent, a Settings change).
         The web app's own page may send its session cookie (wb_session: HttpOnly, SameSite=Strict,
-        set on its first request with the user's token) in place of this header; a client never needs it.
+        set on its first request with the user's token) with its proof (the X-WB-Session header that
+        answer said) in place of this header, never the cookie alone; a client never needs it.
   parameters:
     IdempotencyKey:
       name: Idempotency-Key

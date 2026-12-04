@@ -928,12 +928,16 @@ def asked(topics) -> tuple[bool, str]:
     """Whether a change of these Asking first ``topics`` waits for the user's yes in the host's
     dialog (#1720, the nagcheck, 2026-12-03: every API-side change Claude ran popped a dialog
     after the user had asked for it in words), and why in a few words. An agent's call (WB_TASK)
-    always waits: it never answers for the user. Otherwise the first topic studio.asks says to ask
-    about: at the default level none does, so the change is made and said."""
+    always waits: it never answers for the user; so does a turn nobody at the computer answers for
+    (store.unattended: a headless conversation, a scheduled fire, #1762), which the caller then
+    refuses. Otherwise the first topic studio.asks says to ask about: at the default level none
+    does, so the change is made and said."""
     if not topics:
         return False, ""
     if store.caller_kind() == "agent":
         return True, "an agent's call: the user's yes, at any level"
+    if who := store.unattended():
+        return True, f"{who}: the user's yes, at any level"
     from . import studio  # it imports more than routes needs at its import
     whys = []
     for t in topics:

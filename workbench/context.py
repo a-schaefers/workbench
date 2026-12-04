@@ -1648,7 +1648,11 @@ def private_paths() -> set[str]:
              audio.config_path(), videos.config_path(),  # the engine files (videos.json: #1652)
              models.lease_dir(),  # a shared GPU lease too: flock on it wedges every account's (#393)
              routes.path(),  # the roles, wherever WB_ROUTES puts them (#1014)
-             studio.studio_dir()]  # How you work and the paid limit, wherever WB_STUDIO puts them
+             studio.studio_dir(),  # How you work and the paid limit, wherever WB_STUDIO puts them
+             # the clients' tokens where the Connect page has the user keep them, one speaking as
+             # the user (`wbu-`): a lane read them, so an agent could post to the driver as the
+             # user (#1765, #1737's scan, 2026-12-04); a moved one is SECRET_VARS' WORKBENCH_TOKEN_FILE
+             chat.tokens_dir()]
     whole = {"/", os.path.realpath(Path.home())}
     return {r for r in map(os.path.realpath, paths) if r not in whole}
 
@@ -2528,7 +2532,9 @@ SECRET_VARS = ("GNUPGHOME", "PASSWORD_STORE_DIR", "GH_CONFIG_DIR", "DOCKER_CONFI
                "TF_CLI_CONFIG_FILE", "REGISTRY_AUTH_FILE", "HELM_REGISTRY_CONFIG",
                "ANSIBLE_GALAXY_TOKEN_PATH", "MC_CONFIG_DIR",
                # and semgrep's settings, its login inside (#999)
-               "SEMGREP_SETTINGS_FILE")
+               "SEMGREP_SETTINGS_FILE",
+               # and a Connect page client's token file, the user's export of its `env` block (#1765)
+               "WORKBENCH_TOKEN_FILE")
 # Hidden in an API task's lane only (#1021): the registry and token files SECRETS' comment keeps
 # readable because installs read them. On the GPU that trade keeps a token on this machine; on
 # an API task every file the agent reads and every command's output goes to the provider, so

@@ -228,7 +228,7 @@ test('Posting to GitHub never holds work on a form: daily queues, never keeps it
 
 test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily stays where github is asked or wb can\'t say (#1720)', async () => {
   // the owner, 2026-12-04: Never "asks nothing, not even before GitHub posts", each said in a line;
-  // a hand-chosen ask or never is the user's row and stands
+  // a hand-chosen never is the user's row and stands
   const t = setup('yes')
   try {
     const issue = t.shell('gh issue create --repo a-schaefers/workbench --title t --body-file b.md')
@@ -237,7 +237,7 @@ test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily 
     const up = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d,
       github: async () => github, wb: async (args, session) => { calls.push([session, ...args]); return { code: 0, out: '{"items": []}' } } })
     for (const [mode, asked, want] of [['daily', false, ''], [undefined, false, ''], ['daily', true, UPSTREAM_QUEUE],
-      ['daily', null, UPSTREAM_QUEUE], ['never', false, UPSTREAM_NEVER], ['auto', true, '']] as const) {
+      ['daily', null, UPSTREAM_QUEUE], ['never', false, UPSTREAM_NEVER], ['auto', false, ''], ['auto', null, '']] as const) {
       if (mode === undefined) rmSync(t.mode, { recursive: true, force: true })
       else writeFileSync(t.mode, JSON.stringify({ mode }))
       github = asked
@@ -248,6 +248,26 @@ test('at Asking first\'s Never a post goes as auto, as wb reads the mode; daily 
     await up.daily('ses_1')                                            // auto: no daily form, wb not run
     expect([calls, t.asked]).toEqual([[], []])
   } finally { t.done() }
+})
+
+test('#1763: an "always ask: github" line over Automatic asks before a post, as wb reads the mode', async () => {
+  // upstream.json auto with the user's line typed into How you work past wb studio ask: wb said it
+  // asked (upstream.effective_mode: ask) while the plugin let gh issue create go out unasked
+  for (const [answer, want] of [['no', NOT_SENT], ['yes', '']] as const) {
+    const t = setup(answer)
+    try {
+      writeFileSync(t.mode, JSON.stringify({ mode: 'auto' }))
+      const up = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d, github: async () => true })
+      expect(await up.refusal(t.shell('gh issue create -R a-schaefers/workbench --title t --body-file b.md'))).toBe(want)
+      expect(t.asked.length).toBe(1)
+      has(t.asked[0], 'GitHub (a-schaefers/workbench), publicly: gh issue create -R a-schaefers/workbench')
+      // a "never ask: github" line over a hand-set ask: auto, as wb reads it
+      writeFileSync(t.mode, JSON.stringify({ mode: 'ask' }))
+      const never = new Upstream({ ...(t.up as unknown as { d: ConstructorParameters<typeof Upstream>[0] }).d, github: async () => false })
+      expect(await never.refusal(t.shell('gh issue create -R a-schaefers/workbench --title t --body-file b.md'))).toBe('')
+      expect(t.asked.length).toBe(1)
+    } finally { t.done() }
+  }
 })
 
 test('Posting to GitHub: upstream.json and the daily yes are the user\'s, guarded as routes.json is', () => {

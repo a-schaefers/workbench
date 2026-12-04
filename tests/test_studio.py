@@ -988,6 +988,35 @@ class AskingFirst(tw.Base):
         self.assertEqual(self.wb("studio", "ask", "github", "default")[1],
                          "How you work unchanged: github follows Asking first (careful)\n")
 
+    def test_an_asking_line_edited_in_how_you_work_reaches_the_coding_and_updates_gates(self):
+        # #1758 (#1737's scan, 2026-12-04): "don't ask me about updates" wrote tool_updates auto; the
+        # user then turned the line to always ask in the page's editor (a whole-page Save, not wb
+        # studio ask), and wb said it asked while toolupdates installed unasked: the row was read first
+        self.wb("studio", "ask", "updates", "never", "--said", "don't ask me about updates")
+        self.assertEqual(studio.updates_mode(), "auto")
+        text, ver = studio.page()
+        edited = Path(self.tmp.name) / "page.md"
+        edited.write_text(text.replace("- never ask: updates", "- always ask: updates"))
+        code, out, _ = self.wb("studio", "page", "--set-file", str(edited), "--base", ver)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[-1],
+                         "How you work saved: +1 −1 lines (Settings › Keep tools up to date: tell me first)")
+        self.assertEqual(studio.asks("updates"), (True, "your line in How you work: always ask "
+                                                        f"({studio._said_note(None)}: \"don't ask me about updates\")"))
+        self.assertEqual(studio.updates_mode(), "ask")
+        self.assertEqual(store.read_json(studio.config_path(), {}).get("tool_updates"), "ask")  # the row agrees
+        # coding the same, and a line written into the file by hand, past wb, still wins at the readers
+        store.write_json(store.home() / "coding.json", {"mode": "decide"})
+        store.replace_bytes(studio.page_path(), b"Mine.\n\n## Asking\n- always ask: coding\n- never ask: updates\n")
+        self.assertEqual(studio.asks("coding")[0], True)
+        self.assertEqual((cli.coding_mode(), studio.updates_mode()), ("ask", "auto"))
+        self.assertEqual(store.read_json(studio.config_path(), {}).get("tool_updates"), "ask")  # the row as it was
+        # a line agreeing with the row, or none, leaves the row's own value (Only when I say stays)
+        store.write_json(store.home() / "coding.json", {"mode": "only"})
+        self.assertEqual(cli.coding_mode(), "only")
+        store.replace_bytes(studio.page_path(), b"Mine.\n")
+        self.assertEqual((cli.coding_mode(), studio.updates_mode()), ("only", "ask"))
+
     def test_a_newer_settings_choice_drops_the_line_it_contradicts(self):
         # the other way round: a Settings row set after the line decides, and the card never shows
         # a line the gate ignores (the core's review, 2026-12-03)

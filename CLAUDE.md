@@ -201,7 +201,7 @@ Environment (each in ARCHITECTURE.md): paths `WB_HOME`, `WB_MODELS`, `WB_SKILLS`
 one joins `store.PATH_VARS`); the mod's `WB_BIN`, `WB_COMPACT_AT` (the OpenCode plugin's too); `WB_ACTOR` (the chat server's wb
 children only: `web` stamps a role change `by: "web"`, `web:<name>` a delegate's, #1724); the agent's `WB_TASK` (ranked first: a call with it
 is the agent's, `store.caller_kind`, #1310), `WB_RUN`,
-`WB_USER_PYTHONPATH`; a scheduled fire's `WB_SCHEDULE` (its driver's `wb accept --merge` refused; a headless thread's `WB_HEADLESS` too); `wb shot`'s `WB_SHOT_OUT`, `WB_SHOT_VIEWPORT`; Claude Code's
+`WB_USER_PYTHONPATH`; a scheduled fire's `WB_SCHEDULE` (its driver's `wb accept` never merges; a headless thread's `WB_HEADLESS` too: `store.unattended`); `wb shot`'s `WB_SHOT_OUT`, `WB_SHOT_VIEWPORT`; Claude Code's
 `CLAUDE_CODE_SESSION_ID`, `CLAUDE_PID` (whose task it is), OpenCode's `OPENCODE_SESSION_ID` (an OpenCode
 driver's, under `WB_TASK` never: `store.opencode_session`, gated as `CLAUDECODE` is: `store.under_model`), `CLAUDECODE` (under it `wb patch send`
 sends and `wb route` changes the API side only on the mod's dialog's yes: `send-ok.json`,

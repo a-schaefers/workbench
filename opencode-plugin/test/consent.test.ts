@@ -692,6 +692,78 @@ test('#1720: away, an asked change opens no form: one line in the web chat, and 
   }
 })
 
+test('#1763: the send tool reads Posting to GitHub as wb does, the user\'s github line over the file\'s mode', async () => {
+  // upstream.json auto with "always ask: github" typed into How you work: the tool ran wb patch send
+  // with no form, and wb (upstream.effective_mode: ask, no send-ok.json) refused it, asking nobody
+  const home = scratch()
+  try {
+    const body = join(home, 'body.md')
+    writeFileSync(body, 'line\n')
+    const send = async (mode: string, v: Verdicts | null, session: string) => {
+      let formed = 0
+      const calls: string[][] = []
+      const d: Deps = { ...deps(home, 'yes', GATED, calls), mode: () => mode, asks: async () => v,
+        asker: { ask: async () => { formed++; return 'yes' as const } } }
+      await tools(d).find(t => t.name === 'patch_send')!.execute({ slug: 'fix', title: 'T', body_file: body }, { sessionID: session })
+      return [formed, existsSync(join(home, `send-ok.${session}.json`)), calls.length]
+    }
+    expect(await send('auto', VERDICTS('github'), 'ses_a')).toEqual([1, true, 1])   // the line asks: the form, the yes
+    expect(await send('ask', VERDICTS(), 'ses_b')).toEqual([0, false, 1])           // "never ask: github": wb sends unasked
+    expect(await send('auto', null, 'ses_c')).toEqual([0, false, 1])                // wb can't say: the file's
+    expect(await send('never', VERDICTS('github'), 'ses_d')).toEqual([0, false, 1]) // never as set: wb keeps it local
+    expect(await send('daily', VERDICTS('github'), 'ses_e')).toEqual([0, false, 1]) // daily: wb queues it
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1763: a shell wb patch send goes through the tool where wb reads the mode as ask, the github line over the file', async () => {
+  const home = scratch()
+  try {
+    const mode = (m: string) => writeFileSync(join(home, 'upstream.json'), JSON.stringify({ mode: m }))
+    let read = 0
+    const run = async (v: Verdicts | null, line = 'wb patch send fix --title T --body-file b.md') => {
+      const e = ev('shell', [line])
+      await new Gates(gateDeps(home, 'yes', { asks: async () => { read++; return v } })).evaluate(e)
+      return e.effect === 'deny' ? e.message : ''
+    }
+    mode('auto')
+    expect(await run(VERDICTS('github'))).toBe(SEND_VIA_TOOL)  // "always ask: github" over Automatic
+    expect(await run(null)).toBe('')                           // wb can't say: the file's auto
+    mode('ask')
+    expect(await run(VERDICTS())).toBe('')                     // "never ask: github" over a hand-set ask
+    expect(await run(VERDICTS('github'))).toBe(SEND_VIA_TOOL)
+    read = 0
+    expect(await run(VERDICTS('github'), 'wb route')).toBe('')  // no send in the line: the verdicts unread
+    expect(read).toBe(0)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('#1758: a coding choice the verdict contradicts is the user\'s Asking line over it, which wins at the gate', async () => {
+  // a hand-typed "always ask: coding" over Let it decide let the driver edit unasked while wb said it asked
+  const home = scratch()
+  try {
+    mkdirSync(join(home, 'tasks', 't1', 'worktree'), { recursive: true })
+    writeFileSync(join(home, 'tasks', 't1', 'task.json'), '{}')
+    const file = join(home, 'tasks', 't1', 'worktree', 'a.py')
+    const mode = (m: string) => writeFileSync(join(home, 'coding.json'), JSON.stringify({ mode: m }))
+    const run = async (d: GateDeps) => { const e = ev('edit', [file]); await new Gates(d).evaluate(e); return e }
+    let asked = 0
+    const d = (v: Verdicts | null) => gateDeps(home, 'yes', { asks: async () => v, asker: { ask: async () => { asked++; return 'yes' } } })
+    mode('decide')
+    expect([(await run(d(VERDICTS('coding')))).effect, asked]).toEqual(['ask', 1])   // "always ask: coding": asked
+    expect([(await run(d(null))).effect, asked]).toEqual(['ask', 1])                // wb can't say: the file's, decide
+    mode('ask')
+    expect([(await run(d(VERDICTS()))).effect, asked]).toEqual(['ask', 1])          // "never ask: coding": decides
+    mode('only')
+    expect((await run(d(VERDICTS('coding')))).message).toBe(ONLY('t1'))           // agreeing: Only when I say stays
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('#1720: with no coding choice the coding gate follows the verdict, and don\'t ask again writes the user\'s line', async () => {
   const home = scratch()
   try {

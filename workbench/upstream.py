@@ -211,12 +211,14 @@ def ask() -> list[dict]:
 
 def may_send(ids: list[str]) -> str:
     """'' when this caller may send the posts ``ids`` now, else why not. The user at a terminal
-    (or the web app's Settings, whose child is theirs) always may; a model's call in auto mode;
+    (or the web app's Settings, whose child is theirs) always may, never a run nobody is at
+    (store.unattended); a model's call in auto mode;
     otherwise only on the host's daily dialog's yes to exactly these posts (upstream-ok.json)."""
     kind = store.caller_kind()
     if kind == "agent":
         return AGENT
-    if kind == "terminal" or effective_mode() == "auto":
+    # a scheduled fire whose driver sets no mark reads as a terminal: nobody is there (#1762)
+    if (kind == "terminal" and not store.unattended()) or effective_mode() == "auto":
         return ""
     ok = store.take_approval(OK, OK_SECS)
     if ok is not None and sorted(ok.get("ids") or []) == sorted(ids):

@@ -213,10 +213,11 @@ def coding_said(mode: str, who: str | None = None) -> tuple[str, str]:
 
 def coding_mode() -> str:
     """coding.json's `mode` as chosen; none chosen is Asking first's `coding` verdict: ask at Careful,
-    else decide (#1720's review, 2026-12-03: the old High said "asks" while this said decide)."""
+    else decide (#1720's review, 2026-12-03: the old High said "asks" while this said decide). A
+    choice is read with the user's Asking line over it (studio.row_as_read, #1758)."""
     mode = (store.read_json(store.home() / "coding.json", {}) or {}).get("mode")
     if mode in CODING:
-        return mode
+        return studio.row_as_read("coding", mode)
     return "ask" if studio.asks("coding")[0] else "decide"
 
 
@@ -4562,6 +4563,9 @@ def cmd_settings(a):
         rows = settings.rows(fresh=True)
         print(json.dumps(rows) if a.json else "\n".join(settings_lines(rows)))
         return
+    # a setting is the user's (#1762): never another agent's request or a backlog's text
+    if refused := user_decides("a setting changes", f"wb settings set {a.key} {a.value}"):
+        die(refused, 3)
     try:
         if a.dry_run:  # the mod's dialog: what the change's wb route --dry-run --json says
             code, out, err = settings.dry_run(a.key, a.value)
@@ -4595,6 +4599,21 @@ HEALTH = ("out of credit", *TRANSIENT)  # passing states: a role may name it
 # #1015). Off, such a start is refused before any dialog: the dialog once asked the user to send
 # their code to a provider for a start that then refused (2026-11-23 review)
 API_RUNS = True
+
+
+# What only the user decides, where nobody at the computer can answer for them (#1762, 2026-12-04):
+# a headless conversation another agent opened, or a scheduled fire (store.unattended). Refused at
+# any Asking first level, no dialog shown and no approval read: before, the default level asked
+# about neither roles nor spend, and another agent's request moved a role to API and raised the cap
+USER_DECIDES = ("{who}: nobody at the computer can say yes for the user here, so {what} only on "
+                "their own word, and nothing changed: the user decides, at the computer ({command}) "
+                "or in the web app's Settings")
+
+
+def user_decides(what: str, command: str) -> str:
+    """The refusal of what only the user decides under store.unattended(), else ""."""
+    who = store.unattended()
+    return USER_DECIDES.format(who=who, what=what, command=command) if who else ""
 
 
 def gate_refusal(what: str, command: str, tool: str = "workbench_route", topics=("roles", "spend")) -> str:
@@ -4790,9 +4809,12 @@ def start_gate(name: str, m: models.Model) -> bool:
     """Under Claude Code, an OpenCode driver or an agent's shell (store.under_model: #1309,
     #1310), an API --model starts on the host's dialog's yes (#1014) when Asking first asks about
     `spend` (routes.asked, #1720: not at the default level; always from an agent's shell); exit 3
-    without it. True when the dialog was asked and said yes. GPU models pass as before."""
-    if m.kind != "api" or not store.under_model() or not routes.asked(["spend"])[0]:
+    without it. True when the dialog was asked and said yes. GPU models pass as before. With
+    nobody at the computer (store.unattended, #1762) refused, no approval read."""
+    if m.kind != "api" or not (store.under_model() or store.unattended()) or not routes.asked(["spend"])[0]:
         return False
+    if why := user_decides("an API model starts", f"wb start {name} … --model {m.id}"):
+        die(why, 3)
     if not routes.approved({"start": {"task": name, "model": m.id}, "change": start_line(name, m)}):
         die(gate_refusal("an API model starts", f"wb start {name} … --model {m.id}", "workbench_start",
                          topics=["spend"]), 3)
@@ -4860,6 +4882,9 @@ def _route_start(a) -> None:
     if (why := _standing_gap(context.repo_conf(repo, sub), repo, sub)):
         die(why, 3)
     line = start_line(ns.name, m)
+    # nobody to show a dialog to (#1762): exit 3, the call goes through and wb start refuses it
+    if refused := user_decides("an API model starts", f"wb start {ns.name} … --model {m.id}"):
+        die(refused, 3)
     ask, why = routes.asked(["spend"])  # the dialog only when Asking first asks (#1720)
     print(json.dumps({"change": line, "gate": ask, "topics": ["spend"], "asks": why,
                       **({"approval": {"start": {"task": ns.name, "model": m.id}, "change": line}} if ask else {})})
@@ -5482,6 +5507,10 @@ def _route_apply(a, argv: list[str], changed) -> None:
         except routes.RoutesError as e:
             doc, broken = routes.normalize({}), str(e)
         ch = noted(changed(doc), broken)
+        # nobody to show a dialog to (#1762): exit 3 before one, as the change itself is refused
+        if (ch.gated or routes._cap_was(ch.doc) != routes._cap_was(doc)) and \
+                (refused := user_decides("a role changes", "wb " + shlex.join(argv))):
+            die(refused, 3)
         if a.json:
             # `gate`: whether the host's dialog asks now (Asking first, #1720), so a change it
             # doesn't ask about runs with no dialog and the host shows its line instead
@@ -5509,8 +5538,13 @@ def _route_apply(a, argv: list[str], changed) -> None:
             # a model's call, never the web's click, and only on a topic Asking first asks about.
             # Lowering the cap, or a first one, has no topic, but an agent's call changes no cap at
             # all (#1720's review, 2026-12-03: it was let through once no dialog guarded it)
-            capped = routes._cap_was(ch.doc) != routes._cap_was(held[0]) and store.caller_kind() == "agent"
-            if (ch.gated or capped) and store.under_model() and routes.asked(ch.topics or ["spend"])[0]:
+            # nor one nobody at the computer can answer for (store.unattended, #1762): the cap either way
+            capped = routes._cap_was(ch.doc) != routes._cap_was(held[0]) and (
+                store.caller_kind() == "agent" or bool(store.unattended()))
+            if (ch.gated or capped) and (store.under_model() or store.unattended()) \
+                    and routes.asked(ch.topics or ["spend"])[0]:
+                if refused := user_decides("a role changes", "wb " + shlex.join(argv)):
+                    die(refused, 3)
                 ok = routes.approved({"argv": argv, "change": ch.line})
                 if not ok:
                     die(gate_refusal("a role changes", "wb " + shlex.join(argv), topics=ch.topics), 3)
@@ -5700,8 +5734,8 @@ def cmd_workflows(a):
         # nagcheck: it was refused to every model, the user sent to Settings). A driver sets it on
         # the user's words and says so; asked (Careful, or their "always ask" line), it stays theirs
         # to set, as an agent's call always is
-        if a.side == "api" and store.under_model() and routes.asked(["spend"])[0]:
-            die(f"{RUN_SIDE_LABEL} API only is the user's to set here: in the web app's Settings "
+        if a.side == "api" and (store.under_model() or store.unattended()) and routes.asked(["spend"])[0]:
+            die(user_decides(f"{RUN_SIDE_LABEL} API only is set", "wb deepmode side api") or f"{RUN_SIDE_LABEL} API only is the user's to set here: in the web app's Settings "
                 "(Dynamic workflows) or a terminal (wb deepmode side api)" + ask_off_hint(["spend"]), 3)
         with store.locked(store.home() / "locks" / "workflows.lock"):
             doc = store.read_json(path, {})
@@ -6043,9 +6077,10 @@ def cmd_accept(a):
             "and the user merges the branch")
     task = need(a.name)
     # the user's standing word (#1720, Asking first's `merge`: "never ask: merge" in How you work, or
-    # commands.json repos.<path>.merge_on_accept): every accept merges; a scheduled fire's never,
-    # as its --merge (the user merges what ran while they were away)
-    a.merge = a.merge or (not os.environ.get("WB_SCHEDULE") and merge_on_accept(task))
+    # commands.json repos.<path>.merge_on_accept): every accept merges; a scheduled fire's or a
+    # headless conversation's never, as its --merge (the user merges what ran while they were away,
+    # or what another agent asked for: #1761, 2026-12-04, a headless turn's plain accept merged)
+    a.merge = a.merge or (not store.unattended() and merge_on_accept(task))
     # a repo kept to linear history says so once, in commands.json `repos` (#352)
     a.merge_as = a.merge_as or (a.merge and context.repo_conf(
         gitops.repo_of(task.spec), task.spec.get("subdir")).get("merge")) or None  # its package's (#778)
@@ -6401,9 +6436,10 @@ def _merge_offer() -> str:
     the user's "never ask: offers" line makes no offers (the nagcheck's review, 2026-12-03): below
     careful an offer is a one-line mention, never a question (#1720, 2026-12-04), which this is:
     MERGE_OFFER, a line the driver says to the user, where the text before it was an instruction
-    for a word they had never been told to say."""
+    for a word they had never been told to say. Never in a turn nobody at the computer reads
+    (store.unattended, #1761): the one offer went to another agent or a morning summary."""
     path = store.home() / MERGE_OFFERED
-    if (studio.line_mode("merge") != "default" or not studio.asks("merge")[0]
+    if (store.unattended() or studio.line_mode("merge") != "default" or not studio.asks("merge")[0]
             or studio.verdict("offers")[2] == "no" or path.exists()):
         return ""
     store.write_json(path, {"at": store.now()})
@@ -11385,6 +11421,11 @@ def cmd_upstream(a):
             if not a.args:
                 print(upstream.mode_line())
             elif len(a.args) == 1:
+                # never from a turn nobody at the computer answers for (#1762, the review, 2026-12-04):
+                # auto there let another agent's request post to GitHub as the user, nobody asked;
+                # `wb settings set github` refused already, and it is only a wrapper for this call
+                if refused := user_decides("Posting to GitHub changes", f"wb upstream mode {a.args[0]}"):
+                    die(refused, 3)
                 said = upstream.set_mode(a.args[0])
                 # a line in How you work that says the opposite goes: the newer choice decides (#1720)
                 if gone := studio.settle_line("github", a.args[0] != "auto"):
@@ -11412,7 +11453,7 @@ def cmd_upstream(a):
                 row = upstream.add(kind, a.repo or upstream.default_repo(), a.body_file, title=a.title,
                                    number=int(a.args[1]) if kind == "comment" else None)
             # the outbox: never a dialog mid-work; one the user asked for goes on with send --now
-            if store.under_model() and upstream.effective_mode() != "auto":
+            if (store.under_model() or store.unattended()) and upstream.effective_mode() != "auto":
                 print(upstream.queued_line(row))
             else:
                 print("\n".join(upstream.send([row["id"]], _send_queued_pr)))

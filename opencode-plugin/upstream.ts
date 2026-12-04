@@ -34,7 +34,7 @@ import {
   trackedWhere, upstreamAim, type Target, type Where,
 } from '../mod/hooks/shell.ts'
 import type { Asker, Before } from './consent.ts'
-import { NOT_SENT, SEND_ALWAYS, SEND_ASK, SEND_VIA_TOOL, UPSTREAM_AWAY, UPSTREAM_NEVER, UPSTREAM_QUEUE, places, upstreamFile, upstreamMode,
+import { NOT_SENT, SEND_ALWAYS, SEND_ASK, SEND_VIA_TOOL, UPSTREAM_AWAY, UPSTREAM_NEVER, UPSTREAM_QUEUE, places, postingMode, upstreamFile, upstreamMode,
   type Env } from './gates.ts'
 
 export type Row = Record<string, unknown>
@@ -128,12 +128,11 @@ export class Upstream {
   }
 
   // Posting to GitHub's mode (upstream.json beside routes.json): never a form mid-work but in `ask`;
-  // as wb reads it (upstream.effective_mode, the mod's upstreamMode): daily is `auto` where Asking
-  // first doesn't ask about github (Never: "not even before GitHub posts", #1720, 2026-12-04)
+  // as wb reads it, the `github` verdict over the file's (gates.ts postingMode, #1720, #1763)
   private async mode(env: Env, session: string): Promise<string> {
     const m = upstreamMode(this.d.read(upstreamFile(places(env, process.cwd()))))
-    if (m !== 'daily' || !this.d.github) return m
-    return (await this.d.github(session).catch(() => null)) === false ? 'auto' : m
+    if (m === 'never' || !this.d.github) return m
+    return postingMode(m, await this.d.github(session).catch(() => null))
   }
 
   // The daily form (upstream.ask; the mod's dailyUpstream): at the user's typed prompt, once a day,

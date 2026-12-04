@@ -92,7 +92,9 @@ runs the new scripts.
   "bad_token"}`; a revoked agent token is `401` with `"code": "token_revoked"`.
 - **The page's session:** the web app's own page, on its first request with the user's token
   (the link's) from a browser, is answered with a cookie, `wb_session` (`HttpOnly`,
-  `SameSite=Strict`, `Path=/`, 30 days), which it may send in place of the bearer. It holds a
+  `SameSite=Strict`, `Path=/`, 30 days), and its proof in the `X-WB-Session` header of the same
+  answer; it may send the two together in place of the bearer, never the cookie alone (a browser
+  sends a cookie to every port of `localhost`, so another server there may hold it). It holds a
   session secret, never the token. A request with an `Authorization` header is judged by that
   header alone. A new user token (`chat-token` deleted and the server started again) ends every
   session. A client never needs it: it is not sent to a request without a browser's
@@ -705,7 +707,8 @@ before).
 `{id: <a message of yours>}` (workbench 2.6.3): takes back a message no session has yet, so none
 ever gets it → `{id, withdrawn: true, state}`; its row then says `withdrawn: <time>`. `409 {"error":
 "<id> is on its way: it can't be withdrawn now"}` while a session's claim on it is under two minutes
-old (its delivery comes), and `… is not waiting …` once it was read, expired or withdrawn.
+old (its delivery comes; an OpenCode session renews its claim while the message waits in its
+inbox), and `… is not waiting …` once it was read, expired or withdrawn.
 
 ### `POST /api/ask` (user only)
 `{id, reply: "once"|"reject"}` for a permission card, `{id, answers: [[label or typed text], …]}`

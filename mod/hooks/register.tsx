@@ -1095,12 +1095,16 @@ async function upstreamMode($: any): Promise<string> {
     const got = JSON.parse(await $.fs.read(await upstreamPath($)))?.mode
     if (['auto', 'daily', 'never', 'ask'].includes(got)) m = got
   } catch { /* daily */ }
-  // as wb reads it (upstream.effective_mode, #1720): daily, the default, is `auto` where Asking first
+  // as wb reads it (upstream.effective_mode, #1720): never as set; else `auto` where Asking first
   // doesn't ask about github (the level Never, 2026-12-04: "not even before GitHub posts", each said
-  // in a line); a user's line or row writes the file through itself. wb unable to say: the file's
-  if (m !== 'daily') return m
+  // in a line), and Automatic is `ask` where it does: an "always ask: github" line written past `wb
+  // studio ask` (the file edited by hand) left the file at auto, and posts went out unasked (#1763,
+  // 2026-12-04). wb unable to say: the file's
+  if (m === 'never') return m
   const github = (await askVerdicts($))?.github
-  return github && github.ask === false ? 'auto' : m
+  if (!github) return m
+  if (github.ask === false) return 'auto'
+  return m === 'auto' ? 'ask' : m
 }
 export const UPSTREAM_QUEUE = 'workbench: not sent: Posting to GitHub is once a day (the user\'s Settings), so ' +
   'nothing waits on them mid-work. Put it in the outbox and keep working: wb upstream post issue --title "…" ' +
@@ -1656,13 +1660,19 @@ async function routeRefusal($: any, e: Row): Promise<string> {
 const EDIT_FIELDS = editFields('claude-code')
 
 // coding.json's `mode` as chosen; none chosen is Asking first's `coding` verdict, as cli.coding_mode
-// reads it (#1720): "Ask me first" at careful, or with "always ask: coding" in How you work, else decide
+// reads it (#1720): "Ask me first" at careful, or with "always ask: coding" in How you work, else decide.
+// A choice the verdict contradicts is the user's line in How you work over it (the verdict reads
+// the line first, then the row), so the line wins as studio.row_as_read reads it (#1758, 2026-12-04:
+// a hand-typed "always ask: coding" over Let it decide let the driver edit unasked); wb can't say: the file's
 async function codingMode($: any): Promise<string> {
+  let chosen = ''
   try {
     const mode = JSON.parse(await $.fs.read(`${mem.root}/coding.json`)).mode
-    if (mode === 'ask' || mode === 'only' || mode === 'decide') return mode
+    if (mode === 'ask' || mode === 'only' || mode === 'decide') chosen = mode
   } catch {}
-  return (await askVerdicts($))?.coding?.ask ? 'ask' : 'decide'
+  const v = (await askVerdicts($))?.coding
+  if (!v || (chosen && (chosen !== 'decide') === v.ask)) return chosen || 'decide'
+  return v.ask ? 'ask' : 'decide'
 }
 
 // Each repo commands.json gives a `local_only`, with its value (#1021), or null when the text isn't JSON

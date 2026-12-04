@@ -294,6 +294,36 @@ test('a waiting message is claimed, prompted in as a steer, and acked once OpenC
   expect(w.said().filter(s => s.startsWith('chat ack'))).toEqual([`chat ack ${id} --by ses_root --how now --away`])
 })
 
+// #1760 (#1737's scan, 2026-12-04): a steer waits in OpenCode's inbox for the running step to end;
+// wb's claim went stale after 120 s, the page's Withdraw said withdrawn, and OpenCode delivered it
+test('a message OpenCode still holds keeps wb\'s claim, renewed inside its stale age, so Withdraw says it is on its way (#1760)', async () => {
+  const id = '1800000000000-abc125'
+  const m = message(id, 'run the tests', { thread: 'opencode:ses_root' })
+  const w = world({ 'open.json': waiting(m) })
+  await w.lane.typed({ sessionID: 'ses_root', prompt: { text: 'go' } })
+  w.mine()
+  w.calls.length = 0
+  await w.lane.poll()
+  const claim = `chat claim ${id} --by ses_root --thread opencode:ses_root`
+  expect(w.said()).toEqual([claim])
+  w.files['open.json'] = waiting()                                     // a long step: still in the inbox
+  const renewed: number[] = []
+  for (let i = 0; i < 150; i++) {                                     // five minutes of polls
+    w.tick(2_000)
+    const before = w.calls.length
+    await w.lane.poll()
+    if (w.said().slice(before).includes(claim)) renewed.push(w.now())
+  }
+  const at = [1_800_000_000_000, ...renewed]
+  expect(renewed.length > 3 && renewed.length <= 5).toBe(true)         // once a minute, never a wb run per poll
+  expect(Math.max(...at.slice(1).map((t, i) => t - at[i]!)) < 120_000).toBe(true)  // inside chat.CLAIM_STALE
+  await w.lane.event({ id: 'd1', type: 'session.inbox.delivered', data: { sessionID: 'ses_root', inboxID: inboxId(id) } })
+  w.tick(120_000)
+  w.calls.length = 0
+  await w.lane.poll()
+  expect(w.said().filter(s => s.startsWith('chat claim'))).toEqual([])  // delivered: nothing more to hold
+})
+
 // #1724 (2026-12-03): a delegate's message is the user's, via the client the user named, and the
 // user may be at the terminal meanwhile: never acked `--away`
 test('a delegate\'s message goes in as the user\'s via its name, and its receipt never makes the user away', async () => {

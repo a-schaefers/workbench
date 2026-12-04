@@ -20,9 +20,10 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # run as a script too
 
-from workbench import chat, cli, headless, models, ocplugin, store  # noqa: E402
+from workbench import chat, cli, headless, models, routes, ocplugin, store, studio, upstream  # noqa: E402
 from tests.test_chat_route import Served, fails  # noqa: E402
-from tests.test_workbench import OPENCODE_CONFIG, run_wb  # noqa: E402
+from tests.test_workbench import (OPENCODE_CONFIG, ROLE_AUTH, ROLE_CATALOG, Base, run_wb,  # noqa: E402
+                                  wait_phase)
 
 # a claude that logs each call (argv, cwd, some of its environment, when it began and ended),
 # waits for FAKE_CLAUDE_GATE on its first call when that is set, and prints claude -p's stream-json
@@ -1321,6 +1322,116 @@ class TmuxHost(FakeDrivers):
         self.assertFalse(chat._alive(h2["pid"], h2["start"]))
         self.assertEqual(len(headless.turns(tid)), 1)                         # ended, not cut
         self.assertFalse((headless.thread_dir(tid) / headless.HOST).exists())
+
+
+class HeadlessGates(Base):
+    """A turn nobody at the computer can answer (#1761, #1762, 2026-12-04): a headless conversation
+    another agent opened (WB_HEADLESS), or a scheduled fire (WB_SCHEDULE). What only the user decides
+    (a merge, a role, the cap, spend, a setting, an Asking line) fails closed there at any Asking
+    first level, and a session at the computer is asked no more than before (#1720)."""
+
+    HEADLESS = {"CLAUDECODE": "1", "WB_HEADLESS": "claude:abc"}
+
+    def setUp(self):
+        super().setUp()
+        path = Path(self.tmp.name) / "catalog.json"
+        path.write_text(json.dumps({"data": ROLE_CATALOG, "auth": ROLE_AUTH}))
+        os.environ["WB_FAKE_CATALOG"] = str(path)
+        models.hosted(fresh=True)
+        self.routes = Path(os.environ["WB_ROUTES"])
+        self.routes.write_text(json.dumps({"v": 1, "day_usd": 5, "roles": {
+            "trivial": {"via": "gpu", "api": "deepseek/deepseek-flash"}}}))
+
+    def wb(self, env: dict, *argv):
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), redirect_stderr(err):
+            try:
+                cli.main(list(argv))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_headless_turns_plain_accept_never_merges_though_the_user_said_always_merge(self):
+        # #1761: only --merge was refused under WB_HEADLESS; a plain accept still merged through
+        # merge_on_accept once Asking first said never (the level, or "never ask: merge")
+        self.start("t-one", "ok")
+        self.start("t-two", "ok", "--queue")
+        for name in ("t-one", "t-two"):
+            wait_phase(name, {"review"})
+        studio.set_ask_level("never")
+        code, out, err = self.wb(self.HEADLESS, "accept", "t-one", "-m", "feat: one")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("merged into", out)
+        studio.set_ask_level("normal")
+        studio.set_ask("merge", "never", said="always merge")
+        code, out, err = self.wb(self.HEADLESS, "accept", "t-two", "-m", "feat: two")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("merged into", out)
+        studio.set_ask("merge", "default")                   # the first accept's one offer: never spent here
+        with mock.patch.dict(os.environ, self.HEADLESS):
+            self.assertEqual(cli._merge_offer(), "")
+        self.assertFalse((store.home() / cli.MERGE_OFFERED).exists())
+        self.assertIn("always merge", cli._merge_offer())    # the user's own session still has it
+
+    def test_a_headless_turn_changes_no_role_cap_or_asking_line_and_starts_nothing_on_an_api_model(self):
+        # #1762: at the default level neither roles nor spend is asked about, and a headless turn
+        # runs as CLAUDECODE or its OpenCode session, so another agent's request changed them unasked
+        for env in (self.HEADLESS, {"OPENCODE_SESSION_ID": "ses_x", "WB_HEADLESS": "opencode:ses_x"},
+                    {"CLAUDECODE": "1", "WB_SCHEDULE": "night"}, {"WB_SCHEDULE": "night"}):  # a driver unmarked too
+            with self.subTest(env=env):
+                with mock.patch.dict(os.environ, env):
+                    self.assertTrue(routes.asked(["spend"])[0])
+                for argv in (("route", "trivial", "api"), ("route", "cap", "100"), ("route", "cap", "3"),
+                             ("route", "--dry-run", "--json", "cap", "100"), ("route", "--dry-run", "--json", "cap", "3"),
+                             ("settings", "set", "cap", "100"),
+                             ("settings", "set", "splash", "off"), ("deepmode", "side", "api")):
+                    code, _, err = self.wb(env, *argv)
+                    self.assertEqual(code, 3, (argv, err))
+                    self.assertIn("the user decides", err)
+                    self.assertNotIn("wb studio ask", err)        # no line to stop asking: not theirs to write
+                self.assertEqual(json.loads(self.routes.read_text()),
+                                 {"v": 1, "day_usd": 5, "roles": {"trivial": {"via": "gpu", "api": "deepseek/deepseek-flash"}}})
+                for argv in (("studio", "level", "never"), ("studio", "ask", "spend", "never", "--said", "ok"),
+                             ("studio", "limit", "100"), ("studio", "updates", "auto"),
+                             ("upstream", "mode", "auto"), ("upstream", "mode", "never")):
+                    code, _, err = self.wb(env, *argv)
+                    self.assertNotEqual(code, 0, (argv, err))
+                    self.assertIn("the user decides", err)
+                self.assertEqual((studio.level_said(), studio.asks("spend")[0], studio.limit()), ("normal", False, None))
+                self.assertEqual((upstream.mode(), upstream.effective_mode()), ("daily", "daily"))  # the review
+                m = models.Model(id="deepseek/deepseek-flash", provider="deepseek", name="deepseek-flash",
+                                 base_url="https://api.example/v1", engine="api", label="DeepSeek (API)",
+                                 kind="api", key="stored")
+                with mock.patch.dict(os.environ, env), self.assertRaises(SystemExit) as e, \
+                        redirect_stderr(io.StringIO()) as said:
+                    cli.start_gate("t-a", m)
+                self.assertEqual(e.exception.code, 3)
+                self.assertIn("the user decides", said.getvalue())
+                code, out, err = self.wb(env, "route", "--dry-run", "--json", "--start", "t-a", "--spec",
+                                         str(self.spec), "--repo", str(self.repo), "--model", m.id)
+                self.assertEqual(code, 3, (out, err))                # no dialog: exit 3, and wb start refuses
+                self.assertIn("the user decides", err)
+        # the same session at the computer is asked no more than before (#1720): made, and said
+        code, out, err = self.wb({"CLAUDECODE": "1"}, "route", "cap", "8")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(self.routes.read_text())["day_usd"], 8)
+        self.assertEqual(self.wb({"CLAUDECODE": "1"}, "studio", "level", "careful")[0], 0)
+
+    def test_a_scheduled_fire_whose_driver_sets_no_mark_posts_nothing_to_github_straight_away(self):
+        # #1762's review (2026-12-04): an unmarked driver reads as a terminal, which always sent at once
+        body = Path(self.tmp.name) / "body.md"
+        body.write_text("a bug")
+        with mock.patch.object(upstream, "gh", side_effect=AssertionError("posted to GitHub")):
+            code, out, err = self.wb({"WB_SCHEDULE": "night"}, "upstream", "post", "issue", "--title", "T",
+                                     "--body-file", str(body), "--repo", "o/r")
+        self.assertEqual(code, 0, err)
+        self.assertIn("queued, not posted yet", out)
+        ids = [r["id"] for r in upstream.items()]
+        self.assertEqual(len(ids), 1)
+        with mock.patch.dict(os.environ, {"WB_SCHEDULE": "night"}):
+            self.assertIn("the posts wait for the user", upstream.may_send(ids))
+        self.assertEqual(upstream.may_send(ids), "")             # the user at their terminal still sends
+        self.assertEqual(self.wb({}, "upstream", "mode", "auto")[0], 0)   # and still turns auto on
 
 
 if __name__ == "__main__":
