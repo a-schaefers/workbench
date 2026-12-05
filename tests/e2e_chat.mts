@@ -2488,6 +2488,7 @@ async function run(engine: string, device?: string) {
       if (!older) throw new Error('no shared list')
       await page.click('#tray .att .x')
       await until(async () => (await two.locator('#tray .att').count()) === 0)
+      await page.goto('about:blank')  // the remover gone: only the stored marks can tell the third tab (the fifth review)
       await three.goto(base + '#chat')  // opened after the removal: it knows of it only from the stored marks
       await until(() => three.locator('#composer').isVisible())
       await three.evaluate(() => {  // its own handler runs first (added first): once this resolves, it has seen the write
@@ -2500,6 +2501,7 @@ async function run(engine: string, device?: string) {
       if ((await three.locator('#tray .att').count()) !== 0) throw new Error('the removed file came back')
     } finally {
       for (const p of [two, three]) if (!p.isClosed()) await p.close()
+      if (page.url() === 'about:blank') { await page.goto(base + '#chat'); await until(() => page.locator('#composer').isVisible()) }
     }
   })
   await check("a message refused in one tab and taken back with Edit in another: the file is in both trays, and the tabs stop writing (#1793)", async () => {
@@ -2520,10 +2522,12 @@ async function run(engine: string, device?: string) {
       await row.locator('.meta button', { hasText: 'Edit' }).click()
       for (const p of [page, two]) await until(async () => (await p.locator('#tray .att', { hasText: 'edited-back.txt' }).count()) === 1)
         .catch(async () => { throw new Error('a tray without the file: ' + await p.locator('#tray .att').count()) })
-      const read = () => page.evaluate(() => localStorage.getItem('wb-chat-files'))
-      const first = await read()
-      await page.waitForTimeout(1500)  // a claim that nothing happens: the list still the same after a while
-      if ((await read()) !== first) throw new Error('the tabs are still rewriting the list')
+      for (const p of [page, two]) await until(async () => (await p.locator('#tray .att.done', { hasText: 'edited-back.txt' }).count()) === 1)
+      const writes = (p: any) => p.evaluate(() => { (window as any).e2eWrites = 0; addEventListener('storage', e => { if (e.key === 'wb-chat-files') (window as any).e2eWrites++ }) })
+      await writes(page); await writes(two)
+      await page.waitForTimeout(1500)  // a claim that nothing happens: neither tab writes the list again (the other's storage events count)
+      const n = (await page.evaluate(() => (window as any).e2eWrites)) + (await two.evaluate(() => (window as any).e2eWrites))
+      if (n) throw new Error(`the tabs are still rewriting the list: ${n} writes in 1.5 s`)
       for (const p of [page, two]) if ((await p.locator('#tray .att', { hasText: 'edited-back.txt' }).count()) !== 1) throw new Error('the file left a tray')
     } finally {
       await two.fill('#input', '').catch(() => {})

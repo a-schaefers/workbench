@@ -1909,7 +1909,12 @@
       drop: (ids: Iterable<string>) => { let n = 0; for (const id of ids) if (set.delete(id)) n++; if (n) keep() },
     }
   })()
-  const keepDraft = () => { if (draftKey) saveFiles(draftKey, draft) }
+  const keepDraft = (): boolean => {  // a file marked in this tab's memory alone stays in the stored list: the fifth review
+    if (!draftKey) return true
+    const mem = new Set(unsaved.filter(g => !g.key || g.key === draftKey).map(g => g.id))
+    const hidden = mem.size ? loadFiles(draftKey).filter(x => mem.has(x.id) && !draft.some(d => d.id === x.id)) : []
+    return saveFiles(draftKey, [...draft, ...hidden])
+  }
   // Marks, for every tab: GONE, {id, at, key?}, a day's worth, at most 500. Without a key: a file
   // removed (✕) or sent, gone from every list. With one: a file a tab took along to another
   // conversation (trayTo, rehome), gone from that list alone. Without them a file missing from
@@ -1927,16 +1932,19 @@
   const fresh = (l: Mark[]) => { const now = Date.now(); return l.filter(g => g && typeof g.id === 'string' && now - g.at < GONE_MS) }
   const goneFrom = (key?: string) => new Set(fresh([...(load(GONE, []) || []), ...unsaved])
     .filter(g => !g.key || g.key === key).map(g => g.id))  // key undefined: the marks of every list alone
-  function writeMarks(change: (l: Mark[]) => Mark[]) {
-    const next = fresh(change([...(load(GONE, []) || []), ...unsaved])).slice(-500)
-    let ok = true
-    if (next.length) ok = save(GONE, next); else try { localStorage.removeItem(GONE) } catch {}
-    unsaved = ok ? [] : fresh(change(unsaved)).slice(-500)
+  const putMarks = (l: Mark[]) => { if (l.length) return save(GONE, l); try { localStorage.removeItem(GONE) } catch {} return true }
+  function addMarks(add: Mark[]) {  // the unsaved ones with them; kept in memory if refused
+    unsaved = putMarks(fresh([...(load(GONE, []) || []), ...unsaved, ...add]).slice(-500)) ? [] : fresh([...unsaved, ...add]).slice(-500)
   }
-  const markGone = (ids: string[]) => writeMarks(l => [...l, ...ids.map(id => ({ id, at: Date.now() }))])
-  const unmark = (ids: string[]) => { const d = new Set(ids); writeMarks(l => l.filter(g => !d.has(g.id))) }  // an unsent message taken back (Edit): its files in a tray again
-  const markLeft = (key: string, ids: string[]) => writeMarks(l => [...l, ...ids.map(id => ({ id, at: Date.now(), key }))])
-  const unmarkLeft = (key: string, ids: string[]) => { const d = new Set(ids); writeMarks(l => l.filter(g => !(g.key === key && d.has(g.id)))) }  // taken back to a list it left
+  function dropMarks(hit: (g: Mark) => boolean) {  // the stored list alone, smaller: it fits where an addition wouldn't
+    const stored = load(GONE, []) || []
+    if (stored.some(hit)) putMarks(fresh(stored.filter((g: Mark) => !hit(g))).slice(-500))
+    unsaved = unsaved.filter(g => !hit(g))
+  }
+  const markGone = (ids: string[]) => addMarks(ids.map(id => ({ id, at: Date.now() })))
+  const unmark = (ids: string[]) => { const d = new Set(ids); dropMarks(g => d.has(g.id)) }  // an unsent message taken back (Edit): its files in a tray again
+  const markLeft = (key: string, ids: string[]) => { if (ids.length) addMarks(ids.map(id => ({ id, at: Date.now(), key }))) }
+  const unmarkLeft = (key: string, ids: string[]) => { const d = new Set(ids); dropMarks(g => g.key === key && d.has(g.id)) }  // taken back to a list it left
   // Before each change and on each storage event: the stored list, with this tab's own picks the
   // read lacks (one older than this tab's write) unless marked gone from it. A chip this tab
   // finished is never set back: done; refused, when this tab picked it (a storage too full to save
@@ -1948,7 +1956,11 @@
   // list lacks, or dropped one marked gone: it is written back then.
   const syncDraft = (): boolean => {
     if (!draftKey) return false
+    if (unsaved.length) addMarks([])  // room again: this tab's refused marks go out now
     const stored = loadFiles(draftKey), gone = goneFrom(draftKey)
+    // only a stored mark is cause to write the list: one in this tab's memory alone, written as a
+    // drop, had another tab write the file back, and the two rewrote it at each other (the fifth review)
+    const onDisk = new Set(fresh(load(GONE, []) || []).filter(g => !g.key || g.key === draftKey).map(g => g.id))
     picked.drop([...goneFrom()])
     const next = stored.filter(x => !gone.has(x.id)).map(x => {
       const mine = draft.find(d => d.id === x.id)
@@ -1960,7 +1972,7 @@
     })
     const kept = draft.filter(d => picked.has(d.id) && !gone.has(d.id) && !next.some(x => x.id === d.id))
     draft = [...next, ...kept]
-    return kept.length > 0 || next.length !== stored.length
+    return kept.length > 0 || stored.some(x => onDisk.has(x.id))
   }
   // every conversation's list whose conversation can't take a message now, into All's: on the
   // server's state, each time the set that can changes (`homes`)
@@ -2000,10 +2012,12 @@
     draftKey = k; draft = []; syncDraft()
     if (was && mine.length) {  // moved here: this tab's own files come along, after what this conversation's list held
       const ids = mine.map(d => d.id), set = new Set(ids)
-      markLeft(was, ids); unmarkLeft(k, ids)
-      saveFiles(was, loadFiles(was).filter(d => !set.has(d.id)))
+      unmarkLeft(k, ids)
       for (const d of mine) if (!draft.some(x => x.id === d.id)) draft.push(d)
-      keepDraft()
+      // the new list saved before the old one loses them, as rehome: emptying first, a full
+      // storage left them in no stored list, lost at the next reload (the fifth review). Refused,
+      // they stay in the old list too, shown here from this tab's picks, and go with the next write that fits
+      if (keepDraft()) { markLeft(was, ids); saveFiles(was, loadFiles(was).filter(d => !set.has(d.id))) }
     }
     drawTray(); armSend(); if (draft.length) pump()
   }

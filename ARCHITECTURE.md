@@ -9440,23 +9440,25 @@ server's state, each time that set changes, every other conversation's list join
 reload) sat under Alpha's key once the list went, read by no view, and Alpha's
 message went without them (the second #1793 review).
 
-Marks for every tab are kept in `wb-chat-files-gone` (`GONE`, `{id, at, key?}`, kept a day, at most 500; `writeMarks`):
+Marks for every tab are kept in `wb-chat-files-gone` (`GONE`, `{id, at, key?}`, kept a day, at most 500). Additions go through `addMarks`; removals go through `dropMarks`, which writes the smaller stored list alone, so it fits where an addition wouldn't:
 - `markGone`: a mark without a key, for a file removed (✕, `unpick`) or sent (`clearTray`, which also drops the refused files this tab picked; another tab's refused files stay for it to decide). The file is gone from every list.
 - `markLeft`: a mark with a key, for a file a tab took along to another conversation (`trayTo`, or `rehome` into All's). The file is gone from that one list. `unmarkLeft` clears it when the file is taken back to that list.
 - `unmark`: Edit, taking an unsent message back, clears every mark of its files.
 
-A mark the storage refused is kept in that tab's memory (`unsaved`) and joins the next write that succeeds, so a full storage still honours it there. Only those: when a tab kept all of its own marks in memory, they outlived another tab's `unmark` or `unmarkLeft`, and the two tabs rewrote the list at each other for good (the fourth review).
+A mark the storage refused is kept in that tab's memory (`unsaved`). It joins the next write that succeeds, and each merge tries to write it. While it is held only in memory, it hides the file in that tab alone. The stored list keeps the file (`keepDraft`), and no list is written because of it. Two earlier versions failed:
+- A tab kept all of its own marks in memory. They outlived another tab's `unmark` or `unmarkLeft`, and the two tabs rewrote the list at each other for good (the fourth review).
+- A tab wrote a list because of a memory-only mark. Another tab then wrote the file back, the same loop (the fifth review).
 
-`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab and survives its reload. An id leaves `picked` when its file is marked gone. Beside the ids it keeps the tab's id. A duplicated tab copies sessionStorage, so on load a tab asks on the BroadcastChannel `wb-chat-tabs` whether a live tab holds its id. A copy is answered, takes a new id and starts with no picks. Without this, a copy claimed the original's files and took them to its own conversation (the fourth review).
+`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab and survives its reload. An id leaves `picked` when its file is marked gone. Beside the ids it keeps the tab's id. A duplicated tab copies sessionStorage, so on load a tab asks on the BroadcastChannel `wb-chat-tabs` whether a live tab holds its id. A copy is answered, takes a new id and starts with no picks. Without this, a copy claimed the original's files and took them to its own conversation (the fourth review). The asker always loses, so if the original was frozen or discarded while it was copied, the copy keeps the id, and the original takes a new one when it wakes or reloads. That case cannot be told apart from a real copy.
 
 A tab merges its tray with the stored list (`syncDraft`) at these points:
-- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo` (on both the list it leaves and the one it enters);
+- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo` (on both the list it leaves and the one it enters). `trayTo` saves the list it enters before the old one loses its files. If that save fails, the files stay in the old list as well, shown in this tab from its picks (the fifth review: emptying first left them in no stored list);
 - after `rehome`, when the tab shows All's. `rehome` saves All's list before it marks and empties the lists it moved; if the save fails it stops, and tries again at the next state. Emptying first, a full storage made a tab's own files leave every tray (the fourth review);
 - on each storage event of its list or `GONE`;
 - on a `pageshow` back from the bfcache.
 
 How the merge decides:
-- The stored list, minus the files marked gone from it, is the truth for other tabs' files.
+- The stored list, minus the files marked gone from it, is the truth for other tabs' files. A stored mark on a file still in the list is cause to write the cleaned list.
 - A tab keeps its own picks the read lacks, because the read can be older than its own write, and writes them back.
 - A chip finished here is never set back: a `done`, and a `refused` this tab picked.
 - A file this tab picked and still holds the bytes of keeps uploading, whatever refusal another tab without them stored. That tab's refusal gives way to the picker's state.
