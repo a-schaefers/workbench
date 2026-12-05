@@ -10786,7 +10786,9 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
   dispatching token's missing one never climbs to a home kept in git (404 `no_thread`). Of several live in a project, the one whose turn holds the
   caller's message (taken, or still waiting for its turn: `_waits_from`) comes first, then the most recently active: a later row in the user's own
   conversation there had the commander's Stop abort the user's turn (its second review). A conversation counts when its host can stop it (`_stoppable`: live, or its host running here,
-  an OpenCode session whose turn runs on with no TUI showing it, the fifteenth review). Nothing there is 404 `no_thread`, never the bare
+  an OpenCode session whose turn runs on with no TUI showing it, the fifteenth review), for the user's
+  token only and after every live one (an agent's gets what its sends reach; an idle background
+  session's newer row won the Stop: the sixteenth review). Nothing there is 404 `no_thread`, never the bare
   `not_found`, which a client reads as a Workbench with no interrupt (as it reads an older one's `403
   agent_forbidden` to an agent's token: the route outside its allow-list there).
 - **Kept.** `chat.interrupt` adds `{id, ts, thread, session, pid, by}` to `chat/interrupt.json`'s

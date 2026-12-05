@@ -707,16 +707,19 @@ Stops the turn a conversation is running, as Escape would in its terminal (`wb c
 JSON body, one of:
 - `{repo: <absolute path>}`: a live conversation in that project, nothing opened or made. Of
   several, the one whose turn holds a message from the caller (the user's, or the agent token's
-  own) comes first, then the most recently active: not always where a send would go. If none is on
-  the roster, the listening session is used when its directory is in that project.
-- `{thread: <id>}`: that live conversation.
+  own) comes first, then the most recently active: not always where a send would go. For the user's
+  token, an OpenCode session whose server still runs though no TUI shows it counts too, after every
+  live one. If none is on the roster, the listening session is used when its directory is in that
+  project.
+- `{thread: <id>}`: that conversation, while its host can stop it (live, or an OpenCode session
+  whose server still runs though no TUI shows it).
 - `{}`: the listening session's live conversation. A token scoped to one repository means that one.
 
 Several requests can be in flight at once, for the same conversation or for others.
 
 An agent's token stops what its sends would reach: by `thread`, a conversation its request
-opened or one lent to it (`403 not_yours`); by `repo` or `{}`, as above, never another token's
-headless one; always inside its repositories (`403 out_of_scope`; a
+opened or one lent to it (`403 not_yours`); by `repo` or `{}`, as above, but live ones only (never a
+session no TUI shows) and never another token's headless one; always inside its repositories (`403 out_of_scope`; a
 token scoped to several names one with `repo`, else `400`).
 
 The answer is `200 {stopped, answered, thread}`:

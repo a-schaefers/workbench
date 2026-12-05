@@ -4427,7 +4427,12 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
         raise RouteRefused(404, f"nothing of this token's runs in {str(repo)[:200]}", "no_thread") from None
     if scopes and not _within(want, scopes):
         raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
-    live = [t for t in threads() if _stoppable(t) and _where(t) == want and not others(t)]
+    # an agent's token gets only what its sends reach (route(): live ones); the user's also an
+    # OpenCode session no TUI shows (`_stoppable`, the fifteenth review), after every live one
+    # (the sixteenth review: an idle background session's newer row won the Stop, and an agent
+    # stopped a conversation none of its sends could reach)
+    live = [t for t in threads() if (t.get("live") or not agent and _stoppable(t))
+            and _where(t) == want and not others(t)]
     if live:
         # the one whose turn has the caller's message, before the most recently active: a later row
         # in the user's own conversation there made that one the newest, and the commander's Stop
@@ -4440,7 +4445,8 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
                                         for i, _ in taken_in(t["thread"], ("now", "into")))
                  or _waits_from(t["thread"], who)]
         idx = _offsets()
-        return {"thread": max(holds or live, key=lambda x: _active_at(x, idx))["thread"], "session": None}
+        pool = holds or [t for t in live if t.get("live")] or live
+        return {"thread": max(pool, key=lambda x: _active_at(x, idx))["thread"], "session": None}
     if lst and lst.get("session") and named_repo_or_none(lst.get("cwd")) == want and not theirs_listens():
         return {"thread": None, "session": lst["session"]}
     raise RouteRefused(404, f"no conversation in {want} runs now", "no_thread")

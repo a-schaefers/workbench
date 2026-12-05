@@ -4801,21 +4801,27 @@ export const register: Register = (on, options) => {
       mem.stop = null
       mem.turnId = ''
       const stopped = !!stop && stop.turn === e.turnId && e.isAborted === true
-      // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's
-      // subagents ended with it, and one left open here would hold every later notice back
-      for (const d of [...mem.termDialogs]) await termDialogDone($, d, undefined, stopped)
       // the turn's debts, taken with no await before the poll may give a message to the next turn
-      // (not busy from here): only these are this turn's to post, drop or settle (the sixth review)
+      // (not busy from here): only these are this turn's to post, drop or settle (the sixth review).
+      // Before the dialogs' settling too: busy while it awaited, a message the poll gave meanwhile
+      // went into this ended turn, got its answer (or "Interrupted") and its turn-end record
+      // (the sixteenth review, 2026-12-05)
       const owedIds = [...mem.chatOwed.keys()]
       mem.busy = false
       mem.skillTurn = false
       if (mem.chatQueued.size) void readQueued($)
+      const unseen = stopped ? unseenAtStop(owedIds) : new Set<string>() // before the record below takes its ids
+      // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's
+      // subagents ended with it, and one left open here would hold every later notice back.
+      // Settled before the answers go, as before: one the turn ended under brings the user back
+      // (away.json), which wb reads for who waits on the chat
+      const dialogs = (async () => { for (const d of [...mem.termDialogs]) await termDialogDone($, d, undefined, stopped) })()
       // the turn's answer to an owed web message goes first, then the turn-end record: raced, an
       // agent's wait could end on the record before the answer was in the thread (#1352). The
-      // record takes its start size at once, before a next turn's start replaces it, and the end
-      // waits on the post alone, as it did, not on the record's stat
-      const unseen = stopped ? unseenAtStop(owedIds) : new Set<string>() // before the record below takes its ids
-      const owed = stopped ? turnEndStopped($, stop!, owedIds, unseen).catch(() => {}) : owedAtTurnEnd($, String(e.answer ?? ''), owedIds).catch(() => {})
+      // record takes its ids and start size at once, before a next turn's start replaces them, and
+      // the end waits on the post alone, as it did, not on the record's stat
+      const owed = dialogs.catch(() => {}).then(() => stopped ? turnEndStopped($, stop!, owedIds, unseen)
+        : owedAtTurnEnd($, String(e.answer ?? ''), owedIds)).catch(() => {})
       if (stop && !stopped) void owed.then(async () => { for (const rid of stop.rids) await answerInterrupt($, rid, 'idle') })
       void chatTurnEnd($, owed, e)
       await owed

@@ -880,10 +880,10 @@ paths:
               properties:
                 repo:
                   type: string
-                  description: the project, an absolute path; its live conversation, the one holding the caller's message first, else the most recently active
+                  description: the project, an absolute path; its live conversation, the one holding the caller's message first, else the most recently active (for the user's token, then an OpenCode session no TUI shows)
                 thread:
                   type: string
-                  description: a live conversation's id (claude:… or opencode:…)
+                  description: a conversation's id (claude:… or opencode:…), live or an OpenCode session whose server still runs
       responses:
         "200":
           description: >-
@@ -1353,7 +1353,7 @@ components:
             $ref: "#/components/schemas/Error"
     NoThread:
       description: >-
-        no such conversation, no live one in that project, or nothing listens (no_thread); a
+        no such conversation, none whose host can stop it in that project, or nothing listens (no_thread); a
         Workbench without the route answers not_found (an agent's token: 403 agent_forbidden)
       content:
         application/json:

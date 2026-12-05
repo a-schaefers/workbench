@@ -390,6 +390,8 @@ const mtimes: Record<string, number> = {}
 const links: Record<string, string> = {}
 // a path whose stat in fakeTasks comes back only once its promise settles: a slow disk
 const statHeld: Record<string, Promise<void>> = {}
+// a path whose write in fakeTasks lands only once its promise settles
+const writeHeld: Record<string, Promise<void>> = {}
 
 function fakeTasks(on: any, files: Record<string, string>, dirs = ['fix-it'], scouted = true, ui: string[] = [], ears = true) {
   on('session.version', () => {
@@ -408,8 +410,8 @@ function fakeTasks(on: any, files: Record<string, string>, dirs = ['fix-it'], sc
     return { value: files[e.path] }
   })
   on('fs.write', (_: any, e: any) => {
-    files[e.path] = e.text
-    return { value: undefined }
+    const put = () => { files[e.path] = e.text; return { value: undefined } }
+    return e.path in writeHeld ? writeHeld[e.path].then(put) : put()
   })
   on('fs.exists', (_: any, e: any) => ({ value: Object.keys(files).some(p => p.startsWith(e.path)) }))
   const stat = (path: string) => {
@@ -8741,6 +8743,43 @@ test('wb chat interrupt: a message given while the stopped turn\'s end reads the
 
 test('a message given while a turn\'s end reads the chat stays owed to the next turn, never sent that turn\'s answer', async ($, on) => {
   await debtDuringTurnEnd($, on, false)
+})
+
+test('a message given while a turn\'s end settles a dialog left open at the terminal is the next turn\'s, never sent that turn\'s answer', async ($, on) => {
+  // the sixteenth review, 2026-12-05: the end took its debts only after settling the dialogs, still
+  // busy, so a message the poll gave meanwhile went into the ended turn: it got that turn's answer
+  // and its turn-end record
+  const { clock, files, calls, asked, line, into } = await interruptSession($, on, 'hold')
+  into.delivers = true                                                // a running turn would take it
+  files['/wb/chat/away.json'] = JSON.stringify({ at: clock.now() / 1000, by: 'page' })
+  await messageTo(files, line, 'm1')
+  await clock.advance(31_000)
+  expect(asked.filter(a => a.includes('Status m1'))).toHaveLength(1)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  await $.classic.PermissionRequest({ tool_name: 'Bash', tool_input: { command: 'make deploy' } } as any)
+  let release = () => {}
+  writeHeld['/wb/chat/away.json'] = new Promise<void>(r => { release = r })  // settling it brings the user back: held
+  const ended = $.turn.complete({ ...endTurn('t1'), answer: 'Answer one.' })
+  await clock.advance(10)
+  await messageTo(files, line, 'm1', 'm2')                            // meanwhile
+  const into2 = into.sent.filter(t => t.includes('Status m2')), asked2 = asked.filter(a => a.includes('Status m2'))
+  const early = calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer'))  // the answer waits on the dialog's settling
+  delete writeHeld['/wb/chat/away.json']                              // released before any expect: no later test waits on it
+  release()
+  expect(into2).toEqual([])                                           // not into the ended turn
+  expect(asked2).toHaveLength(1)                                      // its own turn
+  expect(early).toEqual([])
+  await ended                                                         // the dialog settled: the end waited on it
+  await clock.advance(3000)
+  const posted = () => calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))
+  const turnsEnded = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(posted()).toEqual([['--text=Answer one.', '--to=m1']])
+  expect(turnsEnded()).toEqual([['m1']])
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(posted().at(-1)).toEqual(['--text=Answer two.', '--to=m2'])
+  expect(turnsEnded()).toEqual([['m1'], ['m2']])
 })
 
 test('wb chat interrupt: a Stop pressed before the running turn began is answered idle, unless that turn\'s stop is already under way', async ($, on) => {
