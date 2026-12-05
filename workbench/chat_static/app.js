@@ -2672,9 +2672,7 @@
             for (const d of moved) {
                 if (all.some(x => x.id === d.id))
                     continue;
-                // a pick a refused move left here, shown in this tab's other tray, moves as itself: merged,
-                // it left that tray (the seventeenth review)
-                const t = picked.has(d.id) && draftKey !== k ? undefined : twin(all, d);
+                const t = twin(all, d);
                 if (!t) {
                     all.push(d);
                     continue;
@@ -2724,7 +2722,7 @@
         draft = [];
         syncDraft();
         if (was && mine.length) { // moved here: this tab's own files come along, after what this conversation's list held
-            const set = new Set(mine.map(d => d.id)), twins = [];
+            const set = new Set(mine.map(d => d.id)), twins = [], swapped = [];
             // the same file already in this list under another id: that copy is this tab's, one copy, not
             // two (the sixteenth review: merged by id, the message sent it twice)
             for (const d of mine) {
@@ -2735,7 +2733,7 @@
                     draft.push(d);
                 else if (better(d, t)) {
                     draft[draft.indexOf(t)] = d;
-                    markGone([t.id]);
+                    swapped.push([d, t]);
                 } // the uploaded one kept (the seventeenth review)
                 else {
                     twins.push(d.id);
@@ -2758,9 +2756,25 @@
             if (keepDraft()) {
                 markLeft(was, ids);
                 saveFiles(was, loadFiles(was).filter(d => !set.has(d.id)));
+                if (swapped.length)
+                    markGone(swapped.map(([, t]) => t.id)); // only once d is in the stored list
             }
-            else
+            else {
                 strays = true;
+                // refused, the twin stays this list's copy: marked gone before the save, it left the other
+                // tabs' tray while the stored list never held the one kept (the eighteenth review)
+                for (const [d, t] of swapped) {
+                    draft[draft.indexOf(d)] = t;
+                    own([t.id]);
+                    waits.push(handOver(d.id, t));
+                }
+                if (swapped.length) {
+                    const out = swapped.map(([d]) => d.id);
+                    markGone(out);
+                    picked.drop(out);
+                    saveFiles(was, loadFiles(was).filter(d => !out.includes(d.id)));
+                }
+            }
         }
         drawTray();
         armSend();
@@ -2795,6 +2809,7 @@
             }
             if (r.status !== 404)
                 throw new Error('HTTP ' + r.status);
+            await handing.get(f.id); // its bytes on their way from a twin: a pump before them refused it (the eighteenth review)
             const blob = bytes.get(f.id) || await db.get(f.id);
             // a file another tab picked under ELSEWHERE_MS ago, its bytes not stored here yet: that tab
             // uploads it, so this one tries again later. It refused at once, while the picking tab was
@@ -2956,8 +2971,9 @@
     }
     // of two copies of one file, the moved one is kept over the one in the list only when it is uploaded
     // (or has its bytes here) and the other isn't: kept the other way, an uploaded file was discarded
-    // for one this tab couldn't upload (the seventeenth review)
-    const ready = (d) => d.state === 'done' || bytes.has(d.id);
+    // for one this tab couldn't upload (the seventeenth review). A refused one never: its bytes stay,
+    // and it was kept over a twin still uploading (the eighteenth)
+    const ready = (d) => d.state === 'done' || (d.state !== 'refused' && bytes.has(d.id));
     const better = (d, t) => ready(d) && !ready(t);
     const twin = (list, f) => f.mod ? list.find(d => d.id !== f.id && d.state !== 'refused' && d.name === f.name && d.size === f.size && d.mod === f.mod) : undefined;
     // the bytes of one id given to its twin, unless that one is uploaded or has its own here: an
@@ -2980,8 +2996,13 @@
             put(b);
             return Promise.resolve();
         }
-        return db.get(from).then(put);
+        const p = db.get(from).then(put);
+        handing.set(to.id, p);
+        p.finally(() => { if (handing.get(to.id) === p)
+            handing.delete(to.id); });
+        return p;
     }
+    const handing = new Map(); // hand-overs reading IndexedDB, by the id they give to
     function claim(name, size, mod) {
         const same = draft.filter(d => d.name === name && d.size === size && d.mod === mod), live = same.find(d => d.state !== 'refused');
         if (live) {
