@@ -2072,7 +2072,7 @@ const mem = {
   ranSaid: '', // the roster report last made (`<thread>|<what ran>`): made once a change (reportRan)
   ranOff: false, // wb has no `chat thread --model`: not asked again this load
   turnModel: { turn: '', model: '' }, // the model the engine named on that turn's first step: a later one naming another is its fallback (driverStep)
-  stepAt: 0, // when that turn's latest main-loop step began (ms; 0 none heard): a message given after it never reached the model (owedStopped)
+  stepAt: 0, // when that turn's latest main-loop step began, else its start (ms; 0 unknown: a reload, none unseen): a message given after it never reached the model (owedStopped)
   interruptSeen: new Set<string>(), // wb chat interrupt requests this load acted on: each once
   stop: null as Stop | null, // the stop of that turn in progress, and the requests waiting on it (readInterrupt)
   queued: [] as string[], // turns for Claude that a command asked for
@@ -3910,7 +3910,10 @@ async function reportRan($: any) {
 // the turn-end record alike, so owedStopped and chatTurnEnd step past them and the next turn
 // answers and ends them. chatTurnEnd ended them at once, before owedStopped kept them owed: wb
 // counted the message's turn done and an agent's wait ended with no reply (wb chat interrupt's
-// fourteenth review, 2026-12-05). With no step heard, the turn's own prompt is all it had: none.
+// fourteenth review, 2026-12-05). With no step yet, the floor is the turn's start (turn.start): a
+// message given into it before its first step was in no request either (it went into --to and was
+// called Interrupted: the fifteenth review), while its own prompt, given before the start, was
+// read. 0, a module reloaded mid-turn with no step heard: what it had is unknown, none unseen.
 function unseenAtStop(owedIds: string[]): Set<string> {
   const unseen = new Set<string>()
   if (!mem.stepAt) return unseen
@@ -4849,12 +4852,17 @@ export const register: Register = (on, options) => {
       mem.busy = true
       mem.turnId = e.turnId // what `wb chat interrupt` aborts (readInterrupt)
       mem.turnStartedAt = Infinity // until the clock answers: a Stop read meanwhile came before it
-      mem.stepAt = 0 // no step of this turn yet
+      mem.stepAt = 0 // no step of this turn yet: its start once the clock answers
       mem.submitted = false
       chatTurnStart($)
       void poll($) // the chat page shows "working" now
       const at = await $.clock.now()
-      if (mem.turnId === e.turnId) mem.turnStartedAt = at
+      if (mem.turnId === e.turnId) {
+        mem.turnStartedAt = at
+        // a message given after the start, before the first step, was in no request (unseenAtStop,
+        // the fifteenth review, 2026-12-05); a step begun meanwhile has its own time
+        if (!mem.stepAt) mem.stepAt = at
+      }
     }
     return next(e)
   })

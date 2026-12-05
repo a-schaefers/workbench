@@ -381,6 +381,18 @@ class Interrupt(Served):
         self.assertEqual(took, [1])
         self.assertEqual([r["thread"] for r in seen], [tid])                     # its host asked
 
+    def test_an_opencode_conversation_no_tui_shows_is_still_stopped_by_its_server(self):
+        # its fifteenth review: its turn ran on in the server after the TUI moved to another
+        # session, not "live" (no TUI shows it), and a Stop of it was 404
+        tid = chat.thread_register("opencode", "ses_bg", self.proc(), cwd=self.app)[0]
+        self.assertFalse(next(t for t in chat.threads() if t["thread"] == tid).get("live"))
+        self.assertEqual(chat.interrupt_target(thread=tid)["thread"], tid)
+        self.assertEqual(chat.interrupt_target(repo=self.app)["thread"], tid)
+        seen = []
+        self.host("stopped", seen)
+        self.assertEqual(self.post({"thread": tid}), (200, {"stopped": True, "answered": True, "thread": tid}))
+        self.assertEqual([r["thread"] for r in seen], [tid])
+
     def test_a_headless_conversation_wb_runs_is_ended_by_wb_with_the_interrupted_reply(self):
         tid = self.live("s-app", self.app)
         with mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid), \
