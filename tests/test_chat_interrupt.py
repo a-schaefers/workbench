@@ -9,6 +9,7 @@ takes for a Workbench with no interrupt."""
 import http.client
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -281,6 +282,21 @@ class Interrupt(Served):
             self.assertTrue(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=store.now()))
         self.assertNotIn(late, [i for r in self.said(tid) for i in r.get("re") or []])
         self.assertNotIn(late, chat.newest_receipts())                          # still the next turn's
+
+    def test_a_dispatching_tokens_missing_project_never_stops_the_users_home_kept_in_git(self):
+        # its twelfth review: named_repo climbed from ~/repos/newproj to ~, and the user's
+        # conversation there was stopped
+        home = Path(self.tmp.name) / "home"
+        (home / "repos").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(home)], check=True)
+        with mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.live("s-home", str(home))
+            chat.agent_add("hermes", dispatch="claude", new_under=["~/repos"])
+            rec = chat.agent_tokens()["hermes"]
+            for repo in ("~/repos/newproj", str(home / "notes")):
+                with self.subTest(repo=repo), self.assertRaises(chat.RouteRefused) as got:
+                    chat.interrupt_target(repo, name="hermes", rec=rec)
+                self.assertEqual(got.exception.code, "no_thread")
 
     def test_an_agent_never_stops_another_tokens_conversation_wb_runs_live_in_tmux(self):
         # its eighth review: hosted by the Claude Code wb started in tmux, it counted as a terminal's

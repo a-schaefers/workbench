@@ -4403,7 +4403,14 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
             return {"thread": None, "session": lst["session"]}
         idx = _offsets()
         return {"thread": max(mine, key=lambda x: _active_at(x, idx))["thread"], "session": None}
-    want = named_repo(repo)
+    # the project as route() resolves a send's: a dispatching token's missing project never climbs
+    # to a home kept in git, whose conversation was stopped instead (its twelfth review)
+    try:
+        want = _dispatch_repo(repo, rec) or named_repo(repo)
+    except RouteRefused as e:
+        if e.code != "not_allowed_here":
+            raise
+        raise RouteRefused(404, f"nothing of this token's runs in {str(repo)[:200]}", "no_thread") from None
     if scopes and not _within(want, scopes):
         raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
     live = [t for t in threads() if t.get("live") and _where(t) == want and not others(t)]
