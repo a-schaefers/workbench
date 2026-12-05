@@ -2469,6 +2469,18 @@
     const picked = new Set(); // the ids this tab put in a tray (picked, or an unsent message's taken back)
     const keepDraft = () => { if (draftKey)
         saveFiles(draftKey, draft); };
+    // Before a change, the stored list when it holds every file this tab has: another tab's file
+    // added since this tab last read it comes in, never written over. An upload that finished in one
+    // tab saved its older list over a file just picked in another, and that file left the tray (the
+    // #1793 browser check's flake, seen three times, 2026-12-04). A list missing one of this tab's
+    // (a storage that refused the write, or another tab that sent it) is left as before.
+    const freshDraft = () => {
+        if (!draftKey)
+            return;
+        const stored = loadFiles(draftKey);
+        if (draft.every(d => stored.some(x => x.id === d.id)))
+            draft = stored;
+    };
     // every conversation's list whose conversation can't take a message now, into All's: on the
     // server's state, each time the set that can changes (`homes`)
     let homes = null;
@@ -2646,6 +2658,7 @@
             pumpTries = 0;
     }
     function setChip(id, change) {
+        freshDraft();
         const d = draft.find(x => x.id === id);
         if (!d)
             return; // removed meanwhile
@@ -2657,6 +2670,7 @@
         armSend();
     }
     function addFiles(list) {
+        freshDraft();
         const lim = limits();
         for (const file of list) {
             if (draft.some(d => d.name === file.name && d.size === file.size && d.mod === file.lastModified))

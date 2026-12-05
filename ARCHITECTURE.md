@@ -9438,7 +9438,7 @@ is kept only while that conversation can take a message (listed and live, `trayT
 server's state, each time that set changes, every other conversation's list joins All's
 (`rehome`): `picked` is one tab's memory, so after a reload, or from a tab since closed, the files
 picked in Alpha's view sat under Alpha's key once the list went, read by no view, and Alpha's
-message went without them (the second #1793 review). Bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
+message went without them (the second #1793 review). A chip's change (`setChip`) and a pick (`addFiles`) first take the stored list when it holds every file the tab has (`freshDraft`): an upload finishing in one tab saved its older list over a file just picked in another, which left the tray (the #1793 check's flake, 2026-12-04). Bytes in IndexedDB (`wb-chat`, `files`) until the message lands; `pump` uploads one
 at a time (XHR; `STALL_MS` 30 s without progress retries the same id), after a `GET` asking whether the
 computer has it, given up after `POST_MS` (one that never answered held `pump` and `flush`, #1390); edit restores the files, the
 `about` (`setAbout`, #843) and the words before the box's (#958); thumbnails load near view
@@ -17319,7 +17319,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   (`how: "withdrawn"`) ↔ `chat.thread`'s `withdrawn` ↔ `app.ts`'s `addressedMeta` ↔ docs/chat-api.md and chat-api.yaml;
   `chat.taken_in` ↔ the hosts' acks (`--how now`, the thread on the receipt) and turn ends; `test_chat_threads.Addressed`'s
   `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 and #1795 checks ↔ `sendTo`, `destFor`, `askTo`, `address`, `heldTo`, `Outgoing.tab`, `Outgoing.view`, `#th-pick`, `#th-ro`; their
-  #1793 checks ↔ `filesKey`, `trayThread`, `trayTo`, `rehome`, `picked`.
+  #1793 checks ↔ `filesKey`, `trayThread`, `trayTo`, `rehome`, `picked`, `freshDraft`.
 - **Owed answers** (#1705): `chat.OWED_HOW` ↔ the hosts' ack `--how` words; `chat.answers` ↔ the mod's `owedAtTurnEnd` and
   `chat.owed` (one rule, by conversation there); `wb status`'s `owed: ` opening ↔ the mod's prompt.context and the plugin's
   `openListed` (kept after `no open tasks`); `chat.owed_note` ↔ `Task.notify`'s kinds and the skill's *Agents on the web chat*;
