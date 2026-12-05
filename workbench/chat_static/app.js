@@ -615,14 +615,14 @@
                     unmark(back);
                     own(back);
                     syncDraft(); // sent ids, in this tab's tray again
+                    const waits = [];
                     for (const f of m.files || []) {
                         if (draft.some(d => d.id === f.id))
                             continue;
                         // the same file picked again since (a new id): that copy, this tab's now (the fourteenth review)
-                        const mod = f.mod;
-                        if (mod && claim(f.name, f.size, mod)) {
-                            db.del(f.id);
-                            bytes.delete(f.id);
+                        const mod = f.mod, live = mod ? claim(f.name, f.size, mod) : null;
+                        if (live) {
+                            waits.push(handOver(f.id, live));
                             continue;
                         }
                         draft.push({ mod: 0, ...f, state: 'up' });
@@ -630,7 +630,7 @@
                     }
                     keepDraft();
                     drawTray();
-                    pump();
+                    Promise.all(waits).then(() => pump()); // the bytes handed over first
                     // what the box holds now is kept after the old words, never replaced: typed after the
                     // refusal, it was lost, the undo history with it (2026-11-21, the audit of #958)
                     const typed = input.value.trim();
@@ -2665,12 +2665,19 @@
         if (!lists.length)
             return;
         const left = goneFrom(FILES), all = loadFiles(FILES).filter(d => !left.has(d.id)), from = new Map();
+        const twins = []; // the same file in All's list under another id: one copy (the sixteenth review)
         for (const k of lists) {
             const off = goneFrom(k), moved = loadFiles(k).filter(d => !off.has(d.id));
             from.set(k, moved.map(d => d.id));
-            for (const d of moved)
-                if (!all.some(x => x.id === d.id))
+            for (const d of moved) {
+                if (all.some(x => x.id === d.id))
+                    continue;
+                const t = twin(all, d);
+                if (t)
+                    twins.push([d, t]);
+                else
                     all.push(d);
+            }
         }
         // All's list saved before the sources are emptied: a storage too full to save it had them
         // emptied and marked, and a tab's own files left every tray (the fourth review)
@@ -2684,11 +2691,17 @@
             markLeft(k, ids);
             saveFiles(k, []);
         } // a tab still showing that list never writes them back
+        const waits = twins.map(([d, t]) => { if (picked.has(d.id)) {
+            own([t.id]);
+            picked.drop([d.id]);
+        } return handOver(d.id, t); });
+        if (twins.length)
+            markGone(twins.map(([d]) => d.id));
         if (draftKey === FILES) {
             syncDraft();
             drawTray();
             armSend();
-            pump();
+            Promise.all(waits).then(() => pump());
         } // this tab's own write: no storage event here
     }
     function trayTo() {
@@ -2698,16 +2711,32 @@
         if (k === was)
             return;
         syncDraft(); // the files it takes along: as they are now, none another tab sent, removed or moved
-        const mine = draft.filter(d => picked.has(d.id));
+        const mine = draft.filter(d => picked.has(d.id)), waits = [];
         draftKey = k;
         draft = [];
         syncDraft();
         if (was && mine.length) { // moved here: this tab's own files come along, after what this conversation's list held
-            const ids = mine.map(d => d.id), set = new Set(ids);
-            unmarkLeft(k, ids);
-            for (const d of mine)
-                if (!draft.some(x => x.id === d.id))
+            const set = new Set(mine.map(d => d.id)), twins = [];
+            // the same file already in this list under another id: that copy is this tab's, one copy, not
+            // two (the sixteenth review: merged by id, the message sent it twice)
+            for (const d of mine) {
+                if (draft.some(x => x.id === d.id))
+                    continue;
+                const t = twin(draft, d);
+                if (t) {
+                    twins.push(d.id);
+                    own([t.id]);
+                    waits.push(handOver(d.id, t));
+                }
+                else
                     draft.push(d);
+            }
+            if (twins.length) {
+                markGone(twins);
+                picked.drop(twins);
+            }
+            const ids = mine.map(d => d.id).filter(id => !twins.includes(id));
+            unmarkLeft(k, ids);
             // the new list saved before the old one loses them, as rehome: emptying first left them in no
             // stored list (the fifth review). Refused (a full storage), they stay shown here from this
             // tab's picks and in the old list, and the next save of this tab's list that fits takes them
@@ -2723,7 +2752,7 @@
         drawTray();
         armSend();
         if (draft.length)
-            pump();
+            Promise.all(waits).then(() => pump());
     }
     const sendable = () => draft.filter(d => d.state !== 'refused');
     function armSend() { sendBtn.disabled = !(input.value.trim() || sendable().length); }
@@ -2875,8 +2904,11 @@
         syncDraft();
         const lim = limits();
         for (const file of list) {
-            if (claim(file.name, file.size, file.lastModified))
-                continue; // the same file again
+            const live = claim(file.name, file.size, file.lastModified); // the same file again
+            if (live) {
+                handOver('', live, file);
+                continue;
+            }
             const d = { id: newId(), name: file.name || 'pasted', size: file.size, type: file.type || '', mod: file.lastModified || 0, state: 'up', at: Date.now() };
             const ok = sendable(), room = lim.message - ok.reduce((n, x) => n + x.size, 0);
             const why = ok.length >= lim.files ? t('one message takes {n} files: send these first', { n: lim.files })
@@ -2909,17 +2941,40 @@
         for (const id of ids)
             picked.add(id);
     }
+    const twin = (list, f) => f.mod ? list.find(d => d.id !== f.id && d.state !== 'refused' && d.name === f.name && d.size === f.size && d.mod === f.mod) : undefined;
+    // the bytes of one id given to its twin, unless that one is uploaded or has its own here: an
+    // adopted copy whose picking tab never stored them was refused at once (the sixteenth review)
+    function handOver(from, to, have) {
+        const drop = () => { if (from !== to.id) {
+            db.del(from);
+            bytes.delete(from);
+        } };
+        if (to.state === 'done' || bytes.has(to.id)) {
+            drop();
+            return Promise.resolve();
+        }
+        const put = (b) => { if (b && !bytes.has(to.id)) {
+            bytes.set(to.id, b);
+            db.put(to.id, b);
+        } drop(); };
+        const b = have || bytes.get(from);
+        if (b) {
+            put(b);
+            return Promise.resolve();
+        }
+        return db.get(from).then(put);
+    }
     function claim(name, size, mod) {
         const same = draft.filter(d => d.name === name && d.size === size && d.mod === mod), live = same.find(d => d.state !== 'refused');
         if (live) {
             if (!picked.has(live.id))
                 own([live.id]);
-            return true;
+            return live;
         }
         for (const d of same)
             if (picked.has(d.id))
                 unpick(d.id);
-        return false;
+        return null;
     }
     // A mark a full storage refused is tried again once the list is written without the file, in
     // the room that shrink made: skipped, a tab that still held the file (its pick, in memory) wrote
