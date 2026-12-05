@@ -3659,12 +3659,17 @@ function settledBy(replied: Row[], id: string, o: Owed): boolean {
   const toWhom = (m: any) => (Array.isArray(m.to) && m.to.length ? m.to : ['user']).includes(o.agent || 'user')
   return replied.some(m => Number(m.ts ?? 0) * 1000 >= o.at && ((mine(m) && toWhom(m)) || (Array.isArray(m.re) && m.re.includes(id))))
 }
-async function owedAtTurnEnd($: any, answer: string) {
-  if (!mem.chatOwed.size) return
+// `owedIds`: the debts as the turn ended, taken before any await (turn.complete): a message the
+// listener gave meanwhile, the turn already over (not busy), is the next turn's, and read live
+// after the tail's read it was settled or named here (wb chat interrupt's sixth review, 2026-12-05)
+async function owedAtTurnEnd($: any, answer: string, owedIds: string[]) {
+  if (!owedIds.length) return
   const replied = await claudeReplies($)
   // an answer to post, for one sender → the messages it answers
   const due = new Map<string, { text: string; ids: string[] }>()
-  for (const [id, o] of [...mem.chatOwed]) {
+  for (const id of owedIds) {
+    const o = mem.chatOwed.get(id)
+    if (!o) continue
     if (settledBy(replied, id, o)) {
       mem.chatOwed.delete(id)
       continue
@@ -3750,8 +3755,8 @@ async function stopForInterrupt($: any, id: string) {
 // before the turn-end record, for an agent's wait ends on that record: first, it ended with no
 // reply (wb chat interrupt's review, 2026-12-05). Every rid's answer carries the dropped ids, wb
 // replying once: on the first alone, a refused or late first answer lost them (the second review).
-async function turnEndStopped($: any, stop: Stop) {
-  const dropped = await owedStopped($)
+async function turnEndStopped($: any, stop: Stop, owedIds: string[]) {
+  const dropped = await owedStopped($, owedIds)
   for (const rid of stop.rids) await answerInterrupt($, rid, 'stopped', dropped)
 }
 // A turn this mod stopped for a request (2026-12-05) posts no partial answer as the owed reply: wb
@@ -3762,11 +3767,15 @@ async function turnEndStopped($: any, stop: Stop) {
 // review, 2026-12-05). The next turn's end posts it, as owedAtTurnEnd retries any. One Claude
 // answered in the turn (`wb chat reply --to user`, naming no id) is settled as owedAtTurnEnd
 // settles it, never named for "Interrupted": the stopped path skipped that check (wb chat
-// interrupt's fourth review, 2026-12-05; wb filters such ids too).
-async function owedStopped($: any): Promise<string[]> {
+// interrupt's fourth review, 2026-12-05; wb filters such ids too). Only the debts as the turn
+// ended (`owedIds`, owedAtTurnEnd's): one given during the tail's read, for the next turn, was
+// answered "Interrupted" and that turn's real answer never posted (the sixth review).
+async function owedStopped($: any, owedIds: string[]): Promise<string[]> {
   const dropped: string[] = []
-  const replied = mem.chatOwed.size ? await claudeReplies($) : []
-  for (const [id, o] of [...mem.chatOwed]) {
+  const replied = owedIds.length ? await claudeReplies($) : []
+  for (const id of owedIds) {
+    const o = mem.chatOwed.get(id)
+    if (!o) continue
     if (settledBy(replied, id, o)) mem.chatOwed.delete(id)
     else if (o.grace > 0) o.grace--
     else if (!o.answer) {
@@ -4727,6 +4736,9 @@ export const register: Register = (on, options) => {
       // the dialogs at the terminal are over too, an interrupt's included (#959): the turn's
       // subagents ended with it, and one left open here would hold every later notice back
       for (const d of [...mem.termDialogs]) await termDialogDone($, d, undefined, stopped)
+      // the turn's debts, taken with no await before the poll may give a message to the next turn
+      // (not busy from here): only these are this turn's to post, drop or settle (the sixth review)
+      const owedIds = [...mem.chatOwed.keys()]
       mem.busy = false
       mem.skillTurn = false
       if (mem.chatQueued.size) void readQueued($)
@@ -4734,7 +4746,7 @@ export const register: Register = (on, options) => {
       // agent's wait could end on the record before the answer was in the thread (#1352). The
       // record takes its start size at once, before a next turn's start replaces it, and the end
       // waits on the post alone, as it did, not on the record's stat
-      const owed = stopped ? turnEndStopped($, stop!).catch(() => {}) : owedAtTurnEnd($, String(e.answer ?? '')).catch(() => {})
+      const owed = stopped ? turnEndStopped($, stop!, owedIds).catch(() => {}) : owedAtTurnEnd($, String(e.answer ?? ''), owedIds).catch(() => {})
       if (stop && !stopped) void owed.then(async () => { for (const rid of stop.rids) await answerInterrupt($, rid, 'idle') })
       void chatTurnEnd($, owed, e)
       await owed

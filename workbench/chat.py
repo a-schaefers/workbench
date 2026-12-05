@@ -4486,11 +4486,15 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
         raise ValueError(f"{rid} is no interrupt asked now")
     to = [i for i in dict.fromkeys(to or ()) if isinstance(i, str) and 0 < len(i) <= 64][:200]
     tid = thread or req.get("thread")
-    row = interrupt_answer(rid) or store.append_jsonl(
-        chat_dir() / INTERRUPTS, {"id": rid, "verdict": verdict, "ts": store.now(),
-                                  **({"thread": tid} if tid else {}), **({"to": to} if to else {})})
+    had = interrupt_answer(rid)
+    # the answer row last: its asker returns at it, and returned `stopped` before the reply and its
+    # turn end were on disk (its sixth review)
+    def answered() -> dict:
+        return had or store.append_jsonl(
+            chat_dir() / INTERRUPTS, {"id": rid, "verdict": verdict, "ts": store.now(),
+                                      **({"thread": tid} if tid else {}), **({"to": to} if to else {})})
     if verdict != "stopped" or not to:
-        return row
+        return answered()
     got = newest_receipts()
     rows = [r for r in store.read_jsonl_tail(chat_dir() / "messages.jsonl", THREAD_BYTES)
             if isinstance(r, dict) and r.get("from") == "claude"]
@@ -4519,7 +4523,7 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
             reply(INTERRUPTED, to=open_ids, auto=True, **({"thread": tid} if tid else {}),
                   **({"turn_by": by} if by else {}))
             turn_ended(open_ids, by=by, thread=tid)  # the host's own turn end follows: one more, harmless
-    return row
+    return answered()
 
 
 def route_view(msg: dict) -> dict:

@@ -724,9 +724,11 @@ The answer is `200 {stopped, answered, thread}`:
   "Interrupted: the turn was stopped before it answered." (`auto`, `re` naming them), so none stays
   owed and a wait on one ends with that reply. A message that arrived behind the turn waits for the
   next one.
-- `stopped: false, answered: true`: nothing was running.
-- `answered: false`: the conversation's host didn't answer within 5 seconds (one from before this
-  route, or one busy).
+- `stopped: false, answered: true`: nothing was stopped: nothing was running, the turn finished
+  as the Stop came, or its host couldn't stop it.
+- `answered: false`: the conversation's host didn't answer within 5 seconds. One busy may still
+  stop the turn and post the Interrupted reply later (up to 2 minutes); one from before this route
+  never will.
 
 The conversation's host stops its own turn: the Claude Code mod through its host's turn abort,
 the OpenCode plugin through `session.interrupt`. Nothing is typed into a terminal, so no prompt

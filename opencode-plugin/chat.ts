@@ -134,7 +134,10 @@ export interface ToolEditor {
   }): void
 }
 // client/src/promise/generated/types.ts: every event is `{id, type, data}`
-export interface OcEvent { readonly id?: string; readonly type: string; readonly data?: Row }
+// `created`: when OpenCode published it (core/src/bus.ts, `Clock.currentTimeMillis`, this very
+// process's clock: the server part runs in it), on every event (schema/src/event.ts, 2.3.2 and 2.4.1;
+// plugin/src/promise/event.ts hands the client's whole `OpenCodeEvent` over)
+export interface OcEvent { readonly id?: string; readonly type: string; readonly data?: Row; readonly created?: number }
 
 export const EVENTS = [
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed',
@@ -769,7 +772,8 @@ export class ChatLane {
   // then posted its partial answer (review round 3, 2026-12-05). A turn that finished as Stop came
   // is answered idle by stopCall (`{interrupted: false}`); a stop INTERRUPT_END_MS old ended unheard,
   // and goes at the next end with no answer: its requests are long gone at wb.
-  async ended(sid: string, done = false, interrupted = false) {
+  // ``at``: when OpenCode published the interrupted end (its event's `created`)
+  async ended(sid: string, done = false, interrupted = false, at?: number) {
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
     // the turn and its debts taken before any await: several feeds hand events over at once, and
@@ -779,7 +783,13 @@ export class ChatLane {
     this.turns.delete(sid)
     const debts = new Set([...this.owed].filter(([, o]) => o.session === sid).map(([id]) => id))
     const queue = this.stopQueue(sid)
-    const stop = interrupted ? queue.shift() : undefined
+    // a stop is tied to the execution it stopped by time, for OpenCode's events name no execution
+    // and session.interrupt returns only whether it stopped one: an interrupted end published
+    // before the stop's call is an earlier execution's, the user's own Escape still queued in the
+    // feed while the next turn began and the Stop stopped that one, and took its stop: wb was told
+    // `stopped` with the earlier turn's debts, and the stopped turn's end posted its partial answer
+    // (review round 6, 2026-12-05). An event without `created` (none OpenCode sends) takes it as ever
+    const stop = interrupted && queue[0] && (at === undefined || at >= queue[0].at) ? queue.shift() : undefined
     if (!queue.length) this.stops.delete(sid)
     if (stop) {
       const dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
@@ -886,7 +896,7 @@ export class ChatLane {
       case 'session.execution.started': return this.started(sid)
       case 'session.execution.succeeded': return this.ended(sid, true)
       case 'session.execution.failed': return this.ended(sid)
-      case 'session.execution.interrupted': return this.ended(sid, false, true)
+      case 'session.execution.interrupted': return this.ended(sid, false, true, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))
       case 'session.text.ended': return this.text(sid, String(d.assistantMessageID ?? ''), String(d.text ?? ''))

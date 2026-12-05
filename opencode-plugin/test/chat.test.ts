@@ -1214,3 +1214,29 @@ test('a request after a stop was accepted asks OpenCode again: a newer turn runn
     expect(w.lane.stops.size).toBe(0)
   }
 })
+
+test('the user\'s own Escape on the turn before, its end still queued, never takes the stop of the turn the Stop stopped after it (review round 6)', async () => {
+  // A's interrupted end was still in the feed as B began and the Stop stopped B: A's end took B's
+  // stop, wb was told `stopped` with A's debts, and B's end posted its partial answer (2026-12-05)
+  const a = '1800000000000-abc123', b = '1800000000004-abc127'
+  const w = await busyTurn(a, 'A half')
+  const escaped = w.now()                                                // the user's Escape ends A: its event waits in the feed
+  w.tick(1_000)                                                          // B begins at once, and the Stop comes
+  hostStop(w)
+  stopReqs(w, rq(w, 'qqqqqqqqqqqqqqq1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  w.calls.length = 0
+  await w.lane.event({ id: 'xa', type: 'session.execution.interrupted', created: escaped, data: { sessionID: 'ses_root', reason: 'user' } })
+  expect(answersOf(w)).toEqual([])                                       // A's end: the user's Escape, as ever
+  expect(w.said().includes(`chat reply --turn-answer --if-owed --text=A half --to=${a}`)).toBe(true)
+  expect(w.lane.stops.get('ses_root')?.length).toBe(1)
+  await ev(w, 'sb', 'execution.started')
+  w.lane.owed.set(b, { session: 'ses_root', sender: 'user', answer: '' }) // B took a message, and said half
+  await ev(w, 'tb', 'text.ended', 'ses_root', { assistantMessageID: 'mb', text: 'B half' })
+  w.tick(500)
+  await w.lane.event({ id: 'xb', type: 'session.execution.interrupted', created: w.now(), data: { sessionID: 'ses_root', reason: 'user' } })
+  expect(answersOf(w)).toEqual([`chat interrupt qqqqqqqqqqqqqqq1 stopped --to ${b} --thread opencode:ses_root @ses_root`])
+  expect(w.said().some(s => s.includes('B half'))).toBe(false)
+  expect(w.lane.stops.size).toBe(0)
+})

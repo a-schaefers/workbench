@@ -887,8 +887,9 @@ paths:
       responses:
         "200":
           description: >-
-            stopped (its messages answered as interrupted), nothing running, or no answer from its
-            host within 5 seconds (answered false)
+            stopped (its messages answered as interrupted), nothing stopped (nothing running, done as
+            the Stop came, or its host couldn't stop it), or no answer from its host within 5 seconds
+            (answered false: a busy host may still stop it and reply later)
           content:
             application/json:
               schema:

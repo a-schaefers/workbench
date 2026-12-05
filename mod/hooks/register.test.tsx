@@ -8556,7 +8556,8 @@ async function interruptSession($: any, on: any, abort: 'ok' | 'refuse' | 'hold'
   const answers = () => calls.filter(a => a[0] === 'chat' && a[1] === 'interrupt')
   const aborts = (turnId: string, answer = '') => $.turn.complete({ ...endTurn(turnId), answer, isAborted: true, reason: 'aborted' })
   const key = JSON.parse(files['/wb/chat/listener.json']).session as string
-  return { clock, files, calls, aborted, asked, request, requests, answers, aborts, key, failing }
+  const line = async () => { wake(); await clock.advance(10) }       // a watcher's line: a poll
+  return { clock, files, calls, aborted, asked, request, requests, answers, aborts, key, failing, line }
 }
 const T1 = 'claude:sess-1'
 const THREAD = ['--thread', T1]
@@ -8689,6 +8690,47 @@ test('wb chat interrupt: a message Claude answered in the stopped turn with a re
   await $.turn.complete({ ...endTurn('t2'), answer: 'Something else.' })
   await clock.advance(3000)
   expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer'))).toEqual([])
+})
+
+// The sixth review, 2026-12-05: a turn's end read the debts live after its read of the chat's tail,
+// and the turn already over (not busy), a poll meanwhile gave a message to the next turn: a
+// stopped end named it for "Interrupted", a finished one posted its own answer to it
+async function debtDuringTurnEnd($: any, on: any, stopped: boolean) {
+  const { clock, files, calls, request, asked, answers, aborts, line } = await interruptSession($, on, 'hold')
+  const msg = (id: string, ts: number) => ({ id, ts, from: 'user', text: `Status ${id}`, thread: T1 })
+  const open = (...ms: any[]) => { files['/wb/chat/open.json'] = JSON.stringify({ messages: Object.fromEntries(ms.map(m => [m.id, m])) }) }
+  files['/wb/chat/messages.jsonl'] = JSON.stringify(msg('m1', 1_800_000_040)) + '\n'
+  open(msg('m1', 1_800_000_040))
+  await clock.advance(31_000)
+  expect(asked.filter(a => a.includes('Status m1'))).toHaveLength(1)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  if (stopped) await request('i1', { thread: T1 })
+  let release = () => {}
+  statHeld['/wb/chat/messages.jsonl'] = new Promise<void>(r => { release = r })   // the end's read of the tail waits
+  const ended = stopped ? aborts('t1', 'Half an ans') : $.turn.complete({ ...endTurn('t1'), answer: 'Answer one.' })
+  await clock.advance(10)
+  open(msg('m1', 1_800_000_040), msg('m2', clock.now() / 1000))       // a message for the next turn, meanwhile
+  await line()
+  expect(asked.filter(a => a.includes('Status m2'))).toHaveLength(1)
+  delete statHeld['/wb/chat/messages.jsonl']
+  release()
+  await ended
+  await clock.advance(3000)
+  const posted = () => calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))
+  if (stopped) expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD]])
+  else expect(posted()).toEqual([['--text=Answer one.', '--to=m1']])
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't2' })           // m2's own turn answers it
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(posted().at(-1)).toEqual(['--text=Answer two.', '--to=m2'])
+}
+
+test('wb chat interrupt: a message given while the stopped turn\'s end reads the chat stays owed to the next turn, never named for Interrupted', async ($, on) => {
+  await debtDuringTurnEnd($, on, true)
+})
+
+test('a message given while a turn\'s end reads the chat stays owed to the next turn, never sent that turn\'s answer', async ($, on) => {
+  await debtDuringTurnEnd($, on, false)
 })
 
 test('wb chat interrupt: a module reloaded mid-turn takes the turn\'s id from its next main-loop step', async ($, on) => {

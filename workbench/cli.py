@@ -10524,8 +10524,10 @@ def chat_interrupt(a) -> None:
         die("wb chat interrupt: that is this conversation's own turn")
     got = chat.interrupt(target, by="terminal")
     who = got["thread"] or "the listening session"
-    print(f"{who}: stopped" if got["stopped"] else f"{who}: nothing was running" if got["answered"]
-          else f"{who}: no answer (its host may predate wb chat interrupt)")
+    # `idle` is also a host that couldn't stop it, and a host that answers past the wait still
+    # stops it (its sixth review)
+    print(f"{who}: stopped" if got["stopped"] else f"{who}: nothing was stopped" if got["answered"]
+          else f"{who}: no answer yet (its host may still stop it, or predates wb chat interrupt)")
 
 
 def chat_thread(a) -> None:

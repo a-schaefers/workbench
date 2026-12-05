@@ -142,6 +142,22 @@ class Interrupt(Served):
         with mock.patch.object(store, "now", lambda: time.time() + chat.INTERRUPT_ANSWER_FOR + 1):
             self.assertIn("no interrupt asked now", fails("chat", "interrupt", rid, "stopped"))
 
+    def test_the_interrupted_reply_and_its_turn_end_are_written_before_the_answer_its_asker_returns_at(self):
+        # its sixth review: the asker returned `stopped` while the reply wasn't on disk yet
+        tid = self.live("s-app", self.app)
+        mid = self.taken(tid)
+        req = {"id": "fedcba9876543210", "ts": store.now(), "thread": tid, "session": None, "pid": None, "by": "user"}
+        chat._requests(lambda reqs: [*reqs, req])
+        seen = []
+        real = chat.turn_ended
+        def ended(*a, **k):
+            seen.append(chat.interrupt_answer(req["id"]))
+            return real(*a, **k)
+        with mock.patch.object(chat, "turn_ended", ended):
+            chat.interrupt_answered(req["id"], "stopped", tid, [mid])
+        self.assertEqual(seen, [None])                                          # no answer row yet
+        self.assertEqual(chat.interrupt_answer(req["id"])["verdict"], "stopped")
+
     def test_a_session_key_stop_counts_the_opencode_sessions_own_reply_to_the_sender(self):
         # its fifth review: with no thread named, none of the host's rows matched, and a message the
         # OpenCode session answered with `wb chat reply --to user` was told it never was
