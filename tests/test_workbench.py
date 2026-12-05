@@ -194,6 +194,18 @@ def _zombie(pid) -> bool:
         return False
 
 
+def until(cond, what: str, timeout: float = 120):
+    """Wait for ``cond()`` to hold and return its value. The deadline only bounds a hang: a test
+    waits on the state it needs, never on a guess at how long a busy CI runner takes to reach it
+    (no flaky tests: the owner, 2026-12-05)."""
+    deadline = time.monotonic() + timeout
+    while not (got := cond()):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"never {what} in {timeout:.0f} s")
+        time.sleep(POLL)
+    return got
+
+
 def wait_gone(pid, timeout=10) -> bool:
     # A killed process stays a zombie until its new parent reaps it, and kill(pid, 0) still finds
     # it: on a busy CI runner that outlasted the 10 s (2026-12-03, #1674's shard 3,
@@ -2848,13 +2860,16 @@ class Lifecycle(Base):
     def test_an_agent_flipping_a_line_with_reads_and_test_runs_between_is_stopped_by_a_guard_not_the_wall(self):
         # #1584 (the bar loop, 2026-11-26): read, edit 41 -> 43, test, read, edit 43 -> 41, test:
         # each edit reset the explore count and no block repeated in CYCLE, so every round ran to
-        # its 40-minute wall. The runner judges an edit by the tree it leaves
-        # the wall well past the guard: at 40 s a slow runner's 40-odd calls reached it first (CI,
-        # 2026-11-28: WSL and the newest-OpenCode run stopped it as "ran past its 0-minute limit")
-        self.start("t-flip", "flip", "--round-timeout", "900")
-        st = wait_phase("t-flip", {"stuck"}, timeout=600)
-        self.assertEqual((st["last"], st["nudges"]),
-                         ("40 tool calls without changing a file in the task, even after a nudge", 1))
+        # its 40-minute wall. The runner judges an edit by the tree it leaves.
+        # Nothing here races a clock (2026-12-05, the no-flaky-tests rule; CI runs 46097721995,
+        # 46097724868, 46496435375, 46978055231: a 40 s wall reached first, a second nudge, a
+        # hang): each flip waits for the runner to count its calls, so the guard comes at its call
+        # count however slow the runner; the round's wall is the default 40 minutes, never reached;
+        # and a guard that never fires ends the fake's turn, read here as review at once
+        self.start("t-flip", "flip")
+        st = wait_phase("t-flip", {"stuck", "review", "failed"}, timeout=600)
+        self.assertEqual((st["phase"], st["last"], st.get("nudges")), (
+            "stuck", "40 tool calls without changing a file in the task, even after a nudge", 1))
 
     def test_silence_is_stopped(self):
         self.start("t-hang", "hang", "--silence-timeout", "2")
@@ -2940,12 +2955,20 @@ class Lifecycle(Base):
 
     def test_a_job_left_in_the_background_spares_a_thinking_model_no_nudge(self):
         # #1386's fix waits on a command in the foreground only: one a shell call left running
-        # (a dev server) is no wait, and the model thinking beside it is nudged, then stopped
-        self.start("t-bgthink", "bgthink", "--think-timeout", "2", "--silence-timeout", "120")
-        # 120 s: a loaded runner was still in round 2, on its way to the stop, at 40 (2026-11-28)
+        # (a dev server) is no wait, and the model thinking beside it is nudged, then stopped.
+        # It flaked on CI ten times (runs 47006170055, 47085322169, 47224242829, 47225125219: each
+        # still running in round 2, never stuck), read on 2026-11-28 as a slow runner and given
+        # more time. It was the runner: the snapshot of what the call left running read the
+        # command mid-exec and missed it, so it counted as one in the foreground and no think
+        # stop came. runner._procs gives such a process its parent's environ (2026-12-03, tested
+        # alone, deterministically, by test_a_command_caught_mid_exec_counts_as_its_parents_run),
+        # and no failure since. Silence is an hour here, so only the think guard can stop the
+        # task: one that regresses never sticks, and the deadline only bounds that hang, never
+        # races a guard of its own length (silence was 120 s, the deadline 120: 2026-12-05)
+        self.start("t-bgthink", "bgthink", "--think-timeout", "2", "--silence-timeout", "3600")
         st = wait_phase("t-bgthink", {"stuck"}, timeout=120)
         self.assertIn("even after a nudge", st["last"])
-        self.assertEqual((st["nudges"], st["round"]), (1, 2))
+        self.assertEqual((st["nudges"], st["round"], st.get("guards")), (1, 2, {"think": 1}))
 
     def test_a_round_waiting_on_a_background_job_keeps_its_model_loaded(self):
         # #864 (the third 2026-11-21 audit): a test run past Ollama's 5-minute keep-alive (each
@@ -11495,17 +11518,47 @@ class Watch(Base):
         class Tty(io.StringIO):
             def isatty(self):
                 return True
+        # the follower's every wait is a step the test takes, never a real sleep: the watcher's
+        # timeout is the clock, so a step is one tick of it, and the files changed before a step
+        # are what that wait finds. A sleep(1.0) and the real watcher raced CI's busy machines:
+        # status.json's temp file woke it before the rename (CI runs 45821371055, 45947348456,
+        # 46015759126; 2026-12-05)
+        arrived, go, timeouts = threading.Semaphore(0), threading.Semaphore(0), []
+
+        class Stepped(transcript.Watcher):
+            def wait(self, timeout=None, settle=0.02):
+                timeouts.append(timeout)
+                arrived.release()
+                go.acquire()
+                return super().wait(0, settle)       # what changed meanwhile, or the tick
+
+        def step():
+            go.release()
+            self.assertTrue(arrived.acquire(timeout=40), "the follower never waited again")
+
         exports = []
-        with mock.patch.object(transcript, "export", lambda sid, strict=False, task=None: exports.append(sid) or {}):
-            th = threading.Thread(target=transcript.follow, args=(store.Task("t-rev"),),
+        task = store.Task("t-rev")
+        with mock.patch.object(transcript, "export", lambda sid, strict=False, task=None: exports.append(sid) or {}), \
+                mock.patch.object(transcript, "Watcher", Stepped):
+            th = threading.Thread(target=transcript.follow, args=(task,),
                                   kwargs={"out": Tty(), "poll": 0.05}, daemon=True)
             th.start()
-            time.sleep(1.0)
-            self.assertEqual(len(exports), 1)                            # nothing changed: not again
-            store.Task("t-rev").set_status(phase="accepted")
+            self.assertTrue(arrived.acquire(timeout=40), "the follower never waited")
+            for _ in range(5):                                           # five ticks, nothing changed
+                step()
+            self.assertEqual(len(exports), 1)                            # not again
+            self.assertEqual(set(timeouts), {30})                        # a review ticks every 30 s
+            # store.write_json's first half: its temp file, then (after a wait) the rename
+            st = {**task.status, "phase": "accepted", "updated_at": time.time() + 1}
+            tmp = task.dir / f".status.json.{os.getpid()}.0123456789ab.tmp"
+            tmp.write_text(json.dumps(st))
+            step()
+            self.assertEqual(len(exports), 1)                            # a temp file is no change
+            os.replace(tmp, task.dir / "status.json")
+            go.release()
             th.join(40)
         self.assertFalse(th.is_alive())
-        self.assertLessEqual(len(exports), 2)
+        self.assertEqual(len(exports), 2)                                # the accept's, once
 
     def test_a_watch_on_a_task_whose_runner_died_marks_it_failed(self):
         # #555: the terminal follower never reaped, so a dead runner's task was watched as running
@@ -15189,9 +15242,12 @@ class Lane(Base):
 
     def test_a_directory_request_is_answered_by_wb_allow_path(self):
         self.start("t-lp", "hang")
-        deadline = time.time() + 20
-        while store.Task("t-lp").status.get("phase") != "running" and time.time() < deadline:
-            time.sleep(POLL)
+        # Every wait here is on the event, never the clock (CI runs 44677748016, 45977469625,
+        # 46097696887, 47361350863; made deterministic 2026-12-05): the round started (a 20 s
+        # deadline went on unchecked when a busy runner's setup outlasted it), the question's
+        # notice raised, the answer back (a 10 s join, then a KeyError). The deadlines only
+        # bound a hang.
+        until(lambda: store.Task("t-lp").status.get("phase") == "running", "a round running")
         task = store.Task("t-lp")
         want = Path(self.tmp.name) / "assets" / "shared"
         got = {}
@@ -15203,13 +15259,12 @@ class Lane(Base):
         # notify.jsonl between the two and found it empty
         questions = lambda: [r for r in store.read_jsonl(store.home() / "notify.jsonl")[0]  # noqa: E731
                              if r["task"] == "t-lp" and r["kind"] == "question"]
-        while not questions() and t.is_alive():
-            time.sleep(POLL)
+        until(lambda: questions() or not t.is_alive(), "a question notice")
         self.assertTrue(questions(), f"no question notice: {got}")
         note = questions()[-1]["text"]
         self.assertIn(f"wb allow t-lp --path {want}", note)
         run_wb("allow", "t-lp", "--path", str(want))
-        t.join(10)
+        until(lambda: not t.is_alive(), "the request answered", 60)   # inotify wakes it at once
         self.assertIn(f"Your reviewer allowed the directory {want}", got["a"])
         self.assertTrue(want.is_dir())                          # made, so a rule can hold it
         self.assertEqual(context.grants(task)["paths"], [str(want)])
@@ -19357,19 +19412,81 @@ class Images(Base):
 
     def killed(self, argv: list[str], pidfile: Path) -> None:
         """Run ``wb <argv>``, SIGTERM it (as Claude's Bash does at its 2 minutes) once its engine's
-        worker is running, and check the worker, the temp directory and the GPU lease went too."""
-        proc = subprocess.Popen([str(ROOT / "bin" / "wb"), *argv], stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL)
-        end = time.monotonic() + 30
-        while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < end:
-            time.sleep(0.1)
+        worker is running, and check the worker, the temp directory and the GPU lease went too.
+        Every wait is on the event (CI runs 46082261068, 47067790659, 47430692551; 2026-12-05):
+        the pid file's write wakes an inotify watch, wb's and the worker's ends a pidfd, and each
+        deadline only bounds a hang. A wb that ends before its worker runs fails here with its
+        own output, not FileNotFoundError 30 s on (47430692551: a SyntaxError on 3.11)."""
+        from workbench import watch
+        out = Path(tempfile.mkstemp(dir=pidfile.parent, prefix="wb-out-")[1])
+        with watch.Watcher(pidfile.parent) as w:
+            with out.open("w") as f:
+                proc = subprocess.Popen([str(ROOT / "bin" / "wb"), *argv], stdout=f,
+                                        stderr=subprocess.STDOUT)
+            self.addCleanup(lambda: proc.poll() is None and proc.kill())
+            end = time.monotonic() + 120
+            while not (pidfile.exists() and pidfile.read_text().endswith("\n")):
+                if proc.poll() is not None:
+                    self.fail(f"wb ended ({proc.returncode}) before its engine's worker ran:\n"
+                              f"{out.read_text()}")
+                self.assertLess(time.monotonic(), end, "the engine's worker never started")
+                w.wait(1)
         worker = int(pidfile.read_text())
         self.addCleanup(lambda: subprocess.run(["kill", "-9", str(worker)], capture_output=True))
         proc.terminate()
-        self.assertEqual(proc.wait(30), 128 + signal.SIGTERM)
-        self.assertTrue(wait_gone(worker, 10), "the engine's worker outlived wb")
+        self.assertEqual(proc.wait(120), 128 + signal.SIGTERM, out.read_text())
+        # pidfd wakes on the exit itself, a zombie never reaped included (wait_gone's #1674 case)
+        self.assertTrue(watch.wait_exit(worker, 60), "the engine's worker outlived wb")
         gpu = store.read_json(store.home() / "gpu.json", {}) or {}
         self.assertNotIn(str(proc.pid), gpu)                     # the lease let go of, not left
+
+    def test_a_kill_that_lands_inside_popens_wait_still_ends_the_engine_and_returns(self):
+        # CI run 46082261068 (2026-11-27, found 2026-12-05): wb audio, SIGTERMed, never ended.
+        # Popen's wait with a timeout takes its _waitpid_lock a line before its `try`; the
+        # SystemExit _ends_cleanly raised there left the lock held, and run_group's p.wait()
+        # blocked on it for ever. The signal is made to land on that line here, every time.
+        real_popen, procs = subprocess.Popen, []
+
+        class Landing(real_popen):
+            """A Popen whose first non-blocking lock grab is followed by the signal's SystemExit."""
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                procs.append(self)
+                lock, fired = self._waitpid_lock, []
+
+                class Lock:
+                    def acquire(_, blocking=True, timeout=-1):
+                        got = lock.acquire(blocking, timeout)
+                        if got and not blocking and not fired:
+                            fired.append(1)
+                            raise SystemExit(128 + signal.SIGTERM)  # the handler, on that line
+                        return got
+                    release = lock.release
+                    locked = lock.locked
+                    __enter__ = lambda _: lock.__enter__()
+                    __exit__ = lambda _, *x: lock.__exit__(*x)
+                self._waitpid_lock = Lock()
+
+        got = queue.Queue()
+
+        def run():
+            try:
+                media.run_group(["sleep", "300"], 600)
+            except BaseException as e:  # noqa: BLE001 — what the run ended with, read below
+                got.put(e)
+
+        with mock.patch.object(subprocess, "Popen", Landing):
+            t = threading.Thread(target=run, daemon=True)  # daemon: a hang never holds the suite
+            t.start()
+            try:
+                e = got.get(timeout=60)                     # only bounds the hang it guards
+            except queue.Empty:
+                e = None
+        for p in procs:
+            self.addCleanup(lambda p=p: subprocess.run(["kill", "-9", str(p.pid)], capture_output=True))
+        self.assertIsInstance(e, SystemExit, "run_group hung on Popen's lock after the kill")
+        self.assertEqual(e.code, 128 + signal.SIGTERM)
+        self.assertEqual(procs[0].returncode, -signal.SIGKILL)  # its group killed and reaped
 
     def test_a_killed_image_run_ends_its_engines_worker_and_leaves_no_temp_or_lease(self):
         # #589, the audit of 1.90 (reproduced): SIGTERM 2 s into wb image with a wrapper engine
@@ -44515,38 +44632,55 @@ class ApiDiscovery(Base):
             self.assertIn("acme/s1", self.models.hosted())        # foreign: read again
 
     def test_a_hung_catalog_read_leaves_nothing_running(self):
-        pidfile = Path(self.tmp.name) / "oc.pid"
+        # #1013's review: subprocess.run's timeout killed only the direct child, so OpenCode behind
+        # a wrapper (npm's node launcher) outlived a hung read; model_list kills the whole group.
+        # The test waits on events, never the clock (CI runs 45833364390 and 47224139393, two
+        # flakes, 2026-12-05): OpenCode's start (its pid down a FIFO, waited on before the read's
+        # deadline is let run, so the kill always meets a running OpenCode) and its death (EOF on
+        # that FIFO once its write end closes, as it does at exit, zombie or not). Polling the pid
+        # and /proc for 10 s raced the zombie's reaping and a busy machine; the deadlines below
+        # only bound a hang.
+        fifo = Path(self.tmp.name) / "oc.fifo"
+        os.mkfifo(fifo)
         oc = Path(self.tmp.name) / "oc.py"
-        oc.write_text(f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n")
+        oc.write_text(f"import os, time\nfd = os.open({str(fifo)!r}, os.O_WRONLY)\n"
+                      f"os.write(fd, b'%d\\n' % os.getpid())\ntime.sleep(300)\n")
         wrapper = Path(self.tmp.name) / "opencode-wrapper"     # npm's launcher: OpenCode is its child
         wrapper.write_text(f"#!/bin/sh\n{shlex.quote(sys.executable)} {shlex.quote(str(oc))}\necho done\n")
         wrapper.chmod(0o755)
         os.environ["WB_OPENCODE_BIN"] = str(wrapper)
-        with mock.patch.object(self.models, "CATALOG_TIMEOUT", 2):
+        rd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)        # OpenCode's open never blocks on it
+        self.addCleanup(os.close, rd)
+        got = bytearray()
+
+        def read(end):
+            """The FIFO's next bytes, b"" at EOF, None when the monotonic ``end`` comes first."""
+            while (left := end - time.monotonic()) > 0:
+                if select.select([rd], [], [], left)[0]:
+                    with contextlib.suppress(BlockingIOError):  # a spurious wakeup: wait on
+                        return os.read(rd, 64)
+            return None
+        real = self.models._served_url
+
+        def served_url_once_opencode_runs(p, deadline):
+            end = time.monotonic() + 60
+            while b"\n" not in got and time.monotonic() < end:
+                chunk = read(end)
+                if chunk == b"" and not got:                   # no writer yet (macOS reports EOF)
+                    time.sleep(POLL)
+                elif chunk:
+                    got.extend(chunk)
+            return real(p, deadline)
+        with mock.patch.object(self.models, "CATALOG_TIMEOUT", 2), \
+                mock.patch.object(self.models, "_served_url", served_url_once_opencode_runs):
             self.assertEqual(self.models.hosted(), {})
         self.assertIn("took over 2 s", self.models.hosted_error())
-        pid = int(pidfile.read_text())
-
-        def alive():
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return False
-            # A zombie waiting on its new parent is gone too, and so is one being reaped (X) or
-            # reaped since the kill(0): a zombie read gone ended the wait, and the last check met
-            # its reaping between the two reads, so the dead OpenCode "outlived the timeout" (CI,
-            # run 47224139393, 2026-12-03). Without /proc (macOS) it can't tell.
-            try:
-                return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
-            except (FileNotFoundError, ProcessLookupError):
-                return not Path("/proc/self").exists()
-            except OSError:
-                return True
-        deadline = time.time() + 10
-        while alive() and time.time() < deadline:
-            time.sleep(POLL)
-        if alive():
-            # it can exit between alive() and the kill: ProcessLookupError, not the failure (seen on 3.11, 2026-11-23)
+        self.assertIn(b"\n", got, "the wrapper's OpenCode never started")
+        pid = int(got.split(b"\n", 1)[0])
+        end = time.monotonic() + 60
+        while (chunk := read(end)) is not None and chunk != b"":
+            pass                                                # b"": every write end closed
+        if chunk is None:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
             self.fail("the wrapper's OpenCode outlived the timeout")

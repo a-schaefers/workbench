@@ -3035,6 +3035,11 @@ class RunsApi(Base):
         run, _ = self.start("prov", "--budget-usd", "1")
         runs.tick(run)
         task = self.wait_item("prov-find-1", lambda st: st.get("phase") in ("stuck", "failed", "review"))
+        # the runner writes the stop, then clears its pid and ends: a tick in between found it
+        # alive (_going_on: "the next pass sees") and resumed nothing, so CI saw no `resumed` row
+        # (runs 47452183858, 47452332289, 47510379178, 47516055959; 2026-12-05). Its exit is the
+        # event the driver's resume waits for: the pid its runner lock holds, a pidfd wait
+        self.assertTrue(wait_exit(int(runner.lock_file(task.name, "runner").read_text()), 60))
         self.assertEqual(cli.stopped_outside(task.status), "provider", task.status)
         os.environ.pop("WB_FAKE_API")                                    # the key works again
         runs.tick(run)

@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-# scripts/suite.sh's wait -n -p; macOS's bash is 3.2 (the nightly runs this file there)
+# scripts/suite.sh's wait -n -p; macOS's bash is 3.2 (the nightly ran this file there until 2026-12-05)
 _bash_51 = bool(shutil.which("bash")) and subprocess.run(
     ["bash", "-c", "((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 501))"]).returncode == 0
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -53,15 +53,18 @@ class Pins(unittest.TestCase):
 
 
 class NightlyRetry(unittest.TestCase):
-    """2026-12-04: GitHub gave 4 of the nightly's 5 macOS shards no machine ("not acquired by
-    Runner ... even after multiple attempts") and the badge went red with none of our code run."""
+    """2026-12-05: a different timing-sensitive test failed each night on a slow runner, and the
+    owner prefers green over chasing one-off flakes ("i cant afford you fixing nightly jobs for hours
+    every single night"): a failed job runs once more, and a test is fixed when it fails twice."""
 
-    def test_a_nightly_whose_only_misses_never_started_is_run_again_once_and_never_a_real_failure(self):
-        retry = text("nightly.yml").split("\n  retry-unstarted:\n", 1)[1]
+    def test_a_nightly_with_a_failed_job_runs_its_failed_jobs_once_more_and_never_in_a_loop(self):
+        retry = text("nightly.yml").split("\n  retry-failed:\n", 1)[1]
         self.assertIn("needs: [check, macos, wsl]", retry)
-        self.assertIn("if: always() && github.run_attempt == 1", retry)       # once: the re-run skips it
-        self.assertIn("((.steps // []) | length) == 0", retry)                # never started: no step ran
-        self.assertIn('if [ "$unstarted" != "$bad" ]', retry)                 # a real failure stays red
+        self.assertIn("github.run_attempt == 1", retry)                       # once: the re-run skips it
+        self.assertIn("!cancelled()", retry)                                  # a cancelled run asks nothing
+        self.assertIn("contains(needs.*.result, 'failure')", retry)
+        self.assertIn("contains(needs.*.result, 'cancelled')", retry)         # a job GitHub never started
+        self.assertNotIn("unstarted", text("nightly.yml"))
         self.assertIn("gh workflow run nightly-retry.yml", retry)
         self.assertIn("actions: write", retry)
         again = text("nightly-retry.yml")
@@ -162,7 +165,7 @@ class RequiredCheck(unittest.TestCase):
         self.assertNotIn("continue-on-error", plugin)
         self.assertNotIn("opencode test", job("check.yml", "kernel"))
 
-    def test_the_macos_nightly_checks_the_kernel_on_one_shard_and_opencode_yml_runs_the_goldens(self):
+    def test_the_macos_nightly_checks_the_kernel_after_its_tests_and_opencode_yml_runs_the_goldens(self):
         # #1356: the bundle's bytes must not depend on the platform, and BUN_BE_BUN, undocumented,
         # must still hold on the newest OpenCode
         mac = job("nightly.yml", "macos")
@@ -170,10 +173,8 @@ class RequiredCheck(unittest.TestCase):
         at = [mac.find(s) for s in steps]
         self.assertNotIn(-1, at, steps)
         self.assertEqual(at, sorted(at))
-        self.assertGreater(at[0], mac.find("python3 -X faulthandler -m unittest -v"), "after the suite")
-        for s in steps:
-            line_start = mac.rfind("\n      - ", 0, mac.find(s))
-            self.assertIn("if: matrix.shard == 1", mac[line_start:mac.find(s)], f"{s}: shard 1 only")
+        self.assertGreater(at[0], mac.find("python3 -X faulthandler -m unittest -v"), "after the tests")
+        self.assertNotIn("matrix", mac)  # one job (2026-12-05)
         self.assertIn("hashFiles('kernel/toolchain.json', 'kernel/spago.lock')", mac)
         oc = job("opencode.yml", "check")
         self.assertIn("BUN_BE_BUN=1 opencode test opencode-plugin/test", oc)
@@ -207,17 +208,44 @@ class ReleaseGates(unittest.TestCase):
         self.assertEqual(re.search(r"OPENCODE_SHA256: '(\w+)'", wsl)[1],
                          re.search(r"OPENCODE_SHA256: '(\w+)'", text("check.yml"))[1])  # Linux x64's
         script = (ROOT / "scripts" / "ci-wsl.sh").read_text()
-        for want in ("sudo -u ci", "install-opencode.sh", 'exec scripts/suite.sh "$WB_TEST_SHARD" 4'):
+        for want in ("sudo -u ci", "install-opencode.sh", 'exec scripts/suite.sh "${WB_TEST_SHARD:-1/1}" 4',
+                     "exec python3 -X faulthandler -m unittest -v $PLATFORM_TESTS"):
             self.assertIn(want, script)
 
-    def test_the_macos_nightly_is_sharded_names_each_test_and_every_suite_job_fails_a_hang(self):
+    def test_the_macos_and_wsl_nightlies_run_only_the_platform_tests_in_one_job_each(self):
+        # 2026-12-05: each night a different timing-sensitive test failed on a slow runner, mostly a
+        # macOS shard (run 47452329315), and the owner asked for CI stripped down "so that things
+        # pass more often": the tests about the OS, one job each, the rest on Linux
+        names = text("nightly.yml").split("PLATFORM_TESTS: >-\n", 1)[1].split("\n\n", 1)[0].split()
+        self.assertEqual(names[0], "tests.test_portable")
+        for name in ("Watch", "GitGuard", "Lane", "Hardware", "RealOpenCode", "RealOpenCodeRun"):
+            self.assertIn(f"tests.test_workbench.{name}", names)
+        loader = unittest.TestLoader()
+        for name in names:  # each one a module or class with tests, not a typo (a _FailedTest)
+            with self.subTest(name=name):
+                pending, flat = [loader.loadTestsFromName(name)], []
+                while pending:
+                    t = pending.pop()
+                    if isinstance(t, unittest.TestSuite):
+                        pending.extend(t)
+                    else:
+                        flat.append(t)
+                self.assertTrue(flat)
+                self.assertFalse([t for t in flat if type(t).__name__ == "_FailedTest"], name)
+        mac, wsl = job("nightly.yml", "macos"), job("nightly.yml", "wsl")
+        for got in (mac, wsl):
+            self.assertNotIn("matrix", got)
+            self.assertNotIn("WB_TEST_SHARD", got)
+        self.assertIn("run: python3 -X faulthandler -m unittest -v $PLATFORM_TESTS\n", mac)
+        self.assertIn("PLATFORM_TESTS", wsl.split("WSLENV:")[1].split("\n")[0])
+        script = (ROOT / "scripts" / "ci-wsl.sh").read_text()
+        self.assertIn("PLATFORM_TESTS", script.split("--preserve-env=")[1].split(" ")[0])
+
+    def test_every_nightly_job_names_each_test_and_fails_a_hang_and_a_deadline_before_its_timeout(self):
         # #950 (the outside review of 1.90.24): the macOS job ran past its 60 minutes and was
         # cancelled on every run, and unittest reports failures only at the end, so ~40 failures
         # and an 18-minute hang went unseen
-        mac = job("nightly.yml", "macos")
-        for want in ("shard: [1, 2, 3, 4, 5]", "fail-fast: false", "WB_TEST_SHARD: ${{ matrix.shard }}/5",
-                     "WB_TEST_HANG_SECS:", "python3 -X faulthandler -m unittest -v"):
-            self.assertIn(want, mac)
+        self.assertIn("WB_TEST_HANG_SECS:", job("nightly.yml", "macos"))
         for workflow, name in (("nightly.yml", "check"), ("nightly.yml", "wsl"), ("check.yml", "suite"),
                                ("opencode.yml", "check")):
             with self.subTest(workflow=workflow, job=name):
@@ -225,7 +253,7 @@ class ReleaseGates(unittest.TestCase):
         self.assertIn("WB_TEST_HANG_SECS", job("nightly.yml", "wsl").split("WSLENV:")[1].split("\n")[0])
         self.assertIn("WB_TEST_HANG_SECS", (ROOT / "scripts" / "ci-wsl.sh").read_text())
         # and a deadline, before each job's own timeout cancels it unnamed: suite.sh's, or the
-        # process's own on macOS (tests/__init__.py); into WSL too, where it never reached
+        # process's own on macOS and WSL (tests/__init__.py); into WSL too, where it never reached
         # suite.sh (2026-12-04)
         for workflow, name in (("nightly.yml", "check"), ("nightly.yml", "wsl"), ("nightly.yml", "macos"),
                                ("check.yml", "suite"), ("opencode.yml", "check")):
@@ -233,28 +261,26 @@ class ReleaseGates(unittest.TestCase):
                 got = job(workflow, name)
                 secs = int(re.search(r"SUITE_DEADLINE: '(\d+)'", got)[1])
                 self.assertLess(secs, int(re.search(r"timeout-minutes: (\d+)", got)[1]) * 60)
-        # macOS's is the unittest process's own (tests/__init__.py), and fails what it reaches: at
-        # 2700 it would have failed green shards, which ran up to 54.6 minutes (run 47361350863,
-        # 2026-12-04, its review). Past the slowest green one with room for the suite to grow, and
-        # short of the timeout by the job's setup and the dump
-        mac = job("nightly.yml", "macos")
-        secs = int(re.search(r"SUITE_DEADLINE: '(\d+)'", mac)[1])
-        self.assertGreaterEqual(secs, (55 + 15) * 60)
-        self.assertGreaterEqual(int(re.search(r"timeout-minutes: (\d+)", mac)[1]) * 60 - secs, 10 * 60)
+        # macOS's and WSL's are the unittest process's own (tests/__init__.py): short of the
+        # timeout by the job's setup and the dump
+        for name in ("macos", "wsl"):
+            with self.subTest(job=name):
+                got = job("nightly.yml", name)
+                secs = int(re.search(r"SUITE_DEADLINE: '(\d+)'", got)[1])
+                self.assertGreaterEqual(int(re.search(r"timeout-minutes: (\d+)", got)[1]) * 60 - secs, 10 * 60)
         self.assertIn("SUITE_DEADLINE", job("nightly.yml", "wsl").split("WSLENV:")[1].split("\n")[0])
         script = (ROOT / "scripts" / "ci-wsl.sh").read_text()
         self.assertIn("SUITE_DEADLINE", script.split("--preserve-env=")[1].split(" ")[0])
 
-    def test_the_nightlys_linux_and_wsl_suites_run_in_shards_of_four_processes(self):
-        # both ran the suite in one process and were cancelled at their 60 minutes in the last two
-        # runs before 2.1 (run 45707953076, 2026-11-25)
-        for name in ("check", "wsl"):
-            with self.subTest(job=name):
-                got = job("nightly.yml", name)
-                for want in ("shard: [1, 2, 3]", "fail-fast: false", "WB_TEST_SHARD: ${{ matrix.shard }}/3"):
-                    self.assertIn(want, got)
-        self.assertIn('run: exec scripts/suite.sh "$WB_TEST_SHARD" 4\n', job("nightly.yml", "check"))
-        self.assertNotIn("python3 -m unittest", job("nightly.yml", "check"))
+    def test_the_nightlys_linux_suite_runs_whole_in_shards_of_four_processes(self):
+        # it ran the suite in one process and was cancelled at its 60 minutes in the last two runs
+        # before 2.1 (run 45707953076, 2026-11-25); still the whole suite (2026-12-05): its point is
+        # the newest Claude Code's mod test
+        got = job("nightly.yml", "check")
+        for want in ("shard: [1, 2, 3]", "fail-fast: false", "WB_TEST_SHARD: ${{ matrix.shard }}/3"):
+            self.assertIn(want, got)
+        self.assertIn('run: exec scripts/suite.sh "$WB_TEST_SHARD" 4\n', got)
+        self.assertNotIn("python3 -m unittest", got)
 
     def test_the_newest_opencode_suite_runs_in_shards_and_its_goldens_on_one(self):
         # in one process it outgrew its 60 minutes: five runs in a row cancelled (2026-11-26 to 27)
@@ -268,10 +294,6 @@ class ReleaseGates(unittest.TestCase):
         # the mod's test once, not once a shard
         self.assertEqual(job("nightly.yml", "check").count("if: matrix.shard == 1\n"), 3)
         self.assertIn("claude plugin validate mod && claude plugin test mod", job("nightly.yml", "check"))
-        self.assertIn("WB_TEST_SHARD", job("nightly.yml", "wsl").split("WSLENV:")[1].split("\n")[0])
-        script = (ROOT / "scripts" / "ci-wsl.sh").read_text()
-        self.assertIn("WB_TEST_SHARD", script.split("--preserve-env=")[1].split(" ")[0])
-        self.assertNotIn("python3 -m unittest", script)
 
     def test_the_release_checklist_names_each_platform_and_the_nightly(self):
         checklist = (ROOT / "docs" / "release-checklist.md").read_text()
@@ -474,7 +496,7 @@ class SuiteHooks(unittest.TestCase):
                     out.append(t.id())
             return out
         whole = ids()
-        for n in (5, 6):  # the macOS nightly's, check.yml's
+        for n in (5, 6):  # any count, and check.yml's
             with self.subTest(shards=n):
                 parts = [ids(f"{k}/{n}") for k in range(1, n + 1)]
                 self.assertEqual(sorted(sum(parts, [])), sorted(whole))     # each test once

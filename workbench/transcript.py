@@ -684,6 +684,11 @@ EXPORT_EVERY = 30   # seconds: a live task's session is exported at least this o
 REAP_EVERY = 60     # seconds between `reap` calls while the task looks live
 
 
+def scratch_write(path) -> bool:
+    """Whether ``path`` is an atomic write's temp file (store.write_json, replace_bytes)."""
+    return path.name.startswith(".") and path.name.endswith(".tmp")
+
+
 def follow(task: store.Task, verbose: bool = False, once: bool = False, color: bool | None = None,
            out=None, poll: float = 1.5, as_json: bool = False, last: int = 0, reap=None) -> None:
     """Print the transcript, then (unless once) keep printing what's new until the task closes.
@@ -782,4 +787,9 @@ def follow(task: store.Task, verbose: bool = False, once: bool = False, color: b
             return
         # the task's files change as it works: wake on that; on a terminal, also tick the clock,
         # every `poll` while the task is live, else every 30 s (#555)
-        dirty = bool(watcher.wait(poll if out.isatty() and phase in LIVE_PHASES else 30))
+        # an atomic write's temp file (store.write_json's `.<name>.<pid>.<id>.tmp`) is no change:
+        # its rename into place is. Woken by its creation, with the fsync outlasting the wait's
+        # settle on a busy machine, a watch over a review exported once more per status write
+        # (CI runs 45821371055, 45947348456, 46015759126; 2026-12-05)
+        dirty = any(not scratch_write(p) for p in
+                    watcher.wait(poll if out.isatty() and phase in LIVE_PHASES else 30))
