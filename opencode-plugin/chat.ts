@@ -841,10 +841,12 @@ export class ChatLane {
     // (review round 6, 2026-12-05). An event without `created` (none OpenCode sends) takes it as ever
     const stop = interrupted && queue[0] && (at === undefined || at >= queue[0].at) ? queue.shift() : undefined
     if (!queue.length) this.stops.delete(sid)
+    // the receipts begun before this end land first on every end, a stopped one's or not: a reply
+    // posted before its message's receipt read as still owed for hours (review round 18, 2026-12-05)
+    await Promise.all(acks.map(a => a.catch(() => undefined)))
     if (stop) {
       const dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
       for (const id of dropped) { this.owed.delete(id); debts.delete(id) }
-      await Promise.all(acks.map(a => a.catch(() => undefined)))
       await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
       await this.wakeParked(sid)
     }

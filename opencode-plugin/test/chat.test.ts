@@ -1380,6 +1380,33 @@ test('a message steered into the stopped turn whose receipt still runs on anothe
   held.get(c)!()
 })
 
+test('a turn that ends on its own posts its answer only after the receipts begun before its end (review round 18)', async () => {
+  // a reply posted before its message's receipt read as still owed for hours, and the model was
+  // told to answer an agent it had answered (2026-12-05)
+  const a = '1800000000000-abc123', b = '1800000000007-abc12a'
+  for (const end of ['execution.succeeded', 'execution.interrupted']) {
+    const w = await busyTurn(a)
+    w.files['open.json'] = waiting(message(b, 'b', { ts: 1_800_000_007 }))
+    await w.lane.poll()
+    const deps = w.lane.deps as { run: Run }, run = deps.run
+    let go = () => {}
+    const order: string[] = []
+    deps.run = async (args, opts) => {
+      if (args[1] === 'ack' && args[2] === b) { await new Promise<void>(r => { go = r }); order.push('ack') }
+      if (args[1] === 'reply') order.push('reply')
+      return run(args, opts)
+    }
+    const receipt = ev(w, 'db', 'inbox.delivered', 'ses_root', { inboxID: inboxId(b) }) // held on one feed
+    const ending = ev(w, 'x', end, 'ses_root', end === 'execution.interrupted' ? { reason: 'user' } : {})
+    await flush()
+    expect(order).toEqual([])                                            // the answer waits for b's receipt
+    go()
+    await receipt
+    await ending
+    expect(order).toEqual(['ack', 'reply'])
+  }
+})
+
 test('a Stop OpenCode refuses in the settlement window answers idle and still starts a web message parked there (review round 13)', async () => {
   // 2.4.1 refuses an interrupt between the turn's fiber exiting and its settle, and drops the
   // pending wake with it: a steer admitted after the drain's last look stayed parked forever (2026-12-05)
