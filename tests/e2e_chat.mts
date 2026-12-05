@@ -579,7 +579,7 @@ async function run(engine: string, device?: string) {
       if (!how.includes(want)) throw new Error(how)
     // Settings' rule is its lead, above the section bar, said once (settings.lead took in rule.settings, 2026-12-04)
     const lead = (await page.textContent('#view-settings .set-lead')).replace(/\s+/g, ' ')
-    if (!lead.startsWith("You don't need to set anything here. Tell Claude what you want in plain words") || how.includes('source of truth'))
+    if (!lead.startsWith('These are set by Claude') || !lead.includes('as it learns what you want. Change anything yourself whenever you like') || how.includes('source of truth'))
       throw new Error('lead: ' + lead)
     // #1720 (2026-12-03): the user's ask is the yes, Settings' rule never promises a second one
     if (/say yes/.test(how)) throw new Error('Settings still wait on a yes: ' + how)

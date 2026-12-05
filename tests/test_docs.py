@@ -282,7 +282,7 @@ class DocsMatchTheCode(unittest.TestCase):
         self.assertIn("You don't need to learn the settings or set up the Studio: the orchestrator agent runs both "
                       "for you", readme)
         from workbench import story
-        self.assertIn("You don't need to:", story.TEXTS["tour.settings"])
+        self.assertIn("These are set by {orchestrator} as it learns what you want.", story.TEXTS["tour.settings"])
         for said in ("explain it from `wb settings`",
                      "**On their ask**, in any words: `wb settings set <key> <value>`", "Their ask is the yes.",
                      "**As you learn them**, unasked:", "change the setting yourself and say it in one line with its "

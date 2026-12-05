@@ -55,7 +55,7 @@ export async function check(page: any, ctx: E2eCtx) {
     // Settings' (a choice from a set, a number); Studio holds what the driver finds and learns
     if (got.fixed || got.cards.includes('asking') || await page.locator('#studio-body input[type="number"], #studio-body [role="switch"]').count())
       throw new Error('Asking first in Studio: ' + JSON.stringify(got))
-    if (!got.intro.endsWith('and how you like that work done.')) throw new Error('the opening line: ' + got.intro)
+    if (!got.intro.endsWith('as it finds your tools and learns what you want.')) throw new Error('the opening line: ' + got.intro)
     // the owner, 2026-12-02: Claude keeps How you work as it learns the user, no yes asked, and says so
     const hint = await page.evaluate(() => document.querySelector('#studio-body .sd-hint')?.textContent || '')
     if (!hint.includes('adds what it learns, telling you each change') || /only you change it|unless you ask/.test(hint))
