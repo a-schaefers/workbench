@@ -1361,7 +1361,7 @@ STOP_GRACE = 10  # seconds a stopped turn's processes get between SIGTERM and SI
 
 
 def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False,
-         holder: int | None = None, said: str = STOP_REPLY) -> bool:
+         holder: int | None = None, said: str = STOP_REPLY, before: float | None = None) -> bool:
     """`wb attach --stop` (#1748): end the turn running in thread ``tid`` now. Its driver and the
     driver's turn (turn.json `pgid`, `child`) get SIGTERM, then SIGKILL past STOP_GRACE; then, as
     recover ends a cut turn, its turns.jsonl row (`stopped`), STOP_REPLY to what it took and left
@@ -1372,7 +1372,10 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
     goes on to the answer that turn gives). A tmux host it was starting is ended too (#1772), what
     its mod took answered as stopped (_end_owed), and one that registered meanwhile leaves the
     thread stood by again (for ``holder``, stop's). ``said``: the reply's first sentence (`wb chat
-    interrupt`'s own, chat.INTERRUPTED). Its tasks run on. False when no turn ran."""
+    interrupt`'s own, chat.INTERRUPTED). ``before`` (an interrupt's time): a turn that took nothing
+    yet (a tmux host booting, a driver before its batch) stops what waited for it until then, as
+    taken, never run after (the interrupt's ninth review: stopped, then run anyway). Its tasks run
+    on. False when no turn ran."""
     d = thread_dir(tid)
     with store.locked(d / "turn.lock"):
         cur = store.read_json(d / "turn.json", None)
@@ -1412,6 +1415,8 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
         # starts below, as the driver this ended would have (#1771's second review: it sat held,
         # in no host's open.json and no turn's, until some later send started a driver)
         later = waiting(tid) if t else []
+        batch = [m for m in later if float(m.get("ts") or 0) <= before] if before is not None and not ids else []
+        later = [m for m in later if m not in batch]
         handed = later if t and (hand_off or not chat.dispatched(t)) else []
         said = said + (STOP_HANDED if handed else STOP_NEXT if later else "")
         later_ids = [m["id"] for m in later]
@@ -1421,6 +1426,9 @@ def kill(tid: str, why: str = "taken over in a terminal", hand_off: bool = False
             # lists it (the live branch's turn.json has no ids) and no host.json lets recover cut
             # it, so it is ended here, as tmux_stop's (the #1772 second review)
             _end_owed(t, float(cur.get("ts") or 0), "stopped", why, lambda _: said, handed=later_ids)
+        for m in batch:  # after _end_owed, which ends what a `now` receipt since the start took
+            chat.ack(m["id"], t.get("session") or "wb", "now", tid)
+        ids += [m["id"] for m in batch]
         if not any(float(r.get("ts") or 0) >= began for r in turns(tid)):  # its own end raced this one: said
             store.append_jsonl(d / "turns.jsonl", {"ts": began, "ids": ids, "driver": t.get("driver"),
                                                    "outcome": "stopped", "why": why, "end": store.now()})

@@ -210,6 +210,13 @@ export const typedByUser = (e: { prompt?: { text?: string }; metadata?: Row }) =
   return !e.metadata || Object.keys(e.metadata).length === 0
 }
 
+// a session's time in ``map``, the newest last, at most 500 sessions kept
+const when = (map: Map<string, number>, sid: string, at: number) => {
+  map.delete(sid)
+  map.set(sid, at)
+  if (map.size > 500) map.delete(map.keys().next().value!)
+}
+
 const conflict = (e: unknown) => {
   const x = e as Row | undefined
   return x?.status === 409 || /conflict|409/i.test(`${String(x?._tag ?? x?.name ?? '')} ${String(x?.message ?? '')}`)
@@ -280,6 +287,9 @@ export class ChatLane {
   // each session's newest execution start (its started event's `created`): a request made before
   // it was for an execution already over
   readonly startedAt = new Map<string, number>()
+  // and its newest execution end (any kind, its event's `created`), set before ended() awaits
+  // anything: the next execution's started event may wait in the feed behind that slow turn end
+  readonly endedAt = new Map<string, number>()
 
   constructor(readonly deps: LaneDeps) {}
 
@@ -631,8 +641,10 @@ export class ChatLane {
       // ended on its own, and the next (a parked inbox item) was stopped, a turn begun after the
       // Stop (review round 7, 2026-12-05). It joins a stop still on its way to its end, else it is
       // idle; with no start seen (begun before the feed), the session is asked as ever
-      const began = this.startedAt.get(root)
-      if (began !== undefined && req.ts * 1000 < began) {
+      // made before the newest end too: the turn it meant ended on its own, and the next one's
+      // started event still waits behind that end's wb calls (review round 9, 2026-12-05)
+      const began = Math.max(this.startedAt.get(root) ?? -Infinity, this.endedAt.get(root) ?? -Infinity)
+      if (began > -Infinity && req.ts * 1000 < began) {
         if (last) last.rids.push(id)
         else await this.stopAnswer(root, [id], 'idle', thread)
         continue
@@ -753,11 +765,7 @@ export class ChatLane {
   }
 
   async started(sid: string, at?: number) {
-    if (sid && at !== undefined) {
-      this.startedAt.delete(sid)
-      this.startedAt.set(sid, at)
-      if (this.startedAt.size > 500) this.startedAt.delete(this.startedAt.keys().next().value!)
-    }
+    if (sid && at !== undefined) when(this.startedAt, sid, at)
     if (!this.ours(sid) && !this.mirrored(sid)) return
     const t = this.turn(sid) // its ids stay: a message delivered to an idle session comes first
     t.size = this.deps.size(this.path('messages.jsonl'))
@@ -792,6 +800,7 @@ export class ChatLane {
   // and goes at the next end with no answer: its requests are long gone at wb.
   // ``at``: when OpenCode published the interrupted end (its event's `created`)
   async ended(sid: string, done = false, interrupted = false, at?: number) {
+    if (sid && at !== undefined) when(this.endedAt, sid, at) // before any await (review round 9)
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
     // the turn and its debts taken before any await: several feeds hand events over at once, and
@@ -912,8 +921,8 @@ export class ChatLane {
     const sid = String(d.sessionID ?? '')
     switch (ev.type) {
       case 'session.execution.started': return this.started(sid, typeof ev.created === 'number' ? ev.created : undefined)
-      case 'session.execution.succeeded': return this.ended(sid, true)
-      case 'session.execution.failed': return this.ended(sid)
+      case 'session.execution.succeeded': return this.ended(sid, true, false, typeof ev.created === 'number' ? ev.created : undefined)
+      case 'session.execution.failed': return this.ended(sid, false, false, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.execution.interrupted': return this.ended(sid, false, true, typeof ev.created === 'number' ? ev.created : undefined)
       case 'session.inbox.delivered': return this.delivered(sid, String(d.inboxID ?? ''))
       case 'session.inbox.cancelled': return this.cancelled(sid, String(d.inboxID ?? ''))

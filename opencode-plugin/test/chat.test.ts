@@ -1267,3 +1267,32 @@ test('a Stop pressed as the turn ended on its own never stops the next turn, beg
   expect(host.calls.length).toBe(1)
   expect(w.lane.stops.get('ses_root')?.map(s => s.rids)).toEqual([['rrrrrrrrrrrrrrr2', 'rrrrrrrrrrrrrrr3']])
 })
+
+test('a Stop pressed as the turn ended on its own never stops the next turn whose started event still waits behind that slow turn end (review round 9)', async () => {
+  // A's end awaited its wb calls, B's started event queued behind it, the poll read the request
+  // with A's start the newest known, and session.interrupt stopped B (2026-12-05)
+  const id = '1800000000000-abc123'
+  const w = await busyTurn(id, 'All done.')
+  const host = hostStop(w)
+  const pressed = rq(w, 'sssssssssssssss1', { session: 'ses_root' })     // Stop pressed during A, at T
+  w.tick(50)
+  const deps = w.lane.deps as { run: Run }, run = deps.run
+  let release = () => {}
+  const held = new Promise<void>(go => { release = go })
+  deps.run = async (args, opts) => { if (args[1] === 'reply') await held; return run(args, opts) } // A's end is slow
+  const ending = w.lane.event({ id: 'xa', type: 'session.execution.succeeded', created: w.now(), data: { sessionID: 'ses_root' } })
+  w.tick(10)                                                             // B begins: its started event waits behind A's end
+  stopReqs(w, pressed)
+  await w.lane.poll()
+  await flush()
+  expect(host.calls).toEqual([])
+  expect(answersOf(w)).toEqual(['chat interrupt sssssssssssssss1 idle --thread opencode:ses_root @ses_root'])
+  release()
+  await ending
+  deps.run = run
+  await w.lane.event({ id: 'sb', type: 'session.execution.started', created: w.now() - 5, data: { sessionID: 'ses_root' } })
+  stopReqs(w, rq(w, 'sssssssssssssss2', { session: 'ses_root' }))      // a Stop pressed during B stops it
+  await w.lane.poll()
+  await flush()
+  expect(host.calls).toEqual([{ sessionID: 'ses_root', resume: false }])
+})

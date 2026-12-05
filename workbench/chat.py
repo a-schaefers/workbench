@@ -4364,6 +4364,12 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
     scopes = token_scopes(rec)
     agent = rec is not None and token_tier(rec) == "agent"
     lst = listener()
+    def others(t: dict) -> bool:  # another token's conversation wb runs: never an agent's to stop
+        return agent and _wbs(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or []))
+    def theirs_listens() -> bool:
+        # the listener is the Claude Code wb runs in tmux for another token: its key reaches that
+        # conversation as surely as its thread (its ninth review: the listener paths skipped _wbs)
+        return bool(lst) and any(others(x) for x in threads() if x.get("live") and _listens_in(x, lst))
     if repo is not None and thread is not None:
         raise RouteRefused(400, "an interrupt names repo or thread, not both")
     if thread is not None:
@@ -4390,29 +4396,43 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
             raise RouteRefused(404, "no conversation listens now", "no_thread")
         # its live conversation, the newest: one it ran before a /resume is stood by, never stopped
         # in its place (its review)
-        mine = [x for x in threads() if x.get("live") and _listens_in(x, lst)]
+        mine = [x for x in threads() if x.get("live") and _listens_in(x, lst) and not others(x)]
         if not mine:
+            if theirs_listens():
+                raise RouteRefused(404, "no conversation of this token's listens now", "no_thread")
             return {"thread": None, "session": lst["session"]}
         idx = _offsets()
         return {"thread": max(mine, key=lambda x: _active_at(x, idx))["thread"], "session": None}
     want = named_repo(repo)
     if scopes and not _within(want, scopes):
         raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
-    live = [t for t in threads() if t.get("live") and _where(t) == want
-            and not (agent and _wbs(t) and not (_created(t, name) or t["thread"] in (rec.get("threads") or [])))]
+    live = [t for t in threads() if t.get("live") and _where(t) == want and not others(t)]
     if live:
         # the one whose turn has the caller's message, before the most recently active: a later row
         # in the user's own conversation there made that one the newest, and the commander's Stop
         # aborted the user's turn while its own ran on (its second review)
         who = name if agent else "user"
         # handed into a turn already running counts too (`into`: its third review)
+        # and one still waiting for its turn (no receipt yet: a headless driver's batch, a tmux host
+        # booting, a host's next poll): the user's newer row picked theirs (its ninth review)
         holds = [t for t in live if any((inbound_at(i) or {}).get("from") == who
-                                        for i, _ in taken_in(t["thread"], ("now", "into")))]
+                                        for i, _ in taken_in(t["thread"], ("now", "into")))
+                 or _waits_from(t["thread"], who)]
         idx = _offsets()
         return {"thread": max(holds or live, key=lambda x: _active_at(x, idx))["thread"], "session": None}
-    if lst and lst.get("session") and named_repo_or_none(lst.get("cwd")) == want:
+    if lst and lst.get("session") and named_repo_or_none(lst.get("cwd")) == want and not theirs_listens():
         return {"thread": None, "session": lst["session"]}
     raise RouteRefused(404, f"no conversation in {want} runs now", "no_thread")
+
+
+def _waits_from(tid: str, who: str) -> bool:
+    """Whether a message from ``who`` (the user, or an agent token's name) to thread ``tid`` waits
+    for its turn: no receipt yet, or `queued`, under MESSAGE_EXPIRE."""
+    got = newest_receipts()
+    now = store.now()
+    return any(_inbound(r) and r.get("from") == who and not _expired(r, now)
+               and (got.get(r.get("id")) or {}).get("how") in (None, "queued")
+               for r in thread_rows(tid, 200))
 
 
 def _requests(edit=None) -> list[dict]:
@@ -4429,6 +4449,11 @@ def _requests(edit=None) -> list[dict]:
                                   if isinstance(r, dict) and isinstance(r.get("id"), str)
                                   and now - float(r.get("ts") or 0) <= age]
         reqs, asked = fresh("requests", INTERRUPT_FOR), fresh("asked", INTERRUPT_ANSWER_FOR)
+        # one whose asker died in its wait (a server restart, a killed CLI) never moved to asked:
+        # its host's late answer was refused (its ninth review)
+        seen = {r["id"] for r in reqs} | {r["id"] for r in asked}
+        asked += [{k: r.get(k) for k in ("id", "ts", "thread", "session", "pid")}
+                  for r in fresh("requests", INTERRUPT_ANSWER_FOR) if r["id"] not in seen]
         if edit is not None:
             new = edit(reqs)[-INTERRUPT_KEEP:]
             kept = {r["id"] for r in new}
@@ -4451,7 +4476,8 @@ def interrupt(target: dict, by: str = "user", wait: float | None = None) -> dict
     # wb's own turn, even while a terminal shows the conversation (a TUI watching, an attach's
     # window): no host runs it, so none would act (its third review)
     if t is not None and (dispatched(t) or headless.running(tid)):
-        return {"stopped": headless.kill(tid, why="interrupted", said=INTERRUPTED), "answered": True, "thread": tid}
+        return {"stopped": headless.kill(tid, why="interrupted", said=INTERRUPTED, before=store.now()),
+                "answered": True, "thread": tid}
     rid = secrets.token_hex(8)
     # the process that hosts it: an older one that once registered the thread, or stood it by,
     # never acts (its second review: a resumed conversation's first process stopped its own turn)

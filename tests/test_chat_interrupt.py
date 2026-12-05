@@ -158,6 +158,18 @@ class Interrupt(Served):
         self.assertEqual(seen, [None])                                          # no answer row yet
         self.assertEqual(chat.interrupt_answer(req["id"])["verdict"], "stopped")
 
+    def test_a_request_whose_asker_died_in_its_wait_still_takes_its_hosts_late_answer(self):
+        # its ninth review: a server restart mid-wait left it in `requests`, which aged out at 30 s
+        tid = self.live("s-app", self.app)
+        mid = self.taken(tid)
+        req = {"id": "00112233445566ff", "ts": store.now() - chat.INTERRUPT_FOR - 10, "thread": tid,
+               "session": None, "pid": None, "by": "user"}
+        store.write_json(chat.chat_dir() / chat.INTERRUPT_FILE, {"requests": [req]})
+        self.assertEqual(self.requests(), [req])                                # on disk, too old to act on
+        self.assertNotIn(req["id"], [r["id"] for r in chat._requests() if not r.get("asked")])
+        chat.interrupt_answered(req["id"], "stopped", tid, [mid])
+        self.assertEqual([r["re"] for r in self.said(tid)], [[mid]])
+
     def test_a_session_key_stop_counts_the_opencode_sessions_own_reply_to_the_sender(self):
         # its fifth review: with no thread named, none of the host's rows matched, and a message the
         # OpenCode session answered with `wb chat reply --to user` was told it never was
@@ -254,12 +266,56 @@ class Interrupt(Served):
             self.assertEqual(got.exception.code, "no_thread")
             self.assertEqual(chat.interrupt_target(self.app)["thread"], tid)    # the user's still
 
+    def test_an_agent_never_reaches_another_tokens_tmux_conversation_through_the_listener(self):
+        # its ninth review: the listener paths, {} and a project's fallback, skipped the tmux rule
+        claude, events = self.proc(), self.proc()
+        tid = chat.thread_register("claude", "s-x", claude, events=events, cwd=self.app)[0]
+        store.write_json(chat.chat_dir() / "listener.json", {"session": "key-x", "pid": events, "parent": claude,
+                                                             "cwd": self.app, "ts": store.now()})
+        chat.agent_add("hermes")
+        rec = chat.agent_tokens()["hermes"]
+        with mock.patch.object(headless, "tmux_hosted", lambda t: "wb-1" if t and t.get("thread") == tid else ""):
+            for repo in (None, self.app):
+                with self.subTest(repo=repo), self.assertRaises(chat.RouteRefused) as got:
+                    chat.interrupt_target(repo, name="hermes", rec=rec)
+                self.assertEqual(got.exception.code, "no_thread")
+            self.assertEqual(chat.interrupt_target()["thread"], tid)            # the user's still
+
+    def test_by_project_the_callers_conversation_holding_its_message_unread_yet_comes_first(self):
+        # its ninth review: no receipt yet (a headless batch, a tmux host booting), and the user's
+        # newer row picked the user's conversation
+        chat.agent_add("emacs-os-commander")
+        mine = self.live("s-1", self.app)
+        chat.send("refactor it", "emacs-os-commander", thread=mine, role="agent")  # no ack
+        users = self.live("s-2", self.app)
+        with mock.patch.object(store, "now", lambda: time.time() + 5):
+            chat.send("done", "claude", thread=users)
+        self.assertEqual(chat.interrupt_target(self.app, name="emacs-os-commander",
+                                               rec=chat.agent_tokens()["emacs-os-commander"])["thread"], mine)
+
+    def test_a_stop_as_wbs_tmux_host_boots_answers_what_waited_and_never_runs_it(self):
+        # its ninth review: the batch had no receipt yet, so it was stopped, then run anyway
+        tid = self.live("s-app", self.app)
+        early = chat.send("fix the parser", "hermes", thread=tid, role="agent")["id"]
+        store.write_json(headless.thread_dir(tid) / "turn.json",
+                         {"pid": self.proc(), "host": "tmux", "ts": store.now()})
+        cut = store.now()
+        with mock.patch.object(store, "now", lambda: cut + 1):
+            late = chat.send("and the docs", "hermes", thread=tid, role="agent")["id"]
+        with mock.patch.object(headless, "STOP_GRACE", 0.2), \
+                mock.patch.object(headless, "_end_starting", return_value=False), \
+                mock.patch.object(headless, "_hand_off"):
+            self.assertTrue(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED, before=cut))
+        self.assertEqual([(r["re"], r.get("auto")) for r in self.said(tid)], [([early], True)])
+        self.assertEqual(chat.newest_receipts()[early]["how"], "now")           # taken: no turn runs it
+        self.assertNotIn(late, chat.newest_receipts())                          # the next turn's
+
     def test_a_headless_conversation_wb_runs_is_ended_by_wb_with_the_interrupted_reply(self):
         tid = self.live("s-app", self.app)
         with mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid), \
                 mock.patch.object(headless, "kill", return_value=True) as kill:
             self.assertEqual(self.post({"thread": tid}), (200, {"stopped": True, "answered": True, "thread": tid}))
-        kill.assert_called_once_with(tid, why="interrupted", said=chat.INTERRUPTED)
+        kill.assert_called_once_with(tid, why="interrupted", said=chat.INTERRUPTED, before=mock.ANY)
         self.assertEqual(self.requests(), [])                                   # no host asked
 
     def test_wbs_own_turn_is_ended_by_wb_even_while_a_terminal_shows_the_conversation(self):
@@ -269,7 +325,7 @@ class Interrupt(Served):
         with mock.patch.object(headless, "running", lambda t: t == tid), \
                 mock.patch.object(headless, "kill", return_value=True) as kill:
             self.assertEqual(self.post({"thread": tid})[1]["stopped"], True)
-        kill.assert_called_once_with(tid, why="interrupted", said=chat.INTERRUPTED)
+        kill.assert_called_once_with(tid, why="interrupted", said=chat.INTERRUPTED, before=mock.ANY)
 
     def test_a_hosts_second_answer_or_one_to_no_live_request_replies_nothing_more(self):
         tid = self.live("s-app", self.app)
