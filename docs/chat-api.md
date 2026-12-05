@@ -733,7 +733,7 @@ JSON body, one of:
   several, the one whose turn holds a message from the caller (the user's, or the agent token's
   own) comes first, then the most recently active: not always where a send would go. For the user's
   token, an OpenCode session whose server still runs though no TUI shows it counts too, after every
-  live one. If none is on the roster, the listening session is used when its directory is in that
+  live one unless its running turn took the caller's message (then it comes first). If none is on the roster, the listening session is used when its directory is in that
   project.
 - `{thread: <id>}`: that conversation, while its host can stop it (live, or an OpenCode session
   whose server still runs though no TUI shows it).

@@ -10868,7 +10868,10 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
   record to the next turn, which answers and ends it, the thirteenth and fourteenth reviews), never
   post or mirror its partial answer, and run `wb chat interrupt <id> stopped --to
   <each dropped id>` for every request that stop answers. It waits for those calls before its own
-  turn end (`wb chat ended`). Dialogs the abort closed are settled without marking the user back at
+  turn end (`wb chat ended`). An interrupted end also takes every accepted stop made before it, whose own end was lost (a feed
+  reconnect), so none takes a later Stop's end (the nineteenth review). The plugin first waits, at every turn end, for the receipts (`wb chat ack`)
+  begun before it: a reply posted ahead of its message's receipt read as owed for hours (the eighteenth
+  review). Dialogs the abort closed are settled without marking the user back at
   the terminal. `chat.interrupt_answered` records the answer once per id, and still replies to `--to`
   ids a second answer adds. A debt counts as answered, as `chat.owed` and the mod's turn end count
   it, by a reply naming it (`re`) or by the stopped host's own reply to its sender (its thread's,
