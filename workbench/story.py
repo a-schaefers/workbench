@@ -169,7 +169,8 @@ TEXTS: dict[str, str] = {
                      "{orchestrator} sets these as it learns what you want and tells you each change. Change "
                      "anything yourself whenever you like; you work on it together. It spends money only "
                      "when you say so.",
-    "tour.done": "You can show this tour again from Settings, under This device.",
+    # Settings' lead line has the link since 2026-12-04 (the owner): This device's was a screen down
+    "tour.done": "You can show this tour again from Settings: Show the tour, at the top.",
     "skill.prompts": "Your prompts ({prompts}) are answered {answered}: the terminal "
                      "is where work gets done, the chat is for a message in a pinch. While one waits, the chat "
                      "shows one line at the top within seconds, \"{Who} is waiting for you in the terminal\" and "

@@ -307,6 +307,8 @@ export type SettingRow = {
   caption?: string; on?: string[]; aside?: string; only?: string; pick?: Record<string, string>; gpu_busy?: string
   /** the page's section a card is drawn in when not its group's own (a deep workflow's role: `workflows`) */
   section?: string
+  /** a choice row with no value (a media kind with no default engine, 2026-12-04): what its list says in place of one */
+  none?: string
   /** kind `form` (Add a role, #1625; a role's Used for and skill upload, #1652): its fields, posted together as one JSON string */
   fields?: SettingField[]
   /** what a folded card's one-line summary says of it ("" nothing; without it a choice's `label: choice`) */

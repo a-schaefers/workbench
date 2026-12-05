@@ -4623,11 +4623,17 @@ def settings_lines(rows: list[dict]) -> list[str]:
         # never the row's own value: a pin outside In use kept its `*` line (#1617's review, 2026-11-27)
         rest = [c for c in choices if r.get("other") and c["value"] != r["value"]
                 and c.get("group") not in (None, settings.IN_USE, "GPU")]
+        # an online service's models counted, never listed, but the one chosen: Studio and media's rows list
+        # them now (2026-12-04), a service lists hundreds, five kinds over and each role's Engine too
+        online = [c for c in choices if c.get("service") and c["value"] != r["value"]]
         for c in choices:  # an API model's line is its name, provider and price: its says only repeat them
-            if c in rest:
+            if c in rest or c in online:
                 continue
             mark = "*" if kind == "choice" and c["value"] == r["value"] else " "
             out.append(f"    {mark} {c['value']}: {c['label']}" + ("" if r.get("other") else f". {c['says']}"))
+        if online:
+            out.append(f"      and {len(online)} online service model{'' if len(online) == 1 else 's'} "
+                       "(wb image, wb audio or wb video --list names them)")
         if r.get("other"):
             out.append(f"      or any of the {len(rest)} other API models' exact provider/model id (wb models lists them)"
                        if rest else "      or any API model's exact provider/model id (wb models lists them)")

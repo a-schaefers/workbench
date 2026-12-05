@@ -2490,8 +2490,8 @@ first, so a 32K window is judged on its real load: on the acceptance test's seed
 of the request OpenCode sent (RealOpenCode's
 `test_what_agent_setup_says_reaches_is_what_the_model_receives`, which checks both ways: each
 canary in the request is listed as reaching, each listed one is in it). `setup_said` puts it in
-words for `wb doctor` (`cli.setup_lines`) and the web app's Settings group *What subagents get*
-(`settings.setup_rows`). It shows, and a global OpenCode skill turns off there too (`wb skill
+words for `wb doctor` (`cli.setup_lines`) and the web app's Settings section *Every subagent*
+(group `setup`, `settings.setup_rows`). It shows, and a global OpenCode skill turns off there too (`wb skill
 opencode <name> off`, #1463 P4); the user's plugin tools stay allowed (the issue's decision,
 2026-11-24), a file is turned off where it is set.
 
@@ -7117,8 +7117,8 @@ server API is a standard yet).
   `2 s (asked 5, cut short) · 64x48 (asked 640x480) · 8 fps · 16 frames · h264`, or `length and size
   unchecked: no ffprobe`, then `frames: <png>` (or `frames: no ffmpeg to draw them`). Neither tool is
   required. `--out` defaults to `$WB_HOME/videos/<YYYYmmdd-HHMMSS>/`.
-- `wb models --json`'s `media.video` (`videos.choices`) feeds Settings' `media-video` row (two engines or
-  more) and every role's `gen-<role>` choices (`video:<name>`).
+- `wb models --json`'s `media.video` (`videos.choices`) feeds Settings' `media-video` row (any engine, a
+  service's models too) and every role's `gen-<role>` choices (`video:<name>`).
 
 ## Online services
 
@@ -9462,7 +9462,7 @@ page opened on another view takes its first live state's `now`), `99+` at most, 
 hidden (`toEnd` waits; `chatTop`). A notification's click posts `{kind: "view", view: "chat"}` to an
 open page, else opens `/#chat` (`sw.ts`). The gear and its sheet are gone: its sections are
 Settings' cards, How the chat works, While away, Notifications, The app, This device (`#settings` is their
-grid; This device holds the tour's checkbox and button, *The tour*, and Forget the key), under `#settings-rows`; Spend this week (`#spend`, #1618) is a Stats card under `#stats-body`;
+grid; This device holds the tour's checkbox and button, *The tour*, as the lead line's Show the tour does, and Forget the key), under `#settings-rows`; Spend this week (`#spend`, #1618) is a Stats card under `#stats-body`;
 the ids are as they were, and `drawShown` draws the cards of the view shown (`drawSettings`,
 `drawSpend`) on each state and switch. Forget the key goes to the chat. Over the views, `#toast`.
 The manifest has no shortcuts to the views: the keyed one is built in `chat.py`, and a shortcut without the key
@@ -10690,7 +10690,7 @@ still helps with one when the user asks (the owner, 2026-11-24). Every row the p
 entry in `workbench/settings.py`, under the pane's old key and making its old `wb` call, so a new
 setting touches only Python. The chat server draws from it (#1280); nothing in it serves HTTP.
 
-- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; `addrole`, Add a role's card; `shared`, `gpu`, `api`; `asking`, Asking first (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns); `media` (Studio's pointer and each media kind's default engine, 2026-12-04, from *gpu* and *shared*); `setup`, `studio`, `workflows`, `terminal`, `experimental`, `web`: display order, the page's sections' (*The Settings view (settings.ts)*: Roles, the role cards, `addrole` and `setup`; Models and spending, `shared`, `gpu`, `api`; Asking first; Studio and media; Deep workflows; Terminal; Experimental; Web app, last, `web`, the web app's own look, #1719, titled Look and chat, the device cards after it); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`, and Asking first's `asking`).
+- `GROUPS` (`significant`, `trivial`, `writing`: a card per role, #1553; `addrole`, Add a role's form, behind Roles' button; `setup`, Every subagent (after Roles since 2026-12-04); `shared`, `gpu`, `api`; `asking`, Asking first (the owner-approved Studio vs Settings review, 2026-12-04: Settings holds every choice from a set or a number, Studio what the driver finds and learns); `media` (each media kind's default engine and Studio's pointer, 2026-12-04, from *gpu* and *shared*); `studio`, `workflows`, `terminal`, `experimental`, `web`: display order, the page's sections' (*The Settings view (settings.ts)*: Roles, the role cards and Add a role's button; Every subagent, `setup`; Models and spending, `shared`, `gpu`, `api`; Asking first; Studio and media; Deep workflows; Terminal; Experimental; Web app, last, `web`, the web app's own look, #1719, titled Look and chat, the device cards after it); `studio` is the Studio view's, which Settings doesn't draw), `KINDS` (with the Studio's `page`, `found`, `learned`, `choose`, and Asking first's `asking`).
 - `studio_rows(driver=None)`: the `studio` group alone, read in-process from its small files, never a child and never cached (`GET /api/settings?group=studio` is this; *The Studio view*); `asking_rows(driver=None)`, Asking first's three studio rows (`ASKING_KEYS`: `studio.level`, `studio.asks`, `studio.limit`), read the same way, which `rows()` adds to the table; `annotate(rows)` puts each key's `changed` on them, as `rows()` does.
 - `rows(fresh=False) -> list[dict]`: every row, kept `ROWS_CACHE_S` 10 s (`fresh` reads again);
   `reads(fresh=False)`, the same cache's `{routes, models}` (`wb route --json`, `wb models --json`,
@@ -10791,7 +10791,7 @@ in which Claude offers to set it up and installs nothing without a yes (#1283; #
 ask before an offer over an hour old (#1557's review): a key added to `HELP` needs its case there.
 
 **The rows** (the pane's choices and sentences, moved; each `→` its wb call):
-- *Add a role* (`add-role`, its own card, group *addrole*, #1625; the owner, 2026-12-04: "hard to tell whats
+- *Add a role* (`add-role`, group *addrole*, its form drawn when Roles' `+ Add a role` button opens it, 2026-12-04, #1625; the owner, 2026-12-04: "hard to tell whats
   required and whats optional … no way to say API, GPU or both, nor the engine"; `settings._add_role_row`): Label and
   Used for first, required; `name`, `Its name`, optional, `from` `label` (made by `routes.name_from`, which settings.ts's
   `nameFrom` mirrors: NFKD to ASCII, lowercase, each run of anything else one dash, leading words that don't start with a
@@ -10928,21 +10928,31 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   (only a model whose own name ended in its window said one, the unslop judge, 2026-12-04)
   (no six-row cap) → `wb model sizes <id> [size]`; `optimize`, an action (`start`) beside its
   status line → `wb optimize start`.
-- *media* (2026-12-04, from *shared* and *gpu*): `studio-pointer`, an info row (`STUDIO_POINTER_TEXT`, `view:
-  "studio"`); `media-image|speech|sfx|music|video` (`_media_rows`), each the kind's own engines (the user's files) and an
-  online service's model only while it is the kind's default, only with two such choices or more, its value the real
-  default and never the first engine in its place (the services review, 2026-12-04: a paid service model showed as the
-  default video engine when it wasn't) → `wb image|audio|video
-  --default <name>` (`settings.MEDIA`; video #1652), each engine named as a role's Engine row names it (its `label`,
-  `· paid, online` or `· online`; a service's model `_engine_label`'s), `· off this GPU` only for a local engine on another GPU (the UX review, 2026-12-04:
-  one engine had two names on the page).
+- *media* (2026-12-04, from *shared* and *gpu*): `media-image|speech|sfx|music|video` (`_media_rows`), a row for each
+  kind with any engine to choose (the owner, 2026-12-04, saw only the pointer: a kind needed two engines of the user's
+  own, and a service's models were left out unless one was the default): the kind's own engines (the user's files),
+  then each online service's models under it (each choice's `group` the service's label, `service` its name, the page's
+  filter past `ENGINE_FILTER_AT`, as a role's Engine row); its value the kind's real default (`images.default_name`,
+  `audio.default_of`: a named one, else the first of the user's own), never the first engine in its place: a kind of
+  only services' models with none named has value null, `none` "None set" and its `says` `None set: a request names
+  the engine that makes <kind>.` (the services review, 2026-12-04: a paid service model showed as the default video
+  engine when it wasn't) → `wb image|audio|video --default <name>` (`settings.MEDIA`; video #1652), each engine named
+  as a role's Engine row names it (its `label`, `· paid, online` or `· online`; a service's model `_engine_label`'s),
+  `· off this GPU` only for a local engine on another GPU (the UX review, 2026-12-04: one engine had two names on the
+  page). Then `studio-pointer` (`_studio_pointer`), an info row with `view: "studio"`, only for the kinds with no
+  engine at all, `STUDIO_NONE_TEXT` (`No engine makes speech, sound effects or music yet.`), or `STUDIO_POINTER_TEXT`
+  ("Pictures, sound and video have a view of their own.") while `wb models --json`'s media can't be read; none when
+  every kind has an engine. `wb settings` lists a row's own engines and its chosen one, and counts the other services'
+  models (`and N online service models (wb image, wb audio or wb video --list names them)`), each role's Engine too:
+  a service lists hundreds.
 - *api* (one `api-none` note, `NO_PROVIDER`, with no stored key and no role's API model; with
   `wb route --json`'s `catalog_error` set, `CATALOG_FAILED` naming it instead, #1342):
   `api-connected` (info, `_connected_line`: `Connected: opencode (free models only) · Deep Infra · xAI`, a provider
   that runs by its name alone, Zen with no key `(free models only)`, one that can't run with its why: "(key
   stored)" and "(key from $XAI_API_KEY)" said how, not whether, the unslop judge, 2026-12-04; its `brief` today's
   spend too, `_spend_brief`, the API card's folded line).
-- *setup*, "What subagents get" (#1295 P1, `setup_rows`): read-only `info` rows from
+- *setup*, "Every subagent", a section of its own after Roles (#1295 P1, `setup_rows`; "What subagents get" in Roles until
+  the owner, 2026-12-04, read it as a role): read-only `info` rows from
   `context.agent_setup()` and `setup_said`: `setup-instructions`, `setup-skills` (with the
   library's line), `setup-plugins` (each plugin and its tools: allowed, the user's own),
   `setup-runs` (formatter, lsp, MCP servers), `setup-kept` (what is dropped or denied), each only
@@ -10959,7 +10969,7 @@ ask before an offer over an hour old (#1557's review): a key added to `HELP` nee
   `PAGE_MAX` bytes, written to a temp file `page-*.md` in `studio.state_dir()`, removed after the call →
   `wb studio page --set-file <tmp> --base <base>`, `--allow-empty` for an emptied box); `studio.found` (`found`: found.json as `wb studio` wrote it,
   `age`, and `defaults`, `settings.media_defaults`: `[{kind, label, name, key}]`, each media kind's default engine as
-  its `media-<kind>` row in *media* has it, a kind only while that row is drawn with a default, two choices or more, read in-process
+  its `media-<kind>` row in *media* has it, a kind only while that row has a default (a kind of only services' models, none named, has no mark), read in-process
   through `cli._media_json`, #1751); `studio.learned` (`learned`: `notes`, newest first, and `user_notes`, wb notes
   as `[{id, text}]` in their order, `cli.user_notes`, #1751) and, with any, `studio.drop` (an action, a `Drop`
   choice per note by its id → `wb studio learn --drop <id>`, not recorded: no setting) and `studio.user-drop`
@@ -11225,9 +11235,10 @@ alone, and a generic renderer: a new setting touches only Python.
 
 - **Read.** `WB.view('settings', …)`; each `show` (the tab, or the page back on screen), and the
   window's `focus` while shown (beside the terminal it stays shown, #1392), runs `GET
-  /api/settings` (`{rows, ts}`, #1280) into `#settings-rows`, under the lead (`.set-lead`, story.py's
-  `settings.lead`: "You don't need to set anything here. Tell <who> what you want in plain words …", which took in
-  `rule.settings`, 2026-12-04). A failed read
+  /api/settings` (`{rows, ts}`, #1280) into `#settings-rows`, under the lead (`.set-lead`, its sentence a
+  `span[data-story]`, story.py's `settings.lead`: "You don't need to set anything here. Tell <who> what you want in
+  plain words …", which took in `rule.settings`, 2026-12-04; then `button.set-tour[data-tour-now]`, Show the tour, a
+  link's look, which opens the tour: *The tour*). A failed read
   keeps the last rows, or says `Settings couldn't load: <why>` with none yet, and a Try again button
   (`.set-retry`); the view shown is read again once the line is back (`reshowView`, a reconnect's
   `liveView`, *The views' API*) and at the stream's `changed` (a `wb route`, a file written by hand,
@@ -11251,12 +11262,19 @@ alone, and a generic renderer: a new setting touches only Python.
   anything"): `SECTIONS`, each a `section.set-section[data-section]` with a divider (the first none: the bar's line is its,
   two lines 13 px apart before, the UX review 2026-12-04), an `h2.set-h2#settings-<id>` and its `p.set-blurb` line
   saying what the section is for (each `SECTIONS` entry's fourth item, as Stats', Studio's and Connect's have: the UX
-  review, 2026-12-04, found Settings' headings bare) over its groups' cards: Roles (`roles`: the built-in role cards, the user's own roles' (`card`), Add a role, What
-  subagents get), Models and spending (`models`: `shared`, `gpu`, `api`), Asking first, Studio and media (`media`),
+  review, 2026-12-04, found Settings' headings bare) over its groups' cards: Roles (`roles`: the built-in role cards, then
+  the user's own roles' (`card`), and nothing else in its `.cards`; after them `div.set-addrole`'s `button.set-add-role`,
+  `+ Add a role`, a dashed full-width button in the accent's text, no card (the owner, 2026-12-04: "it almost appears
+  like 'Add a role' is itself a role, or 'What subagents get' is itself a role. This is the most confusing part of the
+  Settings menu"), which opens Add a role's form in its place, `.set-card.set-addrole-card[data-group="addrole"]`, its
+  first field focused, with a `button.set-cancel` Cancel beside Add (`.set-form-btns`) that closes it and drops its
+  fields; an add that goes through closes it too and gives the button the focus; open or closed is `addOpen`, kept
+  through a live redraw), Every subagent (`subagents`: `setup`, one card named as the section, its line "What every
+  subagent gets, whatever its role: …"), Models and spending (`models`: `shared`, `gpu`, `api`), Asking first, Studio and media (`media`),
   Deep workflows (`workflows`, and a deep workflow's role's card, its row's `section`), Terminal, Experimental (and a
   group this page doesn't know), Web app last (`web`: Look and chat, then index.html's device cards, `#settings`, which
   follow `#settings-rows` where they stand: moved into it, a view that emptied `#settings-rows` took them out of the
-  page and app.ts's `drawApp` threw on its missing `#app`); a section with no card isn't drawn, but Web app. A section of one card named as it (Terminal, Experimental,
+  page and app.ts's `drawApp` threw on its missing `#app`); a section with no card isn't drawn, but Web app, and Roles while it has Add a role's button. A section of one card named as it (Terminal, Experimental,
   Deep workflows…) draws that card open and untitled, its heading the section's; Asking first keeps its fold, whose
   line says its level. Above them index.html's
   `nav#settings-bar.set-bar` (beside `#settings-rows`, so its sticky box is the whole view's; `hidden` until rows
@@ -11276,7 +11294,7 @@ alone, and a generic renderer: a new setting touches only Python.
   said "Complex coding …" under the card "Complex coding", the unslop pass, 2026-12-04; the whole label stays the
   control's accessible name, the toasts' and Recent changes'; a `form`'s lone field named as its row is drawn with
   no label of its own) and its `more` rows under a closed
-  `details.set-more` "More"; then `addrole` "Add a role", `setup` "What subagents get", `shared` "Orchestrator and subagents" ("Agents and roles" until the unslop pass, 2026-12-04: a bare "agents"
+  `details.set-more` "More"; then `addrole` "Add a role" (its form, behind Roles' button), `setup` "Every subagent", `shared` "Orchestrator and subagents" ("Agents and roles" until the unslop pass, 2026-12-04: a bare "agents"
   could mean either), `gpu` "GPU", `api` "API", `asking` "Asking first" (below), `media` "Media engines",
   `workflows` "Deep workflows", `terminal` "Terminal", `experimental` "Experimental", `web` "Look and chat"; a group the table adds later follows, under
   its key, but a group another view draws (`ELSEWHERE`: `studio`, *The Studio view*) has no card. An `info` row with a
@@ -11510,7 +11528,9 @@ goes back where it was (else nowhere) after.
   such a browser showed the tour at every load), read and written in try/catch: once per tab at most, and a
   storage that throws too shows it once per load.
   Settings' This device has the checkbox, `Show the tour each time this page opens` (`#tour-always`), and
-  `Show the tour now` (`#tour-now`), which opens it from the first slide.
+  `Show the tour now` (`#tour-now`), which opens it from the first slide, as Settings' lead line's `Show the tour`
+  (`[data-tour-now]`, the owner, 2026-12-04: This device was a screen down, under Web app) does; `tour.done` names
+  the lead's: "You can show this tour again from Settings: Show the tour, at the top."
 - Under reduced motion nothing slides (app.css's reduce block). No help system of its own: slide 6 says each
   row says what it does, as Settings' rows do.
 
@@ -16381,7 +16401,13 @@ real `wb stats --json` of the run's `WB_HOME`; a held stream): Playwright's rout
 requests once the worker registers (#1223). The Settings
 view's (#1286): the groups in order, a card per role first, its role row unlabelled and the rest of the role under a
 closed More, then "Orchestrator and subagents" (#1553), above the device cards (the gear's old cards are
-`#settings`'s alone); the toasts in the page's words (`<label>: <choice>`, a refusal by the row's label, kept
+`#settings`'s alone); Roles' grid the role cards alone, `+ Add a role` after it as no card, Every subagent a section
+of its own next in the bar (2026-12-04), and Add a role opened (its first field focused), kept open through a live
+redraw while typing, closed by Cancel (its fields dropped, the button focused) and by an add that went through; the
+lead line's Show the tour opening the tour from its first slide, the focus back on the link after Esc; Studio and
+media with a made-up service's twelve image models and one video model: the image row filtered, the twelve under the
+service's `<optgroup>`, its own engine the value, the video row `None set` and nothing chosen, and a pick written to
+images.json; the toasts in the page's words (`<label>: <choice>`, a refusal by the row's label, kept
 under the row past the toast, #1563); the toast hidden by its look, never `display: none`, up 60 ms a character
 (3.5 s at least) and held while hovered; a refusal's past 5 s, marked `error`, a tap closing it (#1624); with no API provider a role's sentence alone, a `hidden` row not drawn, and the line's Ask link filling the chat's box; Orchestrator coding → "Ask me first" lit at once, then `coding.json` and `wb coding` say `ask`; a
 409 puts the control back and toasts, with a second click waiting for the first; a change made outside drawn at
