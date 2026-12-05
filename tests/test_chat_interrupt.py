@@ -361,6 +361,29 @@ class Interrupt(Served):
         kill.assert_called_once_with(tid, why="interrupted", said=chat.INTERRUPTED, before=mock.ANY)
         self.assertEqual(self.requests(), [])                                   # no host asked
 
+    def test_a_headless_turn_that_had_answered_as_the_stop_came_reads_answered_never_stopped(self):
+        # the thirteenth review (2026-12-05): kill replayed the journaled `end` (the real answer)
+        # and still said True, so the API told the client a turn was cut that had answered
+        tid = self.live("s-app", self.app)
+        d = headless.thread_dir(tid)
+        d.mkdir(parents=True, exist_ok=True)
+        def wrote_its_row(t, end):
+            store.append_jsonl(d / "turns.jsonl", {"ts": store.now(), "ids": [], "outcome": "ran"})
+        for end, want in (({"row": {}}, "answered"), (None, True)):
+            with self.subTest(end=end):
+                (d / "turns.jsonl").unlink(missing_ok=True)
+                store.write_json(d / "turn.json", {"pid": os.getpid(), "ts": store.now() - 5,
+                                                   "turn_ts": store.now() - 5, **({"end": end} if end else {})})
+                with mock.patch.object(headless, "_live", return_value=True), \
+                        mock.patch.object(chat, "_alive", return_value=False), \
+                        mock.patch.object(headless, "_end", wrote_its_row), \
+                        mock.patch.object(headless, "start"):
+                    self.assertEqual(headless.kill(tid, why="interrupted", said=chat.INTERRUPTED,
+                                                   before=store.now()), want)
+        with mock.patch.object(chat, "dispatched", lambda t: bool(t) and t.get("thread") == tid), \
+                mock.patch.object(headless, "kill", return_value="answered"):
+            self.assertEqual(self.post({"thread": tid}), (200, {"stopped": False, "answered": True, "thread": tid}))
+
     def test_wbs_own_turn_is_ended_by_wb_even_while_a_terminal_shows_the_conversation(self):
         # its third review: a TUI watching (or an attach's window) made it live, not dispatched,
         # and the request went to a host that runs no turn of it

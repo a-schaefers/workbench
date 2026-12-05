@@ -699,6 +699,11 @@ export class ChatLane {
     const earlier = queue[at - 1]
     if (earlier) { earlier.rids.push(...stop.rids); return }
     await this.stopAnswer(root, stop.rids, 'idle', stop.thread)
+    // a Stop in the settlement window (the turn's fiber gone, its settle not yet run) is refused
+    // by OpenCode 2.4.1 (run-coordinator `interrupt`: false), which also clears the pending wake:
+    // a steer admitted after the drain's last look stayed parked, its claim renewed forever (review
+    // round 13, 2026-12-05). Sent again under its inbox id it starts; nothing parked, it is a no-op
+    await this.wakeParked(root)
   }
 
   // wb chat interrupt <rid> <verdict> [--to <d>…] [--thread T], the ``to`` ids on every one (wb

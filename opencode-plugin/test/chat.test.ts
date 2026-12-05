@@ -1362,3 +1362,29 @@ test('a message steered into the stopped turn whose receipt still runs on anothe
   expect([...w.lane.owed.keys()]).toEqual([c])
   held.get(c)!()
 })
+
+test('a Stop OpenCode refuses in the settlement window answers idle and still starts a web message parked there (review round 13)', async () => {
+  // 2.4.1 refuses an interrupt between the turn's fiber exiting and its settle, and drops the
+  // pending wake with it: a steer admitted after the drain's last look stayed parked forever (2026-12-05)
+  const a = '1800000000000-abc123', p = '1800000000009-abc12c'
+  const w = await busyTurn(a)
+  const host = hostStop(w, 'hold')
+  stopReqs(w, rq(w, 'vvvvvvvvvvvvvvv1', { session: 'ses_root' }))
+  await w.lane.poll()
+  w.files['open.json'] = waiting(message(p, 'one more', { ts: 1_800_000_009 }))
+  await w.lane.poll()                                                    // handed over, parked
+  const parked = w.prompts.at(-1)
+  const n = w.prompts.length
+  await host.settle({ interrupted: false })
+  expect(answersOf(w)).toEqual(['chat interrupt vvvvvvvvvvvvvvv1 idle --thread opencode:ses_root @ses_root'])
+  expect(w.prompts.length).toBe(n + 1)
+  expect(w.prompts.at(-1)).toEqual(parked)                               // the same admission: OpenCode wakes for it
+  // nothing parked: a refused Stop sends nothing again
+  const b = await busyTurn(a)
+  const hb = hostStop(b, 'hold')
+  stopReqs(b, rq(b, 'vvvvvvvvvvvvvvv2', { session: 'ses_root' }))
+  await b.lane.poll()
+  const m = b.prompts.length
+  await hb.settle(new Error('gone'))
+  expect(b.prompts.length).toBe(m)
+})
