@@ -2649,7 +2649,7 @@
     function rehome() {
         const can = (state.threads || []).filter(t => t.live).map(t => FILES + ':' + t.thread), key = can.join('\n');
         if (key === homes)
-            return;
+            return [];
         homes = key;
         const lists = [];
         try {
@@ -2660,10 +2660,10 @@
             }
         }
         catch {
-            return;
+            return [];
         }
         if (!lists.length)
-            return;
+            return [];
         const left = goneFrom(FILES), all = loadFiles(FILES).filter(d => !left.has(d.id)), from = new Map();
         const twins = []; // the same file in All's list under another id: one copy (the sixteenth review)
         for (const k of lists) {
@@ -2672,11 +2672,19 @@
             for (const d of moved) {
                 if (all.some(x => x.id === d.id))
                     continue;
-                const t = twin(all, d);
-                if (t)
-                    twins.push([d, t]);
-                else
+                // a pick a refused move left here, shown in this tab's other tray, moves as itself: merged,
+                // it left that tray (the seventeenth review)
+                const t = picked.has(d.id) && draftKey !== k ? undefined : twin(all, d);
+                if (!t) {
                     all.push(d);
+                    continue;
+                }
+                if (better(d, t)) {
+                    all[all.indexOf(t)] = d;
+                    twins.push([t, d]);
+                }
+                else
+                    twins.push([d, t]);
             }
         }
         // All's list saved before the sources are emptied: a storage too full to save it had them
@@ -2685,7 +2693,7 @@
         unmarkLeft(FILES, back);
         if (!saveFiles(FILES, all)) {
             homes = null;
-            return;
+            return [];
         } // tried again at the next state
         for (const [k, ids] of from) {
             markLeft(k, ids);
@@ -2703,15 +2711,15 @@
             armSend();
             Promise.all(waits).then(() => pump());
         } // this tab's own write: no storage event here
+        return waits;
     }
     function trayTo() {
-        if (live)
-            rehome();
+        const waits = live ? rehome() : []; // its hand-overs too: a pump before them refused the kept copy (the seventeenth review)
         const k = filesKey(), was = draftKey;
         if (k === was)
             return;
         syncDraft(); // the files it takes along: as they are now, none another tab sent, removed or moved
-        const mine = draft.filter(d => picked.has(d.id)), waits = [];
+        const mine = draft.filter(d => picked.has(d.id));
         draftKey = k;
         draft = [];
         syncDraft();
@@ -2723,17 +2731,22 @@
                 if (draft.some(x => x.id === d.id))
                     continue;
                 const t = twin(draft, d);
-                if (t) {
+                if (!t)
+                    draft.push(d);
+                else if (better(d, t)) {
+                    draft[draft.indexOf(t)] = d;
+                    markGone([t.id]);
+                } // the uploaded one kept (the seventeenth review)
+                else {
                     twins.push(d.id);
                     own([t.id]);
                     waits.push(handOver(d.id, t));
                 }
-                else
-                    draft.push(d);
             }
-            if (twins.length) {
+            if (twins.length) { // gone from the old list too, refused save or not: a shrink fits (the seventeenth review)
                 markGone(twins);
                 picked.drop(twins);
+                saveFiles(was, loadFiles(was).filter(d => !twins.includes(d.id)));
             }
             const ids = mine.map(d => d.id).filter(id => !twins.includes(id));
             unmarkLeft(k, ids);
@@ -2941,6 +2954,11 @@
         for (const id of ids)
             picked.add(id);
     }
+    // of two copies of one file, the moved one is kept over the one in the list only when it is uploaded
+    // (or has its bytes here) and the other isn't: kept the other way, an uploaded file was discarded
+    // for one this tab couldn't upload (the seventeenth review)
+    const ready = (d) => d.state === 'done' || bytes.has(d.id);
+    const better = (d, t) => ready(d) && !ready(t);
     const twin = (list, f) => f.mod ? list.find(d => d.id !== f.id && d.state !== 'refused' && d.name === f.name && d.size === f.size && d.mod === f.mod) : undefined;
     // the bytes of one id given to its twin, unless that one is uploaded or has its own here: an
     // adopted copy whose picking tab never stored them was refused at once (the sixteenth review)

@@ -2504,6 +2504,40 @@ async function run(engine: string, device?: string) {
       if (page.url() === 'about:blank') { await page.goto(base + '#chat'); await until(() => page.locator('#composer').isVisible()) }
     }
   })
+  await check("the same file picked in a second tab is one chip, the second tab's from then on, and goes once (#1793)", async () => {
+    // the fourteenth to seventeenth reviews of #1793's flake fix (2026-12-05): skipped for the first
+    // tab's copy, the second tab's pick left with the first tab's move; added beside it, the file
+    // went twice. The live copy is adopted (an owner mark), with the bytes the second tab holds
+    const two = await ctx.newPage()
+    const pickSame = (p: any) => p.evaluate(() => {  // the same file: name, size and modification time
+      const dt = new DataTransfer()
+      dt.items.add(new File(['twin'], 'twin-pick.txt', { type: 'text/plain', lastModified: 1700000000000 }))
+      const i = document.getElementById('pick') as HTMLInputElement
+      i.files = dt.files; i.dispatchEvent(new Event('change'))
+    })
+    const picks = (p: any) => p.evaluate(() => JSON.parse(sessionStorage.getItem('wb-chat-picked') || '{}').ids || [])
+    try {
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+      await two.goto(base + '#chat')
+      await until(() => two.locator('#composer').isVisible())
+      await pickSame(page)
+      await until(async () => (await two.locator('#tray .att.done', { hasText: 'twin-pick.txt' }).count()) === 1)
+      const id = await page.evaluate(() => JSON.parse(localStorage.getItem('wb-chat-files') || '[]')[0]?.id)
+      await pickSame(two)
+      await sleep(300)
+      for (const p of [page, two]) if ((await p.locator('#tray .att', { hasText: 'twin-pick.txt' }).count()) !== 1) throw new Error('two chips for one file')
+      if (!(await picks(two)).includes(id)) throw new Error("the second tab didn't adopt the copy")
+      await until(async () => !(await picks(page)).includes(id))  // the first tab gives it up: its move no longer takes it
+      await two.fill('#input', 'the twin, once')
+      await two.click('#send')
+      await until(() => messages().some(m => m.text === 'the twin, once'))
+      const sent = messages().find(m => m.text === 'the twin, once')!
+      if ((sent.files || []).length !== 1) throw new Error('sent ' + JSON.stringify(sent.files))
+    } finally {
+      await two.close()
+      while (await page.locator('#tray .att .x').count()) await page.click('#tray .att .x')
+    }
+  })
   await check("a message refused in one tab and taken back with Edit in another: the file is in both trays, and the tabs stop writing (#1793)", async () => {
     // the fourth review of #1793's flake fix (2026-12-05): the sending tab kept its own marks in
     // memory, so the file Edit put back read as sent there: it dropped it, the other tab put it
