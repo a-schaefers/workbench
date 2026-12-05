@@ -14,7 +14,7 @@
   // the rest of the role under More; then the rows for every role, and the power groups
   // titles in English, as the server's rows name them; each said through t() where it is drawn
   const GROUPS = [['significant', i18nKey('Complex coding')], ['trivial', i18nKey('Trivial coding')], ['writing', i18nKey('English writing')],
-    ['addrole', i18nKey('Add a role')], ['setup', i18nKey('What subagents get')],
+    ['addrole', i18nKey('Add a role')], ['setup', i18nKey('Every subagent')],
     ['shared', i18nKey('Orchestrator and subagents')], ['gpu', i18nKey('GPU')], ['api', i18nKey('API')],
     ['asking', i18nKey('Asking first')], ['media', i18nKey('Media engines')], ['workflows', i18nKey('Deep workflows')],
     ['terminal', i18nKey('Terminal')], ['experimental', i18nKey('Experimental')], ['web', i18nKey('Look and chat')]]
@@ -27,9 +27,14 @@
   // out of the page, and app.ts's drawApp threw on its missing #app)
   // Each with its line under the heading, as Stats', Studio's and Connect's have (the owner, 2026-12-04:
   // "unify it so everything has a menu … with heading descriptions"; the UX review found Settings' bare)
+  // Roles holds the role cards alone, Add a role a button after them that opens its form, and what every
+  // subagent gets a section of its own (the owner, 2026-12-04: "it almost appears like 'Add a role' is
+  // itself a role, or 'What subagents get' is itself a role. This is the most confusing part")
   const SECTIONS: [string, string, string[], string][] = [
-    ['roles', i18nKey('Roles'), ['significant', 'trivial', 'writing', 'addrole', 'setup'],
-      i18nKey('Who does which work: each role\'s model, on the GPU or an API, and what every subagent gets.')],
+    ['roles', i18nKey('Roles'), ['significant', 'trivial', 'writing'],
+      i18nKey('Who does which work: each role\'s model, on the GPU or an API, and roles of your own.')],
+    ['subagents', i18nKey('Every subagent'), ['setup'],
+      i18nKey('What every subagent gets, whatever its role: what it is told, its skills, plugins and tools, and what is kept from it.')],
     ['models', i18nKey('Models and spending'), ['shared', 'gpu', 'api'],
       i18nKey('Where the orchestrator agent and subagents run, the GPU\'s models and the API\'s, and what a day may cost.')],
     ['asking', i18nKey('Asking first'), ['asking'], i18nKey('What gets asked before it is done, and what just goes ahead.')],
@@ -39,6 +44,7 @@
     ['experimental', i18nKey('Experimental'), ['experimental'], i18nKey('Settings still being tried out, and any this page doesn\'t know yet.')],
     ['web', i18nKey('Web app'), ['web'], i18nKey('This page: its look and language, its chats, and the devices it is open on.')]]
   const BUILT_IN = 3                    // Roles' built-in role cards, before the user's own
+  const ADD_ROLE = 'add-role'           // Add a role's row (group addrole): its form behind the Roles button
   const SEG_MAX = 4                     // a segmented control up to this many choices, a <select> past it
   const OTHER = '\u0000other'           // the select's "Other model…" (never a model id: a NUL)
   const FILTER_AT = 12                  // a select of more choices gets a filter box above it (#1617)
@@ -107,6 +113,8 @@
   const drafts = new Map<string, Record<string, string>>()
   const OPENED = '\u0000open'           // a draft's mark: its made name opened to be typed
   const filters = new Map<string, string>()  // a filter box's text by its row, kept through a redraw (#1617)
+  // Add a role's form open (its button pressed), kept through a redraw until Cancel or an add goes through
+  let addOpen = false
   // Folded cards (the web app's review, 2026-11-26: Settings ran 6 to 8 phone screens, Notifications
   // and Spend today 4,000 px down): the power groups and Recent changes are <details> cards with a
   // one-line summary of their state, closed on a phone and open on a wider screen until the user
@@ -241,6 +249,7 @@
       if (went) {
         refused.delete(key)
         drafts.delete(key)               // a form's fields as sent: empty again
+        if (key === ADD_ROLE) addOpen = false  // the role made: its card is the news, the form closed again
         said = okWords(before, rows ? rows.find(x => x.key === key) : undefined, value, body)
       } else {
         // the server's own words (`page`, settings.page_line), else its error by the row's label, no `wb:`
@@ -260,6 +269,7 @@
     if (went && then) send(then.key, then.value)  // its toast is the next answer's
     else WB.toast(said, { error: !went })       // a refusal stays to be read (#1624)
     draw()                              // from the answer's rows: a refusal reverts the control
+    if (went && key === ADD_ROLE) focusAdd()  // its form gone with the focus in it: on to Roles' button again
     if (lost && !queue.length) load()   // the change may have landed all the same: ask
     pump()
   }
@@ -288,7 +298,8 @@
         words.every(w => `${c.label} ${c.value} ${c.group || ''} ${c.service || ''}`.toLowerCase().includes(w))
       sel.replaceChildren()
       if (!lit) {                      // none chosen (an API role with no model), or one off the list
-        const o = el('option', '', value == null || value === '' ? t('None') : value)
+        // a row's own word for none: a media kind with no default says "None set" (2026-12-04)
+        const o = el('option', '', value == null || value === '' ? t(row.none || 'None') : value)
         o.value = value == null ? '' : String(value)
         o.disabled = value == null || value === ''
         sel.append(o)
@@ -377,7 +388,9 @@
     const value = shown(row), every = Array.isArray(row.choices) ? row.choices : []
     const choices = row.only ? every.filter(c => c.kind === row.only || c.value === value) : every
     const lit = choices.find(c => c.value === value)
-    if (choices.length && choices.length <= SEG_MAX && !row.other) {
+    // an engine list with a service's models is a list however short: its None set (no default named) is
+    // its first line, and a service's long names never squeezed into segments (2026-12-04)
+    if (choices.length && choices.length <= SEG_MAX && !row.other && !choices.some(c => c.service)) {
       const seg = el('div', 'seg set-seg')
       seg.setAttribute('role', 'radiogroup')
       seg.setAttribute('aria-label', t(row.label))
@@ -618,6 +631,17 @@
     })
     refresh()
     line.append(b, waits)
+    // the form behind Roles' button: Cancel closes it, its fields and a refusal of them dropped (a reopened
+    // form showed an empty form under the old refusal: the review, 2026-12-04)
+    if (row.key === ADD_ROLE) {
+      const no = el('button', 'plain set-cancel', t('Cancel'))
+      no.type = 'button'
+      no.addEventListener('click', () => { addOpen = false; drafts.delete(ADD_ROLE); refused.delete(ADD_ROLE); filters.forEach((_, k) => { if (k.startsWith(ADD_ROLE)) filters.delete(k) }); draw(); focusAdd() })
+      const btns = el('div', 'set-actions set-form-btns')
+      b.remove(); waits.remove()
+      btns.append(b, no)
+      line.append(btns, waits)
+    }
     box.append(line, why)
   }
 
@@ -850,6 +874,35 @@
     }
     return card
   }
+  // Roles' Add a role (the owner, 2026-12-04: it "almost appears like 'Add a role' is itself a role"): a
+  // button after the role cards, drawn as no card is, that opens the form in its place; the form's Cancel,
+  // or an add that went through, closes it again (`addOpen`, kept through a live redraw)
+  const focusAdd = () => root?.querySelector<HTMLElement>('.set-add-role')?.focus({ preventScroll: true })
+  function addRoleBox(all: SettingRow[]): HTMLElement | null {
+    const r = all.find(x => x.key === ADD_ROLE && !x.hidden)
+    if (!r) return null
+    const box = el('div', 'set-addrole')
+    if (!addOpen) {
+      const b = el('button', 'set-add-role')
+      b.type = 'button'
+      b.setAttribute('aria-expanded', 'false')
+      const plus = el('span', 'set-plus', '+')
+      plus.setAttribute('aria-hidden', 'true')
+      b.append(plus, t(r.label))
+      b.addEventListener('click', () => {
+        addOpen = true
+        draw()
+        root?.querySelector<HTMLElement>(`.set-row[data-key="${ADD_ROLE}"] input, .set-row[data-key="${ADD_ROLE}"] textarea`)?.focus()
+      })
+      box.append(b)
+      return box
+    }
+    const card = groupCard(r.group, r.label, false)
+    if (!card) return null
+    card.classList.add('set-addrole-card')
+    box.append(card)
+    return box
+  }
   // The section bar (sections.ts, shared with Stats, Studio and Connect since 2026-12-04): index.html's
   // #settings-bar, beside #settings-rows, so its sticky box is the whole view's, the device cards'
   // under Web app too; made at mount
@@ -869,6 +922,7 @@
     const caret = (x: Element | null) => x instanceof HTMLInputElement || x instanceof HTMLTextAreaElement ? x.selectionStart : null
     const held = row ? { key: row.dataset.key, tag: a.tagName, value: a.dataset.value, field: a.dataset.field, at: caret(a) }
       : !a || a === document.body ? refocus : null
+    const onAdd = !!a && a.classList.contains('set-add-role')  // Roles' button, in no row: found again by its class
     refocus = null
     const out = el('div', 'set-page')
     if (!rows) {
@@ -906,9 +960,11 @@
         const cards = el('div', 'cards')
         const made = drawn.map(g => groupCard(g, titleOf(g), drawn.length === 1 && titleOf(g) === name)).filter(c => c) as HTMLElement[]
         cards.prepend(...made)
-        if (!cards.children.length && id !== 'web') continue  // Web app has the device cards after it
+        // Roles with no role card still has Add a role's button (the routes unreadable: no role rows)
+        const add = id === 'roles' ? addRoleBox(all) : null
+        if (!cards.children.length && !add && id !== 'web') continue  // Web app has the device cards after it
         const s = { id, title: t(name), blurb: t(desc) }
-        out.append(bar!.section(s, cards))
+        out.append(add ? bar!.section(s, cards, add) : bar!.section(s, cards))
         listed.push(s)
       }
       bar?.list(listed)
@@ -917,6 +973,7 @@
     drawing = true
     try { root.replaceChildren(out) } finally { drawing = false }
     bar?.mark()
+    if (onAdd) focusAdd()
     if (typing && typing.key) {
       const field = typing.field ? `[data-field="${CSS.escape(typing.field)}"]` : ''
       let input = root.querySelector<HTMLInputElement>(`.set-row[data-key="${CSS.escape(typing.key)}"] input${typing.other ? '[data-other]' : typing.filter ? `[data-filter]${field}` : ''}`)

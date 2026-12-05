@@ -67,11 +67,11 @@ from . import chat, cli, context, driver, models, ocplugin, progress, routes, ru
 # (ASK_MIRROR) and the paid limit (asking_rows)
 # The order is the page's sections' (the owner, 2026-12-04: "settings is just a bunch of bubble
 # windows with no sections … i cant find anything"; settings.ts's SECTIONS name them): Roles (each
-# role's card, then `addrole`, Add a role's own card), Models and spending (`shared`, `gpu`, `api`),
-# Asking first, Studio and media (`media`: Studio's pointer and the default engines, which sat in the
-# GPU card), Deep workflows, Terminal, Experimental, then Web app, which the page's device cards end;
-# `setup` (What subagents get) ends Roles
-GROUPS = (*routes.ROLES, "addrole", "shared", "gpu", "api", "asking", "media", "setup", "studio", "workflows",
+# role's card, then `addrole`, Add a role's form behind the button after them), Every subagent (`setup`,
+# its own section since the owner read it as a role, 2026-12-04), Models and spending (`shared`, `gpu`,
+# `api`), Asking first, Studio and media (`media`: the default engines, which sat in the GPU card, and
+# Studio's pointer), Deep workflows, Terminal, Experimental, then Web app, which the page's device cards end
+GROUPS = (*routes.ROLES, "addrole", "setup", "shared", "gpu", "api", "asking", "media", "studio", "workflows",
           "terminal", "experimental", "web")
 # form: Add a role's fields, #1625; page, found, learned, choose: the studio's (studio_rows)
 # asking: Asking first's card (#1720), its topics' lines written through it
@@ -753,34 +753,69 @@ def _probe_row() -> dict:
 
 
 def _media_rows(m: dict | None) -> list[dict]:
-    """Studio and media's default engine rows: each kind's own engines (the user's files), and an online
-    service's model only while it is that kind's default, its value the real default, never the first
-    engine in its place. The services review (2026-12-04): a service's hundreds of models listed here,
-    and a paid one shown as the default video engine when none was named; a kind with fewer than two
-    choices has no row (one alone is no choice)."""
+    """Studio and media's default engine rows: each kind with any engine to choose, the user's own
+    first, then each online service's models under its service with its price (the page's filter past
+    a few, as a role's Engine picker lists them). The owner (2026-12-04) saw only a card pointing to
+    Studio: a kind needed two engines of the user's own, and a service's models were left out unless one
+    was the default. The services review's rule stands (2026-12-04): the value is the kind's real
+    default (images.default_name, audio.default_of: a named one, else the first of the user's own), and
+    a kind with none, only services' models and none named, says "None set" with nothing chosen,
+    never a paid model shown as the default."""
     out = []
     for kind, label, cmd in MEDIA:
         k = ((m or {}).get("media") or {}).get(kind) or {}
-        default = k.get("default") if isinstance(k.get("default"), str) else None
-        engines = [e for e in k.get("engines") or [] if isinstance(e, dict) and isinstance(e.get("name"), str)
-                   and (not e.get("service") or e["name"] == default)]
-        if len(engines) < 2:
+        engines = [e for e in k.get("engines") or [] if isinstance(e, dict) and isinstance(e.get("name"), str)]
+        if not engines:
             continue
+        names = [e["name"] for e in engines]
+        default = k.get("default") if k.get("default") in names else None
+        own = [e for e in engines if not e.get("service")]
+        svc = [e for e in engines if e.get("service")]
+        order = list(dict.fromkeys(str(e["service"]) for e in svc))  # each service's models together
         # by its label and marks as a role's Engine row has it (_engine_label): "vidlab-grok · off this GPU"
         # here was "Grok Imagine (VidLab) · online" there, one engine with two names (the UX review,
         # 2026-12-04); "off this GPU" only for a local engine on another GPU
         stops = [(e["name"], _engine_label(e) if e.get("service")
                   else f"{_engine_name(e)}{_engine_mark(e) or ('' if e.get('gpu') else ' · off this GPU')}",
-                  f"{_engine_name(e)} makes {_MEDIA_WORDS[kind]} unless a request names another engine.") for e in engines]
-        out.append(_choice(f"media-{kind}", "media", label, stops, default))
+                  f"{_engine_name(e)} makes {_MEDIA_WORDS[kind]} unless a request names another engine.",
+                  *([str(e.get("service_label") or e["service"])] if e.get("service") else []))
+                 for e in own + sorted(svc, key=lambda e: order.index(str(e["service"])))]
+        row = _choice(f"media-{kind}", "media", label, stops, default)
+        services = {e["name"]: str(e["service"]) for e in svc}
+        for ch in row["choices"]:
+            if ch["value"] in services:
+                ch["service"] = services[ch["value"]]
+        if default is None:
+            row.update(none="None set", says=f"None set: a request names the engine that makes {_MEDIA_WORDS[kind]}.")
+        out.append(row)
     return out
+
+
+def _studio_pointer(m: dict | None) -> dict | None:
+    """Studio and media's one line for the kinds with no engine at all, linking to Studio, or None when
+    every kind has one: the bare "Open Studio" card stood in for the rows the owner wanted (2026-12-04).
+    A kind left out of media is one whose engine file doesn't parse (cli._media_json), not one with no
+    engine: a broken images.json said "No engine makes images" with its engines all there (the review,
+    2026-12-04), so it is never named, and with no kind to name the old line points to Studio."""
+    if not isinstance((m or {}).get("media"), dict):  # unread: the line that says where they are
+        return {**_info(STUDIO_POINTER, "media", "Studio", STUDIO_POINTER_TEXT), "view": "studio"}
+    media = m["media"]
+    none = [_MEDIA_WORDS[kind] for kind, _, _ in MEDIA if isinstance(media.get(kind), dict)
+            and not any(isinstance(e, dict) for e in media[kind].get("engines") or [])]
+    if not none:
+        if all(isinstance(media.get(kind), dict) for kind, _, _ in MEDIA):
+            return None
+        return {**_info(STUDIO_POINTER, "media", "Studio", STUDIO_POINTER_TEXT), "view": "studio"}
+    what = none[0] if len(none) == 1 else f"{', '.join(none[:-1])} or {none[-1]}"
+    return {**_info(STUDIO_POINTER, "media", "Studio", STUDIO_NONE_TEXT.format(what=what)), "view": "studio"}
 
 
 def media_defaults(media: dict | None = None) -> list[dict]:
     """Each media kind's default engine as Settings › Studio and media's row has it (#1751: Studio's What <who>
     can use marks it, read-only, linking to that row): [{kind, label, name, key}], a kind only while
-    its row is drawn (_media_rows: two engines or more; one alone is no choice). ``media`` is `wb
-    models --json`'s; None reads the engine files here (cli._media_json: small files, in-process)."""
+    its row has a default (_media_rows: a kind of only services' models, none named, has none, and no
+    mark). ``media`` is `wb models --json`'s; None reads the engine files here (cli._media_json: small
+    files, in-process)."""
     media = cli._media_json() if media is None else media
     rows = {r["key"]: r for r in _media_rows({"media": media})}
     return [{"kind": kind, "label": label, "name": rows[key]["value"], "key": key}
@@ -1388,8 +1423,10 @@ def _build() -> dict:
         out.append(_optimize_row(m))
     # pictures, sound and video have a view of their own (Studio), whose rows these are; its pointer and
     # each kind's default engine are Studio and media's card (2026-12-04: the engines sat in the GPU card)
-    out.append({**_info(STUDIO_POINTER, "media", "Studio", STUDIO_POINTER_TEXT), "view": "studio"})
+    # (2026-12-04: the owner saw only the pointer) the pointer only for kinds with no engine at all
     out.extend(_media_rows(m))
+    if pointer := _studio_pointer(m):
+        out.append(pointer)
 
     # api
     if r is None:
@@ -1477,7 +1514,7 @@ def setup_rows() -> list[dict]:
     try:
         said = context.setup_said(context.agent_setup())
     except (OSError, RuntimeError) as e:
-        return [_note("setup-why", "setup", f"What subagents get can't be read: {e}")]
+        return [_note("setup-why", "setup", f"What every subagent gets can't be read: {e}")]
     from . import studio
     found = studio.read_found()
     who = story.DRIVERS[_driver_key(found.get("who") if isinstance(found, dict) else None)]["who"]  # Studio's driver: the line points there
@@ -1582,7 +1619,8 @@ ASK_UNDER = {"github": ("outbox",), "spend": ("studio.limit",)}
 # How you work's pointer in Studio: Asking first's lines live in its Asking section, the card in Settings
 ASKING_POINTER = "When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading."
 STUDIO_UNIT = "usd-request"  # the paid limit's unit: dollars a request ($ … a request), never a day
-STUDIO_POINTER_TEXT = "Pictures, sound and video have a view of their own."
+STUDIO_POINTER_TEXT = "Pictures, sound and video have a view of their own."  # media not read (wb models failed)
+STUDIO_NONE_TEXT = "No engine makes {what} yet."  # the kinds with none: Studio is where one is found
 STUDIO_READ_ONLY = ("found", "learned", "choose")  # kinds with nothing to write: the page's are its own
 
 

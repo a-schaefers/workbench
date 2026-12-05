@@ -44,12 +44,17 @@ export async function sections(page: any, { until, goTo, desktop }: E2eCtx, view
     const lit = await page.locator(`${bar} .set-jump[aria-current="true"]`).getAttribute('data-section')
     if (lit !== id) throw new Error(`${view}: ${id} clicked, ${lit} lit`)
   }
-  // the bar stayed at the view's top as it scrolled (the first section's jump scrolls back up)
+  // the bar stayed at the view's top as it scrolled (the first section's jump scrolls back up). A view
+  // whose whole scroll is shorter than the title and intro above the bar never brings the bar up to
+  // its top: there it only has to stay where it was (Studio's longer intro, #1840's CI, 2026-12-04)
   const stuck = await page.evaluate((view: string) => {
     const v = document.getElementById(`view-${view}`)!
+    const bar = document.querySelector(`#view-${view} .set-bar`)!
+    v.scrollTop = 0
+    const above = bar.getBoundingClientRect().top - v.getBoundingClientRect().top
     v.scrollTop = v.scrollHeight
-    return Math.abs(document.querySelector(`#view-${view} .set-bar`)!.getBoundingClientRect().top - v.getBoundingClientRect().top)
-      <= 1 || v.scrollHeight <= v.clientHeight
+    const top = bar.getBoundingClientRect().top - v.getBoundingClientRect().top
+    return Math.abs(top) <= 1 || v.scrollHeight <= v.clientHeight || (v.scrollTop < above - 1 && Math.abs(top - (above - v.scrollTop)) <= 1)
   }, view)
   if (!stuck) throw new Error(`${view}: the bar scrolled away with the view`)
   await page.evaluate((view: string) => { document.getElementById(`view-${view}`)!.scrollTop = 0 }, view)

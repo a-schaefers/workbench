@@ -238,7 +238,7 @@ class Settings(Rows):
 
     def test_a_video_engine_is_a_roles_generator_choice_and_two_make_a_video_engine_row_1652(self):
         # #1652 (the owner, 2026-11-28): "video is one more generator kind", picked where image and
-        # audio engines are: a role's Generator row, and the default engine's row once there are two
+        # audio engines are: a role's Generator row, and the default engine's row (one engine is enough since 2026-12-04)
         os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"),  # none: the user's never read
                           WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
         Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({
@@ -530,26 +530,66 @@ class Settings(Rows):
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         self.assertEqual(by["does-art"]["pick"], {"image": "sketch", "video": "pixelforge/clip-1"})
 
-    def test_the_default_engine_rows_list_a_services_model_only_while_it_is_the_default(self):
-        # the services review (2026-12-04): a paid service model showed as the default video engine when it
-        # wasn't (the first engine stood in for none), and a service's hundreds of models filled the row
+    def test_a_kind_with_one_engine_of_its_own_and_a_services_models_gets_a_default_engine_row_listing_them_by_service(self):
+        # the owner (2026-12-04) saw only "Media engines … Open Studio": a kind needed two engines of the user's
+        # own, and a service's models were left out unless one was the default
         cmd = {"command": f"{sys.executable} -c pass {{out}}"}
         os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
-        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd}))
-        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": cmd}))
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd}))
         self.services()
         by = {r["key"]: r for r in settings.rows(fresh=True)}
         image = by["media-image"]
-        self.assertEqual(([c["value"] for c in image["choices"]], image["value"]), (["sketch", "paint"], "sketch"))
-        # one engine of the user's and a service's video model, not the default: no choice, no row
-        self.assertNotIn("media-video", by)
+        self.assertEqual([(c["value"], c["label"], c.get("group"), c.get("service")) for c in image["choices"]],
+                         [("sketch", "sketch", None, None),
+                          ("pixelforge/flux-x", "Flux X · PixelForge · $0.04", "PixelForge", "pixelforge"),
+                          ("pixelforge/pixel-2", "pixel-2 · PixelForge · paid", "PixelForge", "pixelforge")])
+        self.assertEqual((image["value"], image.get("none")), ("sketch", None))   # the user's own: wb image's default
+        self.assertEqual(settings._argv(image, "pixelforge/flux-x"), ["image", "--default", "pixelforge/flux-x"])
+        # `wb settings` counts a service's models, never lists them: hundreds, for Claude to read
+        lines = cli.settings_lines([image])
+        self.assertIn("      and 2 online service models (wb image, wb audio or wb video --list names them)", lines)
+        self.assertFalse(any("pixel-2" in ln for ln in lines))
+        # every kind with an engine has its row, so the card is no bare pointer; the kinds with none, one line
+        self.assertEqual([r["key"] for r in settings.rows(fresh=True) if r["group"] == "media"],
+                         ["media-image", "media-music", "media-video", settings.STUDIO_POINTER])
+        self.assertEqual(by[settings.STUDIO_POINTER]["text"], "No engine makes speech or sound effects yet.")
+
+    def test_a_kind_of_only_a_services_models_none_named_says_none_set_chooses_nothing_and_has_no_mark_in_studio(self):
+        # the services review's rule (2026-12-04): never a paid model shown as the default when none was named
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        self.services()
+        video = {r["key"]: r for r in settings.rows(fresh=True)}["media-video"]
+        self.assertEqual(([c["value"] for c in video["choices"]], video["value"], video["none"]),
+                         (["pixelforge/clip-1"], None, "None set"))
+        self.assertTrue(video["says"].startswith("None set"))
+        self.assertEqual(settings.media_defaults(), [])                   # no default anywhere: nothing marked
+        self.assertNotIn("video", {d["kind"] for d in settings.media_defaults()})
+
+    def test_an_engine_file_that_does_not_parse_is_never_said_as_no_engine_making_its_kind(self):
+        # the review (2026-12-04): images.json set to "{bad" read as "No engine makes images, …" with its
+        # engines all there; a kind left out of media is a broken file, not a kind with none
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_IMAGES"]).write_text("{bad")
+        point = {r["key"]: r for r in settings.rows(fresh=True)}[settings.STUDIO_POINTER]
+        self.assertEqual(point["text"], "No engine makes speech, sound effects, music or video yet.")
+        # every other kind has an engine: no kind to name, the line that points to Studio
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        Path(os.environ["WB_AUDIO"]).write_text(json.dumps({"say": {**cmd, "kind": "speech"}, "boom": {**cmd, "kind": "sfx"},
+                                                             "tune": {**cmd, "kind": "music"}}))
+        Path(os.environ["WB_VIDEOS"]).write_text(json.dumps({"motion": cmd}))
+        point = {r["key"]: r for r in settings.rows(fresh=True)}[settings.STUDIO_POINTER]
+        self.assertEqual(point["text"], settings.STUDIO_POINTER_TEXT)
+
+    def test_a_services_model_named_the_default_is_the_rows_value_and_studios_mark(self):
+        cmd = {"command": f"{sys.executable} -c pass {{out}}"}
+        os.environ.update(WB_IMAGES=str(Path(self.tmp.name) / "images.json"), WB_AUDIO=str(Path(self.tmp.name) / "audio.json"))
+        Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd}))
+        self.services()
         from workbench import images
         images.set_default("pixelforge/flux-x")
-        by = {r["key"]: r for r in settings.rows(fresh=True)}
-        image = by["media-image"]
-        self.assertEqual(([(c["value"], c["label"]) for c in image["choices"]], image["value"]),
-                         ([("sketch", "sketch"), ("paint", "paint"), ("pixelforge/flux-x", "Flux X · PixelForge · $0.04")],
-                          "pixelforge/flux-x"))
+        image = {r["key"]: r for r in settings.rows(fresh=True)}["media-image"]
+        self.assertEqual(([c["value"] for c in image["choices"]], image["value"]),
+                         (["sketch", "paint", "pixelforge/flux-x", "pixelforge/pixel-2"], "pixelforge/flux-x"))
         self.assertEqual(settings.media_defaults()[0], {"kind": "image", "label": "Image engine",
                                                         "name": "pixelforge/flux-x", "key": "media-image"})
 
@@ -1680,9 +1720,9 @@ class StudioRows(Rows):
         self.assertTrue(choose["stale"])  # the page was written after the lines were
         asks = by[settings.STUDIO_ASKS]
         self.assertEqual((asks["kind"], asks["level"]), ("asking", "normal"))  # Asking first's card (#1720)
-        # Studio's opening line says what it holds: what the driver finds and learns (the review, 2026-12-04)
-        self.assertTrue(page["intro"].startswith("The tools "))
-        self.assertTrue(page["intro"].endswith("and how you like that work done."))
+        # Studio's opening line is the tour's Studio slide (the owner, 2026-12-04): what it holds, kept up to date as the driver learns
+        self.assertTrue(page["intro"].startswith("Pictures, sound, video and 3D: the tools and online services "))
+        self.assertTrue(page["intro"].endswith("as it finds your tools and learns what you want."))
         self.assertEqual(page["pointer"], "When to ask you before acting is set in Settings; your rules for it go in this text under an Asking heading.")
         # every row of the table carries the group, after What your agents get, with Agents and roles' pointer;
         # Asking first is Settings' own card, its own section after Models and spending (2026-12-04; the owner-approved Studio vs Settings
@@ -1697,7 +1737,9 @@ class StudioRows(Rows):
         groups = list(dict.fromkeys(r["group"] for r in rows))
         self.assertEqual(groups.index("asking"), groups.index("api") + 1)  # its own section after Models and spending
         point = next(r for r in rows if r["key"] == settings.STUDIO_POINTER)
-        self.assertEqual((point["group"], point["view"], point["text"]), ("media", "studio", "Pictures, sound and video have a view of their own."))
+        # no engine of any kind: the one line saying so, linking to Studio (2026-12-04)
+        self.assertEqual((point["group"], point["view"], point["text"]),
+                         ("media", "studio", "No engine makes images, speech, sound effects, music or video yet."))
         # `wb settings` says each in words: never the page's text
         lines = "\n".join(cli.settings_lines(rows))
         self.assertIn("studio.page: How you work: 2 lines, version", lines)
@@ -1835,7 +1877,9 @@ class StudioRows(Rows):
         cmd = {"command": f"{sys.executable} -c pass {{out}}"}
         self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"], [])          # no engine: nothing marked
         Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd}))
-        self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"], [])          # one alone is no choice: no row
+        # one engine is a row too, the kind's default marked (the owner, 2026-12-04: the rows were missing)
+        self.assertEqual(self.by()[settings.STUDIO_FOUND]["defaults"],
+                         [{"kind": "image", "label": "Image engine", "name": "sketch", "key": "media-image"}])
         Path(os.environ["WB_IMAGES"]).write_text(json.dumps({"sketch": cmd, "paint": cmd, "default": "paint"}))
         Path(os.environ["WB_AUDIO"]).write_text(json.dumps({"boom": {**cmd, "kind": "sfx"}, "bang": {**cmd, "kind": "sfx"},
                                                              "tune": {**cmd, "kind": "music"}}))
@@ -1843,6 +1887,7 @@ class StudioRows(Rows):
         got = self.by()[settings.STUDIO_FOUND]["defaults"]
         self.assertEqual(got, [{"kind": "image", "label": "Image engine", "name": "paint", "key": "media-image"},
                                {"kind": "sfx", "label": "Sound effects engine", "name": "boom", "key": "media-sfx"},
+                               {"kind": "music", "label": "Music engine", "name": "tune", "key": "media-music"},
                                {"kind": "video", "label": "Video engine", "name": "motion", "key": "media-video"}])
         # each the value of the Settings row it links to
         rows = {r["key"]: r for r in settings.rows(fresh=True)}

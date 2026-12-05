@@ -42,7 +42,7 @@ const STORY_DRIVERS: Record<string, Record<string, string>> = {
 const STORY_TEXTS: Record<string, string> = {
   "purpose": "Message {who} from anywhere: most work can run from here. A prompt it raises waits in its terminal, unless you run it with permissions granted.",
   "rule.terminal": "The terminal is where {who} lives, on this machine or over `ssh` + `tmux`: a prompt {who} raises (a permission, a question, a plan) is answered there, never here, and the line at the top of the chat says while one waits.",
-  "settings.lead": "You don't need to set anything here. Tell {who} what you want in plain words: it changes these for you and tunes them as it learns how you work, telling you each change. Everything it set is shown here, and you can change any of it yourself.",
+  "settings.lead": "These are set by {orchestrator} as it learns what you want. Change anything yourself whenever you like; you work on it together.",
   "receipt.blocked": "Waiting behind the prompt in the terminal",
   "lane": "This chat is a second lane to {who}, not a copy of the terminal: {who} answers here with what matters, and most work can run from here, more so with {who} run with permissions granted.",
   "tour.welcome": "In Workbench, {orchestrator_intro} hands work to subagents that run on your graphics card or on API models, then reviews what they make. This page follows that work.",
@@ -50,8 +50,9 @@ const STORY_TEXTS: Record<string, string> = {
   "tour.chat": "Message {orchestrator} here while you're away from the terminal. Its replies and finished work arrive here, and on your phone.",
   "tour.stats": "The tasks running now, and what this week's work has spent.",
   "tour.studio": "Pictures, sound, video and 3D: the tools and online services {orchestrator} makes them with, and its notes on how you like your work done. It keeps this page up to date as it finds your tools and learns what you want.",
-  "tour.settings": "Models, spending, when to ask you first: a lot to take in. You don't need to: {orchestrator} sets these as it learns what you want and tells you each change. Change anything yourself whenever you like; you work on it together. It spends money only when you say so.",
-  "tour.done": "You can show this tour again from Settings, under This device."
+  "tour.connect": "Let other programs talk to {orchestrator}: scripts, bots and other AI tools. Each gets a token of its own, and the setup for each is filled in for this computer.",
+  "tour.settings": "These are set by {orchestrator} as it learns what you want. Change anything yourself whenever you like; you work on it together.",
+  "tour.done": "You can show this tour again from Settings: Show the tour, at the top."
 }
 const STORY_PROSE: string[] = ["listen", "prompts", "orchestrator", "orchestrator_intro"]
 function storyFill(t: string, fields: Record<string, string>, partial = false): string {
