@@ -80,6 +80,17 @@ class Interrupt(Served):
         self.assertEqual(([r["text"] for r in waited["replies"]], waited["done"]), ([chat.INTERRUPTED], True))
         self.assertEqual(self.requests(), [])                                   # answered: gone from the file
 
+    def test_a_message_the_turn_answered_by_a_reply_to_its_sender_gets_no_interrupted_reply(self):
+        # its fourth review: `wb chat reply --to user` names no id, and the user's message was
+        # answered, then told the turn stopped before it answered
+        tid = self.live("s-app", self.app)
+        mid, other = self.taken(tid, "status?", frm="user"), self.taken(tid, "and you?")
+        chat.reply("two tasks run", to=["user"], thread=tid)                    # no `re`
+        self.host("stopped", [], to=[mid, other])
+        self.post({"thread": tid})
+        self.assertEqual([(r["text"], r.get("re")) for r in self.said(tid)],
+                         [("two tasks run", None), (chat.INTERRUPTED, [other])])  # hermes's still owed
+
     def test_only_the_debts_the_host_dropped_are_answered_never_one_it_keeps_for_the_next_turn(self):
         # its review: wb's own id set answered a message the mod kept for the next turn, whose
         # real answer then never went out

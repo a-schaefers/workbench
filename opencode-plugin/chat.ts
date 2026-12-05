@@ -270,7 +270,9 @@ export class ChatLane {
   // `wb chat interrupt`: the request ids seen, and each session's stop in progress: the requests it
   // answers (`rids`, the first started it), its thread for the answer, since when
   readonly interrupts = new Set<string>()
-  readonly stops = new Map<string, Stop>()
+  // a session's stops oldest first: a newer turn stopped while the last one's interrupted end is
+  // still on its way queues behind it, and each interrupted end takes the oldest
+  readonly stops = new Map<string, Stop[]>()
   readonly warned = new Set<string>()
 
   constructor(readonly deps: LaneDeps) {}
@@ -593,7 +595,10 @@ export class ChatLane {
   // execution events say so only from the feed's subscription on, and a turn begun before it (the
   // first after a start, a reconnect) or whose start is queued behind a slow turn end was answered
   // idle and never stopped (the second review, 2026-12-05); OpenCode says `{interrupted: false}` for
-  // an idle one. A second request for a stop in progress joins it. `stopped` is answered only at
+  // an idle one. A second request for a stop not yet accepted joins it; one after it was accepted
+  // asks again, as a newer turn may have begun while the stopped one's end is on its way (review
+  // round 4, 2026-12-05): OpenCode stopping it, its stop queues behind; nothing to stop (the first
+  // still stopping), it joins the first. `stopped` is answered only at
   // that turn's interrupted end (`ended`), `idle` when the stop didn't take. A server without the
   // session domain's interrupt answers nothing: wb's wait ends and says so. The same outcomes as
   // the Claude Code mod's (`turn.abort`), never a key pressed.
@@ -613,15 +618,24 @@ export class ChatLane {
       if (this.interrupts.size > 200) this.interrupts.delete(this.interrupts.values().next().value!)
       if (!this.sessions?.interrupt) continue
       const thread = this.threads.get(root) === 'on' ? `opencode:${root}` : ''
-      const pending = this.stops.get(root)
-      // joins it: never a second interrupt. One INTERRUPT_END_MS old ended unheard (its end event
-      // lost): wb's requests are long gone, and a new stop takes its place
-      if (pending && this.deps.now() - pending.at < INTERRUPT_END_MS) { pending.rids.push(id); continue }
+      const queue = this.stopQueue(root)
+      const last = queue.at(-1)
+      if (last && !last.accepted) { last.rids.push(id); continue } // joins it: never a second interrupt
       // kept before the call: the end event may come before it resolves
       const stop: Stop = { rids: [id], thread, at: this.deps.now(), accepted: false }
-      this.stops.set(root, stop)
+      queue.push(stop)
+      this.stops.set(root, queue)
       void this.stopCall(root, stop)
     }
+  }
+
+  // ``root``'s stops still live: one INTERRUPT_END_MS old ended unheard (its end event lost), and
+  // goes with no answer, wb's requests long gone
+  stopQueue(root: string): Stop[] {
+    const queue = (this.stops.get(root) ?? []).filter(s => this.deps.now() - s.at < INTERRUPT_END_MS)
+    if (queue.length) this.stops.set(root, queue)
+    else this.stops.delete(root)
+    return queue
   }
 
   // The session a request is this server's for, else ''
@@ -638,13 +652,19 @@ export class ChatLane {
 
   // The interrupt call: accepted (`{interrupted: true}`), the stop waits for its turn's interrupted
   // end; resolving `{interrupted: false}` (nothing ran) or rejecting while the turn has not ended as
-  // stopped (the stop still pending), every request it holds is `idle`. Not awaited by the poll:
+  // stopped (the stop still pending), every request it holds is `idle`, unless an earlier stop's
+  // turn is still on its way to its interrupted end: they join that one. Not awaited by the poll:
   // OpenCode resolves it once the stop is accepted, and its end event may come first
   async stopCall(root: string, stop: Stop) {
     const done = await this.sessions!.interrupt!({ sessionID: root, resume: false }).catch(() => undefined)
     if (done?.interrupted === true) { stop.accepted = true; return }
-    if (this.stops.get(root) !== stop) return
-    this.stops.delete(root)
+    const queue = this.stops.get(root) ?? []
+    const at = queue.indexOf(stop)
+    if (at < 0) return // its turn ended as stopped meanwhile: answered there
+    queue.splice(at, 1)
+    if (!queue.length) this.stops.delete(root)
+    const earlier = queue[at - 1]
+    if (earlier) { earlier.rids.push(...stop.rids); return }
     await this.stopAnswer(root, stop.rids, 'idle', stop.thread)
   }
 
@@ -752,28 +772,32 @@ export class ChatLane {
   async ended(sid: string, done = false, interrupted = false) {
     const wasBusy = sid === this.listening && this.busy
     if (sid === this.listening) this.busy = false
-    const stop = this.stops.get(sid)
-    const live = !!stop && this.deps.now() - stop.at < INTERRUPT_END_MS
-    const stopped = live && interrupted
-    if (stop && (stopped || !live)) this.stops.delete(sid)
-    if (stop && stopped) {
-      const dropped = [...this.owed].filter(([, o]) => o.session === sid && !o.answer).map(([id]) => id)
-      for (const id of dropped) this.owed.delete(id)
-      await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
-    }
+    // the turn and its debts taken before any await: several feeds hand events over at once, and
+    // a message delivered into this session meanwhile went into this turn, given its partial text
+    // and its turn-end record (review round 4, 2026-12-05); it waits for its own turn
     const t = this.turns.get(sid)
     this.turns.delete(sid)
-    if (t) await this.answered(sid, t, done)
+    const debts = new Set([...this.owed].filter(([, o]) => o.session === sid).map(([id]) => id))
+    const queue = this.stopQueue(sid)
+    const stop = interrupted ? queue.shift() : undefined
+    if (!queue.length) this.stops.delete(sid)
+    if (stop) {
+      const dropped = [...debts].filter(id => !this.owed.get(id)?.answer)
+      for (const id of dropped) { this.owed.delete(id); debts.delete(id) }
+      await this.stopAnswer(sid, stop.rids, 'stopped', stop.thread, dropped)
+    }
+    if (t) await this.answered(sid, t, done, debts)
     for (const [key, d] of [...this.dialogs]) if (d.session === sid) await this.dialogDone(key, false)
     await this.answers?.ended(sid)
     if (wasBusy && this.holding) await this.hold(sid)
   }
 
-  async answered(sid: string, t: Turn, done = false) {
+  // ``only``: the debts the turn's end found (ended's), never one delivered since
+  async answered(sid: string, t: Turn, done = false, only?: Set<string>) {
     const answer = t.parts.join('\n\n').trim().slice(0, ANSWER_ARGV)
     const due = new Map<string, string[]>()
     for (const [id, o] of this.owed) {
-      if (o.session !== sid) continue
+      if (o.session !== sid || (only && !only.has(id))) continue
       o.answer ||= answer
       if (!o.answer) continue // an interrupt, thinking only: the next turn's end tries again
       const key = JSON.stringify([o.sender, o.answer])

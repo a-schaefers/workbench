@@ -3644,21 +3644,28 @@ const ANSWER_ARGV = 16_000
 function userOwedClear() {
   for (const [id, o] of [...mem.chatOwed]) if (!o.agent) mem.chatOwed.delete(id)
 }
+// Claude's rows in the chat's tail, for whether a debt is settled (owedAtTurnEnd, owedStopped)
+async function claudeReplies($: any): Promise<Row[]> {
+  const tail = await readTail($, `${mem.root}/chat/messages.jsonl`, NOTIFY_TAIL)
+  return parseLines(tail?.text ?? '').filter(m => m.from === 'claude')
+}
+// a reply settles it when it answers the message (`re`) or this Claude Code wrote it to the
+// message's sender (`claude_pid`, unknown: yes; `to`, none: the user's): another session's
+// report, posted meanwhile, read as the answer (#1129); a reply to the user, as an agent's (#1273).
+// The mod's own post (`auto`) only by `re`: always this Claude Code's, m1's answer settled m2,
+// given in the same poll, and m2's answer never went (the #1352 review, 2026-11-25)
+function settledBy(replied: Row[], id: string, o: Owed): boolean {
+  const mine = (m: any) => !m.auto && (!mem.claudePid || !Number(m.claude_pid ?? 0) || Number(m.claude_pid) === mem.claudePid)
+  const toWhom = (m: any) => (Array.isArray(m.to) && m.to.length ? m.to : ['user']).includes(o.agent || 'user')
+  return replied.some(m => Number(m.ts ?? 0) * 1000 >= o.at && ((mine(m) && toWhom(m)) || (Array.isArray(m.re) && m.re.includes(id))))
+}
 async function owedAtTurnEnd($: any, answer: string) {
   if (!mem.chatOwed.size) return
-  const tail = await readTail($, `${mem.root}/chat/messages.jsonl`, NOTIFY_TAIL)
-  // a reply settles it when it answers the message (`re`) or this Claude Code wrote it to the
-  // message's sender (`claude_pid`, unknown: yes; `to`, none: the user's): another session's
-  // report, posted meanwhile, read as the answer (#1129); a reply to the user, as an agent's (#1273).
-  // The mod's own post (`auto`) only by `re`: always this Claude Code's, m1's answer settled m2,
-  // given in the same poll, and m2's answer never went (the #1352 review, 2026-11-25)
-  const mine = (m: any) => !m.auto && (!mem.claudePid || !Number(m.claude_pid ?? 0) || Number(m.claude_pid) === mem.claudePid)
-  const toWhom = (m: any, o: Owed) => (Array.isArray(m.to) && m.to.length ? m.to : ['user']).includes(o.agent || 'user')
-  const replied = parseLines(tail?.text ?? '').filter(m => m.from === 'claude')
+  const replied = await claudeReplies($)
   // an answer to post, for one sender → the messages it answers
   const due = new Map<string, { text: string; ids: string[] }>()
   for (const [id, o] of [...mem.chatOwed]) {
-    if (replied.some(m => Number(m.ts ?? 0) * 1000 >= o.at && ((mine(m) && toWhom(m, o)) || (Array.isArray(m.re) && m.re.includes(id))))) {
+    if (settledBy(replied, id, o)) {
       mem.chatOwed.delete(id)
       continue
     }
@@ -3744,7 +3751,7 @@ async function stopForInterrupt($: any, id: string) {
 // reply (wb chat interrupt's review, 2026-12-05). Every rid's answer carries the dropped ids, wb
 // replying once: on the first alone, a refused or late first answer lost them (the second review).
 async function turnEndStopped($: any, stop: Stop) {
-  const dropped = owedStopped()
+  const dropped = await owedStopped($)
   for (const rid of stop.rids) await answerInterrupt($, rid, 'stopped', dropped)
 }
 // A turn this mod stopped for a request (2026-12-05) posts no partial answer as the owed reply: wb
@@ -3752,11 +3759,16 @@ async function turnEndStopped($: any, stop: Stop) {
 // ids are returned for it. A message still queued behind it (grace) stays owed, the next turn's,
 // as owedAtTurnEnd would leave it; so does one holding an answer already, an earlier turn's whose
 // post failed: answered "Interrupted", its real answer was thrown away (wb chat interrupt's second
-// review, 2026-12-05). The next turn's end posts it, as owedAtTurnEnd retries any.
-function owedStopped(): string[] {
+// review, 2026-12-05). The next turn's end posts it, as owedAtTurnEnd retries any. One Claude
+// answered in the turn (`wb chat reply --to user`, naming no id) is settled as owedAtTurnEnd
+// settles it, never named for "Interrupted": the stopped path skipped that check (wb chat
+// interrupt's fourth review, 2026-12-05; wb filters such ids too).
+async function owedStopped($: any): Promise<string[]> {
   const dropped: string[] = []
+  const replied = mem.chatOwed.size ? await claudeReplies($) : []
   for (const [id, o] of [...mem.chatOwed]) {
-    if (o.grace > 0) o.grace--
+    if (settledBy(replied, id, o)) mem.chatOwed.delete(id)
+    else if (o.grace > 0) o.grace--
     else if (!o.answer) {
       mem.chatOwed.delete(id)
       dropped.push(id)

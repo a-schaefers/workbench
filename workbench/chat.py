@@ -4494,7 +4494,19 @@ def interrupt_answered(rid: str, verdict: str, thread: str | None = None, to=())
     # answered since it was given, not since the request: a turn's "on it" minutes before the Stop
     # went unseen, and the message was answered twice (its review)
     since = {i: float((got.get(i) or {}).get("ts") or 0) for i in to}
-    open_ids = [i for i in to if not any(i in (r.get("re") or []) and r.get("ts", 0) >= since[i] for r in rows)]
+    # by `re`, or as owed() and the mod's owedAtTurnEnd count it: the stopped host's own reply to
+    # the message's sender (`wb chat reply --to user` names no id, and the message was answered
+    # twice: its fourth review)
+    pid, oc = req.get("pid"), (tid[len("opencode:"):] if (tid or "").startswith("opencode:") else None)
+    def mine(r: dict) -> bool:
+        return not r.get("auto") and ((bool(tid) and r.get("thread") == tid)
+                                      or (isinstance(pid, int) and r.get("claude_pid") == pid)
+                                      or (bool(oc) and r.get("opencode_session") == oc))
+    def sender(i: str) -> str:
+        m = inbound_at(i) or {}
+        return "user" if m.get("from") == "user" else str(m.get("from"))
+    open_ids = [i for i in to if not any(r.get("ts", 0) >= since[i] and (
+        i in (r.get("re") or []) or (mine(r) and sender(i) in (r.get("to") or ["user"]))) for r in rows)]
     by = next((got[i].get("by") for i in open_ids if isinstance((got.get(i) or {}).get("by"), str)), None)
     if open_ids:
         with contextlib.suppress(ValueError):

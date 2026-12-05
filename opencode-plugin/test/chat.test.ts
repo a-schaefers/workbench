@@ -906,7 +906,7 @@ test('a turn whose started event the plugin never saw (begun before its feed, or
   await w.lane.poll()
   await flush()
   expect(host.calls).toEqual([{ sessionID: 'ses_root', resume: false }])
-  expect(w.lane.stops.get('ses_root')?.accepted).toBe(true)
+  expect(w.lane.stops.get('ses_root')?.[0]?.accepted).toBe(true)
   await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
   expect(answersOf(w)).toEqual([`chat interrupt aaaaaaaaaaaaaaa3 stopped --to ${id} --thread opencode:ses_root @ses_root`])
   expect(w.lane.owed.size).toBe(0)
@@ -977,7 +977,7 @@ test('a stop whose end never came is gone after a minute: its requests left unan
   await w.lane.poll()
   await flush()
   expect(host.calls.length).toBe(2)
-  expect(w.lane.stops.get('ses_root')?.rids).toEqual(['lllllllllllllll2'])
+  expect(w.lane.stops.get('ses_root')?.[0]?.rids).toEqual(['lllllllllllllll2'])
   await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
   expect(answersOf(w)).toEqual(['chat interrupt lllllllllllllll2 stopped --to 1800000000000-abc123 --thread opencode:ses_root @ses_root'])
 })
@@ -1041,7 +1041,7 @@ test('a second request for a session already stopping joins the stop: no second 
   stopReqs(w, first, rq(w, 'ddddddddddddddd2', { thread: 'opencode:ses_root' }))
   await w.lane.poll()
   expect(host.calls.length).toBe(1)
-  expect(w.lane.stops.get('ses_root')?.rids).toEqual(['ddddddddddddddd1', 'ddddddddddddddd2'])
+  expect(w.lane.stops.get('ses_root')?.[0]?.rids).toEqual(['ddddddddddddddd1', 'ddddddddddddddd2'])
   await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
   await host.settle({ interrupted: true })
   expect(answersOf(w)).toEqual([
@@ -1153,4 +1153,64 @@ test('a turn ending a minute after a stop that never took effect is no stop of o
   expect(answersOf(w)).toEqual([])
   expect(w.said().includes(`chat reply --turn-answer --if-owed --text=All done. --to=${id}`)).toBe(true)
   expect(w.lane.stops.size).toBe(0)
+})
+
+test('a message delivered into the session while its stopped turn\'s answer is on its way waits for its own turn: never given that turn\'s text or its turn end (review round 4)', async () => {
+  // several feeds hand events over at once: B's delivery landed during the await, went into A's
+  // turn, and was given A's partial text and `chat ended A B` (2026-12-05)
+  const a = '1800000000000-abc123', b = '1800000000003-abc126'
+  const w = await busyTurn(a)
+  hostStop(w)
+  stopReqs(w, rq(w, 'ooooooooooooooo1', { session: 'ses_root' }))
+  await w.lane.poll()
+  await flush()
+  w.files['open.json'] = waiting(message(b, 'and this?'))
+  await w.lane.poll()                                                    // B handed to OpenCode
+  const deps = w.lane.deps as { run: Run }, run = deps.run
+  deps.run = async (args, opts) => {
+    if (args[1] === 'interrupt') await ev(w, 'db', 'inbox.delivered', 'ses_root', { inboxID: inboxId(b) }) // another feed, meanwhile
+    return run(args, opts)
+  }
+  w.calls.length = 0
+  await ev(w, 'x', 'execution.interrupted', 'ses_root', { reason: 'user' })
+  deps.run = run
+  expect(w.said().filter(s => !s.startsWith('chat ack') && !s.startsWith('chat listener'))).toEqual([
+    `chat interrupt ooooooooooooooo1 stopped --to ${a} --thread opencode:ses_root`,
+    `chat ended ${a} --by ses_root`,
+  ])
+  expect([...w.lane.owed.keys()]).toEqual([b])
+  w.calls.length = 0
+  await ev(w, 's2', 'execution.started')
+  await ev(w, 't2', 'text.ended', 'ses_root', { assistantMessageID: 'm2', text: 'B answered.' })
+  await ev(w, 'x2', 'execution.succeeded')
+  expect(w.said().filter(s => !s.startsWith('chat listener'))).toEqual([`chat reply --turn-answer --if-owed --text=B answered. --to=${b}`, `chat ended ${b} --by ses_root`])
+})
+
+test('a request after a stop was accepted asks OpenCode again: a newer turn running is stopped in a stop queued behind, nothing running joins the first (review round 4)', async () => {
+  // it joined without asking, so a turn begun while the stopped one's end was on its way ran on,
+  // answered `stopped` (2026-12-05)
+  for (const newer of [true, false]) {
+    const id = '1800000000000-abc123'
+    const w = await busyTurn(id)
+    const results = [true, newer], calls: unknown[] = []
+    w.lane.sessions!.interrupt = async input => { calls.push(input); return { interrupted: results.shift()! } }
+    stopReqs(w, rq(w, 'ppppppppppppppp1', { session: 'ses_root' }))
+    await w.lane.poll()
+    await flush()
+    stopReqs(w, rq(w, 'ppppppppppppppp2', { thread: 'opencode:ses_root' }))
+    await w.lane.poll()
+    await flush()
+    expect(calls).toEqual([{ sessionID: 'ses_root', resume: false }, { sessionID: 'ses_root', resume: false }])
+    expect(w.lane.stops.get('ses_root')?.map(s => s.rids)).toEqual(newer ? [['ppppppppppppppp1'], ['ppppppppppppppp2']]
+      : [['ppppppppppppppp1', 'ppppppppppppppp2']])
+    await ev(w, 'xa', 'execution.interrupted', 'ses_root', { reason: 'user' }) // A's end: the oldest stop
+    expect(answersOf(w)).toEqual([`chat interrupt ppppppppppppppp1 stopped --to ${id} --thread opencode:ses_root @ses_root`,
+      ...(newer ? [] : [`chat interrupt ppppppppppppppp2 stopped --to ${id} --thread opencode:ses_root @ses_root`])])
+    await ev(w, 'sb', 'execution.started')
+    await ev(w, 'tb', 'text.ended', 'ses_root', { assistantMessageID: 'mb', text: 'B half' })
+    await ev(w, 'xb', 'execution.interrupted', 'ses_root', { reason: 'user' }) // B's end: its own stop, if it had one
+    expect(answersOf(w).at(-1)).toBe(`chat interrupt ppppppppppppppp2 stopped${newer ? '' : ` --to ${id}`} --thread opencode:ses_root @ses_root`)
+    expect(answersOf(w).length).toBe(2)
+    expect(w.lane.stops.size).toBe(0)
+  }
 })

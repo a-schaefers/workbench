@@ -8673,6 +8673,24 @@ test('wb chat interrupt: the stopped turn\'s messages go to wb\'s Interrupted re
   expect(posted()).toEqual([])
 })
 
+test('wb chat interrupt: a message Claude answered in the stopped turn with a reply naming no id is not named for wb\'s Interrupted reply', async ($, on) => {
+  // the fourth review, 2026-12-05: `wb chat reply --to user` settles a debt at a turn's end
+  // (owedAtTurnEnd), but the stopped path never looked, and wb called the answered message Interrupted
+  const { clock, files, calls, request, asked, answers, aborts } = await interruptSession($, on, 'hold')
+  files['/wb/chat/messages.jsonl'] = JSON.stringify({ id: 'm1', ts: 1_800_000_040, from: 'user', text: 'Status' }) + '\n'
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })
+  files['/wb/chat/messages.jsonl'] += JSON.stringify({ id: 'r1', ts: clock.now() / 1000, from: 'claude', text: 'Two tasks run.', to: ['user'] }) + '\n'
+  await request('i1', { thread: T1 })
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', ...THREAD]])
+  await $.turn.start({ text: '', turnId: 't2' })                     // settled: no later turn posts for it either
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Something else.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer'))).toEqual([])
+})
+
 test('wb chat interrupt: a module reloaded mid-turn takes the turn\'s id from its next main-loop step', async ($, on) => {
   const { clock, aborted, request, answers, aborts } = await interruptSession($, on)
   const step = async (turnId: string, agentId?: string) => {
