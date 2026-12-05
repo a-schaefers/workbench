@@ -613,17 +613,18 @@
                         setAbout(m.about); // what it was about comes back with it (#843)
                     const back = (m.files || []).map(f => f.id);
                     unmark(back);
-                    addMarks(back.map(id => ({ id, at: Date.now(), owner: picked.tab() })));
+                    own(back);
                     syncDraft(); // sent ids, in this tab's tray again
                     for (const f of m.files || []) {
                         if (draft.some(d => d.id === f.id))
                             continue;
-                        // the same file picked again since (a new id): one copy, not two (the fourteenth review)
-                        const mod = f.mod, same = mod ? draft.filter(d => d.name === f.name && d.size === f.size && d.mod === mod) : [];
-                        if (same.some(d => d.state !== 'refused'))
+                        // the same file picked again since (a new id): that copy, this tab's now (the fourteenth review)
+                        const mod = f.mod;
+                        if (mod && claim(f.name, f.size, mod)) {
+                            db.del(f.id);
+                            bytes.delete(f.id);
                             continue;
-                        for (const d of same)
-                            unpick(d.id);
+                        }
                         draft.push({ mod: 0, ...f, state: 'up' });
                         picked.add(f.id);
                     }
@@ -2874,15 +2875,8 @@
         syncDraft();
         const lim = limits();
         for (const file of list) {
-            // the same file again, among this tab's own picks (the outbox keeps mod, so one Edit put back
-            // matches too): another tab's copy skipped it, and that tab's move to another conversation took
-            // it from this tray (the fourteenth review). A refused copy is replaced when no live one is
-            // there: kept, its 'pick it again' did nothing (the twelfth review)
-            const same = draft.filter(d => picked.has(d.id) && d.name === file.name && d.size === file.size && d.mod === file.lastModified);
-            if (same.some(d => d.state !== 'refused'))
-                continue;
-            for (const d of same)
-                unpick(d.id);
+            if (claim(file.name, file.size, file.lastModified))
+                continue; // the same file again
             const d = { id: newId(), name: file.name || 'pasted', size: file.size, type: file.type || '', mod: file.lastModified || 0, state: 'up', at: Date.now() };
             const ok = sendable(), room = lim.message - ok.reduce((n, x) => n + x.size, 0);
             const why = ok.length >= lim.files ? t('one message takes {n} files: send these first', { n: lim.files })
@@ -2901,6 +2895,31 @@
         drawTray();
         armSend();
         pump();
+    }
+    // The same file again (name, size, mod; the outbox keeps mod, so one Edit put back matches too):
+    // a live copy is this tab's from now on, adopted with an owner mark, so it is never added twice
+    // and another tab's move to another conversation no longer takes it from this tray (the
+    // fourteenth and fifteenth reviews: skipped for another tab's copy, the file left with that tab;
+    // counted only among this tab's picks, a copy from a closed tab went twice). A refused copy this
+    // tab picked is replaced when no live one is there: kept, its 'pick it again' did nothing (the twelfth)
+    function own(ids) {
+        const set = new Set(ids);
+        dropMarks(g => set.has(g.id) && !!g.owner);
+        addMarks(ids.map(id => ({ id, at: Date.now(), owner: picked.tab() })));
+        for (const id of ids)
+            picked.add(id);
+    }
+    function claim(name, size, mod) {
+        const same = draft.filter(d => d.name === name && d.size === size && d.mod === mod), live = same.find(d => d.state !== 'refused');
+        if (live) {
+            if (!picked.has(live.id))
+                own([live.id]);
+            return true;
+        }
+        for (const d of same)
+            if (picked.has(d.id))
+                unpick(d.id);
+        return false;
     }
     // A mark a full storage refused is tried again once the list is written without the file, in
     // the room that shrink made: skipped, a tab that still held the file (its pick, in memory) wrote
