@@ -9,7 +9,7 @@
 // ---- the chat's state (GET /api/state, the stream's `state` and `patch`, chat.snapshot) ----
 type WbFile = import('../../../mod/types/wire.js').ChatFile
 // a draft's file (wb-chat-files): picked, uploaded once by its id, sent by id
-interface DraftFile extends WbFile { mod: number; state: 'up' | 'retry' | 'done' | 'refused'; why?: string; at?: number }  // at: when picked (ms)
+interface DraftFile extends WbFile { mod: number; state: 'up' | 'retry' | 'done' | 'refused'; why?: string; at?: number; by?: string }  // at: when picked (ms); by: the picking tab, in the outbox
 type About = import('../../../mod/types/wire.js').About
 type Shots = import('../../../mod/types/wire.js').Shots
 type Listen = import('../../../mod/types/wire.js').Listen
