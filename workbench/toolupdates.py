@@ -1905,7 +1905,7 @@ def _mcp_probe(argv: list[str], env: dict[str, str], timeout: float | None = Non
         return False, f"it exited ({p.poll()}) before answering"
     finally:
         try:
-            os.killpg(p.pid, 9)
+            store.killpg(p.pid, 9)
         except OSError:
             pass
         try:

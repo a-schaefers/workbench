@@ -15148,6 +15148,10 @@ mod's `absolutePath` does the same for `WB_HOME`, `CLAUDE_CONFIG_DIR`, `WB_BIN` 
 - `read_json`: the default for a missing or broken file. `append_jsonl`: one line under `<file>.lock` (a task's under
   `store.task_lock`), first ending a line a write cut short. `read_jsonl(path, offset)`: whole lines and the next
   offset, bad lines skipped; `read_jsonl_tail(path, max_bytes)`.
+- `killpg(pgid, sig)`: every process-group signal in the package goes through it. Only an `int` above 1 is
+  signalled; anything else raises `ProcessLookupError`, which callers read as already gone. glibc's `killpg(1)` is
+  `kill(-1)`, every process the user owns: a test that patched the global `subprocess.Popen` handed
+  `media.run_group` a MagicMock pid, which indexes as 1, and its cleanup logged the owner out of KDE twice (2026-12-04).
 - `scrub` turns lone surrogates into U+FFFD; `loads` is `json.loads` + `scrub`, for outside JSON (#438); writers escape
   any left (`backslashreplace`, #784). Git's byte paths show through `gitops.shown`; `~/.config/workbench/AGENTS.md` is copied as
   bytes. All I/O is UTF-8 whatever the locale; the runner runs under `-X utf8`.

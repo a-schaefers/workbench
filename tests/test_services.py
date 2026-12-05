@@ -126,7 +126,11 @@ class Services(tw.Base):
         self.assertTrue(services.due(e, row, now=row["ts"] + services.RETRY))
 
     def test_a_stale_list_is_refreshed_once_in_the_background_never_waited_on(self):
+        # services.subprocess is the global module: its Popen patched is every Popen's, the login
+        # shell's run_group too, whose cleanup then killpg'd a MagicMock pid (1: kill(-1)) and
+        # logged the owner out of KDE twice (2026-12-04). The login shell stays off here.
         with mock.patch.object(models, "_fake", return_value=False), \
+                mock.patch.object(services, "_login_off", return_value=True), \
                 mock.patch.object(services.subprocess, "Popen") as popen:
             # a process without the key (the web app's server) leaves the list to the driver's shell
             with mock.patch.object(services, "_spawned", False):
@@ -141,6 +145,22 @@ class Services(tw.Base):
         with mock.patch.dict(os.environ, PIXELFORGE_API_KEY="set"):
             services.refresh_stale()  # the child's work: the stale lists refreshed
         self.assertIn("pixelforge/flux-x", services.engines("image"))
+
+    # 2026-12-04: a mocked Popen's pid indexes as 1 and glibc's killpg(1) is kill(-1), every process
+    # of the user: run_group's cleanup took the whole desktop session down, twice
+    def test_a_process_group_that_isnt_a_real_one_is_never_signalled(self):
+        from workbench import store
+        with mock.patch.object(os, "killpg") as killpg:
+            for pgid in (1, 0, -1, True, mock.MagicMock(), "7", None):
+                with self.assertRaises(ProcessLookupError):
+                    store.killpg(pgid, 9)
+            with mock.patch.object(media.subprocess, "Popen") as popen:
+                popen.return_value.communicate.return_value = ()
+                with self.assertRaises(ValueError):
+                    media.run_group(["true"], 5)
+            killpg.assert_not_called()
+            store.killpg(4242, 0)
+            killpg.assert_called_once_with(4242, 0)
 
     # --- the engines ----------------------------------------------------------------------------
 

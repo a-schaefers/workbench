@@ -506,7 +506,7 @@ def _run(tid: str, argv: list[str], env: dict, cwd: str) -> subprocess.Completed
 def _killpg(pgid, sig) -> None:
     if isinstance(pgid, int) and pgid > 1:
         try:
-            os.killpg(pgid, sig)
+            store.killpg(pgid, sig)
         except (ProcessLookupError, PermissionError):
             pass
 
@@ -1478,7 +1478,7 @@ def _end_starting(t: dict, since: float, wait: float = STOP_GRACE) -> bool:
 
 def _group_alive(pgid: int) -> bool:
     try:
-        os.killpg(pgid, 0)
+        store.killpg(pgid, 0)
         return True
     except (ProcessLookupError, PermissionError):
         return False

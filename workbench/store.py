@@ -280,6 +280,17 @@ def now() -> float:
     return round(time.time(), 3)
 
 
+def killpg(pgid, sig: int) -> None:
+    """os.killpg on a real process group only. glibc's killpg(1) is kill(-1): every process the
+    user owns, the desktop's session manager included. A test that patched the global
+    subprocess.Popen handed media.run_group a MagicMock, whose pid indexes as 1, and its cleanup
+    logged the owner out of KDE twice (2026-12-04). Anything but an int above 1 is refused as
+    ProcessLookupError, the error every caller already reads as "already gone"."""
+    if type(pgid) is not int or pgid <= 1:
+        raise ProcessLookupError(f"no process group {pgid!r}")
+    os.killpg(pgid, sig)
+
+
 def scrub(data):
     """``data`` with every lone surrogate in its strings (and keys) made U+FFFD. JSON may escape
     half an emoji (``"\\ud83d"``) and json.loads keeps it, but no UTF-8 file can hold it: one in

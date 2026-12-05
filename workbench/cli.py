@@ -604,7 +604,7 @@ def reap(task: store.Task, quiet: bool = False) -> bool:
     # (the 2026-11-19 audit): its group, once its command line shows it is still that agent
     if agent and models.runs(agent, "run", "--standalone"):
         try:
-            os.killpg(agent, signal.SIGKILL)
+            store.killpg(agent, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
     runner.sweep(task)
@@ -3858,7 +3858,7 @@ def _stop_runner(task):
                 for group in (pid, task.status.get("agent_pid")):  # the agent has a session of its own
                     try:
                         if group:
-                            os.killpg(group, signal.SIGKILL)
+                            store.killpg(group, signal.SIGKILL)
                     except (ProcessLookupError, PermissionError):
                         pass
     runner.sweep(task)  # whatever the agent left running, the runner dead or alive
