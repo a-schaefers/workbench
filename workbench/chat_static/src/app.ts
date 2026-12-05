@@ -1909,37 +1909,30 @@
       drop: (ids: Iterable<string>) => { let n = 0; for (const id of ids) if (set.delete(id)) n++; if (n) keep() },
     }
   })()
-  // a move trayTo couldn't finish (the list it entered refused, full): finished by the next save of
-  // that list that fits, so the files don't stay in both conversations' lists (the sixth review)
-  let moves: { from: string, to: string, ids: string[] }[] = []
-  const keepDraft = (): boolean => {
-    if (!draftKey) return true
-    const ok = saveFiles(draftKey, draft)
-    if (ok && moves.some(m => m.to === draftKey)) {
-      for (const m of moves.filter(m => m.to === draftKey)) { const set = new Set(m.ids); markLeft(m.from, m.ids); saveFiles(m.from, loadFiles(m.from).filter(d => !set.has(d.id))) }
-      moves = moves.filter(m => m.to !== draftKey)
-    }
-    return ok
-  }
+  const keepDraft = (): boolean => !draftKey || saveFiles(draftKey, draft)
   // Marks, for every tab: GONE, {id, at, key?}, a day's worth, at most 500. Without a key: a file
   // removed (✕) or sent, gone from every list. With one: a file a tab took along to another
   // conversation (trayTo, rehome), gone from that list alone. Without them a file missing from
   // the stored list could be one another tab removed, sent or moved, or only a read older than
   // that tab's write, and a tab with an older list wrote it back: a removed file went with the
   // next message, a sent one twice (the review of #1793's flake fix, 2026-12-05), a moved one sat
-  // in two conversations' trays (the third review). A storage too full for a new mark drops the
-  // oldest first (a day's worth is more than any tab needs), and past that the mark is not kept:
-  // the list is still written without the file. Marks once kept in a tab's memory instead outlived
-  // other tabs' Edit and rehome, and set off loops and losses in the fourth, fifth and sixth reviews
+  // in two conversations' trays (the third review). A storage too full for a new mark drops moves'
+  // marks first (no tab writes a moved file back into the list it left), then removals and sends
+  // older than an hour (dropped younger, a frozen tab woke and wrote back a file already sent: the
+  // seventh review), and past that the new mark is not kept: the list is still written without the
+  // file. Marks once kept in a tab's memory instead outlived other tabs' Edit and rehome, and set
+  // off loops and losses in the fourth, fifth and sixth reviews
   type Mark = { id: string, at: number, key?: string }
   const GONE = FILES + '-gone', GONE_MS = 86400000
   const fresh = (l: Mark[]) => { const now = Date.now(); return l.filter(g => g && typeof g.id === 'string' && now - g.at < GONE_MS) }
   const goneFrom = (key?: string) => new Set(fresh(load(GONE, []) || [])
     .filter(g => !g.key || g.key === key).map(g => g.id))  // key undefined: the marks of every list alone
   const putMarks = (l: Mark[]) => { if (l.length) return save(GONE, l); try { localStorage.removeItem(GONE) } catch {} return true }
-  function addMarks(add: Mark[]) {  // refused, the oldest go first: half, then all but these
-    const stored = fresh(load(GONE, []) || [])
-    for (const keep of [stored.slice(-500 + add.length), stored.slice(Math.floor(stored.length / 2)), []]) if (putMarks([...keep, ...add].slice(-500))) return
+  const KEEP_MS = 3600000
+  function addMarks(add: Mark[]) {
+    const stored = fresh(load(GONE, []) || []), young = (g: Mark) => Date.now() - g.at < KEEP_MS
+    for (const keep of [stored, stored.filter(g => !g.key), stored.filter(g => !g.key && young(g))])
+      if (putMarks([...keep, ...add].slice(-500))) return
   }
   function dropMarks(hit: (g: Mark) => boolean) {  // the stored list alone, smaller: it fits where an addition wouldn't
     const stored = load(GONE, []) || []
@@ -1958,6 +1951,9 @@
   // list over a file just picked in another, and that file left the tray (the #1793 browser
   // check's flake, seen three times, 2026-12-04). True when it kept one of this tab's the stored
   // list lacks, or dropped one marked gone: it is written back then.
+  // this tab's picks a refused move left in the list it came from: never kept into this one (its
+  // view alone: nothing is written for them), until it moves again
+  let stay = new Set<string>()
   const syncDraft = (): boolean => {
     if (!draftKey) return false
     const stored = loadFiles(draftKey), gone = goneFrom(draftKey)
@@ -1970,7 +1966,7 @@
       if (x.state === 'refused' && picked.has(x.id) && bytes.has(x.id)) return mine  // up or retry here, the bytes in hand
       return x
     })
-    const kept = draft.filter(d => picked.has(d.id) && !gone.has(d.id) && !next.some(x => x.id === d.id))
+    const kept = draft.filter(d => picked.has(d.id) && !gone.has(d.id) && !stay.has(d.id) && !next.some(x => x.id === d.id))
     draft = [...next, ...kept]
     return kept.length > 0 || stored.some(x => gone.has(x.id))
   }
@@ -2009,17 +2005,17 @@
     if (k === was) return
     syncDraft()  // the files it takes along: as they are now, none another tab sent, removed or moved
     const mine = draft.filter(d => picked.has(d.id))
-    draftKey = k; draft = []; syncDraft()
+    draftKey = k; draft = []; stay = new Set(); syncDraft()
     if (was && mine.length) {  // moved here: this tab's own files come along, after what this conversation's list held
       const ids = mine.map(d => d.id), set = new Set(ids)
       unmarkLeft(k, ids)
       for (const d of mine) if (!draft.some(x => x.id === d.id)) draft.push(d)
-      // the new list saved before the old one loses them, as rehome: emptying first, a full
-      // storage left them in no stored list, lost at the next reload (the fifth review). Refused,
-      // they stay in the old list too, shown here from this tab's picks, and go with the next write that fits
-      moves = moves.filter(m => m.to !== was || !m.ids.some(id => set.has(id)))  // carried on: the older move is this one now
-      moves.push({ from: was, to: k, ids })
-      keepDraft()
+      // the new list saved before the old one loses them, as rehome. Refused (a full storage), they
+      // don't move: they stay in the old list, not shown here. Emptying first left them in no
+      // stored list (the fifth review); a move finished later lost track of where they were (the
+      // seventh)
+      if (keepDraft()) { markLeft(was, ids); saveFiles(was, loadFiles(was).filter(d => !set.has(d.id))) }
+      else { draft = draft.filter(d => !set.has(d.id)); stay = set }
     }
     drawTray(); armSend(); if (draft.length) pump()
   }
