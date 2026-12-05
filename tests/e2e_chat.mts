@@ -2448,6 +2448,7 @@ async function run(engine: string, device?: string) {
       await until(async () => (await two.locator('#tray .att').count()) === 1)  // synced before the second tab adds its own
       await two.setInputFiles('#pick', { name: 'report-closed.txt', mimeType: 'text/plain', buffer: Buffer.from('closed') })
       await until(async () => (await two.locator('#tray .att.done').count()) === 2)  // Alpha's one list, both uploaded
+        .catch(async () => { throw new Error('tray: ' + await two.evaluate(() => [...document.querySelectorAll('#tray .att')].map(a => a.className + ' ' + (a.textContent || '').replace(/\s+/g, ' ')).join(' | '))) })
       await two.close()
       await page.reload()  // this tab forgets what it picked
       await until(async () => (await page.locator('#tray .att').count()) === 2)

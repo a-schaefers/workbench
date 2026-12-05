@@ -2547,6 +2547,7 @@
     // calls `final`, or the SERVER_TRIES-th in a row, is a refusal, its reason on the chip.
     const SERVER_TRIES = 3;
     const inflight = new Map(), progress = new Map(), serverFails = new Map();
+    const ELSEWHERE_TRIES = 3, elsewhere = new Map();
     function upload(f) {
         if (inflight.has(f.id))
             return inflight.get(f.id);
@@ -2566,6 +2567,14 @@
             if (r.status !== 404)
                 throw new Error('HTTP ' + r.status);
             const blob = bytes.get(f.id) || await db.get(f.id);
+            // a file another tab picked, its bytes not stored here yet: that tab uploads it, so this one
+            // tries again later, and refuses only after ELSEWHERE_TRIES misses (a tab closed before they
+            // were stored). It refused at once, while the picking tab was still writing them, and the
+            // refusal reached every tab (the #1793 browser check's flake, 2026-12-04)
+            if (!blob && !picked.has(f.id) && (elsewhere.get(f.id) || 0) < ELSEWHERE_TRIES) {
+                elsewhere.set(f.id, (elsewhere.get(f.id) || 0) + 1);
+                throw new Error('picked in another tab');
+            }
             if (!blob)
                 throw new Refused(t('no longer on this device: pick it again'));
             await put(f, blob);
@@ -2662,6 +2671,8 @@
         const d = draft.find(x => x.id === id);
         if (!d)
             return; // removed meanwhile
+        if (d.state === 'done' && change.state !== 'done')
+            return; // another tab finished its upload meanwhile
         Object.assign(d, change);
         if (d.state !== 'refused')
             delete d.why;
