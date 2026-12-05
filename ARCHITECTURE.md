@@ -9445,14 +9445,15 @@ Marks for every tab are kept in `wb-chat-files-gone` (`GONE`, `{id, at, key?}`, 
 - `markLeft`: a mark with a key, for a file a tab took along to another conversation (`trayTo`, or `rehome` into All's). The file is gone from that one list. `unmarkLeft` clears it when the file is taken back to that list.
 - `unmark`: Edit, taking an unsent message back, clears every mark of its files.
 
-A mark the storage refused is kept in that tab's memory (`unsaved`). It joins the next write that succeeds, and each merge tries to write it. While it is held only in memory, it hides the file in that tab alone. The stored list keeps the file (`keepDraft`), and no list is written because of it. Two earlier versions failed:
-- A tab kept all of its own marks in memory. They outlived another tab's `unmark` or `unmarkLeft`, and the two tabs rewrote the list at each other for good (the fourth review).
-- A tab wrote a list because of a memory-only mark. Another tab then wrote the file back, the same loop (the fifth review).
+A storage too full for a new mark drops the oldest marks first: first half of them, then all but the new ones. Past that, the mark is not kept, and the list is still written without the file. No mark is held in a tab's memory: earlier versions held refused marks there, and the reviews found problems in three rounds running (the fourth, fifth and sixth):
+- they outlived other tabs' `unmark` and `unmarkLeft`;
+- they set off loops of tabs rewriting the list;
+- they brought sent files back.
 
-`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab and survives its reload. An id leaves `picked` when its file is marked gone. Beside the ids it keeps the tab's id. A duplicated tab copies sessionStorage, so on load a tab asks on the BroadcastChannel `wb-chat-tabs` whether a live tab holds its id. A copy is answered, takes a new id and starts with no picks. Without this, a copy claimed the original's files and took them to its own conversation (the fourth review). The asker always loses, so if the original was frozen or discarded while it was copied, the copy keeps the id, and the original takes a new one when it wakes or reloads. That case cannot be told apart from a real copy.
+`picked`, the ids a tab put in a tray (a pick, or an Edit), is kept in sessionStorage (`wb-chat-picked`): it belongs to that tab and survives its reload. An id leaves `picked` when its file is marked gone. Beside the ids it keeps the tab's id. A duplicated tab copies sessionStorage, so on load a tab asks on the BroadcastChannel `wb-chat-tabs` whether a live tab holds its id. A copy is answered, takes a new id and starts with no picks. Without this, a copy claimed the original's files and took them to its own conversation (the fourth review). Only a tab that loads asks, and the asker always loses. So if the original was discarded while it was copied, the copy keeps the id, and the original takes a new one when it reloads; that case cannot be told apart from a real copy. A tab that was only frozen asks nothing when it wakes.
 
 A tab merges its tray with the stored list (`syncDraft`) at these points:
-- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo` (on both the list it leaves and the one it enters). `trayTo` saves the list it enters before the old one loses its files. If that save fails, the files stay in the old list as well, shown in this tab from its picks (the fifth review: emptying first left them in no stored list);
+- before each change: `setChip`, `addFiles`, `unpick`, `clearTray`, `send`, `trayTo` (on both the list it leaves and the one it enters). `trayTo` saves the list it enters before the old one loses its files. If that save fails, the files stay in the old list as well, shown in this tab from its picks, and the move (`moves`) finishes at the next save of that list that fits: `markLeft` and the old list without them (the fifth and sixth reviews: emptying first left them in no stored list, and an unfinished move left them in both);
 - after `rehome`, when the tab shows All's. `rehome` saves All's list before it marks and empties the lists it moved; if the save fails it stops, and tries again at the next state. Emptying first, a full storage made a tab's own files leave every tray (the fourth review);
 - on each storage event of its list or `GONE`;
 - on a `pageshow` back from the bfcache.
@@ -17354,7 +17355,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   (`how: "withdrawn"`) ↔ `chat.thread`'s `withdrawn` ↔ `app.ts`'s `addressedMeta` ↔ docs/chat-api.md and chat-api.yaml;
   `chat.taken_in` ↔ the hosts' acks (`--how now`, the thread on the receipt) and turn ends; `test_chat_threads.Addressed`'s
   `Host` ↔ the two hosts' delivery, and `e2e_chat.mts`'s #1704 and #1795 checks ↔ `sendTo`, `destFor`, `askTo`, `address`, `heldTo`, `Outgoing.tab`, `Outgoing.view`, `#th-pick`, `#th-ro`; their
-  #1793 checks ↔ `filesKey`, `trayThread`, `trayTo`, `rehome`, `picked`, `syncDraft`, `writeMarks`.
+  #1793 checks ↔ `filesKey`, `trayThread`, `trayTo`, `rehome`, `picked`, `syncDraft`, `addMarks`, `dropMarks`, `keepDraft`.
 - **Owed answers** (#1705): `chat.OWED_HOW` ↔ the hosts' ack `--how` words; `chat.answers` ↔ the mod's `owedAtTurnEnd` and
   `chat.owed` (one rule, by conversation there); `wb status`'s `owed: ` opening ↔ the mod's prompt.context and the plugin's
   `openListed` (kept after `no open tasks`); `chat.owed_note` ↔ `Task.notify`'s kinds and the skill's *Agents on the web chat*;

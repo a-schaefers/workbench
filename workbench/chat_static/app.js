@@ -2518,17 +2518,26 @@
                 keep(); },
         };
     })();
+    // a move trayTo couldn't finish (the list it entered refused, full): finished by the next save of
+    // that list that fits, so the files don't stay in both conversations' lists (the sixth review)
+    let moves = [];
     const keepDraft = () => {
         if (!draftKey)
             return true;
-        const mem = new Set(unsaved.filter(g => !g.key || g.key === draftKey).map(g => g.id));
-        const hidden = mem.size ? loadFiles(draftKey).filter(x => mem.has(x.id) && !draft.some(d => d.id === x.id)) : [];
-        return saveFiles(draftKey, [...draft, ...hidden]);
+        const ok = saveFiles(draftKey, draft);
+        if (ok && moves.some(m => m.to === draftKey)) {
+            for (const m of moves.filter(m => m.to === draftKey)) {
+                const set = new Set(m.ids);
+                markLeft(m.from, m.ids);
+                saveFiles(m.from, loadFiles(m.from).filter(d => !set.has(d.id)));
+            }
+            moves = moves.filter(m => m.to !== draftKey);
+        }
+        return ok;
     };
     const GONE = FILES + '-gone', GONE_MS = 86400000;
-    let unsaved = [];
     const fresh = (l) => { const now = Date.now(); return l.filter(g => g && typeof g.id === 'string' && now - g.at < GONE_MS); };
-    const goneFrom = (key) => new Set(fresh([...(load(GONE, []) || []), ...unsaved])
+    const goneFrom = (key) => new Set(fresh(load(GONE, []) || [])
         .filter(g => !g.key || g.key === key).map(g => g.id)); // key undefined: the marks of every list alone
     const putMarks = (l) => { if (l.length)
         return save(GONE, l); try {
@@ -2536,13 +2545,15 @@
     }
     catch { } return true; };
     function addMarks(add) {
-        unsaved = putMarks(fresh([...(load(GONE, []) || []), ...unsaved, ...add]).slice(-500)) ? [] : fresh([...unsaved, ...add]).slice(-500);
+        const stored = fresh(load(GONE, []) || []);
+        for (const keep of [stored.slice(-500 + add.length), stored.slice(Math.floor(stored.length / 2)), []])
+            if (putMarks([...keep, ...add].slice(-500)))
+                return;
     }
     function dropMarks(hit) {
         const stored = load(GONE, []) || [];
         if (stored.some(hit))
             putMarks(fresh(stored.filter((g) => !hit(g))).slice(-500));
-        unsaved = unsaved.filter(g => !hit(g));
     }
     const markGone = (ids) => addMarks(ids.map(id => ({ id, at: Date.now() })));
     const unmark = (ids) => { const d = new Set(ids); dropMarks(g => d.has(g.id)); }; // an unsent message taken back (Edit): its files in a tray again
@@ -2561,12 +2572,7 @@
     const syncDraft = () => {
         if (!draftKey)
             return false;
-        if (unsaved.length)
-            addMarks([]); // room again: this tab's refused marks go out now
         const stored = loadFiles(draftKey), gone = goneFrom(draftKey);
-        // only a stored mark is cause to write the list: one in this tab's memory alone, written as a
-        // drop, had another tab write the file back, and the two rewrote it at each other (the fifth review)
-        const onDisk = new Set(fresh(load(GONE, []) || []).filter(g => !g.key || g.key === draftKey).map(g => g.id));
         picked.drop([...goneFrom()]);
         const next = stored.filter(x => !gone.has(x.id)).map(x => {
             const mine = draft.find(d => d.id === x.id);
@@ -2582,7 +2588,7 @@
         });
         const kept = draft.filter(d => picked.has(d.id) && !gone.has(d.id) && !next.some(x => x.id === d.id));
         draft = [...next, ...kept];
-        return kept.length > 0 || stored.some(x => onDisk.has(x.id));
+        return kept.length > 0 || stored.some(x => gone.has(x.id));
     };
     // every conversation's list whose conversation can't take a message now, into All's: on the
     // server's state, each time the set that can changes (`homes`)
@@ -2652,10 +2658,9 @@
             // the new list saved before the old one loses them, as rehome: emptying first, a full
             // storage left them in no stored list, lost at the next reload (the fifth review). Refused,
             // they stay in the old list too, shown here from this tab's picks, and go with the next write that fits
-            if (keepDraft()) {
-                markLeft(was, ids);
-                saveFiles(was, loadFiles(was).filter(d => !set.has(d.id)));
-            }
+            moves = moves.filter(m => m.to !== was || !m.ids.some(id => set.has(id))); // carried on: the older move is this one now
+            moves.push({ from: was, to: k, ids });
+            keepDraft();
         }
         drawTray();
         armSend();
