@@ -44570,38 +44570,55 @@ class ApiDiscovery(Base):
             self.assertIn("acme/s1", self.models.hosted())        # foreign: read again
 
     def test_a_hung_catalog_read_leaves_nothing_running(self):
-        pidfile = Path(self.tmp.name) / "oc.pid"
+        # #1013's review: subprocess.run's timeout killed only the direct child, so OpenCode behind
+        # a wrapper (npm's node launcher) outlived a hung read; model_list kills the whole group.
+        # The test waits on events, never the clock (CI runs 45833364390 and 47224139393, two
+        # flakes, 2026-12-05): OpenCode's start (its pid down a FIFO, waited on before the read's
+        # deadline is let run, so the kill always meets a running OpenCode) and its death (EOF on
+        # that FIFO once its write end closes, as it does at exit, zombie or not). Polling the pid
+        # and /proc for 10 s raced the zombie's reaping and a busy machine; the deadlines below
+        # only bound a hang.
+        fifo = Path(self.tmp.name) / "oc.fifo"
+        os.mkfifo(fifo)
         oc = Path(self.tmp.name) / "oc.py"
-        oc.write_text(f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n")
+        oc.write_text(f"import os, time\nfd = os.open({str(fifo)!r}, os.O_WRONLY)\n"
+                      f"os.write(fd, b'%d\\n' % os.getpid())\ntime.sleep(300)\n")
         wrapper = Path(self.tmp.name) / "opencode-wrapper"     # npm's launcher: OpenCode is its child
         wrapper.write_text(f"#!/bin/sh\n{shlex.quote(sys.executable)} {shlex.quote(str(oc))}\necho done\n")
         wrapper.chmod(0o755)
         os.environ["WB_OPENCODE_BIN"] = str(wrapper)
-        with mock.patch.object(self.models, "CATALOG_TIMEOUT", 2):
+        rd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)        # OpenCode's open never blocks on it
+        self.addCleanup(os.close, rd)
+        got = bytearray()
+
+        def read(end):
+            """The FIFO's next bytes, b"" at EOF, None when the monotonic ``end`` comes first."""
+            while (left := end - time.monotonic()) > 0:
+                if select.select([rd], [], [], left)[0]:
+                    with contextlib.suppress(BlockingIOError):  # a spurious wakeup: wait on
+                        return os.read(rd, 64)
+            return None
+        real = self.models._served_url
+
+        def served_url_once_opencode_runs(p, deadline):
+            end = time.monotonic() + 60
+            while b"\n" not in got and time.monotonic() < end:
+                chunk = read(end)
+                if chunk == b"" and not got:                   # no writer yet (macOS reports EOF)
+                    time.sleep(POLL)
+                elif chunk:
+                    got.extend(chunk)
+            return real(p, deadline)
+        with mock.patch.object(self.models, "CATALOG_TIMEOUT", 2), \
+                mock.patch.object(self.models, "_served_url", served_url_once_opencode_runs):
             self.assertEqual(self.models.hosted(), {})
         self.assertIn("took over 2 s", self.models.hosted_error())
-        pid = int(pidfile.read_text())
-
-        def alive():
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return False
-            # A zombie waiting on its new parent is gone too, and so is one being reaped (X) or
-            # reaped since the kill(0): a zombie read gone ended the wait, and the last check met
-            # its reaping between the two reads, so the dead OpenCode "outlived the timeout" (CI,
-            # run 47224139393, 2026-12-03). Without /proc (macOS) it can't tell.
-            try:
-                return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
-            except (FileNotFoundError, ProcessLookupError):
-                return not Path("/proc/self").exists()
-            except OSError:
-                return True
-        deadline = time.time() + 10
-        while alive() and time.time() < deadline:
-            time.sleep(POLL)
-        if alive():
-            # it can exit between alive() and the kill: ProcessLookupError, not the failure (seen on 3.11, 2026-11-23)
+        self.assertIn(b"\n", got, "the wrapper's OpenCode never started")
+        pid = int(got.split(b"\n", 1)[0])
+        end = time.monotonic() + 60
+        while (chunk := read(end)) is not None and chunk != b"":
+            pass                                                # b"": every write end closed
+        if chunk is None:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
             self.fail("the wrapper's OpenCode outlived the timeout")
