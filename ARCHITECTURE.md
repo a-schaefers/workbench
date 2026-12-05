@@ -4570,7 +4570,9 @@ in the task sheet's note, #1339): while away, the chat is all the user sees.
   (2026-11-17).
 - **`wb watch [task]`** (`workbench/transcript.py`): the transcript in a terminal. It re-exports
   only when the task directory or status `session`/`updated_at` changed, or `EXPORT_EVERY` (30 s)
-  passed while live (#555); it calls `cli.reap` every `REAP_EVERY` (60 s) while live.
+  passed while live (#555); an atomic write's temp file appearing there is no change, only its
+  rename is (`transcript.scratch_write`: each status write cost one export more); it calls
+  `cli.reap` every `REAP_EVERY` (60 s) while live.
 - **`wb status`**, **`wb log [-f]`**, **`wb report [--round N]`**, **`wb diff [--stat] [--all]
   [paths]`**: Claude's compact views. `wb status` reaps a silently dead runner (`failed`) and marks
   one dead within `REAP_GRACE` with `?`.

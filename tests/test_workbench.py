@@ -11518,17 +11518,47 @@ class Watch(Base):
         class Tty(io.StringIO):
             def isatty(self):
                 return True
+        # the follower's every wait is a step the test takes, never a real sleep: the watcher's
+        # timeout is the clock, so a step is one tick of it, and the files changed before a step
+        # are what that wait finds. A sleep(1.0) and the real watcher raced CI's busy machines:
+        # status.json's temp file woke it before the rename (CI runs 45821371055, 45947348456,
+        # 46015759126; 2026-12-05)
+        arrived, go, timeouts = threading.Semaphore(0), threading.Semaphore(0), []
+
+        class Stepped(transcript.Watcher):
+            def wait(self, timeout=None, settle=0.02):
+                timeouts.append(timeout)
+                arrived.release()
+                go.acquire()
+                return super().wait(0, settle)       # what changed meanwhile, or the tick
+
+        def step():
+            go.release()
+            self.assertTrue(arrived.acquire(timeout=40), "the follower never waited again")
+
         exports = []
-        with mock.patch.object(transcript, "export", lambda sid, strict=False, task=None: exports.append(sid) or {}):
-            th = threading.Thread(target=transcript.follow, args=(store.Task("t-rev"),),
+        task = store.Task("t-rev")
+        with mock.patch.object(transcript, "export", lambda sid, strict=False, task=None: exports.append(sid) or {}), \
+                mock.patch.object(transcript, "Watcher", Stepped):
+            th = threading.Thread(target=transcript.follow, args=(task,),
                                   kwargs={"out": Tty(), "poll": 0.05}, daemon=True)
             th.start()
-            time.sleep(1.0)
-            self.assertEqual(len(exports), 1)                            # nothing changed: not again
-            store.Task("t-rev").set_status(phase="accepted")
+            self.assertTrue(arrived.acquire(timeout=40), "the follower never waited")
+            for _ in range(5):                                           # five ticks, nothing changed
+                step()
+            self.assertEqual(len(exports), 1)                            # not again
+            self.assertEqual(set(timeouts), {30})                        # a review ticks every 30 s
+            # store.write_json's first half: its temp file, then (after a wait) the rename
+            st = {**task.status, "phase": "accepted", "updated_at": time.time() + 1}
+            tmp = task.dir / f".status.json.{os.getpid()}.0123456789ab.tmp"
+            tmp.write_text(json.dumps(st))
+            step()
+            self.assertEqual(len(exports), 1)                            # a temp file is no change
+            os.replace(tmp, task.dir / "status.json")
+            go.release()
             th.join(40)
         self.assertFalse(th.is_alive())
-        self.assertLessEqual(len(exports), 2)
+        self.assertEqual(len(exports), 2)                                # the accept's, once
 
     def test_a_watch_on_a_task_whose_runner_died_marks_it_failed(self):
         # #555: the terminal follower never reaped, so a dead runner's task was watched as running
