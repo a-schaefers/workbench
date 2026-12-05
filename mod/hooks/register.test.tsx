@@ -8874,6 +8874,30 @@ test('wb chat interrupt: a message is dated from when it went into the turn, so 
   expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
 })
 
+test('wb chat interrupt: a message given into the turn before its first step stays owed through the Stop, and the next turn answers it', async ($, on) => {
+  // the fifteenth review, 2026-12-05: with no step heard the turn had read "everything", so a
+  // message it took before its first step went into --to and was told Interrupted, unread
+  const { clock, files, calls, request, asked, answers, aborts, line, into } = await interruptSession($, on, 'hold')
+  into.delivers = true
+  await messageTo(files, line, 'm1')
+  await clock.advance(31_000)
+  await $.turn.start({ text: asked.at(-1)!, turnId: 't1' })           // m1, the turn's own prompt: read
+  await clock.advance(1000)
+  await messageTo(files, line, 'm1', 'm2')                            // into the turn, no step yet
+  expect(into.sent.filter(t => t.includes('Status m2'))).toHaveLength(1)
+  await request('i1', { thread: T1 })
+  await aborts('t1', 'Half an ans')
+  await clock.advance(3000)
+  expect(answers()).toEqual([['chat', 'interrupt', 'i1', 'stopped', '--to', 'm1', ...THREAD]])
+  const ended = () => calls.filter(a => a[0] === 'chat' && a[1] === 'ended').map(a => a.slice(2, a.indexOf('--by')))
+  expect(ended()).toEqual([['m1']])
+  await $.turn.start({ text: '', turnId: 't2' })
+  await $.turn.complete({ ...endTurn('t2'), answer: 'Answer two.' })
+  await clock.advance(3000)
+  expect(calls.filter(a => a[1] === 'reply' && a.includes('--turn-answer')).map(a => a.slice(3, 5))).toEqual([['--text=Answer two.', '--to=m2']])
+  expect(ended()).toEqual([['m1'], ['m2']])
+})
+
 test('wb chat interrupt: a module reloaded mid-turn takes the turn\'s id from its next main-loop step', async ($, on) => {
   const { clock, aborted, request, answers, aborts } = await interruptSession($, on)
   const step = async (turnId: string, agentId?: string) => {

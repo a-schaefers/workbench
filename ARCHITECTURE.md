@@ -10785,7 +10785,8 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
   repositories (403 `out_of_scope`). A project is resolved as a send's (`_dispatch_repo`): a
   dispatching token's missing one never climbs to a home kept in git (404 `no_thread`). Of several live in a project, the one whose turn holds the
   caller's message (taken, or still waiting for its turn: `_waits_from`) comes first, then the most recently active: a later row in the user's own
-  conversation there had the commander's Stop abort the user's turn (its second review). Nothing live there is 404 `no_thread`, never the bare
+  conversation there had the commander's Stop abort the user's turn (its second review). A conversation counts when its host can stop it (`_stoppable`: live, or its host running here,
+  an OpenCode session whose turn runs on with no TUI showing it, the fifteenth review). Nothing there is 404 `no_thread`, never the bare
   `not_found`, which a client reads as a Workbench with no interrupt (as it reads an older one's `403
   agent_forbidden` to an agent's token: the route outside its allow-list there).
 - **Kept.** `chat.interrupt` adds `{id, ts, thread, session, pid, by}` to `chat/interrupt.json`'s
@@ -10806,8 +10807,9 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
     from `turn.start` (and `turn.step` after a reload mid-turn).
   - The OpenCode plugin calls `session.interrupt({sessionID, resume: false})` for a matched request
     unless a stop of that session still waits to be accepted (then it joins that stop), so a parked
-    web message is not run in the stopped turn; once the stop's answers are written, the plugin
-    sends the oldest parked one again under its inbox id, which OpenCode takes as a wake, so the
+    web message is not run in the stopped turn; once the stop's answers are written, or after a Stop
+    OpenCode refused or rejected (its settlement window drops the pending wake: the thirteenth
+    review), the plugin sends the oldest parked one again under its inbox id, which OpenCode takes as a wake, so the
     parked ones run as their own turn (its tenth review: they sat parked, claimed for good).
     `{interrupted: false}` is idle. After a stop is accepted a
     new request asks again, and a newer turn's stop queues behind the first. An interrupted end
@@ -10823,8 +10825,8 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
 - **Answered at the turn's end.** Only when the turn ends as aborted (the mod: `turn.complete`
   with `isAborted`; the plugin: `session.execution.interrupted`) does the host drop the debts that
   turn owes with no grace left (never one already holding an earlier turn's answer that awaits its
-  retry; on the mod, never one given after the turn's last main-loop step began, `mem.stepAt`, its
-  `at` the moment it went in: the model never read it, so `unseenAtStop` hands it and its turn-end
+  retry; on the mod, never one given after the turn's last main-loop step began, `mem.stepAt` (before its first step,
+  the turn's start: the fifteenth review), its `at` the moment it went in: the model never read it, so `unseenAtStop` hands it and its turn-end
   record to the next turn, which answers and ends it, the thirteenth and fourteenth reviews), never
   post or mirror its partial answer, and run `wb chat interrupt <id> stopped --to
   <each dropped id>` for every request that stop answers. It waits for those calls before its own
@@ -10842,7 +10844,7 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
     (its review).
   - A turn that finished on its own as Stop came posts its real answer as usual, and the request is
     answered `idle`. A request made before the running turn began (its `ts` before the turn's start:
-    the mod's `turn.start`, the plugin's newest started or ended event's `created`) is answered `idle` too, unless a
+    the mod's `turn.start`, the plugin's newest started or ended event's `created`, or its own wake of a parked message: the fifteenth review) is answered `idle` too, unless a
     stop of that turn is under way, which it joins: one read late stopped the next turn, a wake or
     a queued message (the seventh review).
 - **Headless.** A headless conversation wb runs (`chat.dispatched`) has no host to ask: its turn is
@@ -10850,7 +10852,10 @@ break the hosts' rule (wb presses no key there), and it would answer a pending p
   --stop` uses, with that reply in place of `STOP_REPLY`, and `before`: a turn that took nothing
   yet (no `turn_ts`: its tmux host booting, its driver before its batch; never a carry-on turn's
   empty batch) answers what waited for it until the
-  Stop as taken, never running it after (the ninth review). A turn that had answered as it was
+  Stop as taken, never running it after (the ninth review). When `kill` finds no turn of wb's because
+  its tmux host has just registered (the thread live, no longer dispatched or running), the request
+  goes to that host through `interrupt.json`, with its pid, as for any live conversation (the
+  fourteenth review). A turn that had answered as it was
   stopped (its journaled `end` replayed, or its own row first) cut nothing: `kill` says `"answered"`
   (still truthy for `wb attach --stop`), read as `stopped: false` (the thirteenth review).
 - **The answer** is `{stopped, answered, thread}`. `stopped: false, answered: true` (`idle`):
@@ -17504,7 +17509,7 @@ start's dry run exits 3 while `cli.API_RUNS` is off; on since #1016; `wb try --m
   same commit (`tests/test_settings.py`), and a new setting is a row there, never a page or a pane of its own.
   **`wb settings set`'s rule** (on the user's ask, their ask the yes, #1720; or unasked as the driver learns them, said with its way back, the owner 2026-12-04; spend, limits, GitHub posting and Asking first only on their word) → `skill/workbench/SKILL.md`, story.py's `settings.lead`. **`/api/top`'s events** (`top`, `down` `{why, retry}`) → the web app's
   Stats view, docs/chat-api.md.
-- **An interrupt** (*Interrupting a turn*): `chat/interrupt.json`'s `requests` and their fields, `INTERRUPT_FOR`, `INTERRUPT_ANSWER_FOR` (at least the plugin's `INTERRUPT_END_MS`) and the answer `wb chat interrupt <id> stopped|idle [--to <id>]… [--thread]` ↔ the mod's `readInterrupt`/`stopForInterrupt`/`owedStopped` in `register.tsx` and the OpenCode plugin's `interrupt()`/`stopTarget`/`ended()` in `chat.ts` (each reads every request, acts once per id on its own conversation only, by thread when one is named, answers `stopped` only at the aborted turn's end with `--to` exactly the debts it dropped, and before its `wb chat ended`); `chat.INTERRUPTED` and `headless.kill`'s `said`; `chat.interrupt_target` ↔ `chat.route`'s choice of a live conversation (the same, but the one holding the caller's message, `taken_in` `now` or `into`, first) and `headless.running` (wb's own turn: `headless.kill`); its 404 `no_thread` ↔ the Emacs commander, which reads `not_found` (or, for an agent's token, `403 agent_forbidden`) as a Workbench with no interrupt.
+- **An interrupt** (*Interrupting a turn*): `chat/interrupt.json`'s `requests` and their fields, `INTERRUPT_FOR`, `INTERRUPT_ANSWER_FOR` (at least the plugin's `INTERRUPT_END_MS`) and the answer `wb chat interrupt <id> stopped|idle [--to <id>]… [--thread]` ↔ the mod's `readInterrupt`/`stopForInterrupt`/`owedStopped` in `register.tsx` and the OpenCode plugin's `interrupt()`/`stopTarget`/`ended()` in `chat.ts` (each reads every request, acts once per id on its own conversation only, by thread when one is named, answers `stopped` only at the aborted turn's end with `--to` exactly the debts it dropped, and before its `wb chat ended`); `chat.INTERRUPTED` and `headless.kill`'s `said`; `chat.interrupt_target` ↔ `chat.route`'s choice of a live conversation (the same, but the one holding the caller's message, `taken_in` `now` or `into`, first) and `headless.running` (wb's own turn: `headless.kill`; its tmux host just registered: asked as a live one), `chat._stoppable` ↔ `chat._thread_live` (a host that can stop a turn no TUI shows); its 404 `no_thread` ↔ the Emacs commander, which reads `not_found` (or, for an agent's token, `403 agent_forbidden`) as a Workbench with no interrupt.
 - **The turn-end record** (`turns.jsonl`: the mod's `chatTurnEnd`, `wb chat ended`; its `by`, the mod's chat key, is
   listener.json's `session` and a reply's `turn_by`) → `chat.taken`, `chat.wait_state`, `wb chat reply`'s default `re`; written after the owed reply's post (`owedAtTurnEnd`, `wb chat reply --turn-answer`;
   the mod's `ANSWER_ARGV` above `chat.TURN_ANSWER_MAX`, #1352); the `[agent <name>] … [message <id>: …]` prompt → `chatPrompt`, `AGENT`, the

@@ -3518,6 +3518,20 @@ def _thread_live(t: dict, lst: dict | None) -> bool:
     return _opencode_shown(t, lst)
 
 
+def _stoppable(t: dict) -> bool:
+    """Whether thread ``t``'s turn can be stopped by its host now: live (_thread_live), or its host
+    running here though no TUI shows it, an OpenCode session whose turn runs on in the server after
+    its TUI moved to another or closed: the plugin stops any root it hosts, and a Stop of it was
+    404, or a project's Stop went to another conversation (the interrupt's fifteenth review,
+    2026-12-05). A dispatched one is wb's (headless.kill), judged by live."""
+    if t.get("live"):
+        return True
+    if t.get("state") != "on" or t.get("machine") not in (None, store.machine()) or dispatched(t) \
+            or not _alive(t.get("pid"), t.get("start")):
+        return False
+    return t["driver"] != "claude" or (bool(t.get("events")) and _alive(t["events"], t.get("events_start")))
+
+
 def _opencode_shown(t: dict, lst: dict | None) -> bool:
     """Whether OpenCode thread ``t``'s server holds the listener's claim for its session, or its
     fresh beat says a TUI shows the session now (`shown`, #1696)."""
@@ -4379,7 +4393,7 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
         # a closed one, or one whose host is gone: no host would answer (its review: a 5 s wait,
         # then "no answer")
         from . import headless
-        if t is None or not (t.get("live") or dispatched(t) or headless.running(thread)):
+        if t is None or not (_stoppable(t) or dispatched(t) or headless.running(thread)):
             raise RouteRefused(404, f"no live conversation {thread[:80]}", "no_thread")
         if agent and not (_created(t, name) or thread in (rec.get("threads") or [])):
             raise RouteRefused(403, f"conversation {thread[:80]} isn't this token's: the user lends one with "
@@ -4413,7 +4427,7 @@ def interrupt_target(repo=None, thread=None, name: str | None = None, rec: dict 
         raise RouteRefused(404, f"nothing of this token's runs in {str(repo)[:200]}", "no_thread") from None
     if scopes and not _within(want, scopes):
         raise RouteRefused(403, f"{want} is outside this token's repositories", "out_of_scope")
-    live = [t for t in threads() if t.get("live") and _where(t) == want and not others(t)]
+    live = [t for t in threads() if _stoppable(t) and _where(t) == want and not others(t)]
     if live:
         # the one whose turn has the caller's message, before the most recently active: a later row
         # in the user's own conversation there made that one the newest, and the commander's Stop
